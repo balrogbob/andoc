@@ -1,0 +1,807 @@
+// andoc.h - shared definitions for every AndoC module.
+//
+// AndoC is a C11 compiler (with the GNU and Clang extensions that real-world
+// headers and Python extension modules use) that runs on Android and Linux
+// and produces ELF code for aarch64 and x86_64.
+//
+// Pipeline (see docs/DESIGN.md):
+//
+//   tokenize.c   source bytes  -> Token list
+//   preprocess.c Token list    -> macro-expanded Token list
+//   parse.c      Token list    -> Obj list (functions and globals, typed AST)
+//   type.c       type constructors, add_type(), usual arithmetic conversions
+//   codegen_x86_64.c / codegen_arm64.c
+//                Obj list      -> ObjFile (sections + symbols + relocations)
+//   elf_write.c  ObjFile       -> ELF relocatable file (.o)
+//   elf_read.c   .o / .a / .so -> ObjFile / archive members / dynamic symbols
+//   link.c       ObjFiles + shared libs -> ELF shared object or executable
+//   main.c       gcc-compatible driver (cc, ld, ar modes)
+//
+// Ownership rule: this header is owned by the orchestrator. Module authors
+// must not change existing declarations; module-private helpers stay static
+// in their own .c file.
+//
+// Memory: the compiler is a short-lived process. Allocate with calloc /
+// malloc / strdup and never free.
+
+#ifndef ANDOC_H
+#define ANDOC_H
+
+#define _POSIX_C_SOURCE 200809L
+#define _DEFAULT_SOURCE
+#include <assert.h>
+#include <ctype.h>
+#include <errno.h>
+#include <stdarg.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <stdnoreturn.h>
+#include <string.h>
+#include <strings.h>
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <time.h>
+#include <unistd.h>
+
+#define ANDOC_VERSION "0.1.0"
+
+#define MAX(x, y) ((x) < (y) ? (y) : (x))
+#define MIN(x, y) ((x) < (y) ? (x) : (y))
+
+#ifndef __GNUC__
+#define __attribute__(x)
+#endif
+
+typedef struct Type Type;
+typedef struct Node Node;
+typedef struct Member Member;
+typedef struct Relocation Relocation;
+typedef struct Hideset Hideset;
+typedef struct Obj Obj;
+typedef struct Token Token;
+typedef struct File File;
+
+//
+// util.c - strings, vectors, hash map, diagnostics
+//
+
+typedef struct {
+  char **data;
+  int capacity;
+  int len;
+} StringArray;
+
+void strarray_push(StringArray *arr, char *s);
+char *format(char *fmt, ...) __attribute__((format(printf, 1, 2)));
+char *xstrndup(const char *s, size_t n);
+void *xcalloc(size_t n, size_t size);   // aborts on out-of-memory
+bool startswith(const char *p, const char *q);
+bool endswith(const char *p, const char *q);
+uint64_t align_to(uint64_t n, uint64_t align);   // align must be a power of 2 (or 0/1)
+char *read_file_contents(char *path, size_t *len); // NULL if unreadable; "-" = stdin
+bool file_exists(char *path);
+
+// Growable byte buffer used for section contents and output files.
+typedef struct {
+  uint8_t *data;
+  size_t len;
+  size_t cap;
+} ByteBuf;
+
+void buf_reserve(ByteBuf *b, size_t extra);
+void buf_write(ByteBuf *b, const void *p, size_t n);
+void buf_u8(ByteBuf *b, uint8_t v);
+void buf_u16(ByteBuf *b, uint16_t v);   // little-endian
+void buf_u32(ByteBuf *b, uint32_t v);
+void buf_u64(ByteBuf *b, uint64_t v);
+void buf_zero(ByteBuf *b, size_t n);
+void buf_align(ByteBuf *b, size_t align); // pad with zeros
+void buf_patch_u32(ByteBuf *b, size_t off, uint32_t v);
+void buf_patch_u64(ByteBuf *b, size_t off, uint64_t v);
+uint32_t buf_read_u32(ByteBuf *b, size_t off);
+
+// String-keyed hash map (keys are not copied).
+typedef struct {
+  char *key;
+  int keylen;
+  void *val;
+} HashEntry;
+
+typedef struct {
+  HashEntry *buckets;
+  int capacity;
+  int used;
+} HashMap;
+
+void *hashmap_get(HashMap *map, char *key);
+void *hashmap_get2(HashMap *map, char *key, int keylen);
+void hashmap_put(HashMap *map, char *key, void *val);
+void hashmap_put2(HashMap *map, char *key, int keylen, void *val);
+void hashmap_delete(HashMap *map, char *key);
+void hashmap_delete2(HashMap *map, char *key, int keylen);
+// Iterate: for (int i = 0; i < map->capacity; i++) if (hashmap_slot_used(map, i)) ...
+bool hashmap_slot_used(HashMap *map, int i);
+
+// Diagnostics. error* print "file:line:col: error: msg", the source line and
+// a caret, then exit(1). warn_tok prints a warning and continues.
+noreturn void error(char *fmt, ...) __attribute__((format(printf, 1, 2)));
+noreturn void error_at(char *loc, char *fmt, ...) __attribute__((format(printf, 2, 3)));
+noreturn void error_tok(Token *tok, char *fmt, ...) __attribute__((format(printf, 2, 3)));
+void warn_tok(Token *tok, char *fmt, ...) __attribute__((format(printf, 2, 3)));
+extern bool opt_quiet_warnings;   // -w
+
+//
+// target.c - description of the machine we generate code for
+//
+
+typedef enum { ARCH_X86_64, ARCH_ARM64 } Arch;
+typedef enum { OS_ANDROID, OS_LINUX } TargetOS;
+
+typedef struct {
+  Arch arch;
+  TargetOS os;
+  int api_level;            // Android API level (__ANDROID_API__); 0 on Linux
+  char *triple;             // e.g. "aarch64-linux-android24"
+  bool char_is_unsigned;    // true on aarch64
+  int long_double_size;     // 16 everywhere we support
+  bool long_double_is_quad; // IEEE binary128 (Android, aarch64 Linux); false = x87 80-bit (x86_64 Linux)
+  bool pic;                 // generate position-independent code (always true for Android)
+} Target;
+
+extern Target target;   // the single global target, set by the driver before anything else
+// Parse "aarch64-linux-android24", "x86_64-linux-android", "aarch64-linux-gnu",
+// "x86_64-pc-linux-gnu", "arm64", "x86_64"... Returns false if unknown.
+bool target_parse(char *triple, Target *out);
+void target_set_host_default(Target *out);  // the machine andoc itself runs on
+
+//
+// tokenize.c
+//
+
+typedef enum {
+  TK_IDENT,   // identifiers
+  TK_PUNCT,   // punctuators
+  TK_KEYWORD, // keywords
+  TK_STR,     // string literals
+  TK_NUM,     // numeric literals (after convert_pp_tokens)
+  TK_PP_NUM,  // preprocessing numbers
+  TK_EOF,     // end of file
+} TokenKind;
+
+struct File {
+  char *name;
+  int file_no;
+  char *contents;   // NUL-terminated, newline-terminated, line continuations already removed
+  // For #line
+  char *display_name;
+  int line_delta;
+};
+
+struct Token {
+  TokenKind kind;
+  Token *next;
+  int64_t val;      // TK_NUM integer value
+  long double fval; // TK_NUM floating value
+  char *loc;        // points into File.contents
+  int len;
+  Type *ty;         // TK_NUM / TK_STR type
+  char *str;        // TK_STR contents, already decoded, with terminating NUL(s)
+
+  File *file;
+  char *filename;   // display name (honours #line)
+  int line_no;
+  int line_delta;
+  bool at_bol;      // first token on its line
+  bool has_space;   // preceded by whitespace
+  Hideset *hideset; // for macro expansion
+  Token *origin;    // if expanded from a macro, the original token
+};
+
+bool equal(Token *tok, char *op);           // tok's text == op
+Token *skip(Token *tok, char *op);          // error unless equal(tok, op)
+bool consume(Token **rest, Token *tok, char *str);
+void convert_pp_tokens(Token *tok);         // TK_PP_NUM -> TK_NUM, idents -> keywords
+File **get_input_files(void);
+File *new_file(char *name, int file_no, char *contents);
+Token *tokenize_string_literal(Token *tok, Type *basety);
+Token *tokenize(File *file);
+Token *tokenize_file(char *filename);       // NULL if the file can't be read
+Token *tokenize_buffer(char *name, char *contents); // contents need not end in '\n'
+
+#define unreachable() error("internal error at %s:%d", __FILE__, __LINE__)
+
+//
+// preprocess.c
+//
+
+extern StringArray include_paths;        // -I, then system dirs, searched by <...>
+extern StringArray quote_include_paths;  // -iquote dirs, searched first by "..."
+extern StringArray system_include_paths; // -isystem / -idirafter, searched after -I
+extern StringArray included_files;       // every file opened, for -M/-MD output
+
+void init_macros(void);                  // predefined macros for `target`
+void define_macro(char *name, char *buf);// buf is the replacement text
+void undef_macro(char *name);
+Token *preprocess(Token *tok);           // runs the preprocessor, then convert_pp_tokens
+// Write the preprocessed token stream as text (-E), with line markers.
+void print_tokens(FILE *out, Token *tok);
+
+//
+// parse.c
+//
+
+// Variable or function
+struct Obj {
+  Obj *next;
+  char *name;      // C name
+  char *asm_name;  // symbol name from `__asm__("x")` labels, or NULL (use name)
+  Type *ty;
+  Token *tok;      // representative token
+  bool is_local;   // local or global/function
+  int align;       // alignment
+
+  // Local variable
+  int offset;      // frame offset; codegen assigns it (parser leaves 0)
+
+  // Global variable or function
+  bool is_function;
+  bool is_definition;
+  bool is_static;
+  bool is_extern;
+  bool is_weak;        // __attribute__((weak)) or #pragma weak
+  bool is_hidden;      // visibility("hidden"/"internal") or -fvisibility=hidden default
+  bool is_protected;   // visibility("protected")
+  char *section;       // __attribute__((section("name"))), or NULL
+  char *alias_target;  // __attribute__((alias("sym"))), or NULL
+  bool is_used_attr;   // __attribute__((used)): always emit
+
+  // Global variable
+  bool is_tentative;
+  bool is_tls;         // _Thread_local / __thread
+  bool is_common;      // tentative definition with -fcommon (default: off)
+  char *init_data;     // initial bytes (ty->size of them), NULL = zero-filled (.bss)
+  Relocation *rel;     // pointers inside init_data
+
+  // Function
+  bool is_inline;
+  bool is_noreturn;
+  bool is_variadic_def; // defined with ...
+  Obj *params;         // in declaration order
+  Node *body;
+  Obj *locals;         // all locals including params (parser order; params first is not guaranteed)
+  Obj *va_area;        // NULL; backends allocate their own register save area
+  Obj *alloca_bottom;  // NULL unless the function calls alloca or has a VLA
+  int stack_size;      // set by codegen
+  int constructor_prio; // >0: __attribute__((constructor[(prio)])) ; 65535 when no prio given
+  int destructor_prio;  // likewise for destructor
+
+  // Static inline function liveness: emit a function only if it is live.
+  bool is_live;
+  bool is_root;        // non-static, or address taken from a live root, or used attribute
+  StringArray refs;    // names of functions/globals this function references
+};
+
+// Global variable can be initialized either by a constant expression
+// or a pointer to another global variable plus an addend. This struct
+// represents the latter.
+struct Relocation {
+  Relocation *next;
+  int offset;      // byte offset inside init_data
+  char **label;    // points at the target Obj's name (resolve with asm_name rules)
+  long addend;
+};
+
+typedef enum {
+  ND_NULL_EXPR, // Do nothing
+  ND_ADD,       // +
+  ND_SUB,       // -
+  ND_MUL,       // *
+  ND_DIV,       // /
+  ND_NEG,       // unary -
+  ND_MOD,       // %
+  ND_BITAND,    // &
+  ND_BITOR,     // |
+  ND_BITXOR,    // ^
+  ND_SHL,       // <<
+  ND_SHR,       // >> (arithmetic if lhs signed, logical otherwise)
+  ND_EQ,        // ==
+  ND_NE,        // !=
+  ND_LT,        // <
+  ND_LE,        // <=
+  ND_ASSIGN,    // =
+  ND_COND,      // ?:
+  ND_COMMA,     // ,
+  ND_MEMBER,    // . (struct member access)
+  ND_ADDR,      // unary &
+  ND_DEREF,     // unary *
+  ND_NOT,       // !
+  ND_BITNOT,    // ~
+  ND_LOGAND,    // &&
+  ND_LOGOR,     // ||
+  ND_RETURN,    // "return"
+  ND_IF,        // "if"
+  ND_FOR,       // "for" or "while"
+  ND_DO,        // "do"
+  ND_SWITCH,    // "switch"
+  ND_CASE,      // "case"
+  ND_BLOCK,     // { ... }
+  ND_GOTO,      // "goto"
+  ND_GOTO_EXPR, // "goto *expr" (computed goto)
+  ND_LABEL,     // Labeled statement
+  ND_LABEL_VAL, // &&label (labels-as-values)
+  ND_FUNCALL,   // Function call
+  ND_EXPR_STMT, // Expression statement
+  ND_STMT_EXPR, // GNU statement expression ({ ... })
+  ND_VAR,       // Variable
+  ND_VLA_PTR,   // VLA designator
+  ND_NUM,       // Integer or floating constant
+  ND_CAST,      // Type cast
+  ND_MEMZERO,   // Zero-clear a stack variable
+  ND_ASM,       // Inline assembly (see Node.asm_*)
+  ND_CAS,       // __atomic_compare_exchange / __sync_bool_compare_and_swap
+  ND_EXCH,      // __atomic_exchange
+  ND_ATOMIC_RMW,// __atomic_fetch_op / __atomic_op_fetch / __sync_* (see Node.atomic_op)
+  ND_ATOMIC_LOAD,  // __atomic_load_n(lhs ptr)
+  ND_ATOMIC_STORE, // __atomic_store_n(lhs ptr, rhs val)
+  ND_FENCE,     // __atomic_thread_fence / __sync_synchronize
+  ND_VA_START,  // va_start(lhs ap)   lhs: pointer to va_list object
+  ND_VA_ARG,    // va_arg(lhs ap, ty) lhs: pointer to va_list; node->ty is the arg type;
+                //   value is a pointer to the argument (type pointer_to(ty)); the parser
+                //   wraps it in ND_DEREF
+  ND_VA_COPY,   // va_copy(lhs dst, rhs src) both pointers to va_list objects
+  ND_ALLOCA,    // __builtin_alloca(lhs size) -> void*
+  ND_BUILTIN,   // other builtins, see BuiltinKind; operands in args/lhs/rhs
+} NodeKind;
+
+typedef enum {
+  BI_TRAP,          // __builtin_trap / __builtin_unreachable (emits a trap instruction)
+  BI_CLZ,           // __builtin_clz/clzl/clzll (lhs; node->ty int; operand size from lhs->ty)
+  BI_CTZ,
+  BI_POPCOUNT,
+  BI_FFS,           // ffs semantics: 1 + index of lowest set bit, 0 if none
+  BI_PARITY,
+  BI_BSWAP16, BI_BSWAP32, BI_BSWAP64,
+  BI_CLRSB,
+  BI_FRAME_ADDRESS, // __builtin_frame_address(0)
+  BI_RETURN_ADDRESS,// __builtin_return_address(0)
+  BI_ADD_OVERFLOW,  // __builtin_{add,sub,mul}_overflow(lhs a, rhs b, cond=ptr): result bool
+  BI_SUB_OVERFLOW,
+  BI_MUL_OVERFLOW,
+  BI_PREFETCH,      // no-op (operands still evaluated)
+  BI_SETJMP,        // reserved
+} BuiltinKind;
+
+typedef enum { AT_ADD, AT_SUB, AT_AND, AT_OR, AT_XOR, AT_NAND } AtomicOp;
+
+// AST node
+struct Node {
+  NodeKind kind;
+  Node *next;    // Next node (statement lists, argument lists)
+  Type *ty;      // Type, e.g. int or pointer to int
+  Token *tok;    // Representative token
+
+  Node *lhs;
+  Node *rhs;
+
+  // "if" or "for" statement
+  Node *cond;
+  Node *then;
+  Node *els;
+  Node *init;
+  Node *inc;
+
+  // "break" and "continue" labels
+  char *brk_label;
+  char *cont_label;
+
+  // Block or statement expression
+  Node *body;
+
+  // Struct member access
+  Member *member;
+
+  // Function call
+  Type *func_ty;
+  Node *args;       // argument expressions, already converted to parameter types
+  bool pass_by_stack;  // unused by the parser; backends may use it
+  Obj *ret_buffer;  // local temp for struct/union return values (any size)
+
+  // Goto or labeled statement, or labels-as-values
+  char *label;
+  char *unique_label;
+  Node *goto_next;
+
+  // Switch
+  Node *case_next;
+  Node *default_case;
+
+  // Case
+  long begin;
+  long end;   // case ranges (GNU "case 1 ... 5"); begin == end for plain cases
+
+  // "asm" statement. Only operand-free asm and the forms below are supported:
+  // asm_str is the template; outputs/inputs are kept for backends that grow
+  // operand support. Empty templates (memory barriers) must compile to nothing.
+  char *asm_str;
+  Node *asm_outputs;   // list of ND_ADDR-of-lvalue nodes (via next)
+  Node *asm_inputs;    // list of value nodes (via next)
+  StringArray asm_output_constraints;
+  StringArray asm_input_constraints;
+  StringArray asm_clobbers;
+  bool asm_volatile;
+
+  // Atomic operation
+  Node *cas_addr;
+  Node *cas_old;   // pointer to expected value (written back on failure)
+  Node *cas_new;
+  AtomicOp atomic_op;
+  bool atomic_fetch_first; // true: __atomic_fetch_add (returns old); false: __atomic_add_fetch (returns new)
+
+  // Builtins
+  BuiltinKind builtin;
+
+  // Variable
+  Obj *var;
+
+  // Numeric literal
+  int64_t val;
+  long double fval;
+};
+
+Node *new_cast(Node *expr, Type *ty);
+int64_t const_expr(Token **rest, Token *tok);
+Obj *parse(Token *tok);   // returns the list of globals and functions
+// Look up a global by C name after parse() (used by codegen for refs).
+Obj *find_global(char *name);
+extern bool opt_fcommon;          // -fcommon
+extern bool opt_visibility_hidden;// -fvisibility=hidden
+
+//
+// type.c
+//
+
+typedef enum {
+  TY_VOID,
+  TY_BOOL,
+  TY_CHAR,
+  TY_SHORT,
+  TY_INT,
+  TY_LONG,
+  TY_LLONG,   // same size as long (LP64) but a distinct type for _Generic
+  TY_INT128,  // __int128 (reserved; not yet supported by backends)
+  TY_FLOAT,
+  TY_DOUBLE,
+  TY_LDOUBLE,
+  TY_ENUM,
+  TY_PTR,
+  TY_FUNC,
+  TY_ARRAY,
+  TY_VLA,     // variable-length array
+  TY_STRUCT,
+  TY_UNION,
+} TypeKind;
+
+struct Type {
+  TypeKind kind;
+  int size;           // sizeof() value
+  int align;          // alignment
+  bool is_unsigned;   // unsigned or signed
+  bool is_atomic;     // true if _Atomic
+  bool is_const;
+  bool is_volatile;
+  Type *origin;       // for type compatibility check
+
+  // Pointer-to or array-of type. We intentionally use the same member
+  // to represent pointer/array duality in C.
+  Type *base;
+
+  // Declaration
+  Token *name;
+  Token *name_pos;
+
+  // Array
+  int array_len;
+
+  // Variable-length array
+  Node *vla_len;   // # of elements
+  Obj *vla_size;   // sizeof() value
+
+  // Struct
+  Member *members;
+  bool is_flexible;
+  bool is_packed;
+
+  // Function type
+  Type *return_ty;
+  Type *params;      // linked via next
+  bool is_variadic;
+  bool is_oldstyle;  // K&R "int f()" declaration: unknown parameters
+  Type *next;
+};
+
+// Struct member
+struct Member {
+  Member *next;
+  Type *ty;
+  Token *tok; // for error message
+  Token *name;
+  int idx;
+  int align;
+  int offset;
+
+  // Bitfield
+  bool is_bitfield;
+  int bit_offset;  // bit offset inside the storage unit starting at `offset`
+  int bit_width;
+};
+
+extern Type *ty_void;
+extern Type *ty_bool;
+
+extern Type *ty_char;     // plain char: signedness follows target.char_is_unsigned
+extern Type *ty_schar;
+extern Type *ty_short;
+extern Type *ty_int;
+extern Type *ty_long;
+extern Type *ty_llong;
+
+extern Type *ty_uchar;
+extern Type *ty_ushort;
+extern Type *ty_uint;
+extern Type *ty_ulong;
+extern Type *ty_ullong;
+
+extern Type *ty_float;
+extern Type *ty_double;
+extern Type *ty_ldouble;
+
+void init_types(void);   // must run after `target` is set (char signedness)
+bool is_integer(Type *ty);
+bool is_flonum(Type *ty);
+bool is_numeric(Type *ty);
+bool is_compatible(Type *t1, Type *t2);
+bool is_struct_or_union(Type *ty);
+Type *copy_type(Type *ty);
+Type *pointer_to(Type *base);
+Type *func_type(Type *return_ty);
+Type *array_of(Type *base, int size);
+Type *vla_of(Type *base, Node *expr);
+Type *enum_type(void);
+Type *struct_type(void);
+Type *va_list_type(void);  // target-specific __builtin_va_list
+void add_type(Node *node);
+
+//
+// obj.c - in-memory object file (the codegen output and linker input)
+//
+
+// ELF machine and relocation constants (values from the ELF specs).
+#define EM_X86_64 62
+#define EM_AARCH64 183
+
+// x86_64 relocations
+#define R_X86_64_NONE 0
+#define R_X86_64_64 1
+#define R_X86_64_PC32 2
+#define R_X86_64_GOT32 3
+#define R_X86_64_PLT32 4
+#define R_X86_64_COPY 5
+#define R_X86_64_GLOB_DAT 6
+#define R_X86_64_JUMP_SLOT 7
+#define R_X86_64_RELATIVE 8
+#define R_X86_64_GOTPCREL 9
+#define R_X86_64_32 10
+#define R_X86_64_32S 11
+#define R_X86_64_16 12
+#define R_X86_64_PC16 13
+#define R_X86_64_8 14
+#define R_X86_64_PC8 15
+#define R_X86_64_DTPMOD64 16
+#define R_X86_64_DTPOFF64 17
+#define R_X86_64_TPOFF64 18
+#define R_X86_64_TLSGD 19
+#define R_X86_64_TLSLD 20
+#define R_X86_64_DTPOFF32 21
+#define R_X86_64_GOTTPOFF 22
+#define R_X86_64_TPOFF32 23
+#define R_X86_64_PC64 24
+#define R_X86_64_GOTOFF64 25
+#define R_X86_64_GOTPC32 26
+#define R_X86_64_SIZE32 32
+#define R_X86_64_SIZE64 33
+#define R_X86_64_GOTPC32_TLSDESC 34
+#define R_X86_64_TLSDESC_CALL 35
+#define R_X86_64_TLSDESC 36
+#define R_X86_64_IRELATIVE 37
+#define R_X86_64_GOTPCRELX 41
+#define R_X86_64_REX_GOTPCRELX 42
+
+// aarch64 relocations
+#define R_AARCH64_NONE 0
+#define R_AARCH64_ABS64 257
+#define R_AARCH64_ABS32 258
+#define R_AARCH64_ABS16 259
+#define R_AARCH64_PREL64 260
+#define R_AARCH64_PREL32 261
+#define R_AARCH64_PREL16 262
+#define R_AARCH64_ADR_PREL_PG_HI21 275
+#define R_AARCH64_ADD_ABS_LO12_NC 277
+#define R_AARCH64_LDST8_ABS_LO12_NC 278
+#define R_AARCH64_CONDBR19 280
+#define R_AARCH64_JUMP26 282
+#define R_AARCH64_CALL26 283
+#define R_AARCH64_LDST16_ABS_LO12_NC 284
+#define R_AARCH64_LDST32_ABS_LO12_NC 285
+#define R_AARCH64_LDST64_ABS_LO12_NC 286
+#define R_AARCH64_LDST128_ABS_LO12_NC 299
+#define R_AARCH64_ADR_GOT_PAGE 311
+#define R_AARCH64_LD64_GOT_LO12_NC 312
+#define R_AARCH64_TLSDESC_ADR_PAGE21 562
+#define R_AARCH64_TLSDESC_LD64_LO12 563
+#define R_AARCH64_TLSDESC_ADD_LO12 564
+#define R_AARCH64_TLSDESC_CALL 569
+#define R_AARCH64_COPY 1024
+#define R_AARCH64_GLOB_DAT 1025
+#define R_AARCH64_JUMP_SLOT 1026
+#define R_AARCH64_RELATIVE 1027
+#define R_AARCH64_TLS_DTPMOD64 1028
+#define R_AARCH64_TLS_DTPREL64 1029
+#define R_AARCH64_TLS_TPREL64 1030
+#define R_AARCH64_TLSDESC 1031
+#define R_AARCH64_IRELATIVE 1032
+
+typedef enum { SEC_PROGBITS, SEC_NOBITS, SEC_INIT_ARRAY, SEC_FINI_ARRAY, SEC_NOTE } SecKind;
+
+// Section flags (same values as ELF SHF_*)
+#define SECF_WRITE 0x1
+#define SECF_ALLOC 0x2
+#define SECF_EXEC 0x4
+#define SECF_MERGE 0x10
+#define SECF_STRINGS 0x20
+#define SECF_TLS 0x400
+
+typedef struct ObjSection ObjSection;
+typedef struct ObjSymbol ObjSymbol;
+typedef struct ObjReloc ObjReloc;
+
+struct ObjReloc {
+  uint64_t offset;   // in the section
+  int type;          // R_X86_64_* or R_AARCH64_*
+  ObjSymbol *sym;
+  int64_t addend;    // explicit addend (we always use RELA)
+};
+
+struct ObjSection {
+  char *name;        // ".text", ".data", ".bss", ".rodata", ".init_array", ".tdata", ".tbss", ...
+  SecKind kind;
+  uint64_t flags;    // SECF_*
+  uint64_t align;
+  ByteBuf data;      // contents (empty for SEC_NOBITS)
+  uint64_t size;     // for SEC_NOBITS; for others equals data.len (kept in sync by obj_*)
+  uint64_t entsize;
+  ObjReloc *relocs;
+  int nrelocs, cap_relocs;
+  int index;         // assigned by elf_write / linker
+  void *link_data;   // linker scratch
+};
+
+typedef enum { SB_LOCAL, SB_GLOBAL, SB_WEAK } SymBind;
+typedef enum { ST_NOTYPE, ST_OBJECT, ST_FUNC, ST_SECTION, ST_FILE, ST_TLS } SymType;
+typedef enum { SV_DEFAULT, SV_INTERNAL, SV_HIDDEN, SV_PROTECTED } SymVis;
+
+struct ObjSymbol {
+  char *name;
+  ObjSection *sec;   // NULL = undefined (or absolute/common, see below)
+  uint64_t value;    // offset inside sec
+  uint64_t size;
+  SymBind bind;
+  SymType type;
+  SymVis vis;
+  bool is_common;    // value = alignment, size = size (SHN_COMMON)
+  bool is_abs;       // SHN_ABS
+  int index;         // assigned by elf_write / linker
+  void *link_data;   // linker scratch
+};
+
+typedef struct {
+  int machine;       // EM_X86_64 or EM_AARCH64
+  char *name;        // file name for diagnostics
+  ObjSection **secs; int nsecs, cap_secs;
+  ObjSymbol **syms;  int nsyms, cap_syms;
+  HashMap symtab;    // name -> ObjSymbol* for non-local symbols
+} ObjFile;
+
+ObjFile *obj_new(int machine, char *name);
+// Returns the section with this name, creating it with the given kind/flags/align.
+ObjSection *obj_section(ObjFile *o, char *name, SecKind kind, uint64_t flags, uint64_t align);
+// Get or create a non-local symbol by name (created as undefined global NOTYPE).
+ObjSymbol *obj_symbol(ObjFile *o, char *name);
+// Create a local symbol (never merged by name).
+ObjSymbol *obj_local_symbol(ObjFile *o, char *name, ObjSection *sec, uint64_t value);
+// Define sym at the current end of sec (or at `value`).
+void obj_define(ObjSymbol *sym, ObjSection *sec, uint64_t value, uint64_t size, SymType type);
+void obj_reloc(ObjSection *sec, uint64_t offset, int type, ObjSymbol *sym, int64_t addend);
+uint64_t obj_sec_size(ObjSection *sec);
+void obj_sec_reserve_bss(ObjSection *sec, uint64_t size, uint64_t align); // grow a NOBITS section
+
+//
+// codegen_*.c
+//
+
+// Generate machine code for every live function and every global in `prog`
+// into `out` (which must use the target's machine). Symbol names use
+// Obj.asm_name when set. Both backends must follow the platform C ABI
+// (SysV AMD64 psABI; AAPCS64) so code mixes with clang/gcc-built libraries.
+void codegen_x86_64(Obj *prog, ObjFile *out);
+void codegen_arm64(Obj *prog, ObjFile *out);
+void codegen(Obj *prog, ObjFile *out);   // dispatches on target.arch (in codegen_common.c)
+// Helpers shared by both backends (codegen_common.c)
+char *obj_symbol_name(Obj *var);              // asm_name or name
+void emit_global_data(Obj *prog, ObjFile *out); // .data/.bss/.rodata/.tdata + data relocs
+int data_reloc_type(void);                     // R_X86_64_64 or R_AARCH64_ABS64
+
+//
+// elf_write.c / elf_read.c
+//
+
+void elf_write_object(ObjFile *o, char *path);   // writes ET_REL; "-" = stdout
+// Read a relocatable ELF file. Returns NULL (with a message on stderr) on failure.
+ObjFile *elf_read_object(char *name, uint8_t *data, size_t len);
+
+typedef struct {
+  char *name;      // member name
+  uint8_t *data;
+  size_t len;
+} ArchiveMember;
+
+// Read a System V / GNU "ar" archive. Returns the number of members.
+int ar_read(uint8_t *data, size_t len, ArchiveMember **members);
+// Write an archive with a GNU symbol index for the ELF members.
+void ar_write(char *path, ArchiveMember *members, int n);
+
+typedef struct {
+  char *path;
+  char *soname;        // DT_SONAME, or basename of path
+  StringArray defined; // dynamic symbols this shared library defines
+} SharedLib;
+
+// Read an ELF shared object's dynamic symbol table. NULL if not an ELF .so.
+SharedLib *elf_read_shared(char *path, uint8_t *data, size_t len);
+
+//
+// link.c
+//
+
+typedef struct {
+  bool shared;           // -shared (otherwise a PIE executable)
+  char *output;          // -o
+  char *soname;          // -soname / -h
+  char *entry;           // -e, default "_start" for executables
+  StringArray inputs;    // .o/.a/.so files and -lfoo entries in command-line order ("-lfoo")
+  StringArray lib_paths; // -L
+  StringArray rpaths;    // -rpath (DT_RUNPATH)
+  bool bsymbolic;        // -Bsymbolic
+  bool allow_undefined;  // shared libs: undefined symbols are resolved at load time (default)
+  bool no_undefined;     // -z defs / --no-undefined
+  bool as_needed;        // --as-needed (drop DT_NEEDED for unused libs)
+  bool export_dynamic;   // -E / --export-dynamic
+  bool strip_all;        // -s
+  char *version_script;  // --version-script: only local:/global: lists are honoured
+  char *dynamic_linker;  // -dynamic-linker (executables)
+  uint64_t page_size;    // max page size; default 0x10000 (64 KiB, safe for 16 KiB-page Android)
+} LinkOptions;
+
+// Link; returns 0 on success. Diagnostics go to stderr.
+int link_main(LinkOptions *opts);
+
+//
+// main.c
+//
+
+extern char *base_file;        // the .c file currently being compiled
+extern char *andoc_resource_dir; // directory holding andoc's own include/ and lib/
+
+#endif
