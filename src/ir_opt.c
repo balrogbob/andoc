@@ -2492,6 +2492,10 @@ void ir_optimize(IrFunc *f, int level) {
   // Last: the loop shape the emitters see (one conditional branch per
   // iteration). Nothing after this relies on the natural loops.
   loop_rotate(f);
+  // Loop vectorizer (ir_vec.c): after rotation, so each innermost loop is one
+  // block. Does nothing unless ANDOC_IR_VEC is set.
+  if (level >= 2)
+    ir_vectorize(f, level);
 }
 
 static void opt_rounds(IrFunc *f) {
