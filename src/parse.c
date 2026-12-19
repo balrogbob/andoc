@@ -134,12 +134,6 @@ static bool is_i128(Type *ty) {
   return ty && ty->kind == TY_INT128;
 }
 
-// __int128 values can be declared, sized and aligned, but not yet computed
-// with, converted or assigned.
-static void reject_i128_value(Token *tok) {
-  error_tok(tok, "arithmetic on __int128 is not supported yet");
-}
-
 static char *new_label(void) {
   return format(".L.%d", unique_counter++);
 }
@@ -223,8 +217,6 @@ static Node *new_unary_node(NodeKind kind, Node *lhs, Token *tok) {
   n->lhs = lhs;
   if (kind == ND_NEG || kind == ND_NOT || kind == ND_BITNOT) {
     add_type(lhs);
-    if (is_i128(lhs->ty))
-      reject_i128_value(tok);
   }
   add_type(n);
   return n;
@@ -240,8 +232,6 @@ static Node *new_binary(NodeKind kind, Node *lhs, Node *rhs, Token *tok) {
   case ND_EQ: case ND_NE: case ND_LT: case ND_LE: case ND_LOGAND: case ND_LOGOR:
     add_type(lhs);
     add_type(rhs);
-    if (is_i128(lhs->ty) || is_i128(rhs->ty))
-      reject_i128_value(tok);
     break;
   default:
     break;
@@ -345,9 +335,6 @@ Node *new_cast(Node *expr, Type *ty) {
   add_type(expr);
   if (expr->ty == ty)
     return expr;
-  if ((is_i128(expr->ty) || is_i128(ty)) &&
-      !(is_i128(expr->ty) && is_i128(ty) && expr->ty->is_unsigned == ty->is_unsigned))
-    reject_i128_value(expr->tok);
   Node *n = new_node(ND_CAST, expr->tok);
   n->lhs = expr;
   n->ty = ty;
@@ -1605,6 +1592,8 @@ static long double eval_fp(Node *node) {
   case ND_CAST: {
     Type *src = node->lhs->ty;
     long double x;
+    if (is_i128(src))
+      error_tok(node->tok, "__int128 to floating-point conversion is not supported in constant expressions yet");
     if (is_flonum(src))
       x = eval_fp(node->lhs);
     else if (src->is_unsigned)
@@ -1662,6 +1651,23 @@ static int64_t eval_addr(Node *node, char ***label) {
 // is the addend.
 static int64_t eval_rel(Node *node, char ***label) {
   Type *ty = node->ty;
+  // eval_rel works on 64-bit values, so arithmetic and comparisons on
+  // __int128 are not folded (refused) rather than computed wrongly. Literals,
+  // conversions and conditionals of __int128 are: their value is a 64-bit one
+  // (write_scalar supplies the high half).
+  if (is_i128(ty)) {
+    switch (node->kind) {
+    case ND_NEG: case ND_BITNOT: case ND_ADD: case ND_SUB: case ND_MUL:
+    case ND_DIV: case ND_MOD: case ND_BITAND: case ND_BITOR: case ND_BITXOR:
+    case ND_SHL: case ND_SHR:
+      error_tok(node->tok, "__int128 arithmetic is not supported in constant expressions yet");
+    default:
+      break;
+    }
+  }
+  if ((node->kind == ND_EQ || node->kind == ND_NE || node->kind == ND_LT || node->kind == ND_LE) &&
+      is_i128(node->lhs->ty))
+    error_tok(node->tok, "__int128 comparison is not supported in constant expressions yet");
   if ((node->kind == ND_EQ || node->kind == ND_NE || node->kind == ND_LT || node->kind == ND_LE) &&
       is_flonum(node->lhs->ty)) {
     long double a = eval_fp(node->lhs), b = eval_fp(node->rhs);
@@ -1873,8 +1879,6 @@ static void check_constexpr_init(Node *e, Type *ty, Token *tok) {
   }
   if (!is_integer(ty))
     return;
-  if (is_i128(ty) || is_i128(e->ty))
-    reject_i128_value(tok);
   if (ty->kind == TY_BOOL) {
     bool ok;
     if (is_flonum(e->ty)) {
@@ -2370,6 +2374,29 @@ static void ldouble_target_bytes(long double v, uint8_t out[16]) {
   memcpy(out + 8, &se, 2);
 }
 
+// Whether the high 64 bits of an __int128 expression are all ones. eval_rel
+// gives only the low 64 bits, so the sign comes from the type each value was
+// converted from (C11 6.3.1.3): a signed source sign-extends, unsigned zeroes.
+static bool i128_high_ones(Node *e) {
+  switch (e->kind) {
+  case ND_CAST: {
+    Node *s = e->lhs;
+    if (is_i128(s->ty))
+      return i128_high_ones(s);
+    if (is_flonum(s->ty))
+      return eval_fp(s) < 0;
+    return !s->ty->is_unsigned && eval_rel(s, NULL) < 0;
+  }
+  case ND_COND:
+    return eval_rel(e->cond, NULL) ? i128_high_ones(e->then) : i128_high_ones(e->els);
+  case ND_COMMA:
+    eval_rel(e->lhs, NULL);
+    return i128_high_ones(e->rhs);
+  default:
+    return !e->ty->is_unsigned && eval_rel(e, NULL) < 0;
+  }
+}
+
 static void write_scalar(Node *expr, Type *ty, int64_t off) {
   if (is_flonum(ty)) {
     long double v = eval_fp(new_cast(expr, ty));
@@ -2389,7 +2416,8 @@ static void write_scalar(Node *expr, Type *ty, int64_t off) {
   }
 
   char **label = NULL;
-  int64_t v = eval_rel(new_cast(expr, ty), &label);
+  Node *cv = new_cast(expr, ty);
+  int64_t v = eval_rel(cv, &label);
   if (label) {
     Relocation *r = xcalloc(1, sizeof(Relocation));
     r->offset = (int)off;
@@ -2401,6 +2429,11 @@ static void write_scalar(Node *expr, Type *ty, int64_t off) {
   }
   for (int i = 0; i < ty->size && i < 8; i++)
     gbuf[off + i] = (char)(v >> (8 * i));
+  if (is_i128(ty)) {
+    char hi = i128_high_ones(cv) ? (char)0xff : 0;
+    for (int i = 8; i < ty->size; i++)
+      gbuf[off + i] = hi;
+  }
 }
 
 static void write_init(Initializer *init, int64_t off) {
@@ -2642,8 +2675,6 @@ static void check_assignable(Node *lhs, Token *tok) {
 
 static Node *assign_to(Node *lhs, Node *rhs, Token *tok) {
   add_type(lhs);
-  if (is_i128(lhs->ty))
-    reject_i128_value(tok);
   check_assignable(lhs, tok);
   add_type(rhs);
   if (is_struct_or_union(lhs->ty)) {

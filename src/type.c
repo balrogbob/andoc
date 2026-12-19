@@ -308,6 +308,8 @@ static int int_rank(Type *ty) {
     return 4;
   case TY_LLONG:
     return 5;
+  case TY_INT128:
+    return 6;
   default:
     return 3;
   }
@@ -319,6 +321,7 @@ static Type *integer_of(int rank, bool is_unsigned) {
   case 2: return is_unsigned ? ty_ushort : ty_short;
   case 3: return is_unsigned ? ty_uint : ty_int;
   case 4: return is_unsigned ? ty_ulong : ty_long;
+  case 6: return is_unsigned ? ty_uint128 : ty_int128;
   default: return is_unsigned ? ty_ullong : ty_llong;
   }
 }

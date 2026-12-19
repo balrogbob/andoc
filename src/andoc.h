@@ -501,7 +501,7 @@ typedef enum {
   TY_INT,
   TY_LONG,
   TY_LLONG,   // same size as long (LP64) but a distinct type for _Generic
-  TY_INT128,  // __int128 (reserved; not yet supported by backends)
+  TY_INT128,  // __int128 (supported by the frontend; backend codegen in progress)
   TY_FLOAT,
   TY_DOUBLE,
   TY_LDOUBLE,
