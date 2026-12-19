@@ -58,7 +58,8 @@ IrInst *ir_append(IrBlock *b, IrOp op) {
 }
 
 bool ir_is_terminator(IrOp op) {
-  return op == IR_JMP || op == IR_BR || op == IR_CBR || op == IR_RET || op == IR_UNREACHABLE;
+  return op == IR_JMP || op == IR_BR || op == IR_CBR || op == IR_RET || op == IR_UNREACHABLE ||
+         op == IR_TRAP;
 }
 
 IrOperand ir_vreg_op(IrFunc *f, int vreg) {
@@ -187,7 +188,8 @@ static const char *op_names[IR_NUM_OPS] = {
   [IR_LOAD] = "load", [IR_STORE] = "store", [IR_ADDR] = "addr",
   [IR_COPY] = "copy", [IR_ZERO] = "zero", [IR_CALL] = "call", [IR_PARAM] = "param",
   [IR_JMP] = "jmp", [IR_BR] = "br", [IR_CBR] = "cbr", [IR_RET] = "ret",
-  [IR_UNREACHABLE] = "unreachable",
+  [IR_UNREACHABLE] = "unreachable", [IR_TRAP] = "trap",
+  [IR_CLZ] = "clz", [IR_CTZ] = "ctz", [IR_POPCNT] = "popcnt", [IR_BSWAP] = "bswap",
 };
 
 static const char *cond_names[] = {
@@ -392,7 +394,9 @@ void ir_verify(IrFunc *f, const char *when) {
         check_operand(b, k, &in->a, in->type, false);
         check_operand(b, k, &in->b, in->type, true);
         break;
-      case IR_NEG: case IR_NOT:
+      case IR_NEG: case IR_NOT: case IR_CLZ: case IR_CTZ: case IR_POPCNT: case IR_BSWAP:
+        if (irt_is_fp(in->type))
+          vfail(b, k, "integer op with fp type");
         check_operand(b, k, &in->a, in->type, false);
         break;
       case IR_FADD: case IR_FSUB: case IR_FMUL: case IR_FDIV:

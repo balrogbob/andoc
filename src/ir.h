@@ -19,7 +19,7 @@
 // The IR is NOT in SSA form. A virtual register (vreg) may be assigned in
 // several places (a promoted C local variable is one vreg). Control flow is
 // a list of basic blocks; each block ends in exactly one terminator
-// (IR_JMP, IR_BR, IR_CBR, IR_RET, IR_UNREACHABLE) and has no other control
+// (IR_JMP, IR_BR, IR_CBR, IR_RET, IR_UNREACHABLE, IR_TRAP) and has no other control
 // flow inside it. Calls are ordinary instructions.
 //
 // Value types. Every vreg has one of four types. 8- and 16-bit C values are
@@ -53,6 +53,11 @@ typedef enum {
   IR_AND, IR_OR, IR_XOR,
   IR_SHL, IR_SAR, IR_SHR,              // count is b mod width (C UB otherwise)
   IR_NEG, IR_NOT,                      // unary: dst = -a, dst = ~a
+
+  // Bit operations, dst/a of Inst.type (IRT_I32 or IRT_I64), unary.
+  // CLZ/CTZ of 0 are undefined (as for the C builtins); POPCNT counts set
+  // bits; BSWAP reverses the bytes of the whole I32/I64.
+  IR_CLZ, IR_CTZ, IR_POPCNT, IR_BSWAP,
 
   // Floating point, dst/a/b of Inst.type (IRT_F32 or IRT_F64).
   IR_FADD, IR_FSUB, IR_FMUL, IR_FDIV,
@@ -106,6 +111,9 @@ typedef enum {
   IR_CBR,            // if (a <cond> b) goto target[0] else target[1]
   IR_RET,            // return a (if Inst.has_a) / return
   IR_UNREACHABLE,    // __builtin_unreachable(); also after noreturn calls
+  IR_TRAP,           // __builtin_trap(): executes a trap instruction (ud2 / brk).
+                     // Unlike IR_UNREACHABLE it is reached at run time, so
+                     // passes must keep the paths that lead to it.
 
   IR_NUM_OPS
 } IrOp;
