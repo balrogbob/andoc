@@ -42,12 +42,14 @@
 // non-contiguous accesses, IV values used as data, temps live after the loop,
 // carried non-reduction values, a trip count that is not a single entry edge.
 //
-// Not done yet: outer-loop vectorization (matmul's j loop).
+// Outer-loop vectorization (ir_vectorize_outer, the j loop of a nest such as
+// matmul's, before IV strength reduction): see the comment above that function.
 //
 // On at -O2 and above; ANDOC_IR_VEC=0 turns it off (for bisecting).
 #include "ir.h"
 #include <stdlib.h>
 #include <string.h>
+#include <stdio.h>
 
 enum { CL_NONE, CL_IV, CL_CTR, CL_RED };
 
@@ -556,37 +558,40 @@ static int vdst(Ctx *c, int v) {
 // registers, and SSE2 must not get the operations it emulates badly.
 #define VEC_MAX_LIVE 10
 
-// Live V128 values across the body. A value defined in PRE, or read in VEC
-// before its first definition there (splats, reduction accumulators), is live
-// through the whole loop. Any other value is live from its definition to its
-// last use.
-static bool vec_pressure_ok(Ctx *c) {
-  IrBlock *vb = c->vec;
-  int nv = c->f->nvregs;
+// Live V128 values across a block sequence (in order). A value defined
+// before it is used in that sequence is live from its first definition to its
+// last use; a value read before any definition there (splats, reduction
+// accumulators, values live into the loop) is live through the whole loop.
+static bool vec_pressure_blocks(IrFunc *f, IrBlock **bl, int nbl) {
+  int nv = f->nvregs;
+  int total = 0;
+  for (int b = 0; b < nbl; b++)
+    total += bl[b]->ninsts;
   int *first = malloc(sizeof(int) * (nv + 1)), *last = malloc(sizeof(int) * (nv + 1));
   bool *whole = calloc(nv + 1, sizeof(bool));
-  int *diff = calloc(vb->ninsts + 2, sizeof(int));
+  int *diff = calloc(total + 2, sizeof(int));
   for (int v = 0; v < nv; v++)
     first[v] = last[v] = -1;
-  for (int k = 0; k < vb->ninsts; k++) {
-    IrInst *in = &vb->insts[k];
-    int **ptrs;
-    int n = uses_of(in, &ptrs);
-    for (int u = 0; u < n; u++) {
-      int v = *ptrs[u];
-      if (v < 0 || v >= nv || vt(c, v) != IRT_V128)
-        continue;
-      if (first[v] < 0)
-        whole[v] = true;
-      last[v] = k;
+  int k = 0;
+  for (int b = 0; b < nbl; b++)
+    for (int q = 0; q < bl[b]->ninsts; q++, k++) {
+      IrInst *in = &bl[b]->insts[q];
+      int **ptrs;
+      int n = uses_of(in, &ptrs);
+      for (int u = 0; u < n; u++) {
+        int v = *ptrs[u];
+        if (v < 0 || v >= nv || f->vregs[v].type != IRT_V128)
+          continue;
+        if (first[v] < 0)
+          whole[v] = true;
+        last[v] = k;
+      }
+      if (in->has_dst && in->dst < nv && f->vregs[in->dst].type == IRT_V128 && first[in->dst] < 0)
+        first[in->dst] = k;
     }
-    if (in->has_dst && in->dst < nv && vt(c, in->dst) == IRT_V128 && first[in->dst] < 0)
-      first[in->dst] = k;
-  }
-  // Values used but never defined in VEC are live-in (PRE) and whole-loop too.
   int nwhole = 0, peak = 0;
   for (int v = 0; v < nv; v++) {
-    if (vt(c, v) != IRT_V128)
+    if (f->vregs[v].type != IRT_V128)
       continue;
     if (whole[v] || (first[v] < 0 && last[v] >= 0)) {
       nwhole++;
@@ -599,8 +604,8 @@ static bool vec_pressure_ok(Ctx *c) {
     diff[e + 1]--;
   }
   int run = 0;
-  for (int k = 0; k < vb->ninsts; k++) {
-    run += diff[k];
+  for (int q = 0; q < total; q++) {
+    run += diff[q];
     if (run > peak)
       peak = run;
   }
@@ -611,22 +616,24 @@ static bool vec_pressure_ok(Ctx *c) {
   return nwhole + peak <= VEC_MAX_LIVE;
 }
 
-// SSE2 has no 64-bit arithmetic shift right (emulated in about 6
-// instructions), so such loops stay scalar on x86_64. The emulated I32
-// multiply (about 9 instructions for 4 lanes) still beats scalar imul once
-// the loads and stores are shared (measured: y[i] = x[i] * z[i] is 2x
-// faster vectorized), so it is allowed.
-static bool vec_cost_ok(Ctx *c) {
-  if (!vec_pressure_ok(c))
+// SSE2 has no 64-bit arithmetic shift right (about 6 instructions emulated),
+// so on x86_64 an I64 SAR in a vector body is refused.
+static bool vec_cost_blocks(IrFunc *f, IrBlock **bl, int nbl) {
+  if (!vec_pressure_blocks(f, bl, nbl))
     return false;
   if (target.arch != ARCH_X86_64)
     return true;
-  for (int k = 0; k < c->vec->ninsts; k++) {
-    IrInst *in = &c->vec->insts[k];
-    if (in->op == IR_VBIN && in->vop == IR_SAR && in->lane == IRT_I64)
-      return false;
-  }
+  for (int b = 0; b < nbl; b++)
+    for (int k = 0; k < bl[b]->ninsts; k++) {
+      IrInst *in = &bl[b]->insts[k];
+      if (in->op == IR_VBIN && in->vop == IR_SAR && in->lane == IRT_I64)
+        return false;
+    }
   return true;
+}
+
+static bool vec_cost_ok(Ctx *c) {
+  return vec_cost_blocks(c->f, &c->vec, 1);
 }
 
 // Emits the vector body into c->vec. false when some op cannot be translated.
@@ -1029,8 +1036,1253 @@ void ir_vectorize(IrFunc *f, int level) {
   ir_compute_cfg(f);
 }
 
+// ---------------------------------------------------------------------------
+// Outer-loop vectorization (ir_vectorize_outer).
+//
+// Input: the source-form IR (before IV strength reduction and loop rotation),
+// with the outer loop in top-test form:
+//   H:  cbr SLT(J, bound) -> E, X
+//   R:  the body: blocks from E up to the latch L; one inner loop (K) inside
+//   L:  J = J + 1; jmp H
+// Every address is an affine form in J, K and values outside R. An access is
+// contiguous in J when J's byte coefficient is the element size (VLOAD and
+// VSTORE); invariant when it is 0 (scalar load and splat). Scalars that do
+// not feed data stay scalar and are cloned as they are; data values become
+// V128 lanes over J, each lane running the source operations in source order,
+// so the result is exact without fast-math.
+//
+// Output (H's true edge goes to C1):
+//   C1:  nv = (bound - J) >> log2(lanes); cbr nv != 0 -> C2, E
+//   C2:  hulls of the accesses over the vector part of the nest (J range,
+//        K range, outside values; all known here); br (every store disjoint
+//        from every other access) -> PRE, E
+//   PRE: splats of invariant data; cnt = nv; jmp VE
+//   VE..VL: clones of R; L advances J by the lane count, cnt -= 1;
+//        cbr cnt != 0 -> VE, EX
+//   EX:  jmp H (the header test then runs the scalar remainder)
+// ---------------------------------------------------------------------------
+
+// Affine form: c0 + aJ*J + aK*(kv value or 1)*K + sum um*uv (exact integers;
+// signed overflow is undefined in C).
+typedef struct {
+  bool ok;
+  int64_t c0, aJ, aK;
+  int kv;                 // outside vreg multiplying the K coefficient, -1 none
+  int nu;
+  int uv[4];
+  int64_t um[4];
+} Form;
+
+static Form fconst(int64_t c) {
+  Form r;
+  memset(&r, 0, sizeof r);
+  r.ok = true;
+  r.c0 = c;
+  r.kv = -1;
+  return r;
+}
+
+static Form fbad(void) {
+  Form r = fconst(0);
+  r.ok = false;
+  return r;
+}
+
+static Form fvar(int v) {
+  Form r = fconst(0);
+  r.nu = 1;
+  r.uv[0] = v;
+  r.um[0] = 1;
+  return r;
+}
+
+// x += m * y. Fails when two different K multipliers would have to be mixed.
+static void fadd_into(Form *x, const Form *y, int64_t m) {
+  if (!x->ok || !y->ok) {
+    x->ok = false;
+    return;
+  }
+  x->c0 += m * y->c0;
+  x->aJ += m * y->aJ;
+  if (y->aK != 0) {
+    if (x->aK == 0) {
+      x->kv = y->kv;
+      x->aK = m * y->aK;
+    } else if (x->kv == y->kv) {
+      x->aK += m * y->aK;
+    } else {
+      x->ok = false;
+      return;
+    }
+  }
+  for (int t = 0; t < y->nu; t++) {
+    int q;
+    for (q = 0; q < x->nu; q++)
+      if (x->uv[q] == y->uv[t])
+        break;
+    if (q < x->nu) {
+      x->um[q] += m * y->um[t];
+    } else if (x->nu < 4) {
+      x->uv[x->nu] = y->uv[t];
+      x->um[x->nu] = m * y->um[t];
+      x->nu++;
+    } else {
+      x->ok = false;
+      return;
+    }
+  }
+}
+
+static Form fscale(const Form *x, int64_t s) {
+  Form r = *x;
+  r.c0 *= s;
+  r.aJ *= s;
+  r.aK *= s;
+  for (int t = 0; t < r.nu; t++)
+    r.um[t] *= s;
+  return r;
+}
+
+static bool fconst_p(const Form *x) { return x->ok && x->nu == 0 && x->aJ == 0 && x->aK == 0; }
+
+static bool single_u(const Form *x) {
+  return x->ok && x->nu == 1 && x->um[0] == 1 && x->c0 == 0 && x->aJ == 0 && x->aK == 0;
+}
+
+// u * y for a single outside value u: y must have no J and no outside term
+// (a product of two outside values is refused), and at most one K multiplier.
+static Form fmul_u(const Form *u, const Form *y) {
+  if (y->aJ != 0 || y->nu != 0 || (y->aK != 0 && y->kv != -1))
+    return fbad();
+  Form r = fconst(0);
+  r.aK = y->aK;
+  r.kv = y->aK != 0 ? u->uv[0] : -1;
+  if (y->c0 != 0) {
+    r.nu = 1;
+    r.uv[0] = u->uv[0];
+    r.um[0] = y->c0;
+  }
+  return r;
+}
+
+static Form fmul(const Form *x, const Form *y) {
+  if (!x->ok || !y->ok)
+    return fbad();
+  if (fconst_p(x))
+    return fscale(y, x->c0);
+  if (fconst_p(y))
+    return fscale(x, y->c0);
+  if (single_u(x))
+    return fmul_u(x, y);
+  if (single_u(y))
+    return fmul_u(y, x);
+  return fbad();
+}
+
+typedef struct {
+  bool store;
+  int blk, pos;         // original block and instruction index
+  IrAddr addr;
+  IrType type;          // value type
+  int64_t sz;           // element size
+  bool contig;          // J coefficient equals sz
+  Form f;               // byte-offset form (scale and offset folded in)
+} OAcc;
+
+typedef struct {
+  IrFunc *f;
+  int nb0, nv;
+  int H, E, L, X;       // block ids
+  int J, K;             // counter vregs (K: inner counter, -1 when none)
+  IrOperand Jb, Kb;     // outer and inner bounds
+  bool *inR;            // per original block
+  int *ndef, *ndefo;    // defs inside R / outside R, per vreg
+  bool *scal;           // integer value that feeds an address, condition or J/K
+  bool *vec;            // value held in V128 lanes
+  Form *form;
+  bool *fset;
+  int *vmap, *vsp;      // V128 vreg per value (-1), splat cache for outside values
+  int *fpos, *upos;     // first def / first use, positions in R's instruction order
+  int *bbase;           // first position of each R block
+  int nacc;
+  OAcc *acc;
+  int64_t sz;
+  int lanes, shift;
+  IrBlock **clone;      // clone of each R block (by original index)
+  IrBlock *c1, *c2, *pre, *ex;
+  int nvc, cnt;
+  IrBlock *VE;
+} OCtx;
+
+static bool in_r(OCtx *o, int b) { return b >= 0 && b < o->nb0 && o->inR[b]; }
+
+static bool is_int(IrType t) { return t == IRT_I32 || t == IRT_I64; }
+
+// Form of an operand at its use.
+static Form fopnd(OCtx *o, IrOperand *x) {
+  if (x->kind == IRO_IMM)
+    return fconst(x->imm);
+  if (x->kind != IRO_VREG)
+    return fbad();
+  int v = x->vreg;
+  if (v == o->J) {
+    Form r = fconst(0);
+    r.aJ = 1;
+    return r;
+  }
+  if (v == o->K) {
+    Form r = fconst(0);
+    r.aK = 1;
+    return r;
+  }
+  if (o->ndef[v] == 0)
+    return fvar(v);
+  if (!o->fset[v])
+    return fbad();
+  return o->form[v];
+}
+
+// Form of an integer definition (ops with an affine meaning).
+static Form fof_inst(OCtx *o, IrInst *in) {
+  switch (in->op) {
+  case IR_CONST:
+    return fconst(in->imm);
+  case IR_MOV: case IR_SEXT: case IR_ZEXT: {
+    Form a = fopnd(o, &in->a);
+    return a;
+  }
+  case IR_ADD: case IR_SUB: {
+    Form a = fopnd(o, &in->a), b = fopnd(o, &in->b);
+    Form r = fconst(0);
+    fadd_into(&r, &a, 1);
+    fadd_into(&r, &b, in->op == IR_SUB ? -1 : 1);
+    return r;
+  }
+  case IR_MUL: {
+    Form a = fopnd(o, &in->a), b = fopnd(o, &in->b);
+    return fmul(&a, &b);
+  }
+  case IR_SHL: {
+    Form a = fopnd(o, &in->a);
+    if (in->b.kind != IRO_IMM || in->b.imm < 0 || in->b.imm > 30)
+      return fbad();
+    return fscale(&a, (int64_t)1 << in->b.imm);
+  }
+  default:
+    return fbad();
+  }
+}
+
+// Ops allowed in the body (anything else refuses the nest).
+static bool scalar_ok(IrOp op) {
+  switch (op) {
+  case IR_CONST: case IR_MOV: case IR_ADD: case IR_SUB: case IR_MUL: case IR_SHL:
+  case IR_SHR: case IR_SAR: case IR_AND: case IR_OR: case IR_XOR: case IR_NEG:
+  case IR_SEXT: case IR_ZEXT:
+    return true;
+  default:
+    return false;
+  }
+}
+
+static bool vector_ok(IrOp op) {
+  switch (op) {
+  case IR_ADD: case IR_SUB: case IR_AND: case IR_OR: case IR_XOR: case IR_MUL:
+  case IR_SHL: case IR_SAR: case IR_SHR:
+  case IR_FADD: case IR_FSUB: case IR_FMUL: case IR_FDIV:
+  case IR_MOV: case IR_CONST:
+    return true;
+  default:
+    return false;
+  }
+}
+
+static bool is_fp_t(IrType t) { return t == IRT_F32 || t == IRT_F64; }
+
+// Does an instruction produce a V128 value (its dst is a vector)?
+static bool inst_vec(OCtx *o, IrInst *in) {
+  if (!in->has_dst)
+    return false;
+  return is_fp_t(o->f->vregs[in->dst].type) || o->vec[in->dst];
+}
+
+// Loop shape: R is the blocks from E to the latch L (no entry but H, no exit
+// but H); H's true edge goes to E; one inner loop (a single back edge in R).
+static bool find_region(OCtx *o, int H) {
+  IrFunc *f = o->f;
+  IrBlock *Hb = f->blocks[H];
+  if (Hb->ninsts == 0)
+    return false;
+  IrInst *t = &Hb->insts[Hb->ninsts - 1];
+  if (t->op != IR_CBR || t->cond != IRC_SLT || t->a.kind != IRO_VREG)
+    return false;
+  int E = t->target[0]->id, X = t->target[1]->id;
+  if (E == H || X == H || E == 0 || E >= o->nb0)
+    return false;
+  // R: blocks reachable from E without H, all of which reach L (stop at H).
+  bool *in = calloc(o->nb0 + 1, sizeof(bool));
+  int *stk = malloc(sizeof(int) * (o->nb0 + 1));
+  int sp = 0;
+  in[E] = true;
+  stk[sp++] = E;
+  while (sp > 0) {
+    int b = stk[--sp];
+    IrBlock *bb = f->blocks[b];
+    if (bb->ninsts == 0) {
+      free(in);
+      free(stk);
+      return false;
+    }
+    IrInst *bt = &bb->insts[bb->ninsts - 1];
+    int ns = bt->op == IR_CBR ? 2 : bt->op == IR_JMP ? 1 : 0;
+    if (ns == 0) {          // return or a fallthrough we do not model
+      free(in);
+      free(stk);
+      return false;
+    }
+    for (int q = 0; q < ns; q++) {
+      int s2 = bt->target[q]->id;
+      if (s2 == H)
+        continue;
+      if (s2 == X || s2 == 0) {
+        free(in);
+        free(stk);
+        return false;
+      }
+      if (!in[s2]) {
+        in[s2] = true;
+        stk[sp++] = s2;
+      }
+    }
+  }
+  free(stk);
+  // The latch: the one predecessor of H inside R (the other one is outside).
+  int L = -1;
+  for (int q = 0; q < Hb->npreds; q++) {
+    IrBlock *p = Hb->preds[q];
+    if (!in[p->id])
+      continue;
+    IrInst *pt = &p->insts[p->ninsts - 1];
+    if (L >= 0 || pt->op != IR_JMP || pt->target[0] != Hb) {
+      free(in);
+      return false;
+    }
+    L = p->id;
+  }
+  if (L < 0) {
+    free(in);
+    return false;
+  }
+  // Single entry (E's only predecessor is H) and single exit (L to H).
+  IrBlock *Eb = f->blocks[E];
+  if (Eb->npreds != 1 || Eb->preds[0] != Hb) {
+    free(in);
+    return false;
+  }
+  int nb = 0, nback = 0;
+  for (int b = 0; b < o->nb0; b++) {
+    if (!in[b])
+      continue;
+    nb++;
+    IrBlock *bb = f->blocks[b];
+    for (int q = 0; q < bb->npreds; q++) {
+      int p = bb->preds[q]->id;
+      if (!in[p] && b != E) {
+        free(in);
+        return false;
+      }
+      if (b == E && p != H && in[p]) {
+        // a back edge into E is the latch edge (L -> H), not a jump to E
+        free(in);
+        return false;
+      }
+      if (in[p] && p >= b)
+        nback++;      // a back edge in R (the inner loop's latch)
+    }
+    IrInst *bt = &bb->insts[bb->ninsts - 1];
+    int ns = bt->op == IR_CBR ? 2 : 1;
+    for (int q = 0; q < ns; q++) {
+      int s2 = bt->target[q]->id;
+      if (s2 == H && b != L) {
+        free(in);
+        return false;
+      }
+    }
+  }
+  if (nback != 1 || nb < 2) {
+    free(in);
+    return false;
+  }
+  o->f = f;
+  o->H = H;
+  o->E = E;
+  o->L = L;
+  o->X = X;
+  o->inR = in;
+  return true;
+}
+
+// Counts, classes, forms and accesses of R (see the file comment). false when
+// the nest is not a case this pass handles; the IR is then left alone.
+static bool analyze_outer(OCtx *o) {
+  IrFunc *f = o->f;
+  int nv = o->nv;
+  int H = o->H, L = o->L;
+  for (int v = 0; v < nv; v++) {
+    o->ndef[v] = o->ndefo[v] = 0;
+    o->scal[v] = o->vec[v] = false;
+    o->fset[v] = false;
+    o->vmap[v] = o->vsp[v] = -1;
+    o->fpos[v] = o->upos[v] = -1;
+  }
+  // Definitions inside and outside R.
+  for (int b = 0; b < o->nb0; b++) {
+    IrBlock *bb = f->blocks[b];
+    for (int k = 0; k < bb->ninsts; k++) {
+      IrInst *in = &bb->insts[k];
+      if (in->has_dst && in->dst < nv) {
+        if (o->inR[b])
+          o->ndef[in->dst]++;
+        else
+          o->ndefo[in->dst]++;
+      }
+    }
+  }
+  // A value of R used outside R is live-out: only H may read J.
+  for (int b = 0; b < o->nb0; b++) {
+    if (o->inR[b])
+      continue;
+    IrBlock *bb = f->blocks[b];
+    for (int k = 0; k < bb->ninsts; k++) {
+      int **ptrs;
+      int n = uses_of(&bb->insts[k], &ptrs);
+      for (int u = 0; u < n; u++) {
+        int v = *ptrs[u];
+        if (v >= nv || o->ndef[v] == 0)
+          continue;
+        IrBlock *Hb0 = f->blocks[H];
+        if (b == H && v == Hb0->insts[Hb0->ninsts - 1].a.vreg)
+          continue;
+        return false;
+      }
+    }
+  }
+  // The outer counter: one update in L, `J = J + 1`, the last instruction
+  // before L's jump to H; H tests J against an outside bound.
+  IrBlock *Hb = f->blocks[H], *Lb = f->blocks[L];
+  IrInst *ht = &Hb->insts[Hb->ninsts - 1];
+  o->J = ht->a.vreg;
+  o->Jb = ht->b;
+  if (!is_int(f->vregs[o->J].type))
+    return false;
+  if (o->Jb.kind == IRO_VREG && (o->Jb.vreg >= nv || o->ndef[o->Jb.vreg] != 0))
+    return false;
+  if (o->Jb.kind != IRO_VREG && o->Jb.kind != IRO_IMM)
+    return false;
+  if (o->ndef[o->J] != 1 || Lb->ninsts < 2)
+    return false;
+  IrInst *lt = &Lb->insts[Lb->ninsts - 1];
+  IrInst *lu = &Lb->insts[Lb->ninsts - 2];
+  if (lt->op != IR_JMP || lt->target[0] != Hb)
+    return false;
+  if (lu->op != IR_ADD || !lu->has_dst || lu->dst != o->J || lu->a.kind != IRO_VREG ||
+      lu->a.vreg != o->J || lu->b.kind != IRO_IMM || lu->b.imm != 1 || lu->type != f->vregs[o->J].type)
+    return false;
+  // The inner loop: one back edge in R, its header tests K < bound, K is
+  // set to 0 before the loop and incremented in the back-edge block.
+  int hb = -1, bsrc = -1;
+  for (int b = 0; b < o->nb0; b++) {
+    if (!o->inR[b])
+      continue;
+    IrBlock *bb = f->blocks[b];
+    IrInst *bt = &bb->insts[bb->ninsts - 1];
+    int ns = bt->op == IR_CBR ? 2 : 1;
+    for (int q = 0; q < ns; q++) {
+      int t = bt->target[q]->id;
+      if (in_r(o, t) && t <= b) {
+        if (hb >= 0)
+          return false;
+        hb = t;
+        bsrc = b;
+      }
+    }
+  }
+  if (hb < 0 || hb == L)
+    return false;
+  IrBlock *hbb = f->blocks[hb];
+  IrInst *kt = &hbb->insts[hbb->ninsts - 1];
+  if (kt->op != IR_CBR || kt->cond != IRC_SLT || kt->a.kind != IRO_VREG || !is_int(f->vregs[kt->a.vreg].type))
+    return false;
+  o->K = kt->a.vreg;
+  o->Kb = kt->b;
+  if (o->Kb.kind == IRO_VREG && (o->Kb.vreg >= nv || o->ndef[o->Kb.vreg] != 0))
+    return false;
+  if (o->Kb.kind != IRO_VREG && o->Kb.kind != IRO_IMM)
+    return false;
+  if (o->ndef[o->K] != 2 || o->ndefo[o->K] != 0)
+    return false;
+  // K's definitions: const 0 before the header, add 1 in the back-edge block.
+  int nconst = 0, nadd = 0;
+  for (int b = 0; b < o->nb0; b++) {
+    if (!o->inR[b])
+      continue;
+    IrBlock *bb = f->blocks[b];
+    for (int k = 0; k < bb->ninsts; k++) {
+      IrInst *in = &bb->insts[k];
+      if (!in->has_dst || in->dst != o->K)
+        continue;
+      if (in->op == IR_CONST && in->imm == 0 && b < hb)
+        nconst++;
+      else if (in->op == IR_ADD && b == bsrc && in->a.kind == IRO_VREG && in->a.vreg == o->K &&
+               in->b.kind == IRO_IMM && in->b.imm == 1)
+        nadd++;
+      else
+        return false;
+    }
+  }
+  if (nconst != 1 || nadd != 1)
+    return false;
+  // Classes. Integer values that feed an address, a condition or J/K stay
+  // scalar; other integer values used as data (store values, operands of
+  // vector ops) are V128 values. fp values are always V128.
+  o->scal[o->J] = o->scal[o->K] = true;
+  bool chg = true;
+  // Backward: operands of scalar definitions and address/index uses.
+  for (int b = 0; b < o->nb0; b++) {
+    if (!o->inR[b])
+      continue;
+    IrBlock *bb = f->blocks[b];
+    for (int k = 0; k < bb->ninsts; k++) {
+      IrInst *in = &bb->insts[k];
+      if (in->op == IR_LOAD || in->op == IR_STORE) {
+        if (in->addr.kind == IRA_VREG) {
+          if (in->addr.vreg >= nv || o->ndef[in->addr.vreg] != 0)
+            return false;          // the base is an outside pointer
+        }
+        if (in->addr.has_index && in->addr.index < nv)
+          o->scal[in->addr.index] = true;
+      }
+    }
+  }
+  int guard = 0;
+  while (chg && guard++ < 64) {
+    chg = false;
+    for (int b = 0; b < o->nb0; b++) {
+      if (!o->inR[b])
+        continue;
+      IrBlock *bb = f->blocks[b];
+      for (int k = 0; k < bb->ninsts; k++) {
+        IrInst *in = &bb->insts[k];
+        if (!in->has_dst || !is_int(f->vregs[in->dst].type) || !o->scal[in->dst])
+          continue;
+        int **ptrs;
+        int n = uses_of(in, &ptrs);
+        for (int u = 0; u < n; u++) {
+          int v = *ptrs[u];
+          if (v < nv && is_int(f->vregs[v].type) && !o->scal[v]) {
+            o->scal[v] = true;
+            chg = true;
+          }
+        }
+      }
+    }
+  }
+  // Data uses: stores of a value and operands of vector definitions.
+  bool *datau = calloc(nv + 1, sizeof(bool));
+  chg = true;
+  guard = 0;
+  while (chg && guard++ < 64) {
+    chg = false;
+    for (int b = 0; b < o->nb0; b++) {
+      if (!o->inR[b])
+        continue;
+      IrBlock *bb = f->blocks[b];
+      for (int k = 0; k < bb->ninsts; k++) {
+        IrInst *in = &bb->insts[k];
+        bool isdata = false;
+        if (in->op == IR_STORE && in->a.kind == IRO_VREG)
+          isdata = true;
+        else if (in->has_dst && in->op != IR_LOAD && in->op != IR_STORE && in->dst < nv)
+          isdata = is_fp_t(f->vregs[in->dst].type) || (is_int(f->vregs[in->dst].type) && !o->scal[in->dst] && datau[in->dst]);
+        if (in->op == IR_STORE && in->a.kind == IRO_VREG && in->a.vreg < nv && !datau[in->a.vreg]) {
+          datau[in->a.vreg] = true;
+          chg = true;
+        }
+        if (!isdata || in->op == IR_STORE || in->op == IR_LOAD)
+          continue;
+        int **ptrs;
+        int n = uses_of(in, &ptrs);
+        for (int u = 0; u < n; u++) {
+          int v = *ptrs[u];
+          if (v < nv && is_int(f->vregs[v].type) && !datau[v]) {
+            datau[v] = true;
+            chg = true;
+          }
+        }
+      }
+    }
+  }
+  for (int v = 0; v < nv; v++) {
+    IrType t = f->vregs[v].type;
+    if (is_fp_t(t))
+      o->vec[v] = true;
+    else if (is_int(t) && !o->scal[v] && datau[v])
+      o->vec[v] = true;
+  }
+  free(datau);
+  // Shape of every R instruction.
+  for (int b = 0; b < o->nb0; b++) {
+    if (!o->inR[b])
+      continue;
+    IrBlock *bb = f->blocks[b];
+    for (int k = 0; k < bb->ninsts; k++) {
+      IrInst *in = &bb->insts[k];
+      if (in->op == IR_CBR || in->op == IR_JMP)
+        continue;
+      if (in->op == IR_LOAD || in->op == IR_STORE) {
+        if (in->is_volatile)
+          return false;
+        if (in->op == IR_LOAD && in->has_dst && !is_fp_t(f->vregs[in->dst].type) && !o->vec[in->dst])
+          return false;
+        continue;
+      }
+      if (!in->has_dst)
+        return false;
+      if (inst_vec(o, in)) {
+        if (!vector_ok(in->op))
+          return false;
+      } else if (!scalar_ok(in->op) || !is_int(f->vregs[in->dst].type)) {
+        return false;
+      }
+    }
+  }
+  // Positions: first definition and first use of every vreg in R.
+  int pos = 0;
+  for (int b = 0; b < o->nb0; b++) {
+    if (!o->inR[b])
+      continue;
+    o->bbase[b] = pos;
+    IrBlock *bb = f->blocks[b];
+    for (int k = 0; k < bb->ninsts; k++, pos++) {
+      IrInst *in = &bb->insts[k];
+      int **ptrs;
+      int n = uses_of(in, &ptrs);
+      for (int u = 0; u < n; u++) {
+        int v = *ptrs[u];
+        if (v < nv && o->upos[v] < 0)
+          o->upos[v] = pos;
+      }
+      if (in->has_dst && in->dst < nv && o->fpos[in->dst] < 0)
+        o->fpos[in->dst] = pos;
+    }
+  }
+  for (int v = 0; v < nv; v++) {
+    if (o->ndef[v] == 0)
+      continue;
+    if (v == o->J || v == o->K)
+      continue;
+    if (o->ndefo[v] != 0)
+      return false;
+    if (o->vec[v]) {
+      // lanes: a read before the first definition would take the last
+      // iteration's value
+      if (o->upos[v] >= 0 && o->upos[v] < o->fpos[v])
+        return false;
+    } else if (o->ndef[v] != 1) {
+      return false;
+    }
+  }
+  // Forms of the scalars, in order of R.
+  for (int b = 0; b < o->nb0; b++) {
+    if (!o->inR[b])
+      continue;
+    IrBlock *bb = f->blocks[b];
+    for (int k = 0; k < bb->ninsts; k++) {
+      IrInst *in = &bb->insts[k];
+      if (!in->has_dst || in->dst == o->J || in->dst == o->K)
+        continue;
+      if (o->vec[in->dst] || is_fp_t(f->vregs[in->dst].type))
+        continue;
+      if (!is_int(f->vregs[in->dst].type) || in->op == IR_LOAD || in->op == IR_STORE)
+        continue;
+      o->form[in->dst] = fof_inst(o, in);
+      o->fset[in->dst] = true;
+    }
+  }
+  return true;
+}
+
+// Accesses (forms and contiguity), splat rules, and checks on vector operands.
+static bool splat_ok(OCtx *o, int v) {
+  if (o->ndef[v] == 0 || o->vec[v])
+    return true;
+  IrOperand x = ir_vreg_op(o->f, v);
+  Form fv = fopnd(o, &x);
+  return fv.ok && fv.aJ == 0;
+}
+
+static bool collect_accesses(OCtx *o) {
+  IrFunc *f = o->f;
+  int nv = o->nv;
+  o->nacc = 0;
+  o->sz = 0;
+  for (int b = 0; b < o->nb0; b++) {
+    if (!o->inR[b])
+      continue;
+    IrBlock *bb = f->blocks[b];
+    for (int k = 0; k < bb->ninsts; k++) {
+      IrInst *in = &bb->insts[k];
+      if (in->op != IR_LOAD && in->op != IR_STORE)
+        continue;
+      int64_t sz = size_of_type(in->type);
+      if ((sz != 4 && sz != 8) || in->mem_size != sz || in->is_volatile)
+        return false;
+      if (o->sz == 0)
+        o->sz = sz;
+      else if (o->sz != sz)
+        return false;
+      OAcc *a = &o->acc[o->nacc++];
+      a->store = in->op == IR_STORE;
+      a->blk = b;
+      a->pos = k;
+      a->addr = in->addr;
+      a->type = in->type;
+      a->sz = sz;
+      Form fx = fconst(0);
+      if (in->addr.has_index) {
+        IrOperand io = ir_vreg_op(f, in->addr.index);
+        Form fi = fopnd(o, &io);
+        fx = fscale(&fi, in->addr.scale);
+      }
+      if (in->addr.kind == IRA_VREG) {
+        if (in->addr.vreg >= nv || o->ndef[in->addr.vreg] != 0)
+          return false;
+        IrOperand bo = ir_vreg_op(f, in->addr.vreg);
+        Form fb = fopnd(o, &bo);
+        fadd_into(&fx, &fb, 1);
+      }
+      fx.c0 += in->addr.offset;
+      if (!fx.ok)
+        return false;
+      if (fx.aJ == sz)
+        a->contig = true;
+      else if (fx.aJ == 0)
+        a->contig = false;
+      else
+        return false;
+      if (a->store && !a->contig)
+        return false;
+      a->f = fx;
+      if (a->store) {
+        if (in->a.kind != IRO_VREG || !splat_ok(o, in->a.vreg))
+          return false;
+      } else {
+        if (!in->has_dst || !(o->vec[in->dst] || is_fp_t(f->vregs[in->dst].type)))
+          return false;
+      }
+    }
+  }
+  if (o->nacc == 0 || (o->sz != 4 && o->sz != 8))
+    return false;
+  o->lanes = (int)(16 / o->sz);
+  o->shift = o->sz == 4 ? 2 : 1;
+  // Operands of vector operations: same size, and scalars splat-able.
+  for (int b = 0; b < o->nb0; b++) {
+    if (!o->inR[b])
+      continue;
+    IrBlock *bb = f->blocks[b];
+    for (int k = 0; k < bb->ninsts; k++) {
+      IrInst *in = &bb->insts[k];
+      if (in->op == IR_LOAD || in->op == IR_STORE || in->op == IR_CBR || in->op == IR_JMP)
+        continue;
+      if (!in->has_dst || !inst_vec(o, in))
+        continue;
+      if (size_of_type(in->type) != o->sz)
+        return false;
+      int **ptrs;
+      int n = uses_of(in, &ptrs);
+      for (int u = 0; u < n; u++) {
+        int v = *ptrs[u];
+        if (v >= nv)
+          return false;
+        if (size_of_type(f->vregs[v].type) != o->sz)
+          return false;
+        if (!splat_ok(o, v))
+          return false;
+      }
+    }
+  }
+  return true;
+}
+
+// dst = imm (64-bit constant).
+static void iconst(IrBlock *b, int dst, int64_t imm) {
+  IrInst *in = put(b, IR_CONST, IRT_I64, dst);
+  in->imm = imm;
+}
+
+// Materializes a 64-bit value of vreg v (sign-extended when I32).
+static int val64(IrFunc *f, IrBlock *b, int v) {
+  if (f->vregs[v].type == IRT_I64)
+    return v;
+  int d = ir_new_vreg(f, IRT_I64, NULL);
+  IrInst *in = put(b, IR_SEXT, IRT_I64, d);
+  in->a = ir_vreg_op(f, v);
+  in->from_type = IRT_I32;
+  in->bits = 32;
+  return d;
+}
+
+// Hull of the byte addresses of access a over the vector part of the nest:
+// J in [j0, j0 + nv*lanes - 1], K in [0, bound], outside values at their
+// current values. Writes lo and hi (exclusive) vregs.
+static void hull(OCtx *o, IrBlock *c, OAcc *a, int e0, int jhi, int *lo_out, int *hi_out) {
+  IrFunc *f = o->f;
+  int base;
+  if (a->addr.kind == IRA_VREG) {
+    base = a->addr.vreg;
+  } else {
+    base = ir_new_vreg(f, IRT_I64, NULL);
+    IrInst *ad = put(c, IR_ADDR, IRT_I64, base);
+    ad->addr.kind = a->addr.kind;
+    ad->addr.slot = a->addr.slot;
+    ad->addr.sym = a->addr.sym;
+  }
+  Form *x = &a->f;
+  // Sum of the constant and the outside terms.
+  int s = base;
+  if (x->c0 != 0) {
+    int t = ir_new_vreg(f, IRT_I64, NULL);
+    sbin(c, IR_ADD, IRT_I64, t, ir_vreg_op(f, s), ir_imm_op(x->c0, IRT_I64));
+    s = t;
+  }
+  for (int q = 0; q < x->nu; q++) {
+    int u = val64(f, c, x->uv[q]);
+    if (x->um[q] != 1) {
+      int t = ir_new_vreg(f, IRT_I64, NULL);
+      sbin(c, IR_MUL, IRT_I64, t, ir_vreg_op(f, u), ir_imm_op(x->um[q], IRT_I64));
+      u = t;
+    }
+    int t = ir_new_vreg(f, IRT_I64, NULL);
+    sbin(c, IR_ADD, IRT_I64, t, ir_vreg_op(f, s), ir_vreg_op(f, u));
+    s = t;
+  }
+  int lo = s, hi = s;
+  if (x->aJ != 0) {
+    int pl = ir_new_vreg(f, IRT_I64, NULL), ph = ir_new_vreg(f, IRT_I64, NULL);
+    sbin(c, IR_MUL, IRT_I64, pl, ir_vreg_op(f, e0), ir_imm_op(x->aJ, IRT_I64));
+    sbin(c, IR_MUL, IRT_I64, ph, ir_vreg_op(f, jhi), ir_imm_op(x->aJ, IRT_I64));
+    int l2 = ir_new_vreg(f, IRT_I64, NULL), h2 = ir_new_vreg(f, IRT_I64, NULL);
+    sbin(c, IR_ADD, IRT_I64, l2, ir_vreg_op(f, lo), ir_vreg_op(f, pl));
+    sbin(c, IR_ADD, IRT_I64, h2, ir_vreg_op(f, hi), ir_vreg_op(f, ph));
+    lo = l2;
+    hi = h2;
+  }
+  if (x->aK != 0) {
+    // K in [0, bound]: p = coefficient * bound; min(0, p) and max(0, p).
+    int cv = ir_new_vreg(f, IRT_I64, NULL);
+    if (x->kv >= 0) {
+      int kvv = val64(f, c, x->kv);
+      sbin(c, IR_MUL, IRT_I64, cv, ir_vreg_op(f, kvv), ir_imm_op(x->aK, IRT_I64));
+    } else {
+      iconst(c, cv, x->aK);
+    }
+    int bnd;
+    if (o->Kb.kind == IRO_IMM) {
+      bnd = ir_new_vreg(f, IRT_I64, NULL);
+      iconst(c, bnd, o->Kb.imm);
+    } else {
+      bnd = val64(f, c, o->Kb.vreg);
+    }
+    int p = ir_new_vreg(f, IRT_I64, NULL);
+    sbin(c, IR_MUL, IRT_I64, p, ir_vreg_op(f, cv), ir_vreg_op(f, bnd));
+    int sg = ir_new_vreg(f, IRT_I64, NULL), mn = ir_new_vreg(f, IRT_I64, NULL), mx = ir_new_vreg(f, IRT_I64, NULL);
+    sbin(c, IR_SAR, IRT_I64, sg, ir_vreg_op(f, p), ir_imm_op(63, IRT_I64));
+    sbin(c, IR_AND, IRT_I64, mn, ir_vreg_op(f, p), ir_vreg_op(f, sg));
+    sbin(c, IR_SUB, IRT_I64, mx, ir_vreg_op(f, p), ir_vreg_op(f, mn));
+    int l2 = ir_new_vreg(f, IRT_I64, NULL), h2 = ir_new_vreg(f, IRT_I64, NULL);
+    sbin(c, IR_ADD, IRT_I64, l2, ir_vreg_op(f, lo), ir_vreg_op(f, mn));
+    sbin(c, IR_ADD, IRT_I64, h2, ir_vreg_op(f, hi), ir_vreg_op(f, mx));
+    lo = l2;
+    hi = h2;
+  }
+  int h3 = ir_new_vreg(f, IRT_I64, NULL);
+  sbin(c, IR_ADD, IRT_I64, h3, ir_vreg_op(f, hi), ir_imm_op(a->sz, IRT_I64));
+  *lo_out = lo;
+  *hi_out = h3;
+}
+
+// Vector operand of lane type `lane` for value x, for the clone at `out`.
+static int oV(OCtx *o, IrBlock *out, IrOperand *x, IrType lane) {
+  IrFunc *f = o->f;
+  if (x->kind == IRO_IMM) {
+    if (is_fp_t(lane))
+      return -1;
+    int d = ir_new_vreg(f, IRT_V128, NULL);
+    vsplat(o->pre, d, lane, ir_imm_op(x->imm, lane));
+    return d;
+  }
+  if (x->kind != IRO_VREG)
+    return -1;
+  int v = x->vreg;
+  if (o->ndef[v] == 0) {
+    // value fixed over R: one splat in PRE
+    if (o->vsp[v] < 0) {
+      int d = ir_new_vreg(f, IRT_V128, NULL);
+      vsplat(o->pre, d, lane, ir_vreg_op(f, v));
+      o->vsp[v] = d;
+    }
+    return o->vsp[v];
+  }
+  if (o->vec[v]) {
+    if (o->vmap[v] < 0)
+      return -1;
+    return o->vmap[v];
+  }
+  int d = ir_new_vreg(f, IRT_V128, NULL);
+  vsplat(out, d, lane, ir_vreg_op(f, v));
+  return d;
+}
+
+static int ovdst(OCtx *o, int v) {
+  if (o->vmap[v] < 0)
+    o->vmap[v] = ir_new_vreg(o->f, IRT_V128, NULL);
+  return o->vmap[v];
+}
+
+static OAcc *acc_at(OCtx *o, int b, int k) {
+  for (int q = 0; q < o->nacc; q++)
+    if (o->acc[q].blk == b && o->acc[q].pos == k)
+      return &o->acc[q];
+  return NULL;
+}
+
+static bool vbin_op(IrOp op) {
+  switch (op) {
+  case IR_ADD: case IR_SUB: case IR_AND: case IR_OR: case IR_XOR: case IR_MUL:
+  case IR_SHL: case IR_SAR: case IR_SHR: case IR_FADD: case IR_FSUB: case IR_FMUL: case IR_FDIV:
+    return true;
+  default:
+    return false;
+  }
+}
+
+// Translates one instruction of R (block b) into the clone `out`.
+static bool xl_inst(OCtx *o, IrBlock *out, IrInst *in, int b, int k) {
+  IrFunc *f = o->f;
+  if (in->op == IR_LOAD) {
+    OAcc *a = acc_at(o, b, k);
+    if (!a || !in->has_dst)
+      return false;
+    if (a->contig) {
+      IrInst *d = put(out, IR_VLOAD, IRT_V128, ovdst(o, in->dst));
+      d->lane = in->type;
+      d->addr = in->addr;
+    } else {
+      int t = ir_new_vreg(f, in->type, NULL);
+      IrInst *ld = ir_append(out, IR_LOAD);
+      *ld = *in;
+      ld->has_dst = true;
+      ld->dst = t;
+      IrInst *sp = put(out, IR_VSPLAT, IRT_V128, ovdst(o, in->dst));
+      sp->lane = in->type;
+      sp->a = ir_vreg_op(f, t);
+    }
+    return true;
+  }
+  if (in->op == IR_STORE) {
+    OAcc *a = acc_at(o, b, k);
+    if (!a || !a->contig)
+      return false;
+    int val = oV(o, out, &in->a, in->type);
+    if (val < 0)
+      return false;
+    IrInst *d = put(out, IR_VSTORE, IRT_V128, -1);
+    d->lane = in->type;
+    d->a = ir_vreg_op(f, val);
+    d->addr = in->addr;
+    return true;
+  }
+  if (!in->has_dst || !inst_vec(o, in)) {
+    IrInst *d = ir_append(out, in->op);
+    *d = *in;
+    return true;
+  }
+  int dv = in->dst;
+  switch (in->op) {
+  case IR_CONST:
+    if (is_fp_t(in->type)) {
+      int t = ir_new_vreg(f, in->type, NULL);
+      IrInst *c = put(out, IR_CONST, in->type, t);
+      c->fimm = in->fimm;
+      IrInst *sp = put(out, IR_VSPLAT, IRT_V128, ovdst(o, dv));
+      sp->lane = in->type;
+      sp->a = ir_vreg_op(f, t);
+    } else {
+      IrInst *sp = put(out, IR_VSPLAT, IRT_V128, ovdst(o, dv));
+      sp->lane = in->type;
+      sp->a = ir_imm_op(in->imm, in->type);
+    }
+    return true;
+  case IR_MOV: {
+    int a = oV(o, out, &in->a, in->type);
+    if (a < 0)
+      return false;
+    IrInst *d = put(out, IR_MOV, IRT_V128, ovdst(o, dv));
+    d->a = ir_vreg_op(f, a);
+    return true;
+  }
+  default:
+    break;
+  }
+  if (!vbin_op(in->op) || (in->op == IR_MUL && in->type == IRT_I64))
+    return false;
+  int a = oV(o, out, &in->a, in->type);
+  if (a < 0)
+    return false;
+  IrOperand bo;
+  if (in->op == IR_SHL || in->op == IR_SAR || in->op == IR_SHR) {
+    if (in->b.kind != IRO_IMM)
+      return false;
+    bo = in->b;
+  } else {
+    int bb = oV(o, out, &in->b, in->type);
+    if (bb < 0)
+      return false;
+    bo = ir_vreg_op(f, bb);
+  }
+  vbin(out, ovdst(o, dv), in->type, in->op, a, bo, f);
+  return true;
+}
+
+// Builds C1, C2, PRE, the clone of R and EX (see the file comment). false
+// when the vector form cannot be built; the caller then rolls back.
+static bool build_outer(OCtx *o) {
+  IrFunc *f = o->f;
+  IrBlock *Hb = f->blocks[o->H];
+  IrType ct = f->vregs[o->J].type;
+  int nb0 = o->nb0;
+
+  o->c1 = ir_new_block(f);
+  o->c2 = ir_new_block(f);
+  o->pre = ir_new_block(f);
+  o->ex = ir_new_block(f);
+  o->clone = calloc(nb0 + 1, sizeof(IrBlock *));
+  for (int b = 0; b < nb0; b++)
+    if (o->inR[b])
+      o->clone[b] = ir_new_block(f);
+
+  // C1: T = bound - J (64-bit); nv = T >> shift; cbr nv != 0 -> C2, E.
+  int e0 = val64(f, o->c1, o->J);
+  int T = ir_new_vreg(f, IRT_I64, NULL);
+  if (o->Jb.kind == IRO_VREG) {
+    int en = val64(f, o->c1, o->Jb.vreg);
+    sbin(o->c1, IR_SUB, IRT_I64, T, ir_vreg_op(f, en), ir_vreg_op(f, e0));
+  } else {
+    int64_t nimm = ct == IRT_I32 ? (int64_t)(int32_t)o->Jb.imm : o->Jb.imm;
+    int nb = ir_new_vreg(f, IRT_I64, NULL);
+    iconst(o->c1, nb, nimm);
+    sbin(o->c1, IR_SUB, IRT_I64, T, ir_vreg_op(f, nb), ir_vreg_op(f, e0));
+  }
+  o->nvc = ir_new_vreg(f, IRT_I64, NULL);
+  sbin(o->c1, IR_SHR, IRT_I64, o->nvc, ir_vreg_op(f, T), ir_imm_op(o->shift, IRT_I64));
+  {
+    IrInst *br = put(o->c1, IR_CBR, IRT_I64, -1);
+    br->cond = IRC_NE;
+    br->a = ir_vreg_op(f, o->nvc);
+    br->b = ir_imm_op(0, IRT_I64);
+    br->target[0] = o->c2;
+    br->target[1] = f->blocks[o->E];
+  }
+
+  // C2: hulls over the vector part of the nest; every store must be disjoint
+  // from every other access.
+  int jhi = ir_new_vreg(f, IRT_I64, NULL);
+  {
+    int sh = ir_new_vreg(f, IRT_I64, NULL);
+    sbin(o->c2, IR_SHL, IRT_I64, sh, ir_vreg_op(f, o->nvc), ir_imm_op(o->shift, IRT_I64));
+    int t = ir_new_vreg(f, IRT_I64, NULL);
+    sbin(o->c2, IR_ADD, IRT_I64, t, ir_vreg_op(f, e0), ir_vreg_op(f, sh));
+    sbin(o->c2, IR_SUB, IRT_I64, jhi, ir_vreg_op(f, t), ir_imm_op(1, IRT_I64));
+  }
+  int ok = -1;
+  int *lo = malloc(sizeof(int) * (o->nacc + 1)), *hi = malloc(sizeof(int) * (o->nacc + 1));
+  for (int q = 0; q < o->nacc; q++)
+    hull(o, o->c2, &o->acc[q], e0, jhi, &lo[q], &hi[q]);
+  for (int s = 0; s < o->nacc; s++) {
+    if (!o->acc[s].store)
+      continue;
+    for (int m = 0; m < o->nacc; m++) {
+      if (m == s)
+        continue;
+      int c1v = ir_new_vreg(f, IRT_I32, NULL), c2v = ir_new_vreg(f, IRT_I32, NULL);
+      int dis = ir_new_vreg(f, IRT_I32, NULL);
+      cmp_into(o->c2, IRC_ULE, IRT_I64, c1v, ir_vreg_op(f, hi[s]), ir_vreg_op(f, lo[m]));
+      cmp_into(o->c2, IRC_ULE, IRT_I64, c2v, ir_vreg_op(f, hi[m]), ir_vreg_op(f, lo[s]));
+      sbin(o->c2, IR_OR, IRT_I32, dis, ir_vreg_op(f, c1v), ir_vreg_op(f, c2v));
+      if (ok < 0) {
+        ok = dis;
+      } else {
+        int n2 = ir_new_vreg(f, IRT_I32, NULL);
+        sbin(o->c2, IR_AND, IRT_I32, n2, ir_vreg_op(f, ok), ir_vreg_op(f, dis));
+        ok = n2;
+      }
+    }
+  }
+  free(lo);
+  free(hi);
+  if (ok < 0) {
+    IrInst *j = put(o->c2, IR_JMP, IRT_I64, -1);
+    j->target[0] = o->pre;
+  } else {
+    IrInst *br = put(o->c2, IR_BR, IRT_I32, -1);
+    br->a = ir_vreg_op(f, ok);
+    br->target[0] = o->pre;
+    br->target[1] = f->blocks[o->E];
+  }
+
+  // Clones of R, in block order; J advances by the lanes, cnt counts groups.
+  o->cnt = ir_new_vreg(f, IRT_I64, NULL);
+  int nseq = 0;
+  IrBlock **seq = malloc(sizeof(IrBlock *) * (nb0 + 1));
+  for (int b = 0; b < nb0; b++) {
+    if (!o->inR[b])
+      continue;
+    IrBlock *src = f->blocks[b];
+    IrBlock *dst = o->clone[b];
+    seq[nseq++] = dst;
+    for (int k = 0; k < src->ninsts; k++) {
+      IrInst *in = &src->insts[k];
+      if (in->op == IR_JMP || in->op == IR_CBR) {
+        if (b == o->L && k == src->ninsts - 1)
+          continue;      // the latch jump: replaced below
+        IrInst *d = ir_append(dst, in->op);
+        *d = *in;
+        int nt = in->op == IR_CBR ? 2 : 1;
+        for (int q = 0; q < nt; q++) {
+          int t = in->target[q]->id;
+          if (!o->inR[t]) {
+            free(seq);
+            return false;
+          }
+          d->target[q] = o->clone[t];
+        }
+        continue;
+      }
+      if (b == o->L && k == src->ninsts - 2) {
+        // J advances by the lane count
+        IrInst *d = put(dst, IR_ADD, ct, o->J);
+        d->a = ir_vreg_op(f, o->J);
+        d->b = ir_imm_op(o->lanes, ct);
+        continue;
+      }
+      if (!xl_inst(o, dst, in, b, k)) {
+        free(seq);
+        return false;
+      }
+    }
+    if (b == o->L) {
+      IrInst *d = put(dst, IR_SUB, IRT_I64, o->cnt);
+      d->a = ir_vreg_op(f, o->cnt);
+      d->b = ir_imm_op(1, IRT_I64);
+      IrInst *br = put(dst, IR_CBR, IRT_I64, -1);
+      br->cond = IRC_NE;
+      br->a = ir_vreg_op(f, o->cnt);
+      br->b = ir_imm_op(0, IRT_I64);
+      br->target[0] = o->clone[o->E];
+      br->target[1] = o->ex;
+    }
+  }
+  // The latch must be the last block of R in order (the EX exit comes from it).
+  if (seq[nseq - 1] != o->clone[o->L]) {
+    free(seq);
+    return false;
+  }
+  // PRE: cnt = nv; jump into the clone.
+  {
+    IrInst *m = put(o->pre, IR_MOV, IRT_I64, o->cnt);
+    m->a = ir_vreg_op(f, o->nvc);
+    IrInst *j = put(o->pre, IR_JMP, IRT_I64, -1);
+    j->target[0] = o->clone[o->E];
+  }
+  // EX: back to H (the header test runs the scalar remainder).
+  {
+    IrInst *j = put(o->ex, IR_JMP, IRT_I64, -1);
+    j->target[0] = Hb;
+  }
+  // Cost model over the clone (pressure and the x86 rules).
+  bool cost = vec_cost_blocks(f, seq, nseq);
+  free(seq);
+  return cost;
+}
+
+// The outer-loop vectorizer. Runs on the first optimization's output (see
+// ir_optimize); the optimizer then runs again over the result.
 bool ir_vectorize_outer(IrFunc *f, int level) {
-  (void)f;
-  (void)level;
-  return false;
+  if (opt_dump_ir) {
+    fprintf(stderr, "; before outer vectorization\n");
+    ir_print(f, stderr);
+  }
+  if (level < 2 || f->nblocks < 4 || !vec_gate())
+    return false;
+  ir_compute_cfg(f);
+  int nb0 = f->nblocks;
+  bool changed = false;
+  for (int H = 0; H < nb0; H++) {
+    OCtx o;
+    memset(&o, 0, sizeof o);
+    o.f = f;
+    o.nb0 = nb0;
+    o.nv = f->nvregs;
+    if (!find_region(&o, H))
+      continue;
+    int nv = o.nv;
+    o.ndef = calloc(nv + 1, sizeof(int));
+    o.ndefo = calloc(nv + 1, sizeof(int));
+    o.scal = calloc(nv + 1, sizeof(bool));
+    o.vec = calloc(nv + 1, sizeof(bool));
+    o.form = calloc(nv + 1, sizeof(Form));
+    o.fset = calloc(nv + 1, sizeof(bool));
+    o.vmap = calloc(nv + 1, sizeof(int));
+    o.vsp = calloc(nv + 1, sizeof(int));
+    o.fpos = calloc(nv + 1, sizeof(int));
+    o.upos = calloc(nv + 1, sizeof(int));
+    o.bbase = calloc(nb0 + 1, sizeof(int));
+    o.acc = calloc(4096, sizeof(OAcc));
+    int nb_old = f->nblocks;
+    bool ok = analyze_outer(&o) && collect_accesses(&o);
+    if (ok) {
+      ok = build_outer(&o);
+      if (ok) {
+        f->blocks[H]->insts[f->blocks[H]->ninsts - 1].target[0] = o.c1;
+      } else {
+        rollback(f, nb_old);
+      }
+    }
+    if (ok) {
+      changed = true;
+      ir_compute_cfg(f);
+      if (opt_dump_ir) {
+        fprintf(stderr, "; after outer vectorization\n");
+        ir_print(f, stderr);
+      }
+    }
+    free(o.ndef);
+    free(o.ndefo);
+    free(o.scal);
+    free(o.vec);
+    free(o.form);
+    free(o.fset);
+    free(o.vmap);
+    free(o.vsp);
+    free(o.fpos);
+    free(o.upos);
+    free(o.bbase);
+    free(o.acc);
+    free(o.clone);
+    free(o.inR);
+    if (ok)
+      break;       // one nest per call; the blocks just added are not candidates
+  }
+  return changed;
 }
