@@ -10,6 +10,10 @@
 # facts killed on one path, constants merging through branches, shifts and
 # division edge cases (INT_MIN, unsigned wrap), narrow signed and unsigned
 # arithmetic, float and double folding, compare/branch fusion and switches.
+# The induction-variable pass (s10): one shared widened counter for many
+# arrays, several loops in one function, i32 counters near INT_MAX, zero-trip
+# loops, unsigned counters that must not be widened, and counters used after
+# the loop.
 #
 # Environment: ANDOC overrides the compiler binary (default: <repo>/andoc).
 set -u
@@ -945,7 +949,114 @@ int main(void) {
 }
 EOF_OPT
 
-progs="s1 s2 s3 s4 s5 s6 s7 s8 s9"
+cat > "$dir/s10.c" <<'EOF_OPT'
+#include <stdio.h>
+#include <limits.h>
+
+/* Shared widened counter (ir_opt.c iv_widen): many arrays indexed by one
+   signed counter in one loop, with the exit test on the counter. */
+static long many_arrays(int *a, int *b, int *c, double *d, short *e, int n) {
+  long s = 0;
+  for (int i = 0; i < n; i++) {
+    a[i] = i * 3;
+    b[i] = a[i] - b[i];
+    c[i] = b[i] ^ (a[i] >> 1);
+    d[i] = d[i] * 0.5 + c[i];
+    e[i] = (short)(c[i] + i);
+    s += e[i] + c[i];
+  }
+  return s;
+}
+
+/* Several loops in one function, each with its own counter and bound. */
+static long several_loops(int *x, int n, int m) {
+  long acc = 0;
+  for (int i = 0; i < n; i++) x[i] = i * i;
+  for (int j = 0; j < m; j++) acc += x[j % n] * (long)j;
+  for (int k = n - 1; k >= 0; k--) acc ^= (long)x[k] << (k & 7);
+  for (int q = 2; q < n; q += 2) acc += x[q] - x[q - 2];
+  return acc;
+}
+
+/* Bounds near INT_MAX: the counter reaches INT_MAX and stops there. */
+static int near_max(int start) {
+  int hits = 0;
+  int arr[4] = {1, 2, 3, 4};
+  for (int i = start; i < INT_MAX; i++) {
+    if (i >= INT_MAX - 4) hits += arr[(i - (INT_MAX - 4)) & 3];
+    if (i == INT_MAX - 1) hits += 1000;
+  }
+  return hits;
+}
+
+static long near_max_idx(int *x, int start, int end) {
+  long s = 0;
+  for (int i = start; i <= end; i++) {
+    s += x[(i - start) & 7];   /* sext of the counter, in-loop */
+    if (i == INT_MAX) break;   /* exit compare with a constant bound */
+  }
+  return s;
+}
+
+/* Zero-trip loops: the test fails on the first check. */
+static long zero_trip(int *x, int n) {
+  long s = 0;
+  for (int i = 0; i < n; i++) s += x[i] + x[i + 1];
+  for (int i = INT_MIN; i < n; i += 0) { s += 1; break; }
+  for (int i = n; i < n; i++) s += x[i];
+  return s;
+}
+
+/* Unsigned counters must not be widened through a sign-extension: the
+   counter passes 2^31 (as an unsigned value) and the index wraps negative. */
+static long unsigned_counter(int *x, unsigned start, unsigned count) {
+  long s = 0;
+  for (unsigned u = start; u != start + count; u++) s += x[(int)(u & 7u)] + (int)(u >> 28);
+  for (unsigned v = 0x7ffffff8u; v < 0x80000008u; v++) s += (int)(v & 3u);
+  return s;
+}
+
+/* The counter is used after the loop: it must keep its value. */
+static int used_after(int *a, int n) {
+  int i;
+  for (i = 0; i < n; i++) a[i] = i + 1;
+  return i * 7 + a[0];
+}
+
+/* Counters that are used by an inner loop or a compare with another bound. */
+static long mixed_bounds(int *a, int n, int lim) {
+  long s = 0;
+  for (int i = 0; i < n; i++) {
+    a[i] = i;
+    if (i == lim) s += 1000;   /* second compare, different bound: no test replacement */
+    s += a[i] * (long)i;
+  }
+  return s;
+}
+
+int main(void) {
+  int a[64], b[64], c[64], x[64];
+  double d[64];
+  short e[64];
+  for (int i = 0; i < 64; i++) { a[i] = i; b[i] = 64 - i; c[i] = 0; d[i] = i * 0.25; e[i] = 0; x[i] = 0; }
+  printf("many %ld\n", many_arrays(a, b, c, d, e, 64));
+  printf("many0 %ld\n", many_arrays(a, b, c, d, e, 0));
+  printf("loops %ld %ld\n", several_loops(x, 40, 100), several_loops(x, 1, 3));
+  printf("max %d %d\n", near_max(INT_MAX - 6), near_max(INT_MAX));
+  printf("maxidx %ld\n", near_max_idx(x, INT_MAX - 3, INT_MAX));
+  printf("zero %ld %ld\n", zero_trip(x, 0), zero_trip(x, INT_MIN));
+  printf("zero2 %ld\n", zero_trip(x, 3));
+  printf("unsigned %ld %ld\n", unsigned_counter(x, 0x7ffffff0u, 40u), unsigned_counter(x, 0u, 0u));
+  printf("after %d %d\n", used_after(a, 10), used_after(a, 0));
+  printf("mixed %ld %ld\n", mixed_bounds(a, 20, 7), mixed_bounds(a, 3, 9));
+  for (int i = 0; i < 64; i++) printf("%d%c", a[i] + b[i] + c[i] + e[i], i == 63 ? '\n' : ' ');
+  for (int i = 0; i < 64; i += 9) printf("%.3f ", d[i]);
+  printf("\n");
+  return 0;
+}
+EOF_OPT
+
+progs="s1 s2 s3 s4 s5 s6 s7 s8 s9 s10"
 fail=0
 run_arch() {
     local tag=$1 tgt=$2 cc=$3 run=$4

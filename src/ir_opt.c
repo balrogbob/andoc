@@ -52,6 +52,11 @@
 #include "ir.h"
 
 #define OPT_MAX_ROUNDS 6
+// New IVs per loop (pointer IVs and the shared counter): iv_loop makes no new
+// IV in a loop that already has 1 + IV_NEW_MAX basic IVs.
+#define IV_NEW_MAX 4
+// IV steps per function (each one is a round of its own).
+#define IV_STEPS_MAX 64
 
 // Host 128-bit integers for the magic-number and overflow arithmetic.
 typedef unsigned __int128 u128;
@@ -1961,8 +1966,13 @@ static int lower_const_divs(IrFunc *f) {
 // keeps the relation at every point, whatever the control flow between them.
 // Zero-trip loops execute the preheader clones, which are pure and cannot trap.
 //
-// Not done: linear function test replacement (the exit test still uses i, so
-// i stays live and its increment is kept).
+// Addresses and the shared counter. An index that is sext(i) of a signed I32
+// counter is one shared I64 counter C for the whole loop (iv_widen below), so
+// a[i] and b[i] both use [base + C*k] and need no pointer IV of their own. The
+// exit test is moved onto C when i has no other use. Pointer IVs (iv_try)
+// are still made for other affine chains, such as i*n + j with a variable
+// stride. Sharing of those between accesses with the same step, and the
+// once-per-stride strength reduction of i*n, are not done.
 static int ir_opt_level = 1;
 
 typedef struct {
@@ -2106,14 +2116,12 @@ static bool natural_loop(IvCtx *c, int *stack) {
   return true;
 }
 
-// Tries to strength-reduce one affine i64 value of the basic IV iv (its
-// in-loop update is instruction (bu, ku), adding step). Returns true when the
-// function changed (a preheader was made, or an IV was introduced).
-static bool iv_try(IvCtx *c, int iv, int bu, int ku, int64_t step, IrType t) {
+// The single definition of iv outside the loop must reach every entry edge,
+// so iv holds its initial value in the preheader.
+static bool iv_init_ok(IvCtx *c, int iv) {
   IrFunc *f = c->f;
-  int nb = f->nblocks, nv = f->nvregs;
+  int nb = f->nblocks;
   IrBlock *hb = f->blocks[c->h];
-  // The single definition outside the loop must reach every entry edge.
   for (int b = 0; b < nb; b++) {
     if (c->inloop[b])
       continue;
@@ -2126,6 +2134,17 @@ static bool iv_try(IvCtx *c, int iv, int bu, int ku, int64_t step, IrType t) {
         }
       }
   }
+  return true;
+}
+
+// Tries to strength-reduce one affine i64 value of the basic IV iv (its
+// in-loop update is instruction (bu, ku), adding step). Returns true when the
+// function changed (a preheader was made, or an IV was introduced).
+static bool iv_try(IvCtx *c, int iv, int bu, int ku, int64_t step, IrType t) {
+  IrFunc *f = c->f;
+  int nb = f->nblocks, nv = f->nvregs;
+  if (!iv_init_ok(c, iv))
+    return false;
 
   // Affine nodes (inS): single definition, in the loop, dominating its uses.
   bool *inS = calloc(nv + 1, sizeof(bool));
@@ -2184,7 +2203,9 @@ static bool iv_try(IvCtx *c, int iv, int bu, int ku, int64_t step, IrType t) {
     IrBlock *blk = f->blocks[b];
     for (int k = 0; k < blk->ninsts && cw < 0; k++) {
       IrInst *in = &blk->insts[k];
-      if (!in->has_dst || !inS[in->dst] || in->type != IRT_I64)
+      // A copy is never a candidate: a copy of an IV (e.g. of the shared
+      // counter below) is folded by copy propagation, not given a new IV.
+      if (!in->has_dst || !inS[in->dst] || in->type != IRT_I64 || in->op == IR_MOV)
         continue;
       int w = in->dst;
       bool ok = true, nonS = false;
@@ -2298,10 +2319,223 @@ static bool iv_try(IvCtx *c, int iv, int bu, int ku, int64_t step, IrType t) {
   return true;
 }
 
+// Shared widened counter (signed I32 IVs). An I32 counter i that is used
+// through SEXT as an index gets one I64 counter C in the loop, shared by every
+// such use, instead of one pointer IV per access:
+//   preheader:  C = sext(i)
+//   loop:       every "x = sext i" becomes "x = mov C";
+//               C = add C, step        (right after i's update)
+// C equals sext(i) at every point of the loop, because both change at the
+// same instruction boundary by the same step. C is exact only because signed
+// overflow is undefined: an i32 counter that is sign-extended does not wrap in
+// a conforming program, so sext(i) is the mathematical value C holds. This is
+// why the counter is widened only for signed tests (below): an unsigned
+// counter (zext, or a sext of a wrapping value) must not be widened.
+//
+// Linear function test replacement. When i has no use outside its update and
+// the loop's signed compares with i against an invariant bound n, those compares
+// become C against sext(n) (computed in the preheader). Both are exact for
+// every trip count, including zero trips and bounds near INT_MAX, because
+// sext(a) < sext(b) is the same as a < b for i32 values. Then i's update is
+// removed and i is dead. Only done when every use of i is such a compare.
+//
+// Returns true when the function changed.
+static bool iv_widen(IvCtx *c, int iv, int bu, int ku, int64_t step) {
+  IrFunc *f = c->f;
+  int nb = f->nblocks;
+  int nsx = 0;
+  bool sgn_test = false;
+  for (int b = 0; b < nb; b++) {
+    if (!c->inloop[b])
+      continue;
+    IrBlock *blk = f->blocks[b];
+    for (int k = 0; k < blk->ninsts; k++) {
+      IrInst *in = &blk->insts[k];
+      if (in->op == IR_SEXT && in->has_dst && in->type == IRT_I64 && in->bits == 32 &&
+          in->a.kind == IRO_VREG && in->a.vreg == iv)
+        nsx++;
+      if (in->op == IR_CBR && in->a.kind == IRO_VREG && in->a.vreg == iv &&
+          (in->cond == IRC_SLT || in->cond == IRC_SLE || in->cond == IRC_SGT || in->cond == IRC_SGE))
+        sgn_test = true;
+    }
+  }
+  if (nsx == 0 || !sgn_test || !iv_init_ok(c, iv))
+    return false;
+  IrBlock *ph = ready_preheader(c);
+  if (!ph) {
+    make_preheader(c);   // the next round finds it
+    return true;
+  }
+
+  // Linear function test: every use of iv is its update, a widened sext (which
+  // becomes a copy of the counter below), or a signed compare (I32) of iv with
+  // one invariant bound. No use of iv may be outside the loop.
+  bool lftr = true;
+  bool have_b = false;
+  IrOperand bound = no_operand();
+  int ncmp = 0;
+  for (int b = 0; b < nb && lftr; b++) {
+    IrBlock *blk = f->blocks[b];
+    for (int k = 0; k < blk->ninsts && lftr; k++) {
+      IrInst *in = &blk->insts[k];
+      int **ptrs;
+      int n = inst_uses(in, &ptrs);
+      bool uses = false;
+      for (int u = 0; u < n; u++)
+        if (*ptrs[u] == iv)
+          uses = true;
+      if (!uses)
+        continue;
+      if (!c->inloop[b]) {
+        lftr = false;
+        break;
+      }
+      if (b == bu && k == ku)
+        continue;   // iv's own update
+      if (in->op == IR_SEXT && in->has_dst && in->type == IRT_I64 && in->bits == 32)
+        continue;   // a widened use: replaced by a copy of the counter
+      bool okc = in->op == IR_CBR && in->type == IRT_I32 && in->a.kind == IRO_VREG &&
+                 in->a.vreg == iv && (in->cond == IRC_EQ || in->cond == IRC_NE || in->cond == IRC_SLT ||
+                 in->cond == IRC_SLE || in->cond == IRC_SGT || in->cond == IRC_SGE);
+      if (okc && in->b.kind == IRO_VREG)
+        okc = in->b.vreg != iv && !c->ldefn[in->b.vreg] && f->vregs[in->b.vreg].type == IRT_I32;
+      else if (okc && in->b.kind != IRO_IMM)
+        okc = false;
+      if (!okc) {
+        lftr = false;
+        break;
+      }
+      if (have_b) {
+        bool same = in->b.kind == bound.kind &&
+                    (in->b.kind == IRO_IMM ? in->b.imm == bound.imm : in->b.vreg == bound.vreg);
+        if (!same)
+          lftr = false;
+      } else {
+        bound = in->b;
+        have_b = true;
+      }
+      ncmp++;
+    }
+  }
+  if (ncmp == 0)
+    lftr = false;
+
+  // The shared counter: replace every in-loop sext(iv) by a copy of C.
+  int C = ir_new_vreg(f, IRT_I64, NULL);
+  for (int b = 0; b < nb; b++) {
+    if (!c->inloop[b])
+      continue;
+    IrBlock *blk = f->blocks[b];
+    for (int k = 0; k < blk->ninsts; k++) {
+      IrInst *in = &blk->insts[k];
+      if (in->op == IR_SEXT && in->has_dst && in->type == IRT_I64 && in->bits == 32 &&
+          in->a.kind == IRO_VREG && in->a.vreg == iv) {
+        in->op = IR_MOV;
+        in->a = ir_vreg_op(f, C);
+        in->b = no_operand();
+      }
+    }
+  }
+
+  // Preheader: C = sext(iv), and the bound as I64 when the test is replaced.
+  InstBuf out = {NULL, 0, 0};
+  IrInst init;
+  memset(&init, 0, sizeof(init));
+  init.op = IR_SEXT;
+  init.type = IRT_I64;
+  init.bits = 32;
+  init.has_dst = true;
+  init.dst = C;
+  init.a = ir_vreg_op(f, iv);
+  ib_push(&out, init);
+  IrOperand nbound = bound;
+  if (lftr && bound.kind == IRO_VREG) {
+    IrInst bx;
+    memset(&bx, 0, sizeof(bx));
+    bx.op = IR_SEXT;
+    bx.type = IRT_I64;
+    bx.bits = 32;
+    bx.has_dst = true;
+    bx.dst = ir_new_vreg(f, IRT_I64, NULL);
+    bx.a = ir_vreg_op(f, bound.vreg);
+    ib_push(&out, bx);
+    nbound = ir_vreg_op(f, bx.dst);
+  } else if (lftr && bound.kind == IRO_IMM) {
+    nbound = ir_imm_op(bound.imm, IRT_I64);
+  }
+  IrBlock *pbk = ph;
+  IrInst jmp;
+  memset(&jmp, 0, sizeof(jmp));
+  bool had_jmp = pbk->ninsts && pbk->insts[pbk->ninsts - 1].op == IR_JMP;
+  if (had_jmp) {
+    jmp = pbk->insts[pbk->ninsts - 1];
+    pbk->ninsts--;
+  }
+  for (int n = 0; n < out.n; n++) {
+    IrInst *d = ir_append(pbk, out.v[n].op);
+    *d = out.v[n];
+  }
+  if (had_jmp) {
+    IrInst *d = ir_append(pbk, IR_JMP);
+    *d = jmp;
+  }
+  free(out.v);
+
+  // The loop: C advances with iv, right after iv's update.
+  IrInst upd;
+  memset(&upd, 0, sizeof(upd));
+  upd.op = IR_ADD;
+  upd.type = IRT_I64;
+  upd.has_dst = true;
+  upd.dst = C;
+  upd.a = ir_vreg_op(f, C);
+  upd.b = ir_imm_op(step, IRT_I64);
+  insert_after(f->blocks[bu], ku, upd);
+
+  if (lftr) {
+    // Compares of iv become compares of C; iv's update is removed (it is
+    // only a self-cycle, which the liveness-based DCE would keep).
+    for (int b = 0; b < nb; b++) {
+      if (!c->inloop[b])
+        continue;
+      IrBlock *blk = f->blocks[b];
+      for (int k = 0; k < blk->ninsts; k++) {
+        IrInst *in = &blk->insts[k];
+        if (in->op == IR_CBR && in->type == IRT_I32 && in->a.kind == IRO_VREG && in->a.vreg == iv) {
+          in->type = IRT_I64;
+          in->a = ir_vreg_op(f, C);
+          in->b = nbound;
+        }
+      }
+    }
+    // The update of iv sits at ku, C's update at ku + 1 (after the insert).
+    IrBlock *ub = f->blocks[bu];
+    memmove(&ub->insts[ku], &ub->insts[ku + 1], sizeof(IrInst) * (ub->ninsts - ku - 1));
+    ub->ninsts--;
+  }
+  return true;
+}
+
 // One basic IV of the loop: its update is the only in-loop definition, the
 // outside one is the initial value.
 static bool iv_loop(IvCtx *c) {
   IrFunc *f = c->f;
+  // At most IV_NEW_MAX new IVs per loop: once a loop has 1 + IV_NEW_MAX basic
+  // IVs (the source's counters and the ones this pass made), no more are made.
+  int nivs = 0;
+  for (int b = 0; b < f->nblocks; b++) {
+    if (!c->inloop[b])
+      continue;
+    IrBlock *blk = f->blocks[b];
+    for (int k = 0; k < blk->ninsts; k++) {
+      IrInst *in = &blk->insts[k];
+      if (in->has_dst && (in->op == IR_ADD || in->op == IR_SUB) && in->a.kind == IRO_VREG &&
+          in->a.vreg == in->dst && in->b.kind == IRO_IMM && c->ldefn[in->dst] == 1 && c->ndefs[in->dst] == 2)
+        nivs++;
+    }
+  }
+  if (nivs > 1 + IV_NEW_MAX)
+    return false;
   for (int b = 0; b < f->nblocks; b++) {
     if (!c->inloop[b])
       continue;
@@ -2325,6 +2559,8 @@ static bool iv_loop(IvCtx *c) {
       }
       if (c->ldefn[iv] != 1 || c->ndefs[iv] != 2)
         continue;
+      if (in->type == IRT_I32 && iv_widen(c, iv, b, k, step))
+        return true;
       if (iv_try(c, iv, b, k, step, in->type))
         return true;
     }
@@ -2506,7 +2742,10 @@ static void opt_rounds(IrFunc *f) {
   o->ext_bits = calloc(o->nv + 1, sizeof(int));
   o->ext_signed = calloc(o->nv + 1, sizeof(bool));
   o->uses = calloc(o->nv + 1, sizeof(int));
-  for (int round = 0; round < OPT_MAX_ROUNDS; round++) {
+  // Each IV step (at most IV_STEPS_MAX of them) buys one more round, because
+  // a step leaves copies and dead chains for the next round to fold.
+  int ivsteps = 0;
+  for (int round = 0; round < OPT_MAX_ROUNDS + ivsteps; round++) {
     o->changes = 0;
     opt_resize(o);
     ir_remove_unreachable(f);   // also computes predecessors
@@ -2524,9 +2763,13 @@ static void opt_rounds(IrFunc *f) {
     dce(o);
     while (licm_step(f))
       o->changes++;
-    if (ir_opt_level >= 2)
-      while (iv_step(f))
-        o->changes++;
+    // One IV step per round: the next round folds the copies it leaves (a
+    // sext replaced by a copy of the shared counter, for instance), so the
+    // address forms the next step sees are the final ones.
+    if (ir_opt_level >= 2 && ivsteps < IV_STEPS_MAX && iv_step(f)) {
+      o->changes++;
+      ivsteps++;
+    }
     if (o->changes == 0)
       break;
   }
