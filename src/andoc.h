@@ -210,6 +210,8 @@ Token *tokenize_string_literal(Token *tok, Type *basety);
 Token *tokenize(File *file);
 Token *tokenize_file(char *filename);       // NULL if the file can't be read
 Token *tokenize_buffer(char *name, char *contents); // contents need not end in '\n'
+// Tokenize generated text (pasted/stringized tokens) without registering a file.
+Token *tokenize_scratch(char *name, char *text, File *origin);
 
 #define unreachable() error("internal error at %s:%d", __FILE__, __LINE__)
 
@@ -348,9 +350,9 @@ typedef enum {
   ND_ATOMIC_STORE, // __atomic_store_n(lhs ptr, rhs val)
   ND_FENCE,     // __atomic_thread_fence / __sync_synchronize
   ND_VA_START,  // va_start(lhs ap)   lhs: pointer to va_list object
-  ND_VA_ARG,    // va_arg(lhs ap, ty) lhs: pointer to va_list; node->ty is the arg type;
-                //   value is a pointer to the argument (type pointer_to(ty)); the parser
-                //   wraps it in ND_DEREF
+  ND_VA_ARG,    // va_arg(lhs ap, T) lhs: pointer to va_list; node->ty is pointer_to(T);
+                //   the value is the address of the argument; the parser wraps the
+                //   node in ND_DEREF
   ND_VA_COPY,   // va_copy(lhs dst, rhs src) both pointers to va_list objects
   ND_ALLOCA,    // __builtin_alloca(lhs size) -> void*
   ND_BUILTIN,   // other builtins, see BuiltinKind; operands in args/lhs/rhs
@@ -376,7 +378,22 @@ typedef enum {
 
 typedef enum { AT_ADD, AT_SUB, AT_AND, AT_OR, AT_XOR, AT_NAND } AtomicOp;
 
-// AST node
+// AST node conventions (parser and backends rely on these):
+// * Pointer arithmetic is already scaled by the parser (ptr + n*size; ptr-ptr
+//   divided); backends do plain integer arithmetic on pointers.
+// * Loops (ND_FOR, ND_DO) and ND_SWITCH carry brk_label/cont_label. `break` and
+//   `continue` are ND_GOTO whose unique_label is that string. ND_GOTO and
+//   ND_LABEL use unique_label as the label key.
+// * ND_SWITCH: cond = value, then = body, case_next = chain of ND_CASE nodes,
+//   default_case = the default ND_CASE (or NULL). ND_CASE: label key in
+//   unique_label (fallback: label), range begin..end, statement in lhs.
+// * ND_CAS: cas_addr = pointer, cas_old = pointer to expected value,
+//   cas_new = desired value; result bool. ND_EXCH / ND_ATOMIC_RMW /
+//   ND_ATOMIC_STORE: lhs = pointer, rhs = operand. ND_ATOMIC_LOAD: lhs = pointer.
+// * ND_VLA_PTR: var = the VLA variable; as a value it is the VLA's data
+//   pointer (stored in the variable's slot); as an lvalue, the slot itself.
+// * Obj.params is a tail of the function's Obj.locals list (shared `next`).
+// * Locals (including ret_buffer temps) arrive with offset 0; backends assign.
 struct Node {
   NodeKind kind;
   Node *next;    // Next node (statement lists, argument lists)

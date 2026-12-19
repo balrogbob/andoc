@@ -1,0 +1,880 @@
+// tokenize.c - turns source text into tokens.
+//
+// Steps: canonicalize the bytes (BOM, CR/CRLF, backslash-newline splicing),
+// lex identifiers / punctuators / pp-numbers / string and character literals,
+// then (after preprocessing) convert_pp_tokens() turns pp-numbers into typed
+// numbers and identifiers that name keywords into TK_KEYWORD.
+#include "andoc.h"
+
+//
+// Input file registry (get_input_files)
+//
+
+static File **input_files;
+static int input_files_cap;
+static int input_files_len;
+
+File **get_input_files(void) {
+  if (!input_files) {
+    input_files_cap = 16;
+    input_files = xcalloc(input_files_cap, sizeof(File *));
+  }
+  return input_files;   // always NULL-terminated: the array is zeroed and never full
+}
+
+static void register_file(File *f) {
+  get_input_files();
+  if (input_files_len + 1 >= input_files_cap) {
+    int old = input_files_cap;
+    input_files_cap *= 2;
+    input_files = realloc(input_files, sizeof(File *) * input_files_cap);
+    if (!input_files)
+      error("out of memory");
+    memset(input_files + old, 0, sizeof(File *) * (input_files_cap - old));
+  }
+  input_files[input_files_len++] = f;
+}
+
+File *new_file(char *name, int file_no, char *contents) {
+  File *f = xcalloc(1, sizeof(File));
+  f->name = name;
+  f->file_no = file_no;
+  f->contents = contents;
+  f->display_name = name;
+  f->line_delta = 0;
+  return f;
+}
+
+//
+// Canonicalization and line bookkeeping
+//
+
+// Backslash-newlines are removed before lexing. For each removed one we record
+// the offset in the cleaned buffer where it was, so that line numbers still
+// count physical lines (see count_to).
+typedef struct {
+  File *file;
+  size_t *pos;
+  int n;
+} LineMap;
+
+static LineMap *line_maps;
+static int line_maps_len;
+static int line_maps_cap;
+
+static LineMap *find_line_map(File *f) {
+  for (int i = 0; i < line_maps_len; i++)
+    if (line_maps[i].file == f)
+      return &line_maps[i];
+  return NULL;
+}
+
+static void add_line_map(File *f, size_t *pos, int n) {
+  if (line_maps_len == line_maps_cap) {
+    line_maps_cap = line_maps_cap ? line_maps_cap * 2 : 8;
+    line_maps = realloc(line_maps, sizeof(LineMap) * line_maps_cap);
+    if (!line_maps)
+      error("out of memory");
+  }
+  line_maps[line_maps_len].file = f;
+  line_maps[line_maps_len].pos = pos;
+  line_maps[line_maps_len].n = n;
+  line_maps_len++;
+}
+
+// Strips a UTF-8 BOM, turns CRLF and lone CR into LF, removes backslash-newline
+// pairs and makes sure the result ends with a newline. Returns a NUL-terminated
+// buffer; *pos_out gets the removed-newline offsets (*npos_out of them).
+static char *canonicalize(char *src, size_t len, size_t **pos_out, int *npos_out) {
+  char *buf = xcalloc(len + 2, 1);
+  size_t *pos = NULL;
+  int npos = 0, cap_pos = 0;
+  size_t i = 0, n = 0;
+
+  if (len >= 3 && !memcmp(src, "\xef\xbb\xbf", 3))
+    i = 3;
+
+  for (; i < len; i++) {
+    char c = src[i];
+    if (c == '\r') {
+      if (i + 1 < len && src[i + 1] == '\n')
+        i++;
+      buf[n++] = '\n';
+      continue;
+    }
+    if (c == '\\') {
+      size_t j = i + 1;
+      bool cont = false;
+      if (j < len && src[j] == '\r') {
+        cont = true;
+        j++;
+        if (j < len && src[j] == '\n')
+          j++;
+      } else if (j < len && src[j] == '\n') {
+        cont = true;
+        j++;
+      }
+      if (cont) {
+        if (npos == cap_pos) {
+          cap_pos = cap_pos ? cap_pos * 2 : 8;
+          pos = realloc(pos, sizeof(size_t) * cap_pos);
+          if (!pos)
+            error("out of memory");
+        }
+        pos[npos++] = n;
+        i = j - 1;
+        continue;
+      }
+    }
+    buf[n++] = c;
+  }
+  if (n == 0 || buf[n - 1] != '\n')
+    buf[n++] = '\n';
+  buf[n] = '\0';
+  *pos_out = pos;
+  *npos_out = npos;
+  return buf;
+}
+
+//
+// Lexer state
+//
+
+typedef struct {
+  File *file;
+  char *base;       // start of file->contents
+  char *scan;       // newlines before this pointer are already counted
+  int line;         // physical line number at `scan`
+  LineMap *lm;      // backslash-newline positions, or NULL
+  int lmi;          // next entry of lm to account for
+} Lexer;
+
+// Advances the line counter to position p (p >= lx->scan).
+static void count_to(Lexer *lx, char *p) {
+  for (; lx->scan < p; lx->scan++)
+    if (*lx->scan == '\n')
+      lx->line++;
+  if (lx->lm)
+    while (lx->lmi < lx->lm->n && lx->base + lx->lm->pos[lx->lmi] <= p) {
+      lx->line++;
+      lx->lmi++;
+    }
+}
+
+static Token *new_tok(File *f, TokenKind kind, char *loc, int len, int line) {
+  Token *t = xcalloc(1, sizeof(Token));
+  t->kind = kind;
+  t->loc = loc;
+  t->len = len;
+  t->file = f;
+  t->filename = f->display_name;
+  t->line_no = line;
+  t->line_delta = 0;
+  return t;
+}
+
+//
+// Literal decoding
+//
+
+typedef struct {
+  uint32_t *v;
+  int n;
+  int cap;
+} Units;
+
+static void units_push(Units *u, uint32_t x) {
+  if (u->n == u->cap) {
+    u->cap = u->cap ? u->cap * 2 : 32;
+    u->v = realloc(u->v, sizeof(uint32_t) * u->cap);
+    if (!u->v)
+      error("out of memory");
+  }
+  u->v[u->n++] = x;
+}
+
+static int utf8_encode(uint32_t cp, char *buf) {
+  if (cp < 0x80) {
+    buf[0] = cp;
+    return 1;
+  }
+  if (cp < 0x800) {
+    buf[0] = 0xC0 | (cp >> 6);
+    buf[1] = 0x80 | (cp & 0x3F);
+    return 2;
+  }
+  if (cp < 0x10000) {
+    buf[0] = 0xE0 | (cp >> 12);
+    buf[1] = 0x80 | ((cp >> 6) & 0x3F);
+    buf[2] = 0x80 | (cp & 0x3F);
+    return 3;
+  }
+  buf[0] = 0xF0 | (cp >> 18);
+  buf[1] = 0x80 | ((cp >> 12) & 0x3F);
+  buf[2] = 0x80 | ((cp >> 6) & 0x3F);
+  buf[3] = 0x80 | (cp & 0x3F);
+  return 4;
+}
+
+// Decodes one UTF-8 sequence from *pp; invalid bytes decode as themselves.
+static uint32_t utf8_decode(char **pp) {
+  unsigned char *p = (unsigned char *)*pp;
+  int len;
+  uint32_t cp;
+  if (p[0] < 0x80) {
+    *pp += 1;
+    return p[0];
+  }
+  if ((p[0] & 0xE0) == 0xC0) {
+    len = 2;
+    cp = p[0] & 0x1F;
+  } else if ((p[0] & 0xF0) == 0xE0) {
+    len = 3;
+    cp = p[0] & 0x0F;
+  } else if ((p[0] & 0xF8) == 0xF0) {
+    len = 4;
+    cp = p[0] & 0x07;
+  } else {
+    *pp += 1;
+    return p[0];
+  }
+  for (int i = 1; i < len; i++) {
+    if ((p[i] & 0xC0) != 0x80) {
+      *pp += 1;
+      return p[0];
+    }
+    cp = (cp << 6) | (p[i] & 0x3F);
+  }
+  *pp += len;
+  return cp;
+}
+
+static int hexval(char c) {
+  if (c >= '0' && c <= '9')
+    return c - '0';
+  return (tolower((unsigned char)c) - 'a') + 10;
+}
+
+// Reads an escape sequence; *pp points just after the backslash.
+// *ucn is set for \u and \U (their value is a code point, not a byte).
+static uint32_t read_escape(char **pp, char *errloc, bool *ucn) {
+  char *p = *pp;
+  char c = *p++;
+  *ucn = false;
+  switch (c) {
+  case 'a': *pp = p; return 7;
+  case 'b': *pp = p; return 8;
+  case 'f': *pp = p; return 12;
+  case 'n': *pp = p; return 10;
+  case 'r': *pp = p; return 13;
+  case 't': *pp = p; return 9;
+  case 'v': *pp = p; return 11;
+  case 'e': *pp = p; return 27;   // GNU
+  case '\n':
+  case '\0':
+    error_at(errloc, "incomplete escape sequence");
+  case 'x': {
+    if (!isxdigit((unsigned char)*p))
+      error_at(errloc, "\\x used with no following hex digits");
+    uint32_t v = 0;
+    while (isxdigit((unsigned char)*p))
+      v = (v << 4) | hexval(*p++);
+    *pp = p;
+    return v;
+  }
+  case 'u':
+  case 'U': {
+    int n = c == 'u' ? 4 : 8;
+    uint32_t v = 0;
+    for (int i = 0; i < n; i++) {
+      if (!isxdigit((unsigned char)*p))
+        error_at(errloc, "incomplete universal character name");
+      v = v * 16 + hexval(*p++);
+    }
+    if (v > 0x10FFFF || (v >= 0xD800 && v <= 0xDFFF))
+      error_at(errloc, "invalid universal character name");
+    *pp = p;
+    *ucn = true;
+    return v;
+  }
+  case '0': case '1': case '2': case '3':
+  case '4': case '5': case '6': case '7': {
+    uint32_t v = c - '0';
+    for (int i = 0; i < 2 && *p >= '0' && *p <= '7'; i++)
+      v = v * 8 + (*p++ - '0');
+    *pp = p;
+    return v;
+  }
+  default:
+    // \\ \' \" \? and unknown escapes (which stand for the character itself).
+    *pp = p;
+    return (unsigned char)c;
+  }
+}
+
+// Appends the element(s) for one code point. elemsize is the element size
+// (1 narrow/UTF-8, 2 UTF-16, 4 UTF-32).
+static void add_code_point(Units *u, uint32_t cp, int elemsize) {
+  if (elemsize == 1) {
+    char buf[4];
+    int n = utf8_encode(cp, buf);
+    for (int i = 0; i < n; i++)
+      units_push(u, (unsigned char)buf[i]);
+  } else if (elemsize == 2 && cp >= 0x10000) {
+    cp -= 0x10000;
+    units_push(u, 0xD800 + (cp >> 10));
+    units_push(u, 0xDC00 + (cp & 0x3FF));
+  } else {
+    units_push(u, cp);
+  }
+}
+
+// Reads a literal body. p points just after the opening quote; returns the
+// position after the closing quote and appends one unit per element to u.
+static char *read_literal_body(char *p, char quote, int elemsize, char *errloc, Units *u) {
+  uint32_t mask = elemsize == 1 ? 0xFF : elemsize == 2 ? 0xFFFF : 0xFFFFFFFF;
+  for (;;) {
+    if (*p == quote)
+      break;
+    if (*p == '\n' || *p == '\0')
+      error_at(errloc, quote == '"' ? "unterminated string literal" : "unterminated character constant");
+    if (*p == '\\') {
+      p++;
+      bool ucn;
+      uint32_t v = read_escape(&p, errloc, &ucn);
+      if (ucn)
+        add_code_point(u, v, elemsize);
+      else
+        units_push(u, v & mask);
+      continue;
+    }
+    if (elemsize == 1) {
+      units_push(u, (unsigned char)*p++);
+    } else {
+      add_code_point(u, utf8_decode(&p), elemsize);
+    }
+  }
+  return p + 1;
+}
+
+//
+// Numbers
+//
+
+// Length of a preprocessing number starting at p (digit, or '.' + digit).
+static int pp_number_len(char *p) {
+  char *q = p;
+  for (;;) {
+    if (q[0] && strchr("eEpP", q[0]) && (q[1] == '+' || q[1] == '-'))
+      q += 2;
+    else if (isalnum((unsigned char)q[0]) || q[0] == '_' || q[0] == '.')
+      q++;
+    else
+      break;
+  }
+  return q - p;
+}
+
+// Converts a TK_PP_NUM to TK_NUM (integer or floating constant) or reports an error.
+static void convert_number(Token *tok) {
+  char *s = tok->loc;
+  int len = tok->len;
+  bool is_hex = len > 2 && s[0] == '0' && (s[1] == 'x' || s[1] == 'X');
+  bool is_float = false;
+  for (int i = 0; i < len; i++) {
+    char c = s[i];
+    if (is_hex ? (c == 'p' || c == 'P') : (c == '.' || c == 'e' || c == 'E'))
+      is_float = true;
+  }
+
+  if (is_float) {
+    char *buf = xstrndup(s, len);
+    char *end;
+    long double v = strtold(buf, &end);
+    if (end == buf)
+      error_tok(tok, "invalid numeric constant");
+    Type *ty;
+    int rest = len - (end - buf);
+    if (rest == 0) {
+      ty = ty_double;
+    } else if (rest == 1 && (end[0] == 'f' || end[0] == 'F')) {
+      ty = ty_float;
+    } else if (rest == 1 && (end[0] == 'l' || end[0] == 'L')) {
+      ty = ty_ldouble;
+    } else {
+      error_tok(tok, "invalid suffix on floating constant");
+    }
+    tok->kind = TK_NUM;
+    tok->fval = v;
+    tok->val = 0;
+    tok->ty = ty;
+    return;
+  }
+
+  // Integer constant: radix, digits, suffix.
+  int base = 10;
+  char *p = s, *end = s + len;
+  if (is_hex) {
+    base = 16;
+    p += 2;
+  } else if (len > 2 && s[0] == '0' && (s[1] == 'b' || s[1] == 'B')) {
+    base = 2;
+    p += 2;
+  } else if (len > 1 && s[0] == '0') {
+    base = 8;
+  }
+
+  uint64_t v = 0;
+  bool overflow = false;
+  while (p < end) {
+    int d;
+    char c = *p;
+    if (c >= '0' && c <= '9')
+      d = c - '0';
+    else if (base == 16 && isxdigit((unsigned char)c))
+      d = hexval(c);
+    else
+      break;
+    if (d >= base)
+      break;
+    if (v > (UINT64_MAX - d) / base)
+      overflow = true;
+    v = v * base + d;
+    p++;
+  }
+
+  // Suffix: at most one u/U, and one l/L or ll/LL (same case), in either order with u.
+  int uns = 0, longs = 0;
+  bool bad = false;
+  while (p < end && !bad) {
+    if (*p == 'u' || *p == 'U') {
+      if (uns)
+        bad = true;
+      uns = 1;
+      p++;
+    } else if (*p == 'l' || *p == 'L') {
+      if (longs)
+        bad = true;
+      char c = *p++;
+      longs = 1;
+      if (p < end && *p == c) {
+        longs = 2;
+        p++;
+      }
+    } else {
+      bad = true;
+    }
+  }
+  if (bad) {
+    if (base == 8 && p < end && (*p == '8' || *p == '9'))
+      error_tok(tok, "invalid digit in octal constant");
+    if (base == 2 && p < end && isdigit((unsigned char)*p))
+      error_tok(tok, "invalid digit in binary constant");
+    error_tok(tok, "invalid numeric constant");
+  }
+  if (overflow)
+    error_tok(tok, "integer constant is too large");
+
+  Type *ty;
+  bool fits_signed_long = v <= INT64_MAX;
+  if (longs == 2) {
+    ty = (uns || !fits_signed_long) ? ty_ullong : ty_llong;
+  } else if (longs == 1) {
+    ty = (uns || !fits_signed_long) ? ty_ulong : ty_long;
+  } else if (uns) {
+    ty = v <= UINT32_MAX ? ty_uint : ty_ulong;
+  } else if (base == 10) {
+    if (v <= INT32_MAX)
+      ty = ty_int;
+    else if (fits_signed_long)
+      ty = ty_long;
+    else
+      error_tok(tok, "integer constant is too large");
+  } else {
+    if (v <= INT32_MAX)
+      ty = ty_int;
+    else if (v <= UINT32_MAX)
+      ty = ty_uint;
+    else if (fits_signed_long)
+      ty = ty_long;
+    else
+      ty = ty_ulong;
+  }
+
+  tok->kind = TK_NUM;
+  tok->val = (int64_t)v;
+  tok->fval = (long double)v;
+  tok->ty = ty;
+}
+
+//
+// Literal tokens
+//
+
+// Builds the element array type's storage for a string: n units plus a terminating zero.
+static char *encode_units(Units *u, int elemsize, int *nbytes) {
+  char *buf = xcalloc(u->n + 1, elemsize);
+  for (int i = 0; i < u->n; i++) {
+    if (elemsize == 1) {
+      buf[i] = u->v[i];
+    } else if (elemsize == 2) {
+      uint16_t x = u->v[i];
+      memcpy(buf + i * 2, &x, 2);
+    } else {
+      uint32_t x = u->v[i];
+      memcpy(buf + i * 4, &x, 4);
+    }
+  }
+  *nbytes = (u->n + 1) * elemsize;
+  return buf;
+}
+
+static Type *wchar_type(void) {
+  return target.arch == ARCH_ARM64 ? ty_uint : ty_int;
+}
+
+// Element type of a literal given its prefix (up to two characters).
+static Type *literal_base_type(char *prefix, bool is_string) {
+  if (prefix[0] == 'u' && prefix[1] == '8')
+    return is_string ? ty_char : ty_uchar;
+  if (prefix[0] == 'u')
+    return ty_ushort;
+  if (prefix[0] == 'U')
+    return ty_uint;
+  if (prefix[0] == 'L')
+    return wchar_type();
+  return ty_char;
+}
+
+// Sets the value and type of a character constant. Plain and u8 constants are
+// int (one byte: the value of a char; several bytes: GCC's multi-char value).
+// Prefixed wide constants take their last element, typed as the element type.
+static void set_char_value(Token *t, Units *u, Type *basety, char *prefix) {
+  if (u->n == 0)
+    error_tok(t, "empty character constant");
+  t->kind = TK_NUM;
+  if (prefix[0] == 0 || (prefix[0] == 'u' && prefix[1] == '8')) {
+    if (u->n == 1) {
+      uint32_t c = u->v[0] & 0xFF;
+      t->val = target.char_is_unsigned ? (int64_t)c : (int64_t)(int8_t)c;
+    } else {
+      uint32_t v = 0;
+      for (int i = 0; i < u->n; i++)
+        v = (v << 8) | (u->v[i] & 0xFF);
+      t->val = (int32_t)v;
+    }
+    t->ty = ty_int;
+    return;
+  }
+  uint32_t last = u->v[u->n - 1];
+  t->val = basety->is_unsigned ? (int64_t)last : (int64_t)(int32_t)last;
+  t->ty = basety;
+}
+
+// Lexes a string or character literal starting at p (which begins with its
+// prefix). Returns the token; its length covers prefix, quotes and body.
+static Token *lex_literal(Lexer *lx, char *p, int prefix_len, bool is_string, bool at_bol, bool has_space) {
+  char prefix[3] = {0, 0, 0};
+  for (int i = 0; i < prefix_len; i++)
+    prefix[i] = p[i];
+  char quote = is_string ? '"' : '\'';
+  Type *basety = literal_base_type(prefix, is_string);
+  int elemsize = basety->size;
+
+  Units u = {0};
+  char *body = p + prefix_len + 1;
+  char *end = read_literal_body(body, quote, elemsize, p, &u);
+
+  Token *t = new_tok(lx->file, is_string ? TK_STR : TK_NUM, p, end - p, lx->line);
+  t->at_bol = at_bol;
+  t->has_space = has_space;
+  if (is_string) {
+    int nbytes;
+    t->str = encode_units(&u, elemsize, &nbytes);
+    t->ty = array_of(basety, u.n + 1);
+  } else {
+    set_char_value(t, &u, basety, prefix);
+  }
+  return t;
+}
+
+// Whether the quote opened before p is closed on the same line. An unclosed
+// quote is lexed as a stray punctuator (GCC does the same), so that text in
+// skipped groups or #error messages does not stop the compilation.
+static bool literal_closed(char *p, char quote) {
+  for (; *p; p++) {
+    if (*p == '\n')
+      return false;
+    if (*p == '\\') {
+      p++;
+      if (!*p || *p == '\n')
+        return false;
+      continue;
+    }
+    if (*p == quote)
+      return true;
+  }
+  return false;
+}
+
+// Returns the length of a literal prefix ("", "u8", "u", "U", "L") that is
+// followed by `quote` at p, or -1.
+static int literal_prefix_len(char *p, char quote) {
+  if (*p == quote)
+    return 0;
+  if (p[0] == 'u' && p[1] == '8' && p[2] == quote)
+    return 2;
+  if ((p[0] == 'u' || p[0] == 'U' || p[0] == 'L') && p[1] == quote)
+    return 1;
+  return -1;
+}
+
+static bool is_ident_start(unsigned char c) {
+  return isalpha(c) || c == '_' || c == '$' || c >= 0x80;
+}
+
+static bool is_ident_char(unsigned char c) {
+  return isalnum(c) || c == '_' || c == '$' || c >= 0x80;
+}
+
+// Longest-match punctuators (digraphs included), longest first.
+static char *punctuators[] = {
+  "%:%:", "<<=", ">>=", "...",
+  "==", "!=", "<=", ">=", "->", "+=", "-=", "*=", "/=", "++", "--", "%=",
+  "&=", "|=", "^=", "&&", "||", "<<", ">>", "##",
+  "<:", ":>", "<%", "%>", "%:", NULL,
+};
+
+//
+// The lexer proper
+//
+
+Token *tokenize(File *file) {
+  Lexer lx = {.file = file, .base = file->contents, .scan = file->contents, .line = 1};
+  lx.lm = find_line_map(file);
+  char *p = file->contents;
+  Token head = {0};
+  Token *cur = &head;
+  bool at_bol = true, has_space = false;
+
+  for (;;) {
+    // Whitespace and comments. Newlines outside comments start a new line.
+    for (;;) {
+      if (*p == '\n') {
+        at_bol = true;
+        has_space = true;
+        p++;
+      } else if (*p == ' ' || *p == '\t' || *p == '\f' || *p == '\v') {
+        has_space = true;
+        p++;
+      } else if (p[0] == '/' && p[1] == '/') {
+        while (*p && *p != '\n')
+          p++;
+        has_space = true;
+      } else if (p[0] == '/' && p[1] == '*') {
+        char *e = strstr(p + 2, "*/");
+        if (!e) {
+          count_to(&lx, p);
+          error_at(p, "unterminated comment");
+        }
+        p = e + 2;   // newlines inside a comment are whitespace, not line starts
+        has_space = true;
+      } else {
+        break;
+      }
+    }
+    if (!*p)
+      break;
+
+    count_to(&lx, p);
+    Token *t;
+    unsigned char c = *p;
+    int pl;
+
+    if (isdigit(c) || (c == '.' && isdigit((unsigned char)p[1]))) {
+      int len = pp_number_len(p);
+      t = new_tok(file, TK_PP_NUM, p, len, lx.line);
+    } else if ((pl = literal_prefix_len(p, '"')) >= 0 && literal_closed(p + pl + 1, '"')) {
+      t = lex_literal(&lx, p, pl, true, at_bol, has_space);
+    } else if ((pl = literal_prefix_len(p, '\'')) >= 0 && literal_closed(p + pl + 1, '\'')) {
+      t = lex_literal(&lx, p, pl, false, at_bol, has_space);
+    } else if (is_ident_start(c)) {
+      int len = 1;
+      while (is_ident_char((unsigned char)p[len]))
+        len++;
+      t = new_tok(file, TK_IDENT, p, len, lx.line);
+    } else {
+      int len = 0;
+      for (int i = 0; punctuators[i]; i++) {
+        int n = strlen(punctuators[i]);
+        if (!strncmp(p, punctuators[i], n)) {
+          len = n;
+          break;
+        }
+      }
+      if (!len) {
+        if (c < 32 || c == 127)
+          error_at(p, "invalid character 0x%02x", c);
+        len = 1;
+      }
+      t = new_tok(file, TK_PUNCT, p, len, lx.line);
+    }
+    t->at_bol = at_bol;
+    t->has_space = has_space;
+    at_bol = false;
+    has_space = false;
+    p += t->len;
+
+    cur->next = t;
+    cur = t;
+  }
+
+  count_to(&lx, p);
+  Token *eof = new_tok(file, TK_EOF, p, 0, lx.line);
+  eof->at_bol = true;
+  cur->next = eof;
+  return head.next;
+}
+
+// Tokenizes a file that is already in the registry (or a buffer that is
+// registered now). Each call to tokenize_file creates a new File.
+static Token *tokenize_contents(char *name, char *src, size_t len) {
+  size_t *pos;
+  int npos;
+  char *buf = canonicalize(src, len, &pos, &npos);
+  File *f = new_file(name, input_files_len, buf);
+  register_file(f);
+  if (npos)
+    add_line_map(f, pos, npos);
+  return tokenize(f);
+}
+
+Token *tokenize_file(char *filename) {
+  size_t len;
+  char *src = read_file_contents(filename, &len);
+  if (!src)
+    return NULL;
+  return tokenize_contents(filename, src, len);
+}
+
+Token *tokenize_buffer(char *name, char *contents) {
+  return tokenize_contents(name, contents, strlen(contents));
+}
+
+// Tokenizes text that is not a file of the input (pasted or stringized text,
+// macro-generated text). The tokens carry File `scratch` whose file_no and
+// line delta are those of `origin`, and the result is never registered.
+// Declared in preprocess.c; not part of andoc.h.
+Token *tokenize_scratch(char *name, char *text, File *origin) {
+  size_t *pos;
+  int npos;
+  char *buf = canonicalize(text, strlen(text), &pos, &npos);
+  File *f = new_file(name, origin ? origin->file_no : -1, buf);
+  if (origin) {
+    f->display_name = origin->display_name;
+    f->line_delta = origin->line_delta;
+  }
+  if (npos)
+    add_line_map(f, pos, npos);
+  return tokenize(f);
+}
+
+Token *tokenize_string_literal(Token *tok, Type *basety) {
+  // Skip any prefix up to the opening quote.
+  char *p = tok->loc;
+  while (*p != '"')
+    p++;
+  int elemsize = basety->size;
+  Units u = {0};
+  read_literal_body(p + 1, '"', elemsize, tok->loc, &u);
+  int nbytes;
+  Token *t = xcalloc(1, sizeof(Token));
+  *t = *tok;
+  t->kind = TK_STR;
+  t->str = encode_units(&u, elemsize, &nbytes);
+  t->ty = array_of(basety, u.n + 1);
+  t->next = tok->next;
+  return t;
+}
+
+//
+// Keywords and token helpers
+//
+
+static char *keyword_names[] = {
+  "return", "if", "else", "for", "while", "int", "sizeof", "char", "struct",
+  "union", "short", "long", "void", "typedef", "_Bool", "bool", "enum",
+  "static", "goto", "break", "continue", "switch", "case", "default", "extern",
+  "_Alignof", "_Alignas", "alignof", "alignas", "do", "signed", "unsigned",
+  "const", "volatile", "auto", "register", "restrict", "__restrict",
+  "__restrict__", "_Noreturn", "noreturn", "float", "double", "typeof",
+  "__typeof", "__typeof__", "typeof_unqual", "asm", "__asm", "__asm__",
+  "_Thread_local", "thread_local", "__thread", "_Atomic", "__attribute__",
+  "__attribute", "_Static_assert", "static_assert", "inline", "__inline",
+  "__inline__", "__signed", "__signed__", "__const", "__const__",
+  "__volatile", "__volatile__", "__extension__", "_Generic", "__alignof",
+  "__alignof__", "__label__", "__int128", "_Complex", "__complex__",
+  "__builtin_va_list", "__builtin_offsetof", "__builtin_types_compatible_p",
+  "__builtin_choose_expr", "_Nonnull", "_Nullable", "_Null_unspecified",
+  "__nonnull", "__nullable", "__null_unspecified", "nullptr", "true", "false",
+  NULL,
+};
+
+static HashMap keyword_map;
+
+static void init_keywords(void) {
+  if (keyword_map.buckets)
+    return;
+  for (int i = 0; keyword_names[i]; i++)
+    hashmap_put(&keyword_map, keyword_names[i], (void *)1);
+}
+
+// Spelling of a punctuator with a digraph mapped to its canonical form.
+static char *digraph_canonical(Token *tok) {
+  if (tok->kind != TK_PUNCT)
+    return NULL;
+  if (tok->len == 4 && !memcmp(tok->loc, "%:%:", 4))
+    return "##";
+  if (tok->len != 2)
+    return NULL;
+  if (!memcmp(tok->loc, "<:", 2)) return "[";
+  if (!memcmp(tok->loc, ":>", 2)) return "]";
+  if (!memcmp(tok->loc, "<%", 2)) return "{";
+  if (!memcmp(tok->loc, "%>", 2)) return "}";
+  if (!memcmp(tok->loc, "%:", 2)) return "#";
+  return NULL;
+}
+
+bool equal(Token *tok, char *op) {
+  char *canon = digraph_canonical(tok);
+  if (canon)
+    return !strcmp(canon, op);
+  return strlen(op) == (size_t)tok->len && !memcmp(tok->loc, op, tok->len);
+}
+
+Token *skip(Token *tok, char *op) {
+  if (!equal(tok, op))
+    error_tok(tok, "expected '%s'", op);
+  return tok->next;
+}
+
+bool consume(Token **rest, Token *tok, char *str) {
+  if (equal(tok, str)) {
+    *rest = tok->next;
+    return true;
+  }
+  *rest = tok;
+  return false;
+}
+
+void convert_pp_tokens(Token *tok) {
+  init_keywords();
+  for (; tok && tok->kind != TK_EOF; tok = tok->next) {
+    if (tok->kind == TK_IDENT) {
+      if (hashmap_get2(&keyword_map, tok->loc, tok->len))
+        tok->kind = TK_KEYWORD;
+    } else if (tok->kind == TK_PP_NUM) {
+      convert_number(tok);
+    }
+  }
+}
