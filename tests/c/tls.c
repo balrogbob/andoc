@@ -43,6 +43,20 @@ static void *worker(void *p) {
     return 0;
 }
 
+/* A function-local static thread-local: one copy per thread. */
+static int local_tls_bump(void) {
+    static __thread int calls = 10;
+    return ++calls;
+}
+
+static void *local_worker(void *p) {
+    int i, r = 0;
+    for (i = 0; i < 5; i++)
+        r = local_tls_bump();
+    *(int *)p = r;
+    return 0;
+}
+
 static void *ptr_worker(void *p) {
     int *target = (int *)p;
     tl_ptr = target;
@@ -66,6 +80,17 @@ static void t_main_thread(void) {
 static void t_two_threads(void) {
     struct ThreadArg a1, a2;
     pthread_t t1, t2;
+    {
+        int r1 = 0, r2 = 0;
+        ASSERT(11, local_tls_bump());
+        pthread_create(&t1, 0, local_worker, &r1);
+        pthread_create(&t2, 0, local_worker, &r2);
+        pthread_join(t1, 0);
+        pthread_join(t2, 0);
+        ASSERT(15, r1);
+        ASSERT(15, r2);
+        ASSERT(12, local_tls_bump());
+    }
     int i;
     for (i = 0; i < 6; i++) { a1.result[i] = -1; a2.result[i] = -1; }
     a1.id = 1;

@@ -269,7 +269,18 @@ static Node *new_float_node(long double val, Type *ty, Token *tok) {
   return n;
 }
 
+static Node *emutls_ref(Obj *var, Token *tok);
+
+// Emulated TLS (Android before API 29, whose dynamic linker has no ELF TLS):
+// thread-local variables become control blocks "__emutls_v.<name>" and each
+// access calls __emutls_get_address, as clang does (compiler-rt's ABI).
+static bool use_emutls(void) {
+  return target.os == OS_ANDROID && target.api_level < 29;
+}
+
 static Node *new_var_node(Obj *var, Token *tok) {
+  if (var->is_tls && use_emutls())
+    return emutls_ref(var, tok);
   Node *n = new_node(ND_VAR, tok);
   n->var = var;
   n->ty = var->ty;
@@ -3432,6 +3443,37 @@ static Node *atomic_builtin(Token **rest, Token *tok, char *nm, Node **a, int n)
   return r;
 }
 
+// *(T *)__emutls_get_address(&var): one access to a thread-local variable
+// under emulated TLS. `var` itself becomes the control block at the end of
+// parse() (lower_emutls).
+static Node *emutls_ref(Obj *var, Token *tok) {
+  char *ln = "__emutls_get_address";
+  Obj *fn = find_global_obj(ln);
+  if (!fn) {
+    Token *t = xcalloc(1, sizeof(Token));
+    *t = *tok;
+    t->loc = ln;
+    t->len = strlen(ln);
+    Type *vp = pointer_to(ty_void);
+    fn = declare_global(t, mk_fn(vp, (Type *[]){vp}, 1, false), NULL, false);
+  }
+  add_ref(fn);
+
+  Node *v = new_node(ND_VAR, tok);
+  v->var = var;
+  v->ty = var->ty;
+  Node *f = new_node(ND_VAR, tok);
+  f->var = fn;
+  f->ty = fn->ty;
+
+  Node *call = new_node(ND_FUNCALL, tok);
+  call->lhs = f;
+  call->func_ty = fn->ty;
+  call->args = new_cast(new_unary_node(ND_ADDR, v, tok), pointer_to(ty_void));
+  call->ty = fn->ty->return_ty;
+  return new_unary_node(ND_DEREF, new_cast(call, pointer_to(var->ty)), tok);
+}
+
 // Builtins that take a type argument or are otherwise special-cased.
 static Node *builtin_expr(Token **rest, Token *tok) {
   char *nm = tok_name(tok);
@@ -3845,6 +3887,10 @@ static Node *declaration(Token **rest, Token *tok) {
         o->align = va.align;     // _Alignas / __attribute__((aligned))
       o->is_static = true;
       o->is_definition = true;
+      o->is_tls = va.is_tls;          // static __thread / _Thread_local
+      o->is_used_attr = va.is_used;
+      if (va.section)
+        o->section = va.section;
       add_global(o);
       push_var(scope, name->loc, name->len)->var = o;
       if (equal(tok, "="))
@@ -4476,6 +4522,61 @@ Obj *find_global(char *name) {
   return hashmap_get(&global_map, name);
 }
 
+// Emulated TLS, after liveness (references are recorded by name): each
+// thread-local object becomes its control block
+//   __emutls_v.<name> = { size, align, 0, &__emutls_t.<name> or 0 }
+// keeping the variable's linkage and visibility, and a non-zero initializer
+// moves to the local template __emutls_t.<name>.
+static void lower_emutls(void) {
+  for (Obj *o = globals_head; o; o = o->next) {
+    if (!o->is_tls || o->is_function)
+      continue;
+    char *sym = o->asm_name ? o->asm_name : o->name;
+    o->is_tls = false;
+    o->is_common = false;
+    Type *elem = o->ty;
+    int64_t size = elem->size < 0 ? 0 : elem->size;
+    int64_t align = o->align ? o->align : 1;
+
+    Obj *tmpl = NULL;
+    if (o->is_definition && o->init_data) {
+      bool nonzero = o->rel != NULL;
+      for (int64_t i = 0; i < size && !nonzero; i++)
+        nonzero = o->init_data[i] != 0;
+      if (nonzero) {
+        tmpl = new_obj(format("__emutls_t.%s", sym), elem, o->tok);
+        tmpl->is_static = true;
+        tmpl->is_definition = true;
+        tmpl->is_live = true;
+        tmpl->align = align;
+        tmpl->init_data = o->init_data;
+        tmpl->rel = o->rel;
+        add_global(tmpl);
+      }
+    }
+
+    o->asm_name = NULL;
+    o->name = format("__emutls_v.%s", sym);
+    o->ty = array_of(ty_long, 4);
+    o->align = 8;
+    o->rel = NULL;
+    if (o->is_definition) {
+      int64_t *ctl = xcalloc(4, sizeof(int64_t));
+      ctl[0] = size;
+      ctl[1] = align;
+      o->init_data = (char *)ctl;
+      if (tmpl) {
+        Relocation *r = xcalloc(1, sizeof(Relocation));
+        r->offset = 24;
+        r->label = &tmpl->name;
+        o->rel = r;
+      }
+    } else {
+      o->init_data = NULL;
+    }
+  }
+}
+
 Obj *parse(Token *tok) {
   globals_head = NULL;
   globals_tail = NULL;
@@ -4532,5 +4633,7 @@ Obj *parse(Token *tok) {
   }
 
   compute_liveness();
+  if (use_emutls())
+    lower_emutls();
   return globals_head;
 }
