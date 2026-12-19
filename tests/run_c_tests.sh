@@ -10,11 +10,12 @@
 # qemu-aarch64) and require exit status 0 and "OK" as the last output line.
 #
 # Environment: ANDOC overrides the compiler binary (default: <repo>/andoc).
+# OUT_BASE overrides the output directory (default: <repo>/tests/out).
 set -u
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 SRC="$ROOT/tests/c"
-OUT_BASE="$ROOT/tests/out"
+OUT_BASE="${OUT_BASE:-$ROOT/tests/out}"
 ANDOC=${ANDOC:-$ROOT/andoc}
 
 arch_req=all
