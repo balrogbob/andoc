@@ -827,6 +827,73 @@ static void mark_kept(HashMap *kept, char *name) {
   hashmap_put(kept, name, (void *)1);
 }
 
+// Marks called_once (ir.h) on the inlined IR of static functions that, after
+// the bottom-up inlining, have exactly one call site among the functions that
+// will be emitted, and no other reference. Emitted functions are found
+// transitively from the roots (non-static, used, ctor/dtor, and whatever data
+// or functions outside the IR reference); a static helper inlined everywhere
+// is not emitted, so the calls inside its own body do not count. Counting
+// after inlining matters: a helper called once from a small inline wrapper is
+// copied into every caller of the wrapper, and is not called once at all.
+static void mark_called_once(Obj *prog, Obj **fns, IrFunc **inl, int nf) {
+  HashMap index = {0};   // name -> i + 1
+  for (int i = 0; i < nf; i++)
+    hashmap_put(&index, fns[i]->name, (void *)(intptr_t)(i + 1));
+  HashMap other = {0};   // names referenced other than by a direct call
+  bool *kept = calloc(nf ? nf : 1, sizeof(bool));
+  int *work = calloc(nf ? nf : 1, sizeof(int)), nw = 0;
+  for (Obj *o = prog; o; o = o->next) {
+    if (!(o->is_function && hashmap_get(&index, o->name)))
+      for (int r = 0; r < o->refs.len; r++)
+        hashmap_put(&other, o->refs.data[r], (void *)1);
+    if (o->alias_target)
+      hashmap_put(&other, o->alias_target, (void *)1);
+  }
+  for (int i = 0; i < nf; i++) {
+    Obj *fn = fns[i];
+    bool root = !fn->is_static || fn->is_used_attr || fn->constructor_prio > 0 ||
+                fn->destructor_prio > 0 || hashmap_get(&other, fn->name);
+    if (root) {
+      kept[i] = true;
+      work[nw++] = i;
+    }
+  }
+  HashMap sites = {0};   // name -> call sites in kept functions
+  while (nw > 0) {
+    IrFunc *f = inl[work[--nw]];
+    for (int b = 0; b < f->nblocks; b++)
+      for (int k = 0; k < f->blocks[b]->ninsts; k++) {
+        IrInst *in = &f->blocks[b]->insts[k];
+        Obj *ref = NULL;
+        if (in->op == IR_CALL && in->callee) {
+          ref = in->callee;
+          intptr_t c = (intptr_t)hashmap_get(&sites, ref->name);
+          hashmap_put(&sites, ref->name, (void *)(c + 1));
+        } else if (ir_op_has_addr(in->op) && in->addr.kind == IRA_SYM && in->addr.sym) {
+          ref = in->addr.sym;
+          hashmap_put(&other, ref->name, (void *)1);
+        }
+        intptr_t j = ref ? (intptr_t)hashmap_get(&index, ref->name) : 0;
+        if (j && !kept[j - 1]) {
+          kept[j - 1] = true;
+          work[nw++] = (int)(j - 1);
+        }
+      }
+  }
+  for (int i = 0; i < nf; i++) {
+    Obj *fn = fns[i];
+    inl[i]->called_once = fn->is_static && !fn->is_used_attr && !fn->is_noinline &&
+                          fn->constructor_prio <= 0 && fn->destructor_prio <= 0 &&
+                          (intptr_t)hashmap_get(&sites, fn->name) == 1 &&
+                          !hashmap_get(&other, fn->name);
+  }
+  free(index.buckets);
+  free(other.buckets);
+  free(sites.buckets);
+  free(kept);
+  free(work);
+}
+
 void ir_compile_module(Obj *prog, ObjFile *out) {
   memset(&built_ir, 0, sizeof(built_ir));
   memset(&handled, 0, sizeof(handled));
@@ -859,8 +926,14 @@ void ir_compile_module(Obj *prog, ObjFile *out) {
 
   // 2. Module passes and optimization, on copies (the built IR stays
   //    pristine for inlining into later functions).
+  IrFunc **inl = calloc(nf ? nf : 1, sizeof(IrFunc *));
+  for (int i = 0; i < nf; i++)
+    inl[i] = inlined_of(fns[i]);
+  mark_called_once(prog, fns, inl, nf);
   for (int i = 0; i < nf; i++) {
-    IrFunc *f = ir_clone(inlined_of(fns[i]));
+    IrFunc *f = ir_clone(inl[i]);
+    ir_inline_once(f, lookup_inlined, opt_level);
+    ir_verify(f, "after ir_inline_once");
     ir_optimize(f, opt_level);
     ir_verify(f, "after ir_optimize");
     irs[i] = f;

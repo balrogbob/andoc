@@ -12,6 +12,7 @@
 #define INLINE_GROWTH_PCT 4    // a caller may grow to this many times its size...
 #define INLINE_GROWTH_ADD 200  // ...plus this many instructions
 #define INLINE_SIZE_TINY 12    // callees this small are inlined past the growth budget
+#define INLINE_SIZE_ONCE 2000  // a static function with a single call site, in a loop (-O2)
 
 // --- Helpers -------------------------------------------------------------
 
@@ -492,6 +493,10 @@ static bool calls_itself(IrFunc *cf) {
   return false;
 }
 
+// ir_inline_once: only callees called once, after the bottom-up inlining.
+static bool once_mode;
+static int site_loop_depth;   // loop depth of the block holding the call
+
 static bool may_inline(IrFunc *f, IrFunc *cf, IrInst *call, int depth, int level) {
   if (!cf->fn || cf->nblocks == 0 || !call->callee)
     return false;
@@ -517,6 +522,12 @@ static bool may_inline(IrFunc *f, IrFunc *cf, IrInst *call, int depth, int level
     return false;
   if (jumps_to_entry(cf))
     return false;
+  // A called-once body of any size is moved into a loop; elsewhere (cold
+  // argument parsing, module init) only up to the size of an inline function,
+  // so rarely run code does not grow the caller for nothing.
+  if (once_mode)
+    return cf->called_once &&
+           count_insts(cf) <= (site_loop_depth > 0 ? INLINE_SIZE_ONCE : INLINE_SIZE_INLINE);
   if (cf->fn->is_always_inline)
     return true;
   int limit = cf->fn->is_inline ? INLINE_SIZE_INLINE : level >= 2 ? INLINE_SIZE_O2 : INLINE_SIZE_O1;
@@ -641,12 +652,15 @@ void ir_inline(IrFunc *f, IrLookup lookup, int level) {
       if (in->op != IR_CALL || !in->callee)
         continue;
       IrFunc *cf = lookup(in->callee);
+      site_loop_depth = b->loop_depth;
       if (!cf || !may_inline(f, cf, in, depth[bi], level))
         continue;
       int csize = count_insts(cf);
       // Tiny callees (CPython/Cython helper macros as functions) are always
       // worth inlining; larger ones must fit the caller's growth budget.
-      if (csize > INLINE_SIZE_TINY && !cf->fn->is_always_inline && cur + csize > budget)
+      // A function called once is moved, not copied: no budget for it.
+      if (csize > INLINE_SIZE_TINY && !cf->fn->is_always_inline && !once_mode &&
+          cur + csize > budget)
         continue;
       inline_call(f, bi, k, cf, &depth);
       cur += csize;
@@ -654,4 +668,19 @@ void ir_inline(IrFunc *f, IrLookup lookup, int level) {
     }
   }
   ir_remove_unreachable(f);
+}
+
+// Inlines the callees marked called_once (a static function with one call
+// site in the module), whatever their size and outside the growth budget:
+// the body moves rather than being copied, and the out-of-line function is
+// dropped. Run on a function as it is compiled, after the bottom-up inlining,
+// so a called-once body never makes a small inline helper too big to be
+// inlined into its own callers. A called-once body may contain calls to other
+// called-once functions; the copies are visited too, so chains are flattened.
+void ir_inline_once(IrFunc *f, IrLookup lookup, int level) {
+  if (level < 2 || f->nblocks == 0)
+    return;
+  once_mode = true;
+  ir_inline(f, lookup, level);
+  once_mode = false;
 }

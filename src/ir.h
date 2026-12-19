@@ -317,6 +317,9 @@ typedef struct {
                         // IRT_I64 for an aggregate parameter
   Type **param_aggr;    // nparams entries (or NULL when the function has no
                         // aggregate parameter): the aggregate's type, else NULL
+  bool called_once;     // static, address never taken, and exactly one call
+                        // site in the module's built IR (set by the module
+                        // driver): ir_inline_once inlines it whatever its size
 } IrFunc;
 
 // --- Construction (ir.c) -------------------------------------------------
@@ -389,6 +392,7 @@ bool ir_vectorize_outer(IrFunc *f, int level);
 // associative, commutative integer op, with an accumulator) into loops.
 typedef IrFunc *(*IrLookup)(Obj *callee);
 void ir_inline(IrFunc *f, IrLookup lookup, int level);
+void ir_inline_once(IrFunc *f, IrLookup lookup, int level);  // called_once callees (ir_inline.c)
 void ir_tail_recursion(IrFunc *f, int level);
 // Deep copy of a function's IR (blocks, instructions, vregs, slots).
 IrFunc *ir_clone(IrFunc *f);
