@@ -13,6 +13,7 @@
 #define INLINE_GROWTH_ADD 200  // ...plus this many instructions
 #define INLINE_SIZE_TINY 12    // callees this small are inlined past the growth budget
 #define INLINE_SIZE_ONCE 2000  // a static function with a single call site, in a loop (-O2)
+#define INLINE_FRAME_MAX 1024  // callee frame (slot bytes) above which it is not inlined
 
 // --- Helpers -------------------------------------------------------------
 
@@ -525,6 +526,14 @@ static bool may_inline(IrFunc *f, IrFunc *cf, IrInst *call, int depth, int level
   // A called-once body of any size is moved into a loop; elsewhere (cold
   // argument parsing, module init) only up to the size of an inline function,
   // so rarely run code does not grow the caller for nothing.
+  // The callee's locals become the caller's: a large frame would be paid by
+  // every activation of the caller (deep recursion, small thread stacks)
+  // instead of only while the callee runs.
+  int64_t frame = 0;
+  for (int s = 0; s < cf->nslots; s++)
+    frame += cf->slots[s].size;
+  if (frame > INLINE_FRAME_MAX && !cf->fn->is_always_inline)
+    return false;
   if (once_mode)
     return cf->called_once &&
            count_insts(cf) <= (site_loop_depth > 0 ? INLINE_SIZE_ONCE : INLINE_SIZE_INLINE);
@@ -671,9 +680,9 @@ void ir_inline(IrFunc *f, IrLookup lookup, int level) {
 }
 
 // Inlines the callees marked called_once (a static function with one call
-// site in the module), whatever their size and outside the growth budget:
-// the body moves rather than being copied, and the out-of-line function is
-// dropped. Run on a function as it is compiled, after the bottom-up inlining,
+// site in the module), up to INLINE_SIZE_ONCE instructions in a loop and
+// outside the growth budget: with its only call inlined, the out-of-line
+// function has no reference left and is dropped, so the module does not grow. Run on a function as it is compiled, after the bottom-up inlining,
 // so a called-once body never makes a small inline helper too big to be
 // inlined into its own callers. A called-once body may contain calls to other
 // called-once functions; the copies are visited too, so chains are flattened.
