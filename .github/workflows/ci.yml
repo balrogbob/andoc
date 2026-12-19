@@ -36,6 +36,13 @@ jobs:
         run: |
           cc --version | head -1
           tests/abi/run.sh --arch all
+      - name: Debug the x86_64 aligned ABI crash (temporary)
+        if: failure()
+        run: |
+          sudo apt-get install -y -qq gdb > /dev/null
+          d=tests/out/abi/x86_64
+          gdb -q -batch -ex run -ex bt -ex 'info registers' -ex 'x/24i $pc-48' $d/aligned.andoc-gcc.exe || true
+          objdump -dr --no-show-raw-insn $d/aligned.gcc.callee.o | awk '/<(af|ag|ah)_A32c>:/,/^$/' | head -200
       - name: Keep ABI test objects on failure
         if: failure()
         uses: actions/upload-artifact@v4
