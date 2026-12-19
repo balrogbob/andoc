@@ -14,6 +14,10 @@
 # arrays, several loops in one function, i32 counters near INT_MAX, zero-trip
 # loops, unsigned counters that must not be widened, and counters used after
 # the loop.
+# Algebraic rules and multiplies (s11, s12): (x ^ c) < 0 and >= 0 for c of
+# both signs, (x != 0) & (x < 0), b * c for a 0/1 value b, extensions of 0/1
+# values, wide constants in loops, repeated compares with zero, and products
+# by 3, 5, 7, 9, 15 (lea forms) for negative and extreme inputs.
 #
 # Environment: ANDOC overrides the compiler binary (default: <repo>/andoc).
 set -u
@@ -1056,7 +1060,142 @@ int main(void) {
 }
 EOF_OPT
 
-progs="s1 s2 s3 s4 s5 s6 s7 s8 s9 s10"
+cat > "$dir/s11.c" <<'EOF_OPT'
+#include <limits.h>
+#include <stdio.h>
+
+/* Algebraic rules (ir_opt.c, B1-B4) and flag reuse (ir_emit_x86_64.c, D).
+   The inputs come from arrays the optimizer cannot see into, so every rule
+   runs on values, including the edge values 0, -1, the INT64/INT32 limits. */
+static long long xs[] = {0, 1, -1, 2, -2, 6, -6, 7, -7, 8, -8, 15, -15,
+                         1LL << 40, -(1LL << 40), LLONG_MAX, LLONG_MIN,
+                         LLONG_MIN + 1, 0x123456789LL, -0x123456789LL};
+static int xi[] = {0, 1, -1, 2, -2, 6, -6, 7, -7, 8, -8, 15, -15,
+                   INT_MAX, INT_MIN, INT_MIN + 1, 1 << 30, -(1 << 30)};
+static long long zs[] = {0, 3, -3, 4, -4, 5, -5};
+
+int main(void) {
+  int nx = (int)(sizeof xs / sizeof xs[0]);
+  int ni = (int)(sizeof xi / sizeof xi[0]);
+  int nz = (int)(sizeof zs / sizeof zs[0]);
+  long long h = 0;
+  for (int i = 0; i < nx; i++) {
+    long long x = xs[i];
+    int y = xi[i % ni];
+    /* B1, 64-bit: (x ^ c) < 0 and >= 0 for c >= 0 and c < 0. */
+    printf("b1a %d %d %d %d %d %d\n", (x ^ 5LL) < 0, (x ^ 5LL) >= 0,
+           (x ^ -5LL) < 0, (x ^ -5LL) >= 0, (x ^ 0LL) < 0, (x ^ LLONG_MIN) >= 0);
+    printf("b1b %d %d %d\n", (x ^ LLONG_MAX) < 0, (x ^ LLONG_MIN) < 0,
+           (x ^ -1LL) >= 0);
+    if ((x ^ 7LL) < 0)
+      h += 1;
+    if ((x ^ -7LL) >= 0)
+      h += 2;
+    /* B1, 32-bit. */
+    printf("b1c %d %d %d %d %d\n", (y ^ 7) < 0, (y ^ 7) >= 0, (y ^ -7) < 0,
+           (y ^ -7) >= 0, (y ^ INT_MIN) < 0);
+    printf("b1d %d %d\n", (y ^ INT_MAX) < 0, (y ^ -1) >= 0);
+    /* B2: (x != 0) & (x < 0) and the same with the operands swapped; with
+       the xor of B1 in between. */
+    printf("b2 %d %d %d %d\n", (x != 0) & (x < 0), (x < 0) & (x != 0),
+           (x != 0) & ((x ^ 7LL) < 0), ((x ^ 7LL) < 0) & (x != 0));
+    printf("b2i %d %d\n", (y != 0) & (y < 0), (y < 0) & (y != 0));
+    h += (x != 0) & ((x ^ 7LL) < 0);
+    /* B3: b * c for b in {0, 1}: a compare result, a zero or sign
+       extension of one, and a non-0/1 control. */
+    int b = x > 5;
+    int bz = (x & 1) != 0;
+    long long c1 = (long long)b * 7;
+    long long c2 = (long long)(x != 0) * -3;
+    int c3 = b * 100;
+    int c4 = (int)(x == 3) * 5;
+    unsigned int u1 = (unsigned int)(x > 0) * 9u;
+    long long c5 = (long long)bz * 0x123456789LL;
+    long long c6 = (long long)b * LLONG_MIN;
+    int nb = (y != 0) * 6;      /* 0/1 times a non power of two */
+    int ctl = (y & 3) * 7;      /* not 0/1: must stay a multiply */
+    printf("b3 %lld %lld %d %d %u %lld %lld %d %d\n", c1, c2, c3, c4, u1, c5, c6,
+           nb, ctl);
+    /* B4: extensions of 0/1 values. */
+    long long e1 = (long long)b;
+    unsigned long long e2 = (unsigned long long)(x != 3);
+    long long e3 = (long long)(int)(x < 0);
+    int e4 = (int)(char)(x > 2);
+    printf("b4 %lld %llu %lld %d\n", e1, e2, e3, e4);
+    /* D: several compares of the same x with 0 in a row, and an ALU result
+       between two of them. */
+    int r = (x < 0) + 2 * (x != 0) + 4 * (x >= 0) + 8 * (x > 0);
+    int ym = (y >> 2) - 1;   /* no overflow at the limits */
+    int s = ym < 0;
+    int t = (ym != 0) + 2 * (ym < 0);
+    printf("d %d %d %d\n", r, s, t);
+    if (x < 0 && x != 0)
+      h += 3;
+    if (y == 0 || y < 0)
+      h += 4;
+    h += r + s + t;
+  }
+  /* Multiplies by 0/1 values with loop-invariant wide constants (ir_opt.c A). */
+  for (int i = 0; i < nz; i++) {
+    long long z = zs[i];
+    long long acc = 0;
+    for (int k = 0; k < 9; k++) {
+      long long bit = (z + k) > 2;
+      acc += bit * 0x7fffffff7LL + ((z ^ k) < 0) * 0x123456789LL;
+      acc ^= (z * 0x100000001LL) & 0xffffffffffLL;
+    }
+    printf("loop %lld\n", acc);
+  }
+  printf("h %lld\n", h);
+  return 0;
+}
+EOF_OPT
+
+cat > "$dir/s12.c" <<'EOF_OPT'
+#include <limits.h>
+#include <stdio.h>
+
+/* Products wrap as unsigned, so they are defined at the limits. */
+#define MUL(x, k) ((long long)((unsigned long long)(x) * (unsigned long long)(k)))
+
+/* Multiplication by small constants (ir_emit_*.c, C): lea, sub and the
+   arm64 shifted-operand forms, with negative and extreme inputs. */
+static long long xs[] = {0, 1, -1, 2, -2, 3, -3, 5, -5, 7, -7, 9, -9, 15, -15,
+                         1000003, -1000003, LLONG_MAX, LLONG_MIN, LLONG_MIN + 1,
+                         0x123456789LL, -0x123456789LL};
+static int xi[] = {0, 1, -1, 3, -3, 7, -7, 15, -15, INT_MAX, INT_MIN, 123457,
+                   -123457, INT_MIN + 1};
+
+int main(void) {
+  int nx = (int)(sizeof xs / sizeof xs[0]);
+  int ni = (int)(sizeof xi / sizeof xi[0]);
+  for (int i = 0; i < nx; i++) {
+    long long x = xs[i];
+    printf("%lld %lld %lld %lld %lld %lld %lld %lld %lld %lld\n", MUL(x, 3), MUL(x, 5),
+           MUL(x, 7), MUL(x, 9), MUL(x, 15), MUL(x, 17), MUL(x, 31), MUL(x, -3), MUL(x, 33), MUL(x, 2));
+    unsigned long long ux = (unsigned long long)x;
+    printf("u %llu %llu %llu %llu\n", ux * 3u, ux * 7u, ux * 9u, ux * 15u);
+  }
+  for (int i = 0; i < ni; i++) {
+    int y = xi[i];
+    printf("%d %d %d %d %d %d\n", (int)(unsigned)(y * 3u), (int)(unsigned)(y * 5u),
+           (int)(unsigned)(y * 7u), (int)(unsigned)(y * 9u), (int)(unsigned)(y * 15u),
+           (int)(unsigned)(y * -7u));
+    unsigned int uy = (unsigned int)y;
+    printf("w %u %u %u\n", uy * 3u, uy * 7u, uy * 15u);
+  }
+  /* A value multiplied in a loop, with the result feeding back. */
+  long long acc = 1;
+  for (int k = 0; k < 40; k++) {
+    acc = MUL(acc, 7) ^ k;
+    acc = MUL(acc, 9) ^ (acc >> 3);
+  }
+  printf("acc %lld\n", acc);
+  return 0;
+}
+EOF_OPT
+
+progs="s1 s2 s3 s4 s5 s6 s7 s8 s9 s10 s11 s12"
 fail=0
 run_arch() {
     local tag=$1 tgt=$2 cc=$3 run=$4

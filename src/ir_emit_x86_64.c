@@ -104,6 +104,14 @@ static size_t e_modrm(ByteBuf *b, int reg, Rm rm) {
     buf_u32(b, 0);
     return pos;
   }
+  if (rm.kind == RM_MEM && rm.reg < 0) {
+    // [index*scale + disp32]: mod 00 with SIB base 101 (no base register).
+    buf_u8(b, (uint8_t)(r | 4));
+    int ss = rm.scale == 8 ? 3 : rm.scale == 4 ? 2 : rm.scale == 2 ? 1 : 0;
+    buf_u8(b, (uint8_t)((ss << 6) | ((rm.index & 7) << 3) | 5));
+    buf_u32(b, (uint32_t)rm.disp);
+    return NO_FIXUP;
+  }
   int base = rm.reg & 7;
   int32_t d = rm.disp;
   int mod;
@@ -131,7 +139,7 @@ static size_t e_modrm(ByteBuf *b, int reg, Rm rm) {
 static size_t e_insn(ByteBuf *b, int pfx, bool w, bool force_rex, const uint8_t *opc, int nopc,
                       int reg, Rm rm) {
   uint8_t rex = (uint8_t)(0x40 | (w ? 8 : 0) | (((reg >> 3) & 1) << 2));
-  if (rm.kind != RM_RIP)
+  if (rm.kind != RM_RIP && rm.reg >= 0)   // reg < 0: no base (see e_modrm)
     rex |= (uint8_t)((rm.reg >> 3) & 1);
   if (rm.kind == RM_MEM && rm.index >= 0)
     rex |= (uint8_t)(((rm.index >> 3) & 1) << 1); // REX.X
@@ -681,7 +689,11 @@ static Mem addr_mem(IrAddr *ad) {
 // set by the add/sub/and/or/xor forms that compute the result with a flag-
 // setting ALU op (the moves that follow do not touch flags). emit_inst
 // clears it per instruction; prev_flags_v holds the value for a branch.
+// flags_cmp: the flags are those of a test or cmp with 0 (OF and CF clear),
+// which hold for every condition; an ALU result sets OF too, so only ZF is
+// reusable from it.
 static int flags_v = -1, flags_sz, prev_flags_v = -1, prev_flags_sz;
+static bool flags_cmp, prev_flags_cmp;
 
 static void emit_alu(IrInst *in, int op) {
   int v = in->dst;
@@ -754,6 +766,31 @@ static void emit_alu(IrInst *in, int op) {
   flags_sz = sz;
 }
 
+// x * m for a small constant m, with x in register xr and the product in
+// register t, as leas (and one sub): x*3, x*5, x*9 are one lea
+// [x + x*(m-1)]; x*7 is lea [x*8] then sub x (needs t != xr; the flags are
+// not used); x*15 is two leas, 5x and then 3*5x. Returns false when no
+// form applies, and the caller keeps the imul.
+static bool emit_mul_small(int t, int xr, int64_t m, int sz) {
+  switch (m) {
+  case 3: case 5: case 9:
+    enc_lea(code, t, rm_sib(xr, xr, (int)(m - 1), 0));
+    return true;
+  case 7:
+    if (t == xr)
+      return false;
+    enc_lea(code, t, rm_sib(-1, xr, 8, 0));
+    enc_alu_rr(code, ALU_SUB, sz, t, xr);
+    return true;
+  case 15:
+    enc_lea(code, t, rm_sib(xr, xr, 4, 0));
+    enc_lea(code, t, rm_sib(t, t, 2, 0));
+    return true;
+  default:
+    return false;
+  }
+}
+
 static void emit_mul(IrInst *in) {
   int v = in->dst;
   if (vdead(v))
@@ -769,6 +806,11 @@ static void emit_mul(IrInst *in) {
     }
   }
   int t = pick_gpr(v, b);
+  if (b->kind == IRO_IMM && in->a.kind == IRO_VREG && vrm(in->a.vreg).kind == RM_REG &&
+      imm_of(b) > 0 && imm_of(b) <= 15 && emit_mul_small(t, vrm(in->a.vreg).reg, imm_of(b), sz)) {
+    put_gpr(v, t);
+    return;
+  }
   if (b->kind == IRO_IMM && (sz == 4 || fits32(imm_of(b)))) {
     // imul dst, src, imm: the 3-operand form, which needs no copy of a.
     enc_imul_rmi(code, sz, t, vrm(in->a.vreg), (int32_t)imm_of(b));
@@ -1099,12 +1141,27 @@ static int int_cc(IrCond c) {
 // cmp a, b for integer operands of size sz.
 static void emit_int_cmp(IrOperand *a, IrOperand *b, int sz) {
   Rm am = vrm(a->vreg);
+  bool zero = a->kind == IRO_VREG && b->kind == IRO_IMM && imm_of(b) == 0;
+  // The previous instruction left the flags of a compare or ALU result of
+  // this vreg with 0 (flags_v): they still hold, so the test is skipped.
+  // Nothing in between changed them (setcc and movzx do not).
+  if (zero && a->vreg == prev_flags_v && sz == prev_flags_sz && prev_flags_cmp) {
+    flags_v = a->vreg;
+    flags_sz = sz;
+    flags_cmp = true;
+    return;
+  }
   if (b->kind == IRO_IMM && (sz == 4 || fits32(imm_of(b)))) {
     // cmp r, 0 sets the same flags for every condition as test r, r.
     if (imm_of(b) == 0 && am.kind == RM_REG)
       enc_test_rr(code, sz, am.reg, am.reg);
     else
       enc_alu_ri(code, ALU_CMP, sz, am, imm_of(b));
+    if (zero) {
+      flags_v = a->vreg;
+      flags_sz = sz;
+      flags_cmp = true;
+    }
   } else if (am.kind == RM_REG) {
     if (b->kind == IRO_VREG) {
       Rm bm = vrm(b->vreg);
@@ -2169,7 +2226,9 @@ static void emit_vstore(IrInst *in) {
 static void emit_inst(IrInst *in) {
   prev_flags_v = flags_v;
   prev_flags_sz = flags_sz;
+  prev_flags_cmp = flags_cmp;
   flags_v = -1;
+  flags_cmp = false;
   switch (in->op) {
   case IR_CONST:
     if (irt_is_fp(in->type)) {
@@ -2546,6 +2605,10 @@ bool ir_emit_x86_64(IrFunc *f, ObjFile *out) {
     IrBlock *b = f->blocks[i];
     bind_label(i);
     next_blk = i + 1 < f->nblocks ? f->blocks[i + 1] : NULL;
+    // A block can be entered from elsewhere: no flags carry in from the
+    // block laid out before it (a terminator may have left some).
+    flags_v = -1;
+    flags_cmp = false;
     for (int k = 0; k < b->ninsts; k++)
       emit_inst(&b->insts[k]);
   }

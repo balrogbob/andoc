@@ -288,6 +288,13 @@ definition, every use of its dst is dominated by it, and every vreg it reads is
 either not defined in the loop or was itself hoisted. Loads, stores, calls and
 division never move.
 
+At level 2 and up, `licm_step` also takes the wide immediates of the loop: an
+I64 integer operand outside the signed 32-bit range (an instruction the
+emitters would build with a `movabs` each iteration). Each distinct value gets
+one vreg, defined by `IR_CONST` in the preheader, and the instructions read that
+vreg. `rewrite_val` does not turn such a constant back into an immediate at
+level 2, so the two passes do not undo each other.
+
 #### Induction variables (`iv_step`, level 2 and up)
 
 One step per round, at most 64 per function, at most 4 new IVs per loop.
@@ -418,9 +425,13 @@ only before writing any bytes, which sends the function to the direct backend.
 * Scratch: `rax rcx rdx r11 xmm0 xmm1 xmm15`, used for addressing, division and
   block copies.
 * Peepholes: a flag-setting ALU op on the same register is reused for a zero
-  test of the next branch; a commutative op whose second operand is already in
-  the destination register is done in place; `dst = a + b` or `a - imm` into a
-  different register is one `lea`; indexed addresses use SIB.
+  test of the next branch; a test or compare with zero of a vreg that the
+  previous instruction tested or compared with zero (`flags_cmp`) is skipped,
+  since the flags still hold (a block start clears them); a commutative op whose
+  second operand is already in the destination register is done in place;
+  `dst = a + b` or `a - imm` into a different register is one `lea`; a multiply
+  by 3, 5, 7, 9 or 15 is `lea` forms (7 is `lea` then `sub`, 15 two `lea`s);
+  indexed addresses use SIB.
 * Vectors: `pmuludq` emulates the I32 lane multiply; the packed operations
   use `movups`, since a spilled vector may be unaligned in a leaf.
 
@@ -433,7 +444,9 @@ only before writing any bytes, which sends the function to the direct backend.
   callee-saved registers), `FM_BOTTOM` (non-leaf with a small frame) and
   `FM_TOP` (general non-leaf frame, `x29` as the frame base).
 * Peepholes: compares with zero use `cbz`/`cbnz`; remainders are a quotient and
-  an `msub`; indexed addresses use the register-offset form with `lsl`.
+  an `msub`; indexed addresses use the register-offset form with `lsl`; a
+  multiply by 2^k+1 is `add d, x, x, lsl #k`, by 2^k-1 `sub d, x, x, lsl #k`
+  then `neg`.
 * Vectors: NEON `q` registers, using the native lane operations.
 
 Each emitter declines a function it cannot emit, and the function then goes to
