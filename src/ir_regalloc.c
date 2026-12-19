@@ -75,6 +75,10 @@ typedef struct {
   int reg;           // allocated register, or -1
   int slot;          // spilled: index into IrFunc.slots
   int hint;          // vreg whose register this one prefers, or -1
+  int alias_of;      // d = trunc.i32 s: s, when d may share s's register, or -1
+  bool aliased;      // d currently shares alias_of's register (not in occupancy)
+  int alias_head;    // s: first vreg aliased to it, or -1
+  int alias_next;    // d: next vreg aliased to the same s, or -1
   Rng *r;            // live ranges: sorted by s, disjoint, merged
   int nr, capr;
   int64_t start, end;  // first and last position (ordering only)
@@ -969,6 +973,8 @@ void ir_regalloc(IrFunc *f, const IrTarget *t) {
     iv[v].vec = irt_is_vec(f->vregs[v].type);
     iv[v].reg = -1;
     iv[v].hint = -1;
+    iv[v].alias_of = -1;
+    iv[v].alias_head = iv[v].alias_next = -1;
     iv[v].slot = -1;
   }
   // Call positions, in increasing order (layout order is position order).
@@ -1076,6 +1082,59 @@ void ir_regalloc(IrFunc *f, const IrTarget *t) {
       hint_inst(iv, &bl->insts[k]);
   }
 
+  // --- Truncation aliasing ---
+  // d = trunc.i32 s may share s's register: the emitter then emits nothing
+  // (the upper half of an I32 is undefined, ir.h; the move it would emit is
+  // a 64-bit one, so d already held s's upper bits). Sound when s and d have
+  // one definition each (so s's value never changes while it is live) and
+  // every range of d lies inside one range of s, with s's definition not
+  // inside d's ranges. Then at each position where d is live, s is live and
+  // holds the value d was defined from, and s's occupancy of the register
+  // already covers d. d is not entered in the occupancy lists.
+  {
+    int *ndef = calloc(nv + 1, sizeof(int));
+    int64_t *defpos = calloc(nv + 1, sizeof(int64_t));
+    bool *tied = calloc(nv + 1, sizeof(bool));
+    for (int b = 0; b < nb; b++)
+      for (int k = 0; k < f->blocks[b]->ninsts; k++) {
+        IrInst *in = &f->blocks[b]->insts[k];
+        int dv = ir_inst_def(in);
+        if (dv >= 0) {
+          ndef[dv]++;
+          defpos[dv] = 2 * (int64_t)(first[b] + k) + 1;
+        }
+        if (in->op == IR_CALL && in->aggr && in->b.kind == IRO_VREG)
+          tied[in->b.vreg] = true;
+      }
+    for (int b = 0; b < nb; b++)
+      for (int k = 0; k < f->blocks[b]->ninsts; k++) {
+        IrInst *in = &f->blocks[b]->insts[k];
+        if (in->op != IR_TRUNC || in->type != IRT_I32 || !in->has_dst || in->a.kind != IRO_VREG)
+          continue;
+        int d = in->dst, s2 = in->a.vreg;
+        if (d == s2 || ndef[d] != 1 || ndef[s2] != 1 || tied[d] || tied[s2])
+          continue;
+        if (iv[d].fp || iv[s2].fp || iv[d].vec || iv[s2].vec || !iv[d].ref || !iv[s2].ref)
+          continue;
+        bool ok = true;
+        for (int i = 0; i < iv[d].nr && ok; i++) {
+          Rng dr = iv[d].r[i];
+          bool in_one = false;
+          for (int j = 0; j < iv[s2].nr; j++)
+            if (iv[s2].r[j].s <= dr.s && dr.e <= iv[s2].r[j].e) {
+              in_one = true;
+              break;
+            }
+          ok = in_one && !(dr.s <= defpos[s2] && defpos[s2] <= dr.e);
+        }
+        if (ok)
+          iv[d].alias_of = s2;
+      }
+    free(ndef);
+    free(defpos);
+    free(tied);
+  }
+
   sort_iv = iv;
   qsort(order, nref, sizeof(int), cmp_order);
 
@@ -1098,6 +1157,18 @@ void ir_regalloc(IrFunc *f, const IrTarget *t) {
     Occs *o = occ[cl];
     int p = -1;
 
+    // d = trunc s: share s's register (see above). s is placed already (it
+    // starts no later than d) and may be spilled or not allocated yet.
+    if (c->alias_of >= 0) {
+      const Iv *a = &iv[c->alias_of];
+      if (a->reg >= 0 && !a->spilled && !a->aliased && may_hold(t, a->reg, c)) {
+        c->reg = a->reg;
+        c->aliased = true;
+        c->alias_next = a->alias_head;
+        iv[c->alias_of].alias_head = v;
+        continue;
+      }
+    }
     // The register of the hinted vreg, when it is allowed and free for c.
     if (c->hint >= 0) {
       const Iv *h = &iv[c->hint];
@@ -1150,6 +1221,22 @@ void ir_regalloc(IrFunc *f, const IrTarget *t) {
       }
       c->reg = pl[best];
       occ_add(&o[best], c, v);
+      // A vreg that shared an evicted register is placed again: its ranges
+      // lie inside the evicted vreg's, so only what was placed since can
+      // conflict with it (c is in the occupancy lists already).
+      for (int j = 0; j < n; j++)
+        for (int w2 = iv[victims[j]].alias_head; w2 >= 0; w2 = iv[w2].alias_next) {
+          Iv *y = &iv[w2];
+          y->aliased = false;
+          y->reg = -1;
+          int q = first_free(t, pl, np, o, y);
+          if (q >= 0) {
+            y->reg = pl[q];
+            occ_add(&o[q], y, w2);
+          } else {
+            y->spilled = true;
+          }
+        }
     } else {
       c->spilled = true;
     }

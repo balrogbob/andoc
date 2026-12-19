@@ -413,6 +413,14 @@ Called by each emitter. Steps:
    chosen first for vregs that do not cross a call. If none is free, the vreg
    takes the register whose conflicts are lightest, spilling those conflicts
    when they are all lighter than it; otherwise the vreg itself is spilled.
+   **Truncation sharing.** `d = trunc.i32 s` takes s's register, and d is not
+   entered in the occupancy lists, when s and d have one definition each, every
+   range of d lies inside a range of s, and s's definition is not inside a
+   range of d. s then holds the same value wherever d is live and already
+   occupies the register there. The IR leaves the upper half of an I32
+   undefined and the emitters' truncation is a (same-register elided) move,
+   so no consumer can tell. If s is later evicted, each vreg sharing its
+   register is placed again (a free register, else a spill slot).
 6. **Spill weights.** `num / len`, where `num` sums `10^min(loop_depth, 4)` over
    the vreg's references and `len` is the number of positions it is live.
    Spill slots are first-fit and shared by vregs with disjoint ranges; V128 gets
