@@ -26,6 +26,8 @@ typedef struct {
   bool is_used;
   bool is_gnu_inline;
   bool is_packed;
+  bool is_constexpr;  // C23 constexpr object (see check_constexpr_decl)
+  bool is_auto;       // C23 `auto` storage class (type may be inferred)
   int align;          // 0: not specified
   int mode_size;      // 0: no mode() attribute
   int visibility;     // 0 none, 1 default, 2 hidden, 3 protected
@@ -633,6 +635,10 @@ static Token *pragma_weak(Token *tok) {
 //
 
 static bool is_typename(Token *tok) {
+  // C23 `constexpr` is always a keyword for us (tokenize.c has no entry for it,
+  // so it arrives as an identifier and is matched by its spelling).
+  if (equal(tok, "constexpr"))
+    return true;
   static char *kw[] = {
     "void", "_Bool", "bool", "char", "short", "int", "long", "float", "double",
     "signed", "unsigned", "__signed", "__signed__", "struct", "union", "enum",
@@ -673,7 +679,14 @@ enum {
   SP_UNSIGNED = 1 << 8,
 };
 
+// Set by declaration() just before its declspec call: a block-scope `auto`
+// with no type specifier is then allowed (C23 type inference). declspec
+// clears it on entry so nested declspec calls never see it.
+static bool auto_infer_ok;
+
 static Type *declspec(Token **rest, Token *tok, Attr *attr) {
+  bool allow_auto_infer = auto_infer_ok;
+  auto_infer_ok = false;
   int counter = 0;
   int longs = 0;
   bool i128 = false;
@@ -691,7 +704,12 @@ static Type *declspec(Token **rest, Token *tok, Attr *attr) {
       attr->is_inline = true;
     } else if (equal(tok, "_Thread_local") || equal(tok, "__thread") || equal(tok, "thread_local")) {
       attr->is_tls = true;
-    } else if (equal(tok, "auto") || equal(tok, "register") || equal(tok, "restrict") ||
+    } else if (equal(tok, "constexpr")) {
+      // C23 constexpr: an object specifier, checked by check_constexpr_decl().
+      attr->is_constexpr = true;
+    } else if (equal(tok, "auto")) {
+      attr->is_auto = true;
+    } else if (equal(tok, "register") || equal(tok, "restrict") ||
                equal(tok, "__restrict") || equal(tok, "__restrict__") ||
                equal(tok, "__extension__") || equal(tok, "_Nonnull") ||
                equal(tok, "_Nullable") || equal(tok, "_Null_unspecified") ||
@@ -815,6 +833,10 @@ static Type *declspec(Token **rest, Token *tok, Attr *attr) {
     tok = tok->next;
   }
 
+  if (!ty && attr->is_auto && allow_auto_infer && !counter && !longs && !i128) {
+    *rest = tok;   // C23: the declaration infers its type from the initializer
+    return NULL;
+  }
   if (i128 && !ty)
     ty = (counter & SP_UNSIGNED) ? ty_uint128 : ty_int128;
   if (!ty) {
@@ -1020,6 +1042,8 @@ static Type *struct_decl(Token **rest, Token *tok, bool is_union) {
     Attr ma;
     init_attr(&ma);
     Type *base = declspec(&tok, tok, &ma);
+    if (ma.is_constexpr)
+      error_tok(tok, "constexpr is not allowed on a struct or union member");
 
     if (equal(tok, ";")) {
       // anonymous struct/union member (C11) or an empty declaration
@@ -1361,6 +1385,8 @@ static Type *func_params(Token **rest, Token *tok, Type *ret, Attr *attr) {
       Attr pa;
       init_attr(&pa);
       Type *base = declspec(&tok, tok, &pa);
+      if (pa.is_constexpr)
+        error_tok(tok, "constexpr is not allowed on a parameter");
       Token *name = NULL;
       Type *pty = declarator(&tok, tok, base, &name, &pa);
       if (pty->kind == TY_ARRAY || pty->kind == TY_VLA)
@@ -1468,6 +1494,8 @@ static Type *type_name(Token **rest, Token *tok) {
   Attr attr;
   init_attr(&attr);
   Type *ty = declspec(&tok, tok, &attr);
+  if (attr.is_constexpr)
+    error_tok(tok, "constexpr is not allowed in a type name");
   Token *name = NULL;
   ty = declarator(rest, tok, ty, &name, &attr);
   return ty;
@@ -1477,12 +1505,53 @@ static Type *type_name(Token **rest, Token *tok) {
 // Constant evaluation
 //
 
+// C23 constexpr objects. Obj has no room for the value (andoc.h is shared),
+// so each constexpr object gets an entry here, keyed by its Obj pointer.
+// `known` is set once the initializer has been checked and its value
+// recorded; until then the object is not a constant. Only scalar objects
+// (integer, floating and pointer types) get a value.
+typedef struct ConstexprVal ConstexprVal;
+struct ConstexprVal {
+  Obj *var;
+  bool known;
+  bool is_flo;      // fval is valid (floating object); otherwise ival
+  int64_t ival;     // integer bits, already truncated to the object's type
+  long double fval; // floating value, rounded to the object's type
+  ConstexprVal *next;
+};
+static ConstexprVal *constexpr_list;
+// The constexpr object whose initializer is being parsed (NULL otherwise).
+// Saved and restored around nested initializers.
+static Obj *constexpr_init_var;
+
+static ConstexprVal *find_constexpr(Obj *var) {
+  for (ConstexprVal *c = constexpr_list; c; c = c->next)
+    if (c->var == var)
+      return c;
+  return NULL;
+}
+
+static ConstexprVal *constexpr_register(Obj *var) {
+  ConstexprVal *c = find_constexpr(var);
+  if (!c) {
+    c = xcalloc(1, sizeof(ConstexprVal));
+    c->var = var;
+    c->next = constexpr_list;
+    constexpr_list = c;
+  }
+  return c;
+}
+
 static bool is_const_node(Node *n) {
   if (!n)
     return false;
   switch (n->kind) {
   case ND_NUM:
     return true;
+  case ND_VAR: {
+    ConstexprVal *c = find_constexpr(n->var);
+    return c && c->known;
+  }
   case ND_CAST:
   case ND_NEG:
   case ND_BITNOT:
@@ -1552,6 +1621,13 @@ static long double eval_fp(Node *node) {
   case ND_COMMA:
     eval_rel(node->lhs, NULL);
     return eval_fp(node->rhs);
+  case ND_VAR: {
+    ConstexprVal *c = find_constexpr(node->var);
+    if (c && c->known)
+      return c->is_flo ? c->fval
+             : node->ty->is_unsigned ? (long double)(uint64_t)c->ival : (long double)c->ival;
+    error_tok(node->tok, "initializer element is not a compile-time constant");
+  }
   default:
     error_tok(node->tok, "initializer element is not a compile-time constant");
   }
@@ -1595,12 +1671,16 @@ static int64_t eval_rel(Node *node, char ***label) {
     if (is_flonum(ty))
       return (int64_t)node->fval;
     return truncate_int(node->val, ty);
-  case ND_VAR:
+  case ND_VAR: {
+    ConstexprVal *c = find_constexpr(node->var);
+    if (c && c->known)
+      return c->is_flo ? (int64_t)c->fval : truncate_int(c->ival, ty);
     if (label && (ty->kind == TY_ARRAY || ty->kind == TY_FUNC) && !node->var->is_local) {
       *label = &node->var->name;
       return 0;
     }
     error_tok(node->tok, "initializer element is not a compile-time constant");
+  }
   case ND_ADDR:
     if (!label)
       error_tok(node->tok, "initializer element is not a compile-time constant");
@@ -1709,6 +1789,142 @@ int64_t const_expr(Token **rest, Token *tok) {
   if (is_flonum(node->ty))
     error_tok(node->tok, "floating-point constant in an integer constant expression");
   return eval(node);
+}
+
+//
+// C23 constexpr objects (6.7.1, 6.7.2)
+//
+
+// The type of a constexpr object: const-qualified (for arrays, the elements).
+static Type *const_qualify(Type *ty) {
+  if (ty->kind == TY_ARRAY) {
+    Type *t = copy_type(ty);
+    t->base = const_qualify(ty->base);
+    return t;
+  }
+  return with_quals(ty, true, false, false);
+}
+
+// 2^n for 0 <= n <= 64, exact in long double (no libm: see fp_const users).
+static long double pow2l(int n) {
+  long double r = 1.0L;
+  for (int i = 0; i < n; i++)
+    r *= 2.0L;
+  return r;
+}
+
+static bool has_volatile_or_atomic(Type *ty) {
+  while (ty->kind == TY_ARRAY)
+    ty = ty->base;
+  return ty->is_volatile || ty->is_atomic;
+}
+
+// Validates a declarator with constexpr and returns the object's type
+// (const-qualified). has_init: the declaration has an initializer.
+static Type *check_constexpr_decl(Attr *va, Type *ty, Token *name, bool has_init) {
+  if (!va->is_constexpr)
+    return ty;
+  if (va->is_typedef)
+    error_tok(name, "constexpr cannot be used with a typedef");
+  if (ty->kind == TY_FUNC)
+    error_tok(name, "constexpr cannot be used with a function");
+  if (va->is_extern)
+    error_tok(name, "constexpr object cannot have extern storage class");
+  if (va->is_tls)
+    error_tok(name, "constexpr object cannot be _Thread_local");
+  if (ty->kind == TY_VLA)
+    error_tok(name, "constexpr object cannot have a variable length array type");
+  if (has_volatile_or_atomic(ty))
+    error_tok(name, "constexpr object cannot be volatile or atomic");
+  if (!has_init)
+    error_tok(name, "constexpr object requires an initializer");
+  return const_qualify(ty);
+}
+
+// Checks one scalar initializer element e (before its conversion to ty) of a
+// constexpr object: it must be a constant expression, and its value must be
+// exactly representable in ty. A pointer may only take a null pointer constant.
+static void check_constexpr_init(Node *e, Type *ty, Token *tok) {
+  if (!is_const_node(e))
+    error_tok(tok, "initializer of a constexpr object is not a constant expression");
+  if (ty->kind == TY_PTR) {
+    if (is_flonum(e->ty) || eval_rel(e, NULL) != 0)
+      error_tok(tok, "constexpr pointer must be initialized with a null pointer constant");
+    return;
+  }
+  if (is_flonum(ty)) {
+    long double v = is_flonum(e->ty) ? eval_fp(e)
+                    : e->ty->is_unsigned ? (long double)(uint64_t)eval_rel(e, NULL)
+                    : (long double)eval_rel(e, NULL);
+    if (v != v)   // NaN: nothing to check
+      return;
+    long double r = ty->kind == TY_FLOAT ? (long double)(float)v
+                    : ty->kind == TY_DOUBLE ? (long double)(double)v : v;
+    if (r != v)
+      error_tok(tok, "constexpr value is not exactly representable in the object's type");
+    return;
+  }
+  if (!is_integer(ty))
+    return;
+  if (is_i128(ty) || is_i128(e->ty))
+    reject_i128_value(tok);
+  if (ty->kind == TY_BOOL) {
+    bool ok;
+    if (is_flonum(e->ty)) {
+      long double v = eval_fp(e);
+      ok = v == 0 || v == 1;
+    } else {
+      int64_t v = eval_rel(e, NULL);
+      ok = e->ty->is_unsigned ? (uint64_t)v <= 1 : (v == 0 || v == 1);
+    }
+    if (!ok)
+      error_tok(tok, "constexpr value is not exactly representable in the object's type");
+    return;
+  }
+  int bits = ty->size * 8;
+  bool ok;
+  if (is_flonum(e->ty)) {
+    long double v = eval_fp(e);
+    long double lo = ty->is_unsigned ? 0.0L : -pow2l(bits - 1);
+    long double hi = ty->is_unsigned ? pow2l(bits) - 1.0L : pow2l(bits - 1) - 1.0L;
+    // Range first (NaN fails it), then integrality: the value must survive a
+    // round trip through the 64-bit integer of its sign. No libm is used.
+    ok = v >= lo && v <= hi;
+    if (ok)
+      ok = v < 0 ? (long double)(int64_t)v == v : (long double)(uint64_t)v == v;
+  } else {
+    int64_t v = eval_rel(e, NULL);
+    if (e->ty->is_unsigned) {
+      uint64_t u = (uint64_t)v;
+      if (ty->is_unsigned)
+        ok = bits >= 64 || u <= (1ULL << bits) - 1;
+      else
+        ok = u <= (uint64_t)(bits >= 64 ? INT64_MAX : (1LL << (bits - 1)) - 1);
+    } else if (ty->is_unsigned) {
+      ok = v >= 0 && (bits >= 64 || (uint64_t)v <= (1ULL << bits) - 1);
+    } else {
+      ok = bits >= 64 || (v >= -(1LL << (bits - 1)) && v <= (1LL << (bits - 1)) - 1);
+    }
+  }
+  if (!ok)
+    error_tok(tok, "constexpr value does not fit in the object's type");
+}
+
+// Records the value of a constexpr object once its initializer is complete.
+// expr is the converted initializer (its type is the object's type).
+static void constexpr_record(Obj *var, Node *expr) {
+  ConstexprVal *c = find_constexpr(var);
+  if (!c || !expr)
+    return;
+  if (is_flonum(expr->ty)) {
+    c->is_flo = true;
+    c->fval = eval_fp(expr);
+  } else if (is_integer(expr->ty)) {
+    c->ival = eval_rel(expr, NULL);
+  } else {
+    return;   // pointers: usable as objects, not as constant values
+  }
+  c->known = true;
 }
 
 //
@@ -2001,6 +2217,8 @@ static void initializer(Token **rest, Token *tok, Initializer *init, bool elided
       Node *e = assign(&t, tok);
       add_type(e);
       if (is_struct_or_union(e->ty) && is_compatible(e->ty, ty)) {
+        if (constexpr_init_var)
+          error_tok(tok, "initializer of a constexpr object is not a constant expression");
         init->expr = e;
         *rest = t;
         return;
@@ -2026,6 +2244,8 @@ static void initializer(Token **rest, Token *tok, Initializer *init, bool elided
   // Arrays and functions decay to pointers; only struct/union values are invalid.
   if (is_struct_or_union(e->ty))
     error_tok(tok, "invalid initializer");
+  if (constexpr_init_var)
+    check_constexpr_init(e, ty, tok);
   init->expr = new_cast(e, ty);
 }
 
@@ -2214,10 +2434,15 @@ static void global_init(Obj *var, Token **rest, Token *tok) {
   Initializer *init = new_initializer(var->ty, tok);
   Obj *saved = cur_ref_owner;
   cur_ref_owner = var;
+  Obj *saved_ce = constexpr_init_var;
+  constexpr_init_var = find_constexpr(var) ? var : NULL;
   initializer(rest, tok, init, false);
+  constexpr_init_var = saved_ce;
   cur_ref_owner = saved;
 
   Type *ty = finalize_type(init);
+  if (find_constexpr(var))
+    constexpr_record(var, init->expr);
   var->ty = ty;
   var->align = MAX(var->align, ty->align ? ty->align : 1);   // keep _Alignas / aligned()
   gbuf = xcalloc(ty->size ? ty->size : 1, 1);
@@ -2294,8 +2519,13 @@ static Node *lvar_init_node(Obj *var, Initializer *init) {
 // Local declaration with an initializer at *rest; sets the object's final type.
 static Node *lvar_init_expr(Obj *var, Token **rest, Token *tok) {
   Initializer *init = new_initializer(var->ty, tok);
+  Obj *saved_ce = constexpr_init_var;
+  constexpr_init_var = find_constexpr(var) ? var : NULL;
   initializer(rest, tok, init, false);
+  constexpr_init_var = saved_ce;
   var->ty = finalize_type(init);
+  if (find_constexpr(var))
+    constexpr_record(var, init->expr);
   var->align = MAX(var->align, var->ty->align ? var->ty->align : 1);
   return lvar_init_node(var, init);
 }
@@ -3851,14 +4081,51 @@ static Node *flush_vla_pending(Token *tok) {
 }
 
 // Declaration inside a block (or a for-init): returns statements in order.
+// C23 `auto` declaration (no type specifier): the object takes the type of its
+// initializer, with qualifiers dropped (arrays and functions decay). tok is the
+// '=' after the name; *rest is set past the initializer.
+static Node *auto_declaration(Token **rest, Token *tok, Attr *va, Token *name) {
+  if (!equal(tok, "="))
+    error_tok(name, "declaration with 'auto' requires an initializer");
+  if (va->is_static)
+    error_tok(name, "'auto' with static storage duration is not supported");
+  Token *start = tok->next;
+  Node *e = assign(rest, start);
+  add_type(e);
+  if (is_struct_or_union(e->ty) || e->ty->kind == TY_VOID)
+    error_tok(start, "invalid initializer for an 'auto' declaration");
+  Type *ty = unqualified(decay_type(e->ty));
+  ty = check_constexpr_decl(va, ty, name, true);
+
+  Obj *o = new_lvar(tok_name(name), ty, name);
+  if (va->align > (int)o->align)
+    o->align = va->align;
+  push_var(scope, name->loc, name->len)->var = o;   // in scope after the initializer
+  if (va->is_constexpr) {
+    constexpr_register(o);
+    check_constexpr_init(e, ty, start);
+  }
+  Node *a = new_node(ND_ASSIGN, name);
+  a->lhs = var_ref(o, name);
+  a->rhs = new_cast(e, ty);
+  add_type(a);
+  if (va->is_constexpr)
+    constexpr_record(o, a->rhs);
+  return expr_stmt(a, name);
+}
+
 static Node *declaration(Token **rest, Token *tok) {
   Attr attr;
   init_attr(&attr);
+  auto_infer_ok = true;
   Type *base = declspec(&tok, tok, &attr);
+  auto_infer_ok = false;
   Node head = {0};
   Node *cur = &head;
 
   if (equal(tok, ";")) {
+    if (!base)
+      error_tok(tok, "type name expected");
     *rest = tok->next;
     return NULL;
   }
@@ -3866,11 +4133,22 @@ static Node *declaration(Token **rest, Token *tok) {
   for (;;) {
     Attr va = attr;
     Token *name = NULL;
-    Type *ty = declarator(&tok, tok, base, &name, &va);
+    // An 'auto' declaration has no base type yet: a placeholder is used for
+    // the declarator, which must then be a plain identifier.
+    Type *ty = declarator(&tok, tok, base ? base : ty_int, &name, &va);
     if (!name)
       error_tok(tok, "expected an identifier");
+    if (!base && ty != ty_int)
+      error_tok(name, "'auto' must declare a plain identifier");
+    if (base)
+      ty = check_constexpr_decl(&va, ty, name, equal(tok, "="));
 
-    if (va.is_typedef) {
+    if (!base) {
+      Node *pre = flush_vla_pending(name);
+      if (pre)
+        append_node(&cur->next, pre), cur = cur->next;
+      cur = cur->next = auto_declaration(&tok, tok, &va, name);
+    } else if (va.is_typedef) {
       VarScope *vs = push_var(scope, name->loc, name->len);
       vs->type_def = ty;
       // A typedef of a VLA computes its size where the typedef is declared.
@@ -3899,6 +4177,8 @@ static Node *declaration(Token **rest, Token *tok) {
         o->section = va.section;
       add_global(o);
       push_var(scope, name->loc, name->len)->var = o;
+      if (va.is_constexpr)
+        constexpr_register(o);
       if (equal(tok, "="))
         global_init(o, &tok, tok->next);
     } else {
@@ -3909,6 +4189,8 @@ static Node *declaration(Token **rest, Token *tok) {
       if (va.align > (int)o->align)
         o->align = va.align;
       push_var(scope, name->loc, name->len)->var = o;
+      if (va.is_constexpr)
+        constexpr_register(o);
       if (ty->kind == TY_VLA) {
         need_alloca_bottom(name);
         Node *al = new_node(ND_ALLOCA, name);
@@ -4495,6 +4777,7 @@ static void global_declaration(Token **rest, Token *tok) {
     Type *ty = declarator(&tok, tok, base, &name, &va);
     if (!name)
       error_tok(tok, "expected a name");
+    ty = check_constexpr_decl(&va, ty, name, equal(tok, "="));
 
     if (va.is_typedef) {
       push_var(scope, name->loc, name->len)->type_def = ty;
@@ -4508,8 +4791,12 @@ static void global_declaration(Token **rest, Token *tok) {
       Obj *fn = declare_global(name, ty, &va, false);
       push_var(scope, name->loc, name->len)->var = fn;
     } else {
+      if (va.is_constexpr)
+        va.is_static = true;   // file-scope constexpr: internal linkage, like static const
       Obj *o = declare_global(name, ty, &va, false);
       push_var(scope, name->loc, name->len)->var = o;
+      if (va.is_constexpr)
+        constexpr_register(o);
       if (equal(tok, "=")) {
         global_init(o, &tok, tok->next);
       } else if (!va.is_extern && !o->is_definition) {
