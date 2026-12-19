@@ -2244,9 +2244,23 @@ static void gen_stmt(Node *node) {
     bool uns = node->cond->ty->is_unsigned;
     int sp_slot = uses_dynamic_stack() ? save_sp() : 0;
     gen_expr(node->cond);
+    bool wide = node->cond->ty->kind == TY_INT128;
     for (Node *c = node->case_next; c; c = c->case_next) {
       char *lbl = case_label(c);
-      if (c->begin == c->end) {
+      if (wide) {
+        // A case label holds 64 bits; its 128-bit value sign-extends them.
+        // The scrutinee is x0 (low) : x1 (high), so both halves must match.
+        if (c->begin != c->end)
+          error_tok(c->tok, "case ranges on __int128 are not supported yet");
+        char *skip = new_label_name("sw.skip");
+        mov_imm(9, c->begin);
+        E(a64_addsub_reg(true, true, true, XZR, 0, 9));   // cmp x0, x9
+        bcond_label(CC_NE, skip);
+        mov_imm(10, c->begin < 0 ? -1 : 0);
+        E(a64_addsub_reg(true, true, true, XZR, 1, 10));  // cmp x1, x10
+        bcond_label(CC_EQ, lbl);
+        define_label(skip);
+      } else if (c->begin == c->end) {
         mov_imm(9, c->begin);
         E(a64_addsub_reg(true, true, true, XZR, 0, 9));   // cmp x0, x9
         bcond_label(CC_EQ, lbl);
