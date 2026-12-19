@@ -3,6 +3,8 @@
  * includes itself). */
 #ifndef _ANDOC_LIMITS_H
 #define _ANDOC_LIMITS_H
+/* glibc's limits.h include_nexts the compiler's one unless this is set. */
+#define _GCC_LIMITS_H_ 1
 
 #define CHAR_BIT __CHAR_BIT__
 #define SCHAR_MIN (-SCHAR_MAX - 1)
