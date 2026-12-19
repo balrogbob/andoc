@@ -300,6 +300,8 @@ struct Label {
   char *name;
   int64_t pos;      // byte offset in TXT, or -1 when not defined yet
   Fixup *fixups;    // uses waiting for this label
+  int64_t sp_slot; // frame slot of the saved sp this label expects (0 = base)
+  char *stub;       // stub that restores sp before jumping here, if any
 };
 enum { FIX_B26, FIX_B19, FIX_ADR21 };
 struct Fixup {
@@ -311,6 +313,16 @@ struct Fixup {
 static HashMap LABELS;      // per function
 static Label **ALL_LABELS;  // for resolution at the end of a function
 static int NUM_ALL_LABELS, CAP_ALL_LABELS;
+
+// Dynamic stack (VLAs, alloca) in functions that use it: sp is saved in frame
+// slots. LIVE_VLA lists the slots of the allocations whose scope is still open
+// (in lexical order); BASE_SP_SLOT holds sp after the prologue.
+static int64_t *LIVE_VLA;
+static int NLIVE_VLA, CAP_LIVE_VLA;
+static int64_t BASE_SP_SLOT;
+static char *jump_target(char *name);
+static bool uses_dynamic_stack(void);
+static void live_vla_push(int64_t slot);
 
 static uint32_t cur_word_at(int64_t at) { return buf_read_u32(TXT, at); }
 static int64_t here(void) { return (int64_t)TXT->len; }
@@ -1158,7 +1170,10 @@ static void cast(Type *from, Type *to) {
     if (from->kind == TY_LDOUBLE) {
       call_sym(uns ? "__fixunstfdi" : "__fixtfdi");
     } else {
-      E(a64_cvt_fp_to_int(from->kind == TY_DOUBLE, true, uns, 0, 0));
+      // Results up to 32 bits use the W-register form, which saturates to the
+      // 32-bit range (as gcc does for out-of-range values), then truncates.
+      bool dst64 = to->size == 8;
+      E(a64_cvt_fp_to_int(from->kind == TY_DOUBLE, dst64, uns, 0, 0));
     }
     if (to->size < 8)
       normalize_int(to->size, to->is_unsigned);
@@ -1268,10 +1283,44 @@ static void member_addr(Node *node) {
     add_imm(0, 0, node->member->offset);
 }
 
+// Bytes a bit-field occupies from its unit address. A packed field can
+// overhang its declared type (e.g. unsigned b:30 at bit 4), so this can exceed
+// sizeof(type); such fields are accessed byte by byte over exactly this span.
+static int bf_span(Member *m) { return (m->bit_offset + m->bit_width + 7) / 8; }
+
+static bool bf_overhangs(Member *m) { return m->bit_offset + m->bit_width > m->ty->size * 8; }
+
 // Loads a bitfield (address in x0) and extracts it into x0.
 static void load_bitfield(Member *m) {
-  ld_gp(m->ty->size, false, 0, 0, 0);
   int w = m->bit_width, bo = m->bit_offset;
+  if (bf_overhangs(m)) {
+    // Gather the span into x2 (bytes 0..7, little-endian); a ninth byte, if
+    // any, goes to x5 and supplies the top bits. Then shift out the offset.
+    int nb = bf_span(m);
+    mov_imm(2, 0);
+    for (int i = MIN(nb, 8) - 1; i >= 0; i--) {
+      E(a64_bfm(BF_UBFM, true, 2, 2, 56, 55));   // x2 <<= 8
+      ld_gp(1, false, 4, 0, i);
+      E(a64_logic_reg(LOG_ORR, true, 2, 2, 4));
+    }
+    if (nb > 8) {
+      // nb == 9 implies bo >= 1, so the shifts below are 1..63 bits.
+      ld_gp(1, false, 5, 0, 8);
+      E(a64_bfm(BF_UBFM, true, 5, 5, bo, bo - 1));           // x5 <<= 64 - bo
+      E(a64_bfm(BF_UBFM, true, 2, 2, bo, 63));               // x2 >>= bo
+      E(a64_logic_reg(LOG_ORR, true, 2, 2, 5));
+    } else if (bo) {
+      E(a64_bfm(BF_UBFM, true, 2, 2, bo, 63));               // x2 >>= bo
+    }
+    if (w >= 64)
+      E(a64_logic_reg(LOG_ORR, true, 0, XZR, 2));
+    else if (m->ty->is_unsigned)
+      E(a64_bfm(BF_UBFM, true, 0, 2, 0, w - 1));
+    else
+      E(a64_bfm(BF_SBFM, true, 0, 2, 0, w - 1));
+    return;
+  }
+  ld_gp(m->ty->size, false, 0, 0, 0);
   if (m->ty->is_unsigned)
     E(a64_bfm(BF_UBFM, true, 0, 0, bo, bo + w - 1));
   else
@@ -1282,17 +1331,40 @@ static void load_bitfield(Member *m) {
 // (truncated and extended) value in x0.
 static void store_bitfield(Member *m) {
   int w = m->bit_width, bo = m->bit_offset;
-  uint64_t mask = (w >= 64 ? ~0ull : ((1ull << w) - 1)) << bo;
-  int unit = m->ty->size;
   E(a64_logic_reg(LOG_ORR, true, 3, XZR, 0));       // x3 = value
-  ld_gp(unit, false, 2, 1, 0);                      // x2 = storage unit
-  mov_imm(4, (int64_t)mask);
-  // x5 = (value << bo) & mask   (LSL #bo is UBFM #((64 - bo) % 64), #(63 - bo))
-  E(a64_bfm(BF_UBFM, true, 5, 3, (64 - bo) & 63, 63 - bo));
-  E(a64_logic_reg(LOG_AND, true, 5, 5, 4));
-  E(a64_logic_reg(LOG_BIC, true, 2, 2, 4));         // x2 &= ~mask
-  E(a64_logic_reg(LOG_ORR, true, 2, 2, 5));
-  st_gp(unit, 2, 1, 0);
+  if (bf_overhangs(m)) {
+    // Read-modify-write each byte of the span. For byte i, the field bits it
+    // holds are bm (bit j of the byte is absolute bit 8i + j), and the value
+    // bit that lands on its bit 0 is at offset sh = 8i - bo.
+    int nb = bf_span(m);
+    for (int i = 0; i < nb; i++) {
+      int lo = MAX(bo, 8 * i), hi = MIN(bo + w, 8 * i + 8);
+      uint32_t bm = ((1u << (hi - lo)) - 1) << (lo - 8 * i);
+      int sh = 8 * i - bo;
+      if (sh >= 0)
+        E(a64_bfm(BF_UBFM, true, 4, 3, sh, 63));                  // x4 = value >> sh
+      else
+        E(a64_bfm(BF_UBFM, true, 4, 3, (64 + sh) & 63, 63 + sh)); // x4 = value << -sh
+      mov_imm(5, bm);
+      E(a64_logic_reg(LOG_AND, true, 4, 4, 5));
+      ld_gp(1, false, 2, 1, i);                                   // x2 = old byte
+      mov_imm(5, (~bm) & 0xff);
+      E(a64_logic_reg(LOG_AND, true, 2, 2, 5));
+      E(a64_logic_reg(LOG_ORR, true, 2, 2, 4));
+      st_gp(1, 2, 1, i);
+    }
+  } else {
+    uint64_t mask = (w >= 64 ? ~0ull : ((1ull << w) - 1)) << bo;
+    int unit = m->ty->size;
+    ld_gp(unit, false, 2, 1, 0);                    // x2 = storage unit
+    mov_imm(4, (int64_t)mask);
+    // x5 = (value << bo) & mask   (LSL #bo is UBFM #((64 - bo) % 64), #(63 - bo))
+    E(a64_bfm(BF_UBFM, true, 5, 3, (64 - bo) & 63, 63 - bo));
+    E(a64_logic_reg(LOG_AND, true, 5, 5, 4));
+    E(a64_logic_reg(LOG_BIC, true, 2, 2, 4));       // x2 &= ~mask
+    E(a64_logic_reg(LOG_ORR, true, 2, 2, 5));
+    st_gp(unit, 2, 1, 0);
+  }
   // result: value truncated to the field, extended per its type
   if (w >= 64) {
     E(a64_logic_reg(LOG_ORR, true, 0, XZR, 3));
@@ -1735,6 +1807,13 @@ static void gen_expr(Node *node) {
     mov_imm(IP1, -16);
     E(a64_logic_reg(LOG_AND, true, 0, 0, IP1));
     E(a64_addsub_uxtx(true, true, SP, SP, 0));   // sub sp, sp, x0
+    if (uses_dynamic_stack()) {
+      // Remember sp after this allocation: jumps out of its scope restore it.
+      int slot = alloc_frame(8, 8);
+      E(a64_addsub_imm(true, false, false, 9, SP, 0, false));   // mov x9, sp
+      st_gp(8, 9, FP, slot);
+      live_vla_push(slot);
+    }
     E(a64_addsub_imm(true, false, false, 0, SP, 0, false));   // mov x0, sp
     return;
   case ND_BUILTIN:
@@ -1744,7 +1823,7 @@ static void gen_expr(Node *node) {
     gen_asm(node);
     return;
   case ND_LABEL_VAL:
-    adr_label(0, node->unique_label);
+    adr_label(0, jump_target(node->unique_label));
     return;
   }
   error_tok(node->tok, "internal error: unsupported expression kind %d", (int)node->kind);
@@ -1857,13 +1936,50 @@ static void restore_sp(int slot) {
   E(a64_addsub_imm(true, false, false, SP, 9, 0, false));   // mov sp, x9
 }
 
+// Jumps out of VLA scopes (C11 6.2.4: a VLA's storage lasts until its scope
+// ends). A label's sp level is the sp saved by the innermost VLA or alloca
+// allocated before it in lexical order, or the base level if none is live.
+// In a function that uses the dynamic stack, a jump to a label goes through a
+// stub that reloads sp from that level and then branches to the label; the
+// stubs are emitted after the function's epilogue. Other functions are unchanged.
+static void live_vla_push(int64_t slot) {
+  if (NLIVE_VLA == CAP_LIVE_VLA) {
+    CAP_LIVE_VLA = CAP_LIVE_VLA ? CAP_LIVE_VLA * 2 : 8;
+    LIVE_VLA = realloc(LIVE_VLA, sizeof(int64_t) * CAP_LIVE_VLA);
+  }
+  LIVE_VLA[NLIVE_VLA++] = slot;
+}
+
+// Target for a jump or &&label to `name`: the label itself, or its stub.
+static char *jump_target(char *name) {
+  if (!uses_dynamic_stack())
+    return name;
+  Label *l = get_label(name);
+  if (!l->stub)
+    l->stub = new_label_name("vla.stub");
+  return l->stub;
+}
+
+static void emit_label_stubs(void) {
+  for (int i = 0; i < NUM_ALL_LABELS; i++) {
+    Label *l = ALL_LABELS[i];
+    if (!l->stub)
+      continue;
+    define_label(l->stub);
+    restore_sp(l->sp_slot ? l->sp_slot : BASE_SP_SLOT);
+    b_label(l->name);
+  }
+}
+
 static void gen_stmt(Node *node) {
   switch (node->kind) {
   case ND_BLOCK:
     if (uses_dynamic_stack()) {
       int slot = save_sp();
+      int live_outer = NLIVE_VLA;   // VLAs declared in this block end with it
       for (Node *n = node->body; n; n = n->next)
         gen_stmt(n);
+      NLIVE_VLA = live_outer;
       restore_sp(slot);
       return;
     }
@@ -1977,6 +2093,8 @@ static void gen_stmt(Node *node) {
     return;
   case ND_LABEL:
     define_label(node->unique_label ? node->unique_label : node->label);
+    get_label(node->unique_label ? node->unique_label : node->label)->sp_slot =
+        NLIVE_VLA ? LIVE_VLA[NLIVE_VLA - 1] : 0;
     if (node->unique_label) {
       // &&label in a static initializer relocates against this label, so
       // give it a symbol (a local one: it is only used within this object).
@@ -1988,7 +2106,7 @@ static void gen_stmt(Node *node) {
       gen_stmt(node->lhs);
     return;
   case ND_GOTO:
-    b_label(node->unique_label ? node->unique_label : node->label);
+    b_label(jump_target(node->unique_label ? node->unique_label : node->label));
     return;
   case ND_GOTO_EXPR:
     gen_expr(node->lhs);
@@ -2360,6 +2478,7 @@ static void gen_function(Obj *fn) {
   if (fn->body)
     scan_returns_twice(fn->body);
   CUR_RET_LABEL = new_label_name("ret");
+  NLIVE_VLA = 0;
 
   ObjSection *sec = fn->section ? obj_section(OUT, fn->section, SEC_PROGBITS, SECF_ALLOC | SECF_EXEC, 16)
                                 : TEXT_DEFAULT;
@@ -2377,6 +2496,11 @@ static void gen_function(Obj *fn) {
   E(a64_movz(true, IP0, 0, 0));
   E(a64_movk(true, IP0, 0, 1));
   E(a64_addsub_uxtx(true, true, SP, SP, IP0));
+  if (uses_dynamic_stack()) {
+    BASE_SP_SLOT = alloc_frame(8, 8);
+    E(a64_addsub_imm(true, false, false, 9, SP, 0, false));   // mov x9, sp
+    st_gp(8, 9, FP, BASE_SP_SLOT);
+  }
 
   Type *rt = fn->ty->return_ty;
   if (ret_indirect(rt)) {
@@ -2420,6 +2544,7 @@ static void gen_function(Obj *fn) {
   E(a64_addsub_imm(true, false, false, SP, FP, 0, false));   // mov sp, x29
   E(a64_pair(true, 2, FP, LR, SP, 16));                       // ldp x29, x30, [sp], #16
   E(a64_ret(LR));
+  emit_label_stubs();
 
   int total = (int)align_to(CUR_FRAME, 16);
   buf_patch_u32(TXT, patch, a64_movz(true, IP0, total & 0xFFFF, 0));
