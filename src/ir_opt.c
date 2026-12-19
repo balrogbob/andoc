@@ -948,7 +948,13 @@ static void simplify_inst(Opt *o, IrInst *in) {
   case IR_SITOF: case IR_UITOF: {
     int64_t x;
     if (int_const_of(o, &in->a, &x)) {
-      double r = in->op == IR_SITOF ? (double)x : (double)uwide(in->from_type, x);
+      // Round once, straight to the destination type: int64 -> double ->
+      // float would round twice (e.g. 2^54 + 2^30 + 1).
+      double r;
+      if (vtype_of(o, in->dst) == IRT_F32)
+        r = in->op == IR_SITOF ? (double)(float)x : (double)(float)uwide(in->from_type, x);
+      else
+        r = in->op == IR_SITOF ? (double)x : (double)uwide(in->from_type, x);
       set_const_fp(o, in, r);
     }
     return;
