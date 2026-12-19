@@ -386,6 +386,12 @@ static Obj *cur_fn;           // function being generated
 
 static int depth;             // spill temporaries in use
 static int max_depth;        // high-water mark of depth in this function
+// Functions that call setjmp-like functions return twice: code that runs
+// between the setjmp and a longjmp must not overwrite spill slots that the
+// setjmp call site still needs, so those functions give every spill site its
+// own slot (slot_next) instead of reusing slots by depth.
+static bool returns_twice_fn;
+static int slot_next;
 static int64_t locals_size;   // bytes of frame used below rbp by locals/scratch
 static int ret_label;         // jump target for ND_RETURN
 static int64_t scratch_off;   // 16-byte scratch slot (struct returns, constants)
@@ -488,19 +494,26 @@ static bool common_unsigned(Type *a, Type *b) {
 
 static int64_t temp_disp(int k) { return -(locals_size + 16 * (int64_t)(k + 1)); }
 
-// Spill rax / xmm0 into a new temporary; returns its index.
-static int push_rax(void) {
-  int k = depth++;
+// Reserve a spill slot (not written); returns its index for temp_disp().
+static int push_slot(void) {
+  int k = returns_twice_fn ? slot_next++ : depth;
+  depth++;
   if (depth > max_depth)
     max_depth = depth;
+  if (returns_twice_fn && slot_next > max_depth)
+    max_depth = slot_next;
+  return k;
+}
+
+// Spill rax / xmm0 into a new temporary; returns its index.
+static int push_rax(void) {
+  int k = push_slot();
   enc_store(code, 8, rm_mem(RBP, temp_disp(k)), RAX);
   return k;
 }
 
 static int push_xmm0(void) {
-  int k = depth++;
-  if (depth > max_depth)
-    max_depth = depth;
+  int k = push_slot();
   enc_movups_store(code, rm_mem(RBP, temp_disp(k)), 0);
   return k;
 }
@@ -1585,7 +1598,8 @@ static void gen_funcall(Node *n) {
   Type *rty = n->ty;
   ArgClass rc = classify(rty);
   bool ret_mem = rc.mem;
-  bool direct = n->lhs->kind == ND_VAR && n->lhs->var->is_function;
+  // Declared-only functions have is_function == false; test the type.
+  bool direct = n->lhs->kind == ND_VAR && n->lhs->var->ty->kind == TY_FUNC;
   int depth0 = depth;
 
   // Indirect callee first; it is reloaded into r11 right before the call.
@@ -1609,8 +1623,7 @@ static void gen_funcall(Node *n) {
     if (is_agg(a->ty) && c.mem) {
       pl[i].tmp = push_rax();              // copied from its address later
     } else if (is_agg(a->ty)) {
-      pl[i].tmp = depth;
-      push_rax();                           // reserve a slot
+      pl[i].tmp = push_slot();              // reserve a slot
       if (c.n)
         copy_mem(RBP, temp_disp(pl[i].tmp), RAX, 0, a->ty->size);
     } else if (is_fp(a->ty)) {
@@ -1905,14 +1918,18 @@ static void gen_builtin(Node *n) {
     enc_bswap(code, true, RAX);
     return;
   case BI_CLRSB: {
-    // clz(x ^ (x >> 63)) - 1 within the operand width
+    // clz_W(x ^ (x >> (W-1))) - 1 where W is the operand width in bits.
+    // Sign-extend the operand to 64 bits first, so the 64-bit clz of the
+    // xor'd value differs from the W-bit clz by a constant (64 - W).
     gen_expr(n->lhs);
     int w = n->lhs->ty->size;
+    if (w < 8)
+      enc_extend(code, w, true, true, RAX, rm_reg(RAX));
     enc_mov_rr(code, 8, RDX, RAX);
     enc_shift_imm(code, SHIFT_SAR, true, RDX, 63);
     enc_alu_rr(code, ALU_XOR, 8, RAX, RDX);
     emit_clz(8);
-    enc_alu_ri(code, ALU_ADD, 8, rm_reg(RAX), w - 65);
+    enc_alu_ri(code, ALU_ADD, 8, rm_reg(RAX), w * 8 - 65);
     return;
   }
   case BI_FRAME_ADDRESS:
@@ -2308,6 +2325,9 @@ static void scan_expr(Node *n) {
   for (; n; n = n->next) {
     if (n->kind == ND_VAR && n->var->is_local)
       add_extra(n->var);
+    if (n->kind == ND_FUNCALL && n->lhs->kind == ND_VAR && n->lhs->var->ty->kind == TY_FUNC &&
+        strstr(n->lhs->var->name, "setjmp"))
+      returns_twice_fn = true;
     if (n->kind == ND_FUNCALL && n->ret_buffer)
       add_extra(n->ret_buffer);
     if (n->kind == ND_VLA_PTR) {
@@ -2435,6 +2455,8 @@ static void gen_function(Obj *fn) {
   cur_fn = fn;
   depth = 0;
   max_depth = 0;
+  slot_next = 0;
+  returns_twice_fn = false;
   nlabels = 0;
   nfixups = 0;
   nover_aligned = 0;
