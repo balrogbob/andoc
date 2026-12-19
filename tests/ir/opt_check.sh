@@ -734,7 +734,218 @@ int main(void) { unsigned long long h = 0; long k;
  printf("div checksum %llu\n", h); printf("%d %d %u\n", sd0(-100), sr2(-100), ud1(4000000000u)); return 0; }
 EOF_OPT
 
-progs="s1 s2 s3 s4 s5 s6 s7"
+cat > "$dir/s8.c" <<'EOF_OPT'
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <limits.h>
+#include <stdint.h>
+
+/* Strength reduction of signed indexes (sext of i32 affine values) and
+   loop rotation. All signed arithmetic stays within int range. */
+
+static double matmul_small(int n, const double *a, const double *b, double *c) {
+  double tr = 0;
+  for (int i = 0; i < n; i++)
+    for (int j = 0; j < n; j++) {
+      double s = 0;
+      for (int k = 0; k < n; k++) s += a[i * n + k] * b[k * n + j];
+      c[i * n + j] = s;
+      if (i == j) tr += s;
+    }
+  return tr;
+}
+
+/* zero-trip loops and a body that runs once */
+static long zero_trip(int n, int *out) {
+  long s = 0;
+  for (int i = 0; i < n; i++) { out[i] = i * 3 - 1; s += out[i]; }
+  for (int i = 5; i < n; i += 2) s += (long)i * 7;
+  for (int i = n; i > 0; i--) s = s * 3 + i;
+  return s;
+}
+
+/* IV updated in a conditional, the index derived from it */
+static int cond_iv(const int *a, int n) {
+  int sum = 0;
+  int j = 0;
+  for (int i = 0; i < n; i++) {
+    if (a[i] & 1) j += 2;
+    else j += 1;
+    sum += a[j % n] + (int)((long)j * 4 % 7);
+  }
+  return sum;
+}
+
+/* a pointer IV walking a list (no affine form) and an int-indexed array */
+struct node { struct node *next; long v; };
+static long walk(struct node *p, const long *arr, int n, int stride) {
+  long s = 0;
+  for (int i = 0; i < n; i += stride) {
+    s += arr[i];
+    if (!p) break;
+    s += p->v;
+    p = p->next;
+  }
+  return s;
+}
+
+/* loop with continue and two exits, index affine in i with an invariant */
+static int multi_exit(int *a, int n, int base, int lim) {
+  int acc = 0;
+  for (int i = 0; i < n; i++) {
+    if (i % 4 == 3) continue;
+    if (a[base + i * 2] > lim) return acc + i;
+    acc += a[base + i * 2 + 1];
+  }
+  return acc;
+}
+
+/* negative steps and a scaled index */
+static long neg_steps(const short *s, int n) {
+  long t = 0;
+  for (int i = n - 1; i >= 0; i -= 3) t += (long)s[i] * (i + 1) + s[i - (i > 0)];
+  for (int i = 0; i < n; i++) t ^= (long)s[n - 1 - i] << (i & 3);
+  return t;
+}
+
+/* unsigned induction: must not be widened by sign */
+static unsigned unsigned_iv(const unsigned *a, unsigned n) {
+  unsigned s = 0;
+  for (unsigned i = 0; i != n; i++) s = s * 31u + a[i] + (unsigned)(i * 7u);
+  for (unsigned i = UINT_MAX - 3u; i != 2u; i++) s += i;
+  return s;
+}
+
+/* two basic IVs in one loop; the second is a product */
+static long two_ivs(int n, int m) {
+  long t = 0;
+  for (int i = 0, j = 100; i < n; i++, j -= 2) {
+    t += (long)i * j + (long)(i * m);
+  }
+  return t;
+}
+
+/* a loop whose exit test and index use the same IV, and a nested
+   invariant product i*n that is hoisted and then stepped */
+static int tri(int *a, int n) {
+  int s = 0;
+  for (int i = 0; i < n; i++)
+    for (int k = 0; k <= i; k++)
+      s += a[i * n + k] ^ (k * n);
+  return s;
+}
+
+/* index that is shifted and sign-extended from a wider expression */
+static int shifted(int *a, int n) {
+  int r = 0;
+  for (int i = 1; i < n; i++) {
+    int idx = 2 * i - 1;
+    r += a[idx] - a[idx - 1];
+    r += (int)(((long)i << 2) + a[(int)(i >> 1)]);
+  }
+  return r;
+}
+
+int main(void) {
+  double a[16], b[16], c[16];
+  for (int i = 0; i < 16; i++) { a[i] = i % 5 - 2; b[i] = (i * 3) % 7; }
+  double tr = matmul_small(4, a, b, c);
+  printf("%g %g\n", tr, c[10]);
+  int buf[32];
+  printf("%ld %ld\n", zero_trip(0, buf), zero_trip(9, buf));
+  for (int i = 0; i < 9; i++) printf("%d ", buf[i]);
+  printf("\n");
+  int ca[20];
+  for (int i = 0; i < 20; i++) ca[i] = i * 5 + 3;
+  printf("%d %d\n", cond_iv(ca, 20), cond_iv(ca, 1));
+  struct node nd[6];
+  long arr[16];
+  for (int i = 0; i < 6; i++) { nd[i].v = i * i; nd[i].next = i < 5 ? &nd[i + 1] : NULL; }
+  for (int i = 0; i < 16; i++) arr[i] = 10 * i;
+  printf("%ld %ld %ld\n", walk(nd, arr, 16, 1), walk(NULL, arr, 16, 3), walk(nd, arr, 0, 2));
+  int ma[40];
+  for (int i = 0; i < 40; i++) ma[i] = i * 13 % 17;
+  printf("%d %d %d\n", multi_exit(ma, 10, 2, 100), multi_exit(ma, 10, 0, 9), multi_exit(ma, 0, 5, 3));
+  short sh[12];
+  for (int i = 0; i < 12; i++) sh[i] = (short)(i * 2741 - 9000);
+  printf("%ld %ld\n", neg_steps(sh, 12), neg_steps(sh, 1));
+  unsigned ua[5] = {1, 2, 3, 4, 0xffffffffu};
+  printf("%u %u\n", unsigned_iv(ua, 5), unsigned_iv(ua, 0));
+  printf("%ld %ld\n", two_ivs(7, 3), two_ivs(0, 9));
+  int ta[64];
+  for (int i = 0; i < 64; i++) ta[i] = i * 11 - 30;
+  printf("%d %d\n", tri(ta, 8), tri(ta, 0));
+  int sa[12];
+  for (int i = 0; i < 12; i++) sa[i] = i * i - 7;
+  printf("%d %d\n", shifted(sa, 6), shifted(sa, 1));
+  return 0;
+}
+EOF_OPT
+
+cat > "$dir/s9.c" <<'EOF_OPT'
+#include <stdio.h>
+#include <string.h>
+
+/* Struct values through the optimizer: aggregate parameters, returns and
+   calls. A store into a slot followed by an aggregate return of its address
+   is live; the aggregate parameter has no destination and must not go. */
+struct pt { int x; int y; long z; };
+struct big { long a[5]; int tag; };
+
+static struct pt mk(int x, int y) {
+  struct pt p;
+  p.x = x;
+  p.y = y;
+  p.z = (long)x * y;
+  return p;
+}
+
+static int sum_pt(struct pt p, int k) {
+  int s = 0;
+  for (int i = 0; i < k; i++) {
+    struct pt q = mk(p.x + i, p.y - i);
+    s += q.x * 3 + q.y + (int)q.z;
+  }
+  return s + p.x;
+}
+
+static struct big fill(long base, int n) {
+  struct big b;
+  memset(&b, 0, sizeof b);
+  for (int i = 0; i < 5; i++) b.a[i] = base + i * n;
+  b.tag = n;
+  return b;
+}
+
+static long consume(struct big b, struct pt p) {
+  long t = b.tag;
+  for (int i = 0; i < 5; i++) t += b.a[i] * (i + 1);
+  return t + p.y + p.z;
+}
+
+static struct pt sel(int c, struct pt a, struct pt b) {
+  if (c) return a;
+  struct pt r = b;
+  r.z += 1;
+  return r;
+}
+
+int main(void) {
+  struct pt p = mk(3, 4);
+  printf("%d %d %ld\n", p.x, p.y, p.z);
+  printf("%d %d\n", sum_pt(p, 6), sum_pt(mk(-2, 5), 0));
+  struct big b = fill(100, 7);
+  printf("%ld %d\n", b.a[4], b.tag);
+  printf("%ld %ld\n", consume(b, p), consume(fill(-1, -2), mk(1, 1)));
+  struct pt s1 = sel(1, p, mk(9, 9));
+  struct pt s2 = sel(0, p, mk(9, 9));
+  printf("%d %ld %d %ld\n", s1.x, s1.z, s2.x, s2.z);
+  return 0;
+}
+EOF_OPT
+
+progs="s1 s2 s3 s4 s5 s6 s7 s8 s9"
 fail=0
 run_arch() {
     local tag=$1 tgt=$2 cc=$3 run=$4
