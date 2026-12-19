@@ -2119,7 +2119,10 @@ static void ldouble_target_bytes(long double v, uint8_t out[16]) {
     flo = (frac & 0xf) << 60;
   }
 
-  if (target.long_double_is_quad) {
+  // The x86_64 backend always computes long double as binary128 (in xmm
+  // registers, through the soft-float helpers), also for x86_64 Linux whose
+  // x87 format it does not implement, so static data must match it.
+  if (target.long_double_is_quad || target.arch == ARCH_X86_64) {
     uint64_t hi = (sign << 63) | (bexp << 48) | fhi;
     memcpy(out, &flo, 8);
     memcpy(out + 8, &hi, 8);
