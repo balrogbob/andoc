@@ -1892,7 +1892,8 @@ static bool lower_div(IrFunc *f, IrInst *in, InstBuf *ib) {
 }
 
 // Rewrites the constant divisions of every block (only when lower_const_div).
-static void lower_const_divs(IrFunc *f) {
+static int lower_const_divs(IrFunc *f) {
+  int n = 0;
   for (int i = 0; i < f->nblocks; i++) {
     IrBlock *b = f->blocks[i];
     InstBuf out = {NULL, 0, 0};
@@ -1901,21 +1902,34 @@ static void lower_const_divs(IrFunc *f) {
       bool div = in->op == IR_SDIV || in->op == IR_UDIV || in->op == IR_SREM || in->op == IR_UREM;
       if (!div || !lower_div(f, in, &out))
         ib_push(&out, *in);
+      else
+        n++;
     }
     free(b->insts);
     b->insts = out.v;
     b->ninsts = out.n;
     b->cap = out.cap;
   }
+  return n;
 }
 
 // --- Driver ----------------------------------------------------------------
+
+static void opt_rounds(IrFunc *f);
 
 void ir_optimize(IrFunc *f, int level) {
   if (level < 1 || f->nblocks == 0)
     return;
   if (lower_const_div)
     lower_const_divs(f);
+  opt_rounds(f);
+  // Propagation can turn more divisors into constants (e.g. an inlined
+  // helper's parameter); lower those too and tidy up once more.
+  if (lower_const_div && lower_const_divs(f) > 0)
+    opt_rounds(f);
+}
+
+static void opt_rounds(IrFunc *f) {
   Opt *o = calloc(1, sizeof(Opt));
   o->f = f;
   o->nv = f->nvregs;
