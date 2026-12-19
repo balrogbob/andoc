@@ -145,7 +145,14 @@ the reference for the details below.
    memoized by name. A call cycle is cut by a guard: a function whose inlining
    is in progress is offered as built. The built IR itself is never changed,
    so later callers copy the pristine version.
-3. **Optimize.** Each function's inlined clone is optimized by `ir_optimize`
+3. **Inline called-once functions, then optimize.** `mark_called_once` flags
+   each static function that, after step 2, has exactly one call site among
+   the functions that will be emitted (found transitively from the non-static
+   roots) and no other reference. `ir_inline_once` then inlines such a callee
+   into that one site; there is no growth budget, since the callee's own copy
+   is dropped (size limit below). This runs last per function, so a called-once
+   body is not pulled into a small wrapper that would then be too big to be
+   inlined itself. Each function's clone is then optimized by `ir_optimize`
    and verified.
 4. **Reference scan and emission.** Static functions are dropped unless
    something still references them. References come from the calls and symbol
@@ -181,8 +188,11 @@ Driver-level switches: `ANDOC_OPT_LEVEL` (see Debugging), `-fdump-ir`.
 * **Promotion.** A local that is a scalar, not `volatile`, and whose address is
   never taken becomes a vreg. Everything else gets a frame slot (`IrSlot`).
   Aggregate parameters are stored from their `IR_PARAM` into a slot.
-* Blocks are numbered in the order they are placed, and a loop is laid out
-  contiguously, so `ir_compute_cfg` can estimate loop depth from layout order.
+* Blocks are numbered in the order they are placed.
+* **Branch hints.** `__builtin_expect(e, c)` with a constant `c` marks `e`
+  (`Node.expect`). `gen_cond_br_h` carries the hint through `&&`, `||` and `!`
+  to the `IR_CBR` it emits: `IrInst.hint` is +1 when `target[0]` is likely and
+  -1 when `target[1]` is (`-fdump-ir` prints `!likely`/`!unlikely`).
 * Overflow builtins (`__builtin_*_overflow`, C23 `ckd_*`) lower to
   `IR_ADDO`/`IR_SUBO`/`IR_MULO`.
 
@@ -202,6 +212,11 @@ Both run on the clone made by the driver.
   * Size limit (instructions): 30 at `-O1`, 60 at `-O2` and above, 200 for
     functions declared `inline`; `always_inline` ignores the size limit.
     Callees of at most 12 instructions are taken even past the growth budget.
+    Called-once callees (`ir_inline_once`): 2000 instructions when the call
+    site is inside a loop, 200 otherwise.
+  * Callees whose frame slots total more than 1 KiB (`INLINE_FRAME_MAX`) are
+    not inlined unless `always_inline`, so that a recursive caller does not
+    carry a large frame at every level.
   * Growth budget: a caller may grow by 4x its size plus 200 instructions.
   * Nesting depth at most 3. A self call inside an inlined copy is not
     inlined. Self-recursion is unrolled once only at `-O2` and above.
@@ -406,9 +421,22 @@ Called by each emitter. Steps:
 Invariant: the allocator never assigns a register outside the target's lists,
 so the emitters can use the rest as scratch.
 
-Limitation: the loop depth used for weights comes from layout (see the note in
-`ir_compute_cfg`), so an exit block laid out inside an earlier loop's range can
-be weighted as if it were in the loop.
+Before step 3, at level 2 and up:
+
+* **Layout** (`ir_layout`, `src/ir_layout.c`). A block is cold when it cannot
+  be reached from the entry over likely-or-unhinted edges. An edge is unlikely
+  when it is the hinted-against side of a `CBR`, or when it leads into a
+  doomed block (one that can only end in `UNREACHABLE` or a trap; a least
+  fixpoint). Hot blocks keep their order and cold blocks move to the end of
+  the function, so the hot path falls through. A cold block weighs 1 in the
+  spill weights whatever its loop depth.
+* **Unused parameters** (`drop_unused_params`). An `IR_PARAM` whose result is
+  never read is removed, so it takes no register and no entry move (which
+  could otherwise overwrite the incoming register of a later live parameter).
+
+Loop depth is computed in `ir_compute_cfg` from natural loops: each DFS back
+edge `p -> h` adds one to every block that reaches `p` backwards without
+passing `h`.
 
 ### Emitters (`src/ir_emit_x86_64.c`, `src/ir_emit_arm64.c`)
 
