@@ -334,9 +334,11 @@ static size_t enc_call(ByteBuf *b) {
   return pos;
 }
 
-static void enc_call_r(ByteBuf *b, int reg) {
+// call r/m64 (FF /2). rm is a register or an rsp-relative slot; a RIP-relative
+// operand would need a relocation, which no caller passes (vrm never yields one).
+static void enc_call_rm(ByteBuf *b, Rm rm) {
   uint8_t opc = 0xFF;
-  e_insn(b, 0, false, false, &opc, 1, 2, rm_reg(reg));
+  e_insn(b, 0, false, false, &opc, 1, 2, rm);
 }
 
 static void enc_ret(ByteBuf *b) { buf_u8(b, 0xC3); }
@@ -2089,18 +2091,27 @@ static void emit_call(IrInst *in) {
     else
       enc_mov_imm(code, RAX, nvec);
   }
+  // An indirect target is called through its own location: a register that
+  // no setup or variadic write touches (R10, RBX, RBP, R12-R15), or its frame
+  // slot (rsp is fixed across the call). An argument-register target was
+  // stashed before the setup and is reloaded into r11, as before. RAX, RCX,
+  // RDX and R11 are never allocated, so a target cannot sit in them.
+  Rm target = rm_reg(R11);
   if (!in->callee) {
     IrLoc *l = &F->vregs[in->a.vreg].loc;
-    if (l->kind == IRL_REG && is_arg_reg(l->reg))
+    if (l->kind == IRL_REG && is_arg_reg(l->reg)) {
       enc_load(code, 8, R11, stash_rm(4));
-    else
-      mov_int(8, rm_reg(R11), vrm(in->a.vreg), -1);
+    } else {
+      target = vrm(in->a.vreg);
+      if (target.kind == RM_REG && (target.reg == RAX || target.reg == RCX || target.reg == RDX || target.reg == R11))
+        error("internal error: indirect call target in scratch r%d in %s", target.reg, F->fn->name);
+    }
   }
   if (in->callee) {
     size_t at = enc_call(code);
     obj_reloc(sec, at, R_X86_64_PLT32, obj_symbol(O, obj_symbol_name(in->callee)), -4);
   } else {
-    enc_call_r(code, R11);
+    enc_call_rm(code, target);
   }
 
   if (in->has_dst && !vdead(in->dst)) {

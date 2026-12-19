@@ -26,6 +26,9 @@
 # cases (mutable pointer to const, external, zero-initialised, volatile) keep
 # their loads. Output is also compared against gcc, and an objdump check
 # confirms the folded accesses reference the target, not the pointer.
+# The truncation aliasing in the register allocator (s20): (int) of a 64-bit
+# value that stays live, a multi-def source, negative values, an index,
+# call arguments, and enough pressure to evict the source.
 #
 # Environment: ANDOC overrides the compiler binary (default: <repo>/andoc).
 set -u
@@ -1385,7 +1388,207 @@ int main(void) {
 }
 EOF_OPT
 
-progs="s1 s2 s3 s4 s5 s6 s7 s8 s9 s10 s11 s12 s13 s14 s15"
+cat > "$dir/s20.c" <<'EOF_OPT'
+#include <stdio.h>
+#include <stdint.h>
+#include <stdlib.h>
+
+/* s20: (int) truncation of a 64-bit value whose register the result may share. */
+#define NOINL __attribute__((noinline))
+static int64_t sink64;
+static int sink32;
+static int arr[16] = {10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25};
+
+NOINL static int take(int x, int y) { return x * 3 + y; }
+NOINL static void dealloc(int64_t *o) { sink64 += *o; *o = 1000; }
+
+typedef struct { int64_t refcnt; int64_t pad; } Obj;
+
+/* Py_DECREF-like: immortal check, then decrement */
+NOINL static int decref(Obj *o) {
+  if ((int32_t)o->refcnt < 0) return -1;
+  else if (--o->refcnt == 0) { dealloc(&o->pad); return 1; }
+  return 0;
+}
+
+/* s used after d in 64-bit form */
+NOINL static int64_t both(int64_t x) {
+  int d = (int)x;
+  int64_t r = x >> 3;
+  return r + d + (d < 0) + (int64_t)(unsigned)d;
+}
+
+/* index: the sign extension must come from the 32-bit value */
+NOINL static int idx(int64_t x) {
+  int i = (int)x;
+  return arr[(i & 7) + 4] + (i < 0 ? 100 : 0) + (int)((int64_t)i >> 33 == -1);
+}
+
+NOINL static int64_t sext_use(int64_t x) {
+  int i = (int)x;
+  return (int64_t)i * 2 + (int64_t)(unsigned)i;
+}
+
+/* s redefined each iteration while d (from an earlier iteration) lives on */
+NOINL static int64_t redef(int64_t a, int n) {
+  int64_t s = a;
+  int d = 0;
+  int64_t acc = 0;
+  for (int i = 0; i < n; i++) {
+    if (i % 3 == 0) d = (int)s;     /* d set only on some iterations */
+    s = s * 6364136223846793005LL + 1442695040888963407LL;
+    acc += d ^ (int)(s >> 40);
+  }
+  return acc + d;
+}
+
+/* multi-def source */
+NOINL static int multi(int64_t x, int c) {
+  int64_t s = x;
+  int d = (int)s;
+  if (c) s += 0x100000001LL;
+  int e = (int)s;
+  return d * 7 + e + (int)(s >> 32);
+}
+
+NOINL static int cmps(int64_t x) {
+  int a = (int)x;
+  unsigned u = (unsigned)x;
+  int r = 0;
+  if (a < 0) r |= 1;
+  if (u > 0x7fffffffu) r |= 2;
+  if (a == (int)0x80000000u) r |= 4;
+  if ((int64_t)a == x) r |= 8;
+  if (u < 5u) r |= 16;
+  return r;
+}
+
+NOINL static int callarg(int64_t x) {
+  int a = (int)x;
+  return take(a, a >> 1) + take((int)(x >> 32), a);
+}
+
+NOINL static int retval(int64_t x) { return (int)(x * 5); }
+
+NOINL static void stor(int *p, int64_t x) { p[0] = (int)x; p[1] = (int)(x >> 16); }
+
+/* register pressure: many live 64-bit values, truncs of them live across calls */
+NOINL static int64_t pressure(int64_t *v, int n) {
+  int64_t a = v[0], b = v[1], c = v[2], d = v[3], e = v[4], f = v[5], g = v[6], h = v[7];
+  int64_t i = v[8], j = v[9], k = v[10], l = v[11], m = v[12], o = v[13];
+  int64_t t = 0;
+  for (int q = 0; q < n; q++) {
+    int ta = (int)a, tb = (int)b, tc = (int)c, td = (int)d, te = (int)e, tf = (int)f;
+    a += b ^ q; b += c; c += d; d += e; e += f; f += g; g += h; h += i; i += j; j += k;
+    k += l; l += m; m += o; o += a;
+    t += ta + tb + tc + td + te + tf + (a >> 7) + (b >> 9) + (c >> 5) + (d >> 3) + (e >> 2) + (f >> 4)
+       + (g >> 1) + (h >> 6) + (i >> 8) + (j >> 10) + (k >> 11) + (l >> 12) + (m >> 13) + (o >> 14);
+    t += take(ta, tf);
+  }
+  return t + a + b + c + d + e + f + g + h + i + j + k + l + m + o;
+}
+
+int main(void) {
+  int64_t xs[] = {0, 1, -1, 0x7fffffffLL, 0x80000000LL, 0xFFFFFFFF80000000LL, 0x1234567800000001LL,
+                  (int64_t)0xFFFFFFFF80000000LL, 0x00000001FFFFFFFFLL, (int64_t)0x8000000000000000ULL,
+                  0x123456789abcdef0LL, -12345678901234LL};
+  int nx = sizeof xs / sizeof xs[0];
+  printf("%d %d\n", (int)0xFFFFFFFF80000000L, (int)0x1234567800000001L);
+  for (int i = 0; i < nx; i++) {
+    int64_t x = xs[i];
+    int st[2] = {0, 0};
+    stor(st, x);
+    printf("%d: %lld %d %lld %lld %d %d %d %d %d %d\n", i, (long long)both(x), idx(x),
+           (long long)sext_use(x), (long long)redef(x, 20), multi(x, i & 1), cmps(x), callarg(x),
+           retval(x), st[0], st[1]);
+  }
+  int64_t v[14];
+  for (int i = 0; i < 14; i++) v[i] = xs[i % nx] + i * 0x100000001LL;
+  printf("%lld\n", (long long)pressure(v, 7));
+  Obj o1 = {1, 5}, o2 = {2, 0}, o3 = {0x80000000LL, 0}, o4 = {0x180000000LL, 0};
+  int r1 = decref(&o1), r2 = decref(&o2), r3 = decref(&o3), r4 = decref(&o4);
+  printf("%d %d %d %d %d %d %d\n", r1, r2, r3, r4, (int)o1.refcnt, (int)o2.refcnt, (int)sink64);
+  return 0;
+}
+EOF_OPT
+
+# s21: the aliased source is evicted by heavier values; every alias must be placed again.
+cat > "$dir/s21.c" <<'EOF_OPT'
+#include <stdio.h>
+#include <stdint.h>
+volatile int64_t in[64]; __attribute__((noinline)) int tk(int x){return x*3+1;}
+
+__attribute__((noinline)) int64_t ev(int n) {
+  int64_t s0 = in[0] * 3;
+  int64_t s1 = in[1] * 4;
+  int64_t s2 = in[2] * 5;
+  int64_t s3 = in[3] * 6;
+  int64_t s4 = in[4] * 7;
+  int64_t s5 = in[5] * 8;
+  int64_t s6 = in[6] * 9;
+  int64_t s7 = in[7] * 10;
+  int64_t s8 = in[8] * 11;
+  int64_t s9 = in[9] * 12;
+  int64_t s10 = in[10] * 13;
+  int64_t s11 = in[11] * 14;
+  int64_t s12 = in[12] * 15;
+  int64_t s13 = in[13] * 16;
+  int d0 = (int)s0;
+  int d1 = (int)s1;
+  int d2 = (int)s2;
+  int d3 = (int)s3;
+  int d4 = (int)s4;
+  int d5 = (int)s5;
+  int d6 = (int)s6;
+  int d7 = (int)s7;
+  int d8 = (int)s8;
+  int d9 = (int)s9;
+  int d10 = (int)s10;
+  int d11 = (int)s11;
+  int d12 = (int)s12;
+  int d13 = (int)s13;
+  int64_t h[12]; for (int i = 0; i < 12; i++) h[i] = in[20 + i];
+  int64_t t = 0;
+  for (int q = 0; q < n; q++) {
+    h[0] += h[1] ^ q; h[1] += h[2] ^ q; h[2] += h[3] ^ q; h[3] += h[4] ^ q; h[4] += h[5] ^ q; h[5] += h[6] ^ q; h[6] += h[7] ^ q; h[7] += h[8] ^ q; h[8] += h[9] ^ q; h[9] += h[10] ^ q; h[10] += h[11] ^ q; h[11] += h[0] ^ q;
+    t += (h[0] >> 1) + (h[1] >> 2) + (h[2] >> 3) + (h[3] >> 4) + (h[4] >> 5) + (h[5] >> 6) + (h[6] >> 7) + (h[7] >> 1) + (h[8] >> 2) + (h[9] >> 3) + (h[10] >> 4) + (h[11] >> 5);
+  }
+  int64_t r = t;
+  r += (d0 < 0) + tk(d0) * 1;
+  r += (d1 < 0) + tk(d1) * 2;
+  r += (d2 < 0) + tk(d2) * 3;
+  r += (d3 < 0) + tk(d3) * 4;
+  r += (d4 < 0) + tk(d4) * 5;
+  r += (d5 < 0) + tk(d5) * 6;
+  r += (d6 < 0) + tk(d6) * 7;
+  r += (d7 < 0) + tk(d7) * 8;
+  r += (d8 < 0) + tk(d8) * 9;
+  r += (d9 < 0) + tk(d9) * 10;
+  r += (d10 < 0) + tk(d10) * 11;
+  r += (d11 < 0) + tk(d11) * 12;
+  r += (d12 < 0) + tk(d12) * 13;
+  r += (d13 < 0) + tk(d13) * 14;
+  r += (s0 >> 1);
+  r += (s1 >> 2);
+  r += (s2 >> 3);
+  r += (s3 >> 4);
+  r += (s4 >> 5);
+  r += (s5 >> 1);
+  r += (s6 >> 2);
+  r += (s7 >> 3);
+  r += (s8 >> 4);
+  r += (s9 >> 5);
+  r += (s10 >> 1);
+  r += (s11 >> 2);
+  r += (s12 >> 3);
+  r += (s13 >> 4);
+  return r;
+}
+int main(void){ for (int i=0;i<64;i++) in[i] = (i*0x9E3779B97F4A7C15ULL) ^ (i&1 ? 0xFFFFFFFF00000000ULL:0x12345678ULL);
+ printf("%lld %lld\n",(long long)ev(5),(long long)ev(0)); return 0; }
+EOF_OPT
+
+progs="s1 s2 s3 s4 s5 s6 s7 s8 s9 s10 s11 s12 s13 s14 s15 s20 s21"
 fail=0
 run_arch() {
     local tag=$1 tgt=$2 cc=$3 run=$4
