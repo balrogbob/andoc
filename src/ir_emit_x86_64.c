@@ -677,6 +677,12 @@ static Mem addr_mem(IrAddr *ad) {
 // 4. Instruction emission
 // ===========================================================================
 
+// The vreg whose value the flags (ZF) reflect after the last instruction,
+// set by the add/sub/and/or/xor forms that compute the result with a flag-
+// setting ALU op (the moves that follow do not touch flags). emit_inst
+// clears it per instruction; prev_flags_v holds the value for a branch.
+static int flags_v = -1, flags_sz, prev_flags_v = -1, prev_flags_sz;
+
 static void emit_alu(IrInst *in, int op) {
   int v = in->dst;
   if (vdead(v))
@@ -713,6 +719,20 @@ static void emit_alu(IrInst *in, int op) {
       }
     }
   }
+  // dst = a - dst: negate in place and add a (a may stay in memory).
+  if (op == ALU_SUB && d.kind == RM_REG && a.kind == IRO_VREG && b.kind == IRO_VREG) {
+    Rm am = vrm(a.vreg), bm = vrm(b.vreg);
+    if (bm.kind == RM_REG && bm.reg == d.reg && !(am.kind == RM_REG && am.reg == d.reg)) {
+      enc_grp3_rm(code, sz, GRP3_NEG, d);
+      if (am.kind == RM_REG)
+        enc_alu_rr(code, ALU_ADD, sz, d.reg, am.reg);
+      else
+        enc_alu_rm(code, ALU_ADD, sz, d.reg, am);
+      flags_v = v;
+      flags_sz = sz;
+      return;
+    }
+  }
   int t = pick_gpr(v, &b);
   mov_int(8, rm_reg(t), vrm(a.vreg), -1);
   if (b.kind == IRO_IMM) {
@@ -730,6 +750,8 @@ static void emit_alu(IrInst *in, int op) {
       enc_alu_rm(code, op, sz, t, bm); // op reg, [slot]: no load into a scratch
   }
   put_gpr(v, t);
+  flags_v = v;
+  flags_sz = sz;
 }
 
 static void emit_mul(IrInst *in) {
@@ -738,6 +760,14 @@ static void emit_mul(IrInst *in) {
     return;
   int sz = size_of(in->type);
   IrOperand *b = &in->b;
+  // b already in dst's register: multiply in place by a.
+  if (b->kind == IRO_VREG && in->a.kind == IRO_VREG && vrm(v).kind == RM_REG) {
+    Rm bm = vrm(b->vreg), d = vrm(v);
+    if (bm.kind == RM_REG && bm.reg == d.reg) {
+      enc_imul_rr(code, sz, d.reg, vrm(in->a.vreg));
+      return;
+    }
+  }
   int t = pick_gpr(v, b);
   if (b->kind == IRO_IMM && (sz == 4 || fits32(imm_of(b)))) {
     // imul dst, src, imm: the 3-operand form, which needs no copy of a.
@@ -961,9 +991,17 @@ static void emit_fbin(IrInst *in, uint8_t op) {
   if (vdead(v))
     return;
   bool dbl = in->type == IRT_F64;
-  int x = pick_xmm(v, &in->b);
-  mov_xmm(rm_reg(x), vrm(in->a.vreg), XMM_SCRATCH);
-  enc_sse(code, dbl ? PFX_F2 : PFX_F3, false, op, x, vrm(in->b.vreg));
+  IrOperand a = in->a, b = in->b;
+  // add / mul with b already in dst's register: done in place, swapped.
+  if ((op == 0x58 || op == 0x59) && vrm(v).kind == RM_REG && vrm(b.vreg).kind == RM_REG &&
+      vrm(b.vreg).reg == vrm(v).reg) {
+    IrOperand t = a;
+    a = b;
+    b = t;
+  }
+  int x = pick_xmm(v, &b);
+  mov_xmm(rm_reg(x), vrm(a.vreg), XMM_SCRATCH);
+  enc_sse(code, dbl ? PFX_F2 : PFX_F3, false, op, x, vrm(b.vreg));
   put_xmm(v, x);
 }
 
@@ -1091,6 +1129,13 @@ static void emit_cmp(IrInst *in) {
     emit_fp_setcc(in->cond);
   } else {
     emit_int_cmp(&in->a, &in->b, size_of(in->type));
+    Rm d = vrm(v);
+    if (d.kind == RM_REG) {
+      // setcc / movzx straight into the destination register.
+      enc_setcc(code, int_cc(in->cond), d.reg);
+      enc_extend(code, 1, false, false, d.reg, rm_reg(d.reg));
+      return;
+    }
     enc_setcc(code, int_cc(in->cond), RAX);
   }
   enc_extend(code, 1, false, false, RAX, rm_reg(RAX)); // movzx eax, al
@@ -1100,6 +1145,11 @@ static void emit_cmp(IrInst *in) {
 static void emit_branch(IrInst *in) {
   IrBlock *t = in->target[0], *f = in->target[1];
   if (in->op == IR_BR) {
+    if (in->a.kind == IRO_VREG && in->a.vreg == prev_flags_v &&
+        size_of(in->a.type) == prev_flags_sz) {
+      branch_cc(CC_NE, t, f);   // the flags already reflect a
+      return;
+    }
     Rm am = in->a.kind == IRO_VREG ? vrm(in->a.vreg) : rm_reg(gpr_of(&in->a, RAX));
     if (am.kind == RM_MEM)
       enc_alu_ri(code, ALU_CMP, size_of(in->a.type), am, 0); // cmp [slot], 0
@@ -1136,6 +1186,12 @@ static void emit_branch(IrInst *in) {
       branch_cc(CC_AE, t, f);
       break;
     }
+    return;
+  }
+  if ((in->cond == IRC_EQ || in->cond == IRC_NE) && in->a.kind == IRO_VREG &&
+      in->a.vreg == prev_flags_v && size_of(in->type) == prev_flags_sz &&
+      in->b.kind == IRO_IMM && imm_of(&in->b) == 0) {
+    branch_cc(int_cc(in->cond), t, f);   // ZF already reflects a
     return;
   }
   emit_int_cmp(&in->a, &in->b, size_of(in->type));
@@ -1979,10 +2035,20 @@ static void emit_vbin(IrInst *in) {
     return;
   }
   // Two-operand forms. x is the destination register unless it is b's, in
-  // which case scratch is used. a is copied to x first, then b is read.
-  int x = pick_xmm(v, &in->b);
-  mov_vec(rm_reg(x), vrm(in->a.vreg), XMM_SCRATCH);
-  int y = vec_src(in->b.vreg, VS1);
+  // which case scratch is used (or, for a commutative operation, the
+  // operands swap). a is copied to x first, then b is read.
+  IrOperand a = in->a, b = in->b;
+  bool comm = in->vop == IR_ADD || in->vop == IR_AND || in->vop == IR_OR ||
+              in->vop == IR_XOR || in->vop == IR_FADD || in->vop == IR_FMUL;
+  if (comm && vrm(v).kind == RM_REG && vrm(b.vreg).kind == RM_REG &&
+      vrm(b.vreg).reg == vrm(v).reg) {
+    IrOperand t = a;
+    a = b;
+    b = t;
+  }
+  int x = pick_xmm(v, &b);
+  mov_vec(rm_reg(x), vrm(a.vreg), XMM_SCRATCH);
+  int y = vec_src(b.vreg, VS1);
   uint8_t op;
   int pfx = 0x66;
   switch (in->vop) {
@@ -2086,6 +2152,9 @@ static void emit_vstore(IrInst *in) {
 }
 
 static void emit_inst(IrInst *in) {
+  prev_flags_v = flags_v;
+  prev_flags_sz = flags_sz;
+  flags_v = -1;
   switch (in->op) {
   case IR_CONST:
     if (irt_is_fp(in->type)) {

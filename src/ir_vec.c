@@ -928,46 +928,43 @@ static bool build(Ctx *c) {
   }
 
   // C2: T < 2^40 so that T * size cannot wrap; then the region tests
-  // [start, start + T*size) of every pair that may overlap.
-  int ok = newv(c, IRT_I32);
-  cmp_into(c->c2, IRC_ULT, IRT_I64, ok, reg(c, T), ir_imm_op(1LL << 40, IRT_I64));
+  // [start, start + T*size) of every pair that may overlap, as a chain of
+  // branches (any failed test goes to the scalar loop B):
+  //   C2:  T <u 2^40 ? -> Q0 : B
+  //   Qk:  hi0 <=u lo1 ? -> next : Qk'      Qk': hi1 <=u lo0 ? -> next : B
+  // with next = Q(k+1), and PRE after the last pair. Each start is one ADDR
+  // (base + index*scale + offset) and each end one ADDR (start + T*size).
+  IrBlock *cur = c->c2;
+  {
+    IrInst *br = put(cur, IR_CBR, IRT_I64, -1);
+    br->cond = IRC_ULT;
+    br->a = reg(c, T);
+    br->b = ir_imm_op(1LL << 40, IRT_I64);
+    br->target[1] = B;
+    if (npairs == 0) {
+      br->target[0] = c->pre;
+    } else {
+      cur = ir_new_block(f);
+      br->target[0] = cur;
+    }
+  }
   for (int q = 0; q < npairs; q++) {
     int lo[2], hi[2];
     Acc *xs[2] = {&c->acc[pa[q]], &c->acc[pb[q]]};
     for (int s = 0; s < 2; s++) {
       Acc *x = xs[s];
       if (x->lo < 0) {
-        int st;
-        if (x->addr.kind == IRA_VREG) {
-          st = x->addr.vreg;
-        } else {
-          st = newv(c, IRT_I64);
-          IrInst *ad = put(c->c2, IR_ADDR, IRT_I64, st);
-          ad->addr.kind = x->addr.kind;
-          ad->addr.slot = x->addr.slot;
-          ad->addr.sym = x->addr.sym;
-        }
-        if (x->addr.has_index) {
-          int idx = x->addr.index;
-          if (x->addr.scale != 1) {
-            int lg = x->addr.scale == 2 ? 1 : x->addr.scale == 4 ? 2 : 3;
-            int sh = newv(c, IRT_I64);
-            sbin(c->c2, IR_SHL, IRT_I64, sh, reg(c, idx), ir_imm_op(lg, IRT_I64));
-            idx = sh;
-          }
-          int s2 = newv(c, IRT_I64);
-          sbin(c->c2, IR_ADD, IRT_I64, s2, reg(c, st), reg(c, idx));
-          st = s2;
-        }
-        if (x->addr.offset != 0) {
-          int s2 = newv(c, IRT_I64);
-          sbin(c->c2, IR_ADD, IRT_I64, s2, reg(c, st), ir_imm_op(x->addr.offset, IRT_I64));
-          st = s2;
-        }
-        int bytes = newv(c, IRT_I64);
-        sbin(c->c2, IR_SHL, IRT_I64, bytes, reg(c, T), ir_imm_op(c->log2sz, IRT_I64));
+        int st = newv(c, IRT_I64);
+        IrInst *ad = put(cur, IR_ADDR, IRT_I64, st);
+        ad->addr = x->addr;
         int end = newv(c, IRT_I64);
-        sbin(c->c2, IR_ADD, IRT_I64, end, reg(c, st), reg(c, bytes));
+        IrInst *ae = put(cur, IR_ADDR, IRT_I64, end);
+        memset(&ae->addr, 0, sizeof(ae->addr));
+        ae->addr.kind = IRA_VREG;
+        ae->addr.vreg = st;
+        ae->addr.has_index = true;
+        ae->addr.index = T;
+        ae->addr.scale = 1 << c->log2sz;
         x->lo = st;
         x->hi = end;
       }
@@ -975,18 +972,21 @@ static bool build(Ctx *c) {
       hi[s] = x->hi;
     }
     // disjoint: hi0 <= lo1 or hi1 <= lo0 (unsigned)
-    int c1v = newv(c, IRT_I32), c2v = newv(c, IRT_I32), pv = newv(c, IRT_I32), nok = newv(c, IRT_I32);
-    cmp_into(c->c2, IRC_ULE, IRT_I64, c1v, reg(c, hi[0]), reg(c, lo[1]));
-    cmp_into(c->c2, IRC_ULE, IRT_I64, c2v, reg(c, hi[1]), reg(c, lo[0]));
-    sbin(c->c2, IR_OR, IRT_I32, pv, reg(c, c1v), reg(c, c2v));
-    sbin(c->c2, IR_AND, IRT_I32, nok, reg(c, ok), reg(c, pv));
-    ok = nok;
-  }
-  {
-    IrInst *br = put(c->c2, IR_BR, IRT_I32, -1);
-    br->a = reg(c, ok);
-    br->target[0] = c->pre;
-    br->target[1] = B;
+    IrBlock *alt = ir_new_block(f);
+    IrBlock *next = q + 1 < npairs ? ir_new_block(f) : c->pre;
+    IrInst *b1 = put(cur, IR_CBR, IRT_I64, -1);
+    b1->cond = IRC_ULE;
+    b1->a = reg(c, hi[0]);
+    b1->b = reg(c, lo[1]);
+    b1->target[0] = next;
+    b1->target[1] = alt;
+    IrInst *b2 = put(alt, IR_CBR, IRT_I64, -1);
+    b2->cond = IRC_ULE;
+    b2->a = reg(c, hi[1]);
+    b2->b = reg(c, lo[0]);
+    b2->target[0] = next;
+    b2->target[1] = B;
+    cur = next;
   }
   free(pa);
   free(pb);
