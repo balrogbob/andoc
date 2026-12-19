@@ -96,11 +96,12 @@ emitters follow the same rules):
   `__tls_get_addr`. aarch64: TLS descriptors (`TLSDESC_*`). Thread-local
   variables are not handled by the IR (see ir_build below).
 
-Every function emitted by the direct backends keeps the frame pointer
-(`rbp` / `x29`), so the code is debuggable and `__builtin_frame_address` works.
-The IR emitters keep it for every function that makes a call; a leaf function
-(no calls) may omit it (see Emitters below). 16-byte stack alignment at calls
-on both. Unreferenced `static`/`inline` functions are not emitted (headers
+The direct backends keep the frame pointer (`rbp` / `x29`) in every function,
+so the code is debuggable and `__builtin_frame_address` works. The aarch64 IR
+emitter keeps it for every function that makes a call; a leaf may omit it.
+The x86_64 IR emitter has no frame pointer at all: `rbp` is an allocatable
+callee-saved register, and every frame address is `rsp`-relative (see
+Emitters below). 16-byte stack alignment at calls on all of them. Unreferenced `static`/`inline` functions are not emitted (headers
 define hundreds of them and some call functions that do not exist on older
 Android versions).
 
@@ -144,7 +145,14 @@ the reference for the details below.
    memoized by name. A call cycle is cut by a guard: a function whose inlining
    is in progress is offered as built. The built IR itself is never changed,
    so later callers copy the pristine version.
-3. **Optimize.** Each function's inlined clone is optimized by `ir_optimize`
+3. **Inline called-once functions, then optimize.** `mark_called_once` flags
+   each static function that, after step 2, has exactly one call site among
+   the functions that will be emitted (found transitively from the non-static
+   roots) and no other reference. `ir_inline_once` then inlines such a callee
+   into that one site; there is no growth budget, since the callee's own copy
+   is dropped (size limit below). This runs last per function, so a called-once
+   body is not pulled into a small wrapper that would then be too big to be
+   inlined itself. Each function's clone is then optimized by `ir_optimize`
    and verified.
 4. **Reference scan and emission.** Static functions are dropped unless
    something still references them. References come from the calls and symbol
@@ -180,8 +188,11 @@ Driver-level switches: `ANDOC_OPT_LEVEL` (see Debugging), `-fdump-ir`.
 * **Promotion.** A local that is a scalar, not `volatile`, and whose address is
   never taken becomes a vreg. Everything else gets a frame slot (`IrSlot`).
   Aggregate parameters are stored from their `IR_PARAM` into a slot.
-* Blocks are numbered in the order they are placed, and a loop is laid out
-  contiguously, so `ir_compute_cfg` can estimate loop depth from layout order.
+* Blocks are numbered in the order they are placed.
+* **Branch hints.** `__builtin_expect(e, c)` with a constant `c` marks `e`
+  (`Node.expect`). `gen_cond_br_h` carries the hint through `&&`, `||` and `!`
+  to the `IR_CBR` it emits: `IrInst.hint` is +1 when `target[0]` is likely and
+  -1 when `target[1]` is (`-fdump-ir` prints `!likely`/`!unlikely`).
 * Overflow builtins (`__builtin_*_overflow`, C23 `ckd_*`) lower to
   `IR_ADDO`/`IR_SUBO`/`IR_MULO`.
 
@@ -201,6 +212,11 @@ Both run on the clone made by the driver.
   * Size limit (instructions): 30 at `-O1`, 60 at `-O2` and above, 200 for
     functions declared `inline`; `always_inline` ignores the size limit.
     Callees of at most 12 instructions are taken even past the growth budget.
+    Called-once callees (`ir_inline_once`): 2000 instructions when the call
+    site is inside a loop, 200 otherwise.
+  * Callees whose frame slots total more than 1 KiB (`INLINE_FRAME_MAX`) are
+    not inlined unless `always_inline`, so that a recursive caller does not
+    carry a large frame at every level.
   * Growth budget: a caller may grow by 4x its size plus 200 instructions.
   * Nesting depth at most 3. A self call inside an inlined copy is not
     inlined. Self-recursion is unrolled once only at `-O2` and above.
@@ -287,6 +303,13 @@ arithmetic, compares, constants, address computations), its dst has no other
 definition, every use of its dst is dominated by it, and every vreg it reads is
 either not defined in the loop or was itself hoisted. Loads, stores, calls and
 division never move.
+
+At level 2 and up, `licm_step` also takes the wide immediates of the loop: an
+I64 integer operand outside the signed 32-bit range (an instruction the
+emitters would build with a `movabs` each iteration). Each distinct value gets
+one vreg, defined by `IR_CONST` in the preheader, and the instructions read that
+vreg. `rewrite_val` does not turn such a constant back into an immediate at
+level 2, so the two passes do not undo each other.
 
 #### Induction variables (`iv_step`, level 2 and up)
 
@@ -398,9 +421,22 @@ Called by each emitter. Steps:
 Invariant: the allocator never assigns a register outside the target's lists,
 so the emitters can use the rest as scratch.
 
-Limitation: the loop depth used for weights comes from layout (see the note in
-`ir_compute_cfg`), so an exit block laid out inside an earlier loop's range can
-be weighted as if it were in the loop.
+Before step 3, at level 2 and up:
+
+* **Layout** (`ir_layout`, `src/ir_layout.c`). A block is cold when it cannot
+  be reached from the entry over likely-or-unhinted edges. An edge is unlikely
+  when it is the hinted-against side of a `CBR`, or when it leads into a
+  doomed block (one that can only end in `UNREACHABLE` or a trap; a least
+  fixpoint). Hot blocks keep their order and cold blocks move to the end of
+  the function, so the hot path falls through. A cold block weighs 1 in the
+  spill weights whatever its loop depth.
+* **Unused parameters** (`drop_unused_params`). An `IR_PARAM` whose result is
+  never read is removed, so it takes no register and no entry move (which
+  could otherwise overwrite the incoming register of a later live parameter).
+
+Loop depth is computed in `ir_compute_cfg` from natural loops: each DFS back
+edge `p -> h` adds one to every block that reaches `p` backwards without
+passing `h`.
 
 ### Emitters (`src/ir_emit_x86_64.c`, `src/ir_emit_arm64.c`)
 
@@ -410,17 +446,32 @@ only before writing any bytes, which sends the function to the direct backend.
 
 **x86_64** (SysV, SSE2 only: no SSE3 or later).
 
-* Framed pool: `rbx r12 r13 r14 r15 r10` and `xmm8`-`xmm14`. A function with a
-  call is framed (`rbp`), so its callee-saved registers are saved below `rbp`.
-* Leaf pool (no `IR_CALL`): the framed pool plus `r8 r9 rsi rdi` and
-  `xmm2`-`xmm14`. A leaf has no frame pointer; it addresses its slots from `rsp`
-  (in the red zone when they fit).
+* Integer pool (every function): `r10 r8 r9 rdi rsi` (caller-saved, listed
+  first so that a function which fits in them pushes nothing) and
+  `rbx rbp r12 r13 r14 r15` (callee-saved). `xmm8`-`xmm14` for fp; a leaf (no
+  `IR_CALL`) also gets `xmm2`-`xmm7`.
+* Frame: the callee-saved registers used are pushed right after entry, then
+  `frame_sub` bytes are subtracted from `rsp`. A function that calls, or has a
+  16-byte slot, keeps `rsp` 16-aligned at its body: the outgoing argument area
+  is at `rsp+0`, the slots are above it, and `frame_sub` includes an 8-byte pad
+  when an even number of registers is pushed. A leaf keeps its slots in the red
+  zone below `rsp` when they fit in 128 bytes.
+* Call setup is a parallel move. Each register argument is a unit that writes
+  its argument registers and reads one general register (its vreg, or an
+  aggregate's base). A unit runs once no pending unit reads a register it
+  writes. On a cycle, one register is stashed in a frame slot (`stash_slot`,
+  five 8-byte slots: rdi, rsi, r8, r9, and an indirect target), and the reads of
+  it use the slot. Entry does the same for the incoming parameters.
 * Scratch: `rax rcx rdx r11 xmm0 xmm1 xmm15`, used for addressing, division and
-  block copies.
+  block copies. `rcx` and `rdx` are argument registers, but never allocated.
 * Peepholes: a flag-setting ALU op on the same register is reused for a zero
-  test of the next branch; a commutative op whose second operand is already in
-  the destination register is done in place; `dst = a + b` or `a - imm` into a
-  different register is one `lea`; indexed addresses use SIB.
+  test of the next branch; a test or compare with zero of a vreg that the
+  previous instruction tested or compared with zero (`flags_cmp`) is skipped,
+  since the flags still hold (a block start clears them); a commutative op whose
+  second operand is already in the destination register is done in place;
+  `dst = a + b` or `a - imm` into a different register is one `lea`; a multiply
+  by 3, 5, 7, 9 or 15 is `lea` forms (7 is `lea` then `sub`, 15 two `lea`s);
+  indexed addresses use SIB.
 * Vectors: `pmuludq` emulates the I32 lane multiply; the packed operations
   use `movups`, since a spilled vector may be unaligned in a leaf.
 
@@ -433,7 +484,9 @@ only before writing any bytes, which sends the function to the direct backend.
   callee-saved registers), `FM_BOTTOM` (non-leaf with a small frame) and
   `FM_TOP` (general non-leaf frame, `x29` as the frame base).
 * Peepholes: compares with zero use `cbz`/`cbnz`; remainders are a quotient and
-  an `msub`; indexed addresses use the register-offset form with `lsl`.
+  an `msub`; indexed addresses use the register-offset form with `lsl`; a
+  multiply by 2^k+1 is `add d, x, x, lsl #k`, by 2^k-1 `sub d, x, x, lsl #k`
+  then `neg`.
 * Vectors: NEON `q` registers, using the native lane operations.
 
 Each emitter declines a function it cannot emit, and the function then goes to
@@ -515,7 +568,9 @@ is out of range.
   `tests/c/*.c` with `-fdump-ir` and fails on a crash or invalid IR;
   `opt_check.sh` compares `-O0` against `-O2` on targeted optimizer programs;
   `inline_check.sh` does the same for `tests/ir/inline/`; `vec_check.sh` for
-  `tests/ir/vec/`. All run on x86_64 and, under `qemu-aarch64`, on aarch64.
+  `tests/ir/vec/`; `argregs_check.sh` checks call setup with arguments in
+  argument registers (cycles, struct returns, indirect calls, variadic calls)
+  against gcc. All run on x86_64 and, under `qemu-aarch64`, on aarch64.
 * `tests/fuzz/` - `run.sh` generates random programs with `gen.py`, compiles
   them with andoc and a reference compiler, and compares the outputs.
 * `tests/c/` - C test programs compiled by andoc (`-c`) and linked/run with

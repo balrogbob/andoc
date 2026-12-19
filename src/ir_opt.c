@@ -12,6 +12,8 @@
 //      branch fusion                                        (walk_block)
 //   3. dead code elimination by global liveness             (dce)
 //   4. loop-invariant code motion                           (licm_step)
+//      (level >= 2) wide immediates of a loop go to vregs in the preheader
+//      (in the same step)
 //   5. (level >= 2) redundant-load elimination and store-to-load forwarding
 //      (mem_opt), and induction-variable strength reduction of affine i64
 //      indexes into pointer IVs, one step per round          (iv_step)
@@ -53,7 +55,10 @@
 // vreg on every path; see its section); stores are never removed.
 //
 // Indexed addresses (form_indexed below) and loop-invariant code motion
-// (licm_step) are described at their definitions.
+// (licm_step) are described at their definitions. The algebraic rules of
+// simplify_int_bin, simplify_ext and fold_xor_cmp use local records (DefRec)
+// that are valid only inside one block: a record is trusted while its source
+// has not been redefined (the serial wser), and a block's epoch ends it.
 #include "ir.h"
 
 #define OPT_MAX_ROUNDS 6
@@ -88,6 +93,17 @@ typedef struct {
   IrAddr addr;    // FK_ADDR
 } Fact;
 
+// Local definition record (Opt.dr).
+typedef struct {
+  int epoch;             // 0: no record
+  IrOp op;               // IR_XOR or IR_CMP
+  int src;               // the vreg read
+  int ser;               // wser[src] when the record was made
+  int64_t imm;           // the immediate operand (canonical for type)
+  IrCond cond;           // IR_CMP
+  IrType type;           // the operand type
+} DefRec;
+
 typedef struct {
   IrFunc *f;
   int nv;
@@ -112,7 +128,23 @@ typedef struct {
   // Number of uses of each vreg in the whole function (start of a round).
   int *uses;
   int changes;
+  // Local definition records (walk_inst), valid in the block of their epoch:
+  // dr[d] describes d = xor src, imm or d = cmp cond src, imm (type, the
+  // operand type). It holds while src has not been redefined since: the
+  // serial wser[src] recorded in it is still current.
+  DefRec *dr;
+  int *wser;             // serial of the last definition of each vreg
+  int tick;
+  // b01_epoch[v] == epoch: v holds 0 or 1 at this point of the block.
+  int *b01_epoch;
+  // Where the instruction being walked may put one instruction before
+  // itself (walk_block inserts it): see mul_bool.
+  IrInst *pre;
+  bool *has_pre;
 } Opt;
+
+// The optimization level of the current ir_optimize call (1 or more).
+static int ir_opt_level = 1;
 
 // Scratch buffer for ir_inst_uses pointers.
 static int **use_buf;
@@ -151,6 +183,12 @@ static inline void bclr(uint64_t *s, int j) { s[j >> 6] &= ~((uint64_t)1 << (j &
 // values are sign-extended from 32 bits.
 static int64_t canon(IrType t, uint64_t r) {
   return t == IRT_I32 ? (int64_t)(int32_t)(uint32_t)r : (int64_t)r;
+}
+
+// Whether an integer immediate of type t fits the signed 32-bit field of an
+// instruction (every I32 value does).
+static bool imm_fits32(IrType t, int64_t x) {
+  return t == IRT_I32 || (x >= -2147483647LL - 1 && x <= 2147483647LL);
 }
 
 // The value of x as an unsigned integer of type t.
@@ -614,7 +652,11 @@ static void rewrite_val(Opt *o, IrOperand *op, bool imm_ok) {
       o->changes++;
       continue;
     }
-    if (F->kind == FK_CONST && imm_ok && !irt_is_fp(F->type)) {
+    // At -O2 a wide I64 constant stays in its vreg: licm_step moves such
+    // immediates out of loops into a vreg, and substituting them back here
+    // would make the two undo each other.
+    if (F->kind == FK_CONST && imm_ok && !irt_is_fp(F->type) &&
+        !(ir_opt_level >= 2 && !imm_fits32(F->type, F->imm))) {
       op->kind = IRO_IMM;
       op->imm = F->imm;
       o->changes++;
@@ -813,6 +855,109 @@ static void set_bin(Opt *o, IrInst *in, IrOp op, int64_t imm) {
   o->changes++;
 }
 
+// --- Local definition records and 0/1 values -------------------------------
+
+// The record of v when it is a definition of kind op that still holds.
+static bool rec_get(Opt *o, int v, IrOp op, DefRec **out) {
+  DefRec *r = &o->dr[v];
+  if (r->epoch != o->epoch || r->op != op || o->wser[r->src] != r->ser)
+    return false;
+  *out = r;
+  return true;
+}
+
+static bool op_b01(Opt *o, IrOperand *op) {
+  return op->kind == IRO_VREG && o->b01_epoch[op->vreg] == o->epoch;
+}
+
+// Whether the value that in defines is 0 or 1. Reads the operands as they
+// are before the definition.
+static bool defines_b01(Opt *o, IrInst *in) {
+  if (irt_is_fp(in->type) && in->op != IR_CMP)
+    return false;
+  switch (in->op) {
+  case IR_CMP:
+    return true;   // a compare result is 0 or 1
+  case IR_CONST:
+    return in->imm == 0 || in->imm == 1;
+  case IR_MOV:
+    return op_b01(o, &in->a);
+  case IR_AND:
+    return (in->b.kind == IRO_IMM && in->b.imm == 1) || op_b01(o, &in->a) || op_b01(o, &in->b);
+  case IR_ZEXT:
+    return in->bits == 1 || op_b01(o, &in->a);   // low bit only, or a 0/1 value
+  case IR_SEXT:
+    return in->bits >= 2 && op_b01(o, &in->a);   // sign bit clear for a 0/1 value
+  default:
+    return false;
+  }
+}
+
+// (x ^ c) < 0 is x < 0 for c >= 0 and x >= 0 for c < 0, and (x ^ c) >= 0 is
+// the other way round: the sign of x ^ c is the sign of x, complemented when
+// c is negative. Applies to compares and branches against zero.
+static void fold_xor_cmp(Opt *o, IrInst *in) {
+  if ((in->op != IR_CMP && in->op != IR_CBR) || irt_is_fp(in->type))
+    return;
+  if (in->a.kind != IRO_VREG || in->b.kind != IRO_IMM || in->b.imm != 0)
+    return;
+  if (in->cond != IRC_SLT && in->cond != IRC_SGE)
+    return;
+  DefRec *r;
+  if (!rec_get(o, in->a.vreg, IR_XOR, &r) || r->type != in->type)
+    return;
+  bool neg = canon(r->type, (uint64_t)r->imm) < 0;
+  bool lt = (in->cond == IRC_SLT) != neg;
+  in->cond = lt ? IRC_SLT : IRC_SGE;
+  in->a.vreg = r->src;
+  o->changes++;
+}
+
+// (x != 0) & (x < 0) is x < 0, and it is the same with the operands swapped:
+// a negative x is not zero. Both operands are compares of the same x.
+static void fold_and_cmp(Opt *o, IrInst *in) {
+  if (in->type != IRT_I32 || in->a.kind != IRO_VREG || in->b.kind != IRO_VREG)
+    return;
+  for (int s = 0; s < 2; s++) {
+    IrOperand *p = s ? &in->b : &in->a, *q = s ? &in->a : &in->b;
+    DefRec *rp, *rq;
+    if (!rec_get(o, p->vreg, IR_CMP, &rp) || !rec_get(o, q->vreg, IR_CMP, &rq))
+      continue;
+    if (rp->cond != IRC_NE || rq->cond != IRC_SLT || rp->imm != 0 || rq->imm != 0)
+      continue;
+    if (rp->src != rq->src || rp->ser != rq->ser || rp->type != rq->type)
+      continue;
+    in->op = IR_CMP;
+    in->type = rp->type;
+    in->cond = IRC_SLT;
+    in->a = (IrOperand){.kind = IRO_VREG, .vreg = rp->src, .imm = 0, .type = rp->type, .aggr = NULL};
+    in->b = ir_imm_op(0, rp->type);
+    o->changes++;
+    return;
+  }
+}
+
+// b * c for b in {0, 1} and a constant c that is not a power of two is
+// (-b) & c. The negation goes in front of the instruction (walk_block puts
+// it there), so the result is d = neg b; d = and d, c.
+static void mul_bool(Opt *o, IrInst *in) {
+  if (!o->pre)
+    return;
+  IrInst n;
+  memset(&n, 0, sizeof n);
+  n.op = IR_NEG;
+  n.type = in->type;
+  n.has_dst = true;
+  n.dst = in->dst;
+  n.a = in->a;
+  n.b = no_operand();
+  *o->pre = n;
+  *o->has_pre = true;
+  in->op = IR_AND;
+  in->a = (IrOperand){.kind = IRO_VREG, .vreg = in->dst, .imm = 0, .type = in->type, .aggr = NULL};
+  o->changes++;
+}
+
 static void simplify_int_bin(Opt *o, IrInst *in) {
   IrType t = in->type;
   int64_t x = 0, y = 0;
@@ -835,8 +980,11 @@ static void simplify_int_bin(Opt *o, IrInst *in) {
       return;
     }
   }
-  if (!cb)
+  if (!cb) {
+    if (in->op == IR_AND)
+      fold_and_cmp(o, in);
     return;
+  }
   uint64_t uy = uwide(t, y);
   uint64_t ones = t == IRT_I32 ? 0xffffffffULL : ~0ULL;
   switch (in->op) {
@@ -853,6 +1001,8 @@ static void simplify_int_bin(Opt *o, IrInst *in) {
       set_mov(o, in, in->a);
     else if (is_pow2(uy))
       set_bin(o, in, IR_SHL, log2u(uy));
+    else if (op_b01(o, &in->a))
+      mul_bool(o, in);
     return;
   case IR_AND:
     if (y == 0)
@@ -893,6 +1043,20 @@ static void simplify_ext(Opt *o, IrInst *in) {
       r = (int64_t)((uint64_t)x & ((1ULL << m) - 1));
     }
     set_const_int(o, in, r);
+    return;
+  }
+  // A 0/1 value is unchanged by a zero extension, and by a sign extension
+  // of 2 bits or more (the sign bit is clear): a copy when the types agree,
+  // otherwise a zero extension.
+  if (in->a.kind == IRO_VREG && op_b01(o, &in->a) && m >= (sext ? 2 : 1)) {
+    if (vtype_of(o, in->a.vreg) == in->type) {
+      set_mov(o, in, in->a);
+      return;
+    }
+    if (sext) {
+      in->op = IR_ZEXT;
+      o->changes++;
+    }
     return;
   }
   if (in->a.kind != IRO_VREG || vtype_of(o, in->a.vreg) != in->type)
@@ -1135,6 +1299,8 @@ static bool walk_inst(Opt *o, IrBlock *b, int k, IrInst *in, int g) {
       rewrite_addr(o, &in->addr, form_indexed && in->op != IR_ADDR);
   }
 
+  fold_xor_cmp(o, in);
+
   bool keep = true;
   if (ir_is_terminator(in->op)) {
     walk_term(o, b, k, in);
@@ -1147,12 +1313,33 @@ static bool walk_inst(Opt *o, IrBlock *b, int k, IrInst *in, int g) {
   }
 
   if (in->has_dst) {
+    int d = in->dst;
+    // Records and 0/1 facts are read from the operands before the definition
+    // changes the serial of d (a record of d = xor d, c is then stale).
+    // Not for an instruction that put a negation in front of itself: the
+    // result of mul_bool is not 0/1 (and its operand is the old value of d).
+    bool b01 = !(o->has_pre && *o->has_pre) && defines_b01(o, in);
+    DefRec rec;
+    memset(&rec, 0, sizeof rec);
+    if ((in->op == IR_XOR || in->op == IR_CMP) && in->a.kind == IRO_VREG &&
+        in->b.kind == IRO_IMM && !irt_is_fp(in->type)) {
+      rec.epoch = o->epoch;
+      rec.op = in->op;
+      rec.src = in->a.vreg;
+      rec.ser = o->wser[rec.src];
+      rec.imm = in->b.imm;
+      rec.cond = in->cond;
+      rec.type = in->type;
+    }
     // The extension fact is read (through update_ext) before the definition
     // kills the old state, so a MOV can copy its source's fact.
     update_ext(o, in);
-    kill_vreg(o, o->cur, in->dst);
+    kill_vreg(o, o->cur, d);
     if (g >= 0)
       bset(o->cur, g);
+    o->wser[d] = ++o->tick;
+    o->dr[d] = rec;
+    o->b01_epoch[d] = b01 ? o->epoch : 0;
   }
   return keep;
 }
@@ -1163,9 +1350,38 @@ static void walk_block(Opt *o, IrBlock *b, int i) {
   o->epoch++;
   int n = b->ninsts;
   bool *keep = calloc(n + 1, sizeof(bool));
+  // Instructions that walk_inst asks to put in front of one of the block's
+  // instructions (see mul_bool); they are not walked themselves.
+  IrInst *pre = calloc(n + 1, sizeof(IrInst));
+  bool *has_pre = calloc(n + 1, sizeof(bool));
   int base = o->base[i];
-  for (int k = 0; k < n; k++)
+  int npre = 0;
+  for (int k = 0; k < n; k++) {
+    o->pre = &pre[k];
+    o->has_pre = &has_pre[k];
     keep[k] = walk_inst(o, b, k, &b->insts[k], o->gen[base + k]);
+    npre += has_pre[k];
+  }
+  o->pre = NULL;
+  o->has_pre = NULL;
+  if (npre) {
+    // Rebuild the block with the insertions (the old array is not freed).
+    IrInst *ni = calloc(n + npre + 1, sizeof(IrInst));
+    int m = 0;
+    for (int k = 0; k < n; k++) {
+      if (has_pre[k])
+        ni[m++] = pre[k];
+      if (keep[k])
+        ni[m++] = b->insts[k];
+    }
+    b->insts = ni;
+    b->ninsts = m;
+    b->cap = n + npre + 1;
+    free(keep);
+    free(pre);
+    free(has_pre);
+    return;
+  }
   int m = 0;
   for (int k = 0; k < n; k++) {
     if (!keep[k])
@@ -1176,6 +1392,8 @@ static void walk_block(Opt *o, IrBlock *b, int i) {
   }
   b->ninsts = m;
   free(keep);
+  free(pre);
+  free(has_pre);
 }
 
 // --- Global passes ---------------------------------------------------------
@@ -1549,6 +1767,24 @@ static uint64_t *compute_dominators(IrFunc *f, int w) {
   return dom;
 }
 
+// An instruction whose right operand is an I64 immediate outside the signed
+// 32-bit range: the emitters must build it in a register (a movabs) each time.
+static bool wide_imm_inst(IrInst *in) {
+  if (in->type != IRT_I64 || in->b.kind != IRO_IMM || imm_fits32(IRT_I64, in->b.imm))
+    return false;
+  switch (in->op) {
+  case IR_ADD: case IR_SUB: case IR_MUL:
+  case IR_SDIV: case IR_UDIV: case IR_SREM: case IR_UREM:
+  case IR_AND: case IR_OR: case IR_XOR:
+  case IR_SMULH: case IR_UMULH:
+  case IR_ADDO: case IR_SUBO: case IR_MULO:
+  case IR_CMP: case IR_CBR:
+    return true;
+  default:
+    return false;
+  }
+}
+
 // Moves the invariant instructions of one loop to a preheader. Returns true
 // when the function changed.
 static bool licm_step(IrFunc *f) {
@@ -1689,7 +1925,35 @@ static bool licm_step(IrFunc *f) {
       }
     }
 
-    if (ncand > 0) {
+    // Wide immediates left in the loop (level >= 2): their distinct values,
+    // each loaded once into a vreg of the preheader.
+    int nw = 0, wcap = 0;
+    int64_t *wval = NULL;
+    if (ir_opt_level >= 2) {
+      for (int i = 0; i < nb; i++) {
+        if (!inloop[i])
+          continue;
+        IrBlock *b = f->blocks[i];
+        for (int k = 0; k < b->ninsts; k++) {
+          if (hoisted[i][k] || !wide_imm_inst(&b->insts[k]))
+            continue;
+          int64_t v = b->insts[k].b.imm;
+          int q = 0;
+          while (q < nw && wval[q] != v)
+            q++;
+          if (q == nw) {
+            if (nw == wcap) {
+              wcap = wcap ? 2 * wcap : 4;
+              wval = realloc(wval, sizeof(int64_t) * wcap);
+            }
+            wval[nw++] = v;
+          }
+        }
+      }
+    }
+    int *wreg = malloc(sizeof(int) * (nw + 1));
+
+    if (ncand > 0 || nw > 0) {
       // Snapshot the moved instructions and the block pointers before the
       // layout changes: inserting the preheader shifts block indexes.
       IrInst *hin = malloc(sizeof(IrInst) * ncand);
@@ -1745,6 +2009,14 @@ static bool licm_step(IrFunc *f) {
         *d = hin[c];
       }
       free(hin);
+      for (int q = 0; q < nw; q++) {
+        wreg[q] = ir_new_vreg(f, IRT_I64, NULL);
+        IrInst *d = ir_append(ph, IR_CONST);
+        d->type = IRT_I64;
+        d->has_dst = true;
+        d->dst = wreg[q];
+        d->imm = wval[q];
+      }
       if (had_jmp) {
         IrInst *d = ir_append(ph, IR_JMP);
         *d = jmp;
@@ -1764,9 +2036,27 @@ static bool licm_step(IrFunc *f) {
         }
         b->ninsts = m;
       }
+      // The loop's wide immediates now read their preheader vregs.
+      for (int i = 0; i < nb && nw > 0; i++) {
+        if (!inloop[i])
+          continue;
+        IrBlock *b = lb[i];
+        for (int k = 0; k < b->ninsts; k++) {
+          IrInst *in = &b->insts[k];
+          if (!wide_imm_inst(in))
+            continue;
+          for (int q = 0; q < nw; q++)
+            if (wval[q] == in->b.imm) {
+              in->b = (IrOperand){.kind = IRO_VREG, .vreg = wreg[q], .imm = 0, .type = IRT_I64, .aggr = NULL};
+              break;
+            }
+        }
+      }
       free(lb);
       did = true;
     }
+    free(wval);
+    free(wreg);
     for (int i = 0; i < nb; i++)
       free(hoisted[i]);
     free(hoisted);
@@ -1993,7 +2283,6 @@ static int lower_const_divs(IrFunc *f) {
 // are still made for other affine chains, such as i*n + j with a variable
 // stride. Sharing of those between accesses with the same step, and the
 // once-per-stride strength reduction of i*n, are not done.
-static int ir_opt_level = 1;
 static bool iv_allowed = true;   // false during the pre-pass for ir_vectorize_outer
 
 static bool has_loop_nest(IrFunc *f) {
@@ -3290,6 +3579,12 @@ static void opt_resize(Opt *o) {
   o->ext_bits = realloc(o->ext_bits, sizeof(int) * (nv + 1));
   o->ext_signed = realloc(o->ext_signed, sizeof(bool) * (nv + 1));
   o->uses = realloc(o->uses, sizeof(int) * (nv + 1));
+  o->dr = realloc(o->dr, sizeof(DefRec) * (nv + 1));
+  o->wser = realloc(o->wser, sizeof(int) * (nv + 1));
+  o->b01_epoch = realloc(o->b01_epoch, sizeof(int) * (nv + 1));
+  memset(o->dr + old + 1, 0, sizeof(DefRec) * (nv - old));
+  memset(o->wser + old + 1, 0, sizeof(int) * (nv - old));
+  memset(o->b01_epoch + old + 1, 0, sizeof(int) * (nv - old));
   memset(o->ext_epoch + old + 1, 0, sizeof(int) * (nv - old));
   memset(o->ext_bits + old + 1, 0, sizeof(int) * (nv - old));
   memset(o->ext_signed + old + 1, 0, sizeof(bool) * (nv - old));
@@ -3344,6 +3639,9 @@ static void opt_rounds(IrFunc *f) {
   o->ext_bits = calloc(o->nv + 1, sizeof(int));
   o->ext_signed = calloc(o->nv + 1, sizeof(bool));
   o->uses = calloc(o->nv + 1, sizeof(int));
+  o->dr = calloc(o->nv + 1, sizeof(DefRec));
+  o->wser = calloc(o->nv + 1, sizeof(int));
+  o->b01_epoch = calloc(o->nv + 1, sizeof(int));
   // Each IV step (at most IV_STEPS_MAX of them) buys one more round, because
   // a step leaves copies and dead chains for the next round to fold.
   int ivsteps = 0;

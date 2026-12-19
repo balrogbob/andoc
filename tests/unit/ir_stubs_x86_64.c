@@ -28,6 +28,11 @@ void ir_inline(IrFunc *f, IrLookup lookup, int level) {
   (void)lookup;
   (void)level;
 }
+void ir_inline_once(IrFunc *f, IrLookup lookup, int level) {
+  (void)f;
+  (void)lookup;
+  (void)level;
+}
 void ir_tail_recursion(IrFunc *f, int level) {
   (void)f;
   (void)level;

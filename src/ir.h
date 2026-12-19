@@ -260,6 +260,9 @@ typedef struct IrInst {
   bool is_noreturn;
   // terminators
   IrBlock *target[2];
+  int8_t hint;       // IR_CBR: +1 target[0] is the likely successor, -1
+                     // target[1] is, 0 no hint (__builtin_expect; a pass
+                     // that swaps the targets must negate it)
   bool has_a;        // IR_RET with a value
   Type *aggr;        // IR_CALL result / IR_PARAM / IR_RET: the aggregate
                      // type, NULL for scalars (see those ops)
@@ -275,7 +278,9 @@ struct IrBlock {
   int npreds;
   IrBlock *succs[2];
   int nsuccs;
-  int loop_depth;    // 0 outside loops (ir_compute_cfg estimates it)
+  int loop_depth;    // 0 outside loops (natural loops; ir_compute_cfg)
+  bool cold;         // rarely run (ir_layout): reached only through unlikely
+                     // branches, or bound for a noreturn call
 };
 
 // Physical location of a vreg after register allocation.
@@ -317,6 +322,9 @@ typedef struct {
                         // IRT_I64 for an aggregate parameter
   Type **param_aggr;    // nparams entries (or NULL when the function has no
                         // aggregate parameter): the aggregate's type, else NULL
+  bool called_once;     // static, address never taken, and exactly one call
+                        // site in the module's built IR (set by the module
+                        // driver): ir_inline_once inlines it whatever its size
 } IrFunc;
 
 // --- Construction (ir.c) -------------------------------------------------
@@ -329,6 +337,10 @@ IrInst *ir_append(IrBlock *b, IrOp op);    // zeroed instruction at the end
 bool ir_is_terminator(IrOp op);
 IrOperand ir_vreg_op(IrFunc *f, int vreg);
 IrOperand ir_imm_op(int64_t v, IrType t);
+
+// Block layout (ir_layout.c): marks cold blocks and moves them after the hot
+// ones, keeping each group in its current order. Run by ir_regalloc at -O2.
+void ir_layout(IrFunc *f);
 
 // Rebuild preds/succs (and loop_depth estimates) from the terminators.
 void ir_compute_cfg(IrFunc *f);
@@ -389,6 +401,7 @@ bool ir_vectorize_outer(IrFunc *f, int level);
 // associative, commutative integer op, with an accumulator) into loops.
 typedef IrFunc *(*IrLookup)(Obj *callee);
 void ir_inline(IrFunc *f, IrLookup lookup, int level);
+void ir_inline_once(IrFunc *f, IrLookup lookup, int level);  // called_once callees (ir_inline.c)
 void ir_tail_recursion(IrFunc *f, int level);
 // Deep copy of a function's IR (blocks, instructions, vregs, slots).
 IrFunc *ir_clone(IrFunc *f);

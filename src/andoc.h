@@ -409,6 +409,7 @@ struct Node {
   Node *next;    // Next node (statement lists, argument lists)
   Type *ty;      // Type, e.g. int or pointer to int
   Token *tok;    // Representative token
+  int8_t expect; // __builtin_expect(this, c): 1 expected zero, 2 nonzero
 
   Node *lhs;
   Node *rhs;

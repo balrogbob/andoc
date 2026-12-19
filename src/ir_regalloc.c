@@ -861,10 +861,49 @@ static void split_loops(IrFunc *f) {
   ir_compute_cfg(f);
 }
 
+// Removes the IR_PARAM of every parameter whose vreg is never read. Its
+// definition is dead, but a dead definition still gets a register (one
+// position long), and the emitters' entry moves would write it: a parameter
+// arriving in that register for a later, live parameter was then clobbered
+// (unused p2 assigned r8, in which p5 arrives). Without the IR_PARAM, the
+// parameter is simply not moved (the emitters handle removed IR_PARAMs; ir.h).
+static void drop_unused_params(IrFunc *f) {
+  int nv = f->nvregs;
+  if (nv == 0 || f->nblocks == 0)
+    return;
+  bool *used = calloc(nv, sizeof(bool));
+  for (int b = 0; b < f->nblocks; b++)
+    for (int k = 0; k < f->blocks[b]->ninsts; k++) {
+      IrInst *in = &f->blocks[b]->insts[k];
+      int **ps;
+      int n = inst_uses(in, &ps);
+      for (int i = 0; i < n; i++)
+        used[*ps[i]] = true;
+      // An aggregate-returning call reads b after it returns (see below).
+      if (in->op == IR_CALL && in->aggr && in->b.kind == IRO_VREG)
+        used[in->b.vreg] = true;
+    }
+  for (int b = 0; b < f->nblocks; b++) {
+    IrBlock *bl = f->blocks[b];
+    int w = 0;
+    for (int k = 0; k < bl->ninsts; k++) {
+      IrInst *in = &bl->insts[k];
+      if (in->op == IR_PARAM && in->has_dst && !used[in->dst] && !in->aggr)
+        continue;
+      bl->insts[w++] = *in;
+    }
+    bl->ninsts = w;
+  }
+  free(used);
+}
+
 void ir_regalloc(IrFunc *f, const IrTarget *t) {
   ir_compute_cfg(f);
   build_webs(f);
   split_loops(f);
+  if (opt_level >= 2)
+    ir_layout(f);
+  drop_unused_params(f);
   int nv = f->nvregs, nb = f->nblocks;
   for (int v = 0; v < nv; v++)
     f->vregs[v].loc = (IrLoc){.kind = IRL_NONE};
@@ -955,7 +994,8 @@ void ir_regalloc(IrFunc *f, const IrTarget *t) {
     IrBlock *bl = f->blocks[b];
     int64_t bs = 2 * (int64_t)first[b];
     int64_t be = bl->ninsts ? 2 * (int64_t)(first[b] + bl->ninsts) - 1 : bs;
-    int64_t pw = pow10_tab[bl->loop_depth < 4 ? bl->loop_depth : 4];
+    // A cold block (ir_layout) counts as run once, whatever its loop depth.
+    int64_t pw = bl->cold ? 1 : pow10_tab[bl->loop_depth < 4 ? bl->loop_depth : 4];
     for (size_t w = 0; w < W; w++)
       for (uint64_t x = ROW(live_out, b)[w]; x; x &= x - 1)
         open_end[w * 64 + __builtin_ctzll(x)] = be;

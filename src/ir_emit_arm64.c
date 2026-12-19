@@ -125,6 +125,13 @@ static A64 a64_addsub_uxtx(bool x, bool sub, int rd, int rn, int rm) {
   return (x ? 0x80000000u : 0) | base | (uint32_t)rm << 16 | rn << 5 | rd;
 }
 
+// add/sub with a shifted register operand, LSL #k (k < 32 for the 32-bit
+// form): rd = rn +/- (rm << k). rd and rn are XZR (31), not SP.
+static A64 a64_addsub_lsl(bool x, bool sub, int rd, int rn, int rm, int k) {
+  A64 base = sub ? 0x4B000000u : 0x0B000000u;
+  return (x ? 0x80000000u : 0) | base | (uint32_t)rm << 16 | (uint32_t)(k & 63) << 10 | rn << 5 | rd;
+}
+
 // rd = rn + (rm << k), with UXTX (the extended form accepts SP as rn; the
 // shifted-register form would read XZR there). k is 0..4.
 static A64 a64_add_lsl_ext(int rd, int rn, int rm, int k) {
@@ -1079,6 +1086,28 @@ static bool addsub_imm(bool x, bool sub, int rd, int rn, int64_t v) {
   return false;
 }
 
+// rd = ra * m for m = 2^k + 1 (one add with a shifted operand, rd = ra +
+// ra << k) and m = 2^k - 1, k >= 2 (rd = ra - ra << k, then rd = -rd). The
+// second form reads ra before it writes rd, so rd may be ra. Returns false
+// for other constants.
+static bool mul_small_imm(bool x, int rd, int ra, int64_t m) {
+  if (m < 3)
+    return false;
+  int maxk = x ? 62 : 31;
+  uint64_t u = (uint64_t)m;
+  if (((u - 1) & (u - 2)) == 0 && (u - 1) >= 2 && (u - 1) <= (1ULL << maxk)) {
+    E(a64_addsub_lsl(x, false, rd, ra, ra, __builtin_ctzll(u - 1)));
+    return true;
+  }
+  if (((u + 1) & u) == 0 && (u + 1) >= 8 && (u + 1) <= (1ULL << maxk)) {
+    int k = __builtin_ctzll(u + 1);
+    E(a64_addsub_lsl(x, true, rd, ra, ra, k));
+    E(a64_addsub_reg(x, true, false, rd, XZR, rd));   // neg rd, rd
+    return true;
+  }
+  return false;
+}
+
 static bool logic_imm(IrOp op, bool x, int rd, int rn, int64_t v) {
   int n, immr, imms;
   if (!bitmask_encode((uint64_t)v, x, &n, &immr, &imms))
@@ -1138,6 +1167,7 @@ static void emit_int_binop(IrInst *in) {
     case IR_ADD: done = addsub_imm(x, false, rd, ra, v); break;
     case IR_SUB: done = addsub_imm(x, true, rd, ra, v); break;
     case IR_AND: case IR_OR: case IR_XOR: done = logic_imm(in->op, x, rd, ra, v); break;
+    case IR_MUL: done = mul_small_imm(x, rd, ra, v); break;
     case IR_SHL: case IR_SHR: case IR_SAR:
       shift_imm(in->op, x, rd, ra, v);
       done = true;
