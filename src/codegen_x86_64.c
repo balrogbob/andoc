@@ -988,6 +988,10 @@ static void gen_addr(Node *n) {
     else
       gen_global_addr(n->var);
     return;
+  case ND_VLA_PTR:
+    // The VLA's pointer slot itself (see Node in andoc.h).
+    enc_lea(code, RAX, rm_mem(RBP, n->var->offset));
+    return;
   case ND_DEREF:
     gen_expr(n->lhs);
     return;
@@ -1383,20 +1387,6 @@ static void gen_alloca(Node *n) {
   enc_mov_rr(code, 8, RAX, RSP);
 }
 
-// VLA declaration: allocate the bytes held in the VLA's size object, store
-// the storage pointer in the VLA's slot, and return it.
-static void gen_vla_ptr(Node *n) {
-  Obj *v = n->var;
-  if (!v->ty->vla_size)
-    error_tok(n->tok, "internal error: VLA without size object");
-  enc_load(code, 8, RAX, rm_mem(RBP, v->ty->vla_size->offset));
-  enc_alu_ri(code, ALU_ADD, 8, rm_reg(RAX), 15);
-  enc_alu_ri(code, ALU_AND, 8, rm_reg(RAX), -16);
-  enc_alu_rr(code, ALU_SUB, 8, RSP, RAX);
-  enc_store(code, 8, rm_mem(RBP, v->offset), RSP);
-  enc_mov_rr(code, 8, RAX, RSP);
-}
-
 // Inline assembly is limited to operand-free instructions.
 static void gen_asm(Node *n) {
   if (n->asm_outputs || n->asm_inputs)
@@ -1521,7 +1511,8 @@ static void gen_expr(Node *n) {
     gen_alloca(n);
     return;
   case ND_VLA_PTR:
-    gen_vla_ptr(n);
+    // The VLA's data pointer, stored by the declaration's ND_ALLOCA.
+    enc_load(code, 8, RAX, rm_mem(RBP, n->var->offset));
     return;
   case ND_MEMZERO: {
     local_addr(n->var);
@@ -2192,8 +2183,33 @@ static void gen_agg_return(Type *rt) {
   }
 }
 
+// Functions with VLAs or alloca() move rsp at run time. Each block, loop and
+// switch records rsp on entry (when the function uses such storage) and puts
+// it back on exit and at its break/continue targets, so storage declared in a
+// scope is released when the scope ends. The saved rsp lives in a spill slot
+// (rbp-relative, so moving rsp never disturbs expression temporaries).
+static bool uses_dynamic_stack(void) {
+  return cur_fn && cur_fn->alloca_bottom;
+}
+
+static int save_sp(void) {
+  int k = push_slot();
+  enc_mov_rr(code, 8, RAX, RSP);
+  enc_store(code, 8, rm_mem(RBP, temp_disp(k)), RAX);
+  return k;
+}
+
+static void restore_sp(int k) {
+  enc_load(code, 8, RSP, rm_mem(RBP, temp_disp(k)));
+}
+
+// Set by gen_switch for its body block: case labels jump into that block past
+// its entry, so the switch's own save/restore covers it instead.
+static bool switch_body_pending;
+
 static void gen_switch(Node *n) {
   int lbrk = label_for_name(n->brk_label);
+  int sp_slot = uses_dynamic_stack() ? save_sp() : -1;
   gen_expr(n->cond);
   for (Node *c = n->case_next; c; c = c->case_next) {
     int lc = label_for_node(c);
@@ -2214,18 +2230,31 @@ static void gen_switch(Node *n) {
     emit_jmp(label_for_node(n->default_case));
   else
     emit_jmp(lbrk);
+  switch_body_pending = sp_slot >= 0 && n->then->kind == ND_BLOCK;
   gen_stmt(n->then);
   define_label(lbrk);
+  if (sp_slot >= 0) {
+    restore_sp(sp_slot);
+    pop_temp(sp_slot);
+  }
 }
 
 static void gen_stmt(Node *n) {
   switch (n->kind) {
   case ND_NULL_EXPR:
     return;
-  case ND_BLOCK:
+  case ND_BLOCK: {
+    bool skip_save = switch_body_pending;
+    switch_body_pending = false;
+    int sp_slot = uses_dynamic_stack() && !skip_save ? save_sp() : -1;
     for (Node *s = n->body; s; s = s->next)
       gen_stmt(s);
+    if (sp_slot >= 0) {
+      restore_sp(sp_slot);
+      pop_temp(sp_slot);
+    }
     return;
+  }
   case ND_IF: {
     int lelse = new_label();
     branch_if_zero(n->cond, lelse);
@@ -2247,26 +2276,40 @@ static void gen_stmt(Node *n) {
     int lbrk = label_for_name(n->brk_label);
     if (n->init)
       gen_stmt(n->init);
+    int sp_slot = uses_dynamic_stack() ? save_sp() : -1;
     define_label(lbegin);
     if (n->cond)
       branch_if_zero(n->cond, lbrk);
     gen_stmt(n->then);
     define_label(lcont);
+    if (sp_slot >= 0)
+      restore_sp(sp_slot);
     if (n->inc)
       gen_stmt(n->inc);
     emit_jmp(lbegin);
     define_label(lbrk);
+    if (sp_slot >= 0) {
+      restore_sp(sp_slot);
+      pop_temp(sp_slot);
+    }
     return;
   }
   case ND_DO: {
     int lbegin = new_label();
     int lcont = label_for_name(n->cont_label);
     int lbrk = label_for_name(n->brk_label);
+    int sp_slot = uses_dynamic_stack() ? save_sp() : -1;
     define_label(lbegin);
     gen_stmt(n->then);
     define_label(lcont);
+    if (sp_slot >= 0)
+      restore_sp(sp_slot);
     branch_if_nonzero(n->cond, lbegin);
     define_label(lbrk);
+    if (sp_slot >= 0) {
+      restore_sp(sp_slot);
+      pop_temp(sp_slot);
+    }
     return;
   }
   case ND_SWITCH:
