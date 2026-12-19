@@ -176,6 +176,24 @@ NI long chain(long a, long b, long c, long d) {
   return s + a + b + c + d;
 }
 
+/* Unused parameters: they get no register and no entry move, so they cannot
+   clobber the incoming register of a later parameter (r8 for p4 here, or a
+   function pointer passed on the stack); dp_leaf is the leaf-function case. */
+__attribute__((noinline)) long dp_g(long a, long b, long c) { return a * 100 + b * 10 + c; }
+__attribute__((noinline)) long dp_f(long p0, long p1, long p2, long p3, long p4) {
+  long v = p0 * 7 + 6, w = p4 * 7 + 2;
+  return dp_g(v, w, p4);
+}
+__attribute__((noinline)) long dp_s(long p0, long p1, long p2, long p3, long p4, long p5,
+                                    long (*fp)(long, long, long, long, long, long)) {
+  return fp(p0, p0, p0, p0, p0, p0) + dp_g(p3, p1, p5);
+}
+__attribute__((noinline)) long dp_leaf(long p0, long p1, long p2, long p3, long p4, long p5) {
+  long t1 = p4 - p1, t2 = p0 | p0, t4 = t2 ^ 2;
+  (void)t1; (void)t4;
+  return t2 + p5;
+}
+
 int main(void) {
   long v[12];
   for (int i = 0; i < 12; i++)
@@ -208,6 +226,7 @@ int main(void) {
   pv(1, 2, 3, 4, 5, 6, 7);
   pmix(1.5, 42, -2.25, 7);
   printf("%d\n", vsum(3, 1L, 2L, 3L));
+  printf("%ld %ld %ld\n", dp_f(373, 823, 192, 543, 868), dp_s(1, 2, 3, 4, 5, 6, h6), dp_leaf(660, 672, 202, 617, 351, 169));
   return 0;
 }
 EOF_PROG
