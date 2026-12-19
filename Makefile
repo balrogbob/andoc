@@ -9,7 +9,7 @@ LIB_OBJS := $(filter-out src/main.o,$(OBJS))
 andoc: $(OBJS)
 	$(CC) $(CFLAGS) -o $@ $^ $(LDFLAGS)
 
-$(OBJS): src/andoc.h
+$(OBJS): src/andoc.h src/ir.h
 
 # Library of all modules except the driver, for unit tests.
 libandoc.a: $(LIB_OBJS)

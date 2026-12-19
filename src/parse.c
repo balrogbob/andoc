@@ -96,6 +96,8 @@ static HashMap pragma_placeholder; // names created only by __andoc_pragma_weak
 
 bool opt_fcommon;
 bool opt_visibility_hidden;
+int opt_level;
+bool opt_dump_ir;
 
 //
 // Diagnostics and token helpers

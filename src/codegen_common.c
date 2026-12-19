@@ -3,6 +3,9 @@
 #include "andoc.h"
 
 void codegen(Obj *prog, ObjFile *out) {
+  char *env = getenv("ANDOC_OPT_LEVEL");
+  if (env && *env)
+    opt_level = MIN(atoi(env), 3);
   if (target.arch == ARCH_X86_64)
     codegen_x86_64(prog, out);
   else

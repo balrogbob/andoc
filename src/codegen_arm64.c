@@ -21,6 +21,7 @@
 // beyond x29/x30 and the x8 result pointer saved in the frame.
 
 #include "andoc.h"
+#include "ir.h"
 #include <float.h>
 #include <string.h>
 
@@ -2953,6 +2954,8 @@ void codegen_arm64(Obj *prog, ObjFile *out) {
   TXT = &TEXT->data;
   for (Obj *fn = prog; fn; fn = fn->next) {
     if (!fn->is_function || !fn->is_definition || !fn->is_live || fn->alias_target)
+      continue;
+    if (opt_level > 0 && ir_compile_function(fn, out))
       continue;
     gen_function(fn);
   }
