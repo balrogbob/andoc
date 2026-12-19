@@ -156,6 +156,9 @@ extern Target target;   // the single global target, set by the driver before an
 // "x86_64-pc-linux-gnu", "arm64", "x86_64"... Returns false if unknown.
 bool target_parse(char *triple, Target *out);
 void target_set_host_default(Target *out);  // the machine andoc itself runs on
+// Bytes of a long double constant in the target's format (see target.c).
+void ldouble_target_bytes(long double v, uint8_t out[16]);
+bool ldouble_literal_bits(Node *node, uint64_t *lo, uint64_t *hi); // parse.c: exact literal on binary128 targets
 
 //
 // tokenize.c
@@ -501,7 +504,7 @@ typedef enum {
   TY_INT,
   TY_LONG,
   TY_LLONG,   // same size as long (LP64) but a distinct type for _Generic
-  TY_INT128,  // __int128 (reserved; not yet supported by backends)
+  TY_INT128,  // __int128 (supported by the frontend; backend codegen in progress)
   TY_FLOAT,
   TY_DOUBLE,
   TY_LDOUBLE,

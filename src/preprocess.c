@@ -2053,6 +2053,7 @@ void init_macros(void) {
   define_macro("__SIZEOF_FLOAT__", "4");
   define_macro("__SIZEOF_DOUBLE__", "8");
   define_macro("__SIZEOF_LONG_DOUBLE__", "16");
+  define_macro("__SIZEOF_INT128__", "16");
   define_macro("__SIZEOF_SIZE_T__", "8");
   define_macro("__SIZEOF_PTRDIFF_T__", "8");
   define_macro("__SIZEOF_WCHAR_T__", "4");

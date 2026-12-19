@@ -1,7 +1,7 @@
 // ir_opt.c - IR optimizations (see ir.h).
 //
 // ir_optimize runs rounds of the passes below until nothing changes (at most
-// OPT_MAX_ROUNDS):
+// OPT_MAX_ROUNDS, plus one round per IV step):
 //
 //   1. remove unreachable blocks, thread jumps through jump-only blocks,
 //      merge a block into its only predecessor              (simplify_cfg)
@@ -11,10 +11,14 @@
 //      redundant extension removal, constant branch folding and compare /
 //      branch fusion                                        (walk_block)
 //   3. dead code elimination by global liveness             (dce)
-//   4. (level >= 2) loop-invariant code motion, then induction-variable
-//      strength reduction of affine i64 indexes into pointer IVs (iv_step)
-//   5. once, at the end: loop rotation, so each iteration has one
-//      conditional branch and no unconditional jump         (loop_rotate)
+//   4. loop-invariant code motion                           (licm_step)
+//   5. (level >= 2) redundant-load elimination and store-to-load forwarding
+//      (mem_opt), and induction-variable strength reduction of affine i64
+//      indexes into pointer IVs, one step per round          (iv_step)
+//   6. once, before the rounds: division by constants (lower_const_divs);
+//      once, at the end: loop rotation, so each iteration has one
+//      conditional branch and no unconditional jump         (loop_rotate),
+//      then the loop vectorizer (ir_vec.c)
 //
 // Why this is valid without SSA. A fact is one definition site whose result
 // is a known function of a source at a later point:
@@ -42,10 +46,11 @@
 // rewrite keeps the value of the instruction's result unchanged, so the fact
 // bits computed before the walk remain true after it.
 //
-// Memory is never reordered or removed: loads and stores keep their order and
-// their volatile flag, calls, copies and zeroing are never touched, and dead
-// code elimination only removes side-effect-free value computations and
-// non-volatile loads whose results are not live.
+// Memory is never reordered: loads and stores keep their order and their
+// volatile flag, and calls, copies and zeroing are never touched. Loads are
+// removed only by dead code elimination (non-volatile loads whose results are
+// not live) and by mem_opt (a non-volatile load whose value is already in a
+// vreg on every path; see its section); stores are never removed.
 //
 // Indexed addresses (form_indexed below) and loop-invariant code motion
 // (licm_step) are described at their definitions.
@@ -1303,6 +1308,22 @@ static void forward_defs(Opt *o) {
       IrInst *m = &b->insts[k], *p = &b->insts[k - 1];
       if (drop && drop[k - 1])
         continue;   // p is a MOV that is being removed
+      // t = load.4 I32 [a]; d = zext/sext32 t (t used once) -> d = load.4 I64.
+      if ((m->op == IR_ZEXT || m->op == IR_SEXT) && m->type == IRT_I64 && m->bits == 32 &&
+          m->a.kind == IRO_VREG && p->op == IR_LOAD && p->type == IRT_I32 &&
+          p->mem_size == 4 && p->has_dst && p->dst == m->a.vreg && o->uses[p->dst] == 1 &&
+          p->dst != m->dst && !(p->addr.kind == IRA_VREG && p->addr.vreg == m->dst) &&
+          !(p->addr.has_index && p->addr.index == m->dst)) {
+        o->uses[p->dst] = 0;
+        p->type = IRT_I64;
+        p->mem_signed = m->op == IR_SEXT;
+        p->dst = m->dst;
+        if (!drop)
+          drop = calloc(b->ninsts, sizeof(bool));
+        drop[k] = true;
+        o->changes++;
+        continue;
+      }
       if (m->op != IR_MOV || m->a.kind != IRO_VREG || !p->has_dst || ir_is_terminator(p->op))
         continue;
       int t = m->a.vreg, v = m->dst;
@@ -1773,9 +1794,8 @@ static bool licm_step(IrFunc *f) {
 // 1994): signed for |d| >= 2 (Figure 5.2), unsigned for d >= 3 that is not a
 // power of two, in the add form (Figure 4.1). Powers of two are already
 // shifts for UDIV (simplify_int_bin). The results are exact for every
-// dividend, with C's truncation toward zero. The lowering is gated: the
-// emitters do not implement the high multiplies yet, so lower_const_div stays
-// false until they do.
+// dividend, with C's truncation toward zero. Both emitters implement the high
+// multiplies; lower_const_div is a switch for bisecting.
 //
 // Signed, width N, |d| >= 2, l = ceil(log2 |d|), m' = 1 + floor(2^(N+l-1) / |d|)
 // reduced to a signed N-bit value (m' = m - 2^N), s = l - 1:
@@ -2149,6 +2169,64 @@ static bool iv_init_ok(IvCtx *c, int iv) {
 // Tries to strength-reduce one affine i64 value of the basic IV iv (its
 // in-loop update is instruction (bu, ku), adding step). Returns true when the
 // function changed (a preheader was made, or an IV was introduced).
+// The constant coefficient k of iv in the affine chain of v (v = k*iv +
+// invariant), when the chain has one; false otherwise (e.g. a multiplication
+// by a run-time value). Extensions keep the coefficient: the induction
+// variable passes already assume the narrow values do not wrap.
+static bool iv_coef(IvCtx *c, int v, int iv, int depth, int64_t *k) {
+  if (v == iv) {
+    *k = 1;
+    return true;
+  }
+  if (!c->ldefn[v]) {
+    *k = 0;
+    return true;
+  }
+  if (depth > 32 || c->ndefs[v] != 1)
+    return false;
+  IrInst *in = &c->f->blocks[c->defb[v]]->insts[c->defk[v]];
+  int64_t ka = 0, kb = 0;
+  bool ia = in->a.kind == IRO_IMM, ib = in->b.kind == IRO_IMM;
+  if (in->a.kind == IRO_VREG && !iv_coef(c, in->a.vreg, iv, depth + 1, &ka))
+    return false;
+  switch (in->op) {
+  case IR_MOV: case IR_SEXT:
+    *k = ka;
+    return true;
+  case IR_NEG:
+    *k = -ka;
+    return true;
+  case IR_ADD: case IR_SUB:
+    if (in->b.kind == IRO_VREG && !iv_coef(c, in->b.vreg, iv, depth + 1, &kb))
+      return false;
+    *k = in->op == IR_ADD ? ka + kb : ka - kb;
+    return true;
+  case IR_SHL:
+    if (!ib || in->b.imm < 0 || in->b.imm > 32)
+      return false;
+    *k = (int64_t)((uint64_t)ka << in->b.imm);
+    return true;
+  case IR_MUL:
+    if (in->b.kind == IRO_VREG && !iv_coef(c, in->b.vreg, iv, depth + 1, &kb))
+      return false;
+    if (ib) {
+      *k = ka * in->b.imm;
+      return true;
+    }
+    if (ia) {
+      *k = kb * in->a.imm;
+      return true;
+    }
+    if (ka == 0 && kb == 0) {
+      *k = 0;
+      return true;
+    }
+    return false;   // iv times a run-time value
+  default:
+    return false;
+  }
+}
+
 static bool iv_try(IvCtx *c, int iv, int bu, int ku, int64_t step, IrType t) {
   IrFunc *f = c->f;
   int nb = f->nblocks, nv = f->nvregs;
@@ -2278,19 +2356,29 @@ static bool iv_try(IvCtx *c, int iv, int bu, int ku, int64_t step, IrType t) {
   Cloner c0 = {c, iv, iv, memo0, &out};
   Cloner c1 = {c, iv, i1, memo1, &out};
   int p = clone_vreg(&c0, cw);
-  int q = clone_vreg(&c1, cw);
+  // The step of w: a constant when w's coefficient of iv is one, otherwise
+  // the difference of the chain evaluated at i + step and at i.
+  int64_t coef;
+  IrOperand stepop;
+  if (iv_coef(c, cw, iv, 0, &coef)) {
+    out.n--;   // i + step is not needed (it is the first instruction)
+    memmove(out.v, out.v + 1, sizeof(IrInst) * out.n);
+    stepop = ir_imm_op(coef * step, IRT_I64);
+  } else {
+    int q = clone_vreg(&c1, cw);
+    IrInst sub;
+    memset(&sub, 0, sizeof(sub));
+    sub.op = IR_SUB;
+    sub.type = IRT_I64;
+    sub.has_dst = true;
+    sub.dst = ir_new_vreg(f, IRT_I64, NULL);
+    sub.a = ir_vreg_op(f, q);
+    sub.b = ir_vreg_op(f, p);
+    ib_push(&out, sub);
+    stepop = ir_vreg_op(f, sub.dst);
+  }
   free(memo0);
   free(memo1);
-  IrInst sub;
-  memset(&sub, 0, sizeof(sub));
-  sub.op = IR_SUB;
-  sub.type = IRT_I64;
-  sub.has_dst = true;
-  sub.dst = ir_new_vreg(f, IRT_I64, NULL);
-  sub.a = ir_vreg_op(f, q);
-  sub.b = ir_vreg_op(f, p);
-  ib_push(&out, sub);
-  int stepv = sub.dst;
 
   // Splice the preheader code before its jump.
   IrInst jmp;
@@ -2323,7 +2411,7 @@ static bool iv_try(IvCtx *c, int iv, int bu, int ku, int64_t step, IrType t) {
   upd.has_dst = true;
   upd.dst = p;
   upd.a = ir_vreg_op(f, p);
-  upd.b = ir_vreg_op(f, stepv);
+  upd.b = stepop;
   insert_after(f->blocks[bu], ku, upd);
   return true;
 }
@@ -2703,6 +2791,491 @@ static bool loop_rotate(IrFunc *f) {
 
 // --- Driver ----------------------------------------------------------------
 
+// --- Redundant loads and store-to-load forwarding ---------------------------
+//
+// A forward all-paths availability problem over memory facts: each load and
+// each store generates the fact "the memory at addr holds the value of vreg
+// v" (v the load's dst or the stored operand; a stored integer immediate is
+// a fact too). A later load of the same address with a compatible size and
+// type becomes a copy (or an extension / truncation of the stored value).
+//
+// A fact dies when a vreg it names (value, base, index) is redefined, or
+// when memory it may describe is written. Aliasing is decided by the base
+// alone, conservatively:
+// - a frame slot whose address is never taken (no IR_ADDR names it) is only
+//   reached through IRA_SLOT addresses of itself, so only those (and the
+//   aggregate IR_PARAM that fills it) can change it;
+// - distinct symbols are distinct objects; distinct slots are distinct;
+// - an access through a vreg pointer may reach any symbol, any address-taken
+//   slot, and any other vreg pointer, but not a different byte range off the
+//   same base vreg (same index, if any);
+// - calls, IR_COPY and IR_ZERO may write everything but non-escaped slots.
+// Volatile accesses are never facts and are never replaced.
+
+typedef struct {
+  IrAddr addr;
+  int size;           // bytes
+  IrType type;        // the value's type (load dst / stored operand)
+  bool sg;            // load: mem_signed
+  bool is_store;
+  bool val_imm;       // store of an integer immediate
+  int val;            // vreg, when !val_imm
+  int64_t imm;
+  int cls;            // MC_*
+} MemFact;
+
+enum { MC_SLOT, MC_ESLOT, MC_SYM, MC_VREG };
+
+#define MEM_MAX_FACTS 20000
+
+typedef struct {
+  IrFunc *f;
+  MemFact *facts;
+  int n, cap;
+  int *gen, *base;           // per instruction position: fact or -1
+  bool *escaped;             // per slot
+  int nv, w;
+  int *vstart, *vlist;       // CSR: facts naming vreg v
+  int *sstart, *slist;       // CSR: facts of slot s
+  int *symlist, nsym;        // facts with a symbol base
+  uint64_t *mask_any;        // vreg, symbol and escaped-slot facts
+  uint64_t *mask_vreg;       // vreg-based facts
+  uint64_t *in, *out, *cur, *tmp;
+  int changes;
+} MemOpt;
+
+static bool addr_eq(const IrAddr *a, const IrAddr *b) {
+  if (a->kind != b->kind || a->offset != b->offset || a->has_index != b->has_index)
+    return false;
+  if (a->has_index && (a->index != b->index || a->scale != b->scale))
+    return false;
+  switch (a->kind) {
+  case IRA_VREG: return a->vreg == b->vreg;
+  case IRA_SLOT: return a->slot == b->slot;
+  case IRA_SYM: return a->sym == b->sym;
+  }
+  return false;
+}
+
+// Whether the byte ranges of two accesses with the same base may overlap.
+static bool range_overlap(const IrAddr *a, int na, const IrAddr *b, int nb) {
+  if (a->has_index != b->has_index)
+    return true;
+  if (a->has_index && (a->index != b->index || a->scale != b->scale))
+    return true;
+  return a->offset < b->offset + nb && b->offset < a->offset + na;
+}
+
+static int mem_size_of(IrInst *in) {
+  return in->op == IR_VSTORE ? 16 : in->mem_size;
+}
+
+// The fact instruction `in` generates, if any.
+static bool mem_fact_of(MemOpt *m, IrInst *in, MemFact *mf) {
+  if (in->is_volatile)
+    return false;
+  memset(mf, 0, sizeof(*mf));
+  if (in->op == IR_LOAD) {
+    if (irt_is_vec(in->type))
+      return false;
+    if ((in->addr.kind == IRA_VREG && in->addr.vreg == in->dst) ||
+        (in->addr.has_index && in->addr.index == in->dst))
+      return false;
+    mf->val = in->dst;
+    mf->sg = in->mem_signed;
+  } else if (in->op == IR_STORE) {
+    if (irt_is_vec(in->type))
+      return false;
+    mf->is_store = true;
+    if (in->a.kind == IRO_VREG) {
+      mf->val = in->a.vreg;
+    } else if (in->a.kind == IRO_IMM && !irt_is_fp(in->type)) {
+      mf->val_imm = true;
+      mf->val = -1;
+      mf->imm = in->a.imm;
+    } else {
+      return false;
+    }
+  } else {
+    return false;
+  }
+  mf->addr = in->addr;
+  mf->size = in->mem_size;
+  mf->type = in->type;
+  switch (in->addr.kind) {
+  case IRA_SLOT: mf->cls = m->escaped[in->addr.slot] ? MC_ESLOT : MC_SLOT; break;
+  case IRA_SYM: mf->cls = MC_SYM; break;
+  case IRA_VREG: mf->cls = MC_VREG; break;
+  }
+  return true;
+}
+
+static void mem_collect(MemOpt *m) {
+  IrFunc *f = m->f;
+  int nb = f->nblocks, total = 0;
+  m->escaped = calloc(f->nslots + 1, sizeof(bool));
+  for (int i = 0; i < nb; i++) {
+    IrBlock *b = f->blocks[i];
+    total += b->ninsts;
+    for (int k = 0; k < b->ninsts; k++) {
+      IrInst *in = &b->insts[k];
+      if (in->op == IR_ADDR && in->addr.kind == IRA_SLOT)
+        m->escaped[in->addr.slot] = true;
+    }
+  }
+  m->gen = malloc(sizeof(int) * (total + 1));
+  m->base = malloc(sizeof(int) * (nb + 1));
+  int pos = 0;
+  for (int i = 0; i < nb; i++) {
+    IrBlock *b = f->blocks[i];
+    m->base[i] = pos;
+    for (int k = 0; k < b->ninsts; k++) {
+      MemFact mf;
+      m->gen[pos + k] = -1;
+      if (m->n < MEM_MAX_FACTS && mem_fact_of(m, &b->insts[k], &mf)) {
+        if (m->n == m->cap) {
+          m->cap = m->cap ? m->cap * 2 : 64;
+          m->facts = realloc(m->facts, sizeof(MemFact) * m->cap);
+        }
+        m->gen[pos + k] = m->n;
+        m->facts[m->n++] = mf;
+      }
+    }
+    pos += b->ninsts;
+  }
+
+  int n = m->n, nv = m->nv, ns = f->nslots;
+  m->w = (n + 63) / 64;
+  if (m->w == 0)
+    m->w = 1;
+  // CSR by vreg (value, base, index) and by slot.
+  m->vstart = calloc(nv + 2, sizeof(int));
+  m->sstart = calloc(ns + 2, sizeof(int));
+  for (int j = 0; j < n; j++) {
+    MemFact *mf = &m->facts[j];
+    if (!mf->val_imm && mf->val >= 0 && mf->val < nv)
+      m->vstart[mf->val + 1]++;
+    if (mf->addr.kind == IRA_VREG && mf->addr.vreg < nv)
+      m->vstart[mf->addr.vreg + 1]++;
+    if (mf->addr.has_index && mf->addr.index < nv)
+      m->vstart[mf->addr.index + 1]++;
+    if (mf->addr.kind == IRA_SLOT)
+      m->sstart[mf->addr.slot + 1]++;
+  }
+  for (int v = 0; v < nv; v++)
+    m->vstart[v + 1] += m->vstart[v];
+  for (int s = 0; s < ns; s++)
+    m->sstart[s + 1] += m->sstart[s];
+  m->vlist = malloc(sizeof(int) * (3 * n + 1));
+  m->slist = malloc(sizeof(int) * (n + 1));
+  m->symlist = malloc(sizeof(int) * (n + 1));
+  m->mask_any = calloc(m->w, sizeof(uint64_t));
+  m->mask_vreg = calloc(m->w, sizeof(uint64_t));
+  int *vf = calloc(nv + 1, sizeof(int)), *sf = calloc(ns + 1, sizeof(int));
+  for (int j = 0; j < n; j++) {
+    MemFact *mf = &m->facts[j];
+    if (!mf->val_imm && mf->val >= 0 && mf->val < nv)
+      m->vlist[m->vstart[mf->val] + vf[mf->val]++] = j;
+    if (mf->addr.kind == IRA_VREG && mf->addr.vreg < nv)
+      m->vlist[m->vstart[mf->addr.vreg] + vf[mf->addr.vreg]++] = j;
+    if (mf->addr.has_index && mf->addr.index < nv)
+      m->vlist[m->vstart[mf->addr.index] + vf[mf->addr.index]++] = j;
+    if (mf->addr.kind == IRA_SLOT)
+      m->slist[m->sstart[mf->addr.slot] + sf[mf->addr.slot]++] = j;
+    if (mf->cls == MC_SYM)
+      m->symlist[m->nsym++] = j;
+    if (mf->cls != MC_SLOT)
+      bset(m->mask_any, j);
+    if (mf->cls == MC_VREG)
+      bset(m->mask_vreg, j);
+  }
+  free(vf);
+  free(sf);
+}
+
+static void mem_kill_vreg(MemOpt *m, uint64_t *s, int v) {
+  if (v < 0 || v >= m->nv)
+    return;
+  for (int q = m->vstart[v]; q < m->vstart[v + 1]; q++)
+    bclr(s, m->vlist[q]);
+}
+
+static void mem_kill_any(MemOpt *m, uint64_t *s) {
+  for (int q = 0; q < m->w; q++)
+    s[q] &= ~m->mask_any[q];
+}
+
+// The effect of a write of n bytes at *ad on the facts in s.
+static void mem_kill_write(MemOpt *m, uint64_t *s, const IrAddr *ad, int n) {
+  switch (ad->kind) {
+  case IRA_SLOT:
+    for (int q = m->sstart[ad->slot]; q < m->sstart[ad->slot + 1]; q++) {
+      int j = m->slist[q];
+      if (range_overlap(&m->facts[j].addr, m->facts[j].size, ad, n))
+        bclr(s, j);
+    }
+    if (m->escaped[ad->slot])   // a vreg pointer may point into this slot
+      for (int q = 0; q < m->w; q++)
+        s[q] &= ~m->mask_vreg[q];
+    break;
+  case IRA_SYM:
+    for (int q = 0; q < m->nsym; q++) {
+      int j = m->symlist[q];
+      if (m->facts[j].addr.sym == ad->sym &&
+          range_overlap(&m->facts[j].addr, m->facts[j].size, ad, n))
+        bclr(s, j);
+    }
+    for (int q = 0; q < m->w; q++)
+      s[q] &= ~m->mask_vreg[q];
+    break;
+  case IRA_VREG: {
+    // Keep the facts off the same base that the write cannot touch.
+    memcpy(m->tmp, s, sizeof(uint64_t) * m->w);
+    mem_kill_any(m, s);
+    int v = ad->vreg;
+    if (v >= 0 && v < m->nv)
+      for (int q = m->vstart[v]; q < m->vstart[v + 1]; q++) {
+        int j = m->vlist[q];
+        MemFact *mf = &m->facts[j];
+        if (bget(m->tmp, j) && mf->addr.kind == IRA_VREG && mf->addr.vreg == v &&
+            !range_overlap(&mf->addr, mf->size, ad, n))
+          bset(s, j);
+      }
+    break;
+  }
+  }
+}
+
+// The transfer of one instruction (fact g, or -1) on s.
+static void mem_transfer(MemOpt *m, IrInst *in, int g, uint64_t *s) {
+  switch (in->op) {
+  case IR_STORE:
+  case IR_VSTORE:
+    mem_kill_write(m, s, &in->addr, mem_size_of(in));
+    break;
+  case IR_CALL:
+  case IR_COPY:
+  case IR_ZERO:
+    mem_kill_any(m, s);
+    break;
+  case IR_PARAM:
+    if (in->aggr)
+      mem_kill_write(m, s, &in->addr, (int)in->aggr->size);
+    break;
+  default:
+    break;
+  }
+  if (in->has_dst)
+    mem_kill_vreg(m, s, in->dst);
+  if (g >= 0)
+    bset(s, g);
+}
+
+static void mem_avail(MemOpt *m) {
+  IrFunc *f = m->f;
+  int nb = f->nblocks, w = m->w;
+  m->in = calloc((size_t)nb * w, sizeof(uint64_t));
+  m->out = malloc((size_t)nb * w * sizeof(uint64_t));
+  memset(m->out, 0xff, (size_t)nb * w * sizeof(uint64_t));
+  bool changed = true;
+  while (changed) {
+    changed = false;
+    for (int i = 0; i < nb; i++) {
+      IrBlock *b = f->blocks[i];
+      uint64_t *in = m->in + (size_t)i * w;
+      if (i == 0 || b->npreds == 0) {
+        memset(in, 0, sizeof(uint64_t) * w);
+      } else {
+        memset(in, 0xff, sizeof(uint64_t) * w);
+        for (int p = 0; p < b->npreds; p++) {
+          uint64_t *po = m->out + (size_t)b->preds[p]->id * w;
+          for (int q = 0; q < w; q++)
+            in[q] &= po[q];
+        }
+      }
+      memcpy(m->cur, in, sizeof(uint64_t) * w);
+      for (int k = 0; k < b->ninsts; k++)
+        mem_transfer(m, &b->insts[k], m->gen[m->base[i] + k], m->cur);
+      uint64_t *out = m->out + (size_t)i * w;
+      if (memcmp(out, m->cur, sizeof(uint64_t) * w)) {
+        memcpy(out, m->cur, sizeof(uint64_t) * w);
+        changed = true;
+      }
+    }
+  }
+}
+
+static void mem_set_unary(MemOpt *m, IrInst *in, IrOp op, IrType from, int bits, int src) {
+  in->op = op;
+  in->from_type = from;
+  in->bits = bits;
+  in->a = ir_vreg_op(m->f, src);
+  in->b = no_operand();
+  m->changes++;
+}
+
+// Replaces load `in` by the value of available fact mf, when they match.
+static bool mem_forward_1(MemOpt *m, IrInst *in, MemFact *mf);
+static bool mem_forward(MemOpt *m, IrInst *in, MemFact *mf) {
+  if (!mem_forward_1(m, in, mf))
+    return false;
+  // The instruction is no load any more: drop its memory fields.
+  memset(&in->addr, 0, sizeof(in->addr));
+  in->mem_size = 0;
+  in->mem_signed = false;
+  return true;
+}
+
+static bool mem_forward_1(MemOpt *m, IrInst *in, MemFact *mf) {
+  IrType t = in->type;
+  int n = in->mem_size;
+  int full = irt_size(t);
+  if (!mf->is_store) {
+    if (mf->type != t || mf->size != n || (n < full && mf->sg != in->mem_signed))
+      return false;
+    in->op = IR_MOV;   // d = mov d when the load reloads its own value
+    in->a = ir_vreg_op(m->f, mf->val);
+    in->b = no_operand();
+    m->changes++;
+    return true;
+  }
+  if (mf->size != n)
+    return false;
+  if (mf->val_imm) {
+    if (irt_is_fp(t))
+      return false;
+    uint64_t x = (uint64_t)mf->imm;
+    if (n < 8) {
+      uint64_t mask = ((uint64_t)1 << (8 * n)) - 1;
+      x &= mask;
+      if (in->mem_signed && (x >> (8 * n - 1)) & 1)
+        x |= ~mask;
+    }
+    in->op = IR_CONST;
+    in->imm = canon(t, x);
+    in->fimm = 0;
+    in->a = no_operand();
+    in->b = no_operand();
+    m->changes++;
+    return true;
+  }
+  IrType st = mf->type;
+  bool exact = st == t && n == full;
+  if (mf->val == in->dst && !exact)
+    return false;
+  if (irt_is_fp(t) || irt_is_fp(st)) {
+    if (st != t || n != full)
+      return false;
+    in->op = IR_MOV;
+    in->a = ir_vreg_op(m->f, mf->val);
+    in->b = no_operand();
+    m->changes++;
+    return true;
+  }
+  // Integers: the stored value truncated to n bytes, extended as the load does.
+  if (n == full && st == t) {
+    in->op = IR_MOV;
+    in->a = ir_vreg_op(m->f, mf->val);
+    in->b = no_operand();
+    m->changes++;
+    return true;
+  }
+  if (n == 4 && t == IRT_I32 && st == IRT_I64) {
+    mem_set_unary(m, in, IR_TRUNC, IRT_I64, 0, mf->val);
+    return true;
+  }
+  if (n < 4 || (n == 4 && t == IRT_I64)) {
+    mem_set_unary(m, in, in->mem_signed ? IR_SEXT : IR_ZEXT, st, 8 * n, mf->val);
+    return true;
+  }
+  return false;
+}
+
+static void mem_free(MemOpt *m) {
+  free(m->facts);
+  free(m->gen);
+  free(m->base);
+  free(m->escaped);
+  free(m->vstart);
+  free(m->vlist);
+  free(m->sstart);
+  free(m->slist);
+  free(m->symlist);
+  free(m->mask_any);
+  free(m->mask_vreg);
+  free(m->in);
+  free(m->out);
+  free(m->cur);
+  free(m->tmp);
+}
+
+// Returns the number of loads replaced.
+static bool mem_fwd_enabled(void) {
+  static int on = -1;
+  if (on < 0) {
+    char *e = getenv("ANDOC_IR_MEMFWD");
+    on = !(e && *e == '0');
+  }
+  return on;
+}
+
+static int mem_opt(IrFunc *f) {
+  if (f->nblocks == 0)
+    return 0;
+  ir_compute_cfg(f);
+  MemOpt m;
+  memset(&m, 0, sizeof(m));
+  m.f = f;
+  m.nv = f->nvregs;
+  mem_collect(&m);
+  bool any_load = false;
+  for (int j = 0; j < m.n && !any_load; j++)
+    any_load = !m.facts[j].is_store;
+  if (m.n == 0 || !any_load || (size_t)f->nblocks * m.w > 4000000) {
+    mem_free(&m);
+    return 0;
+  }
+  m.cur = malloc(sizeof(uint64_t) * m.w);
+  m.tmp = malloc(sizeof(uint64_t) * m.w);
+  mem_avail(&m);
+  for (int i = 0; i < f->nblocks; i++) {
+    IrBlock *b = f->blocks[i];
+    memcpy(m.cur, m.in + (size_t)i * m.w, sizeof(uint64_t) * m.w);
+    for (int k = 0; k < b->ninsts; k++) {
+      IrInst *in = &b->insts[k];
+      int g = m.gen[m.base[i] + k];
+      if (in->op == IR_LOAD && !in->is_volatile && !irt_is_vec(in->type)) {
+        // The most recent matching fact is as good as any: all available
+        // facts for one address hold the same value.
+        int *list = NULL, cnt = 0;
+        if (in->addr.kind == IRA_VREG && in->addr.vreg < m.nv) {
+          list = m.vlist + m.vstart[in->addr.vreg];
+          cnt = m.vstart[in->addr.vreg + 1] - m.vstart[in->addr.vreg];
+        } else if (in->addr.kind == IRA_SLOT) {
+          list = m.slist + m.sstart[in->addr.slot];
+          cnt = m.sstart[in->addr.slot + 1] - m.sstart[in->addr.slot];
+        } else if (in->addr.kind == IRA_SYM) {
+          list = m.symlist;
+          cnt = m.nsym;
+        }
+        for (int q = 0; q < cnt; q++) {
+          int j = list[q];
+          if (j == g || !bget(m.cur, j) || !addr_eq(&m.facts[j].addr, &in->addr))
+            continue;
+          if (mem_forward(&m, in, &m.facts[j]))
+            break;
+        }
+      }
+      // A replaced load still leaves its dst equal to the memory, so the
+      // transfer (kill dst, gen g) is that of the original load.
+      mem_transfer(&m, in, g, m.cur);
+    }
+  }
+  int changes = m.changes;
+  mem_free(&m);
+  return changes;
+}
+
 static void opt_rounds(IrFunc *f);
 
 // The induction-variable pass creates vregs between rounds: grow the per-vreg
@@ -2749,9 +3322,18 @@ void ir_optimize(IrFunc *f, int level) {
   // iteration). Nothing after this relies on the natural loops.
   loop_rotate(f);
   // Loop vectorizer (ir_vec.c): after rotation, so each innermost loop is one
-  // block. Does nothing unless ANDOC_IR_VEC is set.
+  // block. ANDOC_IR_VEC=0 turns it off.
   if (level >= 2)
     ir_vectorize(f, level);
+}
+
+void ir_optimize_early(IrFunc *f, int level) {
+  if (level < 1 || f->nblocks == 0)
+    return;
+  ir_opt_level = level;
+  iv_allowed = false;
+  opt_rounds(f);
+  iv_allowed = true;
 }
 
 static void opt_rounds(IrFunc *f) {
@@ -2782,6 +3364,8 @@ static void opt_rounds(IrFunc *f) {
     simplify_cfg(o);
     dce(o);
     while (licm_step(f))
+      o->changes++;
+    if (ir_opt_level >= 2 && mem_fwd_enabled() && mem_opt(f) > 0)
       o->changes++;
     // One IV step per round: the next round folds the copies it leaves (a
     // sext replaced by a copy of the shared counter, for instance), so the

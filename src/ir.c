@@ -403,6 +403,8 @@ static bool vec_vop_ok(IrOp vop, IrType lane) {
     return fp;
   case IR_SITOF:
     return fp;
+  case IR_SEXT: case IR_ZEXT:
+    return lane == IRT_I64;
   default:
     return false;
   }
@@ -437,6 +439,9 @@ static void check_vector(IrFunc *f, IrBlock *b, int k, IrInst *in) {
     } else if (in->vop == IR_SITOF) {
       if (in->b.kind != IRO_NONE)
         vfail(b, k, "vector int-to-float conversion takes one operand");
+    } else if (in->vop == IR_SEXT || in->vop == IR_ZEXT) {
+      if (in->b.kind != IRO_NONE || (in->imm != 0 && in->imm != 1))
+        vfail(b, k, "vector extension takes one operand and a half (imm 0 or 1)");
     } else {
       check_operand(b, k, &in->b, IRT_V128, false);
     }
@@ -766,10 +771,45 @@ IrFunc *ir_clone(IrFunc *src) {
 static HashMap built_ir;     // symbol name -> IrFunc* (as built)
 static HashMap handled;      // symbol name -> (void *)1
 
-static IrFunc *lookup_built(Obj *callee) {
+// Bottom-up inlining. A callee is offered to its callers with its own calls
+// already inlined and the result cleaned up (tail recursion, ir_inline,
+// ir_optimize_early), so its size is measured the way it will be copied, and
+// chains
+// of small helpers (Py_TYPE inside Py_IS_TYPE inside PyObject_TypeCheck ...)
+// are flattened whatever their depth, the way the depth limit alone cannot.
+// Memoized per function; a function whose inlining is in progress (a call
+// cycle) is offered as built.
+static HashMap inlined_ir;   // symbol name -> IrFunc* (as built, then inlined)
+static HashMap inlining;     // symbol name -> (void *)1 while in progress
+
+static IrFunc *inlined_of(Obj *fn);
+
+static IrFunc *lookup_inlined(Obj *callee) {
   if (!callee || !callee->is_function)
     return NULL;
-  return hashmap_get(&built_ir, callee->name);
+  if (!hashmap_get(&built_ir, callee->name))
+    return NULL;
+  return inlined_of(callee);
+}
+
+static IrFunc *inlined_of(Obj *fn) {
+  IrFunc *done = hashmap_get(&inlined_ir, fn->name);
+  if (done)
+    return done;
+  IrFunc *built = hashmap_get(&built_ir, fn->name);
+  if (hashmap_get(&inlining, fn->name))
+    return built;
+  hashmap_put(&inlining, fn->name, (void *)1);
+  IrFunc *f = ir_clone(built);
+  ir_tail_recursion(f, opt_level);
+  ir_verify(f, "after ir_tail_recursion");
+  ir_inline(f, lookup_inlined, opt_level);
+  ir_verify(f, "after ir_inline");
+  ir_optimize_early(f, opt_level);
+  ir_verify(f, "after ir_optimize_early");
+  hashmap_delete(&inlining, fn->name);
+  hashmap_put(&inlined_ir, fn->name, f);
+  return f;
 }
 
 bool ir_handled(Obj *fn) {
@@ -790,6 +830,8 @@ static void mark_kept(HashMap *kept, char *name) {
 void ir_compile_module(Obj *prog, ObjFile *out) {
   memset(&built_ir, 0, sizeof(built_ir));
   memset(&handled, 0, sizeof(handled));
+  memset(&inlined_ir, 0, sizeof(inlined_ir));
+  memset(&inlining, 0, sizeof(inlining));
   int n = 0;
   for (Obj *fn = prog; fn; fn = fn->next)
     n++;
@@ -818,60 +860,82 @@ void ir_compile_module(Obj *prog, ObjFile *out) {
   // 2. Module passes and optimization, on copies (the built IR stays
   //    pristine for inlining into later functions).
   for (int i = 0; i < nf; i++) {
-    IrFunc *f = ir_clone(irs[i]);
-    ir_tail_recursion(f, opt_level);
-    ir_verify(f, "after ir_tail_recursion");
-    ir_inline(f, lookup_built, opt_level);
-    ir_verify(f, "after ir_inline");
+    IrFunc *f = ir_clone(inlined_of(fns[i]));
     ir_optimize(f, opt_level);
     ir_verify(f, "after ir_optimize");
     irs[i] = f;
   }
 
-  // 3. Which static functions are still referenced? References come from
-  //    every remaining call or symbol address in the optimized IR, from the
-  //    recorded references of functions the old backend compiles, from data
-  //    initializers, and from aliases. Roots (non-static, used, ctor/dtor)
-  //    are always kept.
-  HashMap kept = {0};
-  for (int i = 0; i < nf; i++) {
-    IrFunc *f = irs[i];
-    for (int b = 0; b < f->nblocks; b++)
-      for (int k = 0; k < f->blocks[b]->ninsts; k++) {
-        IrInst *in = &f->blocks[b]->insts[k];
-        if (in->op == IR_CALL && in->callee)
-          mark_kept(&kept, in->callee->name);
-        if (ir_op_has_addr(in->op) &&
-            in->addr.kind == IRA_SYM && in->addr.sym)
-          mark_kept(&kept, in->addr.sym->name);
-      }
-  }
-  for (Obj *o = prog; o; o = o->next) {
-    bool in_ir = o->is_function && hashmap_get(&built_ir, o->name);
-    if (!in_ir)
-      for (int r = 0; r < o->refs.len; r++)
-        mark_kept(&kept, o->refs.data[r]);
-    if (o->alias_target)
-      mark_kept(&kept, o->alias_target);
-  }
-
-  // 4. Emit (or drop).
-  for (int i = 0; i < nf; i++) {
-    Obj *fn = fns[i];
-    bool root = !fn->is_static || fn->is_used_attr || fn->constructor_prio > 0 ||
-                fn->destructor_prio > 0;
-    if (!root && !hashmap_get(&kept, fn->name)) {
-      if (opt_dump_ir)
-        fprintf(stderr, "; %s: dropped (no references left)\n", fn->name);
-      fn->is_live = false;   // so emit_global_data emits no ctor entry etc.
-      hashmap_put(&handled, fn->name, (void *)1);
-      continue;
+  // 3./4. Which static functions are still referenced, and emission.
+  //    References come from every remaining call or symbol address in the
+  //    optimized IR, from the recorded references of functions the old
+  //    backend compiles, from data initializers, and from aliases. Roots
+  //    (non-static, used, ctor/dtor) are always kept. An emitter may still
+  //    decline a function; the old backend then compiles its AST, whose
+  //    references (static callees the inliner absorbed, say) must be kept
+  //    too. So functions are emitted as they become kept, declines add their
+  //    AST references, and the remaining ones are dropped only at the end.
+  bool *done = calloc(nf ? nf : 1, sizeof(bool));
+  bool *declined = calloc(nf ? nf : 1, sizeof(bool));
+  for (bool again = true; again;) {
+    again = false;
+    HashMap kept = {0};
+    for (int i = 0; i < nf; i++) {
+      if (declined[i])
+        continue;
+      IrFunc *f = irs[i];
+      for (int b = 0; b < f->nblocks; b++)
+        for (int k = 0; k < f->blocks[b]->ninsts; k++) {
+          IrInst *in = &f->blocks[b]->insts[k];
+          if (in->op == IR_CALL && in->callee)
+            mark_kept(&kept, in->callee->name);
+          if (ir_op_has_addr(in->op) &&
+              in->addr.kind == IRA_SYM && in->addr.sym)
+            mark_kept(&kept, in->addr.sym->name);
+        }
     }
-    if (opt_dump_ir)
-      ir_print(irs[i], stderr);
-    if (emit_ir(irs[i], out))
-      hashmap_put(&handled, fn->name, (void *)1);
+    for (Obj *o = prog; o; o = o->next) {
+      bool in_ir = o->is_function && hashmap_get(&built_ir, o->name);
+      if (in_ir)
+        for (int i = 0; i < nf; i++)
+          if (fns[i] == o && declined[i])
+            in_ir = false;
+      if (!in_ir)
+        for (int r = 0; r < o->refs.len; r++)
+          mark_kept(&kept, o->refs.data[r]);
+      if (o->alias_target)
+        mark_kept(&kept, o->alias_target);
+    }
+    for (int i = 0; i < nf; i++) {
+      if (done[i])
+        continue;
+      Obj *fn = fns[i];
+      bool root = !fn->is_static || fn->is_used_attr || fn->constructor_prio > 0 ||
+                  fn->destructor_prio > 0;
+      if (!root && !hashmap_get(&kept, fn->name))
+        continue;
+      done[i] = true;
+      if (opt_dump_ir)
+        ir_print(irs[i], stderr);
+      if (emit_ir(irs[i], out)) {
+        hashmap_put(&handled, fn->name, (void *)1);
+      } else {
+        declined[i] = true;
+        again = true;   // its AST references may keep more functions
+      }
+    }
+    free(kept.buckets);
   }
+  for (int i = 0; i < nf; i++) {
+    if (done[i])
+      continue;
+    if (opt_dump_ir)
+      fprintf(stderr, "; %s: dropped (no references left)\n", fns[i]->name);
+    fns[i]->is_live = false;   // so emit_global_data emits no ctor entry etc.
+    hashmap_put(&handled, fns[i]->name, (void *)1);
+  }
+  free(done);
+  free(declined);
 }
 
 // Single function, no module passes (kept for tests and tools).

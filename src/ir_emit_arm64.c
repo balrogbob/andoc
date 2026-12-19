@@ -1539,6 +1539,12 @@ static void emit_vbin(IrInst *in) {
   if (in->vop == IR_SITOF) {
     // SCVTF Vd.4S, Vn.4S / SCVTF Vd.2D, Vn.2D
     E((in->lane == IRT_F32 ? 0x4E21D800u : 0x4E61D800u) | (A64)fa << 5 | (A64)fd);
+  } else if (in->vop == IR_SEXT || in->vop == IR_ZEXT) {
+    // SXTL / SXTL2 / UXTL / UXTL2 Vd.2D, Vn.2S/4S (SSHLL / USHLL #0)
+    A64 w = in->vop == IR_SEXT ? 0x0F20A400u : 0x2F20A400u;
+    if (in->imm)
+      w |= 0x40000000u;
+    E(w | (A64)fa << 5 | (A64)fd);
   } else if (in->vop == IR_SHL || in->vop == IR_SAR || in->vop == IR_SHR) {
     int64_t n = in->b.imm;
     int esize = irt_size(in->lane) * 8;

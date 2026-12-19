@@ -24,24 +24,13 @@ double nm(int a, double d0, long b, double d1, int c, double d2, long e,
   printf("nm %d %ld %d %ld f=%.9g g=%ld\n", a, b, c, e, f, g);
   printf("nm d %.17g %.17g %.17g %.17g %.17g %.17g %.17g\n", d0, d1, d2, d3,
          d4, d5, d6);
-#if defined(__x86_64__)
-  // andoc's long double is binary128, gcc's is x87 80-bit: h is not compared.
-  printf("nm d7 %.17g d8 %.17g h skipped\n", d7, d8);
-#else
-  printf("nm d7 %.17g d8 %.17g h %.17g\n", d7, d8, (double)h);
-#endif
+  printf("nm d7 %.17g d8 %.17g h %.21Lg\n", d7, d8, h);
   return d0 + d8;
 }
 int sm(char c, short s, unsigned char u, unsigned short us, int i, unsigned j,
        long l, unsigned long ul, float f, double d, long double ld) {
-#if defined(__x86_64__)
-  // Long double is not compared on x86_64 (see nm); ld is still passed.
-  printf("sm %d %d %u %u %d %u %ld %lu %.9g %.17g ld skipped\n", c, s, u, us,
-         i, j, l, ul, f, d);
-#else
-  printf("sm %d %d %u %u %d %u %ld %lu %.9g %.17g %.17g\n", c, s, u, us, i, j,
-         l, ul, f, d, (double)ld);
-#endif
+  printf("sm %d %d %u %u %d %u %ld %lu %.9g %.17g %.21Lg\n", c, s, u, us, i,
+         j, l, ul, f, d, ld);
   return c + s + u + us + i;
 }
 long mi_fn(MI a, int k, MI b, MF c, MI d, long e) {

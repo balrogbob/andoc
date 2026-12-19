@@ -17,6 +17,7 @@
 static char *tmp_dir;
 static int n_checked, n_failed;
 static int case_no;
+static bool intel_syntax;   // assemble the case with .intel_syntax noprefix
 
 static const char *G64[16] = {"%rax", "%rcx", "%rdx", "%rbx", "%rsp", "%rbp", "%rsi", "%rdi",
                               "%r8", "%r9", "%r10", "%r11", "%r12", "%r13", "%r14", "%r15"};
@@ -63,7 +64,7 @@ static void check(ByteBuf *b, const char *line) {
     fprintf(stderr, "cannot write %s\n", src);
     exit(2);
   }
-  fprintf(f, "\t.text\n\t%s\n", line);
+  fprintf(f, "\t.text\n%s\t%s\n", intel_syntax ? "\t.intel_syntax noprefix\n" : "", line);
   fclose(f);
   char *cmd = format("as --64 -o '%s' '%s' 2>/dev/null && objcopy -O binary -j .text '%s' '%s' 2>/dev/null",
                      obj, src, obj, bin);
@@ -93,6 +94,15 @@ static void check(ByteBuf *b, const char *line) {
     ByteBuf *b = &b_;                  \
     __VA_ARGS__;                       \
     check(&b_, asmline);               \
+  } while (0)
+
+// Same, but the line is Intel syntax (for x87 forms, where AT&T names for
+// the non-commutative operations are swapped relative to Intel's).
+#define TI(asmline, ...)               \
+  do {                                 \
+    intel_syntax = true;               \
+    T(asmline, __VA_ARGS__);           \
+    intel_syntax = false;              \
   } while (0)
 
 static void test_moves(void) {
@@ -814,6 +824,65 @@ static void smoke_all(void) {
   smoke_bits();
 }
 
+// x87 encoders (long double in the x87 80-bit format on x86_64 Linux).
+static void test_x87(void) {
+  int bases[] = {RAX, RSP, RBP, R12, R13, RSI};
+  int64_t disps[] = {0, 8, -16, 1000};
+  for (int bi = 0; bi < 6; bi++)
+    for (int di = 0; di < 4; di++) {
+      int base = bases[bi];
+      int64_t d = disps[di];
+      char line[160];
+      snprintf(line, sizeof line, "fld tbyte ptr [%s%+lld]", G64[base] + 1, (long long)d);
+      TI(line, enc_fld_m80(b, rm_mem(base, d)));
+      snprintf(line, sizeof line, "fstp tbyte ptr [%s%+lld]", G64[base] + 1, (long long)d);
+      TI(line, enc_fstp_m80(b, rm_mem(base, d)));
+      snprintf(line, sizeof line, "fld dword ptr [%s%+lld]", G64[base] + 1, (long long)d);
+      TI(line, enc_fld_m32(b, rm_mem(base, d)));
+      snprintf(line, sizeof line, "fstp dword ptr [%s%+lld]", G64[base] + 1, (long long)d);
+      TI(line, enc_fstp_m32(b, rm_mem(base, d)));
+      snprintf(line, sizeof line, "fld qword ptr [%s%+lld]", G64[base] + 1, (long long)d);
+      TI(line, enc_fld_m64(b, rm_mem(base, d)));
+      snprintf(line, sizeof line, "fstp qword ptr [%s%+lld]", G64[base] + 1, (long long)d);
+      TI(line, enc_fstp_m64(b, rm_mem(base, d)));
+      snprintf(line, sizeof line, "fild dword ptr [%s%+lld]", G64[base] + 1, (long long)d);
+      TI(line, enc_fild_m32(b, rm_mem(base, d)));
+      snprintf(line, sizeof line, "fild qword ptr [%s%+lld]", G64[base] + 1, (long long)d);
+      TI(line, enc_fild_m64(b, rm_mem(base, d)));
+      snprintf(line, sizeof line, "fistp qword ptr [%s%+lld]", G64[base] + 1, (long long)d);
+      TI(line, enc_fistp_m64(b, rm_mem(base, d)));
+      snprintf(line, sizeof line, "fnstcw word ptr [%s%+lld]", G64[base] + 1, (long long)d);
+      TI(line, enc_fnstcw(b, rm_mem(base, d)));
+      snprintf(line, sizeof line, "fldcw word ptr [%s%+lld]", G64[base] + 1, (long long)d);
+      TI(line, enc_fldcw(b, rm_mem(base, d)));
+    }
+  // Extended bases (REX.B) with the same forms.
+  TI("fld tbyte ptr [r9+32]", enc_fld_m80(b, rm_mem(R9, 32)));
+  TI("fstp tbyte ptr [r15-200]", enc_fstp_m80(b, rm_mem(R15, -200)));
+  TI("fild qword ptr [r11]", enc_fild_m64(b, rm_mem(R11, 0)));
+  // Register forms with fixed encodings.
+  TI("fldz", enc_fldz(b));
+  TI("fld1", enc_fld1(b));
+  TI("fchs", enc_fchs(b));
+  // Arithmetic: Intel FADDP/FMULP/FSUBP/FSUBRP/FDIVP/FDIVRP ST(1), ST(0).
+  TI("faddp st(1), st", enc_faddp(b));
+  TI("fmulp st(1), st", enc_fmulp(b));
+  TI("fsubp st(1), st", enc_fsubp(b));    // ST(1) = ST(1) - ST(0)
+  TI("fsubrp st(1), st", enc_fsubrp(b));  // ST(1) = ST(0) - ST(1)
+  TI("fdivp st(1), st", enc_fdivp(b));    // ST(1) = ST(1) / ST(0)
+  TI("fdivrp st(1), st", enc_fdivrp(b));  // ST(1) = ST(0) / ST(1)
+  // Indexed register forms.
+  for (int i = 0; i < 8; i++) {
+    char line[64];
+    snprintf(line, sizeof line, "fxch st(%d)", i);
+    TI(line, enc_fxch(b, i));
+    snprintf(line, sizeof line, "fstp st(%d)", i);
+    TI(line, enc_fstp_st(b, i));
+    snprintf(line, sizeof line, "fucomip st, st(%d)", i);
+    TI(line, enc_fucomip(b, i));
+  }
+}
+
 int main(void) {
   tmp_dir = getenv("TMPDIR") ? getenv("TMPDIR") : "/tmp";
   smoke_all();
@@ -825,6 +894,7 @@ int main(void) {
   test_sse();
   test_branches();
   test_rip_fixup();
+  test_x87();
   printf("x86_64 encoder: %d checked, %d failed\n", n_checked, n_failed);
   return n_failed ? 1 : 0;
 }

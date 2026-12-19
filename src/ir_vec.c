@@ -10,8 +10,9 @@
 //
 //   C1:  T = trip count (body executions from the current ctr), nv = T >> s
 //        cbr nv != 0 -> C2, B
-//   C2:  small = T < 2^40; runtime overlap tests between the regions of the
-//        accesses (when needed); br (all ok) -> PRE, B
+//   C2:  cbr T <u 2^40 -> (overlap tests or PRE), B; then, per pair of
+//        accesses that may overlap, two compares of their regions in a
+//        chain of blocks (disjoint -> the next test or PRE; otherwise B)
 //   PRE: splats of invariants, reduction identities, cnt = nv; jmp VEC
 //   VEC: the body on 16-byte vectors (IR_VLOAD / IR_VBIN / IR_VSTORE), every
 //        induction variable advanced by L times its step, cnt -= 1;
@@ -81,6 +82,12 @@ typedef struct {
   int *viota;              // V128 lane values of an IV used as data (-1)
   int *iotas, niota;       // the IVs with a viota, in creation order
   IrOp *rop;               // reduction operation per vreg
+  // Widened reductions (I32 data, I64 sum: s = s + sext/zext(x)): per
+  // position, wext[k] is the update's position for the extension at k, and
+  // wupd[k] the extension's position for the update at k (-1 otherwise).
+  // vmap2 holds the second accumulator (the high I32 half's lanes).
+  int *wext, *wupd, *vmap2;
+  bool *wred;              // per vreg: a widened reduction
   int *canon;              // IVs proved equal at every iteration: representative
   Acc *acc;
   int nacc;
@@ -249,8 +256,11 @@ static bool analyze(Ctx *c) {
     c->fdef[v] = c->fuse[v] = -1;
     c->outuse[v] = false;
     c->cls[v] = CL_NONE;
-    c->vmap[v] = c->vsp[v] = c->viota[v] = -1;
+    c->vmap[v] = c->vsp[v] = c->viota[v] = c->vmap2[v] = -1;
+    c->wred[v] = false;
   }
+  for (int k = 0; k < B->ninsts; k++)
+    c->wext[k] = c->wupd[k] = -1;
   for (int bb = 0; bb < nb; bb++) {
     IrBlock *blk = f->blocks[bb];
     for (int k = 0; k < blk->ninsts; k++) {
@@ -320,6 +330,10 @@ static bool analyze(Ctx *c) {
       return false;
     IrType t = in->type;
     int sz = size_of_type(t);
+    if (in->op == IR_LOAD && t == IRT_I64 && in->mem_size == 4) {
+      t = IRT_I32;   // a widening load: must feed a widened reduction (below)
+      sz = 4;
+    }
     if (sz < 0 || in->mem_size != sz)
       return false;
     if (c->sz == 0)
@@ -422,9 +436,43 @@ static bool analyze(Ctx *c) {
     }
   }
 
+  // Widened reductions: on I32 data, w = sext/zext32(x) used only by
+  // s = s + w (I64), s used only there. The vector body extends each half of
+  // x's lanes and keeps two I64 accumulators.
+  if (c->sz == 4) {
+    for (int k = 0; k < c->term; k++) {
+      IrInst *in = &B->insts[k];
+      bool ext = (in->op == IR_SEXT || in->op == IR_ZEXT) && in->bits == 32 &&
+                 in->a.kind == IRO_VREG && vt(c, in->a.vreg) == IRT_I32;
+      bool wload = in->op == IR_LOAD && in->mem_size == 4;
+      if (c->skip[k] || !(ext || wload) || in->type != IRT_I64 || !in->has_dst)
+        continue;
+      int w = in->dst;
+      if (c->ndef[w] != 1 || c->nuse[w] != 1 || c->outuse[w] || c->fuse[w] <= k)
+        continue;
+      int u = c->fuse[w];
+      IrInst *r = &B->insts[u];
+      if (c->skip[u] || r->op != IR_ADD || r->type != IRT_I64 || !r->has_dst ||
+          r->a.kind != IRO_VREG || r->b.kind != IRO_VREG)
+        continue;
+      int sv = r->dst;
+      bool ok = (r->a.vreg == sv && r->b.vreg == w) || (r->b.vreg == sv && r->a.vreg == w);
+      if (!ok || sv == w || c->ndef[sv] != 1 || c->nuse[sv] != 1 || c->fuse[sv] != u)
+        continue;
+      c->wext[k] = u;
+      c->wupd[u] = k;
+      c->wred[sv] = true;
+    }
+  }
+  for (int k = 0; k < c->term; k++) {
+    IrInst *in = &B->insts[k];
+    if (in->op == IR_LOAD && in->type == IRT_I64 && in->mem_size == 4 && c->wext[k] < 0)
+      return false;   // a widening load other than a widened reduction's
+  }
+
   // Other body instructions: arithmetic and moves on the data type only.
   for (int k = 0; k < c->term; k++) {
-    if (c->skip[k])
+    if (c->skip[k] || c->wext[k] >= 0 || c->wupd[k] >= 0)
       continue;
     IrInst *in = &B->insts[k];
     switch (in->op) {
@@ -498,7 +546,7 @@ static bool analyze(Ctx *c) {
       } else {
         return false;
       }
-      if (size_of_type(t) != c->sz)
+      if (size_of_type(t) != c->sz && !c->wred[v])
         return false;
       IrOperand *x = a_is ? &r->b : &r->a;
       if (x->kind == IRO_VREG && c->cls[x->vreg] == CL_RED)
@@ -716,12 +764,48 @@ static bool translate(Ctx *c) {
     } else {
       vsplat(c->pre, c->vmap[v], vt(c, v), ir_imm_op(iv, vt(c, v)));
     }
+    if (c->wred[v]) {
+      c->vmap2[v] = newv(c, IRT_V128);
+      vsplat(c->pre, c->vmap2[v], IRT_I64, ir_imm_op(0, IRT_I64));
+    }
   }
 
   for (int k = 0; k < c->term; k++) {
-    if (c->skip[k])
+    if (c->skip[k] || c->wext[k] >= 0)
       continue;
     IrInst *in = &B->insts[k];
+    if (c->wupd[k] >= 0) {
+      // s = s + ext(x): both halves of x's lanes, extended, into the two
+      // accumulators.
+      int ke = c->wupd[k];
+      IrInst *e = &B->insts[ke];
+      int a;
+      IrOp xop = e->op;
+      if (e->op == IR_LOAD) {
+        a = newv(c, IRT_V128);
+        IrInst *d = put(c->vec, IR_VLOAD, IRT_V128, a);
+        d->lane = IRT_I32;
+        d->addr = e->addr;
+        xop = e->mem_signed ? IR_SEXT : IR_ZEXT;
+      } else {
+        a = vop_of(c, &e->a, IRT_I32, ke);
+      }
+      if (a < 0)
+        return false;
+      int sv = in->dst;
+      for (int h = 0; h < 2; h++) {
+        int t = newv(c, IRT_V128);
+        IrInst *d = put(c->vec, IR_VBIN, IRT_V128, t);
+        d->lane = IRT_I64;
+        d->vop = xop;
+        d->a = reg(c, a);
+        memset(&d->b, 0, sizeof d->b);
+        d->imm = h;
+        int acc = h ? c->vmap2[sv] : c->vmap[sv];
+        vbin(c->vec, acc, IRT_I64, IR_ADD, acc, reg(c, t), f);
+      }
+      continue;
+    }
     switch (in->op) {
     case IR_LOAD: {
       IrInst *d = put(c->vec, IR_VLOAD, IRT_V128, vdst(c, in->dst));
@@ -836,7 +920,9 @@ static void combine_reductions(Ctx *c) {
     if (c->cls[v] != CL_RED)
       continue;
     IrType t = vt(c, v);
-    for (int j = 0; j < c->lanes; j++) {
+    if (c->wred[v])
+      vbin(c->ex, c->vmap[v], IRT_I64, IR_ADD, c->vmap[v], reg(c, c->vmap2[v]), c->f);
+    for (int j = 0; j < 16 / size_of_type(t); j++) {
       int e = newv(c, t);
       IrInst *x = put(c->ex, IR_VEXTRACT, t, e);
       x->lane = t;
@@ -928,46 +1014,43 @@ static bool build(Ctx *c) {
   }
 
   // C2: T < 2^40 so that T * size cannot wrap; then the region tests
-  // [start, start + T*size) of every pair that may overlap.
-  int ok = newv(c, IRT_I32);
-  cmp_into(c->c2, IRC_ULT, IRT_I64, ok, reg(c, T), ir_imm_op(1LL << 40, IRT_I64));
+  // [start, start + T*size) of every pair that may overlap, as a chain of
+  // branches (any failed test goes to the scalar loop B):
+  //   C2:  T <u 2^40 ? -> Q0 : B
+  //   Qk:  hi0 <=u lo1 ? -> next : Qk'      Qk': hi1 <=u lo0 ? -> next : B
+  // with next = Q(k+1), and PRE after the last pair. Each start is one ADDR
+  // (base + index*scale + offset) and each end one ADDR (start + T*size).
+  IrBlock *cur = c->c2;
+  {
+    IrInst *br = put(cur, IR_CBR, IRT_I64, -1);
+    br->cond = IRC_ULT;
+    br->a = reg(c, T);
+    br->b = ir_imm_op(1LL << 40, IRT_I64);
+    br->target[1] = B;
+    if (npairs == 0) {
+      br->target[0] = c->pre;
+    } else {
+      cur = ir_new_block(f);
+      br->target[0] = cur;
+    }
+  }
   for (int q = 0; q < npairs; q++) {
     int lo[2], hi[2];
     Acc *xs[2] = {&c->acc[pa[q]], &c->acc[pb[q]]};
     for (int s = 0; s < 2; s++) {
       Acc *x = xs[s];
       if (x->lo < 0) {
-        int st;
-        if (x->addr.kind == IRA_VREG) {
-          st = x->addr.vreg;
-        } else {
-          st = newv(c, IRT_I64);
-          IrInst *ad = put(c->c2, IR_ADDR, IRT_I64, st);
-          ad->addr.kind = x->addr.kind;
-          ad->addr.slot = x->addr.slot;
-          ad->addr.sym = x->addr.sym;
-        }
-        if (x->addr.has_index) {
-          int idx = x->addr.index;
-          if (x->addr.scale != 1) {
-            int lg = x->addr.scale == 2 ? 1 : x->addr.scale == 4 ? 2 : 3;
-            int sh = newv(c, IRT_I64);
-            sbin(c->c2, IR_SHL, IRT_I64, sh, reg(c, idx), ir_imm_op(lg, IRT_I64));
-            idx = sh;
-          }
-          int s2 = newv(c, IRT_I64);
-          sbin(c->c2, IR_ADD, IRT_I64, s2, reg(c, st), reg(c, idx));
-          st = s2;
-        }
-        if (x->addr.offset != 0) {
-          int s2 = newv(c, IRT_I64);
-          sbin(c->c2, IR_ADD, IRT_I64, s2, reg(c, st), ir_imm_op(x->addr.offset, IRT_I64));
-          st = s2;
-        }
-        int bytes = newv(c, IRT_I64);
-        sbin(c->c2, IR_SHL, IRT_I64, bytes, reg(c, T), ir_imm_op(c->log2sz, IRT_I64));
+        int st = newv(c, IRT_I64);
+        IrInst *ad = put(cur, IR_ADDR, IRT_I64, st);
+        ad->addr = x->addr;
         int end = newv(c, IRT_I64);
-        sbin(c->c2, IR_ADD, IRT_I64, end, reg(c, st), reg(c, bytes));
+        IrInst *ae = put(cur, IR_ADDR, IRT_I64, end);
+        memset(&ae->addr, 0, sizeof(ae->addr));
+        ae->addr.kind = IRA_VREG;
+        ae->addr.vreg = st;
+        ae->addr.has_index = true;
+        ae->addr.index = T;
+        ae->addr.scale = 1 << c->log2sz;
         x->lo = st;
         x->hi = end;
       }
@@ -975,18 +1058,21 @@ static bool build(Ctx *c) {
       hi[s] = x->hi;
     }
     // disjoint: hi0 <= lo1 or hi1 <= lo0 (unsigned)
-    int c1v = newv(c, IRT_I32), c2v = newv(c, IRT_I32), pv = newv(c, IRT_I32), nok = newv(c, IRT_I32);
-    cmp_into(c->c2, IRC_ULE, IRT_I64, c1v, reg(c, hi[0]), reg(c, lo[1]));
-    cmp_into(c->c2, IRC_ULE, IRT_I64, c2v, reg(c, hi[1]), reg(c, lo[0]));
-    sbin(c->c2, IR_OR, IRT_I32, pv, reg(c, c1v), reg(c, c2v));
-    sbin(c->c2, IR_AND, IRT_I32, nok, reg(c, ok), reg(c, pv));
-    ok = nok;
-  }
-  {
-    IrInst *br = put(c->c2, IR_BR, IRT_I32, -1);
-    br->a = reg(c, ok);
-    br->target[0] = c->pre;
-    br->target[1] = B;
+    IrBlock *alt = ir_new_block(f);
+    IrBlock *next = q + 1 < npairs ? ir_new_block(f) : c->pre;
+    IrInst *b1 = put(cur, IR_CBR, IRT_I64, -1);
+    b1->cond = IRC_ULE;
+    b1->a = reg(c, hi[0]);
+    b1->b = reg(c, lo[1]);
+    b1->target[0] = next;
+    b1->target[1] = alt;
+    IrInst *b2 = put(alt, IR_CBR, IRT_I64, -1);
+    b2->cond = IRC_ULE;
+    b2->a = reg(c, hi[1]);
+    b2->b = reg(c, lo[0]);
+    b2->target[0] = next;
+    b2->target[1] = B;
+    cur = next;
   }
   free(pa);
   free(pb);
@@ -1072,6 +1158,10 @@ static bool try_loop(IrFunc *f, int bi) {
   c.viota = calloc(nv + 1, sizeof(int));
   c.iotas = calloc(nv + 1, sizeof(int));
   c.rop = calloc(nv + 1, sizeof(IrOp));
+  c.wext = calloc(B->ninsts + 1, sizeof(int));
+  c.wupd = calloc(B->ninsts + 1, sizeof(int));
+  c.vmap2 = calloc(nv + 1, sizeof(int));
+  c.wred = calloc(nv + 1, sizeof(bool));
   c.canon = calloc(nv + 1, sizeof(int));
   c.acc = calloc(B->ninsts + 1, sizeof(Acc));
 
@@ -1099,6 +1189,10 @@ static bool try_loop(IrFunc *f, int bi) {
   free(c.viota);
   free(c.iotas);
   free(c.rop);
+  free(c.wext);
+  free(c.wupd);
+  free(c.vmap2);
+  free(c.wred);
   free(c.canon);
   free(c.acc);
   return ok;

@@ -8,8 +8,10 @@
 //   5. calls, prologue/epilogue, builtins, atomics and va_* nodes
 //
 // Code model: an expression's value is in rax (integers, pointers, and the
-// address of struct/union values) or in xmm0 (float, double, and long double
-// as a 16-byte IEEE binary128 value). Every integer value in rax is kept
+// address of struct/union values), in rax:rdx (__int128: low and high halves),
+// or in xmm0 (float, double, and long double as a 16-byte value: IEEE
+// binary128 for quad targets such as Android, the x87 80-bit format in the
+// low 10 bytes for x86_64 Linux). Every integer value in rax is kept
 // extended to 64 bits according to its type, so arithmetic is done in 64 bits
 // followed by normalize(). Intermediate values are spilled to 16-byte frame
 // temporaries (temp k is at rbp - locals_size - 16*(k+1)), so rsp only moves
@@ -257,6 +259,17 @@ static void enc_shift_imm(ByteBuf *b, int ext, bool w, int reg, uint8_t imm) {
   buf_u8(b, imm);
 }
 
+// Double-precision shifts by cl: shld / shrd r/m64, reg, cl.
+static void enc_shld_cl(ByteBuf *b, Rm dst, int src) {
+  uint8_t opc[2] = {0x0F, 0xA5};
+  e_insn(b, false, 0, true, false, opc, 2, src, dst);
+}
+
+static void enc_shrd_cl(ByteBuf *b, Rm dst, int src) {
+  uint8_t opc[2] = {0x0F, 0xAD};
+  e_insn(b, false, 0, true, false, opc, 2, src, dst);
+}
+
 static void enc_setcc(ByteBuf *b, int cc, int reg) {
   uint8_t opc[2] = {0x0F, (uint8_t)(0x90 + cc)};
   e_insn(b, false, 0, false, is8hi(reg), opc, 2, 0, rm_reg(reg));
@@ -375,6 +388,58 @@ static size_t enc_movups_store(ByteBuf *b, Rm dst, int xmm) {
 static __attribute__((unused)) void enc_movaps(ByteBuf *b, int dst, int src) {
   enc_sse(b, 0, false, 0x28, dst, rm_reg(src));
 }
+
+// x87 FPU instructions. Long double on x86_64 Linux is the x87 80-bit format
+// (in memory: 8-byte significand with explicit integer bit, then 2 bytes of
+// sign and 15-bit exponent; padded to 16 bytes). Each memory form is
+// "opcode /ext" with the ModRM reg field holding the extension, so they take
+// the same Rm operands as the integer encoders. Register forms name ST(i)
+// with the Intel meaning. Arithmetic forms follow Intel's FSUBP/FDIVP
+// semantics: DE E8+i is FSUBP ST(i),ST(0) (ST(i) = ST(i) - ST(0), pop) and
+// DE E0+i is FSUBRP ST(i),ST(0) (ST(i) = ST(0) - ST(i), pop). Note that GNU as
+// in AT&T syntax swaps these names (AT&T `fsubp` assembles to DE E1), so the
+// tests assemble with Intel syntax.
+//
+// Each function is marked unused because the x87 long double lowering that
+// uses them is not wired up yet; the attribute matches enc_movaps above.
+
+// Memory operand forms: opcode, then ModRM.reg = extension.
+static __attribute__((unused)) void enc_x87_mem(ByteBuf *b, uint8_t op, int ext, Rm m) {
+  e_insn(b, false, 0, false, false, &op, 1, ext, m);
+}
+
+// fld/fstp m80 (extended precision: 10 bytes, the rest of a 16-byte slot is ignored).
+static __attribute__((unused)) void enc_fld_m80(ByteBuf *b, Rm m) { enc_x87_mem(b, 0xDB, 5, m); }
+static __attribute__((unused)) void enc_fstp_m80(ByteBuf *b, Rm m) { enc_x87_mem(b, 0xDB, 7, m); }
+// fld/fstp m32 (binary32) and m64 (binary64): convert to/from ST(0).
+static __attribute__((unused)) void enc_fld_m32(ByteBuf *b, Rm m) { enc_x87_mem(b, 0xD9, 0, m); }
+static __attribute__((unused)) void enc_fstp_m32(ByteBuf *b, Rm m) { enc_x87_mem(b, 0xD9, 3, m); }
+static __attribute__((unused)) void enc_fld_m64(ByteBuf *b, Rm m) { enc_x87_mem(b, 0xDD, 0, m); }
+static __attribute__((unused)) void enc_fstp_m64(ByteBuf *b, Rm m) { enc_x87_mem(b, 0xDD, 3, m); }
+// fild m32/m64 (signed integer to ST(0)); fistp m64 (ST(0) to signed int64, pop).
+static __attribute__((unused)) void enc_fild_m32(ByteBuf *b, Rm m) { enc_x87_mem(b, 0xDB, 0, m); }
+static __attribute__((unused)) void enc_fild_m64(ByteBuf *b, Rm m) { enc_x87_mem(b, 0xDF, 5, m); }
+static __attribute__((unused)) void enc_fistp_m64(ByteBuf *b, Rm m) { enc_x87_mem(b, 0xDF, 7, m); }
+// Control word (rounding mode and precision control) save and load.
+static __attribute__((unused)) void enc_fnstcw(ByteBuf *b, Rm m) { enc_x87_mem(b, 0xD9, 7, m); }
+static __attribute__((unused)) void enc_fldcw(ByteBuf *b, Rm m) { enc_x87_mem(b, 0xD9, 5, m); }
+
+// Register forms without operands.
+static __attribute__((unused)) void enc_fldz(ByteBuf *b) { buf_u8(b, 0xD9); buf_u8(b, 0xEE); }
+static __attribute__((unused)) void enc_fld1(ByteBuf *b) { buf_u8(b, 0xD9); buf_u8(b, 0xE8); }
+static __attribute__((unused)) void enc_fchs(ByteBuf *b) { buf_u8(b, 0xD9); buf_u8(b, 0xE0); }
+static __attribute__((unused)) void enc_faddp(ByteBuf *b) { buf_u8(b, 0xDE); buf_u8(b, 0xC1); }  // ST(1) = ST(1) + ST(0), pop
+static __attribute__((unused)) void enc_fmulp(ByteBuf *b) { buf_u8(b, 0xDE); buf_u8(b, 0xC9); }  // ST(1) = ST(1) * ST(0), pop
+static __attribute__((unused)) void enc_fsubp(ByteBuf *b) { buf_u8(b, 0xDE); buf_u8(b, 0xE9); }  // ST(1) = ST(1) - ST(0), pop
+static __attribute__((unused)) void enc_fsubrp(ByteBuf *b) { buf_u8(b, 0xDE); buf_u8(b, 0xE1); } // ST(1) = ST(0) - ST(1), pop
+static __attribute__((unused)) void enc_fdivp(ByteBuf *b) { buf_u8(b, 0xDE); buf_u8(b, 0xF9); }  // ST(1) = ST(1) / ST(0), pop
+static __attribute__((unused)) void enc_fdivrp(ByteBuf *b) { buf_u8(b, 0xDE); buf_u8(b, 0xF1); } // ST(1) = ST(0) / ST(1), pop
+
+// Register forms with an index i in 0..7.
+static __attribute__((unused)) void enc_fxch(ByteBuf *b, int i) { buf_u8(b, 0xD9); buf_u8(b, (uint8_t)(0xC8 + i)); }      // exchange ST(0), ST(i)
+static __attribute__((unused)) void enc_fstp_st(ByteBuf *b, int i) { buf_u8(b, 0xDD); buf_u8(b, (uint8_t)(0xD8 + i)); }  // ST(i) = ST(0), pop
+// Unordered compare of ST(0) with ST(i), result in EFLAGS (ZF, PF, CF), pop.
+static __attribute__((unused)) void enc_fucomip(ByteBuf *b, int i) { buf_u8(b, 0xDF); buf_u8(b, (uint8_t)(0xE8 + i)); }
 
 // ===========================================================================
 // 2. Code-generation state, labels and fixups
@@ -522,6 +587,14 @@ static int push_xmm0(void) {
   return k;
 }
 
+// Spill the __int128 value in rax:rdx (low, high) into a new temporary.
+static int push_pair(void) {
+  int k = push_slot();
+  enc_store(code, 8, rm_mem(RBP, temp_disp(k)), RAX);
+  enc_store(code, 8, rm_mem(RBP, temp_disp(k) + 8), RDX);
+  return k;
+}
+
 static void pop_temp(int k) {
   (void)k;
   depth--;
@@ -543,19 +616,35 @@ static bool is_overaligned(Obj *v) {
 }
 
 // SysV classification of a value (psABI 3.2.3).
-typedef enum { CL_NONE, CL_INT, CL_SSE } EightClass;
+// CL_X87 / CL_X87UP: the two halves of an x87 long double (x86_64 Linux only).
+// CL_MEM is a merged class that forces the whole value into memory.
+typedef enum { CL_NONE, CL_INT, CL_SSE, CL_X87, CL_X87UP, CL_MEM } EightClass;
 typedef struct {
   bool mem;        // MEMORY class: passed/returned in memory
   int n;           // eightbytes (0 for empty aggregates and void)
   EightClass cls[2];
-  bool wide;       // a single SSE register holds all 16 bytes (long double)
+  bool wide;       // a single SSE register holds all 16 bytes (binary128 long double)
+  bool x87;        // x87 long double (scalar, or a struct whose only class is X87/X87UP):
+                   // passed in memory, returned in st(0)
 } ArgClass;
 
+static bool is_x87_class(EightClass c) { return c == CL_X87 || c == CL_X87UP; }
+
+// psABI 3.2.3 merge of two classes of one eightbyte.
 static void merge_class(EightClass *slot, EightClass c) {
-  if (c == CL_INT)
-    *slot = CL_INT;
-  else if (*slot == CL_NONE)
+  EightClass s = *slot;
+  if (c == CL_NONE || s == c)
+    return;
+  if (s == CL_NONE)
     *slot = c;
+  else if (s == CL_MEM || c == CL_MEM)
+    *slot = CL_MEM;
+  else if (s == CL_INT || c == CL_INT)
+    *slot = CL_INT;
+  else if (is_x87_class(s) || is_x87_class(c))
+    *slot = CL_MEM;
+  else
+    *slot = CL_SSE;
 }
 
 static void classify_into(Type *t, int64_t base, ArgClass *c) {
@@ -587,14 +676,43 @@ static void classify_into(Type *t, int64_t base, ArgClass *c) {
     merge_class(&c->cls[base / 8 % 2], CL_SSE);
     return;
   case TY_LDOUBLE:
-    merge_class(&c->cls[0], CL_SSE);
-    merge_class(&c->cls[1], CL_SSE);
-    c->wide = true;
+    if (target.long_double_is_quad) {
+      merge_class(&c->cls[0], CL_SSE);
+      merge_class(&c->cls[1], CL_SSE);
+      c->wide = true;
+    } else if (base != 0) {
+      c->mem = true;   // long double is 16-aligned, so this cannot happen
+    } else {
+      merge_class(&c->cls[0], CL_X87);
+      merge_class(&c->cls[1], CL_X87UP);
+    }
+    return;
+  case TY_INT128:
+    merge_class(&c->cls[0], CL_INT);
+    merge_class(&c->cls[1], CL_INT);
     return;
   default:
     merge_class(&c->cls[base / 8 % 2], CL_INT);
     return;
   }
+}
+
+// psABI cleanup after merging (x87 only): an X87UP must follow an X87, an X87
+// that is not followed by X87UP, or any MEMORY eightbyte, makes the whole value
+// MEMORY. A value of exactly {X87, X87UP} is an x87 long double.
+static void classify_x87(ArgClass *c) {
+  for (int i = 0; i < c->n; i++) {
+    EightClass k = c->cls[i];
+    bool bad = k == CL_MEM ||
+               (k == CL_X87UP && (i == 0 || c->cls[i - 1] != CL_X87)) ||
+               (k == CL_X87 && (i + 1 >= c->n || c->cls[i + 1] != CL_X87UP));
+    if (bad) {
+      c->mem = true;
+      return;
+    }
+  }
+  if (c->n == 2 && c->cls[0] == CL_X87)
+    c->x87 = true;
 }
 
 static ArgClass classify(Type *t) {
@@ -605,6 +723,19 @@ static ArgClass classify(Type *t) {
     c.n = 1;
     c.cls[0] = CL_SSE;
     c.wide = true;
+    if (!target.long_double_is_quad) {
+      c.n = 2;
+      c.cls[0] = CL_X87;
+      c.cls[1] = CL_X87UP;
+      c.wide = false;
+      c.x87 = true;
+    }
+    return c;
+  }
+  if (t->kind == TY_INT128) {
+    // Two INTEGER eightbytes (as a struct of two longs); rax:rdx on return.
+    c.n = 2;
+    c.cls[0] = c.cls[1] = CL_INT;
     return c;
   }
   if (!is_agg(t)) {
@@ -619,10 +750,14 @@ static ArgClass classify(Type *t) {
     return c;
   }
   classify_into(t, 0, &c);
+  if (c.mem)
+    return c;
   c.n = (t->size + 7) / 8;
   for (int i = 0; i < c.n; i++)
     if (c.cls[i] == CL_NONE)
       c.cls[i] = CL_SSE;   // padding-only eightbyte
+  if (!target.long_double_is_quad)
+    classify_x87(&c);
   return c;
 }
 
@@ -650,7 +785,7 @@ static const int arg_gp_regs[6] = {RDI, RSI, RDX, RCX, R8, R9};
 // Decide whether a value fits in the remaining argument registers.
 // Returns true when the value is passed in registers.
 static bool place_in_regs(ArgClass c, int *gp, int *sse) {
-  if (c.mem || c.n == 0)
+  if (c.mem || c.n == 0 || c.x87)
     return false;
   int ng, ns;
   regs_needed(c, &ng, &ns);
@@ -663,7 +798,9 @@ static bool place_in_regs(ArgClass c, int *gp, int *sse) {
 
 // Stack slot size of a value passed on the stack.
 static int64_t stack_slot_size(Type *t) {
-  return is_agg(t) ? align_up(t->size, 8) : (t->kind == TY_LDOUBLE ? 16 : 8);
+  if (is_agg(t))
+    return align_up(t->size, 8);
+  return (t->kind == TY_LDOUBLE || t->kind == TY_INT128) ? 16 : 8;
 }
 
 // Alignment of a stack-passed argument: its full type alignment (attributes
@@ -735,6 +872,10 @@ static void load(Type *t) {
   case TY_LDOUBLE:
     enc_movups_load(code, 0, rm_mem(RAX, 0));
     return;
+  case TY_INT128:
+    enc_load(code, 8, RDX, rm_mem(RAX, 8));   // high half first: rax is the base
+    enc_load(code, 8, RAX, rm_mem(RAX, 0));
+    return;
   default:
     break;
   }
@@ -767,6 +908,10 @@ static void store(Type *t) {
     return;
   case TY_STRUCT: case TY_UNION:
     copy_mem(RDI, 0, RAX, 0, t->size);
+    return;
+  case TY_INT128:
+    enc_store(code, 8, rm_mem(RDI, 0), RAX);
+    enc_store(code, 8, rm_mem(RDI, 8), RDX);
     return;
   default:
     enc_store(code, t->size, rm_mem(RDI, 0), RAX);
@@ -808,9 +953,96 @@ static void copy_mem(int dbase, int64_t ddisp, int sbase, int64_t sdisp, int64_t
   enc_rep_movsb(code);
 }
 
+// x87 conversions (long double is the 80-bit format, used when
+// !target.long_double_is_quad). Scratch layout while converting, relative to
+// scratch_off: +0 value / result (16 bytes), +8 saved control word,
+// +10 control word with truncation, +12 a float constant (2^63 or 2^64).
+
+// Store the x87 top of stack (ST(0), popped) as a long double into xmm0. The
+// 6 padding bytes are zeroed so the value is deterministic.
+static void x87_pop_to_xmm0(void) {
+  enc_mov_imm(code, RCX, 0);
+  enc_store(code, 8, rm_mem(RBP, scratch_off + 8), RCX);
+  enc_fstp_m80(code, rm_mem(RBP, scratch_off));
+  enc_movups_load(code, 0, rm_mem(RBP, scratch_off));
+}
+
+// xmm0 (float, double or long double in x87 format) to ST(0) of the x87 stack.
+static void x87_push_from_xmm0(TypeKind kind) {
+  if (kind == TY_LDOUBLE) {
+    enc_movups_store(code, rm_mem(RBP, scratch_off), 0);
+    enc_fld_m80(code, rm_mem(RBP, scratch_off));
+  } else if (kind == TY_FLOAT) {
+    enc_sse(code, PFX_F3, false, 0x11, 0, rm_mem(RBP, scratch_off));
+    enc_fld_m32(code, rm_mem(RBP, scratch_off));
+  } else {
+    enc_sse(code, PFX_F2, false, 0x11, 0, rm_mem(RBP, scratch_off));
+    enc_fld_m64(code, rm_mem(RBP, scratch_off));
+  }
+}
+
+// Long double (x87) in xmm0 -> int64 in rax, truncating toward zero. Unsigned
+// values >= 2^63 are handled by subtracting 2^63 and flipping the top bit.
+static void x87_ldbl_to_int64(bool uns) {
+  x87_push_from_xmm0(TY_LDOUBLE);
+  enc_fnstcw(code, rm_mem(RBP, scratch_off + 8));
+  enc_load(code, 2, RAX, rm_mem(RBP, scratch_off + 8));
+  enc_alu_ri(code, ALU_OR, 4, rm_reg(RAX), 0x0C00); // RC = truncate
+  enc_store(code, 2, rm_mem(RBP, scratch_off + 10), RAX);
+  enc_fldcw(code, rm_mem(RBP, scratch_off + 10));
+  if (uns) {
+    int big = new_label();
+    int done = new_label();
+    enc_mov_imm(code, RAX, 0x5f000000); // float 2^63
+    enc_store(code, 4, rm_mem(RBP, scratch_off + 12), RAX);
+    enc_fld_m32(code, rm_mem(RBP, scratch_off + 12)); // ST0 = 2^63, ST1 = value
+    enc_fucomip(code, 1);                               // compare 2^63 with value, pop
+    emit_jcc(CC_BE, big);                               // 2^63 <= value
+    enc_fistp_m64(code, rm_mem(RBP, scratch_off));
+    enc_load(code, 8, RAX, rm_mem(RBP, scratch_off));
+    emit_jmp(done);
+    define_label(big);
+    enc_fld_m32(code, rm_mem(RBP, scratch_off + 12));
+    enc_fsubp(code);                                    // value - 2^63
+    enc_fistp_m64(code, rm_mem(RBP, scratch_off));
+    enc_load(code, 8, RAX, rm_mem(RBP, scratch_off));
+    enc_mov_imm(code, RCX, (int64_t)0x8000000000000000ULL);
+    enc_alu_rr(code, ALU_XOR, 8, RAX, RCX);
+    define_label(done);
+  } else {
+    enc_fistp_m64(code, rm_mem(RBP, scratch_off));
+    enc_load(code, 8, RAX, rm_mem(RBP, scratch_off));
+  }
+  enc_fldcw(code, rm_mem(RBP, scratch_off + 8)); // restore the control word
+}
+
+// int64 in rax (unsigned if `uns`) -> long double in xmm0 (x87 format).
+static void x87_int64_to_ldbl(bool uns) {
+  enc_store(code, 8, rm_mem(RBP, scratch_off), RAX);
+  enc_fild_m64(code, rm_mem(RBP, scratch_off));
+  if (uns) {
+    // fild reads the value as signed; a set sign bit means the value is
+    // (value - 2^64), so add 2^64 back (exact in the 64-bit significand).
+    int done = new_label();
+    enc_test_rr(code, 8, RAX, RAX);
+    emit_jcc(CC_NS, done);
+    enc_mov_imm(code, RCX, 0x5f800000); // float 2^64
+    enc_store(code, 4, rm_mem(RBP, scratch_off + 12), RCX);
+    enc_fld_m32(code, rm_mem(RBP, scratch_off + 12));
+    enc_faddp(code);
+    define_label(done);
+  }
+  x87_pop_to_xmm0();
+}
+
 // Convert the value in rax / xmm0 from type `from` to type `to`.
 static void convert_fp_to_int(Type *from, Type *to) {
   if (from->kind == TY_LDOUBLE) {
+    if (!target.long_double_is_quad) {
+      x87_ldbl_to_int64(is_unsigned_ty(to) && to->size == 8);
+      normalize(to);
+      return;
+    }
     call_rt(is_unsigned_ty(to) ? "__fixunstfdi" : "__fixtfdi");
     normalize(to);
     return;
@@ -848,6 +1080,10 @@ static void convert_fp_to_int(Type *from, Type *to) {
 static void convert_int_to_fp(Type *from, Type *to) {
   bool uns64 = is_unsigned_ty(from) && from->size == 8;
   if (to->kind == TY_LDOUBLE) {
+    if (!target.long_double_is_quad) {
+      x87_int64_to_ldbl(uns64);
+      return;
+    }
     enc_mov_rr(code, 8, RDI, RAX);
     call_rt(uns64 ? "__floatunditf" : "__floatditf");
     return;
@@ -875,15 +1111,57 @@ static void convert_int_to_fp(Type *from, Type *to) {
   define_label(done);
 }
 
+// Conversions with an __int128 end. An __int128 is rax:rdx; a 64-bit integer
+// is rax alone, extended here to the high half by its own signedness.
+static void convert_i128(Type *from, Type *to) {
+  if (to->kind == TY_INT128) {
+    if (from->kind == TY_LDOUBLE)
+      error("internal error: __int128 from long double is not supported yet");
+    if (is_fp(from)) {
+      bool uns = is_unsigned_ty(to), sd = from->kind == TY_DOUBLE;
+      if (sd)
+        call_rt(uns ? "__fixunsdfti" : "__fixdfti");
+      else
+        call_rt(uns ? "__fixunssfti" : "__fixsfti");
+      return;
+    }
+    if (from->kind == TY_INT128)
+      return;
+    if (is_unsigned_ty(from)) {
+      enc_alu_rr(code, ALU_XOR, 4, RDX, RDX);
+    } else {
+      enc_mov_rr(code, 8, RDX, RAX);
+      enc_shift_imm(code, SHIFT_SAR, true, RDX, 63);
+    }
+    return;
+  }
+  // from is __int128 and to is a floating type.
+  if (to->kind == TY_LDOUBLE)
+    error("internal error: __int128 to long double is not supported yet");
+  enc_mov_rr(code, 8, RDI, RAX);
+  enc_mov_rr(code, 8, RSI, RDX);
+  bool uns = is_unsigned_ty(from);
+  if (to->kind == TY_DOUBLE)
+    call_rt(uns ? "__floatuntidf" : "__floattidf");
+  else
+    call_rt(uns ? "__floatuntisf" : "__floattisf");
+}
+
 // Convert between types; the value is in rax (integers, pointers) or xmm0.
 static void convert(Type *from, Type *to) {
   if (to->kind == TY_VOID || is_agg(to))
     return;
+  if (to->kind == TY_INT128 || (from->kind == TY_INT128 && is_fp(to))) {
+    convert_i128(from, to);
+    return;
+  }
   if (to->kind == TY_BOOL) {
     if (is_fp(from)) {
       fp_to_bool(from);
       return;
     }
+    if (from->kind == TY_INT128)
+      enc_alu_rr(code, ALU_OR, 8, RAX, RDX);   // nonzero in either half
     enc_test_rr(code, 8, RAX, RAX);
     enc_setcc(code, CC_NE, RAX);
     enc_extend(code, 1, false, false, RAX, rm_reg(RAX));
@@ -893,6 +1171,21 @@ static void convert(Type *from, Type *to) {
   if (ff && tf) {
     if (from->kind == to->kind)
       return;
+    if (!target.long_double_is_quad && (from->kind == TY_LDOUBLE || to->kind == TY_LDOUBLE)) {
+      // x87 long double: load the source onto the x87 stack, store it as the
+      // target format (rounded per the control word), reload into xmm0.
+      x87_push_from_xmm0(from->kind);
+      if (to->kind == TY_LDOUBLE) {
+        x87_pop_to_xmm0();
+      } else if (to->kind == TY_FLOAT) {
+        enc_fstp_m32(code, rm_mem(RBP, scratch_off));
+        enc_sse(code, PFX_F3, false, 0x10, 0, rm_mem(RBP, scratch_off));
+      } else {
+        enc_fstp_m64(code, rm_mem(RBP, scratch_off));
+        enc_sse(code, PFX_F2, false, 0x10, 0, rm_mem(RBP, scratch_off));
+      }
+      return;
+    }
     if (from->kind == TY_FLOAT && to->kind == TY_DOUBLE)
       enc_sse(code, PFX_F3, false, 0x5A, 0, rm_reg(0));
     else if (from->kind == TY_DOUBLE && to->kind == TY_FLOAT)
@@ -918,6 +1211,19 @@ static void convert(Type *from, Type *to) {
 
 // rax = (xmm0 != 0) as 0/1 for float, double or long double.
 static void fp_to_bool(Type *t) {
+  if (t->kind == TY_LDOUBLE && !target.long_double_is_quad) {
+    // x87: compare x with 0 (NaN is unordered, so it counts as true).
+    enc_movups_store(code, rm_mem(RBP, scratch_off), 0);
+    enc_fldz(code);                                  // st0 = 0
+    enc_fld_m80(code, rm_mem(RBP, scratch_off));     // st0 = x, st1 = 0
+    enc_fucomip(code, 1);                            // x vs 0, pop
+    enc_fstp_st(code, 0);                            // pop 0
+    enc_setcc(code, CC_NE, RAX);
+    enc_setcc(code, CC_P, RCX);
+    enc_alu_rr(code, ALU_OR, 1, RAX, RCX);
+    enc_extend(code, 1, false, false, RAX, rm_reg(RAX));
+    return;
+  }
   if (t->kind == TY_LDOUBLE) {
     enc_sse(code, 0, false, 0x57, 1, rm_reg(1)); // xorps xmm1, xmm1
     call_rt("__netf2");
@@ -1031,28 +1337,22 @@ static void gen_addr(Node *n) {
   }
 }
 
-// Constant bits of a long double as IEEE binary128 (lo, hi).
+// Constant bits of a long double in the target's format (lo, hi): IEEE
+// binary128 for quad targets, x87 80-bit (zero-padded) for x86_64 Linux.
 static void ldbl_bits(long double v, uint64_t *lo, uint64_t *hi) {
-  if (LDBL_MANT_DIG == 113) {
-    memcpy(lo, &v, 8);
-    memcpy(hi, (char *)&v + 8, 8);
-    return;
-  }
-  if (LDBL_MANT_DIG != 64)
-    error("internal error: unsupported host long double format");
-  uint64_t mant;
-  uint16_t se;
-  memcpy(&mant, &v, 8);
-  memcpy(&se, (char *)&v + 8, 2);
-  uint64_t sign = se >> 15, exp = se & 0x7fff;
-  uint64_t frac = mant & 0x7fffffffffffffffULL;   // explicit integer bit dropped
-  *hi = (sign << 63) | (exp << 48) | (frac >> 15);
-  *lo = (frac & 0x7fff) << 49;
+  uint8_t bytes[16];
+  ldouble_target_bytes(v, bytes);
+  memcpy(lo, bytes, 8);
+  memcpy(hi, bytes + 8, 8);
 }
 
 static void gen_num(Node *n) {
   Type *t = n->ty;
-  if (t->kind == TY_FLOAT) {
+  if (t->kind == TY_INT128) {
+    // The node holds 64 bits: a signed type sign-extends them, unsigned zeroes.
+    enc_mov_imm(code, RAX, n->val);
+    enc_mov_imm(code, RDX, !is_unsigned_ty(t) && n->val < 0 ? -1 : 0);
+  } else if (t->kind == TY_FLOAT) {
     float f = (float)n->fval;
     uint32_t bits;
     memcpy(&bits, &f, 4);
@@ -1066,7 +1366,8 @@ static void gen_num(Node *n) {
     enc_movq_xg(code, true, 0, RAX);
   } else if (t->kind == TY_LDOUBLE) {
     uint64_t lo, hi;
-    ldbl_bits(n->fval, &lo, &hi);
+    if (!ldouble_literal_bits(n, &lo, &hi))
+      ldbl_bits(n->fval, &lo, &hi);
     enc_mov_imm(code, RAX, (int64_t)lo);
     enc_store(code, 8, rm_mem(RBP, scratch_off), RAX);
     enc_mov_imm(code, RAX, (int64_t)hi);
@@ -1200,6 +1501,8 @@ static void gen_truth(Node *n) {
   gen_expr(n);
   if (is_fp(n->ty))
     fp_to_bool(n->ty);
+  else if (n->ty->kind == TY_INT128)
+    enc_alu_rr(code, ALU_OR, 8, RAX, RDX);   // zero iff both halves are zero
 }
 
 static void branch_if_zero(Node *n, int l) {
@@ -1212,6 +1515,103 @@ static void branch_if_nonzero(Node *n, int l) {
   gen_truth(n);
   enc_test_rr(code, 8, RAX, RAX);
   emit_jcc(CC_NE, l);
+}
+
+// __int128 shift of rax:rdx by the count in r8. The count is taken modulo 128
+// (out-of-range counts are undefined in C, so any stable choice is fine).
+static void i128_shift(int kind, bool uns) {
+  int big = new_label(), done = new_label();
+  enc_mov_rr(code, 8, RCX, R8);
+  enc_alu_ri(code, ALU_AND, 4, rm_reg(RCX), 127);
+  enc_alu_ri(code, ALU_CMP, 4, rm_reg(RCX), 64);
+  emit_jcc(CC_AE, big);
+  if (kind == ND_SHL) {
+    enc_shld_cl(code, rm_reg(RDX), RAX);      // hi = hi << c | lo >> (64 - c)
+    enc_shift_cl(code, SHIFT_SHL, RAX);
+  } else {
+    enc_shrd_cl(code, rm_reg(RAX), RDX);      // lo = lo >> c | hi << (64 - c)
+    enc_shift_cl(code, uns ? SHIFT_SHR : SHIFT_SAR, RDX);
+  }
+  emit_jmp(done);
+  define_label(big);                          // c in 64..127: the low word moves up
+  enc_alu_ri(code, ALU_SUB, 4, rm_reg(RCX), 64);
+  if (kind == ND_SHL) {
+    enc_mov_rr(code, 8, RDX, RAX);
+    enc_shift_cl(code, SHIFT_SHL, RDX);
+    enc_alu_rr(code, ALU_XOR, 4, RAX, RAX);
+  } else {
+    enc_mov_rr(code, 8, RAX, RDX);
+    if (uns) {
+      enc_shift_cl(code, SHIFT_SHR, RAX);
+      enc_alu_rr(code, ALU_XOR, 4, RDX, RDX);
+    } else {
+      enc_shift_cl(code, SHIFT_SAR, RAX);
+      enc_shift_imm(code, SHIFT_SAR, true, RDX, 63);
+    }
+  }
+  define_label(done);
+}
+
+// __int128 binary operator. rhs is spilled first, then lhs is computed into
+// rax:rdx; the rhs pair is reloaded into r8:r9 (lo, hi). For shifts only the
+// low word of rhs is the count.
+static void gen_i128_binop(Node *n) {
+  gen_expr(n->rhs);
+  int k = push_pair();
+  gen_expr(n->lhs);
+  enc_load(code, 8, R8, rm_mem(RBP, temp_disp(k)));
+  enc_load(code, 8, R9, rm_mem(RBP, temp_disp(k) + 8));
+  pop_temp(k);
+  bool uns = is_unsigned_ty(n->ty);
+  switch (n->kind) {
+  case ND_ADD:
+    enc_alu_rr(code, ALU_ADD, 8, RAX, R8);
+    enc_alu_rr(code, ALU_ADC, 8, RDX, R9);
+    return;
+  case ND_SUB:
+    enc_alu_rr(code, ALU_SUB, 8, RAX, R8);
+    enc_alu_rr(code, ALU_SBB, 8, RDX, R9);
+    return;
+  case ND_BITAND:
+    enc_alu_rr(code, ALU_AND, 8, RAX, R8);
+    enc_alu_rr(code, ALU_AND, 8, RDX, R9);
+    return;
+  case ND_BITOR:
+    enc_alu_rr(code, ALU_OR, 8, RAX, R8);
+    enc_alu_rr(code, ALU_OR, 8, RDX, R9);
+    return;
+  case ND_BITXOR:
+    enc_alu_rr(code, ALU_XOR, 8, RAX, R8);
+    enc_alu_rr(code, ALU_XOR, 8, RDX, R9);
+    return;
+  case ND_MUL:
+    // (h1:l1) * (h2:l2) mod 2^128 = l1*l2 + ((h1*l2 + h2*l1) << 64)
+    enc_mov_rr(code, 8, R10, RDX);
+    enc_imul_rr(code, R10, rm_reg(R8));       // r10 = h1 * l2
+    enc_imul_rr(code, R9, rm_reg(RAX));       // r9 = h2 * l1
+    enc_alu_rr(code, ALU_ADD, 8, R10, R9);
+    enc_grp3(code, GRP3_MUL, R8);             // rdx:rax = l1 * l2 (unsigned)
+    enc_alu_rr(code, ALU_ADD, 8, RDX, R10);
+    return;
+  case ND_SHL:
+  case ND_SHR:
+    i128_shift(n->kind, is_unsigned_ty(n->ty));
+    return;
+  case ND_DIV:
+  case ND_MOD:
+    // libgcc helpers: a in rdi:rsi, b in rdx:rcx, result in rax:rdx.
+    enc_mov_rr(code, 8, RDI, RAX);
+    enc_mov_rr(code, 8, RSI, RDX);
+    enc_mov_rr(code, 8, RDX, R8);
+    enc_mov_rr(code, 8, RCX, R9);
+    if (n->kind == ND_DIV)
+      call_rt(uns ? "__udivti3" : "__divti3");
+    else
+      call_rt(uns ? "__umodti3" : "__modti3");
+    return;
+  default:
+    unreachable();
+  }
 }
 
 // Integer binary operator: rax = lhs, rdi = rhs.
@@ -1266,11 +1666,43 @@ static void gen_int_binop(Node *n) {
   normalize(n->ty);
 }
 
+// x87 long double (x86_64 Linux): lhs is in xmm0, rhs is in the temp slot k.
+// Both are loaded as 80-bit values, operated on, and the result is stored
+// back into xmm0 with the 6 unused bytes zeroed.
+static void x87_binop(Node *n, int k) {
+  uint8_t op;
+  switch (n->kind) {
+  case ND_ADD: op = 0; break;
+  case ND_MUL: op = 1; break;
+  case ND_SUB: op = 2; break;
+  case ND_DIV: op = 3; break;
+  default: error_tok(n->tok, "invalid operands to long double");
+  }
+  enc_movups_store(code, rm_mem(RBP, scratch_off), 0);
+  enc_fld_m80(code, rm_mem(RBP, temp_disp(k)));    // st0 = rhs
+  enc_fld_m80(code, rm_mem(RBP, scratch_off));     // st0 = lhs, st1 = rhs
+  switch (op) {
+  case 0: enc_faddp(code); break;   // st1 = rhs + lhs, pop
+  case 1: enc_fmulp(code); break;   // st1 = rhs * lhs, pop
+  case 2: enc_fsubrp(code); break;  // st1 = lhs - rhs, pop
+  case 3: enc_fdivrp(code); break;  // st1 = lhs / rhs, pop
+  }
+  enc_sse(code, 0, false, 0x57, 0, rm_reg(0)); // xorps xmm0, xmm0
+  enc_movups_store(code, rm_mem(RBP, scratch_off), 0);
+  enc_fstp_m80(code, rm_mem(RBP, scratch_off));
+  enc_movups_load(code, 0, rm_mem(RBP, scratch_off));
+}
+
 // Floating binary operator: xmm0 = lhs, xmm1 = rhs.
 static void gen_fp_binop(Node *n) {
   gen_expr(n->rhs);
   int k = push_xmm0();
   gen_expr(n->lhs);
+  if (is_ldbl(n->ty) && !target.long_double_is_quad) {
+    x87_binop(n, k);
+    pop_temp(k);
+    return;
+  }
   enc_movups_load(code, 1, rm_mem(RBP, temp_disp(k)));
   pop_temp(k);
   if (is_ldbl(n->ty)) {
@@ -1308,6 +1740,33 @@ static Type *fp_common(Type *a, Type *b) {
   return b->kind == TY_DOUBLE ? b : a;
 }
 
+// Set al from the EFLAGS left by an unordered compare of the pair (rhs, lhs)
+// for ND_LT/ND_LE, or (lhs, rhs) for ND_EQ/ND_NE. Ordered compares are false
+// on NaN because ucomis/fucomip set ZF,PF,CF = 1,1,1 for unordered operands.
+static void fp_flags_to_bool(int kind) {
+  switch (kind) {
+  case ND_EQ:
+    enc_setcc(code, CC_E, RAX);
+    enc_setcc(code, CC_NP, RCX);
+    enc_alu_rr(code, ALU_AND, 1, RAX, RCX);
+    break;
+  case ND_NE:
+    enc_setcc(code, CC_NE, RAX);
+    enc_setcc(code, CC_P, RCX);
+    enc_alu_rr(code, ALU_OR, 1, RAX, RCX);
+    break;
+  case ND_LT:
+    enc_setcc(code, CC_A, RAX);
+    break;
+  case ND_LE:
+    enc_setcc(code, CC_AE, RAX);
+    break;
+  default:
+    unreachable();
+  }
+  enc_extend(code, 1, false, false, RAX, rm_reg(RAX));
+}
+
 static void gen_fp_compare(Node *n) {
   Type *ct = fp_common(n->lhs->ty, n->rhs->ty);
   gen_expr(n->rhs);
@@ -1315,6 +1774,17 @@ static void gen_fp_compare(Node *n) {
   int k = push_xmm0();
   gen_expr(n->lhs);
   convert(n->lhs->ty, ct);
+  if (is_ldbl(ct) && !target.long_double_is_quad) {
+    // x87: st0 = rhs, st1 = lhs, so fucomip sets flags for (rhs, lhs).
+    enc_movups_store(code, rm_mem(RBP, scratch_off), 0);
+    enc_fld_m80(code, rm_mem(RBP, scratch_off));     // st0 = lhs
+    enc_fld_m80(code, rm_mem(RBP, temp_disp(k)));    // st0 = rhs, st1 = lhs
+    enc_fucomip(code, 1);                            // rhs vs lhs, pop
+    enc_fstp_st(code, 0);                            // pop lhs
+    pop_temp(k);
+    fp_flags_to_bool(n->kind);
+    return;
+  }
   enc_movups_load(code, 1, rm_mem(RBP, temp_disp(k)));
   pop_temp(k);
   if (is_ldbl(ct)) {
@@ -1334,38 +1804,64 @@ static void gen_fp_compare(Node *n) {
     return;
   }
   uint8_t pfx = ct->kind == TY_DOUBLE ? PFX_66 : 0;
-  // ucomis sets ZF,PF,CF = 1,1,1 for unordered operands, so the ordered
-  // comparisons below are false on NaN.
   switch (n->kind) {
   case ND_EQ:
-    enc_sse(code, pfx, false, 0x2E, 0, rm_reg(1));
-    enc_setcc(code, CC_E, RAX);
-    enc_setcc(code, CC_NP, RCX);
-    enc_alu_rr(code, ALU_AND, 1, RAX, RCX);
-    break;
   case ND_NE:
-    enc_sse(code, pfx, false, 0x2E, 0, rm_reg(1));
-    enc_setcc(code, CC_NE, RAX);
-    enc_setcc(code, CC_P, RCX);
-    enc_alu_rr(code, ALU_OR, 1, RAX, RCX);
+    enc_sse(code, pfx, false, 0x2E, 0, rm_reg(1)); // ucomis xmm0, xmm1
     break;
   case ND_LT:
-    enc_sse(code, pfx, false, 0x2E, 1, rm_reg(0));
-    enc_setcc(code, CC_A, RAX);
-    break;
   case ND_LE:
-    enc_sse(code, pfx, false, 0x2E, 1, rm_reg(0));
-    enc_setcc(code, CC_AE, RAX);
+    enc_sse(code, pfx, false, 0x2E, 1, rm_reg(0)); // ucomis xmm1, xmm0
     break;
   default:
     unreachable();
   }
+  fp_flags_to_bool(n->kind);
+}
+
+// __int128 comparison: equality by xor/or of the halves; ordering from the
+// flags of a 128-bit subtraction (cmp on the low words, sbb on the high ones).
+static void gen_i128_compare(Node *n) {
+  gen_expr(n->rhs);
+  int k = push_pair();
+  gen_expr(n->lhs);
+  enc_load(code, 8, R8, rm_mem(RBP, temp_disp(k)));
+  enc_load(code, 8, R9, rm_mem(RBP, temp_disp(k) + 8));
+  pop_temp(k);
+  bool uns = common_unsigned(n->lhs->ty, n->rhs->ty);
+  int cc;
+  switch (n->kind) {
+  case ND_EQ:
+  case ND_NE:
+    enc_alu_rr(code, ALU_XOR, 8, RAX, R8);
+    enc_alu_rr(code, ALU_XOR, 8, RDX, R9);
+    enc_alu_rr(code, ALU_OR, 8, RAX, RDX);
+    cc = n->kind == ND_EQ ? CC_E : CC_NE;
+    break;
+  case ND_LT:   // lhs - rhs
+    enc_alu_rr(code, ALU_CMP, 8, RAX, R8);
+    enc_alu_rr(code, ALU_SBB, 8, RDX, R9);
+    cc = uns ? CC_B : CC_L;
+    break;
+  case ND_LE:   // lhs <= rhs is rhs - lhs >= 0
+    enc_alu_rr(code, ALU_CMP, 8, R8, RAX);
+    enc_alu_rr(code, ALU_SBB, 8, R9, RDX);
+    cc = uns ? CC_AE : CC_GE;
+    break;
+  default:
+    unreachable();
+  }
+  enc_setcc(code, cc, RAX);
   enc_extend(code, 1, false, false, RAX, rm_reg(RAX));
 }
 
 static void gen_compare(Node *n) {
   if (is_fp(n->lhs->ty) || is_fp(n->rhs->ty)) {
     gen_fp_compare(n);
+    return;
+  }
+  if (n->lhs->ty->kind == TY_INT128 || n->rhs->ty->kind == TY_INT128) {
+    gen_i128_compare(n);
     return;
   }
   gen_expr(n->rhs);
@@ -1400,9 +1896,15 @@ static void gen_neg(Node *n) {
     enc_alu_rr(code, ALU_XOR, 8, RAX, RCX);
     enc_movq_xg(code, true, 0, RAX);
   } else if (t->kind == TY_LDOUBLE) {
+    // Sign bit: bit 127 for binary128, bit 79 (byte 9) for x87 extended.
     enc_movups_store(code, rm_mem(RBP, scratch_off), 0);
-    enc_alu_ri(code, ALU_XOR, 1, rm_mem(RBP, scratch_off + 15), 0x80);
+    enc_alu_ri(code, ALU_XOR, 1, rm_mem(RBP, scratch_off + (target.long_double_is_quad ? 15 : 9)), 0x80);
     enc_movups_load(code, 0, rm_mem(RBP, scratch_off));
+  } else if (t->kind == TY_INT128) {
+    // -(h:l) = ~(h:l) + 1: neg low (CF = low was nonzero), add CF to high, neg high.
+    enc_grp3(code, GRP3_NEG, RAX);
+    enc_alu_ri(code, ALU_ADC, 8, rm_reg(RDX), 0);
+    enc_grp3(code, GRP3_NEG, RDX);
   } else {
     enc_grp3(code, GRP3_NEG, RAX);
     normalize(t);
@@ -1540,6 +2042,8 @@ static void gen_expr(Node *n) {
   case ND_BITNOT:
     gen_expr(n->lhs);
     enc_grp3(code, GRP3_NOT, RAX);
+    if (n->ty->kind == TY_INT128)
+      enc_grp3(code, GRP3_NOT, RDX);
     normalize(n->ty);
     return;
   case ND_NEG:
@@ -1549,6 +2053,8 @@ static void gen_expr(Node *n) {
   case ND_BITAND: case ND_BITOR: case ND_BITXOR: case ND_SHL: case ND_SHR:
     if (is_fp(n->ty))
       gen_fp_binop(n);
+    else if (n->ty->kind == TY_INT128)
+      gen_i128_binop(n);
     else
       gen_int_binop(n);
     return;
@@ -1699,6 +2205,8 @@ static void gen_funcall(Node *n) {
         copy_mem(RBP, temp_disp(pl[i].tmp), RAX, 0, a->ty->size);
     } else if (is_fp(a->ty)) {
       pl[i].tmp = push_xmm0();
+    } else if (a->ty->kind == TY_INT128) {
+      pl[i].tmp = push_pair();
     } else {
       pl[i].tmp = push_rax();
     }
@@ -1806,7 +2314,12 @@ static void gen_funcall(Node *n) {
     if (rc.n == 0)
       return;
     local_lea(R11, rb);   // r11 = the return buffer, whatever its alignment
-    if (rc.wide) {
+    if (rc.x87) {
+      // st(0) -> the buffer; zero the 6 padding bytes first (fstp writes 10).
+      enc_mov_imm(code, RCX, 0);
+      enc_store(code, 8, rm_mem(R11, 8), RCX);
+      enc_fstp_m80(code, rm_mem(R11, 0));
+    } else if (rc.wide) {
       enc_movups_store(code, rm_mem(R11, 0), 0);
     } else {
       int gi = 0, si = 0;
@@ -1820,6 +2333,10 @@ static void gen_funcall(Node *n) {
       }
     }
     local_lea(RAX, rb);
+    return;
+  }
+  if (rty->kind == TY_LDOUBLE && !target.long_double_is_quad) {
+    x87_pop_to_xmm0();   // st(0) -> xmm0; this also empties the x87 stack
     return;
   }
   if (is_fp(rty))
@@ -1869,6 +2386,8 @@ static void gen_overflow(Node *n) {
   Node *a = n->lhs, *b = n->rhs;
   Type *t = n->cond->ty->base;
   int sz = t->size;
+  if (sz > 8)
+    error_tok(n->tok, "__builtin_*_overflow on __int128 is not supported yet");
   bool tsigned = !is_unsigned_ty(t);
   bool asigned = !is_unsigned_ty(a->ty), bsigned = !is_unsigned_ty(b->ty);
 
@@ -2181,8 +2700,19 @@ static void gen_va_arg(Node *n) {
   int lover = new_label(), ldone = new_label();
   gen_expr(n->lhs);
   enc_mov_rr(code, 8, R11, RAX);   // r11 = address of the va_list
-  if (c.mem || c.n == 0) {
+  if (c.mem || c.n == 0 || c.x87) {
     emit_jmp(lover);
+  } else if (t->kind == TY_INT128) {
+    // Both halves come from two consecutive GP save slots, so the value is
+    // contiguous in the register save area: its address is the result.
+    enc_load(code, 4, RCX, rm_mem(R11, 0));
+    enc_alu_ri(code, ALU_CMP, 4, rm_reg(RCX), 32);
+    emit_jcc(CC_A, lover);
+    enc_load(code, 8, RDX, rm_mem(R11, 16));
+    enc_alu_rr(code, ALU_ADD, 8, RDX, RCX);
+    enc_alu_ri(code, ALU_ADD, 4, rm_reg(RCX), 16);
+    enc_store(code, 4, rm_mem(R11, 0), RCX);
+    emit_jmp(ldone);
   } else if (is_fp(t) || c.wide) {
     enc_load(code, 4, RCX, rm_mem(R11, 4));
     enc_alu_ri(code, ALU_CMP, 4, rm_reg(RCX), 160);
@@ -2271,6 +2801,10 @@ static void gen_agg_return(Type *rt) {
   if (c.n == 0)
     return;
   copy_mem(RBP, scratch_off, RAX, 0, rt->size);
+  if (c.x87) {
+    enc_fld_m80(code, rm_mem(RBP, scratch_off));
+    return;
+  }
   if (c.wide) {
     enc_movups_load(code, 0, rm_mem(RBP, scratch_off));
     return;
@@ -2373,9 +2907,21 @@ static void gen_switch(Node *n) {
   int lbrk = label_for_name(n->brk_label);
   int sp_slot = uses_dynamic_stack() ? save_sp() : -1;
   gen_expr(n->cond);
+  bool wide = n->cond->ty->kind == TY_INT128;
   for (Node *c = n->case_next; c; c = c->case_next) {
     int lc = label_for_node(c);
-    if (c->begin == c->end) {
+    if (wide) {
+      // A case label holds 64 bits; its 128-bit value sign-extends them. The
+      // high half of the scrutinee (rdx) must match that extension too.
+      if (c->begin != c->end)
+        error_tok(c->tok, "case ranges on __int128 are not supported yet");
+      int skip = new_label();
+      cmp_imm64(RAX, c->begin);
+      emit_jcc(CC_NE, skip);
+      enc_alu_ri(code, ALU_CMP, 8, rm_reg(RDX), c->begin < 0 ? -1 : 0);
+      emit_jcc(CC_E, lc);
+      define_label(skip);
+    } else if (c->begin == c->end) {
       cmp_imm64(RAX, c->begin);
       emit_jcc(CC_E, lc);
     } else {
@@ -2490,6 +3036,8 @@ static void gen_stmt(Node *n) {
       gen_expr(n->lhs);
       if (is_agg(rt))
         gen_agg_return(rt);
+      else if (rt->kind == TY_LDOUBLE && !target.long_double_is_quad)
+        x87_push_from_xmm0(TY_LDOUBLE);
     }
     emit_jmp(ret_label);
     return;

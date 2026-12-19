@@ -6,13 +6,6 @@
 #include <stdarg.h>
 #include "../common.h"
 
-// On x86_64 Linux andoc's long double is binary128 (an SSE-class value) and
-// gcc's is x87 80-bit (memory class), so long double arguments are not
-// compared there. NO_LDBL leaves them out of the calls, and vnamed does not
-// print its LD2 bytes. Everything else is still checked.
-#if defined(__x86_64__)
-#define NO_LDBL 1
-#endif
 
 typedef struct { float a, b, c; } F3;
 typedef struct { double a, b; } D2;
@@ -59,10 +52,8 @@ void vnamed(double a0, double a1, double a2, double a3, double a4, double a5,
   va_start(ap, n);
   printf("named %.17g %.17g %.17g %.17g %.17g %.17g %.17g %.17g n=%d\n", a0,
          a1, a2, a3, a4, a5, a6, a7, n);
-#ifndef NO_LDBL
   show_bytes("named x a", &x.a, LDSZ);
   show_bytes("named x b", &x.b, LDSZ);
-#endif
   for (int i = 0; i < n; i++)
     printf("vn %.17g\n", va_arg(ap, double));
   va_end(ap);
@@ -82,20 +73,12 @@ static void run_varargs(void) {
   F1 f1 = {0.75f};
   long double ld = 6.5L;
   fill(&b, sizeof b, 63);
-#ifdef NO_LDBL
-  vcallee(10, K_INT, 1, K_LONG, 2L, K_DBL, 3.25, K_F3, f, K_D2, d, K_A16, a,
-          K_B17, b, K_MI, m, K_F1, f1, K_DBL8, 9.5);
-  vcallee(9, K_DBL, 1.0, K_DBL, 2.0, K_DBL, 3.0, K_DBL, 4.0, K_DBL, 5.0,
-          K_DBL, 6.0, K_DBL, 7.0, K_DBL, 8.0, K_DBL, 0.5);
-  vcallee(1, K_F3, f);
-#else
   vcallee(13, K_INT, 1, K_LONG, 2L, K_DBL, 3.25, K_LDBL, ld, K_F3, f, K_D2, d,
           K_LD2, l2, K_LD1, l1, K_A16, a, K_B17, b, K_MI, m, K_F1, f1, K_DBL8,
           9.5);
   vcallee(9, K_DBL, 1.0, K_DBL, 2.0, K_DBL, 3.0, K_DBL, 4.0, K_DBL, 5.0,
           K_DBL, 6.0, K_DBL, 7.0, K_DBL, 8.0, K_LDBL, ld);
   vcallee(2, K_LD2, l2, K_F3, f);
-#endif
   // The MI struct needs two GP registers but only x7 is left: it goes on the
   // stack, and the later integer arguments go on the stack too.
   vcallee(5, K_LONG, 1L, K_LONG, 2L, K_LONG, 3L, K_MI, m, K_LONG, 9L);
