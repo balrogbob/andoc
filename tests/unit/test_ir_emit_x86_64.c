@@ -1007,6 +1007,239 @@ static void define_sloc(ObjFile *o) {
   s->bind = SB_LOCAL;
 }
 
+// --- Aggregates by value (struct/union in calls, params and returns) -------
+// Each shape S gets four IR functions, checked by the driver against gcc:
+//   ird_ag_pass_S(long, S, double, S, long, long, long, long, long, S, double)
+//       stores its parameters, calls drv_ag_check_S with them (aggregate
+//       arguments from their slots), and returns the first aggregate.
+//   ird_ag_make_S(long): returns the S that drv_ag_make_S(seed) returns (an
+//       aggregate call result, written through b).
+//   int ird_ag_vpass_S(S): variadic call drv_ag_vcheck_S(2, S, 1.5).
+//   ird_ag_leaf_S(long, S, double): returns its S; no call, so a leaf.
+// Shapes mirror tests/unit/ir_emit_x86_64_driver.c.
+
+typedef struct { const char *name; int size, align; int nm; struct { int off; char kind; } mem[16]; } AShape;
+// kind: c char, s short, i int, l long, f float, d double
+#define AM(...) { __VA_ARGS__ }
+static const AShape ASHAPES[] = {
+  {"s1", 1, 1, 1, AM({0, 'c'})},
+  {"s3", 3, 1, 3, AM({0, 'c'}, {1, 'c'}, {2, 'c'})},
+  {"s5", 5, 1, 5, AM({0, 'c'}, {1, 'c'}, {2, 'c'}, {3, 'c'}, {4, 'c'})},
+  {"s6", 6, 2, 3, AM({0, 's'}, {2, 's'}, {4, 's'})},
+  {"s7", 7, 1, 7, AM({0, 'c'}, {1, 'c'}, {2, 'c'}, {3, 'c'}, {4, 'c'}, {5, 'c'}, {6, 'c'})},
+  {"s8l", 8, 8, 1, AM({0, 'l'})},
+  {"s8d", 8, 8, 1, AM({0, 'd'})},
+  {"s12f", 12, 4, 3, AM({0, 'f'}, {4, 'f'}, {8, 'f'})},
+  {"s16ll", 16, 8, 2, AM({0, 'l'}, {8, 'l'})},
+  {"s16ld", 16, 8, 2, AM({0, 'l'}, {8, 'd'})},
+  {"s16dl", 16, 8, 2, AM({0, 'd'}, {8, 'l'})},
+  {"s16fid", 16, 8, 3, AM({0, 'f'}, {4, 'i'}, {8, 'd'})},
+  {"s16ff", 16, 4, 4, AM({0, 'f'}, {4, 'f'}, {8, 'f'}, {12, 'f'})},
+  {"s20", 20, 4, 5, AM({0, 'i'}, {4, 'i'}, {8, 'i'}, {12, 'i'}, {16, 'i'})},
+  {"s24d", 24, 8, 3, AM({0, 'd'}, {8, 'd'}, {16, 'd'})},
+};
+#define NASHAPE ((int)(sizeof(ASHAPES) / sizeof(ASHAPES[0])))
+
+static Type *agg_scalar(char k) {
+  Type *t = calloc(1, sizeof(Type));
+  switch (k) {
+  case 'c': t->kind = TY_CHAR; t->size = t->align = 1; break;
+  case 's': t->kind = TY_SHORT; t->size = t->align = 2; break;
+  case 'i': t->kind = TY_INT; t->size = t->align = 4; break;
+  case 'l': t->kind = TY_LONG; t->size = t->align = 8; break;
+  case 'f': t->kind = TY_FLOAT; t->size = t->align = 4; break;
+  default: t->kind = TY_DOUBLE; t->size = t->align = 8; break;
+  }
+  return t;
+}
+
+static Type *agg_type(const AShape *s) {
+  Type *t = calloc(1, sizeof(Type));
+  t->kind = TY_STRUCT;
+  t->size = s->size;
+  t->align = s->align;
+  Member **tail = &t->members;
+  for (int i = 0; i < s->nm; i++) {
+    Member *m = calloc(1, sizeof(Member));
+    m->ty = agg_scalar(s->mem[i].kind);
+    m->offset = s->mem[i].off;
+    m->align = m->ty->align;
+    *tail = m;
+    tail = &m->next;
+  }
+  return t;
+}
+
+// Function with aggregate parameters (pa[i] != NULL) and an optional
+// aggregate result (ret_aggr).
+static IrFunc *agg_fn(const char *name, Type *ret_aggr, IrType ret_t, bool has_ret, int np,
+                      const IrType *pt, Type **pa) {
+  IrFunc *f = ir_new_func(mkobj(name, true));
+  f->has_ret = has_ret;
+  f->ret_type = ret_t;
+  f->ret_aggr = ret_aggr;
+  f->nparams = np;
+  f->param_types = calloc(np ? np : 1, sizeof(IrType));
+  f->param_aggr = calloc(np ? np : 1, sizeof(Type *));
+  for (int i = 0; i < np; i++) {
+    f->param_types[i] = pt[i];
+    f->param_aggr[i] = pa[i];
+  }
+  return f;
+}
+
+// An I64 vreg holding the address of frame slot s.
+static int agg_addr(IrFunc *f, IrBlock *b, int s) {
+  int v = nv(f, IRT_I64);
+  IrInst *in = ins(b, IR_ADDR, IRT_I64);
+  in->has_dst = true;
+  in->dst = v;
+  in->addr.kind = IRA_SLOT;
+  in->addr.slot = s;
+  return v;
+}
+
+static IrOperand agg_arg(IrFunc *f, IrBlock *b, int s, Type *t) {
+  IrOperand o = ir_vreg_op(f, agg_addr(f, b, s));
+  o.type = IRT_I64;
+  o.aggr = t;
+  return o;
+}
+
+static void agg_param_store(IrBlock *b, int slot, int idx, Type *t) {
+  IrInst *in = ins(b, IR_PARAM, IRT_I64);
+  in->aggr = t;
+  in->imm = idx;
+  in->addr.kind = IRA_SLOT;
+  in->addr.slot = slot;
+}
+
+static void agg_build(ObjFile *o, const AShape *sh, bool manual) {
+  char nm[128], cal[128];
+  Type *T = agg_type(sh);
+  // ird_ag_pass_S
+  {
+    static const int kind[11] = {0, 1, 2, 1, 0, 0, 0, 0, 0, 1, 2};  // 0 i64, 1 aggr, 2 f64
+    IrType pt[11];
+    Type *pa[11];
+    for (int i = 0; i < 11; i++) {
+      pa[i] = kind[i] == 1 ? T : NULL;
+      pt[i] = kind[i] == 2 ? IRT_F64 : IRT_I64;
+    }
+    IrFunc *f = agg_fn(NAMEF(nm, "ird_ag_pass_%s", sh->name), T, IRT_I64, false, 11, pt, pa);
+    IrBlock *b = ir_new_block(f);
+    int pv[11], sl[11];
+    for (int i = 0; i < 11; i++) {
+      sl[i] = -1;
+      if (pa[i]) {
+        sl[i] = ir_new_slot(f, T->size, T->align, NULL);
+        agg_param_store(b, sl[i], i, T);
+      } else {
+        pv[i] = nv(f, pt[i]);
+        IrInst *in = ins(b, IR_PARAM, pt[i]);
+        in->has_dst = true;
+        in->dst = pv[i];
+        in->imm = i;
+      }
+    }
+    // Address vregs first: each agg_addr appends an instruction to the block.
+    IrOperand args[11];
+    for (int i = 0; i < 11; i++)
+      args[i] = pa[i] ? agg_arg(f, b, sl[i], T) : V(f, pv[i]);
+    int rx = agg_addr(f, b, sl[1]);
+    IrInst *c = ins(b, IR_CALL, IRT_I32);
+    c->callee = mkobj(NAMEF(cal, "drv_ag_check_%s", sh->name), false);
+    c->nargs = c->nfixed = 11;
+    c->args = calloc(11, sizeof(IrOperand));
+    memcpy(c->args, args, sizeof args);
+    IrInst *r = ins(b, IR_RET, IRT_I64);
+    r->aggr = T;
+    r->has_a = true;
+    r->a = V(f, rx);
+    emit_fn(o, f, manual);
+  }
+  // ird_ag_make_S
+  {
+    IrType pt[1] = {IRT_I64};
+    Type *pa[1] = {NULL};
+    IrFunc *f = agg_fn(NAMEF(nm, "ird_ag_make_%s", sh->name), T, IRT_I64, false, 1, pt, pa);
+    IrBlock *b = ir_new_block(f);
+    int seed = nv(f, IRT_I64);
+    IrInst *p = ins(b, IR_PARAM, IRT_I64);
+    p->has_dst = true;
+    p->dst = seed;
+    p->imm = 0;
+    int sr = ir_new_slot(f, T->size, T->align, NULL);
+    int ab = agg_addr(f, b, sr);
+    IrInst *c = ins(b, IR_CALL, IRT_I64);
+    c->callee = mkobj(NAMEF(cal, "drv_ag_make_%s", sh->name), false);
+    c->nargs = c->nfixed = 1;
+    c->args = calloc(1, sizeof(IrOperand));
+    c->args[0] = V(f, seed);
+    c->aggr = T;
+    c->b = V(f, ab);
+    int ar = agg_addr(f, b, sr);
+    IrInst *r = ins(b, IR_RET, IRT_I64);
+    r->aggr = T;
+    r->has_a = true;
+    r->a = V(f, ar);
+    emit_fn(o, f, manual);
+  }
+  // int ird_ag_vpass_S(S)
+  {
+    IrType pt[1] = {IRT_I64};
+    Type *pa[1] = {T};
+    IrFunc *f = agg_fn(NAMEF(nm, "ird_ag_vpass_%s", sh->name), NULL, IRT_I32, true, 1, pt, pa);
+    IrBlock *b = ir_new_block(f);
+    int sx = ir_new_slot(f, T->size, T->align, NULL);
+    agg_param_store(b, sx, 0, T);
+    int d = nv(f, IRT_F64);
+    fkonst(b, IRT_F64, d, 1.5);
+    int res = nv(f, IRT_I32);
+    IrOperand ax = agg_arg(f, b, sx, T);
+    IrInst *c = ins(b, IR_CALL, IRT_I32);
+    c->callee = mkobj(NAMEF(cal, "drv_ag_vcheck_%s", sh->name), false);
+    c->nargs = 3;
+    c->nfixed = 1;
+    c->variadic = true;
+    c->args = calloc(3, sizeof(IrOperand));
+    c->args[0] = ir_imm_op(2, IRT_I32);
+    c->args[1] = ax;
+    c->args[2] = V(f, d);
+    c->has_dst = true;
+    c->dst = res;
+    c->type = IRT_I32;
+    ret_v(b, f, res);
+    emit_fn(o, f, manual);
+  }
+  // ird_ag_leaf_S(long, S, double): no call
+  {
+    IrType pt[3] = {IRT_I64, IRT_I64, IRT_F64};
+    Type *pa[3] = {NULL, T, NULL};
+    IrFunc *f = agg_fn(NAMEF(nm, "ird_ag_leaf_%s", sh->name), T, IRT_I64, false, 3, pt, pa);
+    IrBlock *b = ir_new_block(f);
+    int sx = ir_new_slot(f, T->size, T->align, NULL);
+    agg_param_store(b, sx, 1, T);
+    for (int i = 0; i < 3; i += 2) {
+      IrInst *p = ins(b, IR_PARAM, pt[i]);
+      p->has_dst = true;
+      p->dst = nv(f, pt[i]);
+      p->imm = i;
+    }
+    int rx = agg_addr(f, b, sx);
+    IrInst *r = ins(b, IR_RET, IRT_I64);
+    r->aggr = T;
+    r->has_a = true;
+    r->a = V(f, rx);
+    emit_fn(o, f, manual);
+  }
+}
+
+static void build_aggr(ObjFile *o, bool manual) {
+  for (int i = 0; i < NASHAPE; i++)
+    agg_build(o, &ASHAPES[i], manual);
+}
+
 static int run_mode(const char *outdir, bool manual) {
   char path[512], drv[512], cmd[2048];
   snprintf(path, sizeof path, "%s/ir_emit_x86_64_%s.o", outdir, manual ? "manual" : "spill");
@@ -1031,6 +1264,7 @@ static int run_mode(const char *outdir, bool manual) {
   g_garr->is_function = false;
   g_garr->is_extern = true;
   build_all(o, manual);
+  build_aggr(o, manual);
   elf_write_object(o, path);
 
   const char *cc = getenv("CC") ? getenv("CC") : "cc";

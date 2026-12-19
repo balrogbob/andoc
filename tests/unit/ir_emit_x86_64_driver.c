@@ -646,6 +646,146 @@ static void check_index(void) {
   }
 }
 
+
+// --- Aggregates by value: gcc side (see build_aggr in test_ir_emit_x86_64.c) --
+// The shapes below must match ASHAPES there. Each struct is filled from a
+// byte pattern, so a wrong byte or register shows as a mismatch.
+#include <stdarg.h>
+#include <stdlib.h>
+
+static int drv_ag_bad;
+
+static void pat_fill(void *p, size_t n, long seed) {
+  unsigned char *q = p;
+  for (size_t i = 0; i < n; i++)
+    q[i] = (unsigned char)(seed * 37 + (long)i * 11 + 1);
+}
+
+static int pat_eq(const void *p, size_t n, long seed) {
+  const unsigned char *q = p;
+  for (size_t i = 0; i < n; i++)
+    if (q[i] != (unsigned char)(seed * 37 + (long)i * 11 + 1))
+      return 0;
+  return 1;
+}
+
+static void agg_expect(const char *what, const void *p, size_t n, long seed) {
+  if (!pat_eq(p, n, seed)) {
+    fprintf(stderr, "FAIL %s (seed %ld)\n", what, seed);
+    failures++;
+  }
+}
+
+#define AGG_TYPES(K, T) \
+  static T agg_gen_##K(long seed) { T s; pat_fill(&s, sizeof s, seed); return s; } \
+  T drv_ag_make_##K(long seed) { return agg_gen_##K(seed); }                        \
+  int drv_ag_check_##K(long a, T x, double d, T y, long b, long c, long e, long f, \
+                       long g, T z, double h) {                                    \
+    int bad = 0;                                                                   \
+    bad |= (a != 1000) << 0;                                                       \
+    bad |= !pat_eq(&x, sizeof x, 1) << 1;                                          \
+    bad |= (d != 2.5) << 2;                                                        \
+    bad |= !pat_eq(&y, sizeof y, 2) << 3;                                          \
+    bad |= (b != 11) << 4;                                                         \
+    bad |= (c != 12) << 5;                                                         \
+    bad |= (e != 13) << 6;                                                         \
+    bad |= (f != 14) << 7;                                                         \
+    bad |= (g != 15) << 8;                                                         \
+    bad |= !pat_eq(&z, sizeof z, 3) << 9;                                          \
+    bad |= (h != 7.25) << 10;                                                      \
+    if (bad) {                                                                     \
+      fprintf(stderr, "FAIL drv_ag_check_" #K " mask %x\n", bad);                 \
+      drv_ag_bad++;                                                                \
+    }                                                                              \
+    return bad;                                                                    \
+  }                                                                                \
+  int drv_ag_vcheck_##K(int n, ...) {                                              \
+    va_list ap;                                                                    \
+    va_start(ap, n);                                                               \
+    T v = va_arg(ap, T);                                                           \
+    double d = va_arg(ap, double);                                                 \
+    va_end(ap);                                                                    \
+    int bad = (n != 2) || !pat_eq(&v, sizeof v, 9) || (d != 1.5);                  \
+    if (bad) {                                                                     \
+      fprintf(stderr, "FAIL drv_ag_vcheck_" #K "\n");                              \
+      drv_ag_bad++;                                                                \
+    }                                                                              \
+    return bad;                                                                    \
+  }                                                                                \
+  T ird_ag_pass_##K(long, T, double, T, long, long, long, long, long, T, double);   \
+  T ird_ag_make_##K(long);                                                         \
+  int ird_ag_vpass_##K(T);                                                         \
+  T ird_ag_leaf_##K(long, T, double);                                              \
+  static void agg_check_##K(void) {                                                \
+    T r = ird_ag_pass_##K(1000, agg_gen_##K(1), 2.5, agg_gen_##K(2), 11, 12, 13,   \
+                          14, 15, agg_gen_##K(3), 7.25);                           \
+    agg_expect("ird_ag_pass_" #K " result", &r, sizeof r, 1);                      \
+    if (drv_ag_check_##K(1000, agg_gen_##K(1), 2.5, agg_gen_##K(2), 11, 12, 13,    \
+                         14, 15, agg_gen_##K(3), 7.25))                            \
+      failures++;                                                                  \
+    r = ird_ag_make_##K(5);                                                        \
+    agg_expect("ird_ag_make_" #K, &r, sizeof r, 5);                                \
+    if (ird_ag_vpass_##K(agg_gen_##K(9)) != 0) {                                   \
+      fprintf(stderr, "FAIL ird_ag_vpass_" #K "\n");                               \
+      failures++;                                                                  \
+    }                                                                              \
+    r = ird_ag_leaf_##K(77, agg_gen_##K(4), 1.0);                                  \
+    agg_expect("ird_ag_leaf_" #K, &r, sizeof r, 4);                                \
+  }
+
+typedef struct { unsigned char c[1]; } S_s1;
+typedef struct { unsigned char c[3]; } S_s3;
+typedef struct { unsigned char c[5]; } S_s5;
+typedef struct { unsigned short h[3]; } S_s6;
+typedef struct { unsigned char c[7]; } S_s7;
+typedef struct { long l; } S_s8l;
+typedef struct { double d; } S_s8d;
+typedef struct { float a, b, c; } S_s12f;
+typedef struct { long a, b; } S_s16ll;
+typedef struct { long l; double d; } S_s16ld;
+typedef struct { double d; long l; } S_s16dl;
+typedef struct { float f; int i; double d; } S_s16fid;
+typedef struct { float a, b, c, d; } S_s16ff;
+typedef struct { int a[5]; } S_s20;
+typedef struct { double d[3]; } S_s24d;
+
+AGG_TYPES(s1, S_s1)
+AGG_TYPES(s3, S_s3)
+AGG_TYPES(s5, S_s5)
+AGG_TYPES(s6, S_s6)
+AGG_TYPES(s7, S_s7)
+AGG_TYPES(s8l, S_s8l)
+AGG_TYPES(s8d, S_s8d)
+AGG_TYPES(s12f, S_s12f)
+AGG_TYPES(s16ll, S_s16ll)
+AGG_TYPES(s16ld, S_s16ld)
+AGG_TYPES(s16dl, S_s16dl)
+AGG_TYPES(s16fid, S_s16fid)
+AGG_TYPES(s16ff, S_s16ff)
+AGG_TYPES(s20, S_s20)
+AGG_TYPES(s24d, S_s24d)
+
+static void check_aggregates(void) {
+  agg_check_s1();
+  agg_check_s3();
+  agg_check_s5();
+  agg_check_s6();
+  agg_check_s7();
+  agg_check_s8l();
+  agg_check_s8d();
+  agg_check_s12f();
+  agg_check_s16ll();
+  agg_check_s16ld();
+  agg_check_s16dl();
+  agg_check_s16fid();
+  agg_check_s16ff();
+  agg_check_s20();
+  agg_check_s24d();
+  if (drv_ag_bad) {
+    fprintf(stderr, "%d aggregate vcheck/check failure(s)\n", drv_ag_bad);
+    failures += drv_ag_bad;
+  }
+}
 int main(void) {
   check_bitops();
   check_mulh();
@@ -721,6 +861,7 @@ int main(void) {
   check_conversions();
   check_memory();
   check_calls_and_pressure();
+  check_aggregates();
 
   if (failures) {
     fprintf(stderr, "%d check(s) failed\n", failures);
