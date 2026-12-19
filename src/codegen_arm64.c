@@ -1313,40 +1313,13 @@ static void load_fp_bits(Type *ty, uint64_t lo, uint64_t hi) {
   E(a64_fmov_to_fp(true, 0, 9));
 }
 
-// Bit pattern of a long double as IEEE binary128 (lo, hi).
+// Bit pattern of a long double in the target's format (lo, hi). aarch64 is
+// always a quad target, so this is IEEE binary128 whatever the host format.
 static void ldouble_bits(long double v, uint64_t *lo, uint64_t *hi) {
-  if (LDBL_MANT_DIG == 113) {
-    uint64_t w[2];
-    memcpy(w, &v, 16);
-    *lo = w[0];
-    *hi = w[1];
-    return;
-  }
-  // x87 80-bit extended (explicit integer bit) -> binary128 (implicit bit).
-  uint8_t b[16] = {0};
-  memcpy(b, &v, 10);
-  uint64_t mant = 0;
-  for (int i = 7; i >= 0; i--)
-    mant = (mant << 8) | b[i];
-  uint16_t se = (uint16_t)(b[8] | (b[9] << 8));
-  uint64_t sign = se >> 15;
-  uint64_t exp = se & 0x7FFF;
-  uint64_t frac = mant & 0x7FFFFFFFFFFFFFFFull;
-  if (exp == 0 && mant == 0) {
-    *lo = 0;
-    *hi = sign << 63;
-    return;
-  }
-  // exp keeps the same bias (16383) in both formats; the explicit integer bit
-  // is dropped and the 63-bit fraction moves to the top of the 112-bit field.
-  *lo = frac << 49;
-  *hi = (sign << 63) | (exp << 48) | (frac >> 15);
-  if (exp == 0) {
-    // Subnormal x87 values have exp 0 but the same value as exp 1 with no
-    // integer bit; in binary128 they are a subnormal with the same fraction.
-    *hi = (sign << 63) | (frac >> 15);
-    *lo = frac << 49;
-  }
+  uint8_t bytes[16];
+  ldouble_target_bytes(v, bytes);
+  memcpy(lo, bytes, 8);
+  memcpy(hi, bytes + 8, 8);
 }
 
 // Integer literal of an arbitrary integer type, or a floating literal.

@@ -388,6 +388,58 @@ static __attribute__((unused)) void enc_movaps(ByteBuf *b, int dst, int src) {
   enc_sse(b, 0, false, 0x28, dst, rm_reg(src));
 }
 
+// x87 FPU instructions. Long double on x86_64 Linux is the x87 80-bit format
+// (in memory: 8-byte significand with explicit integer bit, then 2 bytes of
+// sign and 15-bit exponent; padded to 16 bytes). Each memory form is
+// "opcode /ext" with the ModRM reg field holding the extension, so they take
+// the same Rm operands as the integer encoders. Register forms name ST(i)
+// with the Intel meaning. Arithmetic forms follow Intel's FSUBP/FDIVP
+// semantics: DE E8+i is FSUBP ST(i),ST(0) (ST(i) = ST(i) - ST(0), pop) and
+// DE E0+i is FSUBRP ST(i),ST(0) (ST(i) = ST(0) - ST(i), pop). Note that GNU as
+// in AT&T syntax swaps these names (AT&T `fsubp` assembles to DE E1), so the
+// tests assemble with Intel syntax.
+//
+// Each function is marked unused because the x87 long double lowering that
+// uses them is not wired up yet; the attribute matches enc_movaps above.
+
+// Memory operand forms: opcode, then ModRM.reg = extension.
+static __attribute__((unused)) void enc_x87_mem(ByteBuf *b, uint8_t op, int ext, Rm m) {
+  e_insn(b, false, 0, false, false, &op, 1, ext, m);
+}
+
+// fld/fstp m80 (extended precision: 10 bytes, the rest of a 16-byte slot is ignored).
+static __attribute__((unused)) void enc_fld_m80(ByteBuf *b, Rm m) { enc_x87_mem(b, 0xDB, 5, m); }
+static __attribute__((unused)) void enc_fstp_m80(ByteBuf *b, Rm m) { enc_x87_mem(b, 0xDB, 7, m); }
+// fld/fstp m32 (binary32) and m64 (binary64): convert to/from ST(0).
+static __attribute__((unused)) void enc_fld_m32(ByteBuf *b, Rm m) { enc_x87_mem(b, 0xD9, 0, m); }
+static __attribute__((unused)) void enc_fstp_m32(ByteBuf *b, Rm m) { enc_x87_mem(b, 0xD9, 3, m); }
+static __attribute__((unused)) void enc_fld_m64(ByteBuf *b, Rm m) { enc_x87_mem(b, 0xDD, 0, m); }
+static __attribute__((unused)) void enc_fstp_m64(ByteBuf *b, Rm m) { enc_x87_mem(b, 0xDD, 3, m); }
+// fild m32/m64 (signed integer to ST(0)); fistp m64 (ST(0) to signed int64, pop).
+static __attribute__((unused)) void enc_fild_m32(ByteBuf *b, Rm m) { enc_x87_mem(b, 0xDB, 0, m); }
+static __attribute__((unused)) void enc_fild_m64(ByteBuf *b, Rm m) { enc_x87_mem(b, 0xDF, 5, m); }
+static __attribute__((unused)) void enc_fistp_m64(ByteBuf *b, Rm m) { enc_x87_mem(b, 0xDF, 7, m); }
+// Control word (rounding mode and precision control) save and load.
+static __attribute__((unused)) void enc_fnstcw(ByteBuf *b, Rm m) { enc_x87_mem(b, 0xD9, 7, m); }
+static __attribute__((unused)) void enc_fldcw(ByteBuf *b, Rm m) { enc_x87_mem(b, 0xD9, 5, m); }
+
+// Register forms without operands.
+static __attribute__((unused)) void enc_fldz(ByteBuf *b) { buf_u8(b, 0xD9); buf_u8(b, 0xEE); }
+static __attribute__((unused)) void enc_fld1(ByteBuf *b) { buf_u8(b, 0xD9); buf_u8(b, 0xE8); }
+static __attribute__((unused)) void enc_fchs(ByteBuf *b) { buf_u8(b, 0xD9); buf_u8(b, 0xE0); }
+static __attribute__((unused)) void enc_faddp(ByteBuf *b) { buf_u8(b, 0xDE); buf_u8(b, 0xC1); }  // ST(1) = ST(1) + ST(0), pop
+static __attribute__((unused)) void enc_fmulp(ByteBuf *b) { buf_u8(b, 0xDE); buf_u8(b, 0xC9); }  // ST(1) = ST(1) * ST(0), pop
+static __attribute__((unused)) void enc_fsubp(ByteBuf *b) { buf_u8(b, 0xDE); buf_u8(b, 0xE9); }  // ST(1) = ST(1) - ST(0), pop
+static __attribute__((unused)) void enc_fsubrp(ByteBuf *b) { buf_u8(b, 0xDE); buf_u8(b, 0xE1); } // ST(1) = ST(0) - ST(1), pop
+static __attribute__((unused)) void enc_fdivp(ByteBuf *b) { buf_u8(b, 0xDE); buf_u8(b, 0xF9); }  // ST(1) = ST(1) / ST(0), pop
+static __attribute__((unused)) void enc_fdivrp(ByteBuf *b) { buf_u8(b, 0xDE); buf_u8(b, 0xF1); } // ST(1) = ST(0) / ST(1), pop
+
+// Register forms with an index i in 0..7.
+static __attribute__((unused)) void enc_fxch(ByteBuf *b, int i) { buf_u8(b, 0xD9); buf_u8(b, (uint8_t)(0xC8 + i)); }      // exchange ST(0), ST(i)
+static __attribute__((unused)) void enc_fstp_st(ByteBuf *b, int i) { buf_u8(b, 0xDD); buf_u8(b, (uint8_t)(0xD8 + i)); }  // ST(i) = ST(0), pop
+// Unordered compare of ST(0) with ST(i), result in EFLAGS (ZF, PF, CF), pop.
+static __attribute__((unused)) void enc_fucomip(ByteBuf *b, int i) { buf_u8(b, 0xDF); buf_u8(b, (uint8_t)(0xE8 + i)); }
+
 // ===========================================================================
 // 2. Code-generation state, labels and fixups
 // ===========================================================================
@@ -1113,23 +1165,13 @@ static void gen_addr(Node *n) {
   }
 }
 
-// Constant bits of a long double as IEEE binary128 (lo, hi).
+// Constant bits of a long double in the target's format (lo, hi): IEEE
+// binary128 for quad targets, x87 80-bit (zero-padded) for x86_64 Linux.
 static void ldbl_bits(long double v, uint64_t *lo, uint64_t *hi) {
-  if (LDBL_MANT_DIG == 113) {
-    memcpy(lo, &v, 8);
-    memcpy(hi, (char *)&v + 8, 8);
-    return;
-  }
-  if (LDBL_MANT_DIG != 64)
-    error("internal error: unsupported host long double format");
-  uint64_t mant;
-  uint16_t se;
-  memcpy(&mant, &v, 8);
-  memcpy(&se, (char *)&v + 8, 2);
-  uint64_t sign = se >> 15, exp = se & 0x7fff;
-  uint64_t frac = mant & 0x7fffffffffffffffULL;   // explicit integer bit dropped
-  *hi = (sign << 63) | (exp << 48) | (frac >> 15);
-  *lo = (frac & 0x7fff) << 49;
+  uint8_t bytes[16];
+  ldouble_target_bytes(v, bytes);
+  memcpy(lo, bytes, 8);
+  memcpy(hi, bytes + 8, 8);
 }
 
 static void gen_num(Node *n) {
