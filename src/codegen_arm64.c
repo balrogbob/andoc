@@ -783,11 +783,13 @@ typedef struct {
 } ArgLoc;
 
 // Counts the scalar leaves of an HFA. Returns false if ty is not an HFA.
+// Elements are float (4), double (8) or long double (16, quad precision).
 static bool hfa_scan(Type *ty, int *kind, int *count) {
   switch (ty->kind) {
   case TY_FLOAT:
-  case TY_DOUBLE: {
-    int k = ty->kind == TY_FLOAT ? 4 : 8;
+  case TY_DOUBLE:
+  case TY_LDOUBLE: {
+    int k = ty->kind == TY_FLOAT ? 4 : ty->kind == TY_DOUBLE ? 8 : 16;
     if (*kind && *kind != k)
       return false;
     *kind = k;
@@ -811,6 +813,24 @@ static bool hfa_scan(Type *ty, int *kind, int *count) {
     return true;
   }
   return false;
+}
+
+// AAPCS64 alignment of a type for argument passing. A composite's alignment is
+// the largest alignment of its members; an __attribute__((aligned)) on the
+// composite itself does not raise it. GCC and Clang agree, and tests/abi checks
+// it. Scalars use their own alignment.
+static int arg_align(Type *ty) {
+  if (ty->kind == TY_ARRAY)
+    return ty->base->align ? ty->base->align : 1;
+  if (ty->kind != TY_STRUCT && ty->kind != TY_UNION)
+    return ty->align ? ty->align : 1;
+  int a = 1;
+  for (Member *m = ty->members; m; m = m->next) {
+    int ma = m->align > 0 ? m->align : arg_align(m->ty);
+    if (ma > a)
+      a = ma;
+  }
+  return a;
 }
 
 // Returns the number of FP members (1..4) if ty is an HFA, else 0.
@@ -884,7 +904,7 @@ static void classify_arg(Type *ty, ArgState *st, ArgLoc *loc) {
   }
   int elt = 0;
   int hfa = hfa_count(ty, &elt);
-  bool align16 = ty->align >= 16;
+  bool align16 = arg_align(ty) >= 16;
   if (hfa && st->nsrn + hfa <= 8) {
     loc->kind = LOC_FP;
     loc->reg = st->nsrn;
@@ -1730,14 +1750,14 @@ static void gen_expr(Node *node) {
   error_tok(node->tok, "internal error: unsupported expression kind %d", (int)node->kind);
 }
 
-// Leaves of an HFA: scalar float/double members with their offsets.
+// Leaves of an HFA: scalar float/double/long double members with their offsets.
 typedef struct {
   int64_t off;
   int size;
 } Leaf;
 
 static void leaves_of(Type *ty, int64_t off, Leaf *out, int *n) {
-  if (ty->kind == TY_FLOAT || ty->kind == TY_DOUBLE) {
+  if (ty->kind == TY_FLOAT || ty->kind == TY_DOUBLE || ty->kind == TY_LDOUBLE) {
     out[*n].off = off;
     out[*n].size = ty->size;
     (*n)++;
@@ -2213,7 +2233,7 @@ static void gen_va_arg(Node *node) {
   int hfa = hfa_count(T, &elt);
   bool fp_class = is_fp_ty(T) || hfa;
   bool byref = is_agg(T) && size > 16 && !hfa;
-  bool align16 = T->align >= 16;
+  bool align16 = arg_align(T) >= 16;
   char *end = new_label_name("va.end");
   char *stk = new_label_name("va.stack");
 
@@ -2243,6 +2263,10 @@ static void gen_va_arg(Node *node) {
     }
     b_label(end);
     define_label(stk);
+    // Once an argument goes to the stack, the caller has used up NSRN (AAPCS64
+    // C.5 / C.13 set NSRN = 8 when an HFA does not fit), so every later
+    // floating point argument is on the stack too.
+    st_gp(4, XZR, 15, 28);                         // __vr_offs = 0
     va_stack_path(size, align16, false, end);
     define_label(end);
     return;
@@ -2267,6 +2291,8 @@ static void gen_va_arg(Node *node) {
   E(a64_logic_reg(LOG_ORR, true, 0, XZR, 11));
   b_label(end);
   define_label(stk);
+  // As above for NGRN: a composite that does not fit leaves NGRN = 8.
+  st_gp(4, XZR, 15, 24);                           // __gr_offs = 0
   va_stack_path(size, align16, byref, end);
   define_label(end);
 }
