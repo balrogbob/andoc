@@ -21,6 +21,7 @@ build test_x86_64_enc tests/unit/test_x86_64_enc.c src/util.c src/obj.c \
   src/target.c src/codegen_common.c tests/unit/cg_stubs_x86_64.c
 build test_arm64_enc tests/unit/test_arm64_enc.c tests/unit/cg_stubs_arm64.c \
   src/util.c src/obj.c src/target.c src/codegen_common.c
+build test_ir_regalloc tests/unit/test_ir_regalloc.c src/util.c src/ir.c src/ir_regalloc.c
 
 run "$OUT/test_pp"
 run "$OUT/test_parse"
@@ -32,4 +33,5 @@ else
   echo "skip: aarch64 checks need qemu-aarch64 and aarch64-linux-gnu-gcc"
 fi
 run "$OUT/test_x86_64_enc"
+run "$OUT/test_ir_regalloc"
 [ $fail = 0 ] && echo "unit tests: all passed" || { echo "unit tests: FAILED"; exit 1; }

@@ -237,9 +237,10 @@ void ir_compute_cfg(IrFunc *f);
 // Remove blocks unreachable from the entry and renumber ids.
 void ir_remove_unreachable(IrFunc *f);
 
-// Reads and writes of one instruction, as vreg numbers. Returns the count;
-// at most IR_MAX_USES uses. Covers operands a/b, an IRA_VREG address and
-// call arguments.
+// Reads and writes of one instruction, as vreg numbers. ir_inst_uses
+// returns the full number of uses (call arguments included, so it can exceed
+// IR_MAX_USES) and writes pointers for the first `max` of them. Covers
+// operands a/b, an IRA_VREG address and call arguments.
 #define IR_MAX_USES 4
 int ir_inst_uses(IrInst *in, int **out_ptrs, int max);  // pointers into in (for rewriting)
 int ir_inst_def(IrInst *in);                             // dst vreg or -1
