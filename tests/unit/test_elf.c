@@ -518,6 +518,422 @@ static void test_shared(void) {
         "no section headers: libc defines printf, DT_SONAME read from the dynamic segment");
 }
 
+// ---------------------------------------------------------------------------
+// Regression checks for the reader/writer fixes. The helpers below patch the
+// bytes of written files directly, so they follow the ELF64 layout.
+// ---------------------------------------------------------------------------
+
+static uint64_t get_le(const uint8_t *p, int n) {
+  uint64_t v = 0;
+  for (int i = 0; i < n; i++)
+    v |= (uint64_t)p[i] << (8 * i);
+  return v;
+}
+
+static void put_le(uint8_t *p, uint64_t v, int n) {
+  for (int i = 0; i < n; i++)
+    p[i] = (uint8_t)(v >> (8 * i));
+}
+
+// Section header i of an ELF64 image (Elf64_Shdr is 64 bytes).
+static uint8_t *shdr_of(uint8_t *d, uint32_t i) {
+  return d + get_le(d + 40, 8) + (uint64_t)i * 64;
+}
+
+static uint32_t nshdrs(uint8_t *d) {
+  return (uint32_t)get_le(d + 60, 2);
+}
+
+// Index of the first section header with this sh_type, or -1.
+static int find_shdr_type(uint8_t *d, uint32_t type) {
+  for (uint32_t i = 0; i < nshdrs(d); i++)
+    if (get_le(shdr_of(d, i) + 4, 4) == type)
+      return (int)i;
+  return -1;
+}
+
+// Index of the section header called `name`, or -1.
+static int find_shdr_name(uint8_t *d, char *name) {
+  uint8_t *strs = d + get_le(shdr_of(d, (uint32_t)get_le(d + 62, 2)) + 24, 8);
+  for (uint32_t i = 0; i < nshdrs(d); i++)
+    if (!strcmp((char *)strs + get_le(shdr_of(d, i), 4), name))
+      return (int)i;
+  return -1;
+}
+
+// Overwrites st_info (which = 0) or st_shndx (which = 1) of symbol `name`.
+static bool patch_sym(uint8_t *d, char *name, int which, uint64_t v) {
+  int st = find_shdr_type(d, 2);  // SHT_SYMTAB
+  if (st < 0)
+    return false;
+  uint8_t *sh = shdr_of(d, (uint32_t)st);
+  uint8_t *syms = d + get_le(sh + 24, 8);
+  uint64_t size = get_le(sh + 32, 8);
+  uint8_t *strs = d + get_le(shdr_of(d, (uint32_t)get_le(sh + 40, 4)) + 24, 8);
+  for (uint64_t i = 1; i * 24 < size; i++) {
+    uint8_t *p = syms + i * 24;
+    if (!strcmp((char *)strs + get_le(p, 4), name)) {
+      if (which == 0)
+        p[4] = (uint8_t)v;
+      else
+        put_le(p + 6, v, 2);
+      return true;
+    }
+  }
+  return false;
+}
+
+// Writes o to a file under the work directory and returns the file's bytes.
+static uint8_t *write_file(ObjFile *o, char *file, size_t *len) {
+  char *path = wpath(file);
+  elf_write_object(o, path);
+  return read_or_die(path, len);
+}
+
+static ObjSection *sec_named(ObjFile *o, char *name) {
+  for (int i = 0; i < o->nsecs; i++)
+    if (!strcmp(o->secs[i]->name, name))
+      return o->secs[i];
+  return NULL;
+}
+
+// True if some line of text contains both a and b (readelf pads its columns,
+// so the checks match the fields of a line rather than an exact run of text).
+static bool line_with(char *text, char *a, char *b) {
+  if (!text)
+    return false;
+  for (char *line = text; *line;) {
+    char *end = strchr(line, '\n');
+    size_t n = end ? (size_t)(end - line) : strlen(line);
+    char *copy = xstrndup(line, n);
+    if (strstr(copy, a) && strstr(copy, b))
+      return true;
+    if (!end)
+      break;
+    line = end + 1;
+  }
+  return false;
+}
+
+static int nrelocs_named(ObjFile *o, char *name) {
+  ObjSection *s = sec_named(o, name);
+  return s ? s->nrelocs : -1;
+}
+
+static void test_ifunc_and_unique(void) {
+  printf("GNU IFUNC and STB_GNU_UNIQUE symbols (%s)\n", cfg->name);
+  ObjFile *o = obj_new(cfg->machine, "ifn_hand.o");
+  ObjSection *t = obj_section(o, ".text", SEC_PROGBITS, SECF_ALLOC | SECF_EXEC, 4);
+  buf_zero(&t->data, 8);
+  obj_define(obj_symbol(o, "resolved_fn"), t, 0, 8, ST_GNU_IFUNC);
+  ObjSection *dt = obj_section(o, ".data", SEC_PROGBITS, SECF_ALLOC | SECF_WRITE, 8);
+  buf_zero(&dt->data, 8);
+  ObjSymbol *u = obj_symbol(o, "unique_var");
+  obj_define(u, dt, 0, 8, ST_OBJECT);
+  u->bind = SB_GNU_UNIQUE;
+
+  size_t len;
+  uint8_t *d = write_file(o, "ifn_hand.o", &len);
+  char *syms = capture(format("readelf -sW '%s'", wpath("ifn_hand.o")));
+  check(line_with(syms, "IFUNC", "resolved_fn"),
+        "readelf shows resolved_fn as an IFUNC symbol");
+  check(line_with(syms, "UNIQUE", "unique_var"),
+        "readelf shows unique_var with binding UNIQUE");
+  ObjFile *r = elf_read_object("ifn_hand.o", d, len);
+  check(r != NULL, "elf_read_object accepts the IFUNC/UNIQUE object");
+  if (r) {
+    ObjSymbol *a = find_sym(r, "resolved_fn");
+    check(a && a->type == ST_GNU_IFUNC, "read back: resolved_fn is ST_GNU_IFUNC, not ST_FUNC");
+    ObjSymbol *b = find_sym(r, "unique_var");
+    check(b && b->bind == SB_GNU_UNIQUE, "read back: unique_var is SB_GNU_UNIQUE");
+  }
+
+  // The same from a compiler: a gcc __attribute__((ifunc)) function.
+  char *obj = wpath("ifunc_gcc.o");
+  check(run(format("%s -c -O2 -o '%s' '%s/ifunc_a.c'", cfg->cc, obj, fixtures)),
+        "compile ifunc_a.c (gcc ifunc attribute)");
+  size_t gl;
+  uint8_t *gd = read_or_die(obj, &gl);
+  ObjFile *g = elf_read_object(obj, gd, gl);
+  check(g != NULL, "elf_read_object accepts the gcc IFUNC object");
+  if (g) {
+    ObjSymbol *p = find_sym(g, "pick");
+    check(p && p->type == ST_GNU_IFUNC && p->bind == SB_GLOBAL,
+          "gcc object: pick is a global ST_GNU_IFUNC");
+    elf_write_object(g, wpath("ifunc_gcc_rw.o"));
+    char *rw = capture(format("readelf -sW '%s'", wpath("ifunc_gcc_rw.o")));
+    check(line_with(rw, "IFUNC", "pick"),
+          "rewritten gcc object: pick is still an IFUNC symbol");
+  }
+}
+
+static void test_align_and_sizes(void) {
+  printf("sh_addralign and section size validation (%s)\n", cfg->name);
+  struct {
+    uint64_t align;
+    bool ok;
+  } cases[] = {{0, true},
+               {1, true},
+               {16, true},
+               {1u << 28, true},
+               {3, false},
+               {((uint64_t)1 << 28) * 2, false},
+               {0x8000000000000000ull, false}};
+  for (unsigned k = 0; k < sizeof cases / sizeof cases[0]; k++) {
+    size_t len;
+    uint8_t *d = write_file(build_hand(false), "align.o", &len);
+    int text = find_shdr_name(d, ".text");
+    put_le(shdr_of(d, (uint32_t)text) + 48, cases[k].align, 8);  // sh_addralign
+    ObjFile *r = elf_read_object("align.o", d, len);
+    check((r != NULL) == cases[k].ok,
+          format("sh_addralign %llu is %s", (unsigned long long)cases[k].align,
+                 cases[k].ok ? "accepted" : "rejected"));
+  }
+  size_t len;
+  uint8_t *d = write_file(build_hand(false), "align_bss.o", &len);
+  int bss = find_shdr_name(d, ".bss");
+  put_le(shdr_of(d, (uint32_t)bss) + 32, (uint64_t)1 << 41, 8);  // sh_size of a NOBITS section
+  check(elf_read_object("align_bss.o", d, len) == NULL, "an absurd .bss size is rejected");
+}
+
+static void test_section_types(void) {
+  printf("original section types are kept (%s)\n", cfg->name);
+  ObjFile *o = obj_new(cfg->machine, "types.o");
+  ObjSection *t = obj_section(o, ".text", SEC_PROGBITS, SECF_ALLOC | SECF_EXEC, 4);
+  buf_zero(&t->data, 8);
+  ObjSection *x = obj_section_new(o, ".xnote", SEC_PROGBITS, SECF_ALLOC, 4);
+  buf_zero(&x->data, 8);
+  x->sh_type = 0x70000001;  // a target-specific section type
+  ObjSection *pa = obj_section_new(o, ".preinit_array", SEC_PROGBITS, SECF_ALLOC | SECF_WRITE, 8);
+  buf_zero(&pa->data, 8);
+  pa->sh_type = 16;  // SHT_PREINIT_ARRAY
+  ObjSection *ia = obj_section_new(o, ".init_array", SEC_INIT_ARRAY, SECF_ALLOC | SECF_WRITE, 8);
+  buf_zero(&ia->data, 8);  // sh_type 0: derived from the kind
+
+  size_t len;
+  uint8_t *d = write_file(o, "types.o", &len);
+  int xi = find_shdr_name(d, ".xnote"), pi = find_shdr_name(d, ".preinit_array");
+  check(xi > 0 && get_le(shdr_of(d, (uint32_t)xi) + 4, 4) == 0x70000001,
+        "writer: .xnote keeps sh_type 0x70000001");
+  check(pi > 0 && get_le(shdr_of(d, (uint32_t)pi) + 4, 4) == 16,
+        "writer: .preinit_array keeps SHT_PREINIT_ARRAY");
+  ObjFile *r = elf_read_object("types.o", d, len);
+  check(r != NULL, "elf_read_object accepts the object with these section types");
+  if (r) {
+    ObjSection *a = sec_named(r, ".xnote"), *b = sec_named(r, ".preinit_array"),
+               *c = sec_named(r, ".init_array");
+    check(a && a->sh_type == 0x70000001, "read back: .xnote sh_type 0x70000001 is kept");
+    check(b && b->sh_type == 16, "read back: .preinit_array sh_type 16 is kept");
+    check(c && c->kind == SEC_INIT_ARRAY && c->sh_type == 14,
+          "sh_type 0 is derived from the kind (SHT_INIT_ARRAY)");
+  }
+}
+
+static void test_st_other(void) {
+  printf("st_other is kept on read and written back (%s)\n", cfg->name);
+  ObjFile *o = obj_new(cfg->machine, "other.o");
+  ObjSection *t = obj_section(o, ".text", SEC_PROGBITS, SECF_ALLOC | SECF_EXEC, 4);
+  buf_zero(&t->data, 8);
+  ObjSymbol *a = obj_symbol(o, "variant_fn");
+  obj_define(a, t, 0, 4, ST_FUNC);
+  a->st_other = 0x80;  // a high bit (STO_AARCH64_VARIANT_PCS on aarch64), default visibility
+  ObjSymbol *b = obj_symbol(o, "hidden_fn");
+  obj_define(b, t, 4, 4, ST_FUNC);
+  b->vis = SV_HIDDEN;
+  ObjSymbol *c = obj_symbol(o, "prot_fn");
+  obj_define(c, t, 8, 4, ST_FUNC);
+  c->vis = SV_PROTECTED;
+  c->st_other = 0x80;  // the visibility in vis wins over the low bits of st_other
+
+  size_t len;
+  uint8_t *d = write_file(o, "other.o", &len);
+  ObjFile *r = elf_read_object("other.o", d, len);
+  check(r != NULL, "elf_read_object accepts the st_other object");
+  if (r) {
+    ObjSymbol *ra = find_sym(r, "variant_fn"), *rb = find_sym(r, "hidden_fn"),
+              *rc = find_sym(r, "prot_fn");
+    check(ra && ra->st_other == 0x80 && ra->vis == SV_DEFAULT, "read back: st_other 0x80 is kept");
+    check(rb && rb->st_other == SV_HIDDEN && rb->vis == SV_HIDDEN,
+          "read back: hidden symbol has st_other 2");
+    check(rc && rc->st_other == (0x80 | SV_PROTECTED) && rc->vis == SV_PROTECTED,
+          "read back: st_other 0x80 kept with visibility bits from vis");
+  }
+}
+
+static void test_common_and_large_flag(void) {
+  printf("LCOMMON and SHF_X86_64_LARGE (%s)\n", cfg->name);
+  ObjFile *o = obj_new(cfg->machine, "lcommon.o");
+  ObjSection *t = obj_section(o, ".text", SEC_PROGBITS, SECF_ALLOC | SECF_EXEC, 4);
+  buf_zero(&t->data, 8);
+  ObjSection *lb = obj_section_new(o, ".lbss", SEC_NOBITS, SECF_ALLOC | SECF_WRITE | 0x10000000, 8);
+  obj_sec_reserve_bss(lb, 8, 8);
+  ObjSymbol *c = obj_symbol(o, "big_common");
+  c->is_common = true;
+  c->value = 8;  // alignment
+  c->size = 16;
+  c->type = ST_OBJECT;
+
+  size_t len;
+  uint8_t *d = write_file(o, "lcommon.o", &len);
+  ObjFile *r = elf_read_object("lcommon.o", d, len);
+  check(r != NULL, "elf_read_object accepts the object");
+  if (r) {
+    ObjSection *rl = sec_named(r, ".lbss");
+    check(rl && (rl->flags & 0x10000000) && (rl->flags & SECF_WRITE),
+          "read back: SHF_X86_64_LARGE stays in the section flags");
+  }
+
+  // Mark big_common as SHN_X86_64_LCOMMON (0xff02) in the file.
+  check(patch_sym(d, "big_common", 1, 0xff02), "patch big_common to SHN_X86_64_LCOMMON");
+  ObjFile *l = elf_read_object("lcommon.o", d, len);
+  if (cfg->machine == EM_X86_64) {
+    ObjSymbol *s = l ? find_sym(l, "big_common") : NULL;
+    check(s && s->is_common && s->value == 8 && s->size == 16,
+          "x86_64: SHN_X86_64_LCOMMON is read as a common symbol");
+  } else {
+    check(l == NULL, "aarch64: SHN_X86_64_LCOMMON is not a valid section index");
+  }
+}
+
+static void test_reloc_skip(void) {
+  printf("relocations against file symbols and dropped sections (%s)\n", cfg->name);
+  uint32_t rtype = cfg->machine == EM_X86_64 ? R_X86_64_64 : R_AARCH64_ABS64;
+
+  // .comment defines cmt; an alloc .text and a non-alloc .debug_x relocate
+  // against it. The reader drops .comment: both relocations are skipped.
+  ObjFile *o = obj_new(cfg->machine, "skipcmt.o");
+  ObjSection *t = obj_section(o, ".text", SEC_PROGBITS, SECF_ALLOC | SECF_EXEC, 4);
+  buf_zero(&t->data, 8);
+  ObjSection *dbg = obj_section(o, ".debug_x", SEC_PROGBITS, 0, 1);
+  buf_zero(&dbg->data, 8);
+  ObjSection *cm = obj_section(o, ".comment", SEC_PROGBITS, 0, 1);
+  buf_write(&cm->data, "GCC: (test)", 12);
+  ObjSymbol *cmt = obj_symbol(o, "cmt_sym");
+  obj_define(cmt, cm, 0, 0, ST_OBJECT);
+  obj_reloc(t, 0, rtype, cmt, 0);
+  obj_reloc(dbg, 0, rtype, cmt, 0);
+  size_t len;
+  uint8_t *d = write_file(o, "skipcmt.o", &len);
+  ObjFile *r = elf_read_object("skipcmt.o", d, len);
+  check(r != NULL, "relocation against a symbol in .comment: the file is accepted");
+  check(r && nrelocs_named(r, ".text") == 0 && nrelocs_named(r, ".debug_x") == 0,
+        "the relocations against .comment symbols are dropped");
+
+  // A file symbol (STT_FILE, made by patching). An alloc relocation against
+  // it is an error; a non-alloc one is skipped.
+  ObjFile *f = obj_new(cfg->machine, "skipfile.o");
+  ObjSection *ft = obj_section(f, ".text", SEC_PROGBITS, SECF_ALLOC | SECF_EXEC, 4);
+  buf_zero(&ft->data, 8);
+  ObjSection *fdbg = obj_section(f, ".debug_x", SEC_PROGBITS, 0, 1);
+  buf_zero(&fdbg->data, 8);
+  ObjSymbol *fs = obj_symbol(f, "fsym");
+  obj_define(fs, ft, 0, 4, ST_FUNC);
+  obj_reloc(fdbg, 0, rtype, fs, 0);
+  d = write_file(f, "skipfile.o", &len);
+  check(patch_sym(d, "fsym", 0, (1 << 4) | 4), "patch fsym to STT_FILE");  // GLOBAL, FILE
+  r = elf_read_object("skipfile.o", d, len);
+  check(r != NULL && nrelocs_named(r, ".debug_x") == 0,
+        "a relocation in a non-alloc section against a file symbol is skipped");
+
+  obj_reloc(ft, 4, rtype, fs, 0);
+  d = write_file(f, "skipfile.o", &len);
+  check(patch_sym(d, "fsym", 0, (1 << 4) | 4), "patch fsym to STT_FILE (with a .text relocation)");
+  check(elf_read_object("skipfile.o", d, len) == NULL,
+        "an alloc relocation against a file symbol is still rejected");
+}
+
+static void test_groups(void) {
+  printf("COMDAT and other SHT_GROUP sections (%s)\n", cfg->name);
+  ObjFile *o = obj_new(cfg->machine, "grp.o");
+  ObjSection *t = obj_section(o, ".text.grp_a", SEC_PROGBITS, SECF_ALLOC | SECF_EXEC, 4);
+  buf_zero(&t->data, 8);
+  obj_define(obj_symbol(o, "grp_fn"), t, 0, 8, ST_FUNC);
+  t->comdat_sig = "grp_fn";
+
+  size_t len;
+  uint8_t *d = write_file(o, "grp.o", &len);
+  ObjFile *r = elf_read_object("grp.o", d, len);
+  check(r && sec_named(r, ".text.grp_a") && sec_named(r, ".text.grp_a")->comdat_sig &&
+            !strcmp(sec_named(r, ".text.grp_a")->comdat_sig, "grp_fn"),
+        "COMDAT member keeps its signature");
+
+  // Turn the group into a non-COMDAT group (flags 0): dropped, no failure.
+  d = write_file(o, "grp.o", &len);
+  int gi = find_shdr_type(d, 17);
+  check(gi >= 0, "the object has a SHT_GROUP section");
+  if (gi >= 0) {
+    put_le(d + get_le(shdr_of(d, (uint32_t)gi) + 24, 8), 0, 4);  // group flags word
+    r = elf_read_object("grp.o", d, len);
+    check(r != NULL && sec_named(r, ".text.grp_a") && !sec_named(r, ".text.grp_a")->comdat_sig,
+          "a non-COMDAT SHT_GROUP is dropped without failing the file");
+  }
+
+  // A malformed group (size not a multiple of 4) is still an error.
+  d = write_file(o, "grp.o", &len);
+  gi = find_shdr_type(d, 17);
+  put_le(shdr_of(d, (uint32_t)gi) + 32, 6, 8);  // sh_size
+  check(elf_read_object("grp.o", d, len) == NULL, "a malformed SHT_GROUP is rejected");
+}
+
+static void test_ar_offset_limit(void) {
+  printf("ar_write and offsets beyond 32 bits (%s)\n", cfg->name);
+  size_t la;
+  uint8_t *da = write_file(build_hand(false), "ar_lim_member.o", &la);
+  static uint8_t junk[16] = "not an ELF file";
+  // A 4 GiB member first: the object behind it starts beyond 2^32.
+  ArchiveMember mem[2] = {{"junk.bin", junk, (size_t)0x100000000ull}, {"lim.o", da, la}};
+  char *out = wpath("lim.a");
+  remove(out);
+  fflush(stdout);
+  pid_t pid = fork();
+  if (pid == 0) {
+    ar_write(out, mem, 2);  // must exit with an error
+    _exit(0);
+  }
+  int st = 0;
+  waitpid(pid, &st, 0);
+  check(WIFEXITED(st) && WEXITSTATUS(st) != 0 && access(out, F_OK) != 0,
+        "ar_write refuses offsets beyond UINT32_MAX and writes no archive");
+}
+
+static void test_writer_scale(void) {
+  printf("writer on a large object (%s)\n", cfg->name);
+  int n = 20000;  // sections; every other pair shares a COMDAT group
+  ObjFile *o = obj_new(cfg->machine, "many.o");
+  for (int i = 0; i < n; i++) {
+    ObjSection *s = obj_section_new(o, format(".text.f%d", i), SEC_PROGBITS,
+                                    SECF_ALLOC | SECF_EXEC, 4);
+    buf_zero(&s->data, 8);
+    obj_define(obj_symbol(o, format("f%d", i)), s, 0, 8, ST_FUNC);
+    s->comdat_sig = format("f%d", i & ~1);
+  }
+  clock_t t0 = clock();
+  size_t len;
+  uint8_t *d = write_file(o, "many.o", &len);
+  double secs_taken = (double)(clock() - t0) / CLOCKS_PER_SEC;
+  printf("        wrote %d sections in %.2f s of CPU\n", n, secs_taken);
+  ObjFile *r = elf_read_object("many.o", d, len);
+  int ncomdat = 0;
+  for (int i = 0; r && i < r->nsecs; i++)
+    if (r->secs[i]->comdat_sig)
+      ncomdat++;
+  check(r && r->nsecs == n && ncomdat == n, "round trip keeps all sections and COMDAT signatures");
+  // The quadratic writer took about 2 s here; the linear one well under 0.1 s.
+  check(secs_taken < 1.0, "writing 20000 sections and 10000 COMDAT groups takes under 1 s");
+}
+
+static void test_shared_machine(void) {
+  printf("elf_read_shared checks e_machine (%s)\n", cfg->name);
+  size_t len;
+  uint8_t *d = (uint8_t *)read_file_contents(sys_path(), &len);
+  if (!d) {
+    printf("  skip  %s not found\n", sys_path());
+    return;
+  }
+  put_le(d + 18, 3, 2);  // e_machine = EM_386: not one of ours
+  check(elf_read_shared(sys_path(), d, len) == NULL, "a shared object for another machine is rejected");
+}
+
 int main(int argc, char **argv) {
   cfg = &cfgs[0];
   if (argc > 1) {
@@ -542,6 +958,16 @@ int main(int argc, char **argv) {
   test_comdat();
   test_archives();
   test_shared();
+  test_ifunc_and_unique();
+  test_align_and_sizes();
+  test_section_types();
+  test_st_other();
+  test_common_and_large_flag();
+  test_reloc_skip();
+  test_groups();
+  test_ar_offset_limit();
+  test_writer_scale();
+  test_shared_machine();
   printf("%d passed, %d failed\n", npass, nfail);
   return nfail ? 1 : 0;
 }

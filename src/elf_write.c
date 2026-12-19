@@ -25,12 +25,16 @@ enum {
   W_STB_LOCAL = 0,
   W_STB_GLOBAL = 1,
   W_STB_WEAK = 2,
+  W_STB_GNU_UNIQUE = 10,
   W_STT_NOTYPE = 0,
   W_STT_OBJECT = 1,
   W_STT_FUNC = 2,
   W_STT_SECTION = 3,
   W_STT_FILE = 4,
   W_STT_TLS = 6,
+  W_STT_GNU_IFUNC = 10,
+  W_ELFOSABI_NONE = 0,
+  W_ELFOSABI_GNU = 3,  // set when IFUNC or UNIQUE symbols are present, as gas does
   W_EHDR_SIZE = 64,
   W_SHDR_SIZE = 64,
   W_SYM_SIZE = 24,
@@ -59,6 +63,7 @@ static uint8_t sym_bind(SymBind b) {
   case SB_LOCAL: return W_STB_LOCAL;
   case SB_GLOBAL: return W_STB_GLOBAL;
   case SB_WEAK: return W_STB_WEAK;
+  case SB_GNU_UNIQUE: return W_STB_GNU_UNIQUE;
   }
   unreachable();
 }
@@ -71,6 +76,7 @@ static uint8_t sym_type(SymType t) {
   case ST_SECTION: return W_STT_SECTION;
   case ST_FILE: return W_STT_FILE;
   case ST_TLS: return W_STT_TLS;
+  case ST_GNU_IFUNC: return W_STT_GNU_IFUNC;
   }
   unreachable();
 }
@@ -114,12 +120,42 @@ static void put_shdr(ByteBuf *b, uint32_t name, uint32_t type, uint64_t flags,
   buf_u64(b, entsize);
 }
 
-// Index of s in secs[0..n), or -1.
-static int find_sec(ObjSection **secs, int n, ObjSection *s) {
-  for (int i = 0; i < n; i++)
-    if (secs[i] == s)
-      return i;
-  return -1;
+// Maps each section to its position in secs[]. A linear search per symbol
+// made large objects quadratic, so this is an open-addressing table keyed by
+// the section pointer.
+typedef struct {
+  ObjSection **keys;
+  int *pos;
+  size_t mask;
+} SecPos;
+
+static size_t secpos_slot(SecPos *m, ObjSection *s) {
+  size_t k = ((uintptr_t)s >> 4) * 0x9E3779B1u & m->mask;
+  while (m->keys[k] && m->keys[k] != s)
+    k = (k + 1) & m->mask;
+  return k;
+}
+
+static void secpos_init(SecPos *m, ObjSection **secs, int n) {
+  size_t cap = 16;
+  while (cap < 2 * (size_t)n + 2)
+    cap *= 2;
+  m->keys = xcalloc(cap, sizeof(ObjSection *));
+  m->pos = xcalloc(cap, sizeof(int));
+  m->mask = cap - 1;
+  for (int i = 0; i < n; i++) {
+    size_t k = secpos_slot(m, secs[i]);
+    m->keys[k] = secs[i];
+    m->pos[k] = i;
+  }
+}
+
+// Position of s in secs[], or -1 if s is not one of them (or is NULL).
+static int secpos_get(SecPos *m, ObjSection *s) {
+  if (!s)
+    return -1;
+  size_t k = secpos_slot(m, s);
+  return m->keys[k] ? m->pos[k] : -1;
 }
 
 // Writes the finished file to path ("-" = stdout) through a temporary file
@@ -168,24 +204,32 @@ void elf_write_object(ObjFile *o, char *path) {
     if (strcmp(o->secs[i]->name, ".note.GNU-stack"))
       secs[nsecs++] = o->secs[i];
 
-  // COMDAT groups: sections whose comdat_sig is set
-  // are grouped by signature, one SHT_GROUP section per distinct signature.
+  SecPos spos;
+  secpos_init(&spos, secs, nsecs);
+
+  // COMDAT groups: sections whose comdat_sig is set are grouped by signature,
+  // one SHT_GROUP section per distinct signature (numbered in order of first
+  // use). secgroup[i] is the group of secs[i], or -1.
   char **sigs = NULL;
   int nsigs = 0, cap_sigs = 0;
+  HashMap sigmap = {0};  // signature -> group number + 1
+  int *secgroup = xcalloc(nsecs + 1, sizeof(int));
   for (int i = 0; i < nsecs; i++) {
     char *sig = secs[i]->comdat_sig;
+    secgroup[i] = -1;
     if (!sig)
       continue;
-    int k = 0;
-    while (k < nsigs && strcmp(sigs[k], sig))
-      k++;
-    if (k == nsigs) {
+    uintptr_t g = (uintptr_t)hashmap_get(&sigmap, sig);
+    if (!g) {
       if (nsigs == cap_sigs) {
         cap_sigs = cap_sigs ? cap_sigs * 2 : 4;
         sigs = realloc(sigs, sizeof(char *) * cap_sigs);
       }
       sigs[nsigs++] = sig;
+      g = (uintptr_t)nsigs;
+      hashmap_put(&sigmap, sig, (void *)g);
     }
+    secgroup[i] = (int)g - 1;
   }
 
   // 2. Section header indices: null, groups, object sections, relocation
@@ -239,7 +283,7 @@ void elf_write_object(ObjFile *o, char *path) {
   for (int i = 0; i < nall; i++) {
     ObjSymbol *s = all[i];
     if (s->type == ST_SECTION) {
-      int k = s->sec ? find_sec(secs, nsecs, s->sec) : -1;
+      int k = secpos_get(&spos, s->sec);
       if (k < 0)
         error("internal error: section symbol '%s' names a section not in %s", s->name ? s->name : "", o->name);
       s->index = 2 + k;
@@ -284,7 +328,7 @@ void elf_write_object(ObjFile *o, char *path) {
   // object. Relocations against a FILE symbol are rejected here.
   for (int i = 0; i < nemit; i++) {
     ObjSymbol *s = emit[i];
-    if (s->sec && !s->is_abs && !s->is_common && find_sec(secs, nsecs, s->sec) < 0)
+    if (s->sec && !s->is_abs && !s->is_common && secpos_get(&spos, s->sec) < 0)
       error("internal error: symbol '%s' is in a section that is not part of %s",
             s->name, o->name);
   }
@@ -295,6 +339,13 @@ void elf_write_object(ObjFile *o, char *path) {
         error("internal error: relocation in %s refers to a file symbol or a symbol outside the object",
               o->name);
     }
+
+  // GNU-only symbol kinds need ELFOSABI_GNU for tools (readelf, objdump) to
+  // name them; plain objects keep ELFOSABI_NONE.
+  bool gnu_abi = false;
+  for (int i = 0; i < nemit; i++)
+    if (emit[i]->type == ST_GNU_IFUNC || emit[i]->bind == SB_GNU_UNIQUE)
+      gnu_abi = true;
 
   // 4. String table for symbol names. The file symbol comes first.
   HashMap strmap = {0};
@@ -320,37 +371,43 @@ void elf_write_object(ObjFile *o, char *path) {
     } else if (s->is_common) {
       shndx = W_SHN_COMMON;  // value holds the alignment
     } else if (s->sec) {
-      int k = find_sec(secs, nsecs, s->sec);
-      shndx = secs[k]->index;
+      shndx = secs[secpos_get(&spos, s->sec)]->index;
     } else {
       shndx = 0;  // undefined
       value = 0;
       size = 0;
     }
-    put_sym(&symtab, name_off[i], (sym_bind(s->bind) << 4) | sym_type(s->type),
-            (uint8_t)s->vis, shndx, value, size);
+    // st_other: the visibility (authoritative in s->vis) plus any other bits
+    // kept from the file (e.g. STO_AARCH64_VARIANT_PCS).
+    uint8_t other = (uint8_t)((s->st_other & ~3u) | ((unsigned)s->vis & 3u));
+    put_sym(&symtab, name_off[i], (sym_bind(s->bind) << 4) | sym_type(s->type), other, shndx,
+            value, size);
   }
   if (symtab.len != (size_t)next * W_SYM_SIZE)
     error("internal error: symbol count mismatch in %s", o->name);
 
   // COMDAT group contents: flags word, then the member section indices. The
   // signature symbol is the one that names the group in .symtab.
+  // The signature symbol is the chosen symbol of that name, else the first
+  // emitted symbol with that name.
+  HashMap byname = {0};
+  for (int i = 0; i < nemit; i++)
+    if (emit[i]->name && !hashmap_get(&byname, emit[i]->name))
+      hashmap_put(&byname, emit[i]->name, emit[i]);
   ByteBuf *gdata = xcalloc(nsigs + 1, sizeof(ByteBuf));
   uint32_t *gsym = xcalloc(nsigs + 1, sizeof(uint32_t));
   for (int g = 0; g < nsigs; g++) {
     ObjSymbol *sig = hashmap_get(&chosen, sigs[g]);
     if (!sig)
-      for (int i = 0; i < nemit && !sig; i++)
-        if (!strcmp(emit[i]->name ? emit[i]->name : "", sigs[g]))
-          sig = emit[i];
+      sig = hashmap_get(&byname, sigs[g]);
     if (!sig)
       error("%s: COMDAT group signature '%s' has no symbol", o->name, sigs[g]);
     gsym[g] = sig->index;
     buf_u32(&gdata[g], W_GRP_COMDAT);
-    for (int i = 0; i < nsecs; i++)
-      if (secs[i]->comdat_sig && !strcmp(secs[i]->comdat_sig, sigs[g]))
-        buf_u32(&gdata[g], secs[i]->index);
   }
+  for (int i = 0; i < nsecs; i++)
+    if (secgroup[i] >= 0)
+      buf_u32(&gdata[secgroup[i]], secs[i]->index);
 
   // 6. Section names.
   HashMap shmap = {0};
@@ -393,8 +450,9 @@ void elf_write_object(ObjFile *o, char *path) {
       buf_write(&out, s->data.data, s->data.len);
     // COMDAT members carry SHF_GROUP, as GNU ld and bfd expect.
     uint64_t flags = s->flags | (s->comdat_sig ? W_SHF_GROUP : 0);
-    put_shdr(&sh, sec_name[i], shdr_type(s->kind), flags, off, obj_sec_size(s),
-             0, 0, align, s->entsize);
+    // A section read from a file keeps its original sh_type.
+    uint32_t type = s->sh_type ? s->sh_type : shdr_type(s->kind);
+    put_shdr(&sh, sec_name[i], type, flags, off, obj_sec_size(s), 0, 0, align, s->entsize);
   }
   for (int i = 0; i < nsecs; i++) {
     ObjSection *s = secs[i];
@@ -443,6 +501,7 @@ void elf_write_object(ObjFile *o, char *path) {
   h[4] = 2;  // ELFCLASS64
   h[5] = 1;  // ELFDATA2LSB
   h[6] = 1;  // EV_CURRENT
+  h[7] = gnu_abi ? W_ELFOSABI_GNU : W_ELFOSABI_NONE;
   put_le(h + 16, W_ET_REL, 2);
   put_le(h + 18, o->machine, 2);
   put_le(h + 20, 1, 4);      // e_version

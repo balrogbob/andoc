@@ -15,6 +15,7 @@ static void define_from_tokens(Token *t);
 static Token *pp_run_mode(Token *tok, bool directives);
 static Token *pp_run_for_arg(Token *tok);
 static void emit(Token **cur, Token *t);
+static Token *directive(Token *hash, Token **cur);
 
 // Defined in tokenize.c (not part of andoc.h): tokenizes text that is not an
 // input file, e.g. pasted or stringized text.
@@ -109,44 +110,112 @@ static char *special_names[] = {
 // Hidesets: sets of macro names that must not be expanded again.
 //
 
+// Macro names are interned: each spelling has one canonical char *, so a
+// hideset is a sorted array of those pointers. Hidesets are immutable and
+// shared; union and intersection are linear merges, and an empty set is NULL.
+// (The earlier linked-list version was quadratic per operation.)
 struct Hideset {
-  Hideset *next;
-  char *name;
-  int len;
+  int n;
+  char **names;   // interned, sorted by address
 };
 
-static bool hs_contains(Hideset *hs, char *name, int len) {
-  for (; hs; hs = hs->next)
-    if (hs->len == len && !memcmp(hs->name, name, len))
+static HashMap interned;   // spelling -> canonical char *
+
+static char *intern(char *s, int len) {
+  char *c = hashmap_get2(&interned, s, len);
+  if (!c) {
+    c = xstrndup(s, len);
+    hashmap_put2(&interned, c, len, c);
+  }
+  return c;
+}
+
+static bool addr_less(char *a, char *b) {
+  return (uintptr_t)a < (uintptr_t)b;
+}
+
+// Whether the interned name is in hs (binary search).
+static bool hs_contains(Hideset *hs, char *name) {
+  if (!hs)
+    return false;
+  int lo = 0, hi = hs->n;
+  while (lo < hi) {
+    int mid = lo + (hi - lo) / 2;
+    if (hs->names[mid] == name)
       return true;
+    if (addr_less(hs->names[mid], name))
+      lo = mid + 1;
+    else
+      hi = mid;
+  }
   return false;
 }
 
-static Hideset *hs_new(char *name, int len, Hideset *next) {
+static Hideset *hs_single(char *name) {
   Hideset *h = xcalloc(1, sizeof(Hideset));
-  h->name = name;
-  h->len = len;
-  h->next = next;
+  h->n = 1;
+  h->names = xcalloc(1, sizeof(char *));
+  h->names[0] = name;
   return h;
 }
 
 static Hideset *hs_union(Hideset *a, Hideset *b) {
-  Hideset *r = NULL;
-  for (Hideset *h = a; h; h = h->next)
-    if (!hs_contains(r, h->name, h->len))
-      r = hs_new(h->name, h->len, r);
-  for (Hideset *h = b; h; h = h->next)
-    if (!hs_contains(r, h->name, h->len))
-      r = hs_new(h->name, h->len, r);
-  return r;
+  if (!a)
+    return b;
+  if (!b || a == b)
+    return a;
+  char **v = xcalloc(a->n + b->n, sizeof(char *));
+  int i = 0, j = 0, n = 0;
+  while (i < a->n || j < b->n) {
+    if (j == b->n)
+      v[n++] = a->names[i++];
+    else if (i == a->n)
+      v[n++] = b->names[j++];
+    else if (a->names[i] == b->names[j]) {
+      v[n++] = a->names[i++];
+      j++;
+    } else if (addr_less(a->names[i], b->names[j]))
+      v[n++] = a->names[i++];
+    else
+      v[n++] = b->names[j++];
+  }
+  if (n == a->n)
+    return a;
+  if (n == b->n)
+    return b;
+  Hideset *h = xcalloc(1, sizeof(Hideset));
+  h->n = n;
+  h->names = v;
+  return h;
 }
 
 static Hideset *hs_intersection(Hideset *a, Hideset *b) {
-  Hideset *r = NULL;
-  for (Hideset *h = a; h; h = h->next)
-    if (hs_contains(b, h->name, h->len))
-      r = hs_new(h->name, h->len, r);
-  return r;
+  if (!a || !b)
+    return NULL;
+  if (a == b)
+    return a;
+  int cap = MIN(a->n, b->n);
+  char **v = xcalloc(cap + 1, sizeof(char *));
+  int i = 0, j = 0, n = 0;
+  while (i < a->n && j < b->n) {
+    if (a->names[i] == b->names[j]) {
+      v[n++] = a->names[i++];
+      j++;
+    } else if (addr_less(a->names[i], b->names[j]))
+      i++;
+    else
+      j++;
+  }
+  if (n == 0)
+    return NULL;
+  if (n == a->n)
+    return a;
+  if (n == b->n)
+    return b;
+  Hideset *h = xcalloc(1, sizeof(Hideset));
+  h->n = n;
+  h->names = v;
+  return h;
 }
 
 //
@@ -158,11 +227,20 @@ static Hideset *hs_intersection(Hideset *a, Hideset *b) {
 // #line changes apply to tokens read after the directive.
 static void bake(Token *tok) {
   File *f = tok->file;
-  if (!f)
+  // Replacement tokens were positioned at their invocation already.
+  if (!f || tok->origin)
     return;
   tok->line_no = tok->line_no - tok->line_delta + f->line_delta;
   tok->line_delta = f->line_delta;
   tok->filename = f->display_name;
+}
+
+// The file a token was written in at the point of use: for a token from a
+// macro expansion, the file of the outermost invocation (through origin).
+static File *use_file(Token *tok) {
+  while (tok->origin)
+    tok = tok->origin;
+  return tok->file;
 }
 
 static Token *copy_token(Token *tok) {
@@ -412,13 +490,48 @@ static char *find_include(char *name, bool quote, bool next, Token *tok, int *fo
 // read again once X is defined.
 //
 
+// Whether t is on the directive line that t's predecessor starts (not at a new line).
+static bool same_line(Token *t) {
+  return t->kind != TK_EOF && !t->at_bol;
+}
+
+// The macro X of an opening guard line: `#ifndef X`, or `#if !defined X` /
+// `#if !defined(X)`, with nothing else on the line. name is the directive name.
+static char *guard_name(Token *name) {
+  Token *x = name->next;
+  if (equal(name, "ifndef")) {
+    if (!same_line(x) || (x->kind != TK_IDENT && x->kind != TK_KEYWORD))
+      return NULL;
+    return xstrndup(x->loc, x->len);
+  }
+  if (!equal(name, "if") || !same_line(x) || !equal(x, "!"))
+    return NULL;
+  x = x->next;
+  if (!same_line(x) || !equal(x, "defined"))
+    return NULL;
+  x = x->next;
+  bool paren = same_line(x) && equal(x, "(");
+  if (paren)
+    x = x->next;
+  if (!same_line(x) || (x->kind != TK_IDENT && x->kind != TK_KEYWORD))
+    return NULL;
+  char *guard = xstrndup(x->loc, x->len);
+  x = x->next;
+  if (paren) {
+    if (!same_line(x) || !equal(x, ")"))
+      return NULL;
+    x = x->next;
+  }
+  return same_line(x) ? NULL : guard;
+}
+
 static char *detect_include_guard(Token *tok) {
   if (!tok->at_bol || !equal(tok, "#") || tok->next->kind == TK_EOF)
     return NULL;
   Token *name = tok->next;
-  if (!equal(name, "ifndef") || name->next->kind != TK_IDENT)
+  char *guard = guard_name(name);
+  if (!guard)
     return NULL;
-  char *guard = xstrndup(name->next->loc, name->next->len);
   int depth = 0;
   for (Token *x = tok; x->kind != TK_EOF; x = x->next) {
     if (!(x->at_bol && equal(x, "#")) || x->next->kind == TK_EOF || x->next->at_bol)
@@ -446,6 +559,8 @@ static char *detect_include_guard(Token *tok) {
 // included file's tokens followed by `rest` (its EOF is dropped), or `rest`
 // itself when the file is skipped (#pragma once, include guard).
 static Token *include_file(Token *hash, char *path, int dir, Token *rest, bool import) {
+  if (file_depth(hash->file) >= 200)
+    error_tok(hash, "#include nested too deeply");
   char *key = real_key(path);
   if (hashmap_get(&once_files, key))
     return rest;
@@ -541,26 +656,41 @@ static bool is_quoted(Token *t) {
 }
 
 // The # operator: a string literal holding the spelling of the argument.
+// Stringizes the tokens in toks (NULL entries, the placemarkers, are skipped).
 static Token *stringize(Token *origin, Vec *toks) {
   ByteBuf b = {0};
   buf_u8(&b, '"');
+  bool first = true;
   for (int i = 0; i < toks->n; i++) {
     Token *t = toks->v[i];
-    if (i > 0 && (t->has_space || t->at_bol))
+    if (!t)
+      continue;
+    if (!first && (t->has_space || t->at_bol))
       buf_u8(&b, ' ');
+    first = false;
     bool quoted = is_quoted(t);
     for (int k = 0; k < t->len; k++) {
       char c = t->loc[k];
-      if (quoted && (c == '"' || c == '\\'))
+      // A quote inside a literal or a stray quote is escaped; a backslash only in a literal.
+      if ((quoted && (c == '"' || c == '\\')) || c == '"')
         buf_u8(&b, '\\');
       buf_u8(&b, c);
     }
+  }
+  // Like GCC: the result cannot end in an odd number of backslashes (a lone
+  // backslash argument); the last one is dropped with a warning. b.data[0] is the quote.
+  size_t nb = 0;
+  while (nb + 1 < b.len && b.data[b.len - 1 - nb] == '\\')
+    nb++;
+  if (nb % 2) {
+    b.len--;
+    warn_tok(origin, "invalid string literal, ignoring final '\\'");
   }
   buf_u8(&b, '"');
   buf_u8(&b, 0);
   Token *t = scratch_tokens(origin, (char *)b.data);
   if (t->kind != TK_STR)
-    error_tok(origin, "internal error: stringize produced a non-string");
+    error_tok(origin, "invalid string literal produced by '#'");
   t->next = NULL;
   return t;
 }
@@ -589,6 +719,23 @@ static int param_index(Macro *m, Token *t) {
   return -1;
 }
 
+// Once an argument has been fully expanded, its tokens are rescanned in the
+// body of the macro, where none of the macros they were expanded inside is in
+// progress any more (GCC and Clang agree on this). An identifier that named a
+// macro which was disabled when it was read stays painted: its hideset is
+// just its own name. Every other token loses its hideset, so that a later
+// invocation (e.g. a g whose '(' is now literal) is not blocked by macros
+// that were only in progress during the argument's own expansion.
+static void forget_hidesets(Token *t) {
+  char *name = NULL;
+  if (t->kind == TK_IDENT || t->kind == TK_KEYWORD)
+    name = hashmap_get2(&interned, t->loc, t->len);
+  if (name && hs_contains(t->hideset, name))
+    t->hideset = hs_single(name);
+  else
+    t->hideset = NULL;
+}
+
 // Fully expands an argument (once), in its own preprocessing context.
 static void ensure_expanded(Arg *a) {
   if (a->has_exp)
@@ -604,8 +751,10 @@ static void ensure_expanded(Arg *a) {
   }
   cur->next = make_eof(a->raw.v[a->raw.n - 1]);
   Token *res = pp_run_for_arg(head.next);
-  for (Token *t = res; t->kind != TK_EOF; t = t->next)
+  for (Token *t = res; t->kind != TK_EOF; t = t->next) {
+    forget_hidesets(t);
     vec_push(&a->exp, t);
+  }
 }
 
 // Pushes a copy of each token of the argument (raw or expanded), or a
@@ -622,34 +771,75 @@ static void push_arg(Vec *out, Arg *a, bool raw) {
     vec_push(out, copy_token(src->v[k]));
 }
 
-static void subst_range(Macro *m, Token **body, int n, Arg *args, Vec *out);
+// C23 __VA_OPT__(content) of a variadic macro: the content is kept only when
+// the variadic argument has tokens. is_va_opt_at tests body[i] (and the '(').
+static bool is_va_opt_at(Macro *m, int i) {
+  return m->is_variadic && i + 1 < m->nbody && equal(m->body[i], "__VA_OPT__") &&
+         equal(m->body[i + 1], "(");
+}
 
-// Builds the replacement list of macro m for the invocation with arguments
-// `args` (NULL for an object-like macro). The result is in `out`.
-static void subst_range(Macro *m, Token **body, int n, Arg *args, Vec *out) {
-  for (int i = 0; i < n; i++) {
+// Index of the ')' closing the '(' at body[open].
+static int va_opt_close(Macro *m, int open) {
+  int depth = 0;
+  for (int j = open; j < m->nbody; j++) {
+    if (equal(m->body[j], "("))
+      depth++;
+    else if (equal(m->body[j], ")") && --depth == 0)
+      return j;
+  }
+  error_tok(m->body[open - 1], "unterminated __VA_OPT__");
+}
+
+static bool va_opt_active(Macro *m, Arg *args) {
+  return args && args[m->nparams - 1].raw.n > 0;
+}
+
+static void subst_range(Macro *m, int lo, int hi, Arg *args, Vec *out, bool raw_all);
+
+// Appends the replacement of body[lo..hi) of macro m to out. NULL entries of
+// out are placemarkers. Adjacency of parameters to ## is checked against the
+// whole body. raw_all: parameters are inserted as written (used for the
+// operand of ## and for the content of #__VA_OPT__).
+static void subst_range(Macro *m, int lo, int hi, Arg *args, Vec *out, bool raw_all) {
+  Token **body = m->body;
+  for (int i = lo; i < hi; i++) {
     Token *t = body[i];
 
-    // __VA_OPT__(...): kept only when the variadic argument has tokens.
-    if (m->is_variadic && equal(t, "__VA_OPT__") && i + 1 < n && equal(body[i + 1], "(")) {
-      int depth = 0, j = i + 1;
-      for (; j < n; j++) {
-        if (equal(body[j], "("))
-          depth++;
-        else if (equal(body[j], ")") && --depth == 0)
-          break;
+    // #__VA_OPT__(...): the content, unexpanded, stringized (empty when inactive).
+    if (m->is_func && equal(t, "#") && is_va_opt_at(m, i + 1)) {
+      int open = i + 2;
+      int close = va_opt_close(m, open);
+      Vec content = {0};
+      if (va_opt_active(m, args))
+        subst_range(m, open + 1, close, args, &content, true);
+      vec_push(out, stringize(t, &content));
+      i = close;
+      continue;
+    }
+
+    // __VA_OPT__(...) on its own. If it is the left operand of ## and inactive,
+    // it is a placemarker so that the ## pastes with what follows.
+    if (is_va_opt_at(m, i)) {
+      int open = i + 1;
+      int close = va_opt_close(m, open);
+      bool paste_after = close + 1 < m->nbody && equal(body[close + 1], "##");
+      int before = out->n;
+      if (va_opt_active(m, args)) {
+        subst_range(m, open + 1, close, args, out, raw_all);
+        // The group's first token takes the spacing of __VA_OPT__ itself
+        // (as in GCC: "a __VA_OPT__(- x)" stringizes as "a - x").
+        if (out->n > before && out->v[before])
+          out->v[before]->has_space = t->has_space;
       }
-      if (j >= n)
-        error_tok(t, "unterminated __VA_OPT__");
-      if (args && args[m->nparams - 1].raw.n > 0)
-        subst_range(m, body + i + 2, j - i - 2, args, out);
-      i = j;
+      if (paste_after && out->n == before)
+        vec_push(out, NULL);
+      i = close;
       continue;
     }
 
     // # parameter: stringize the raw argument.
     if (m->is_func && equal(t, "#")) {
-      int pi = i + 1 < n ? param_index(m, body[i + 1]) : -1;
+      int pi = i + 1 < hi ? param_index(m, body[i + 1]) : -1;
       if (pi < 0)
         error_tok(t, "'#' is not followed by a macro parameter");
       vec_push(out, stringize(t, &args[pi].raw));
@@ -657,32 +847,44 @@ static void subst_range(Macro *m, Token **body, int n, Arg *args, Vec *out) {
       continue;
     }
 
-    // ## : paste the previous output token with the next operand.
+    // ## : paste the last token of out with the operand that follows (a
+    // parameter, a __VA_OPT__ group or a token; a placemarker on either side
+    // makes the paste a no-op).
     if (equal(t, "##")) {
-      if (out->n == 0 || i + 1 >= n)
+      if (out->n == 0 || i + 1 >= hi)
         error_tok(t, "'##' cannot appear at either end of a macro expansion");
-      Token *rt = body[i + 1];
-      int pi = param_index(m, rt);
-      i++;
+      int next = i + 1;
+      int pi = param_index(m, body[next]);
 
       // GNU ", ## __VA_ARGS__": drop the comma when the variadic argument is
       // empty; otherwise insert the arguments without pasting.
       if (pi >= 0 && m->is_variadic && pi == m->nparams - 1 && out->v[out->n - 1] &&
           equal(out->v[out->n - 1], ",")) {
-        if (args[pi].raw.n == 0) {
+        if (args[pi].raw.n == 0)
           out->n--;
-        } else {
+        else
           for (int k = 0; k < args[pi].raw.n; k++)
             vec_push(out, copy_token(args[pi].raw.v[k]));
-        }
+        i = next;
         continue;
       }
 
       Vec rhs = {0};
-      if (pi >= 0)
-        push_arg(&rhs, &args[pi], true);
-      else
-        vec_push(&rhs, copy_token(rt));
+      if (is_va_opt_at(m, next)) {
+        int open = next + 1;
+        int close = va_opt_close(m, open);
+        if (va_opt_active(m, args))
+          subst_range(m, open + 1, close, args, &rhs, true);
+        if (rhs.n == 0)
+          vec_push(&rhs, NULL);
+        i = close;
+      } else {
+        if (pi >= 0)
+          push_arg(&rhs, &args[pi], true);
+        else
+          vec_push(&rhs, copy_token(body[next]));
+        i = next;
+      }
 
       Token *lhs = out->v[out->n - 1];
       Token *first = rhs.v[0];
@@ -698,7 +900,8 @@ static void subst_range(Macro *m, Token **body, int n, Arg *args, Vec *out) {
     // Parameter: raw when next to ##, otherwise fully expanded.
     int pi = param_index(m, t);
     if (pi >= 0) {
-      bool raw = (i > 0 && equal(body[i - 1], "##")) || (i + 1 < n && equal(body[i + 1], "##"));
+      bool raw = raw_all || (i > 0 && equal(body[i - 1], "##")) ||
+                 (i + 1 < m->nbody && equal(body[i + 1], "##"));
       push_arg(out, &args[pi], raw);
       continue;
     }
@@ -721,6 +924,16 @@ static Arg *collect_args(Token *name, Macro *m, Token *lp, Token **rp_out) {
     bake(t);
     if (t->kind == TK_EOF)
       error_tok(name, "unterminated argument list invoking macro \"%.*s\"", name->len, name->loc);
+    // A directive line inside the arguments is processed now, as GCC and Clang
+    // do (a '#' produced by a macro expansion has a hideset and is not one).
+    if (t->at_bol && !t->hideset && equal(t, "#")) {
+      Token sink = {0};
+      Token *sc = &sink;
+      t = directive(t, &sc);
+      for (Token *x = sink.next; x && x->kind != TK_EOF; x = x->next)
+        vec_push(&cur.raw, x);   // tokens from a #pragma in the arguments
+      continue;
+    }
     if (depth == 0 && equal(t, ")"))
       break;
     // Commas separate arguments, except that the variadic argument keeps them.
@@ -805,7 +1018,7 @@ static Token *expand_dynamic(Macro *m, Token *tok) {
     text = format("%d", counter++);
     break;
   case DYN_INCLUDE_LEVEL:
-    text = format("%d", file_depth(tok->file));
+    text = format("%d", file_depth(use_file(tok)));
     break;
   case DYN_DATE:
   case DYN_TIME:
@@ -813,12 +1026,16 @@ static Token *expand_dynamic(Macro *m, Token *tok) {
     time_t now;
     struct tm *tm;
     char buf[64];
-    if (m->dyn == DYN_TIMESTAMP) {
+    // SOURCE_DATE_EPOCH (reproducible builds) overrides the clock; for
+    // __TIMESTAMP__ the fallback is the modification time of the file.
+    char *epoch = getenv("SOURCE_DATE_EPOCH");
+    if (epoch) {
+      now = (time_t)strtoll(epoch, NULL, 10);
+    } else if (m->dyn == DYN_TIMESTAMP) {
       struct stat st;
-      now = stat(tok->file->name, &st) == 0 ? st.st_mtime : 0;
+      now = stat(use_file(tok)->name, &st) == 0 ? st.st_mtime : 0;
     } else {
-      char *epoch = getenv("SOURCE_DATE_EPOCH");
-      now = epoch ? (time_t)strtoll(epoch, NULL, 10) : time(NULL);
+      now = time(NULL);
     }
     tm = gmtime(&now);
     if (m->dyn == DYN_DATE)
@@ -847,10 +1064,10 @@ static Token *expand_dynamic(Macro *m, Token *tok) {
 // first token of the replacement (which is spliced in front of the rest of
 // the stream) and true is returned.
 static bool expand_macro(Token **rest, Token *tok) {
-  if (hs_contains(tok->hideset, tok->loc, tok->len))
-    return false;
   Macro *m = find_macro(tok);
   if (!m)
+    return false;
+  if (hs_contains(tok->hideset, m->name))
     return false;
   if (m->dyn != DYN_NONE) {
     *rest = expand_dynamic(m, tok);
@@ -868,14 +1085,14 @@ static bool expand_macro(Token **rest, Token *tok) {
     args = collect_args(tok, m, lp, &rp);
     after = rp->next;
     // Prosser: HS = (HS(name) & HS(')')) + name
-    hs = hs_union(hs_intersection(tok->hideset, rp->hideset), hs_new(tok->loc, tok->len, NULL));
+    hs = hs_union(hs_intersection(tok->hideset, rp->hideset), hs_single(m->name));
   } else {
     after = tok->next;
-    hs = hs_union(tok->hideset, hs_new(tok->loc, tok->len, NULL));
+    hs = hs_union(tok->hideset, hs_single(m->name));
   }
 
   Vec out = {0};
-  subst_range(m, m->body, m->nbody, args, &out);
+  subst_range(m, 0, m->nbody, args, &out, false);
 
   Token head = {0};
   Token *cur = &head;
@@ -885,8 +1102,11 @@ static bool expand_macro(Token **rest, Token *tok) {
       continue;
     t->hideset = hs_union(t->hideset, hs);
     t->at_bol = false;
-    // Replacement tokens report the position of the invocation (so that
-    // __LINE__ inside a macro body gives the line where the macro is used).
+    // Replacement tokens take the invocation's position (so that __LINE__ and
+    // __FILE__ in a macro body, even one defined in a header, give the place
+    // where the macro is used). Their `file` stays the definition's, which
+    // matches their `loc`; `origin` leads back to the invocation's file.
+    t->origin = tok;
     t->line_no = tok->line_no;
     t->line_delta = tok->line_delta;
     t->filename = tok->filename;
@@ -956,8 +1176,12 @@ static PVal ex_primary(bool ev) {
     if (t->ty->kind == TY_FLOAT || t->ty->kind == TY_DOUBLE || t->ty->kind == TY_LDOUBLE)
       error_tok(t, "floating constant in preprocessor expression");
     ex_pos++;
+    // In #if every integer is intmax_t, or uintmax_t when it has a 'u' suffix
+    // or does not fit in intmax_t (6.10.1). Unsigned types from hex/octal
+    // constants that fit in intmax_t are therefore signed here.
+    bool has_u = memchr(t->loc, 'u', t->len) || memchr(t->loc, 'U', t->len);
     r.v = t->val;
-    r.uns = t->ty->is_unsigned;
+    r.uns = t->ty->is_unsigned && (has_u || t->val < 0);
     return r;
   }
   if (t->kind == TK_KEYWORD) {
@@ -1043,12 +1267,17 @@ static PVal ex_apply(Token *op, PVal a, PVal b, bool ev) {
   } else if (equal(op, "^")) {
     r.v = (int64_t)(x ^ y);
     r.uns = uns;
-  } else if (equal(op, "<<")) {
+  } else if (equal(op, "<<") || equal(op, ">>")) {
+    // A negative (signed) count shifts the other way, as GCC does.
+    bool left = equal(op, "<<");
+    if (!b.uns && b.v < 0) {
+      left = !left;
+      y = 0 - y;
+    }
     r.uns = a.uns;
-    r.v = y >= 64 ? 0 : (int64_t)(x << y);
-  } else if (equal(op, ">>")) {
-    r.uns = a.uns;
-    if (a.uns)
+    if (left)
+      r.v = y >= 64 ? 0 : (int64_t)(x << y);
+    else if (a.uns)
       r.v = y >= 64 ? 0 : (int64_t)(x >> y);
     else
       r.v = y >= 64 ? (a.v < 0 ? -1 : 0) : a.v >> y;
@@ -1203,7 +1432,9 @@ static Token *if_operator(Token *tok, Token **next) {
     if (!equal(tok->next, "("))
       error_tok(tok->next, "expected '(' after __has_include");
     // The operand may come from a macro: copy the tokens up to the ')' and
-    // expand them, then read the header name.
+    // expand them, then read the header name. As for #include, a <...> operand
+    // is not expanded: its name is built from the raw tokens.
+    bool expand = !(tok->next->next->kind == TK_STR || equal(tok->next->next, "<"));
     Token head = {0};
     Token *cur = &head;
     Token *t = tok->next->next;
@@ -1219,7 +1450,7 @@ static Token *if_operator(Token *tok, Token **next) {
     if (t->kind == TK_EOF)
       error_tok(tok, "missing ')' after __has_include");
     cur->next = make_eof(t);
-    Token *operand = pp_run_mode(head.next, false);
+    Token *operand = expand ? pp_run_mode(head.next, false) : head.next;
     bool quote;
     char *name;
     Token *after = parse_header_name(operand, &quote, &name);
@@ -1354,7 +1585,7 @@ static void define_from_tokens(Token *t) {
     error_tok(t, "\"defined\" cannot be used as a macro name");
 
   Macro *m = xcalloc(1, sizeof(Macro));
-  m->name = xstrndup(t->loc, t->len);
+  m->name = intern(t->loc, t->len);
   int nlen = t->len;
   t = t->next;
 
@@ -1463,6 +1694,21 @@ static char *spell_group(Token *open, Token **after) {
   return (char *)b.data;
 }
 
+// Reads ( "string" "string" ... ) and returns the unescaped, concatenated text.
+static char *string_list_arg(Token *open, Token **after) {
+  Token *t = skip(open, "(");
+  if (t->kind != TK_STR)
+    error_tok(t, "expected a string literal");
+  ByteBuf b = {0};
+  for (; t->kind == TK_STR; t = t->next) {
+    char *s = destringize(t);
+    buf_write(&b, s, strlen(s));
+  }
+  *after = skip(t, ")");
+  buf_u8(&b, 0);
+  return (char *)b.data;
+}
+
 // Reads ( "string" ) and returns the unescaped string.
 static char *string_arg(Token *open, Token **after) {
   Token *t = skip(open, "(");
@@ -1528,7 +1774,7 @@ static void do_pragma(Token *hash, Token *line, Token **cur) {
   }
   if (equal(t, "message")) {
     Token *after;
-    char *msg = string_arg(t->next, &after);
+    char *msg = string_list_arg(t->next, &after);
     fprintf(stderr, "note: #pragma message: %s\n", msg);
     return;
   }
@@ -1728,7 +1974,8 @@ static Token *pp_run_mode(Token *tok, bool directives) {
   Token *cur = &head;
   while (tok->kind != TK_EOF) {
     bake(tok);
-    if (directives && tok->at_bol && equal(tok, "#")) {
+    // A '#' produced by a macro expansion (it has a hideset) never starts a directive.
+    if (directives && tok->at_bol && !tok->hideset && equal(tok, "#")) {
       tok = directive(tok, &cur);
       continue;
     }
@@ -1998,16 +2245,17 @@ void init_macros(void) {
   define_macro("__GCC_HAVE_SYNC_COMPARE_AND_SWAP_4", "1");
   define_macro("__GCC_HAVE_SYNC_COMPARE_AND_SWAP_8", "1");
   define_macro("__GCC_IEC_559", "2");
-  define_macro("__clang__", "1");
-  define_macro("__clang_major__", "17");
-  define_macro("__clang_minor__", "0");
-  define_macro("__clang_patchlevel__", "0");
-  define_macro("__clang_version__", "\"17.0.0 (AndoC)\"");
 
   if (target.os == OS_ANDROID) {
     define_macro("__ANDROID__", "1");
     define_macro("__ANDROID_API__", format("%d", target.api_level));
     define_macro("__ANDROID_MIN_SDK_VERSION__", format("%d", target.api_level));
+    // Bionic's headers test for Clang, so Android targets present as Clang.
+    define_macro("__clang__", "1");
+    define_macro("__clang_major__", "17");
+    define_macro("__clang_minor__", "0");
+    define_macro("__clang_patchlevel__", "0");
+    define_macro("__clang_version__", "\"17.0.0 (AndoC)\"");
   } else {
     define_macro("__gnu_linux__", "1");
   }
@@ -2040,7 +2288,7 @@ void init_macros(void) {
                                 DYN_TIMESTAMP};
   for (int i = 0; dyn_names[i]; i++) {
     Macro *m = xcalloc(1, sizeof(Macro));
-    m->name = dyn_names[i];
+    m->name = intern(dyn_names[i], strlen(dyn_names[i]));
     m->dyn = dyn_kinds[i];
     hashmap_put(&macros, m->name, m);
   }

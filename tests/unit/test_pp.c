@@ -4,6 +4,8 @@
 //   cc -std=c11 -Isrc -o test_pp tests/unit/test_pp.c tests/unit/pp_stubs.c
 //      src/tokenize.c src/preprocess.c src/util.c src/target.c
 #include "andoc.h"
+#include <fcntl.h>
+#include <sys/wait.h>
 
 static int npass, nfail;
 
@@ -37,7 +39,8 @@ static void check_str(char *what, char *got, char *want) {
 static char *test_names[] = {
   "x", "f", "g", "z", "h", "m", "w", "t", "p", "q", "r", "str", "F", "G", "H", "N",
   "W", "C", "V", "P", "E", "X", "a", "b", "foo", "cat", "cat3", "CAT", "obj", "pair",
-  "A", "B", "D", "DG", "LN", "DO_PRAGMA", "INC_A", "GUARD_H", "HDR", NULL,
+  "A", "B", "D", "DG", "LN", "DO_PRAGMA", "INC_A", "GUARD_H", "HDR", "HV", "SO", "PO",
+  "STR", "XSTR", "OPT", "NAME", "HASH", "WHERE", NULL,
 };
 
 static void reset_macros(void) {
@@ -446,8 +449,175 @@ static void test_misc(void) {
   check_num("L'x'", ty_uint, 120);
   check_num("'\\xff'", ty_int, 255);
   target = saved;
+  // The Android-only macros must not leak into the host configuration.
+  undef_macro("__ANDROID__");
+  undef_macro("__ANDROID_API__");
+  undef_macro("__ANDROID_MIN_SDK_VERSION__");
+  undef_macro("__clang__");
+  undef_macro("__clang_major__");
+  undef_macro("__clang_minor__");
+  undef_macro("__clang_patchlevel__");
+  undef_macro("__clang_version__");
   init_macros();
   reset_macros();
+}
+
+//
+// Regressions found by review (each item is one or more checks).
+//
+
+// Writes raw bytes (may contain NUL) to path.
+static void write_bytes(char *path, char *buf, size_t len) {
+  FILE *fp = fopen(path, "wb");
+  if (!fp) {
+    printf("cannot write %s\n", path);
+    exit(2);
+  }
+  fwrite(buf, 1, len, fp);
+  fclose(fp);
+}
+
+// Preprocesses src in a forked child (errors exit the process) with stderr
+// going to a file. Returns the child's exit status; *err gets its stderr text.
+static int run_in_child(char *src, char **err) {
+  char *tmp = getenv("TMPDIR");
+  if (!tmp)
+    tmp = "/tmp";
+  char *errfile = format("%s/andoc_pp_err_%d.txt", tmp, (int)getpid());
+  fflush(stdout);
+  fflush(stderr);
+  pid_t pid = fork();
+  if (pid == 0) {
+    if (!freopen(errfile, "w", stderr))
+      _exit(3);
+    reset_macros();
+    preprocess(tokenize_buffer("err.c", src));
+    exit(0);
+  }
+  int status = 0;
+  waitpid(pid, &status, 0);
+  *err = read_file_contents(errfile, NULL);
+  if (!*err)
+    *err = "";
+  return status;
+}
+
+// The source must fail with a diagnostic containing want_msg.
+static void check_error(char *what, char *src, char *want_msg) {
+  char *err;
+  int status = run_in_child(src, &err);
+  bool ok = WIFEXITED(status) && WEXITSTATUS(status) == 1 && strstr(err, want_msg);
+  check(what, ok, err, want_msg);
+}
+
+static void test_regressions(void) {
+  char *tmp = getenv("TMPDIR");
+  if (!tmp)
+    tmp = "/tmp";
+  char *dir = format("%s/andoc_pp_reg_XXXXXX", tmp);
+  if (!mkdtemp(dir)) {
+    printf("cannot create temp dir\n");
+    exit(2);
+  }
+
+  // 1. __FILE__, __LINE__, __INCLUDE_LEVEL__ in a macro defined in a header
+  //    and used in the main file give the use site.
+  write_file(format("%s/where.h", dir), "#define WHERE __FILE__ __LINE__ __INCLUDE_LEVEL__\n");
+  char *src1 = format("#include \"%s/where.h\"\n\nWHERE\n", dir);
+  check_str("header macro __FILE__/__LINE__", join(preprocess(tokenize_buffer("main.c", src1))),
+            "\"main.c\" 3 0");
+
+  // 2. Unsuffixed hex/octal constants in #if are intmax_t unless they do not fit.
+  check_if("0xFFFFFFFF > -1", true);
+  check_if("0x7FFFFFFF > -1", true);
+  check_if("0xFFFFFFFFFFFFFFFF > -1", false);
+  check_if("0xFFFFFFFFu > -1", false);
+  check_if("017777777777 > -1", true);
+
+  // 3. A negative shift count shifts the other way (as GCC does).
+  check_if("(1 << -1) == 0", true);
+  check_if("(4 >> -2) == 16", true);
+  check_if("(1 << -1) == 0 && (8 << -2) == 2", true);
+
+  // 4. Directives inside macro arguments are processed.
+  check_pp("#define F(x) [x]\nF(a\n#ifdef NOPE\nb\n#else\nc\n#endif\n)\n", "[ a c ]");
+  check_pp("#define F(x,y) [x|y]\nF(1\n#define Z 9\n,Z)\n", "[ 1 | 9 ]");
+
+  // 5. Include nesting is limited to 200 levels.
+  write_file(format("%s/self.h", dir), format("#include \"%s/self.h\"\n", dir));
+  check_error("include nested too deeply",
+              format("#include \"%s/self.h\"\n", dir), "nested too deeply");
+
+  // 6. A '#' produced by a macro expansion does not start a directive.
+  check_pp("#define HASH #\nHASH define X 1\nX\n", "# define X 1 X");
+
+  // 7. __has_include(<NAME.h>) does not expand NAME inside <...>.
+  check_pp("#define NAME stdio\n#if __has_include(<NAME.h>)\nT\n#else\nF\n#endif\n", "F");
+
+  // 8. __VA_OPT__ with ##, and #__VA_OPT__ (C23), as GCC does.
+  check_pp("#define HV(a,...) a ## __VA_OPT__(b)\nHV(x) HV(x,1)\n", "x xb");
+  check_pp("#define SO(...) #__VA_OPT__(a b)\nSO(1) SO()\n", "\"a b\" \"\"");
+  check_pp("#define PO(a,...) __VA_OPT__(a) ## x\nPO(q,1) PO(q)\n", "qx x");
+  check_pp("#define STR(x) #x\n#define XSTR(x) STR(x)\n"
+           "#define OPT(a, ...) a __VA_OPT__(- __VA_ARGS__ -) end\n"
+           "XSTR(OPT(a, b)) XSTR(OPT(a))\n",
+           "\"a - b - end\" \"a end\"");
+
+  // 9. A NUL byte is skipped and the rest of the file is kept.
+  char *nulpath = format("%s/nul.c", dir);
+  write_bytes(nulpath, "int a;\0int b;\n", 14);
+  Token *nul = tokenize_file(nulpath);
+  check_str("NUL bytes ignored", join(preprocess(nul)), "int a ; int b ;");
+
+  // 10. A hexadecimal or binary constant needs digits after its prefix.
+  check_error("0x without digits", "0xu\n", "invalid numeric constant");
+  check_error("0xL without digits", "0xL\n", "invalid numeric constant");
+  check_error("0bu without digits", "0bu\n", "invalid digit in binary constant");
+
+  // 11. Deep recursive macro chains (hidesets stay cheap).
+  char *chain = "";
+  for (int i = 1; i <= 2000; i++)
+    chain = format("%s#define F%d(x) F%d(x)\n", chain, i, i - 1);
+  chain = format("#define F0(x) x\n%sF2000(ok)\n", chain);
+  check_pp(chain, "ok");
+
+  // 12. A macro argument's expansion does not keep the macros it was expanded
+  //     inside disabled (matches GCC and Clang).
+  check_pp("#define A 2 y y g f )\n#define B A f ( A 2 g\n#define C(x, y) #y A y\n"
+           "#define f ( ) f B\n#define g(x) z B y y\nC(g,(B))\n",
+           "\"(B)\" 2 y y g ( ) f A f ( A 2 g ) ( 2 y y z 2 y y g ( ) f B ) ( ) f B "
+           "( 2 y y g ( ) f B ) 2 g y y f B ) ( ) f B ( 2 y y z 2 y y g ( ) f B ) "
+           "( ) f B ( 2 y y g ( ) f B ) 2 g y y f B ) 2 g )");
+  check_pp("#define B g f\n#define f ( ) B\n#define g(x) z B\n#define C(x) x\nC(B)\n",
+           "z g ( ) B B");
+
+  // 13. Stringizing a lone backslash gives "" with a warning, as GCC does.
+  check_pp("#define F(x) #x\nF(\\)\nF(a\\)\n", "\"\" \"a\"");
+
+  // 14. #pragma message concatenates adjacent string literals.
+  char *err;
+  run_in_child("#pragma message(\"a\" \"b\")\nz\n", &err);
+  check("#pragma message concatenates", strstr(err, "note: #pragma message: ab") != NULL, err,
+        "note: #pragma message: ab");
+
+  // 15. The __clang__ macros are defined only for Android targets.
+  check_if("defined(__clang__)", false);
+
+  // 16. SOURCE_DATE_EPOCH sets __DATE__, __TIME__ and __TIMESTAMP__.
+  setenv("SOURCE_DATE_EPOCH", "0", 1);
+  check_pp("__TIMESTAMP__ __DATE__ __TIME__\n", "\"Thu Jan  1 00:00:00 1970\" \"Jan  1 1970\" \"00:00:00\"");
+  unsetenv("SOURCE_DATE_EPOCH");
+
+  // 17. Include guards written as #if !defined(X) or #if !defined X.
+  write_file(format("%s/g2.h", dir), "#if !defined(G2_H)\n#define G2_H\nbody\n#endif\n");
+  write_file(format("%s/g3.h", dir), "#if !defined G3_H\n#define G3_H\nbody3\n#endif\n");
+  write_file(format("%s/ng.h", dir), "#if !defined(NG_H)\nA\n#else\nB\n#endif\n");
+  char *src17 = format("#include \"%s/g2.h\"\n#include \"%s/g2.h\"\n"
+                       "#include \"%s/g3.h\"\n#include \"%s/g3.h\"\n"
+                       "#include \"%s/ng.h\"\n#include \"%s/ng.h\"\n",
+                       dir, dir, dir, dir, dir, dir);
+  check_str("include guards #if !defined", join(preprocess(tokenize_buffer("g.c", src17))),
+            "body body3 A A");
 }
 
 int main(void) {
@@ -467,6 +637,7 @@ int main(void) {
   test_includes();
   test_system_headers();
   test_misc();
+  test_regressions();
 
   printf("pp tests: %d passed, %d failed\n", npass, nfail);
   return nfail != 0;

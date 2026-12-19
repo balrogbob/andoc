@@ -15,22 +15,18 @@ $(OBJS): src/andoc.h
 libandoc.a: $(LIB_OBJS)
 	rm -f $@ && ar rcs $@ $^
 
-UNIT_SRCS := $(wildcard tests/unit/*.c)
-UNIT_BINS := $(UNIT_SRCS:.c=)
-
-tests/unit/%: tests/unit/%.c libandoc.a
-	$(CC) $(CFLAGS) -o $@ $< libandoc.a
-
-test-unit: $(UNIT_BINS)
-	@set -e; for t in $(UNIT_BINS); do echo "== $$t"; ./$$t; done
+test-unit:
+	./tests/unit/run.sh
 
 test-c: andoc
 	./tests/run_c_tests.sh
 
 test: test-unit test-c
 
+.PHONY: test test-unit test-c clean
+
 clean:
-	rm -f andoc libandoc.a src/*.o $(UNIT_BINS)
+	rm -f andoc libandoc.a src/*.o
 	rm -rf tests/out
 
 .PHONY: test test-unit test-c clean

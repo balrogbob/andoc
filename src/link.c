@@ -1168,6 +1168,11 @@ static void scan_reloc(LFile *f, ISec *is, ObjReloc *r) {
   if (r->type == R_X86_64_NONE)
     return;
   y->referenced = true;
+  // IRELATIVE/IFUNC resolution is not implemented: linking one would silently
+  // treat the resolver as the function.
+  if (y->def && y->def->type == ST_GNU_IFUNC)
+    error("%s: GNU IFUNC symbol '%s' is not supported", y->def_file ? y->def_file->name : f->name,
+          y->name);
   bool exec = is->sec->flags & SECF_EXEC;
   // Local symbols that are undefined here belong to discarded COMDAT groups
   // and resolve to 0.
@@ -1820,6 +1825,9 @@ static void fill_dynsym(void) {
       buf_zero(b, 24);
       continue;
     }
+    if (y->def && y->def->type == ST_GNU_IFUNC)
+      error("%s: GNU IFUNC symbol '%s' is not supported", y->def_file ? y->def_file->name : "<linker>",
+            y->name);
     int bind = y->def && y->def->bind == SB_WEAK ? LK_STB_WEAK : LK_STB_GLOBAL;
     if (y->imported)
       bind = (y->strong_undef ? LK_STB_GLOBAL : LK_STB_WEAK);

@@ -36,13 +36,15 @@ enum {
   R_SHF_STRINGS = 0x20,
   R_SHF_TLS = 0x400,
   R_SHF_COMPRESSED = 0x800,
+  R_SHF_X86_64_LARGE = 0x10000000,
   R_SHF_KEPT_FLAGS = R_SHF_WRITE | R_SHF_ALLOC | R_SHF_EXEC | R_SHF_MERGE |
-                     R_SHF_STRINGS | R_SHF_TLS,
+                     R_SHF_STRINGS | R_SHF_TLS | R_SHF_X86_64_LARGE,
 
   R_GRP_COMDAT = 1,
 
   R_SHN_UNDEF = 0,
   R_SHN_LORESERVE = 0xff00,
+  R_SHN_X86_64_LCOMMON = 0xff02,  // large common symbol (x86_64 medium/large model)
   R_SHN_ABS = 0xfff1,
   R_SHN_COMMON = 0xfff2,
   R_SHN_XINDEX = 0xffff,
@@ -50,6 +52,12 @@ enum {
   R_STB_LOCAL = 0,
   R_STB_GLOBAL = 1,
   R_STB_WEAK = 2,
+  R_STB_GNU_UNIQUE = 10,
+
+  // Largest sh_addralign accepted from a file, and largest section size
+  // accepted for SHT_NOBITS (no real object comes close to either).
+  R_MAX_ADDRALIGN = 1 << 28,
+  R_MAX_NOBITS_SIZE = (uint64_t)1 << 40,
 
   R_STT_NOTYPE = 0,
   R_STT_OBJECT = 1,
@@ -59,6 +67,13 @@ enum {
   R_STT_COMMON = 5,
   R_STT_TLS = 6,
   R_STT_GNU_IFUNC = 10,
+
+  // Relocations against a symbol that is not in the object (file symbols,
+  // symbols in dropped sections) are skipped only where this is harmless.
+  R_SKIP_NONE = 0,
+  R_SKIP_FILE = 1,      // STT_FILE symbol
+  R_SKIP_DROPPED = 2,   // in .comment, .note.GNU-stack or SHT_LLVM_ADDRSIG
+  R_SKIP_OTHER = 3,     // in some other dropped section
 
   R_PT_LOAD = 1,
   R_PT_DYNAMIC = 2,
@@ -251,13 +266,21 @@ static ObjFile *read_object(char *name, uint8_t *d, size_t len, bool verbose) {
     case R_SHT_FINI_ARRAY: sec->kind = SEC_FINI_ARRAY; break;
     case R_SHT_NOTE: sec->kind = SEC_NOTE; break;
     // Other types (SHT_PREINIT_ARRAY, target-specific unwind tables, ...) are
-    // kept as plain bits: ObjSection has no field for the original type.
+    // PROGBITS here; their original sh_type is kept in sec->sh_type.
     default: sec->kind = SEC_PROGBITS; break;
     }
+    // Alignments and sizes come straight from the file: check them before
+    // they reach the linker or the writer (which pad and allocate by them).
+    if (s->addralign > R_MAX_ADDRALIGN || (s->addralign & (s->addralign - 1)))
+      REJECT("section '%s' has invalid alignment %llu (must be 0 or a power of two <= 2^28)",
+             sname, (unsigned long long)s->addralign);
+    if (sec->kind == SEC_NOBITS && s->size > R_MAX_NOBITS_SIZE)
+      REJECT("section '%s' is too large (%llu bytes)", sname, (unsigned long long)s->size);
     sec->flags = s->flags & R_SHF_KEPT_FLAGS;
     sec->align = s->addralign ? s->addralign : 1;
     sec->entsize = s->entsize;
     sec->size = s->size;
+    sec->sh_type = s->type;
     if (sec->kind != SEC_NOBITS) {
       if (!in_range(len, s->offset, s->size))
         REJECT("section '%s' extends past the end of the file", sname);
@@ -275,10 +298,12 @@ static ObjFile *read_object(char *name, uint8_t *d, size_t len, bool verbose) {
       continue;
     if (g->size < 4 || !in_range(len, g->offset, g->size) || g->size % 4 != 0)
       REJECT("invalid SHT_GROUP section %u", i);
-    if (symtab < 0 || g->link != (uint32_t)symtab || g->info >= nsyms)
-      REJECT("SHT_GROUP section %u has no valid signature symbol", i);
+    // Only COMDAT groups matter to us. Any other group kind is dropped
+    // without checking its signature, so such a file still loads.
     if (rd32(d + g->offset) != R_GRP_COMDAT)
       continue;
+    if (symtab < 0 || g->link != (uint32_t)symtab || g->info >= nsyms)
+      REJECT("SHT_GROUP section %u has no valid signature symbol", i);
     const uint8_t *sym = symdata + (uint64_t)g->info * R_SYM_SIZE;
     char *sig = table_str(strdata, strlen_, rd32(sym));
     if (!sig)
@@ -293,12 +318,18 @@ static ObjFile *read_object(char *name, uint8_t *d, size_t len, bool verbose) {
   // Symbols. symmap[i] is the ObjSymbol for symbol-table entry i, or NULL for
   // the entry 0 and for STT_FILE entries (which carry no information we use).
   ObjSymbol **symmap = xcalloc(nsyms + 1, sizeof(ObjSymbol *));
+  // Why symmap[i] is NULL for a symbol that is still in the file: one of the
+  // R_SKIP_* values, and the name of the dropped section (for messages).
+  uint8_t *symskip = xcalloc(nsyms + 1, 1);
+  char **symskip_sec = xcalloc(nsyms + 1, sizeof(char *));
   for (uint64_t i = 1; i < nsyms; i++) {
     const uint8_t *p = symdata + i * R_SYM_SIZE;
     uint8_t info = p[4];
     int bind = info >> 4, type = info & 0xf;
-    if (type == R_STT_FILE)
+    if (type == R_STT_FILE) {
+      symskip[i] = R_SKIP_FILE;
       continue;
+    }
     uint32_t shndx = rd16(p + 6);
     if (shndx == R_SHN_XINDEX) {
       if (shndx_tab < 0 || (i + 1) * 4 > shs[shndx_tab].size ||
@@ -307,26 +338,41 @@ static ObjFile *read_object(char *name, uint8_t *d, size_t len, bool verbose) {
                (unsigned long long)i);
       shndx = rd32(d + shs[shndx_tab].offset + i * 4);
     }
+    // SHN_X86_64_LCOMMON is a common symbol too (only in x86_64 objects).
+    bool common = shndx == R_SHN_COMMON ||
+                  (shndx == R_SHN_X86_64_LCOMMON && machine == EM_X86_64);
     uint64_t value = rd64(p + 8), size = rd64(p + 16);
     char *name = table_str(strdata, strlen_, rd32(p));
     if (!name)
       REJECT("symbol %llu has an invalid name", (unsigned long long)i);
 
     ObjSection *sec = NULL;
-    if (shndx != R_SHN_UNDEF && shndx != R_SHN_ABS && shndx != R_SHN_COMMON) {
+    if (shndx != R_SHN_UNDEF && shndx != R_SHN_ABS && !common) {
       if (shndx >= count || shndx >= R_SHN_LORESERVE)
         REJECT("symbol '%s' has an invalid section index %u", name, shndx);
       sec = secmap[shndx];
-      if (!sec)
-        continue;  // defined in a dropped section (.comment, ...): symmap stays NULL,
-                   // and a relocation against it is reported where it is used
+      if (!sec) {
+        // Defined in a dropped section (.comment, .note.GNU-stack, ...). The
+        // symbol is left out; a relocation against it is handled where used.
+        Shdr *ds = &shs[shndx];
+        char *dname = shdr_name(d, len, shs, count, shstrndx, ds);
+        bool harmless = ds->type == R_SHT_LLVM_ADDRSIG || !strcmp(dname, ".comment") ||
+                        !strcmp(dname, ".note.GNU-stack");
+        symskip[i] = harmless ? R_SKIP_DROPPED : R_SKIP_OTHER;
+        symskip_sec[i] = dname;
+        continue;
+      }
     }
 
-    SymBind sb = bind == R_STB_LOCAL ? SB_LOCAL : bind == R_STB_WEAK ? SB_WEAK : SB_GLOBAL;
+    SymBind sb = bind == R_STB_LOCAL   ? SB_LOCAL
+                 : bind == R_STB_WEAK  ? SB_WEAK
+                 : bind == R_STB_GNU_UNIQUE ? SB_GNU_UNIQUE
+                                       : SB_GLOBAL;
     SymType st;
     switch (type) {
     case R_STT_OBJECT: st = ST_OBJECT; break;
-    case R_STT_FUNC: case R_STT_GNU_IFUNC: st = ST_FUNC; break;
+    case R_STT_FUNC: st = ST_FUNC; break;
+    case R_STT_GNU_IFUNC: st = ST_GNU_IFUNC; break;
     case R_STT_SECTION: st = ST_SECTION; break;
     case R_STT_TLS: st = ST_TLS; break;
     default: st = ST_NOTYPE; break;
@@ -344,17 +390,19 @@ static ObjFile *read_object(char *name, uint8_t *d, size_t len, bool verbose) {
       if (shndx == R_SHN_UNDEF) {
         s->type = st;
         s->vis = vis;
+        s->st_other = p[5];
         symmap[i] = s;
         continue;
       }
     }
     s->vis = vis;
+    s->st_other = p[5];
     s->type = st;
     s->size = size;
     if (shndx == R_SHN_ABS) {
       s->is_abs = true;
       s->value = value;
-    } else if (shndx == R_SHN_COMMON) {
+    } else if (common) {
       s->is_common = true;
       s->value = value;  // alignment
     } else {
@@ -390,8 +438,21 @@ static ObjFile *read_object(char *name, uint8_t *d, size_t len, bool verbose) {
         if (si >= nsyms)
           REJECT("relocation refers to symbol %llu, which does not exist", (unsigned long long)si);
         sym = symmap[si];
-        if (!sym)
-          REJECT("relocation refers to symbol %llu, which andoc cannot represent", (unsigned long long)si);
+        if (!sym) {
+          // A file symbol or a symbol in a dropped section. Its relocation is
+          // dropped if that is harmless: the relocation is in a non-alloc
+          // section (debug info, ...), or the symbol is in .comment and friends.
+          uint8_t why = symskip[si];
+          bool alloc_rel = target->flags & SECF_ALLOC;
+          if (why == R_SKIP_NONE || (alloc_rel && why != R_SKIP_DROPPED))
+            REJECT("relocation in section '%s' refers to symbol %llu, which andoc cannot represent",
+                   target->name, (unsigned long long)si);
+          if (verbose)
+            fprintf(stderr, "andoc: warning: %s: skipping a relocation in section '%s' against %s\n",
+                    name, target->name,
+                    why == R_SKIP_FILE ? "a file symbol" : symskip_sec[si]);
+          continue;
+        }
       }
       if (off >= obj_sec_size(target))
         REJECT("relocation offset 0x%llx is outside section '%s'", (unsigned long long)off, target->name);
@@ -650,6 +711,12 @@ void ar_write(char *path, ArchiveMember *members, int n) {
     member_pos[i] = pos;
     pos += 60 + align_to(members[i].len, 2);
   }
+  // The GNU symbol index stores 32-bit member offsets. (The /SYM64/ index is
+  // not written.) Refuse before any member data is copied.
+  for (int i = 0; i < n; i++)
+    if (member_pos[i] > UINT32_MAX)
+      error("%s: archive too large: member '%s' starts beyond 4 GiB, which the 32-bit symbol index cannot hold",
+            path, members[i].name);
 
   // Fill in the index.
   uint8_t *ix = index.data;
@@ -754,6 +821,11 @@ static uint64_t dynsym_count_from_hash(const uint8_t *d, size_t len, uint64_t ha
 SharedLib *elf_read_shared(char *path, uint8_t *d, size_t len) {
   if (!is_elf64le(d, len) || rd16(d + 16) != R_ET_DYN)
     return NULL;
+  uint16_t machine = rd16(d + 18);
+  if (machine != EM_X86_64 && machine != EM_AARCH64) {
+    fprintf(stderr, "andoc: error: %s: unsupported machine %d in shared library\n", path, machine);
+    return NULL;
+  }
 
   uint64_t phoff = rd64(d + 32), shoff = rd64(d + 40);
   uint16_t phentsize = rd16(d + 54), phnum = rd16(d + 56);
