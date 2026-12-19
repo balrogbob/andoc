@@ -211,6 +211,19 @@ static void scan_call(Ctx *c, Node *n) {
       bail(c, "struct or union passed by value");
 }
 
+// Builtins the IR lowers (gen_builtin). The rest fall back to the direct
+// backend.
+static bool builtin_in_ir(BuiltinKind k) {
+  switch (k) {
+  case BI_PREFETCH: case BI_TRAP:
+  case BI_CLZ: case BI_CTZ: case BI_POPCOUNT: case BI_PARITY: case BI_FFS:
+  case BI_BSWAP16: case BI_BSWAP32: case BI_BSWAP64:
+    return true;
+  default:
+    return false;
+  }
+}
+
 static void scan(Ctx *c, Node *n) {
   for (; n; n = n->next) {
     const char *p = type_problem(n->ty, 0);
@@ -231,7 +244,7 @@ static void scan(Ctx *c, Node *n) {
     case ND_ALLOCA: case ND_VLA_PTR:
       bail(c, "variable-length array or alloca");
     case ND_BUILTIN:
-      if (n->builtin != BI_PREFETCH)
+      if (!builtin_in_ir(n->builtin))
         bail(c, "builtin not implemented in the IR");
       break;
     case ND_VAR:
@@ -939,6 +952,74 @@ static void gen_memzero(Ctx *c, Node *n) {
   }
 }
 
+// I64 -> I32: the builtins return int.
+static int int_result(Ctx *c, int v) {
+  if (vtype(c, v) == IRT_I32)
+    return v;
+  return emit_cvt(c, IR_TRUNC, IRT_I32, v, 0);
+}
+
+// ffs(x) = x != 0 ? ctz(x) + 1 : 0. A diamond: the CTZ runs only when x != 0,
+// since CTZ of zero is undefined.
+static int gen_ffs(Ctx *c, int v) {
+  IrType t = vtype(c, v);
+  int r = new_vreg(c, IRT_I32);
+  const_into(c, r, 0);
+  IrBlock *nz = alloc_block(c), *join = alloc_block(c);
+  emit_cbr(c, IRC_NE, v, ir_imm_op(0, t), nz, join);
+  place(c, nz);
+  int ct = int_result(c, emit_un(c, IR_CTZ, t, v));
+  int one = emit_bin(c, IR_ADD, IRT_I32, ct, ir_imm_op(1, IRT_I32));
+  emit_mov(c, r, one);
+  jump(c, join);
+  place(c, join);
+  return r;
+}
+
+// The integer builtins of codegen_*.c. The operand is lhs (already converted
+// to the builtin's C argument type, so its IR type gives the width).
+static int gen_builtin(Ctx *c, Node *n) {
+  if (n->builtin == BI_PREFETCH) {
+    gen_expr(c, n->lhs);
+    return -1;
+  }
+  if (n->builtin == BI_TRAP) {
+    // __builtin_trap and __builtin_unreachable share BI_TRAP (parse.c), so
+    // both become a trap; the code after it is unreachable and gets a new block.
+    emit(c, IR_TRAP, IRT_I32);
+    c->cur = NULL;
+    return -1;
+  }
+  int v = gen_expr(c, n->lhs);
+  IrType t = vtype(c, v);
+  switch (n->builtin) {
+  case BI_CLZ:
+    return int_result(c, emit_un(c, IR_CLZ, t, v));
+  case BI_CTZ:
+    return int_result(c, emit_un(c, IR_CTZ, t, v));
+  case BI_POPCOUNT:
+    return int_result(c, emit_un(c, IR_POPCNT, t, v));
+  case BI_PARITY: {
+    int p = int_result(c, emit_un(c, IR_POPCNT, t, v));
+    return emit_bin(c, IR_AND, IRT_I32, p, ir_imm_op(1, IRT_I32));
+  }
+  case BI_FFS:
+    return gen_ffs(c, v);
+  case BI_BSWAP16: {
+    // The low 16 bits are byte-swapped into the top half of the 32-bit swap;
+    // shifting right by 16 brings them down (the bits above are dropped).
+    int s = emit_un(c, IR_BSWAP, IRT_I32, v);
+    return emit_bin(c, IR_SHR, IRT_I32, s, ir_imm_op(16, IRT_I32));
+  }
+  case BI_BSWAP32:
+    return emit_un(c, IR_BSWAP, IRT_I32, v);
+  case BI_BSWAP64:
+    return emit_un(c, IR_BSWAP, IRT_I64, v);
+  default:
+    bail(c, "builtin not implemented in the IR");
+  }
+}
+
 static int gen_expr(Ctx *c, Node *n) {
   switch (n->kind) {
   case ND_NULL_EXPR:
@@ -1005,10 +1086,7 @@ static int gen_expr(Ctx *c, Node *n) {
     gen_memzero(c, n);
     return -1;
   case ND_BUILTIN:
-    // Only __builtin_prefetch (the scan admits nothing else): evaluate the
-    // address and drop it.
-    gen_expr(c, n->lhs);
-    return -1;
+    return gen_builtin(c, n);
   default:
     bail(c, "unsupported expression");
   }

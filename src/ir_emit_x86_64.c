@@ -284,6 +284,21 @@ static void enc_call_r(ByteBuf *b, int reg) {
 static void enc_ret(ByteBuf *b) { buf_u8(b, 0xC3); }
 static void enc_leave(ByteBuf *b) { buf_u8(b, 0xC9); }
 static void enc_ud2(ByteBuf *b) { buf_u8(b, 0x0F); buf_u8(b, 0x0B); }
+
+// bsr (op2 0xBD) / bsf (op2 0xBC): reg = index of the highest / lowest set bit
+// of r/m (sz 4 or 8). The result is undefined for a zero source.
+static void enc_bitscan(ByteBuf *b, int sz, uint8_t op2, int reg, Rm rm) {
+  uint8_t opc[2] = {0x0F, op2};
+  e_insn(b, 0, sz == 8, false, opc, 2, reg, rm);
+}
+
+// bswap r32 / r64.
+static void enc_bswap_r(ByteBuf *b, int sz, int reg) {
+  if (sz == 8 || reg >= 8)
+    buf_u8(b, (uint8_t)(0x40 | (sz == 8 ? 8 : 0) | (reg >= 8 ? 1 : 0)));
+  buf_u8(b, 0x0F);
+  buf_u8(b, (uint8_t)(0xC8 + (reg & 7)));
+}
 static void enc_rep_movsb(ByteBuf *b) { buf_u8(b, 0xF3); buf_u8(b, 0xA4); }
 static void enc_rep_stosb(ByteBuf *b) { buf_u8(b, 0xF3); buf_u8(b, 0xAA); }
 
@@ -632,6 +647,59 @@ static void emit_unary(IrInst *in, int ext) {
   mov_int(8, rm_reg(t), vrm(in->a.vreg), -1);
   enc_grp3(code, size_of(in->type), ext, t);
   put_gpr(v, t);
+}
+
+// Bit operations (IR_CLZ, IR_CTZ, IR_POPCNT, IR_BSWAP). The work is done in
+// RAX/RDX/RCX, which are never allocated, so dst may share a register with a.
+static void emit_bitop(IrInst *in) {
+  int v = in->dst;
+  if (vdead(v))
+    return;
+  int sz = size_of(in->type);
+  mov_int(8, rm_reg(RAX), vrm(in->a.vreg), -1);
+  switch (in->op) {
+  case IR_CLZ:
+    // Leading zeros = (width - 1) - index of the highest set bit; for a
+    // power-of-two width that is index ^ (width - 1). Zero input is undefined.
+    enc_bitscan(code, sz, 0xBD, RDX, rm_reg(RAX));
+    enc_alu_ri(code, ALU_XOR, sz, rm_reg(RDX), sz == 8 ? 63 : 31);
+    put_gpr(v, RDX);
+    break;
+  case IR_CTZ:
+    enc_bitscan(code, sz, 0xBC, RDX, rm_reg(RAX));
+    put_gpr(v, RDX);
+    break;
+  case IR_POPCNT:
+    // SWAR popcount (baseline x86-64 has no POPCNT). A 32-bit operand is
+    // zero-extended first: its upper half is undefined.
+    if (sz == 4)
+      enc_mov_rr(code, 4, RAX, RAX);
+    enc_mov_rr(code, 8, RDX, RAX);
+    enc_shift_imm(code, 8, SHIFT_SHR, RDX, 1);
+    enc_mov_imm(code, RCX, (int64_t)0x5555555555555555ULL);
+    enc_alu_rr(code, ALU_AND, 8, RDX, RCX);
+    enc_alu_rr(code, ALU_SUB, 8, RAX, RDX);
+    enc_mov_imm(code, RCX, (int64_t)0x3333333333333333ULL);
+    enc_mov_rr(code, 8, RDX, RAX);
+    enc_alu_rr(code, ALU_AND, 8, RDX, RCX);
+    enc_shift_imm(code, 8, SHIFT_SHR, RAX, 2);
+    enc_alu_rr(code, ALU_AND, 8, RAX, RCX);
+    enc_alu_rr(code, ALU_ADD, 8, RAX, RDX);
+    enc_mov_rr(code, 8, RDX, RAX);
+    enc_shift_imm(code, 8, SHIFT_SHR, RDX, 4);
+    enc_alu_rr(code, ALU_ADD, 8, RAX, RDX);
+    enc_mov_imm(code, RCX, (int64_t)0x0F0F0F0F0F0F0F0FULL);
+    enc_alu_rr(code, ALU_AND, 8, RAX, RCX);
+    enc_mov_imm(code, RCX, (int64_t)0x0101010101010101ULL);
+    enc_imul_rr(code, 8, RAX, rm_reg(RCX));
+    enc_shift_imm(code, 8, SHIFT_SHR, RAX, 56);
+    put_gpr(v, RAX);
+    break;
+  default: // IR_BSWAP
+    enc_bswap_r(code, sz, RAX);
+    put_gpr(v, RAX);
+    break;
+  }
 }
 
 static void emit_fbin(IrInst *in, uint8_t op) {
@@ -1178,6 +1246,7 @@ static void emit_inst(IrInst *in) {
   case IR_SHR: emit_shift(in, SHIFT_SHR); break;
   case IR_NEG: emit_unary(in, GRP3_NEG); break;
   case IR_NOT: emit_unary(in, GRP3_NOT); break;
+  case IR_CLZ: case IR_CTZ: case IR_POPCNT: case IR_BSWAP: emit_bitop(in); break;
   case IR_FADD: emit_fbin(in, 0x58); break;
   case IR_FMUL: emit_fbin(in, 0x59); break;
   case IR_FSUB: emit_fbin(in, 0x5C); break;
@@ -1212,6 +1281,7 @@ static void emit_inst(IrInst *in) {
     emit_epilogue();
     break;
   case IR_UNREACHABLE:
+  case IR_TRAP:
     enc_ud2(code);
     break;
   default:

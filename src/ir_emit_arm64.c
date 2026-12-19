@@ -186,6 +186,12 @@ static A64 a64_cbz(bool x, bool nz, int rt, int32_t imm19) {
 static A64 a64_blr(int rn) { return 0xD63F0000u | rn << 5; }
 static A64 a64_ret(int rn) { return 0xD65F0000u | rn << 5; }
 static A64 a64_brk(uint32_t imm) { return 0xD4200000u | (imm & 0xFFFF) << 5; }
+static A64 a64_rbit(bool x, int rd, int rn) { return (x ? 0xDAC00000u : 0x5AC00000u) | rn << 5 | rd; }
+static A64 a64_clz(bool x, int rd, int rn) { return (x ? 0xDAC01000u : 0x5AC01000u) | rn << 5 | rd; }
+static A64 a64_rev(bool x, int rd, int rn) { return (x ? 0xDAC00C00u : 0x5AC00800u) | rn << 5 | rd; }
+static A64 a64_cnt8b(int rd, int rn) { return 0x0E205800u | rn << 5 | rd; }    // CNT Vd.8B, Vn.8B
+static A64 a64_addv8b(int rd, int rn) { return 0x0E31B800u | rn << 5 | rd; }   // ADDV Bd, Vn.8B
+static A64 a64_umov_b0(int rd, int rn) { return 0x0E013C00u | rn << 5 | rd; }  // UMOV Wd, Vn.B[0]
 
 // ADRP (page=true, offset in pages) or ADR (page=false).
 static A64 a64_adr(bool page, int rd, int64_t imm) {
@@ -790,6 +796,38 @@ static void emit_int_binop(IrInst *in) {
   gp_done(in->dst, rd);
 }
 
+// Bit operations (IR_CLZ, IR_CTZ, IR_POPCNT, IR_BSWAP), as the direct backend
+// does them. POPCNT moves the value to d0 and sums its bytes with CNT/ADDV.
+static void emit_bitop(IrInst *in) {
+  bool x = in->type == IRT_I64;
+  int ra = gp_src(in->a.vreg, X16);
+  int rd = gp_dst(in->dst);
+  switch (in->op) {
+  case IR_CLZ:
+    E(a64_clz(x, rd, ra));
+    break;
+  case IR_CTZ:
+    E(a64_rbit(x, rd, ra));
+    E(a64_clz(x, rd, rd));
+    break;
+  case IR_BSWAP:
+    E(a64_rev(x, rd, ra));
+    break;
+  default: // IR_POPCNT
+    if (!x) {
+      // Zero-extend the 32-bit operand (its upper half is undefined).
+      E(a64_logic_reg(LOG_ORR, false, X16, XZR, ra));
+      ra = X16;
+    }
+    E(a64_fmov_to_fp(true, V0, ra));
+    E(a64_cnt8b(V0, V0));
+    E(a64_addv8b(V0, V0));
+    E(a64_umov_b0(rd, V0));
+    break;
+  }
+  gp_done(in->dst, rd);
+}
+
 static void emit_fp_binop(IrInst *in) {
   bool dbl = in->type == IRT_F64;
   int fa = fp_src(in->a.vreg, V0);
@@ -1121,6 +1159,9 @@ static void emit_inst(IrInst *in) {
   case IR_SHL: case IR_SAR: case IR_SHR:
     emit_int_binop(in);
     break;
+  case IR_CLZ: case IR_CTZ: case IR_POPCNT: case IR_BSWAP:
+    emit_bitop(in);
+    break;
   case IR_NEG: case IR_NOT: {
     bool x = in->type == IRT_I64;
     int ra = gp_src(in->a.vreg, X16);
@@ -1217,6 +1258,7 @@ static void emit_terminator(IrInst *in, int next) {
     emit_epilogue();
     break;
   case IR_UNREACHABLE:
+  case IR_TRAP:
     E(a64_brk(1000));
     break;
   default:

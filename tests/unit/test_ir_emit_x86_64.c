@@ -664,6 +664,23 @@ static void g_fconst(ObjFile *o, bool manual) {
 }
 
 // Build and emit every function into o.
+// name(a): traps (IR_TRAP) when a < 0, else returns a + 1. The driver only
+// calls it with non-negative values, so the trap path is built but not run.
+static void g_trapguard(ObjFile *o, const char *nm, bool manual) {
+  IrType t = IRT_I32;
+  IrFunc *f = new_fn(nm, true, t, 1, &t);
+  int pv[1];
+  IrBlock *e = entry_block(f, pv);
+  IrBlock *tr = ir_new_block(f), *ok = ir_new_block(f);
+  cbr(e, t, IRC_SLT, V(f, pv[0]), K(0, t), tr, ok);
+  ins(tr, IR_TRAP, t);
+  int one = nv(f, t), r = nv(f, t);
+  konst(ok, t, one, 1);
+  bin(ok, IR_ADD, t, r, V(f, pv[0]), V(f, one));
+  ret_v(ok, f, r);
+  emit_fn(o, f, manual);
+}
+
 static void build_all(ObjFile *o, bool manual) {
   char nm[64];
   static const IrType FT[2] = {IRT_F32, IRT_F64};
@@ -686,7 +703,12 @@ static void build_all(ObjFile *o, bool manual) {
     g_unop(o, NAMEF(nm, "ird_neg_%s", tyname(IT[w])), IR_NEG, IT[w], manual);
     g_unop(o, NAMEF(nm, "ird_not_%s", tyname(IT[w])), IR_NOT, IT[w], manual);
     g_unop(o, NAMEF(nm, "ird_fneg_%s", tyname(FT[w])), IR_FNEG, FT[w], manual);
+    g_unop(o, NAMEF(nm, "ird_clz_%s", tyname(IT[w])), IR_CLZ, IT[w], manual);
+    g_unop(o, NAMEF(nm, "ird_ctz_%s", tyname(IT[w])), IR_CTZ, IT[w], manual);
+    g_unop(o, NAMEF(nm, "ird_popcnt_%s", tyname(IT[w])), IR_POPCNT, IT[w], manual);
+    g_unop(o, NAMEF(nm, "ird_bswap_%s", tyname(IT[w])), IR_BSWAP, IT[w], manual);
   }
+  g_trapguard(o, "ird_trapguard", manual);
 
   // Comparisons (IR_CMP) and branches (IR_CBR), both layouts.
   for (int w = 0; w < 2; w++)

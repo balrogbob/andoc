@@ -719,6 +719,34 @@ static IrFunc *b_fconst(void) {
   return done();
 }
 
+// t_<op>(a) = op(a) for IR_CLZ, IR_CTZ, IR_POPCNT, IR_BSWAP (same type).
+static IrFunc *b_unop(Obj *fn, IrOp op, IrType t) {
+  IrType pt[] = {t};
+  begin(fn, true, t, 1, pt);
+  IrBlock *e = nb();
+  int a = nv(t), d = nv(t);
+  P(e, a, 0);
+  U(e, op, d, a);
+  RET(e, d);
+  return done();
+}
+
+// int t_trapguard(int a): IR_TRAP when a < 0, else a + 1. Only non-negative
+// values are passed, so the trap block is emitted but not run.
+static IrFunc *b_trapguard(Obj *fn) {
+  IrType pt[] = {IRT_I32};
+  begin(fn, true, IRT_I32, 1, pt);
+  IrBlock *e = nb(), *tr = nb(), *ok = nb();
+  int a = nv(IRT_I32), one = nv(IRT_I32), r = nv(IRT_I32);
+  P(e, a, 0);
+  CBR(e, IRC_SLT, a, Im(0, IRT_I32), tr, ok);
+  ins(tr, IR_TRAP, IRT_I32, -1);
+  K(ok, one, 1);
+  B(ok, IR_ADD, r, a, R(one));
+  RET(ok, r);
+  return done();
+}
+
 // void t_unreachable(void): never called; checks the emitter accepts it.
 static IrFunc *b_unreach(void) {
   begin(O_unreach, false, IRT_I32, 0, NULL);
@@ -894,6 +922,15 @@ int main(int argc, char **argv) {
   emit(out, b_brx(O_brb, true), false);
   emit(out, b_fconst(), false);
   emit(out, b_unreach(), false);
+  emit(out, b_unop(mkfn("t_clz_i32", true, false), IR_CLZ, IRT_I32), false);
+  emit(out, b_unop(mkfn("t_clz_i64", true, false), IR_CLZ, IRT_I64), false);
+  emit(out, b_unop(mkfn("t_ctz_i32", true, false), IR_CTZ, IRT_I32), false);
+  emit(out, b_unop(mkfn("t_ctz_i64", true, false), IR_CTZ, IRT_I64), false);
+  emit(out, b_unop(mkfn("t_popcnt_i32", true, false), IR_POPCNT, IRT_I32), false);
+  emit(out, b_unop(mkfn("t_popcnt_i64", true, false), IR_POPCNT, IRT_I64), false);
+  emit(out, b_unop(mkfn("t_bswap_i32", true, false), IR_BSWAP, IRT_I32), false);
+  emit(out, b_unop(mkfn("t_bswap_i64", true, false), IR_BSWAP, IRT_I64), false);
+  emit(out, b_trapguard(mkfn("t_trapguard", true, false)), false);
   emit(out, b_manual(), true);
 
   char obj_path[1024], drv[1024], prog[1024], cmd[4096];

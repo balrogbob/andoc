@@ -447,7 +447,76 @@ static void check_calls_and_pressure(void) {
 
 // --- main -----------------------------------------------------------------------
 
+// --- bit operations (IR_CLZ, IR_CTZ, IR_POPCNT, IR_BSWAP) and IR_TRAP -------
+extern int32_t ird_clz_i32(int32_t), ird_ctz_i32(int32_t), ird_popcnt_i32(int32_t), ird_bswap_i32(int32_t);
+extern int64_t ird_clz_i64(int64_t), ird_ctz_i64(int64_t), ird_popcnt_i64(int64_t), ird_bswap_i64(int64_t);
+extern int32_t ird_trapguard(int32_t);
+
+// Edge values: 1, powers of two, the top bit, all ones, mixed patterns, zero.
+static const uint32_t U32[] = {0u, 1u, 2u, 3u, 0x40u, 0x100u, 0x10000u, 0x80000000u, 0x80000001u,
+                               0x7FFFFFFFu, 0x12345678u, 0x0000F0F0u, 0xFFFFFFFFu};
+static const uint64_t U64[] = {0ULL, 1ULL, 2ULL, 3ULL, 0x40ULL, 1ULL << 32, 0xFFFF0000ULL,
+                               1ULL << 63, 0x7FFFFFFFFFFFFFFFULL, 0x123456789ABCDEF0ULL,
+                               0xF0F0F0F0F0F0F0F0ULL, ~0ULL};
+
+// Reference definitions, written out bit by bit (not via __builtin_*).
+static int ref_clz(uint64_t x, int w) {
+  int n = 0;
+  for (int i = w - 1; i >= 0 && !((x >> i) & 1); i--)
+    n++;
+  return n;
+}
+
+static int ref_ctz(uint64_t x, int w) {
+  int n = 0;
+  for (int i = 0; i < w && !((x >> i) & 1); i++)
+    n++;
+  return n;
+}
+
+static int ref_popcnt(uint64_t x) {
+  int n = 0;
+  for (int i = 0; i < 64; i++)
+    n += (int)((x >> i) & 1);
+  return n;
+}
+
+static uint64_t ref_bswap(uint64_t x, int bytes) {
+  uint64_t r = 0;
+  for (int i = 0; i < bytes; i++)
+    r |= ((x >> (8 * i)) & 0xFF) << (8 * (bytes - 1 - i));
+  return r;
+}
+
+static void check_bitops(void) {
+  for (int i = 0; i < N(U32); i++) {
+    uint32_t x = U32[i];
+    int32_t sx = (int32_t)x;
+    if (x != 0) {  // CLZ and CTZ of zero are undefined
+      if (ird_clz_i32(sx) != ref_clz(x, 32)) report("ird_clz_i32", i, -1);
+      if (ird_ctz_i32(sx) != ref_ctz(x, 32)) report("ird_ctz_i32", i, -1);
+    }
+    if (ird_popcnt_i32(sx) != ref_popcnt(x)) report("ird_popcnt_i32", i, -1);
+    if ((uint32_t)ird_bswap_i32(sx) != (uint32_t)ref_bswap(x, 4)) report("ird_bswap_i32", i, -1);
+  }
+  for (int i = 0; i < N(U64); i++) {
+    uint64_t x = U64[i];
+    int64_t sx = (int64_t)x;
+    if (x != 0) {
+      if (ird_clz_i64(sx) != ref_clz(x, 64)) report("ird_clz_i64", i, -1);
+      if (ird_ctz_i64(sx) != ref_ctz(x, 64)) report("ird_ctz_i64", i, -1);
+    }
+    if (ird_popcnt_i64(sx) != ref_popcnt(x)) report("ird_popcnt_i64", i, -1);
+    if ((uint64_t)ird_bswap_i64(sx) != ref_bswap(x, 8)) report("ird_bswap_i64", i, -1);
+  }
+  // The trap block is built but must not run for non-negative inputs.
+  static const int32_t TG[] = {0, 1, 2, 1000000, INT32_MAX - 1};
+  for (int i = 0; i < N(TG); i++)
+    if (ird_trapguard(TG[i]) != TG[i] + 1) report("ird_trapguard", i, -1);
+}
+
 int main(void) {
+  check_bitops();
   CHECK_INT_OP(add, 5);
   CHECK_INT_OP(sub, 5);
   CHECK_INT_OP(mul, 5);

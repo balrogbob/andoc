@@ -6,6 +6,7 @@
 // value here in C and prints "ok <name>" or "FAIL <name>: ...". The exit status
 // is the number of failed checks (capped at 1 by the host for reporting).
 
+#include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -46,6 +47,15 @@ int t_br_b(int x);
 double t_fconst(void);
 long t_manual(long a, long b);
 void t_unreachable(void);
+int t_clz_i32(int x);
+long t_clz_i64(long x);
+int t_ctz_i32(int x);
+long t_ctz_i64(long x);
+int t_popcnt_i32(int x);
+long t_popcnt_i64(long x);
+int t_bswap_i32(int x);
+long t_bswap_i64(long x);
+int t_trapguard(int a);
 
 // Functions the IR calls (defined here).
 long ext_id(long x) { return x; }
@@ -327,7 +337,85 @@ static void test_control(void) {
   check_l("manual registers and spill (negative)", t_manual(-4, 9), 3 * -4 + 2 * 9);
 }
 
+// --- bit operations (IR_CLZ, IR_CTZ, IR_POPCNT, IR_BSWAP) and IR_TRAP -------
+// Edge values: zero, 1, powers of two, the top bit, all ones, mixed patterns.
+static const uint32_t U32[] = {0u, 1u, 2u, 3u, 0x40u, 0x100u, 0x10000u, 0x80000000u, 0x80000001u,
+                               0x7FFFFFFFu, 0x12345678u, 0x0000F0F0u, 0xFFFFFFFFu};
+static const uint64_t U64[] = {0ULL, 1ULL, 2ULL, 3ULL, 0x40ULL, 1ULL << 32, 0xFFFF0000ULL,
+                               1ULL << 63, 0x7FFFFFFFFFFFFFFFULL, 0x123456789ABCDEF0ULL,
+                               0xF0F0F0F0F0F0F0F0ULL, ~0ULL};
+#define NELEM(a) ((int)(sizeof(a) / sizeof((a)[0])))
+
+// Reference definitions, written out bit by bit.
+static int ref_clz(uint64_t x, int w) {
+  int n = 0;
+  for (int i = w - 1; i >= 0 && !((x >> i) & 1); i--)
+    n++;
+  return n;
+}
+
+static int ref_ctz(uint64_t x, int w) {
+  int n = 0;
+  for (int i = 0; i < w && !((x >> i) & 1); i++)
+    n++;
+  return n;
+}
+
+static int ref_popcnt(uint64_t x) {
+  int n = 0;
+  for (int i = 0; i < 64; i++)
+    n += (int)((x >> i) & 1);
+  return n;
+}
+
+static uint64_t ref_bswap(uint64_t x, int bytes) {
+  uint64_t r = 0;
+  for (int i = 0; i < bytes; i++)
+    r |= ((x >> (8 * i)) & 0xFF) << (8 * (bytes - 1 - i));
+  return r;
+}
+
+static void test_bitops(void) {
+  bool ok_clz32 = true, ok_ctz32 = true, ok_pop32 = true, ok_bs32 = true;
+  for (int i = 0; i < NELEM(U32); i++) {
+    uint32_t x = U32[i];
+    if (x != 0) {  // CLZ and CTZ of zero are undefined
+      ok_clz32 &= t_clz_i32((int)x) == ref_clz(x, 32);
+      ok_ctz32 &= t_ctz_i32((int)x) == ref_ctz(x, 32);
+    }
+    ok_pop32 &= t_popcnt_i32((int)x) == ref_popcnt(x);
+    ok_bs32 &= (uint32_t)t_bswap_i32((int)x) == (uint32_t)ref_bswap(x, 4);
+  }
+  check_bool("clz i32", ok_clz32);
+  check_bool("ctz i32", ok_ctz32);
+  check_bool("popcnt i32", ok_pop32);
+  check_bool("bswap i32", ok_bs32);
+
+  bool ok_clz64 = true, ok_ctz64 = true, ok_pop64 = true, ok_bs64 = true;
+  for (int i = 0; i < NELEM(U64); i++) {
+    uint64_t x = U64[i];
+    if (x != 0) {
+      ok_clz64 &= (uint64_t)t_clz_i64((long)x) == (uint64_t)ref_clz(x, 64);
+      ok_ctz64 &= (uint64_t)t_ctz_i64((long)x) == (uint64_t)ref_ctz(x, 64);
+    }
+    ok_pop64 &= (uint64_t)t_popcnt_i64((long)x) == (uint64_t)ref_popcnt(x);
+    ok_bs64 &= (uint64_t)t_bswap_i64((long)x) == ref_bswap(x, 8);
+  }
+  check_bool("clz i64", ok_clz64);
+  check_bool("ctz i64", ok_ctz64);
+  check_bool("popcnt i64", ok_pop64);
+  check_bool("bswap i64", ok_bs64);
+
+  // The trap block is emitted but must not run for non-negative inputs.
+  static const int TG[] = {0, 1, 2, 1000000, 0x7FFFFFFE};
+  bool ok_tg = true;
+  for (int i = 0; i < NELEM(TG); i++)
+    ok_tg &= t_trapguard(TG[i]) == TG[i] + 1;
+  check_bool("trap guard (no trap taken)", ok_tg);
+}
+
 int main(void) {
+  test_bitops();
   test_scalars();
   test_stack_and_live();
   test_memory();
