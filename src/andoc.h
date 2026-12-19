@@ -230,6 +230,10 @@ void undef_macro(char *name);
 Token *preprocess(Token *tok);           // runs the preprocessor, then convert_pp_tokens
 // Write the preprocessed token stream as text (-E), with line markers.
 void print_tokens(FILE *out, Token *tok);
+// print_tokens with line markers optional (-E -P passes false).
+void print_tokens_ex(FILE *out, Token *tok, bool linemarkers);
+// Write the macros in effect as "#define" lines, sorted by name (-dM).
+void dump_macros(FILE *out);
 
 //
 // parse.c

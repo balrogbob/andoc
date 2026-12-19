@@ -2295,6 +2295,11 @@ void init_macros(void) {
 }
 
 void print_tokens(FILE *out, Token *tok) {
+  print_tokens_ex(out, tok, true);
+}
+
+// linemarkers = false is -E -P: the "# N \"file\"" lines are left out.
+void print_tokens_ex(FILE *out, Token *tok, bool linemarkers) {
   char *last_file = NULL;
   int last_line = 0;
   bool printed = false;
@@ -2305,15 +2310,17 @@ void print_tokens(FILE *out, Token *tok) {
       bool marker = !last_file || strcmp(last_file, tok->filename) != 0 ||
                     tok->line_no < last_line || tok->line_no - last_line > 8;
       if (marker) {
-        fprintf(out, "# %d \"", tok->line_no);
-        for (char *p = tok->filename; *p; p++) {
-          if (*p == '"' || *p == '\\')
-            fputc('\\', out);
-          fputc(*p, out);
+        if (linemarkers) {
+          fprintf(out, "# %d \"", tok->line_no);
+          for (char *p = tok->filename; *p; p++) {
+            if (*p == '"' || *p == '\\')
+              fputc('\\', out);
+            fputc(*p, out);
+          }
+          fprintf(out, "\"\n");
         }
-        fprintf(out, "\"\n");
         last_file = tok->filename;
-      } else {
+      } else if (linemarkers) {
         for (int d = last_line + 1; d < tok->line_no; d++)
           fputc('\n', out);
       }
@@ -2326,4 +2333,56 @@ void print_tokens(FILE *out, Token *tok) {
   }
   if (printed)
     fputc('\n', out);
+}
+
+static int cmp_macro_names(const void *a, const void *b) {
+  return strcmp((*(Macro *const *)a)->name, (*(Macro *const *)b)->name);
+}
+
+// -dM: one "#define" line per macro in effect, sorted by name. Predefined and
+// -D macros are included; the dynamic ones (__FILE__, __LINE__, ...) are not.
+void dump_macros(FILE *out) {
+  Macro **list = NULL;
+  int n = 0, cap = 0;
+  for (int i = 0; i < macros.capacity; i++) {
+    if (!hashmap_slot_used(&macros, i))
+      continue;
+    Macro *m = macros.buckets[i].val;
+    if (m->dyn != DYN_NONE)
+      continue;
+    if (n == cap) {
+      cap = cap ? cap * 2 : 256;
+      list = realloc(list, sizeof(Macro *) * cap);
+    }
+    list[n++] = m;
+  }
+  qsort(list, n, sizeof(Macro *), cmp_macro_names);
+
+  for (int i = 0; i < n; i++) {
+    Macro *m = list[i];
+    fprintf(out, "#define %s", m->name);
+    if (m->is_func) {
+      fputc('(', out);
+      for (int j = 0; j < m->nparams; j++) {
+        if (j)
+          fputc(',', out);  // gcc spells the list as "F(a,...)"
+        if (m->is_variadic && j == m->nparams - 1) {
+          // __VA_ARGS__ is the plain "...": a named GNU variadic keeps its name.
+          fprintf(out, "%s...", strcmp(m->params[j], "__VA_ARGS__") ? m->params[j] : "");
+        } else {
+          fputs(m->params[j], out);
+        }
+      }
+      fputc(')', out);
+    }
+    fputc(' ', out);
+    for (int j = 0; j < m->nbody; j++) {
+      Token *t = m->body[j];
+      if (j && t->has_space)
+        fputc(' ', out);
+      fwrite(t->loc, 1, t->len, out);
+    }
+    fputc('\n', out);
+  }
+  free(list);
 }

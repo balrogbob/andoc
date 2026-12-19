@@ -49,6 +49,9 @@ static char *sysroot;       // resolved sysroot, NULL if none
 static bool sysroot_cross;  // Debian cross layout: <sysroot>/include, <sysroot>/lib
 
 static bool opt_c, opt_E, opt_syntax, opt_dry_run, opt_verbose;
+static bool opt_dM, opt_P;  // -dM (macro definitions), -P (no line markers)
+static bool link_static;    // -static seen (only an error for executables)
+static bool warned_linker;  // the "ignoring unsupported linker option" warning is out
 static bool opt_nostdinc, opt_nostdlib, opt_nostartfiles, opt_nodefaultlibs;
 static bool opt_pthread;
 static bool opt_dep_only, opt_dep_md, opt_dep_nosys, opt_dep_phony;
@@ -353,7 +356,10 @@ static char *ld_value(StringArray *args, int *i) {
   return next_value(args, i);
 }
 
-static void ld_parse(LinkOptions *lo, StringArray *args) {
+// Parse linker options into `lo`. `lenient` (the cc driver's -Wl, and
+// -Xlinker) warns once and ignores options andoc does not know; the ld
+// personality rejects them.
+static void ld_parse(LinkOptions *lo, StringArray *args, bool lenient) {
   for (int i = 0; i < args->len; i++) {
     char *a = args->data[i];
 
@@ -372,7 +378,9 @@ static void ld_parse(LinkOptions *lo, StringArray *args) {
                !strcmp(a, "--no-pie")) {
       // Executables are always PIE.
     } else if (!strcmp(a, "-static") || !strcmp(a, "--static")) {
-      drv_error("static linking is not supported");
+      // Only prefers static libraries; an executable that is not -shared is
+      // refused after parsing (see check_static).
+      link_static = true;
     } else if (!strcmp(a, "-L") || !strcmp(a, "--library-path")) {
       strarray_push(&lo->lib_paths, ld_value(args, &i));
     } else if (startswith(a, "-L")) {
@@ -387,6 +395,8 @@ static void ld_parse(LinkOptions *lo, StringArray *args) {
       lo->soname = ld_value(args, &i);
     } else if (startswith(a, "--soname=")) {
       lo->soname = a + 9;
+    } else if (startswith(a, "-soname=")) {
+      lo->soname = a + 8;
     } else if (!strcmp(a, "-rpath") || !strcmp(a, "--rpath")) {
       strarray_push(&lo->rpaths, ld_value(args, &i));
     } else if (startswith(a, "-rpath=")) {
@@ -453,10 +463,44 @@ static void ld_parse(LinkOptions *lo, StringArray *args) {
     } else if (!strcmp(a, "-v") || !strcmp(a, "--version")) {
       printf("andoc ld (AndoC) %s\n", ANDOC_VERSION);
       exit(0);
+    }
+    // Accepted GNU ld options with no effect here. The ones that take a
+    // separate value consume it, so "-Wl,--exclude-libs,ALL" does not make
+    // "ALL" an input file.
+    else if (!strcmp(a, "-Map") || !strcmp(a, "--Map") || !strcmp(a, "--exclude-libs") ||
+             !strcmp(a, "-rpath-link") || !strcmp(a, "--rpath-link") ||
+             !strcmp(a, "-export-dynamic-symbol") || !strcmp(a, "--export-dynamic-symbol")) {
+      ld_value(args, &i);  // map file, excluded libraries, link-time search rpath, ...
+    } else if (startswith(a, "-Map=") || startswith(a, "--Map=") || startswith(a, "--exclude-libs=") ||
+               startswith(a, "-rpath-link=") || startswith(a, "--rpath-link=") ||
+               startswith(a, "-export-dynamic-symbol=") || startswith(a, "--export-dynamic-symbol=") ||
+               startswith(a, "--warn-") || startswith(a, "--no-warn-") || startswith(a, "--icf=") ||
+               startswith(a, "--sort-section=")) {
+      // ignored
+    } else if (!strcmp(a, "-Bsymbolic-functions") || !strcmp(a, "--Bsymbolic-functions") ||
+               !strcmp(a, "--enable-new-dtags") || !strcmp(a, "--disable-new-dtags") ||
+               !strcmp(a, "--no-undefined-version") || !strcmp(a, "--undefined-version") ||
+               !strcmp(a, "--copy-dt-needed-entries") || !strcmp(a, "--no-copy-dt-needed-entries") ||
+               !strcmp(a, "--fatal-warnings") || !strcmp(a, "--sort-common") ||
+               !strcmp(a, "--print-gc-sections") || !strcmp(a, "--no-print-gc-sections") ||
+               !strcmp(a, "--no-keep-memory") || !strcmp(a, "-EL") || !strcmp(a, "-EB")) {
+      // ignored
+    } else if (lenient) {
+      if (!warned_linker) {
+        warned_linker = true;
+        fprintf(stderr, "andoc: warning: ignoring unsupported linker option '%s'\n", a);
+      }
     } else {
       drv_error("unrecognized linker option '%s'", a);
     }
   }
+}
+
+// -static is accepted with -shared; an executable would need static linking,
+// which andoc does not do.
+static void check_static(LinkOptions *lo) {
+  if (link_static && !lo->shared)
+    drv_error("static linking is not supported");
 }
 
 // Link with the cc driver's defaults (crt files, default libraries).
@@ -465,7 +509,8 @@ static int link_cc(StringArray *resolved) {
   memset(&lo, 0, sizeof(lo));
   lo.output = opt_output ? opt_output : "a.out";
   lo.page_size = 0x10000;
-  ld_parse(&lo, resolved);
+  ld_parse(&lo, resolved, true);
+  check_static(&lo);
   lo.allow_undefined = lo.shared;
 
   bool android = target.os == OS_ANDROID;
@@ -746,7 +791,10 @@ static void compile_now(Job *j) {
       if (!fp)
         drv_error("%s: cannot open output file", j->out);
     }
-    print_tokens(fp, tok);
+    if (opt_dM)
+      dump_macros(fp);
+    else
+      print_tokens_ex(fp, tok, !opt_P);
     fflush(fp);
     if (fp != stdout)
       fclose(fp);
@@ -827,6 +875,62 @@ static void add_define(char *spec) {
     add_macro_op(MO_DEFINE, name, val);
 }
 
+// A search directory without trailing slashes ("/usr/include/" -> "/usr/include").
+static char *norm_dir(char *d) {
+  size_t n = strlen(d);
+  while (n > 1 && d[n - 1] == '/')
+    n--;
+  return n == strlen(d) ? d : xstrndup(d, n);
+}
+
+static void cc_parse(StringArray *args);
+
+// -Wp,OPTS: options for the preprocessor. The list is split at commas; -D, -U
+// and -I go through cc_parse, -MD/-MMD/-MF take the next item as the
+// dependency file, anything else is ignored with a warning.
+static void wp_parse(char *list) {
+  StringArray items = {0};
+  char *p = list;
+  for (;;) {
+    char *comma = strchr(p, ',');
+    size_t n = comma ? (size_t)(comma - p) : strlen(p);
+    if (n)
+      strarray_push(&items, xstrndup(p, n));
+    if (!comma)
+      break;
+    p = comma + 1;
+  }
+
+  for (int i = 0; i < items.len; i++) {
+    char *o = items.data[i];
+    bool has_next = i + 1 < items.len;
+    if (!strcmp(o, "-MD") || !strcmp(o, "-MMD") || !strcmp(o, "-MF")) {
+      if (strcmp(o, "-MF")) {
+        opt_dep_md = true;
+        if (!strcmp(o, "-MMD"))
+          opt_dep_nosys = true;
+      }
+      if (has_next)
+        opt_dep_file = items.data[++i];
+    } else if (!strcmp(o, "-MP")) {
+      opt_dep_phony = true;
+    } else if (!strcmp(o, "-D") || !strcmp(o, "-U") || !strcmp(o, "-I")) {
+      if (!has_next)
+        drv_error("missing argument to '%s' in -Wp", o);
+      StringArray pair = {0};
+      strarray_push(&pair, o);
+      strarray_push(&pair, items.data[++i]);
+      cc_parse(&pair);
+    } else if (startswith(o, "-D") || startswith(o, "-U") || startswith(o, "-I")) {
+      StringArray one = {0};
+      strarray_push(&one, o);
+      cc_parse(&one);
+    } else {
+      fprintf(stderr, "andoc: warning: ignoring unsupported option '-Wp,%s'\n", o);
+    }
+  }
+}
+
 // Handle one cc-personality option. Returns when the option is handled.
 static void cc_parse(StringArray *args) {
   for (int i = 0; i < args->len; i++) {
@@ -850,6 +954,8 @@ static void cc_parse(StringArray *args) {
     // Modes and outputs
     else if (!strcmp(a, "-c")) opt_c = true;
     else if (!strcmp(a, "-E")) opt_E = true;
+    else if (!strcmp(a, "-dM")) { opt_dM = true; opt_E = true; }
+    else if (!strcmp(a, "-P")) opt_P = true;
     else if (!strcmp(a, "-S")) drv_error("-S is not supported: andoc writes machine code directly");
     else if (!strcmp(a, "-fsyntax-only")) opt_syntax = true;
     else if (!strcmp(a, "-###")) opt_dry_run = true;
@@ -859,11 +965,11 @@ static void cc_parse(StringArray *args) {
     else if (startswith(a, "-x") && a[2]) set_lang(a + 2);
 
     // Preprocessor and include paths
-    else if (!strcmp(a, "-I")) strarray_push(&include_paths, next_value(args, &i));
-    else if (startswith(a, "-I")) strarray_push(&include_paths, a + 2);
-    else if (!strcmp(a, "-iquote")) strarray_push(&quote_include_paths, next_value(args, &i));
-    else if (!strcmp(a, "-isystem")) strarray_push(&opt_isystem, next_value(args, &i));
-    else if (!strcmp(a, "-idirafter")) strarray_push(&opt_idirafter, next_value(args, &i));
+    else if (!strcmp(a, "-I")) strarray_push(&include_paths, norm_dir(next_value(args, &i)));
+    else if (startswith(a, "-I")) strarray_push(&include_paths, norm_dir(a + 2));
+    else if (!strcmp(a, "-iquote")) strarray_push(&quote_include_paths, norm_dir(next_value(args, &i)));
+    else if (!strcmp(a, "-isystem")) strarray_push(&opt_isystem, norm_dir(next_value(args, &i)));
+    else if (!strcmp(a, "-idirafter")) strarray_push(&opt_idirafter, norm_dir(next_value(args, &i)));
     else if (!strcmp(a, "-include")) strarray_push(&forced_includes, next_value(args, &i));
     else if (!strcmp(a, "-imacros")) add_macro_op(MO_IMACROS, next_value(args, &i), NULL);
     else if (startswith(a, "-D")) add_define(a[2] ? a + 2 : next_value(args, &i));
@@ -907,6 +1013,7 @@ static void cc_parse(StringArray *args) {
       strarray_push(&link_args, next_value(args, &i));
     }
     else if (startswith(a, "-L") || startswith(a, "-l")) strarray_push(&link_args, a);
+    else if (startswith(a, "-Wp,")) wp_parse(a + 4);
     else if (startswith(a, "-Wl,")) {
       char *p = a + 4;
       while (*p) {
@@ -1064,6 +1171,8 @@ static int cc_main(StringArray *raw) {
     if (j.dep) {
       if (opt_dep_file)
         j.dep_path = opt_dep_file;
+      else if (opt_dep_only && opt_output)  // -M -o FILE: the rule goes to FILE
+        j.dep_path = opt_output;
       else if (opt_dep_md)
         j.dep_path = format("%s.d", (opt_c && opt_output) ? strip_ext(opt_output)
                                                           : strip_ext(basename_of(src)));
@@ -1115,7 +1224,8 @@ static int ld_main(StringArray *raw) {
   memset(&lo, 0, sizeof(lo));
   lo.output = "a.out";
   lo.page_size = 0x10000;
-  ld_parse(&lo, &args);
+  ld_parse(&lo, &args, false);
+  check_static(&lo);
   if (lo.inputs.len == 0)
     drv_error("no input files");
   lo.allow_undefined = lo.shared;

@@ -105,6 +105,64 @@ expect_fail "-o with several -c sources" "cannot specify -o" \
 expect "-### prints the compile step without running it" sh -c \
   "'$ANDOC' -### -c dep.c -o x.o 2>&1 | grep -q -- '-c dep.c -o x.o'"
 
+# --- Review regressions: linker options, -Wp, -M -o, -dM, -P, -I slashes -----
+
+printf 'int lib_fn(void) { return 1; }\n' > lib.c
+printf 'int wp = WPMACRO;\n' > wp.c
+
+# Linker options from Python's sysconfig LDSHARED and common GNU ld usage.
+expect "-Wl,--exclude-libs,ALL (value consumed) links a shared object" sh -c \
+  "'$ANDOC' -shared -fPIC -Wl,--exclude-libs,ALL lib.c -o lib_ex.so"
+
+for opt in -Wl,-Bsymbolic-functions -Wl,--enable-new-dtags -Wl,--no-undefined-version \
+  -Wl,-Map=lib.map -Wl,-Map,lib.map -Wl,-rpath-link,. -Wl,-export-dynamic-symbol=lib_fn \
+  -Wl,--export-dynamic-symbol,lib_fn -Wl,-z,relro -Wl,--hash-style=gnu -Wl,--build-id
+do
+  expect "$opt is accepted" sh -c "'$ANDOC' -shared -fPIC $opt lib.c -o lib_opt.so"
+done
+
+expect "-Wl,-soname=X sets the SONAME" sh -c \
+  "'$ANDOC' -shared -fPIC -Wl,-soname=libx.so.1 lib.c -o lib_sn.so && readelf -d lib_sn.so | grep -q 'Library soname: \[libx.so.1\]'"
+
+expect "an unknown -Wl option is warned about and ignored" sh -c \
+  "'$ANDOC' -shared -fPIC -Wl,--frobnicate lib.c -o lib_unk.so 2>log_unk && grep -q 'ignoring unsupported linker option' log_unk"
+
+expect_fail "the ld personality still rejects unknown options" "unrecognized linker option" \
+  "$ANDOC" ld --frobnicate
+
+expect "-static with -shared is accepted" sh -c \
+  "'$ANDOC' -shared -static lib.c -o lib_st.so"
+expect_fail "-static for an executable is refused" "static linking is not supported" \
+  "$ANDOC" -static lib.c -o lib_static_exe
+
+# -M / -MM with -o write the rule to FILE (gcc behaviour).
+expect "-M -o FILE writes the rule to FILE" sh -c \
+  "'$ANDOC' -M dep.c -o dep_m.d && grep -q '^dep.o: dep.c' dep_m.d"
+
+# -Wp,... passes preprocessor options through.
+expect "-Wp,-MD,FILE writes the dependency file" sh -c \
+  "'$ANDOC' -c dep.c -Wp,-MD,dep_wp.d -o dep_wp.o && grep -q 'dep.h' dep_wp.d"
+expect "-Wp,-D applies the macro" sh -c \
+  "'$ANDOC' -E -Wp,-DWPMACRO=5 wp.c | grep -q 'int wp = 5;'"
+expect "-Wp,-D,NAME,VAL (separate item) applies the macro" sh -c \
+  "'$ANDOC' -E -Wp,-D,WPMACRO=6 wp.c | grep -q 'int wp = 6;'"
+
+# -dM prints the macros in effect; -E -P drops the line markers.
+expect "-dM lists a -D macro" sh -c \
+  "'$ANDOC' -dM -E -DFOO=1 macro.c | grep -qx '#define FOO 1'"
+expect "-dM lists a function-like macro" sh -c \
+  "'$ANDOC' -dM -E '-DG(x)=x+1' macro.c | grep -qx '#define G(x) x+1'"
+expect "-dM does not list __FILE__" sh -c \
+  "! '$ANDOC' -dM -E macro.c | grep -q '__FILE__'"
+expect "-E -P prints no line markers" sh -c \
+  "'$ANDOC' -E -P -DFOO=1 macro.c | grep -qx 'int foo = 1;' && ! '$ANDOC' -E -P -DFOO=1 macro.c | grep -q '^# '"
+expect "-E without -P keeps line markers" sh -c \
+  "'$ANDOC' -E -DFOO=1 macro.c | grep -q '^# 1 '"
+
+# Trailing slashes on include directories are dropped.
+expect "-I DIR/ is listed without its trailing slash" sh -c \
+  "'$ANDOC' -v -fsyntax-only -I$WORK/ dep.c 2>&1 | grep -qx ' $WORK'"
+
 # --- ar personality ---------------------------------------------------------
 
 printf 'AAAA' > a.o

@@ -35,7 +35,9 @@ Accept and implement:
   `-dumpmachine` (print the target triple without API level, e.g.
   `aarch64-linux-android`), `-print-search-dirs`,
   `-print-file-name=X`, `-print-prog-name=X`, `-print-libgcc-file-name`,
-  `-###` (print commands), `--help`.
+  `-###` (print commands), `--help`, `-E -P` (preprocess without line
+  markers), `-E -dM` / `-dM` (print the `#define` lines of the macros in
+  effect, sorted by name, as gcc's `-dM` does; `-dM` implies `-E`).
 * `-I`, `-iquote`, `-isystem`, `-idirafter`, `-include FILE` (prepend
   `#include "FILE"`), `-imacros`, `-D NAME[=VAL]`, `-U`, `-nostdinc`,
   `--sysroot=DIR` / `--sysroot DIR`, `-isysroot`, `-std=*` (c89/c90/gnu89
@@ -51,14 +53,26 @@ Accept and implement:
   `_REENTRANT`; on Linux links `-lpthread`, nothing on Android).
   `-M -MM -MD -MMD -MF FILE -MT T -MQ T -MP`: write make-style dependency
   files using `included_files` (`-MM`/`-MMD` exclude system headers, i.e.
-  files found via system include dirs).
+  files found via system include dirs). `-M`/`-MM` with `-o FILE` write the
+  rule to FILE (no object is produced).
+* `-Wp,OPTS`: the list is split at commas. `-D`, `-U`, `-I` (attached or as
+  the next item) work as their cc options; `-MD FILE` / `-MMD FILE` set
+  `-MD`/`-MMD` with that dependency file; `-MF FILE` and `-MP` likewise.
+  Any other item is ignored with a warning.
+* Search directories given by `-I`, `-iquote`, `-isystem` and `-idirafter`
+  lose their trailing slashes (`-I/usr/include/` is listed as
+  `/usr/include`), so `-v` output and system-header detection agree with gcc.
 * `--target=T`, `-target T`, `-mandroid`? no. Defaults to the triple in the
   program name, else the host (`target_set_host_default`).
-* Linking: `-shared`, `-static` (error: "static linking is not supported"),
-  `-pie`, `-no-pie` (ignored: always PIE), `-rdynamic`, `-s`, `-L`, `-l`
-  (keep position among inputs), `-Wl,a,b,c`, `-Xlinker x`, `-nostdlib`,
-  `-nostartfiles`, `-nodefaultlibs`, `-u SYM` (ignored), `-Bsymbolic` via
-  `-Wl`, `-o`.
+* Linking: `-shared`, `-static` (accepted with `-shared`, where it only
+  prefers static libraries; for an executable the error "static linking is
+  not supported" is kept), `-pie`, `-no-pie` (ignored: always PIE),
+  `-rdynamic`, `-s`, `-L`, `-l` (keep position among inputs), `-Wl,a,b,c`,
+  `-Xlinker x`, `-nostdlib`, `-nostartfiles`, `-nodefaultlibs`, `-u SYM`
+  (ignored), `-Bsymbolic` via `-Wl`, `-o`. The `-Wl` / `-Xlinker` options
+  are the ld options listed under "ld mode"; a `-Wl` option andoc does not
+  know is ignored with the warning "ignoring unsupported linker option" (once
+  per run) instead of failing.
 * Response files `@file` (whitespace-separated, quotes and backslashes as
   gcc does).
 * Input kinds by extension: `.c` / `.i` (compile), `.h` (error:
@@ -136,6 +150,19 @@ aarch64linux` (ignore), `--sysroot=`, `-O1`, `--gc-sections` (ignore),
 `--start-group/--end-group` (ignore), `-plugin*` (ignore), `-Bdynamic`,
 `-Bstatic` (error if a static-only lib is then required? just ignore),
 `--whole-archive` (error: not supported yet).
+
+Also accepted (no effect, a separate value is consumed): `-soname=X` and
+`-rpath=X` (the `=` forms, as well as `-soname X`), `-Map FILE` / `-Map=FILE`
+(no map file is written), `--exclude-libs LIST`, `-rpath-link DIR`,
+`-export-dynamic-symbol SYM`, `-Bsymbolic-functions`,
+`--enable-new-dtags` / `--disable-new-dtags`, `--no-undefined-version`,
+`--undefined-version`, `--hash-style=*`, `--build-id*`, `--warn-*`,
+`--no-warn-*`, `--icf=*`, `--sort-section=*`, `--sort-common`,
+`--fatal-warnings`, `--copy-dt-needed-entries`, `-EL`/`-EB`, `-O*`.
+
+The ld personality rejects any other option with "unrecognized linker
+option"; the cc driver's `-Wl,`/`-Xlinker` path warns once and ignores it.
+`-static` with `-shared` is accepted; for an executable it still errors.
 
 ## include/ (AndoC's own headers)
 
