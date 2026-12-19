@@ -747,6 +747,113 @@ static void test_logic_zero(void) {
 }
 
 
+// --- Aggregates by value -----------------------------------------------------
+
+typedef struct { int a, b, c; } S12;
+typedef struct { long a, b; } S16;
+typedef struct { long a, b, c; } S24;
+typedef struct { float x, y; } H2F;
+typedef struct { double x, y, z; } H3D;
+typedef struct { double d; long l; } MIX;
+
+// Emitted from IR (callees: gcc calls them).
+int t_agg_s12(S12 s, int k);
+long t_agg_s24(long pad, S24 s);
+long t_agg_many(S16 a, S16 b, S16 c, S16 d, S16 e);
+double t_agg_h3d(H3D h, double k);
+double t_agg_hfa_many(H3D a, H3D b, H3D c);
+H2F t_ret_h2f(float a, float b);
+H3D t_ret_h3d(double a, double b, double c);
+MIX t_ret_mix(double d, long l);
+S24 t_ret_s24(long a);
+
+// Emitted from IR (callers: they call the ext_* functions below).
+int t_agg_call_s12(int a, int b, int c, int k);
+long t_agg_call_s24(long a);
+long t_agg_call_many(long a0, long a1, long a2, long a3, long a4, long a5, long a6, long a7, long a8,
+                 long a9);
+double t_agg_call_hfa(double a0, double a1, double a2, double a3, double a4, double a5, double a6,
+                  double a7, double a8);
+float t_agg_call_ret_h2f(float a, float b);
+long t_agg_call_ret_s16(long a, long b);
+long t_agg_call_ret_s24(long a);
+double t_agg_call_ret_h3d(double a);
+long t_agg_call_ret_mix(double d, long l);
+long t_agg_stack_s24(long a0, long a1, long a2, long a3, long a4, long a5, long a6, long a7, S24 s);
+long t_agg_call_stack_s24(long a);
+
+// Compiled by gcc: the IR callers call these with gcc's ABI.
+int ext_agg_s12(S12 s, int k) { return s.a + 10 * s.b + 100 * s.c + 1000 * k; }
+long ext_agg_s24(long pad, S24 s) { return pad + s.a + 2 * s.b + 3 * s.c; }
+long ext_agg_stack_s24(long a0, long a1, long a2, long a3, long a4, long a5, long a6, long a7, S24 s) {
+  return a7 + s.a + 2 * s.b + 3 * s.c;
+}
+long ext_agg_many(S16 a, S16 b, S16 c, S16 d, S16 e) {
+  return a.a + 2 * a.b + 3 * b.a + 4 * b.b + 5 * c.a + 6 * c.b + 7 * d.a + 8 * d.b + 9 * e.a +
+         10 * e.b;
+}
+double ext_agg_hfa_many(H3D a, H3D b, H3D c) { return a.x + 2 * b.y + 3 * c.z; }
+H2F ext_mk_h2f(float a, float b) {
+  H2F r = {a * 2, b * 3};
+  return r;
+}
+S16 ext_mk_s16(long a, long b) {
+  S16 r = {a + 1, b * 2};
+  return r;
+}
+S24 ext_mk_s24(long a) {
+  S24 r = {a, a + 1, a + 2};
+  return r;
+}
+H3D ext_mk_h3d(double a) {
+  H3D r = {a, 2 * a, 3 * a};
+  return r;
+}
+MIX ext_mk_mix(double d, long l) {
+  MIX r = {d * 2, l + 5};
+  return r;
+}
+
+static void test_aggregates(void) {
+  S12 s12 = {1, 2, 3};
+  check_l("agg S12 in regs (IR callee)", t_agg_s12(s12, 4), 1 + 20 + 300 + 4000);
+  S24 s24 = {1, 2, 3};
+  check_l("agg S24 by ref (IR callee)", t_agg_s24(100, s24), 100 + 1 + 4 + 9);
+  S16 p[5] = {{1, 2}, {3, 4}, {5, 6}, {7, 8}, {9, 10}};
+  check_l("agg S16 x5 with stack (IR callee)", t_agg_many(p[0], p[1], p[2], p[3], p[4]), 385);
+  H3D h = {1.5, 2.5, 3.5};
+  check_d("agg H3D in v regs (IR callee)", t_agg_h3d(h, 0.25), 1.5 + 5.0 + 10.5 + 0.25);
+  H3D ha = {1, 2, 3}, hb = {4, 5, 6}, hc = {7, 8, 9};
+  check_d("agg H3D x3 with stack HFA (IR callee)", t_agg_hfa_many(ha, hb, hc), 1 + 10 + 27);
+  H2F r2 = t_ret_h2f(1.5f, 2.5f);
+  check_d("agg return H2F x", r2.x, 1.5);
+  check_d("agg return H2F y", r2.y, 2.5);
+  H3D r3 = t_ret_h3d(1, 2, 3);
+  check_d("agg return H3D x", r3.x, 1);
+  check_d("agg return H3D y", r3.y, 2);
+  check_d("agg return H3D z", r3.z, 3);
+  MIX rm = t_ret_mix(2.5, 7);
+  check_d("agg return MIX d", rm.d, 2.5);
+  check_l("agg return MIX l", rm.l, 7);
+  S24 r24 = t_ret_s24(10);
+  check_l("agg return S24 by memory a", r24.a, 10);
+  check_l("agg return S24 by memory b", r24.b, 11);
+  check_l("agg return S24 by memory c", r24.c, 12);
+
+  check_l("agg call S12 (ext callee)", t_agg_call_s12(1, 2, 3, 4), 1 + 20 + 300 + 4000);
+  check_l("agg call S24 by ref (ext callee)", t_agg_call_s24(5), 5 + 5 + 12 + 21);
+  check_l("agg call S16 x5 (ext callee)", t_agg_call_many(1, 2, 3, 4, 5, 6, 7, 8, 9, 10), 385);
+  check_d("agg call H3D x3 (ext callee)", t_agg_call_hfa(1, 2, 3, 4, 5, 6, 7, 8, 9), 38);
+  check_d("agg call H2F result (ext)", t_agg_call_ret_h2f(1.5f, 2.5f), 2 * 1.5 + 3 * 2.5);
+  check_l("agg call S16 result (ext)", t_agg_call_ret_s16(3, 4), 4 + 8);
+  check_l("agg call S24 result by memory (ext)", t_agg_call_ret_s24(5), 5 + 6 + 7);
+  check_d("agg call H3D result (ext)", t_agg_call_ret_h3d(1.5), 1.5 + 3.0 + 4.5);
+  check_l("agg call MIX result (ext)", t_agg_call_ret_mix(2.0, 3), 3 + 5);
+  S24 s8 = {1, 2, 3};
+  check_l("agg S24 by ref on stack (IR callee)", t_agg_stack_s24(1, 2, 3, 4, 5, 6, 7, 8, s8), 8 + 1 + 4 + 9);
+  check_l("agg call S24 by ref on stack (ext callee)", t_agg_call_stack_s24(5), 8 + 5 + 12 + 21);
+}
+
 int main(void) {
   test_bitops();
   test_scalars();
@@ -758,6 +865,7 @@ int main(void) {
   test_overflow();
   test_mulh();
   test_logic_zero();
+  test_aggregates();
   printf("%s: %d failed\n", fails ? "FAILED" : "passed", fails);
   return fails ? 1 : 0;
 }

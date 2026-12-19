@@ -1057,6 +1057,571 @@ static void emit_index_overflow_tests(ObjFile *out) {
 
 // --- Harness ----------------------------------------------------------------
 
+// --- Aggregates by value (struct/union in calls, params and returns) --------
+//
+// Layouts match the C structs in ir_arm64_driver.c (S12, S16, S24, H2F, H3D,
+// MIX). Callees built here are called from the driver with gcc's ABI; callers
+// built here call ext_* functions that the driver defines.
+
+static Type *TS12, *TS16, *TS24, *TH2F, *TH3D, *TMIX;
+
+static Type *mk_struct(int size, int align, int n, Type **mt, int *offs) {
+  Type *ty = struct_type();
+  ty->size = size;
+  ty->align = align;
+  Member *head = NULL, **tail = &head;
+  for (int i = 0; i < n; i++) {
+    Member *m = xcalloc(1, sizeof(Member));
+    m->ty = mt[i];
+    m->align = mt[i]->align;
+    m->offset = offs[i];
+    m->idx = i;
+    *tail = m;
+    tail = &m->next;
+  }
+  ty->members = head;
+  return ty;
+}
+
+static void make_agg_types(void) {
+  Type *i3[] = {ty_int, ty_int, ty_int}, *l2[] = {ty_long, ty_long}, *l3[] = {ty_long, ty_long, ty_long};
+  Type *f2[] = {ty_float, ty_float}, *d3[] = {ty_double, ty_double, ty_double}, *dl[] = {ty_double, ty_long};
+  int o3[] = {0, 4, 8}, o2[] = {0, 8}, o3l[] = {0, 8, 16}, of[] = {0, 4}, od[] = {0, 8};
+  TS12 = mk_struct(12, 4, 3, i3, o3);
+  TS16 = mk_struct(16, 8, 2, l2, o2);
+  TS24 = mk_struct(24, 8, 3, l3, o3l);
+  TH2F = mk_struct(8, 4, 2, f2, of);
+  TH3D = mk_struct(24, 8, 3, d3, o3l);
+  TMIX = mk_struct(16, 8, 2, dl, od);
+}
+
+// Function with aggregate parameters: pa[i] is the composite type or NULL.
+// Aggregate parameters are I64 (the address) in pt.
+static void begin_agg(Obj *fn, bool has_ret, IrType ret, Type *ret_aggr, int np, const IrType *pt,
+                      Type **pa) {
+  begin(fn, has_ret, ret, np, pt);
+  NF->ret_aggr = ret_aggr;
+  if (!pa)
+    return;   // no aggregate parameters
+  NF->param_aggr = xcalloc(np ? np : 1, sizeof(Type *));
+  for (int i = 0; i < np; i++)
+    NF->param_aggr[i] = pa[i];
+}
+
+// IR_PARAM idx of aggregate type ty, stored into slot `slot`.
+static void PA(IrBlock *b, int idx, Type *ty, int slot) {
+  IrInst *in = ins(b, IR_PARAM, IRT_I64, -1);
+  in->imm = idx;
+  in->aggr = ty;
+  in->addr = AS(slot, 0);
+}
+
+// return of the aggregate at address vreg `addr`.
+static void RETA(IrBlock *b, int addr, Type *ty) {
+  IrInst *in = ins(b, IR_RET, IRT_I64, -1);
+  in->has_a = true;
+  in->a = R(addr);
+  in->aggr = ty;
+}
+
+// Call argument: the aggregate of type ty at the address in vreg v.
+static IrOperand AGG(int v, Type *ty) {
+  IrOperand o = R(v);
+  o.aggr = ty;
+  return o;
+}
+
+// Call returning the aggregate ty, written to the address in vreg resaddr.
+static void ACALL(IrBlock *b, Obj *callee, int resaddr, Type *ty, IrOperand *args, int nargs) {
+  IrInst *in = ins(b, IR_CALL, IRT_I64, -1);
+  in->callee = callee;
+  in->nargs = nargs;
+  in->nfixed = nargs;
+  in->args = xcalloc(nargs ? nargs : 1, sizeof(IrOperand));
+  memcpy(in->args, args, sizeof(IrOperand) * nargs);
+  in->aggr = ty;
+  in->b = R(resaddr);
+}
+
+// Callee: int t_agg_s12(S12 s, int k) = s.a + 10*s.b + 100*s.c + 1000*k
+static IrFunc *b_agg_s12(Obj *fn) {
+  IrType pt[] = {IRT_I64, IRT_I32};
+  Type *pa[] = {TS12, NULL};
+  begin_agg(fn, true, IRT_I32, NULL, 2, pt, pa);
+  int slot = ir_new_slot(NF, 12, 4, NULL);
+  IrBlock *e = nb();
+  PA(e, 0, TS12, slot);
+  int k = nv(IRT_I32), a = nv(IRT_I32), b = nv(IRT_I32), c = nv(IRT_I32);
+  int t1 = nv(IRT_I32), t2 = nv(IRT_I32), s1 = nv(IRT_I32), s2 = nv(IRT_I32), t3 = nv(IRT_I32), res = nv(IRT_I32);
+  P(e, k, 1);
+  LOAD(e, a, AS(slot, 0), 4, true);
+  LOAD(e, b, AS(slot, 4), 4, true);
+  LOAD(e, c, AS(slot, 8), 4, true);
+  B(e, IR_MUL, t1, b, Im(10, IRT_I32));
+  B(e, IR_MUL, t2, c, Im(100, IRT_I32));
+  B(e, IR_ADD, s1, a, R(t1));
+  B(e, IR_ADD, s2, s1, R(t2));
+  B(e, IR_MUL, t3, k, Im(1000, IRT_I32));
+  B(e, IR_ADD, res, s2, R(t3));
+  RET(e, res);
+  return done();
+}
+
+// Callee: long t_agg_s24(long pad, S24 s) = pad + s.a + 2*s.b + 3*s.c
+static IrFunc *b_agg_s24(Obj *fn) {
+  IrType pt[] = {IRT_I64, IRT_I64};
+  Type *pa[] = {NULL, TS24};
+  begin_agg(fn, true, IRT_I64, NULL, 2, pt, pa);
+  int slot = ir_new_slot(NF, 24, 8, NULL);
+  IrBlock *e = nb();
+  int pad = nv(IRT_I64), a = nv(IRT_I64), b = nv(IRT_I64), c = nv(IRT_I64);
+  int t1 = nv(IRT_I64), t2 = nv(IRT_I64), s1 = nv(IRT_I64), s2 = nv(IRT_I64), s3 = nv(IRT_I64);
+  P(e, pad, 0);
+  PA(e, 1, TS24, slot);
+  LOAD(e, a, AS(slot, 0), 8, true);
+  LOAD(e, b, AS(slot, 8), 8, true);
+  LOAD(e, c, AS(slot, 16), 8, true);
+  B(e, IR_MUL, t1, b, Im(2, IRT_I64));
+  B(e, IR_MUL, t2, c, Im(3, IRT_I64));
+  B(e, IR_ADD, s1, a, R(t1));
+  B(e, IR_ADD, s2, s1, R(t2));
+  B(e, IR_ADD, s3, s2, R(pad));
+  RET(e, s3);
+  return done();
+}
+
+// Callee: long t_agg_many(S16 a, b, c, d, e) with weights 1..10 over the words
+// in order. Five composites: the fifth needs the stack (NGRN is 8 by then).
+static IrFunc *b_agg_many(Obj *fn) {
+  IrType pt[5];
+  Type *pa[5];
+  for (int i = 0; i < 5; i++) {
+    pt[i] = IRT_I64;
+    pa[i] = TS16;
+  }
+  begin_agg(fn, true, IRT_I64, NULL, 5, pt, pa);
+  int slot[5];
+  IrBlock *e = nb();
+  for (int i = 0; i < 5; i++) {
+    slot[i] = ir_new_slot(NF, 16, 8, NULL);
+    PA(e, i, TS16, slot[i]);
+  }
+  int acc = nv(IRT_I64);
+  K(e, acc, 0);
+  int w = 1;
+  for (int i = 0; i < 5; i++)
+    for (int j = 0; j < 2; j++, w++) {
+      int v = nv(IRT_I64), m = nv(IRT_I64), n = nv(IRT_I64);
+      LOAD(e, v, AS(slot[i], 8 * j), 8, true);
+      B(e, IR_MUL, m, v, Im(w, IRT_I64));
+      B(e, IR_ADD, n, acc, R(m));
+      acc = n;
+    }
+  RET(e, acc);
+  return done();
+}
+
+// Callee: double t_agg_h3d(H3D h, double k) = h.x + 2*h.y + 3*h.z + k
+static IrFunc *b_agg_h3d(Obj *fn) {
+  IrType pt[] = {IRT_I64, IRT_F64};
+  Type *pa[] = {TH3D, NULL};
+  begin_agg(fn, true, IRT_F64, NULL, 2, pt, pa);
+  int slot = ir_new_slot(NF, 24, 8, NULL);
+  IrBlock *e = nb();
+  int k = nv(IRT_F64), x = nv(IRT_F64), y = nv(IRT_F64), z = nv(IRT_F64);
+  int c2 = nv(IRT_F64), c3 = nv(IRT_F64), t1 = nv(IRT_F64), t2 = nv(IRT_F64), s1 = nv(IRT_F64),
+      s2 = nv(IRT_F64), res = nv(IRT_F64);
+  PA(e, 0, TH3D, slot);
+  P(e, k, 1);
+  LOAD(e, x, AS(slot, 0), 8, false);
+  LOAD(e, y, AS(slot, 8), 8, false);
+  LOAD(e, z, AS(slot, 16), 8, false);
+  KF(e, c2, 2.0);
+  KF(e, c3, 3.0);
+  B(e, IR_FMUL, t1, y, R(c2));
+  B(e, IR_FMUL, t2, z, R(c3));
+  B(e, IR_FADD, s1, x, R(t1));
+  B(e, IR_FADD, s2, s1, R(t2));
+  B(e, IR_FADD, res, s2, R(k));
+  RET(e, res);
+  return done();
+}
+
+// Callee: double t_agg_hfa_many(H3D a, H3D b, H3D c) = a.x + 2*b.y + 3*c.z.
+// c does not fit in v0..v7 (6 + 3 members): it goes on the stack.
+static IrFunc *b_agg_hfa_many(Obj *fn) {
+  IrType pt[] = {IRT_I64, IRT_I64, IRT_I64};
+  Type *pa[] = {TH3D, TH3D, TH3D};
+  begin_agg(fn, true, IRT_F64, NULL, 3, pt, pa);
+  int s[3];
+  IrBlock *e = nb();
+  for (int i = 0; i < 3; i++) {
+    s[i] = ir_new_slot(NF, 24, 8, NULL);
+    PA(e, i, TH3D, s[i]);
+  }
+  int x = nv(IRT_F64), y = nv(IRT_F64), z = nv(IRT_F64), c2 = nv(IRT_F64), c3 = nv(IRT_F64),
+      t1 = nv(IRT_F64), t2 = nv(IRT_F64), s1 = nv(IRT_F64), res = nv(IRT_F64);
+  LOAD(e, x, AS(s[0], 0), 8, false);
+  LOAD(e, y, AS(s[1], 8), 8, false);
+  LOAD(e, z, AS(s[2], 16), 8, false);
+  KF(e, c2, 2.0);
+  KF(e, c3, 3.0);
+  B(e, IR_FMUL, t1, y, R(c2));
+  B(e, IR_FMUL, t2, z, R(c3));
+  B(e, IR_FADD, s1, x, R(t1));
+  B(e, IR_FADD, res, s1, R(t2));
+  RET(e, res);
+  return done();
+}
+
+// Returns: H2F t_ret_h2f(float a, float b) = {a, b}; H3D t_ret_h3d(a, b, c) =
+// {a, b, c}; MIX t_ret_mix(double d, long l) = {d, l}; S24 t_ret_s24(long a) =
+// {a, a+1, a+2}. Each stores into a local slot and returns its address.
+static IrFunc *b_ret_h2f(Obj *fn) {
+  IrType pt[] = {IRT_F32, IRT_F32};
+  begin_agg(fn, false, IRT_I64, TH2F, 2, pt, NULL);
+  int slot = ir_new_slot(NF, 8, 4, NULL);
+  IrBlock *e = nb();
+  int a = nv(IRT_F32), b = nv(IRT_F32), addr = nv(IRT_I64);
+  P(e, a, 0);
+  P(e, b, 1);
+  STORE(e, a, AS(slot, 0), 4);
+  STORE(e, b, AS(slot, 4), 4);
+  ADDR(e, addr, AS(slot, 0));
+  RETA(e, addr, TH2F);
+  return done();
+}
+
+static IrFunc *b_ret_h3d(Obj *fn) {
+  IrType pt[] = {IRT_F64, IRT_F64, IRT_F64};
+  begin_agg(fn, false, IRT_I64, TH3D, 3, pt, NULL);
+  int slot = ir_new_slot(NF, 24, 8, NULL);
+  IrBlock *e = nb();
+  int a = nv(IRT_F64), b = nv(IRT_F64), c = nv(IRT_F64), addr = nv(IRT_I64);
+  P(e, a, 0);
+  P(e, b, 1);
+  P(e, c, 2);
+  STORE(e, a, AS(slot, 0), 8);
+  STORE(e, b, AS(slot, 8), 8);
+  STORE(e, c, AS(slot, 16), 8);
+  ADDR(e, addr, AS(slot, 0));
+  RETA(e, addr, TH3D);
+  return done();
+}
+
+static IrFunc *b_ret_mix(Obj *fn) {
+  IrType pt[] = {IRT_F64, IRT_I64};
+  begin_agg(fn, false, IRT_I64, TMIX, 2, pt, NULL);
+  int slot = ir_new_slot(NF, 16, 8, NULL);
+  IrBlock *e = nb();
+  int d = nv(IRT_F64), l = nv(IRT_I64), addr = nv(IRT_I64);
+  P(e, d, 0);
+  P(e, l, 1);
+  STORE(e, d, AS(slot, 0), 8);
+  STORE(e, l, AS(slot, 8), 8);
+  ADDR(e, addr, AS(slot, 0));
+  RETA(e, addr, TMIX);
+  return done();
+}
+
+static IrFunc *b_ret_s24(Obj *fn) {
+  IrType pt[] = {IRT_I64};
+  begin_agg(fn, false, IRT_I64, TS24, 1, pt, NULL);
+  int slot = ir_new_slot(NF, 24, 8, NULL);
+  IrBlock *e = nb();
+  int a = nv(IRT_I64), b = nv(IRT_I64), c = nv(IRT_I64), addr = nv(IRT_I64);
+  P(e, a, 0);
+  B(e, IR_ADD, b, a, Im(1, IRT_I64));
+  B(e, IR_ADD, c, a, Im(2, IRT_I64));
+  STORE(e, a, AS(slot, 0), 8);
+  STORE(e, b, AS(slot, 8), 8);
+  STORE(e, c, AS(slot, 16), 8);
+  ADDR(e, addr, AS(slot, 0));
+  RETA(e, addr, TS24);
+  return done();
+}
+
+// Callers. Each builds its aggregate arguments in local slots (or receives the
+// result in one) and calls an ext_* function the driver defines.
+static IrFunc *b_call_s12(Obj *fn, Obj *ext) {
+  IrType pt[] = {IRT_I32, IRT_I32, IRT_I32, IRT_I32};
+  begin(fn, true, IRT_I32, 4, pt);
+  int slot = ir_new_slot(NF, 12, 4, NULL);
+  IrBlock *e = nb();
+  int a = nv(IRT_I32), b = nv(IRT_I32), c = nv(IRT_I32), k = nv(IRT_I32), addr = nv(IRT_I64), res = nv(IRT_I32);
+  P(e, a, 0);
+  P(e, b, 1);
+  P(e, c, 2);
+  P(e, k, 3);
+  STORE(e, a, AS(slot, 0), 4);
+  STORE(e, b, AS(slot, 4), 4);
+  STORE(e, c, AS(slot, 8), 4);
+  ADDR(e, addr, AS(slot, 0));
+  IrOperand args[] = {AGG(addr, TS12), R(k)};
+  CALL(e, ext, -1, res, args, 2, 2, false);
+  RET(e, res);
+  return done();
+}
+
+// long t_call_s24(long a) = ext_agg_s24(a, {a, a+1, a+2})
+static IrFunc *b_call_s24(Obj *fn, Obj *ext) {
+  IrType pt[] = {IRT_I64};
+  begin(fn, true, IRT_I64, 1, pt);
+  int slot = ir_new_slot(NF, 24, 8, NULL);
+  IrBlock *e = nb();
+  int a = nv(IRT_I64), b = nv(IRT_I64), c = nv(IRT_I64), addr = nv(IRT_I64), res = nv(IRT_I64);
+  P(e, a, 0);
+  B(e, IR_ADD, b, a, Im(1, IRT_I64));
+  B(e, IR_ADD, c, a, Im(2, IRT_I64));
+  STORE(e, a, AS(slot, 0), 8);
+  STORE(e, b, AS(slot, 8), 8);
+  STORE(e, c, AS(slot, 16), 8);
+  ADDR(e, addr, AS(slot, 0));
+  IrOperand args[] = {R(a), AGG(addr, TS24)};
+  CALL(e, ext, -1, res, args, 2, 2, false);
+  RET(e, res);
+  return done();
+}
+
+// long t_call_many(long a0..a9): five S16 arguments {a0,a1}..{a8,a9}.
+static IrFunc *b_call_many(Obj *fn, Obj *ext) {
+  IrType pt[10];
+  for (int i = 0; i < 10; i++)
+    pt[i] = IRT_I64;
+  begin(fn, true, IRT_I64, 10, pt);
+  IrBlock *e = nb();
+  int a[10];
+  for (int i = 0; i < 10; i++) {
+    a[i] = nv(IRT_I64);
+    P(e, a[i], i);
+  }
+  IrOperand args[5];
+  for (int i = 0; i < 5; i++) {
+    int slot = ir_new_slot(NF, 16, 8, NULL);
+    int addr = nv(IRT_I64);
+    STORE(e, a[2 * i], AS(slot, 0), 8);
+    STORE(e, a[2 * i + 1], AS(slot, 8), 8);
+    ADDR(e, addr, AS(slot, 0));
+    args[i] = AGG(addr, TS16);
+  }
+  int res = nv(IRT_I64);
+  CALL(e, ext, -1, res, args, 5, 5, false);
+  RET(e, res);
+  return done();
+}
+
+// double t_call_hfa(double a0..a8): three H3D arguments.
+static IrFunc *b_call_hfa(Obj *fn, Obj *ext) {
+  IrType pt[9];
+  for (int i = 0; i < 9; i++)
+    pt[i] = IRT_F64;
+  begin(fn, true, IRT_F64, 9, pt);
+  IrBlock *e = nb();
+  int a[9];
+  for (int i = 0; i < 9; i++) {
+    a[i] = nv(IRT_F64);
+    P(e, a[i], i);
+  }
+  IrOperand args[3];
+  for (int i = 0; i < 3; i++) {
+    int slot = ir_new_slot(NF, 24, 8, NULL);
+    int addr = nv(IRT_I64);
+    for (int j = 0; j < 3; j++)
+      STORE(e, a[3 * i + j], AS(slot, 8 * j), 8);
+    ADDR(e, addr, AS(slot, 0));
+    args[i] = AGG(addr, TH3D);
+  }
+  int res = nv(IRT_F64);
+  CALL(e, ext, -1, res, args, 3, 3, false);
+  RET(e, res);
+  return done();
+}
+
+// float t_call_ret_h2f(float a, float b) = x + y of ext_mk_h2f(a, b).
+static IrFunc *b_call_ret_h2f(Obj *fn, Obj *ext) {
+  IrType pt[] = {IRT_F32, IRT_F32};
+  begin(fn, true, IRT_F32, 2, pt);
+  int slot = ir_new_slot(NF, 8, 4, NULL);
+  IrBlock *e = nb();
+  int a = nv(IRT_F32), b = nv(IRT_F32), addr = nv(IRT_I64), x = nv(IRT_F32), y = nv(IRT_F32), s = nv(IRT_F32);
+  P(e, a, 0);
+  P(e, b, 1);
+  ADDR(e, addr, AS(slot, 0));
+  IrOperand args[] = {R(a), R(b)};
+  ACALL(e, ext, addr, TH2F, args, 2);
+  LOAD(e, x, AS(slot, 0), 4, false);
+  LOAD(e, y, AS(slot, 4), 4, false);
+  B(e, IR_FADD, s, x, R(y));
+  RET(e, s);
+  return done();
+}
+
+// long t_call_ret_s16(long a, long b) = x + y of ext_mk_s16(a, b).
+static IrFunc *b_call_ret_s16(Obj *fn, Obj *ext) {
+  IrType pt[] = {IRT_I64, IRT_I64};
+  begin(fn, true, IRT_I64, 2, pt);
+  int slot = ir_new_slot(NF, 16, 8, NULL);
+  IrBlock *e = nb();
+  int a = nv(IRT_I64), b = nv(IRT_I64), addr = nv(IRT_I64), x = nv(IRT_I64), y = nv(IRT_I64), s = nv(IRT_I64);
+  P(e, a, 0);
+  P(e, b, 1);
+  ADDR(e, addr, AS(slot, 0));
+  IrOperand args[] = {R(a), R(b)};
+  ACALL(e, ext, addr, TS16, args, 2);
+  LOAD(e, x, AS(slot, 0), 8, true);
+  LOAD(e, y, AS(slot, 8), 8, true);
+  B(e, IR_ADD, s, x, R(y));
+  RET(e, s);
+  return done();
+}
+
+// long t_call_ret_s24(long a): x + y + z of ext_mk_s24(a) (returned in memory).
+static IrFunc *b_call_ret_s24(Obj *fn, Obj *ext) {
+  IrType pt[] = {IRT_I64};
+  begin(fn, true, IRT_I64, 1, pt);
+  int slot = ir_new_slot(NF, 24, 8, NULL);
+  IrBlock *e = nb();
+  int a = nv(IRT_I64), addr = nv(IRT_I64), x = nv(IRT_I64), y = nv(IRT_I64), z = nv(IRT_I64),
+      s1 = nv(IRT_I64), s = nv(IRT_I64);
+  P(e, a, 0);
+  ADDR(e, addr, AS(slot, 0));
+  IrOperand args[] = {R(a)};
+  ACALL(e, ext, addr, TS24, args, 1);
+  LOAD(e, x, AS(slot, 0), 8, true);
+  LOAD(e, y, AS(slot, 8), 8, true);
+  LOAD(e, z, AS(slot, 16), 8, true);
+  B(e, IR_ADD, s1, x, R(y));
+  B(e, IR_ADD, s, s1, R(z));
+  RET(e, s);
+  return done();
+}
+
+// double t_call_ret_h3d(double a) = x + y + z of ext_mk_h3d(a).
+static IrFunc *b_call_ret_h3d(Obj *fn, Obj *ext) {
+  IrType pt[] = {IRT_F64};
+  begin(fn, true, IRT_F64, 1, pt);
+  int slot = ir_new_slot(NF, 24, 8, NULL);
+  IrBlock *e = nb();
+  int a = nv(IRT_F64), addr = nv(IRT_I64), x = nv(IRT_F64), y = nv(IRT_F64), z = nv(IRT_F64),
+      s1 = nv(IRT_F64), s = nv(IRT_F64);
+  P(e, a, 0);
+  ADDR(e, addr, AS(slot, 0));
+  IrOperand args[] = {R(a)};
+  ACALL(e, ext, addr, TH3D, args, 1);
+  LOAD(e, x, AS(slot, 0), 8, false);
+  LOAD(e, y, AS(slot, 8), 8, false);
+  LOAD(e, z, AS(slot, 16), 8, false);
+  B(e, IR_FADD, s1, x, R(y));
+  B(e, IR_FADD, s, s1, R(z));
+  RET(e, s);
+  return done();
+}
+
+// long t_call_ret_mix(double d, long l): the long member of ext_mk_mix(d, l).
+static IrFunc *b_call_ret_mix(Obj *fn, Obj *ext) {
+  IrType pt[] = {IRT_F64, IRT_I64};
+  begin(fn, true, IRT_I64, 2, pt);
+  int slot = ir_new_slot(NF, 16, 8, NULL);
+  IrBlock *e = nb();
+  int d = nv(IRT_F64), l = nv(IRT_I64), addr = nv(IRT_I64), r = nv(IRT_I64);
+  P(e, d, 0);
+  P(e, l, 1);
+  ADDR(e, addr, AS(slot, 0));
+  IrOperand args[] = {R(d), R(l)};
+  ACALL(e, ext, addr, TMIX, args, 2);
+  LOAD(e, r, AS(slot, 8), 8, true);
+  RET(e, r);
+  return done();
+}
+
+// long t_agg_stack_s24(long a0..a7, S24 s) = a7 + s.a + 2*s.b + 3*s.c: the
+// S24 is by reference and the pointer goes on the stack (x0..x7 are full).
+static IrFunc *b_agg_stack_s24(Obj *fn) {
+  IrType pt[9];
+  Type *pa[9] = {0};
+  for (int i = 0; i < 8; i++)
+    pt[i] = IRT_I64;
+  pt[8] = IRT_I64;
+  pa[8] = TS24;
+  begin_agg(fn, true, IRT_I64, NULL, 9, pt, pa);
+  int slot = ir_new_slot(NF, 24, 8, NULL);
+  IrBlock *e = nb();
+  int a[8];
+  for (int i = 0; i < 8; i++) {
+    a[i] = nv(IRT_I64);
+    P(e, a[i], i);
+  }
+  PA(e, 8, TS24, slot);
+  int x = nv(IRT_I64), y = nv(IRT_I64), z = nv(IRT_I64), t1 = nv(IRT_I64), t2 = nv(IRT_I64),
+      s1 = nv(IRT_I64), s2 = nv(IRT_I64), s3 = nv(IRT_I64);
+  LOAD(e, x, AS(slot, 0), 8, true);
+  LOAD(e, y, AS(slot, 8), 8, true);
+  LOAD(e, z, AS(slot, 16), 8, true);
+  B(e, IR_MUL, t1, y, Im(2, IRT_I64));
+  B(e, IR_MUL, t2, z, Im(3, IRT_I64));
+  B(e, IR_ADD, s1, a[7], R(x));
+  B(e, IR_ADD, s2, s1, R(t1));
+  B(e, IR_ADD, s3, s2, R(t2));
+  RET(e, s3);
+  return done();
+}
+
+// long t_agg_call_stack_s24(long a) = ext_agg_stack_s24(1..8, {a, a+1, a+2})
+static IrFunc *b_agg_call_stack_s24(Obj *fn, Obj *ext) {
+  IrType pt[] = {IRT_I64};
+  begin(fn, true, IRT_I64, 1, pt);
+  int slot = ir_new_slot(NF, 24, 8, NULL);
+  IrBlock *e = nb();
+  int a = nv(IRT_I64), b = nv(IRT_I64), c = nv(IRT_I64), addr = nv(IRT_I64), res = nv(IRT_I64);
+  P(e, a, 0);
+  B(e, IR_ADD, b, a, Im(1, IRT_I64));
+  B(e, IR_ADD, c, a, Im(2, IRT_I64));
+  STORE(e, a, AS(slot, 0), 8);
+  STORE(e, b, AS(slot, 8), 8);
+  STORE(e, c, AS(slot, 16), 8);
+  ADDR(e, addr, AS(slot, 0));
+  IrOperand args[9];
+  for (int i = 0; i < 8; i++) {
+    int v = nv(IRT_I64);
+    K(e, v, i + 1);
+    args[i] = R(v);
+  }
+  args[8] = AGG(addr, TS24);
+  CALL(e, ext, -1, res, args, 9, 9, false);
+  RET(e, res);
+  return done();
+}
+
+// Creates the aggregate test functions and emits them into out.
+static void emit_aggregate_tests(ObjFile *out) {
+  make_agg_types();
+  Obj *x_s12 = mkfn("ext_agg_s12", false, false), *x_s24 = mkfn("ext_agg_s24", false, false),
+      *x_many = mkfn("ext_agg_many", false, false), *x_hfa = mkfn("ext_agg_hfa_many", false, false),
+      *x_h2f = mkfn("ext_mk_h2f", false, false), *x_s16 = mkfn("ext_mk_s16", false, false),
+      *x_mk24 = mkfn("ext_mk_s24", false, false), *x_h3d = mkfn("ext_mk_h3d", false, false),
+      *x_mix = mkfn("ext_mk_mix", false, false);
+  emit(out, b_agg_s12(mkfn("t_agg_s12", true, false)), false);
+  emit(out, b_agg_s24(mkfn("t_agg_s24", true, false)), false);
+  emit(out, b_agg_many(mkfn("t_agg_many", true, false)), false);
+  emit(out, b_agg_h3d(mkfn("t_agg_h3d", true, false)), false);
+  emit(out, b_agg_hfa_many(mkfn("t_agg_hfa_many", true, false)), false);
+  emit(out, b_ret_h2f(mkfn("t_ret_h2f", true, false)), false);
+  emit(out, b_ret_h3d(mkfn("t_ret_h3d", true, false)), false);
+  emit(out, b_ret_mix(mkfn("t_ret_mix", true, false)), false);
+  emit(out, b_ret_s24(mkfn("t_ret_s24", true, false)), false);
+  emit(out, b_call_s12(mkfn("t_agg_call_s12", true, false), x_s12), false);
+  emit(out, b_call_s24(mkfn("t_agg_call_s24", true, false), x_s24), false);
+  emit(out, b_call_many(mkfn("t_agg_call_many", true, false), x_many), false);
+  emit(out, b_call_hfa(mkfn("t_agg_call_hfa", true, false), x_hfa), false);
+  emit(out, b_call_ret_h2f(mkfn("t_agg_call_ret_h2f", true, false), x_h2f), false);
+  emit(out, b_call_ret_s16(mkfn("t_agg_call_ret_s16", true, false), x_s16), false);
+  emit(out, b_call_ret_s24(mkfn("t_agg_call_ret_s24", true, false), x_mk24), false);
+  emit(out, b_call_ret_h3d(mkfn("t_agg_call_ret_h3d", true, false), x_h3d), false);
+  emit(out, b_call_ret_mix(mkfn("t_agg_call_ret_mix", true, false), x_mix), false);
+  emit(out, b_agg_stack_s24(mkfn("t_agg_stack_s24", true, false)), false);
+  emit(out, b_agg_call_stack_s24(mkfn("t_agg_call_stack_s24", true, false), mkfn("ext_agg_stack_s24", false, false)), false);
+}
+
 static int failures;
 
 // Emits one function. `manual` sets ANDOC_IR_TEST_NO_RA around the call.
@@ -1198,6 +1763,7 @@ int main(int argc, char **argv) {
   emit(out, b_unop(mkfn("t_bswap_i64", true, false), IR_BSWAP, IRT_I64), false);
   emit(out, b_trapguard(mkfn("t_trapguard", true, false)), false);
   emit(out, b_manual(), true);
+  emit_aggregate_tests(out);
   X_tab = xcalloc(1, sizeof(Obj));
   X_tab->name = "ext_gtab";
   X_tab->ty = ty_long;

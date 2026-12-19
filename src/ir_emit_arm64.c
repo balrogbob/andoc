@@ -21,8 +21,19 @@
 //                     at function entry (IR_PARAM) and for IR_RET. No pool
 //                     register is an argument register, so moving the
 //                     arguments in any order is safe.
+//   x8                the indirect result pointer: written for a call that
+//                     returns a composite in memory, saved to a frame slot at
+//                     entry when the function returns one.
 // x18 (the platform register; the shadow call stack on Android), x29, x30 and
 // sp are never allocated.
+//
+// Composites (AAPCS64, as codegen_arm64.c): up to 16 bytes in x registers
+// (aligned to an even register for 16-byte alignment), HFAs in consecutive v
+// registers, larger ones by reference. The caller copies a by-reference
+// composite into its outgoing area (16-byte aligned, above the stack
+// arguments) and passes the address. Android uses the same rules.
+// Copies and register loads for a composite use x16 (and x17 for a spilled
+// address) only; they never touch an argument register that is still unset.
 //
 // Frames. There are four shapes (FRAME_MODE):
 //   FM_NONE    leaf function (no IR_CALL) with no slots and no callee-saved
@@ -53,7 +64,7 @@
 
 typedef uint32_t A64;
 
-enum { X0 = 0, X1 = 1, X2 = 2, X16 = 16, X17 = 17, XZR = 31, SP = 31, LR = 30, FP = 29 };
+enum { X0 = 0, X1 = 1, X2 = 2, X8 = 8, X16 = 16, X17 = 17, XZR = 31, SP = 31, LR = 30, FP = 29 };
 enum { V0 = 0, V1 = 1, V31 = 31 };
 enum {
   CC_EQ, CC_NE, CC_CS, CC_CC, CC_MI, CC_PL, CC_VS, CC_VC,
@@ -304,10 +315,22 @@ typedef struct {
 
 typedef struct {
   bool stack;     // passed on the stack at offset `off` from sp (caller) / the callee's incoming area
-  bool fp;
-  int reg;        // x or v register number when !stack
+  bool fp;        // scalar float or HFA: in v registers
+  int reg;        // first x or v register number when !stack
+  int nregs;      // registers used: 1 for a scalar, the words of a composite, the members of an HFA
   int64_t off;    // stack offset when stack
+  Type *aggr;     // composite passed by value (NULL for scalars)
+  int64_t size;   // composite size
+  int esz;        // HFA member size (4 or 8)
+  bool none;      // zero-sized composite: passes nothing
+  bool byref;     // composite > 16 bytes: the register or stack slot holds its address
+  int64_t copy;   // byref, caller side: offset of the caller's copy in the outgoing area
 } ArgLoc;
+
+// Slots the emitter adds before layout (ir_emit_arm64): the caller's x8 saved
+// at entry (indirect composite returns) and the result address kept across a
+// call that returns in registers (the register holding it may be clobbered).
+static int X8_SLOT = -1, ADDR_SLOT = -1;
 
 typedef struct {
   int reg;
@@ -639,33 +662,226 @@ static int int_cc(IrCond c) {
 // 4. Calls, parameters and frame layout
 //
 
-// AAPCS64 for scalars: integers in x0..x7, floats in v0..v7, the rest on the
-// stack in 8-byte slots in argument order. Returns the stack bytes needed.
-static int64_t classify_args(const IrType *types, int n, ArgLoc *out) {
+// AAPCS64 alignment of a composite for argument passing: the largest alignment
+// of its members (as codegen_arm64.c's arg_align).
+static int agg_align(Type *ty) {
+  if (ty->kind == TY_ARRAY)
+    return ty->base->align ? ty->base->align : 1;
+  if (ty->kind != TY_STRUCT && ty->kind != TY_UNION)
+    return ty->align ? ty->align : 1;
+  int a = 1;
+  for (Member *m = ty->members; m; m = m->next) {
+    int ma = m->align > 0 ? m->align : agg_align(m->ty);
+    if (ma > a)
+      a = ma;
+  }
+  return a;
+}
+
+// Counts the scalar leaves of an HFA (float or double members of one kind).
+// Long double never reaches the IR, so it is not an HFA element here.
+static bool hfa_scan(Type *ty, int *kind, int *count) {
+  switch (ty->kind) {
+  case TY_FLOAT:
+  case TY_DOUBLE: {
+    int k = ty->kind == TY_FLOAT ? 4 : 8;
+    if (*kind && *kind != k)
+      return false;
+    *kind = k;
+    (*count)++;
+    return *count <= 4;
+  }
+  case TY_ARRAY:
+    if (ty->array_len <= 0)
+      return false;
+    for (int i = 0; i < ty->array_len; i++)
+      if (!hfa_scan(ty->base, kind, count))
+        return false;
+    return true;
+  case TY_STRUCT:
+  case TY_UNION:
+    if (!ty->members)
+      return false;
+    for (Member *m = ty->members; m; m = m->next)
+      if (!hfa_scan(m->ty, kind, count))
+        return false;
+    return true;
+  }
+  return false;
+}
+
+// Returns the number of members (1..4) if ty is an HFA, else 0; *esz is the
+// member size. The members must fill the type (no padding, no aligned() pad).
+static int agg_hfa(Type *ty, int *esz) {
+  if (ty->kind != TY_STRUCT && ty->kind != TY_UNION && ty->kind != TY_ARRAY)
+    return 0;
+  int kind = 0, count = 0;
+  if (!hfa_scan(ty, &kind, &count) || count == 0)
+    return 0;
+  if (ty->size != count * kind)
+    return 0;
+  *esz = kind;
+  return count;
+}
+
+// Returned through memory (x8): a composite over 16 bytes that is not an HFA.
+static bool agg_indirect(Type *ty) {
+  int esz = 0;
+  return ty->size > 16 && agg_hfa(ty, &esz) == 0;
+}
+
+// AAPCS64 argument classification (B.1-B.5, C.1-C.17) for scalars and for
+// composites passed by value (aggr[i] != NULL; types[i] is then I64, the
+// address). Integers in x0..x7, floats in v0..v7, composites in x registers,
+// HFAs in v registers, larger composites by reference (their address in an x
+// register or stack slot), the rest on the stack in argument order. Returns
+// the stack bytes needed. aggr may be NULL (no composite arguments).
+static int64_t classify_args(int n, const IrType *types, Type **aggr, ArgLoc *out) {
   int ngrn = 0, nsrn = 0;
   int64_t nsaa = 0;
   for (int i = 0; i < n; i++) {
-    bool fp = irt_is_fp(types[i]);
-    if (fp && nsrn < 8)
-      out[i] = (ArgLoc){false, true, nsrn++, 0};
-    else if (!fp && ngrn < 8)
-      out[i] = (ArgLoc){false, false, ngrn++, 0};
-    else {
-      out[i] = (ArgLoc){true, fp, -1, nsaa};
-      nsaa += 8;
+    ArgLoc *L = &out[i];
+    memset(L, 0, sizeof(*L));
+    Type *ty = aggr ? aggr[i] : NULL;
+    if (!ty) {
+      bool fp = irt_is_fp(types[i]);
+      L->fp = fp;
+      L->nregs = 1;
+      if (fp && nsrn < 8) {
+        L->reg = nsrn++;
+      } else if (!fp && ngrn < 8) {
+        L->reg = ngrn++;
+      } else {
+        L->stack = true;
+        L->off = nsaa;
+        nsaa += 8;
+      }
+      continue;
     }
+    L->aggr = ty;
+    L->size = ty->size;
+    if (ty->size == 0) {
+      L->none = true;
+      L->nregs = 0;
+      continue;
+    }
+    bool align16 = agg_align(ty) >= 16;
+    int esz = 0;
+    int hfa = agg_hfa(ty, &esz);
+    if (hfa && nsrn + hfa <= 8) {
+      L->fp = true;
+      L->reg = nsrn;
+      L->nregs = hfa;
+      L->esz = esz;
+      nsrn += hfa;
+      continue;
+    }
+    if (!hfa && ty->size > 16) {
+      // By reference: the caller's copy's address is passed as an integer.
+      L->byref = true;
+      L->nregs = 1;
+      if (ngrn < 8) {
+        L->reg = ngrn++;
+        continue;
+      }
+      L->stack = true;
+      L->off = nsaa = align_to(nsaa, 8);
+      nsaa += 8;
+      continue;
+    }
+    if (hfa) {
+      // Does not fit in the SIMD registers: the HFA goes on the stack as a
+      // whole, and NSRN is set to 8 (C.5 / C.13).
+      nsrn = 8;
+    } else {
+      int words = ((int)ty->size + 7) / 8;
+      if (align16 && (ngrn & 1))
+        ngrn++;
+      if (ngrn + words <= 8) {
+        L->reg = ngrn;
+        L->nregs = words;
+        ngrn += words;
+        continue;
+      }
+      ngrn = 8;   // C.11: a composite that does not fit leaves NGRN at 8
+    }
+    // Stack composite (HFA or not): aligned to its alignment, size rounded to 8.
+    L->stack = true;
+    nsaa = align_to(nsaa, align16 ? 16 : 8);
+    L->off = nsaa;
+    nsaa += align_to((uint64_t)ty->size, 8);
   }
   return nsaa;
 }
 
-static ArgLoc *call_locs(IrInst *in, int64_t *nsaa) {
+// Classifies the arguments of a call and lays out the outgoing area: stack
+// arguments first, then one 16-byte aligned copy for each by-reference
+// composite. Returns the outgoing bytes needed.
+static ArgLoc *call_locs(IrInst *in, int64_t *outgoing) {
   int n = in->nargs;
   IrType *types = xcalloc(n ? n : 1, sizeof(IrType));
+  Type **aggr = xcalloc(n ? n : 1, sizeof(Type *));
   ArgLoc *locs = xcalloc(n ? n : 1, sizeof(ArgLoc));
-  for (int i = 0; i < n; i++)
+  for (int i = 0; i < n; i++) {
     types[i] = in->args[i].type;
-  *nsaa = classify_args(types, n, locs);
+    aggr[i] = in->args[i].aggr;
+  }
+  int64_t cur = align_to((uint64_t)classify_args(n, types, aggr, locs), 16);
+  for (int i = 0; i < n; i++)
+    if (locs[i].byref) {
+      locs[i].copy = cur;
+      cur += align_to((uint64_t)locs[i].size, 16);
+    }
+  *outgoing = cur;
   return locs;
+}
+
+// Copies n bytes from [sb + soff] to [db + doff] in chunks of 8, 4, 2, 1 using
+// tmp as the only temporary (no argument register is touched).
+static void copy_bytes(int tmp, int db, int64_t doff, int sb, int64_t soff, int64_t n) {
+  for (int sz = 8; sz; sz >>= 1)
+    for (; n >= sz; n -= sz, doff += sz, soff += sz) {
+      ld_gp(sz, false, tmp, sb, soff);
+      st_gp(sz, tmp, db, doff);
+    }
+}
+
+// Size of the next piece of a run with `left` bytes still to go: the largest of
+// 8, 4, 2, 1 that fits. Starting at 0, each piece's offset is a multiple of its
+// size, so every access is naturally aligned relative to the run's start.
+static int64_t piece_size(int64_t left) {
+  return left >= 8 ? 8 : left >= 4 ? 4 : left >= 2 ? 2 : 1;
+}
+
+// rd = the n (1..8) bytes at [base + off], zero-extended. x16 is the only
+// temporary, so rd may be an argument register. base must not be x16.
+static void load_bytes(int rd, int base, int64_t off, int64_t n) {
+  for (int64_t pos = 0; pos < n;) {
+    int64_t p = piece_size(n - pos);
+    if (pos == 0) {
+      ld_gp((int)p, false, rd, base, off);
+    } else {
+      ld_gp((int)p, false, X16, base, off + pos);
+      E(a64_bfm(BF_UBFM, true, X16, X16, (64 - 8 * pos) & 63, 63 - 8 * pos));   // lsl x16, x16, #8*pos
+      E(a64_logic_reg(LOG_ORR, true, rd, rd, X16));
+    }
+    pos += p;
+  }
+}
+
+// Stores the low n (1..8) bytes of rs to [base + off]. rs is not changed; x16
+// is the only temporary.
+static void store_bytes(int rs, int base, int64_t off, int64_t n) {
+  for (int64_t pos = 0; pos < n;) {
+    int64_t p = piece_size(n - pos);
+    int src = rs;
+    if (pos) {
+      E(a64_bfm(BF_UBFM, true, X16, rs, 8 * pos, 63));   // lsr x16, rs, #8*pos
+      src = X16;
+    }
+    st_gp((int)p, src, base, off + pos);
+    pos += p;
+  }
 }
 
 // Picks the frame shape, the callee-saved registers the allocation uses, and
@@ -703,10 +919,10 @@ static void layout_frame(void) {
       if (in->op != IR_CALL)
         continue;
       has_call = true;
-      int64_t nsaa;
-      call_locs(in, &nsaa);
-      if (nsaa > outgoing)
-        outgoing = nsaa;
+      int64_t need;
+      call_locs(in, &need);
+      if (need > outgoing)
+        outgoing = need;
     }
 
   // Slot placement for the three frame shapes that have one. "Up" places the
@@ -775,7 +991,7 @@ static void layout_frame(void) {
   }
 
   PARAM_LOC = xcalloc(F->nparams ? F->nparams : 1, sizeof(ArgLoc));
-  classify_args(F->param_types, F->nparams, PARAM_LOC);
+  classify_args(F->nparams, F->param_types, F->param_aggr, PARAM_LOC);
 }
 
 //
@@ -1283,39 +1499,81 @@ static void emit_copy_zero(IrInst *in) {
   bcond_back(CC_NE, loop);
   copy_chunks(zero, X0, 0, X1, 0, n & 7);
 }
-
-// Call: stack arguments first (they may use x16/v0 as temps), then register
-// arguments straight into x0..x7 / v0..v7, then the indirect target into x17
-// (loaded last because x17 is also the large-offset temp).
+// Call. Order: result address saved (if the result comes back in registers),
+// composite copies (x16 only), stack arguments (they may use x16 as a temp),
+// register arguments straight into x0..x7 / v0..v7, x8 for an indirect result,
+// then the indirect target into x17 (loaded last because x17 is also the
+// large-offset temp). Address vregs are read from their own registers or
+// spill slots; neither is an argument register, so the arguments can be
+// written in any order.
 static void emit_call(IrInst *in) {
-  int64_t nsaa;
-  ArgLoc *L = call_locs(in, &nsaa);
+  int64_t outgoing;
+  ArgLoc *L = call_locs(in, &outgoing);
+  bool regs_ret = in->aggr && !agg_indirect(in->aggr);
+  if (regs_ret)
+    st_gp(8, gp_src(in->b.vreg, X16), BASE, slot_off(ADDR_SLOT));
+
   for (int i = 0; i < in->nargs; i++) {
-    if (!L[i].stack)
+    ArgLoc *a = &L[i];
+    if (!a->aggr || a->none)
+      continue;
+    if (a->byref)
+      copy_bytes(X16, SP, a->copy, gp_src(in->args[i].vreg, X17), 0, a->size);
+    else if (a->stack)
+      copy_bytes(X16, SP, a->off, gp_src(in->args[i].vreg, X17), 0, a->size);
+  }
+
+  for (int i = 0; i < in->nargs; i++) {
+    ArgLoc *a = &L[i];
+    if (!a->stack)
       continue;
     IrOperand *o = &in->args[i];
+    if (a->aggr) {
+      if (a->byref) {
+        add_imm(X16, SP, a->copy);
+        st_gp(8, X16, SP, a->off);
+      }
+      continue;
+    }
     if (o->kind == IRO_IMM) {
       mov_imm(X16, o->imm);
-      st_gp(8, X16, SP, L[i].off);
+      st_gp(8, X16, SP, a->off);
     } else if (irt_is_fp(o->type)) {
       int fv = fp_src(o->vreg, V0);
-      st_fp(8, fv, SP, L[i].off);
+      st_fp(8, fv, SP, a->off);
     } else {
       int rv = is_zero_vreg(o->vreg) ? XZR : gp_src(o->vreg, X16);
-      st_gp(8, rv, SP, L[i].off);
+      st_gp(8, rv, SP, a->off);
     }
   }
   for (int i = 0; i < in->nargs; i++) {
-    if (L[i].stack)
-      continue;
+    ArgLoc *a = &L[i];
     IrOperand *o = &in->args[i];
+    if (a->stack || a->none)
+      continue;
+    if (a->aggr) {
+      if (a->byref) {
+        add_imm(a->reg, SP, a->copy);
+      } else if (a->fp) {
+        int sb = gp_src(o->vreg, X17);
+        for (int k = 0; k < a->nregs; k++)
+          ld_fp(a->esz, V0 + a->reg + k, sb, (int64_t)k * a->esz);
+      } else {
+        int sb = gp_src(o->vreg, X17);
+        for (int w = 0; w < a->nregs; w++)
+          load_bytes(a->reg + w, sb, 8 * (int64_t)w, a->size - 8 * (int64_t)w < 8 ? a->size - 8 * (int64_t)w : 8);
+      }
+      continue;
+    }
     if (o->kind == IRO_IMM)
-      mov_imm(L[i].reg, o->imm);
-    else if (!L[i].fp && is_zero_vreg(o->vreg))
-      E(a64_logic_reg(LOG_ORR, true, L[i].reg, XZR, XZR));   // mov xN, xzr
+      mov_imm(a->reg, o->imm);
+    else if (!a->fp && is_zero_vreg(o->vreg))
+      E(a64_logic_reg(LOG_ORR, true, a->reg, XZR, XZR));   // mov xN, xzr
     else
-      load_reg(o->vreg, L[i].fp, L[i].reg);
+      load_reg(o->vreg, a->fp, a->reg);
   }
+  if (in->aggr && agg_indirect(in->aggr))
+    load_reg(in->b.vreg, false, X8);
   if (!in->callee)
     load_reg(in->a.vreg, false, X17);
   if (in->callee) {
@@ -1334,12 +1592,58 @@ static void emit_call(IrInst *in) {
       mov_gp(true, rd, X0);
       gp_done(in->dst, rd);
     }
+  } else if (regs_ret) {
+    // Returned in registers: store them through the saved result address.
+    int esz = 0;
+    int hfa = agg_hfa(in->aggr, &esz);
+    ld_gp(8, false, X17, BASE, slot_off(ADDR_SLOT));
+    if (hfa) {
+      for (int k = 0; k < hfa; k++)
+        st_fp(esz, V0 + k, X17, (int64_t)k * esz);
+    } else {
+      int64_t size = in->aggr->size;
+      store_bytes(X0, X17, 0, size < 8 ? size : 8);
+      if (size > 8)
+        store_bytes(X1, X17, 8, size - 8);
+    }
+  }
+}
+
+// IR_PARAM: copies the incoming argument register (or stack slot) to the dst.
+// For an aggregate, the value is stored into the slot Inst.addr (see ir.h).
+static void emit_param_aggr(IrInst *in, ArgLoc *L) {
+  if (L->none)
+    return;
+  int64_t dst = slot_off(in->addr.slot) + in->addr.offset;
+  int64_t size = L->size;
+  if (L->byref) {
+    // The pointer is in an argument register, or in the incoming stack slot.
+    int src = L->reg;
+    if (L->stack) {
+      ld_gp(8, false, X17, BASE, PARAM_OFF + L->off);
+      src = X17;
+    }
+    copy_bytes(X16, BASE, dst, src, 0, size);
+  } else if (L->stack) {
+    copy_bytes(X16, BASE, dst, BASE, PARAM_OFF + L->off, size);
+  } else if (L->fp) {
+    for (int k = 0; k < L->nregs; k++)
+      st_fp(L->esz, V0 + L->reg + k, BASE, dst + (int64_t)k * L->esz);
+  } else {
+    for (int w = 0; w < L->nregs; w++) {
+      int64_t left = size - 8 * (int64_t)w;
+      store_bytes(L->reg + w, BASE, dst + 8 * (int64_t)w, left < 8 ? left : 8);
+    }
   }
 }
 
 // IR_PARAM: copies the incoming argument register (or stack slot) to the dst.
 static void emit_param(IrInst *in) {
   ArgLoc *L = &PARAM_LOC[in->imm];
+  if (in->aggr) {
+    emit_param_aggr(in, L);
+    return;
+  }
   IrLoc *dl = loc_of(in->dst);
   bool fp = L->fp;
   if (!L->stack) {
@@ -1477,6 +1781,29 @@ static void emit_epilogue(void) {
   E(a64_ret(LR));
 }
 
+// IR_RET with an aggregate: the value at [a] goes to x0/x1 or v0..v3 (HFA),
+// or is copied to the result pointer saved at entry (also returned in x0).
+// Runs before the epilogue, so the callee-saved registers holding a are intact.
+static void emit_ret_aggr(IrInst *in) {
+  Type *ty = in->aggr;
+  int64_t size = ty->size;
+  int esz = 0;
+  int hfa = agg_hfa(ty, &esz);
+  int sb = gp_src(in->a.vreg, X17);
+  if (agg_indirect(ty)) {
+    ld_gp(8, false, X16, BASE, slot_off(X8_SLOT));
+    copy_bytes(X1, X16, 0, sb, 0, size);
+    ld_gp(8, false, X0, BASE, slot_off(X8_SLOT));
+  } else if (hfa) {
+    for (int k = 0; k < hfa; k++)
+      ld_fp(esz, V0 + k, sb, (int64_t)k * esz);
+  } else {
+    load_bytes(X0, sb, 0, size < 8 ? size : 8);
+    if (size > 8)
+      load_bytes(X1, sb, 8, size - 8);
+  }
+}
+
 // Terminators. `next` is the index of the block laid out after this one.
 static void emit_terminator(IrInst *in, int next) {
   switch (in->op) {
@@ -1530,7 +1857,9 @@ static void emit_terminator(IrInst *in, int next) {
     break;
   }
   case IR_RET:
-    if (in->has_a)
+    if (in->aggr)
+      emit_ret_aggr(in);
+    else if (in->has_a)
       load_reg(in->a.vreg, irt_is_fp(F->ret_type), irt_is_fp(F->ret_type) ? V0 : X0);
     emit_epilogue();
     break;
@@ -1588,6 +1917,8 @@ static void emit_prologue(void) {
     }
     break;
   }
+  if (X8_SLOT >= 0)
+    st_gp(8, X8, BASE, slot_off(X8_SLOT));   // the result pointer, before anything can reuse x8
   for (int i = 0; i < NSAVED; i++) {
     if (SAVED[i].fp)
       st_fp(8, SAVED[i].reg, BASE, SAVED[i].off);
@@ -1615,6 +1946,20 @@ static bool emit_body(void) {
     }
   }
   return patch_fixups();
+}
+
+// Adds the frame slots that aggregate code needs (X8_SLOT, ADDR_SLOT), so the
+// frame layout sees them. Calls do not nest, so one ADDR_SLOT serves them all.
+static void make_aggr_slots(IrFunc *f) {
+  X8_SLOT = ADDR_SLOT = -1;
+  if (f->ret_aggr && agg_indirect(f->ret_aggr))
+    X8_SLOT = ir_new_slot(f, 8, 8, NULL);
+  for (int b = 0; b < f->nblocks; b++)
+    for (int i = 0; i < f->blocks[b]->ninsts; i++) {
+      IrInst *in = &f->blocks[b]->insts[i];
+      if (in->op == IR_CALL && in->aggr && !agg_indirect(in->aggr) && ADDR_SLOT < 0)
+        ADDR_SLOT = ir_new_slot(f, 8, 8, NULL);
+    }
 }
 
 static void set_binding(ObjSymbol *sym, Obj *var) {
@@ -1655,6 +2000,7 @@ bool ir_emit_arm64(IrFunc *f, ObjFile *out) {
   int64_t start = here();
   ObjSymbol *sym = obj_symbol(out, obj_symbol_name(fn));
 
+  make_aggr_slots(f);
   layout_frame();
   BLOCK_POS = xcalloc(f->nblocks ? f->nblocks : 1, sizeof(int64_t));
   ZSTAMP = xcalloc(f->nvregs ? f->nvregs : 1, sizeof(int));
