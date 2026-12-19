@@ -181,6 +181,7 @@ static const char *op_names[IR_NUM_OPS] = {
   [IR_SDIV] = "sdiv", [IR_UDIV] = "udiv", [IR_SREM] = "srem", [IR_UREM] = "urem",
   [IR_AND] = "and", [IR_OR] = "or", [IR_XOR] = "xor",
   [IR_SHL] = "shl", [IR_SAR] = "sar", [IR_SHR] = "shr",
+  [IR_SMULH] = "smulh", [IR_UMULH] = "umulh",
   [IR_NEG] = "neg", [IR_NOT] = "not",
   [IR_FADD] = "fadd", [IR_FSUB] = "fsub", [IR_FMUL] = "fmul", [IR_FDIV] = "fdiv",
   [IR_FNEG] = "fneg", [IR_CMP] = "cmp",
@@ -401,6 +402,7 @@ void ir_verify(IrFunc *f, const char *when) {
       switch (in->op) {
       case IR_ADD: case IR_SUB: case IR_MUL: case IR_SDIV: case IR_UDIV: case IR_SREM:
       case IR_UREM: case IR_AND: case IR_OR: case IR_XOR: case IR_SHL: case IR_SAR: case IR_SHR:
+      case IR_SMULH: case IR_UMULH:
         if (irt_is_fp(in->type))
           vfail(b, k, "integer op with fp type");
         check_operand(b, k, &in->a, in->type, false);
@@ -733,7 +735,7 @@ void ir_compile_module(Obj *prog, ObjFile *out) {
                 fn->destructor_prio > 0;
     if (!root && !hashmap_get(&kept, fn->name)) {
       if (opt_dump_ir)
-        fprintf(stderr, "; %s: dropped (every use was inlined)\n", fn->name);
+        fprintf(stderr, "; %s: dropped (no references left)\n", fn->name);
       fn->is_live = false;   // so emit_global_data emits no ctor entry etc.
       hashmap_put(&handled, fn->name, (void *)1);
       continue;

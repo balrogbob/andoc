@@ -53,6 +53,10 @@ typedef enum {
   IR_AND, IR_OR, IR_XOR,
   IR_SHL, IR_SAR, IR_SHR,              // count is b mod width (C UB otherwise)
   IR_NEG, IR_NOT,                      // unary: dst = -a, dst = ~a
+  // High half of the full product: dst = (a * b) >> width, computed in
+  // double width, signed (SMULH) or unsigned (UMULH). Used by the optimizer
+  // for division and remainder by constants. b may be an immediate.
+  IR_SMULH, IR_UMULH,
 
   // Bit operations, dst/a of Inst.type (IRT_I32 or IRT_I64), unary.
   // CLZ/CTZ of 0 are undefined (as for the C builtins); POPCNT counts set
