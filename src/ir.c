@@ -516,8 +516,25 @@ static void verify_defs(IrFunc *f) {
       }
     }
   }
+  // Blocks that cannot be reached from the entry are skipped: passes may
+  // leave them behind until ir_remove_unreachable runs.
+  bool *reach = calloc(f->nblocks, 1);
+  IrBlock **stack = calloc(f->nblocks, sizeof(IrBlock *));
+  int sp = 0;
+  reach[0] = true;
+  stack[sp++] = f->blocks[0];
+  while (sp) {
+    IrBlock *b = stack[--sp];
+    for (int k = 0; k < b->nsuccs; k++)
+      if (!reach[b->succs[k]->id]) {
+        reach[b->succs[k]->id] = true;
+        stack[sp++] = b->succs[k];
+      }
+  }
   for (int i = 0; i < f->nblocks; i++) {
     IrBlock *b = f->blocks[i];
+    if (!reach[i])
+      continue;
     memset(cur, 0, 8 * w);
     for (int p = 0; p < b->npreds; p++)
       for (int k = 0; k < w; k++)
@@ -536,6 +553,8 @@ static void verify_defs(IrFunc *f) {
   }
   free(out);
   free(cur);
+  free(reach);
+  free(stack);
 }
 
 // --- Driver --------------------------------------------------------------
