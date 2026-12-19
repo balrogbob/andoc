@@ -4180,8 +4180,14 @@ static Node *builtin_expr(Token **rest, Token *tok) {
   Node *r = NULL;
   add_type(a[0]);
 
-  if (!strcmp(nm, "__builtin_expect") || !strcmp(nm, "__builtin_expect_with_probability") ||
-      !strcmp(nm, "__builtin_assume_aligned"))
+  if (!strcmp(nm, "__builtin_expect") || !strcmp(nm, "__builtin_expect_with_probability")) {
+    // The value is a[0]; the expectation is kept on it as a branch hint for
+    // the IR backend (ir_build.c, gen_cond_br).
+    if (n >= 2 && a[1] && is_const_node(a[1]) && is_integer(a[1]->ty))
+      a[0]->expect = eval(a[1]) ? 2 : 1;
+    return a[0];
+  }
+  if (!strcmp(nm, "__builtin_assume_aligned"))
     return a[0];
   if (!strcmp(nm, "__builtin_constant_p")) {
     bool c = is_const_node(a[0]) ||

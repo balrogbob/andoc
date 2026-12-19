@@ -865,6 +865,8 @@ void ir_regalloc(IrFunc *f, const IrTarget *t) {
   ir_compute_cfg(f);
   build_webs(f);
   split_loops(f);
+  if (opt_level >= 2)
+    ir_layout(f);
   int nv = f->nvregs, nb = f->nblocks;
   for (int v = 0; v < nv; v++)
     f->vregs[v].loc = (IrLoc){.kind = IRL_NONE};
@@ -955,7 +957,8 @@ void ir_regalloc(IrFunc *f, const IrTarget *t) {
     IrBlock *bl = f->blocks[b];
     int64_t bs = 2 * (int64_t)first[b];
     int64_t be = bl->ninsts ? 2 * (int64_t)(first[b] + bl->ninsts) - 1 : bs;
-    int64_t pw = pow10_tab[bl->loop_depth < 4 ? bl->loop_depth : 4];
+    // A cold block (ir_layout) counts as run once, whatever its loop depth.
+    int64_t pw = bl->cold ? 1 : pow10_tab[bl->loop_depth < 4 ? bl->loop_depth : 4];
     for (size_t w = 0; w < W; w++)
       for (uint64_t x = ROW(live_out, b)[w]; x; x &= x - 1)
         open_end[w * 64 + __builtin_ctzll(x)] = be;

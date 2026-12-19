@@ -129,18 +129,83 @@ void ir_compute_cfg(IrFunc *f) {
       add_pred(s, b);
     }
   }
-  // Loop depth estimate: a back edge p -> h (h laid out at or before p)
-  // marks the blocks between h and p in layout order. The builder lays
-  // loops out contiguously, so this is close to the real nesting.
-  for (int i = 0; i < f->nblocks; i++) {
-    IrBlock *p = f->blocks[i];
-    for (int k = 0; k < p->nsuccs; k++) {
-      IrBlock *h = p->succs[k];
-      if (h->id <= p->id)
-        for (int j = h->id; j <= p->id; j++)
-          f->blocks[j]->loop_depth++;
+  // Loop depth: the number of natural loops a block is in. Back edges are
+  // found by a depth-first search from the entry (an edge to a block still on
+  // the DFS stack); a loop's body is its header plus every block that reaches
+  // one of its back edges' sources without passing through the header. This
+  // does not depend on the layout order, which the layout pass changes.
+  int nb = f->nblocks;
+  if (nb == 0)
+    return;
+  int *state = calloc(nb, sizeof(int));        // 0 new, 1 on stack, 2 done
+  int *stk = malloc(sizeof(int) * nb), *nxt = calloc(nb, sizeof(int));
+  int *be = malloc(sizeof(int) * 2 * (2 * nb + 1)), nbe = 0;
+  int sp = 0;
+  stk[sp++] = 0;
+  state[0] = 1;
+  while (sp) {
+    int u = stk[sp - 1];
+    IrBlock *ub = f->blocks[u];
+    if (nxt[u] < ub->nsuccs) {
+      int w = ub->succs[nxt[u]++]->id;
+      if (state[w] == 0) {
+        state[w] = 1;
+        stk[sp++] = w;
+      } else if (state[w] == 1) {
+        be[2 * nbe] = u;
+        be[2 * nbe + 1] = w;
+        nbe++;
+      }
+    } else {
+      state[u] = 2;
+      sp--;
     }
   }
+  if (nbe > 0) {
+    int *mark = malloc(sizeof(int) * nb);      // header id + 1 of the body being built
+    for (int b = 0; b < nb; b++)
+      mark[b] = 0;
+    int *work = malloc(sizeof(int) * nb);
+    for (int i = 0; i < nbe; i++) {
+      int h = be[2 * i + 1];
+      bool first = true;   // each header counts once, however many back edges
+      for (int j = 0; j < i; j++)
+        if (be[2 * j + 1] == h)
+          first = false;
+      if (!first)
+        continue;
+      int nw = 0;
+      mark[h] = h + 1;
+      f->blocks[h]->loop_depth++;
+      for (int j = i; j < nbe; j++) {
+        if (be[2 * j + 1] != h)
+          continue;
+        int u = be[2 * j];
+        if (mark[u] != h + 1) {
+          mark[u] = h + 1;
+          f->blocks[u]->loop_depth++;
+          work[nw++] = u;
+        }
+      }
+      while (nw) {
+        IrBlock *x = f->blocks[work[--nw]];
+        for (int k = 0; k < x->npreds; k++) {
+          int p = x->preds[k]->id;
+          if (mark[p] != h + 1 && state[p] != 0) {   // reachable blocks only
+            mark[p] = h + 1;
+            f->blocks[p]->loop_depth++;
+            work[nw++] = p;
+          }
+        }
+      }
+    }
+    free(mark);
+    free(work);
+  }
+  free(state);
+  free(stk);
+  free(nxt);
+  free(be);
 }
 
 void ir_remove_unreachable(IrFunc *f) {
@@ -337,6 +402,8 @@ static void print_inst(IrFunc *f, IrInst *in, FILE *out) {
     fprintf(out, " -> b%d", in->target[0]->id);
     if (in->op != IR_JMP)
       fprintf(out, ", b%d", in->target[1]->id);
+    if (in->op == IR_CBR && in->hint)
+      fprintf(out, in->hint > 0 ? " !likely" : " !unlikely");
   }
   fprintf(out, "\n");
 }

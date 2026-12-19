@@ -42,6 +42,7 @@ typedef struct {
   HashMap vars;          // Obj * -> VarInfo *
   HashMap labels;        // unique_label string -> IrBlock *
   HashMap cases;         // ND_CASE node * -> IrBlock *
+  IrInst *last_cbr;      // the IR_CBR emit_cbr made last (gen_cond_br_h sets its hint)
 } Ctx;
 
 static noreturn void bail(Ctx *c, const char *why) {
@@ -486,6 +487,7 @@ static int emit_cmp(Ctx *c, IrCond cond, int a, IrOperand b) {
 
 static void emit_cbr(Ctx *c, IrCond cond, int a, IrOperand b, IrBlock *yes, IrBlock *no) {
   IrInst *in = emit(c, IR_CBR, vtype(c, a));
+  c->last_cbr = in;
   in->cond = cond;
   in->a = vop(c, a);
   in->b = b;
@@ -794,36 +796,43 @@ static int gen_compare(Ctx *c, Node *n) {
 }
 
 // Branches to yes or no according to the truth of n (short-circuiting &&,
-// ||, ! and the comma operator).
-static void gen_cond_br(Ctx *c, Node *n, IrBlock *yes, IrBlock *no) {
+// ||, ! and the comma operator). hint: +1 yes is the likely outcome, -1 no
+// is, 0 unknown; __builtin_expect on n (or under a cast of it) sets it, and
+// it is passed down through && (a likely true whole makes each part likely
+// true), || (likewise for false) and !.
+static void gen_cond_br_h(Ctx *c, Node *n, IrBlock *yes, IrBlock *no, int hint) {
+  if (n->expect)
+    hint = n->expect == 2 ? 1 : -1;
+  else if (n->kind == ND_CAST && n->lhs->expect && is_intlike(n->ty) && is_intlike(n->lhs->ty))
+    hint = n->lhs->expect == 2 ? 1 : -1;
   switch (n->kind) {
   case ND_LOGAND: {
     IrBlock *mid = alloc_block(c);
-    gen_cond_br(c, n->lhs, mid, no);
+    gen_cond_br_h(c, n->lhs, mid, no, hint > 0 ? 1 : 0);
     place(c, mid);
-    gen_cond_br(c, n->rhs, yes, no);
+    gen_cond_br_h(c, n->rhs, yes, no, hint);
     return;
   }
   case ND_LOGOR: {
     IrBlock *mid = alloc_block(c);
-    gen_cond_br(c, n->lhs, yes, mid);
+    gen_cond_br_h(c, n->lhs, yes, mid, hint < 0 ? -1 : 0);
     place(c, mid);
-    gen_cond_br(c, n->rhs, yes, no);
+    gen_cond_br_h(c, n->rhs, yes, no, hint);
     return;
   }
   case ND_NOT:
-    gen_cond_br(c, n->lhs, no, yes);
+    gen_cond_br_h(c, n->lhs, no, yes, -hint);
     return;
   case ND_COMMA:
     gen_expr(c, n->lhs);
-    gen_cond_br(c, n->rhs, yes, no);
+    gen_cond_br_h(c, n->rhs, yes, no, hint);
     return;
   case ND_EQ: case ND_NE: case ND_LT: case ND_LE: {
     int a, b;
     bool fp, uns;
     compare_operands(c, n, &a, &b, &fp, &uns);
     emit_cbr(c, cmp_cond(n->kind, fp, uns), a, vop(c, b), yes, no);
-    return;
+    break;
   }
   default: {
     int v = gen_expr(c, n);
@@ -831,9 +840,14 @@ static void gen_cond_br(Ctx *c, Node *n, IrBlock *yes, IrBlock *no) {
       emit_cbr(c, IRC_FNE, v, vop(c, zero_vreg(c, vtype(c, v))), yes, no);
     else
       emit_cbr(c, IRC_NE, v, ir_imm_op(0, vtype(c, v)), yes, no);
-    return;
+    break;
   }
   }
+  c->last_cbr->hint = (int8_t)hint;
+}
+
+static void gen_cond_br(Ctx *c, Node *n, IrBlock *yes, IrBlock *no) {
+  gen_cond_br_h(c, n, yes, no, 0);
 }
 
 // a && b and a || b as a value: 0 or 1 in an I32 vreg.
