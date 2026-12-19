@@ -96,11 +96,12 @@ emitters follow the same rules):
   `__tls_get_addr`. aarch64: TLS descriptors (`TLSDESC_*`). Thread-local
   variables are not handled by the IR (see ir_build below).
 
-Every function emitted by the direct backends keeps the frame pointer
-(`rbp` / `x29`), so the code is debuggable and `__builtin_frame_address` works.
-The IR emitters keep it for every function that makes a call; a leaf function
-(no calls) may omit it (see Emitters below). 16-byte stack alignment at calls
-on both. Unreferenced `static`/`inline` functions are not emitted (headers
+The direct backends keep the frame pointer (`rbp` / `x29`) in every function,
+so the code is debuggable and `__builtin_frame_address` works. The aarch64 IR
+emitter keeps it for every function that makes a call; a leaf may omit it.
+The x86_64 IR emitter has no frame pointer at all: `rbp` is an allocatable
+callee-saved register, and every frame address is `rsp`-relative (see
+Emitters below). 16-byte stack alignment at calls on all of them. Unreferenced `static`/`inline` functions are not emitted (headers
 define hundreds of them and some call functions that do not exist on older
 Android versions).
 
@@ -417,13 +418,24 @@ only before writing any bytes, which sends the function to the direct backend.
 
 **x86_64** (SysV, SSE2 only: no SSE3 or later).
 
-* Framed pool: `rbx r12 r13 r14 r15 r10` and `xmm8`-`xmm14`. A function with a
-  call is framed (`rbp`), so its callee-saved registers are saved below `rbp`.
-* Leaf pool (no `IR_CALL`): the framed pool plus `r8 r9 rsi rdi` and
-  `xmm2`-`xmm14`. A leaf has no frame pointer; it addresses its slots from `rsp`
-  (in the red zone when they fit).
+* Integer pool (every function): `r10 r8 r9 rdi rsi` (caller-saved, listed
+  first so that a function which fits in them pushes nothing) and
+  `rbx rbp r12 r13 r14 r15` (callee-saved). `xmm8`-`xmm14` for fp; a leaf (no
+  `IR_CALL`) also gets `xmm2`-`xmm7`.
+* Frame: the callee-saved registers used are pushed right after entry, then
+  `frame_sub` bytes are subtracted from `rsp`. A function that calls, or has a
+  16-byte slot, keeps `rsp` 16-aligned at its body: the outgoing argument area
+  is at `rsp+0`, the slots are above it, and `frame_sub` includes an 8-byte pad
+  when an even number of registers is pushed. A leaf keeps its slots in the red
+  zone below `rsp` when they fit in 128 bytes.
+* Call setup is a parallel move. Each register argument is a unit that writes
+  its argument registers and reads one general register (its vreg, or an
+  aggregate's base). A unit runs once no pending unit reads a register it
+  writes. On a cycle, one register is stashed in a frame slot (`stash_slot`,
+  five 8-byte slots: rdi, rsi, r8, r9, and an indirect target), and the reads of
+  it use the slot. Entry does the same for the incoming parameters.
 * Scratch: `rax rcx rdx r11 xmm0 xmm1 xmm15`, used for addressing, division and
-  block copies.
+  block copies. `rcx` and `rdx` are argument registers, but never allocated.
 * Peepholes: a flag-setting ALU op on the same register is reused for a zero
   test of the next branch; a test or compare with zero of a vreg that the
   previous instruction tested or compared with zero (`flags_cmp`) is skipped,
@@ -528,7 +540,9 @@ is out of range.
   `tests/c/*.c` with `-fdump-ir` and fails on a crash or invalid IR;
   `opt_check.sh` compares `-O0` against `-O2` on targeted optimizer programs;
   `inline_check.sh` does the same for `tests/ir/inline/`; `vec_check.sh` for
-  `tests/ir/vec/`. All run on x86_64 and, under `qemu-aarch64`, on aarch64.
+  `tests/ir/vec/`; `argregs_check.sh` checks call setup with arguments in
+  argument registers (cycles, struct returns, indirect calls, variadic calls)
+  against gcc. All run on x86_64 and, under `qemu-aarch64`, on aarch64.
 * `tests/fuzz/` - `run.sh` generates random programs with `gen.py`, compiles
   them with andoc and a reference compiler, and compares the outputs.
 * `tests/c/` - C test programs compiled by andoc (`-c`) and linked/run with
