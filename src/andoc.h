@@ -707,8 +707,8 @@ struct ObjSection {
   uint32_t sh_type;  // original ELF sh_type when read from a file (0 = derive from kind)
 };
 
-typedef enum { SB_LOCAL, SB_GLOBAL, SB_WEAK } SymBind;
-typedef enum { ST_NOTYPE, ST_OBJECT, ST_FUNC, ST_SECTION, ST_FILE, ST_TLS } SymType;
+typedef enum { SB_LOCAL, SB_GLOBAL, SB_WEAK, SB_GNU_UNIQUE } SymBind;
+typedef enum { ST_NOTYPE, ST_OBJECT, ST_FUNC, ST_SECTION, ST_FILE, ST_TLS, ST_GNU_IFUNC } SymType;
 typedef enum { SV_DEFAULT, SV_INTERNAL, SV_HIDDEN, SV_PROTECTED } SymVis;
 
 struct ObjSymbol {
@@ -721,6 +721,7 @@ struct ObjSymbol {
   SymVis vis;
   bool is_common;    // value = alignment, size = size (SHN_COMMON)
   bool is_abs;       // SHN_ABS
+  uint8_t st_other;  // full ELF st_other as read (visibility is also in vis)
   int index;         // assigned by elf_write / linker
   void *link_data;   // linker scratch
 };

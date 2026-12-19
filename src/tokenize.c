@@ -85,17 +85,26 @@ static void add_line_map(File *f, size_t *pos, int n) {
 // Strips a UTF-8 BOM, turns CRLF and lone CR into LF, removes backslash-newline
 // pairs and makes sure the result ends with a newline. Returns a NUL-terminated
 // buffer; *pos_out gets the removed-newline offsets (*npos_out of them).
-static char *canonicalize(char *src, size_t len, size_t **pos_out, int *npos_out) {
+static char *canonicalize(char *name, char *src, size_t len, size_t **pos_out, int *npos_out) {
   char *buf = xcalloc(len + 2, 1);
   size_t *pos = NULL;
   int npos = 0, cap_pos = 0;
   size_t i = 0, n = 0;
+  bool warned_nul = false;
 
   if (len >= 3 && !memcmp(src, "\xef\xbb\xbf", 3))
     i = 3;
 
   for (; i < len; i++) {
     char c = src[i];
+    if (c == '\0') {
+      // Like GCC: a NUL byte is ignored (not a terminator, so the rest of the file is kept).
+      if (!warned_nul && !opt_quiet_warnings) {
+        fprintf(stderr, "%s: warning: null character(s) ignored\n", name);
+        warned_nul = true;
+      }
+      continue;
+    }
     if (c == '\r') {
       if (i + 1 < len && src[i + 1] == '\n')
         i++;
@@ -417,9 +426,13 @@ static void convert_number(Token *tok) {
   if (is_hex) {
     base = 16;
     p += 2;
+    if (p == end || !isxdigit((unsigned char)*p))
+      error_tok(tok, "invalid numeric constant");   // "0x" with no hex digits
   } else if (len > 2 && s[0] == '0' && (s[1] == 'b' || s[1] == 'B')) {
     base = 2;
     p += 2;
+    if (p == end || (*p != '0' && *p != '1'))
+      error_tok(tok, "invalid digit in binary constant");
   } else if (len > 1 && s[0] == '0') {
     base = 8;
   }
@@ -741,7 +754,7 @@ Token *tokenize(File *file) {
 static Token *tokenize_contents(char *name, char *src, size_t len) {
   size_t *pos;
   int npos;
-  char *buf = canonicalize(src, len, &pos, &npos);
+  char *buf = canonicalize(name, src, len, &pos, &npos);
   File *f = new_file(name, input_files_len, buf);
   register_file(f);
   if (npos)
@@ -768,7 +781,7 @@ Token *tokenize_buffer(char *name, char *contents) {
 Token *tokenize_scratch(char *name, char *text, File *origin) {
   size_t *pos;
   int npos;
-  char *buf = canonicalize(text, strlen(text), &pos, &npos);
+  char *buf = canonicalize(name, text, strlen(text), &pos, &npos);
   File *f = new_file(name, origin ? origin->file_no : -1, buf);
   if (origin) {
     f->display_name = origin->display_name;

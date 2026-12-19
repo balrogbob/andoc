@@ -2166,7 +2166,7 @@ static Node *lvar_init_expr(Obj *var, Token **rest, Token *tok) {
   Initializer *init = new_initializer(var->ty, tok);
   initializer(rest, tok, init, false);
   var->ty = finalize_type(init);
-  var->align = var->ty->align ? var->ty->align : 1;
+  var->align = MAX(var->align, var->ty->align ? var->ty->align : 1);
   return lvar_init_node(var, init);
 }
 
@@ -2200,6 +2200,8 @@ static Obj *declare_global(Token *name_tok, Type *ty, Attr *attr, bool is_def) {
   }
   o->align = MAX(o->align, ty->align ? ty->align : 1);
   o->tok = name_tok;
+  if (ty->kind == TY_FUNC)
+    o->is_function = true;   // declarations too, not only definitions
 
   if (attr) {
     if (attr->is_static)
@@ -3724,6 +3726,8 @@ static Node *declaration(Token **rest, Token *tok) {
       vla_pending = NULL;
       Obj *o = new_obj(format(".L%s.%.*s.%d", cur_fn->name, name->len, name->loc,
                               unique_counter++), ty, name);
+      if (va.align > (int)o->align)
+        o->align = va.align;     // _Alignas / __attribute__((aligned))
       o->is_static = true;
       o->is_definition = true;
       add_global(o);
@@ -3735,6 +3739,8 @@ static Node *declaration(Token **rest, Token *tok) {
       if (pre)
         append_node(&cur->next, pre), cur = cur->next;
       Obj *o = new_lvar(tok_name(name), ty, name);
+      if (va.align > (int)o->align)
+        o->align = va.align;
       push_var(scope, name->loc, name->len)->var = o;
       if (ty->kind == TY_VLA) {
         need_alloca_bottom(name);

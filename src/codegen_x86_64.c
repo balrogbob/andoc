@@ -2295,6 +2295,13 @@ static void gen_stmt(Node *n) {
     return;
   case ND_LABEL:
     define_label(label_for_name(n->unique_label));
+    if (n->unique_label) {
+      // &&label in a static initializer relocates against this label, so
+      // give it a local symbol at the label's offset.
+      ObjSymbol *lsym = obj_symbol(out_obj, n->unique_label);
+      obj_define(lsym, text_sec, code->len, 0, ST_NOTYPE);
+      lsym->bind = SB_LOCAL;
+    }
     if (n->lhs)
       gen_stmt(n->lhs);
     return;
