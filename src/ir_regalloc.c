@@ -17,7 +17,10 @@
 // Such a vreg may only get a callee-saved register (or a spill slot).
 //
 // Allocation. Linear scan (Poletto and Sarkar) over the intervals sorted by
-// start, with separate integer and fp pools. When no register is free, the
+// start, with separate integer and fp pools. An interval that does not cross
+// a call takes a free caller-saved register before any callee-saved one (the
+// target's pool order does not matter); a callee-saved register is taken only
+// when no caller-saved one is free. When no register is free, the
 // lowest-weight interval among the active ones and the current one is
 // spilled. The weight of an interval is sum(10^min(loop_depth,4)) over its
 // references divided by its length, compared exactly with cross products.
@@ -97,6 +100,31 @@ static bool may_hold(const IrTarget *t, int reg, bool fp, bool crosses) {
   if (!crosses)
     return true;
   return t->callee_saved && t->callee_saved(reg, fp);
+}
+
+// The first free register for c among the pool's allowed registers. An
+// interval that does not cross a call takes a caller-saved register when one
+// is free, whatever the order of the pool; a callee-saved one (which costs a
+// save and restore) only when none is. Returns -1 when none is free.
+static int first_free_reg(const IrTarget *t, const int *pool, int npool, const Iv *c, const Iv *iv,
+                          const int *act, int nact) {
+  // Pass 0: caller-saved registers only. Pass 1: any register may_hold allows
+  // (for a crossing interval, just the callee-saved ones, in pool order).
+  for (int pass = c->crosses ? 1 : 0; pass < 2; pass++) {
+    for (int r = 0; r < npool; r++) {
+      int cand = pool[r];
+      if (!may_hold(t, cand, c->fp, c->crosses))
+        continue;
+      if (pass == 0 && t->callee_saved && t->callee_saved(cand, c->fp))
+        continue;
+      bool busy = false;
+      for (int k = 0; k < nact && !busy; k++)
+        busy = iv[act[k]].reg == cand;
+      if (!busy)
+        return cand;
+    }
+  }
+  return -1;
 }
 
 static Iv *sort_iv;
@@ -255,18 +283,9 @@ void ir_regalloc(IrFunc *f, const IrTarget *t) {
         k++;
     }
 
-    // The first free allowed register in preference order.
-    int reg = -1;
-    for (int r = 0; r < npool[cl] && reg < 0; r++) {
-      int cand = pool[cl][r];
-      if (!may_hold(t, cand, c->fp, c->crosses))
-        continue;
-      bool busy = false;
-      for (int k = 0; k < nactive[cl] && !busy; k++)
-        busy = iv[act[k]].reg == cand;
-      if (!busy)
-        reg = cand;
-    }
+    // The first free allowed register: caller-saved ones first for intervals
+    // that do not cross a call, then the pool order.
+    int reg = first_free_reg(t, pool[cl], npool[cl], c, iv, act, nactive[cl]);
     if (reg >= 0) {
       c->reg = reg;
       act[nactive[cl]++] = v;

@@ -395,6 +395,59 @@ static int allocate_and_check(IrFunc *f, const char *name) {
 
 // --- Cases --------------------------------------------------------------------
 
+// Leaf functions (no calls): an interval that does not cross a call takes a
+// caller-saved register while one is free, whatever order the target lists
+// its registers in. REVERSED lists the callee-saved ones first.
+static const int rev_int_regs[] = {3, 4, 1, 2};
+static const IrTarget REVERSED = {rev_int_regs, 4, fp_regs, 2, test_callee_saved};
+
+static int count_callee_saved(IrFunc *f, const IrTarget *t) {
+  int n = 0;
+  for (int v = 0; v < f->nvregs; v++)
+    if (f->vregs[v].loc.kind == IRL_REG && t->callee_saved(f->vregs[v].loc.reg, false))
+      n++;
+  return n;
+}
+
+static void case_leaf_prefers_caller_saved(void) {
+  const IrTarget *targets[2] = {&TARGET, &REVERSED};
+  const char *names[2] = {"leaf(list order 1,2,3,4)", "leaf(list order 3,4,1,2)"};
+  for (int ti = 0; ti < 2; ti++) {
+    // Two values live together: both must get caller-saved registers.
+    IrFunc *f = new_fn(IRT_I32, true);
+    int a = vr(f, IRT_I32), b = vr(f, IRT_I32), c = vr(f, IRT_I32);
+    IrBlock *blk = ir_new_block(f);
+    cnst(f, blk, a, 3);
+    cnst(f, blk, b, 4);
+    bin(f, blk, IR_ADD, c, a, b);
+    ret(f, blk, c);
+    ir_regalloc(f, targets[ti]);
+    check_allocation(f, names[ti]);
+    CHECK(count_callee_saved(f, targets[ti]) == 0,
+          "%s: a value that crosses no call got a callee-saved register", names[ti]);
+
+    // Three values live together: two caller-saved, one callee-saved.
+    f = new_fn(IRT_I32, true);
+    a = vr(f, IRT_I32);
+    b = vr(f, IRT_I32);
+    c = vr(f, IRT_I32);
+    int t = vr(f, IRT_I32);
+    blk = ir_new_block(f);
+    cnst(f, blk, a, 1);
+    cnst(f, blk, b, 2);
+    cnst(f, blk, c, 3);
+    bin(f, blk, IR_ADD, t, a, b);
+    bin(f, blk, IR_ADD, t, t, c);
+    ret(f, blk, t);
+    ir_regalloc(f, targets[ti]);
+    check_allocation(f, names[ti]);
+    CHECK(count_callee_saved(f, targets[ti]) == 1,
+          "%s: %d callee-saved registers for 3 leaf values, expected 1 (only when no caller-saved is free)",
+          names[ti], count_callee_saved(f, targets[ti]));
+    CHECK(count_spills(f) == 0, "%s: spills with 4 registers", names[ti]);
+  }
+}
+
 static void case_straight_line(void) {
   IrFunc *f = new_fn(IRT_I32, true);
   int v0 = vr(f, IRT_I32), v1 = vr(f, IRT_I32), v2 = vr(f, IRT_I32), v3 = vr(f, IRT_I32);
@@ -574,6 +627,26 @@ static void case_wide(void) {
   CHECK(f->nslots > 0, "wide: no spill slots created");
 }
 
+// A single value that crosses a call, with registers free: it must get a
+// callee-saved register, not a spill, under either register order.
+static void case_crossing_callee_saved(void) {
+  const IrTarget *targets[2] = {&TARGET, &REVERSED};
+  const char *names[2] = {"crossing(list order 1,2,3,4)", "crossing(list order 3,4,1,2)"};
+  for (int ti = 0; ti < 2; ti++) {
+    IrFunc *f = new_fn(IRT_I32, true);
+    int x = vr(f, IRT_I32), y = vr(f, IRT_I32), z = vr(f, IRT_I32);
+    IrBlock *blk = ir_new_block(f);
+    cnst(f, blk, x, 5);
+    call(f, blk, y, 0, NULL);
+    bin(f, blk, IR_ADD, z, x, y);
+    ret(f, blk, z);
+    ir_regalloc(f, targets[ti]);
+    check_allocation(f, names[ti]);
+    CHECK(f->vregs[x].loc.kind == IRL_REG && test_callee_saved(f->vregs[x].loc.reg, false),
+          "%s: value across a call is not in a callee-saved register", names[ti]);
+  }
+}
+
 int main(void) {
   case_straight_line();
   case_loop();
@@ -583,6 +656,8 @@ int main(void) {
   case_pressure();
   case_mixed_loop();
   case_wide();
+  case_leaf_prefers_caller_saved();
+  case_crossing_callee_saved();
   if (n_failed) {
     fprintf(stderr, "ir_regalloc: %d of %d checks failed\n", n_failed, n_checks);
     return 1;
