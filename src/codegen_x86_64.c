@@ -1052,6 +1052,19 @@ static void convert(Type *from, Type *to) {
 
 // rax = (xmm0 != 0) as 0/1 for float, double or long double.
 static void fp_to_bool(Type *t) {
+  if (t->kind == TY_LDOUBLE && !target.long_double_is_quad) {
+    // x87: compare x with 0 (NaN is unordered, so it counts as true).
+    enc_movups_store(code, rm_mem(RBP, scratch_off), 0);
+    enc_fldz(code);                                  // st0 = 0
+    enc_fld_m80(code, rm_mem(RBP, scratch_off));     // st0 = x, st1 = 0
+    enc_fucomip(code, 1);                            // x vs 0, pop
+    enc_fstp_st(code, 0);                            // pop 0
+    enc_setcc(code, CC_NE, RAX);
+    enc_setcc(code, CC_P, RCX);
+    enc_alu_rr(code, ALU_OR, 1, RAX, RCX);
+    enc_extend(code, 1, false, false, RAX, rm_reg(RAX));
+    return;
+  }
   if (t->kind == TY_LDOUBLE) {
     enc_sse(code, 0, false, 0x57, 1, rm_reg(1)); // xorps xmm1, xmm1
     call_rt("__netf2");
@@ -1493,11 +1506,43 @@ static void gen_int_binop(Node *n) {
   normalize(n->ty);
 }
 
+// x87 long double (x86_64 Linux): lhs is in xmm0, rhs is in the temp slot k.
+// Both are loaded as 80-bit values, operated on, and the result is stored
+// back into xmm0 with the 6 unused bytes zeroed.
+static void x87_binop(Node *n, int k) {
+  uint8_t op;
+  switch (n->kind) {
+  case ND_ADD: op = 0; break;
+  case ND_MUL: op = 1; break;
+  case ND_SUB: op = 2; break;
+  case ND_DIV: op = 3; break;
+  default: error_tok(n->tok, "invalid operands to long double");
+  }
+  enc_movups_store(code, rm_mem(RBP, scratch_off), 0);
+  enc_fld_m80(code, rm_mem(RBP, temp_disp(k)));    // st0 = rhs
+  enc_fld_m80(code, rm_mem(RBP, scratch_off));     // st0 = lhs, st1 = rhs
+  switch (op) {
+  case 0: enc_faddp(code); break;   // st1 = rhs + lhs, pop
+  case 1: enc_fmulp(code); break;   // st1 = rhs * lhs, pop
+  case 2: enc_fsubrp(code); break;  // st1 = lhs - rhs, pop
+  case 3: enc_fdivrp(code); break;  // st1 = lhs / rhs, pop
+  }
+  enc_sse(code, 0, false, 0x57, 0, rm_reg(0)); // xorps xmm0, xmm0
+  enc_movups_store(code, rm_mem(RBP, scratch_off), 0);
+  enc_fstp_m80(code, rm_mem(RBP, scratch_off));
+  enc_movups_load(code, 0, rm_mem(RBP, scratch_off));
+}
+
 // Floating binary operator: xmm0 = lhs, xmm1 = rhs.
 static void gen_fp_binop(Node *n) {
   gen_expr(n->rhs);
   int k = push_xmm0();
   gen_expr(n->lhs);
+  if (is_ldbl(n->ty) && !target.long_double_is_quad) {
+    x87_binop(n, k);
+    pop_temp(k);
+    return;
+  }
   enc_movups_load(code, 1, rm_mem(RBP, temp_disp(k)));
   pop_temp(k);
   if (is_ldbl(n->ty)) {
@@ -1535,6 +1580,33 @@ static Type *fp_common(Type *a, Type *b) {
   return b->kind == TY_DOUBLE ? b : a;
 }
 
+// Set al from the EFLAGS left by an unordered compare of the pair (rhs, lhs)
+// for ND_LT/ND_LE, or (lhs, rhs) for ND_EQ/ND_NE. Ordered compares are false
+// on NaN because ucomis/fucomip set ZF,PF,CF = 1,1,1 for unordered operands.
+static void fp_flags_to_bool(int kind) {
+  switch (kind) {
+  case ND_EQ:
+    enc_setcc(code, CC_E, RAX);
+    enc_setcc(code, CC_NP, RCX);
+    enc_alu_rr(code, ALU_AND, 1, RAX, RCX);
+    break;
+  case ND_NE:
+    enc_setcc(code, CC_NE, RAX);
+    enc_setcc(code, CC_P, RCX);
+    enc_alu_rr(code, ALU_OR, 1, RAX, RCX);
+    break;
+  case ND_LT:
+    enc_setcc(code, CC_A, RAX);
+    break;
+  case ND_LE:
+    enc_setcc(code, CC_AE, RAX);
+    break;
+  default:
+    unreachable();
+  }
+  enc_extend(code, 1, false, false, RAX, rm_reg(RAX));
+}
+
 static void gen_fp_compare(Node *n) {
   Type *ct = fp_common(n->lhs->ty, n->rhs->ty);
   gen_expr(n->rhs);
@@ -1542,6 +1614,17 @@ static void gen_fp_compare(Node *n) {
   int k = push_xmm0();
   gen_expr(n->lhs);
   convert(n->lhs->ty, ct);
+  if (is_ldbl(ct) && !target.long_double_is_quad) {
+    // x87: st0 = rhs, st1 = lhs, so fucomip sets flags for (rhs, lhs).
+    enc_movups_store(code, rm_mem(RBP, scratch_off), 0);
+    enc_fld_m80(code, rm_mem(RBP, scratch_off));     // st0 = lhs
+    enc_fld_m80(code, rm_mem(RBP, temp_disp(k)));    // st0 = rhs, st1 = lhs
+    enc_fucomip(code, 1);                            // rhs vs lhs, pop
+    enc_fstp_st(code, 0);                            // pop lhs
+    pop_temp(k);
+    fp_flags_to_bool(n->kind);
+    return;
+  }
   enc_movups_load(code, 1, rm_mem(RBP, temp_disp(k)));
   pop_temp(k);
   if (is_ldbl(ct)) {
@@ -1561,33 +1644,19 @@ static void gen_fp_compare(Node *n) {
     return;
   }
   uint8_t pfx = ct->kind == TY_DOUBLE ? PFX_66 : 0;
-  // ucomis sets ZF,PF,CF = 1,1,1 for unordered operands, so the ordered
-  // comparisons below are false on NaN.
   switch (n->kind) {
   case ND_EQ:
-    enc_sse(code, pfx, false, 0x2E, 0, rm_reg(1));
-    enc_setcc(code, CC_E, RAX);
-    enc_setcc(code, CC_NP, RCX);
-    enc_alu_rr(code, ALU_AND, 1, RAX, RCX);
-    break;
   case ND_NE:
-    enc_sse(code, pfx, false, 0x2E, 0, rm_reg(1));
-    enc_setcc(code, CC_NE, RAX);
-    enc_setcc(code, CC_P, RCX);
-    enc_alu_rr(code, ALU_OR, 1, RAX, RCX);
+    enc_sse(code, pfx, false, 0x2E, 0, rm_reg(1)); // ucomis xmm0, xmm1
     break;
   case ND_LT:
-    enc_sse(code, pfx, false, 0x2E, 1, rm_reg(0));
-    enc_setcc(code, CC_A, RAX);
-    break;
   case ND_LE:
-    enc_sse(code, pfx, false, 0x2E, 1, rm_reg(0));
-    enc_setcc(code, CC_AE, RAX);
+    enc_sse(code, pfx, false, 0x2E, 1, rm_reg(0)); // ucomis xmm1, xmm0
     break;
   default:
     unreachable();
   }
-  enc_extend(code, 1, false, false, RAX, rm_reg(RAX));
+  fp_flags_to_bool(n->kind);
 }
 
 // __int128 comparison: equality by xor/or of the halves; ordering from the
@@ -1667,8 +1736,9 @@ static void gen_neg(Node *n) {
     enc_alu_rr(code, ALU_XOR, 8, RAX, RCX);
     enc_movq_xg(code, true, 0, RAX);
   } else if (t->kind == TY_LDOUBLE) {
+    // Sign bit: bit 127 for binary128, bit 79 (byte 9) for x87 extended.
     enc_movups_store(code, rm_mem(RBP, scratch_off), 0);
-    enc_alu_ri(code, ALU_XOR, 1, rm_mem(RBP, scratch_off + 15), 0x80);
+    enc_alu_ri(code, ALU_XOR, 1, rm_mem(RBP, scratch_off + (target.long_double_is_quad ? 15 : 9)), 0x80);
     enc_movups_load(code, 0, rm_mem(RBP, scratch_off));
   } else if (t->kind == TY_INT128) {
     // -(h:l) = ~(h:l) + 1: neg low (CF = low was nonzero), add CF to high, neg high.
