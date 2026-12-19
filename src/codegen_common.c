@@ -97,15 +97,10 @@ void emit_global_data(Obj *prog, ObjFile *out) {
     if (var->alias_target)
       continue;
 
-    if (!var->is_definition) {
-      // Reference to an external symbol: make sure it exists as undefined.
-      ObjSymbol *sym = obj_symbol(out, name);
-      if (var->is_weak && !sym->sec)
-        sym->bind = SB_WEAK;
-      if (var->is_tls)
-        sym->type = ST_TLS;
+    // Declarations only: handled after all definitions (below), and only
+    // for symbols the code actually references.
+    if (!var->is_definition)
       continue;
-    }
 
     ObjSymbol *sym = obj_symbol(out, name);
     set_binding(sym, var);
@@ -144,6 +139,20 @@ void emit_global_data(Obj *prog, ObjFile *out) {
       // The pointed-to bytes hold the addend in RELA; keep them zero.
       memset(sec->data.data + off + rel->offset, 0, 8);
     }
+  }
+
+  // External declarations: an undefined symbol exists only if something
+  // referenced it; give it the declaration's weak/TLS attributes.
+  for (Obj *var = prog; var; var = var->next) {
+    if (var->is_definition || var->alias_target)
+      continue;
+    ObjSymbol *sym = hashmap_get(&out->symtab, obj_symbol_name(var));
+    if (!sym || sym->sec || sym->is_common)
+      continue;
+    if (var->is_weak)
+      sym->bind = SB_WEAK;
+    if (var->is_tls)
+      sym->type = ST_TLS;
   }
 
   // Aliases: copy the target's location.
