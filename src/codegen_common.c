@@ -134,6 +134,8 @@ void emit_global_data(Obj *prog, ObjFile *out) {
       buf_zero(&sec->data, size);
     for (Relocation *rel = var->rel; rel; rel = rel->next) {
       Obj *t = find_global(*rel->label);
+      if (t && t->is_definition && t->is_function && !t->is_live)
+        error("internal error: '%s' refers to '%s', which was not emitted", var->name, t->name);
       char *tname = t ? obj_symbol_name(t) : *rel->label;
       obj_reloc(sec, off + rel->offset, data_reloc_type(), obj_symbol(out, tname), rel->addend);
       // The pointed-to bytes hold the addend in RELA; keep them zero.

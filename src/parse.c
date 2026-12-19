@@ -414,6 +414,7 @@ static Node *postfix(Token **rest, Token *tok);
 static Node *primary(Token **rest, Token *tok);
 static Node *compound_stmt(Token **rest, Token *tok);
 static Node *stmt(Token **rest, Token *tok);
+static Token *skip_attr_specs(Token *tok);
 static Node *builtin_expr(Token **rest, Token *tok);
 static Node *lvar_init_expr(Obj *var, Token **rest, Token *tok);
 static Initializer *new_initializer(Type *ty, Token *tok);
@@ -4172,6 +4173,12 @@ static Node *stmt(Token **rest, Token *tok) {
     return n;
   }
 
+  if (equal(tok, "[") && equal(tok->next, "["))
+    tok = skip_attr_specs(tok);
+  if (equal(tok, ";")) {
+    *rest = tok->next;
+    return new_node(ND_BLOCK, tok);
+  }
   if (equal(tok, "__attribute__") || equal(tok, "__attribute")) {
     Attr dummy;
     init_attr(&dummy);
@@ -4281,6 +4288,30 @@ static Node *stmt(Token **rest, Token *tok) {
   return expr_stmt(e, e->tok);
 }
 
+// The token after any __attribute__((...)) groups and C23 [[...]] attribute
+// lists at tok.
+static Token *skip_attr_specs(Token *tok) {
+  for (;;) {
+    if ((equal(tok, "__attribute__") || equal(tok, "__attribute")) && equal(tok->next, "(")) {
+      tok = skip_parens(tok->next);
+    } else if (equal(tok, "[") && equal(tok->next, "[")) {
+      tok = skip_parens(tok);
+    } else {
+      return tok;
+    }
+  }
+}
+
+// True if the attributes at tok begin a statement, not a declaration: an
+// attribute-only null statement (`__attribute__((fallthrough));`) or a
+// statement that cannot start a declaration.
+static bool attr_starts_stmt(Token *tok) {
+  Token *t = skip_attr_specs(tok);
+  if (t == tok)
+    return false;
+  return equal(t, ";") || !is_typename(t);
+}
+
 static Node *compound_stmt(Token **rest, Token *tok) {
   Node *blk = new_node(ND_BLOCK, tok);
   Node head = {0};
@@ -4307,6 +4338,12 @@ static Node *compound_stmt(Token **rest, Token *tok) {
         error_tok(tok, "static assertion failed");
       continue;
     }
+    if (attr_starts_stmt(tok)) {
+      cur = cur->next = stmt(&tok, skip_attr_specs(tok));
+      continue;
+    }
+    if (equal(tok, "[") && equal(tok->next, "["))
+      tok = skip_attr_specs(tok);   // C23 attributes before a declaration: ignored
     if (!is_label && is_typename(tok) && !(equal(tok, "__extension__") && !is_typename(tok->next))) {
       Node *decls = declaration(&tok, tok);
       if (decls) {
@@ -4490,7 +4527,7 @@ static void global_declaration(Token **rest, Token *tok) {
 
 // Reachability: a function or variable is emitted when it is a root or is
 // referenced (transitively) from a root. Roots are external definitions,
-// __attribute__((used)), and constructors/destructors.
+// __attribute__((used)), constructors/destructors, and all data definitions.
 static void mark_live(Obj *o) {
   if (o->is_live)
     return;
@@ -4513,7 +4550,9 @@ static void compute_liveness(void) {
       o->is_root = (!o->is_static && (!o->is_inline || o->is_extern)) || o->is_used_attr ||
                    o->constructor_prio > 0 || o->destructor_prio > 0;
     } else {
-      o->is_root = !o->is_static || o->is_used_attr;
+      // Every data definition is emitted (codegen_common.c), so whatever its
+      // initializer points at must be emitted too, even if nothing uses it.
+      o->is_root = !o->is_static || o->is_used_attr || o->is_definition;
     }
   }
   for (Obj *o = globals_head; o; o = o->next)
