@@ -391,8 +391,18 @@ static void test_system_headers(void) {
     n++;
   check("system headers", n > 1000, format("%d tokens", n), "more than 1000 tokens");
 
-  // Python.h needs the CPython include directory too.
-  strarray_push(&system_include_paths, "/usr/include/python3.13");
+  // Python.h needs the CPython include directory too (skipped without one).
+  char *pydir = NULL;
+  for (int minor = 20; minor >= 8 && !pydir; minor--) {
+    char *d = format("/usr/include/python3.%d", minor);
+    if (file_exists(format("%s/Python.h", d)))
+      pydir = d;
+  }
+  if (!pydir) {
+    printf("skip  python.h (no /usr/include/python3.*/Python.h)\n");
+    return;
+  }
+  strarray_push(&system_include_paths, pydir);
   char *py = "#include <Python.h>\nint py_ok = PY_VERSION_HEX > 0;\n";
   out = preprocess(tokenize_buffer("py.c", py));
   n = 0;

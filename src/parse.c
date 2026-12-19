@@ -1248,7 +1248,9 @@ static Type *array_suffix(Token **rest, Token *tok, Type *ty, Attr *attr) {
   Token *open = tok;
   tok = tok->next;
   while (equal(tok, "static") || equal(tok, "const") || equal(tok, "restrict") ||
-         equal(tok, "volatile") || equal(tok, "__restrict") || equal(tok, "_Atomic"))
+         equal(tok, "volatile") || equal(tok, "__restrict") || equal(tok, "__restrict__") ||
+         equal(tok, "_Atomic") || equal(tok, "_Nonnull") || equal(tok, "_Nullable") ||
+         equal(tok, "_Null_unspecified"))
     tok = tok->next;
 
   if (equal(tok, "]") || equal(tok, "*")) {
