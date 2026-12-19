@@ -68,6 +68,32 @@ if [ "$arch" = all ] || [ "$arch" = aarch64 ]; then
     fi
 fi
 
+# Shape: the vectorized k loop of matmul's mm_d must not multiply (its
+# addresses advance by strength-reduced IVs). The clone of the inner loop has
+# its own vregs, so the IV pass treats it like any other loop.
+if [ "$arch" = all ] || [ "$arch" = x86_64 ]; then
+    if "$ANDOC" -O2 -fdump-ir -c -o "$dir/shape.o" "$ROOT/tests/ir/vec/matmul.c" 2> "$dir/shape.ir"; then
+        # The last dump of mm_d is the final IR; count its blocks that hold
+        # both a vload and an integer multiply.
+        bad=$(awk -v last="$(grep -c '^function mm_d' "$dir/shape.ir")" '
+                /^function / {if (f && hasv && hasm) bad++; hasv = hasm = 0
+                              f = ($2 == "mm_d" && ++n == last); next}
+                !f {next}
+                /^  b[0-9]+:/ {if (hasv && hasm) bad++; hasv = hasm = 0; next}
+                /vload/ {hasv = 1}
+                / mul\.i(32|64) / {hasm = 1}
+                END {if (f && hasv && hasm) bad++; print bad + 0}' "$dir/shape.ir")
+        if [ "$bad" = 0 ]; then
+            echo "ok   shape: vectorized matmul k loop has no multiply"
+        else
+            echo "FAIL shape: vectorized matmul k loop still multiplies"
+            fail=1
+        fi
+    else
+        echo "FAIL shape: andoc -O2 -fdump-ir failed"; fail=1
+    fi
+fi
+
 if [ $fail -eq 0 ]; then
     echo "vec_check: OK"
 else

@@ -2216,6 +2216,105 @@ static bool build_outer(OCtx *o) {
   return cost;
 }
 
+// Fresh scalar vregs for the clone of R. The clone first shares R's vreg
+// numbers, so a counter such as the inner loop's k would have two in-loop
+// definitions (one per copy) and the IV pass would leave both loops alone.
+// Every scalar vreg defined in the clone gets a new number there; where the
+// old one is live into the clone (at PRE) or live out of it (at EX), a copy
+// joins the two. The clone is entered only through PRE and left only through
+// EX, so these copies keep every value as it was.
+static void rename_clone(OCtx *o) {
+  IrFunc *f = o->f;
+  int nb = f->nblocks, nv = f->nvregs, w = (nv + 64) / 64;
+  uint64_t *in = calloc((size_t)nb * w, sizeof(uint64_t));
+  uint64_t *gen = calloc((size_t)nb * w, sizeof(uint64_t));
+  uint64_t *kill = calloc((size_t)nb * w, sizeof(uint64_t));
+  for (int b = 0; b < nb; b++) {
+    IrBlock *blk = f->blocks[b];
+    uint64_t *g = gen + (size_t)b * w, *k = kill + (size_t)b * w;
+    for (int i = 0; i < blk->ninsts; i++) {
+      int **ptrs;
+      int n = uses_of(&blk->insts[i], &ptrs);
+      for (int u = 0; u < n; u++) {
+        int v = *ptrs[u];
+        if (!((k[v >> 6] >> (v & 63)) & 1))
+          g[v >> 6] |= (uint64_t)1 << (v & 63);
+      }
+      int d = ir_inst_def(&blk->insts[i]);
+      if (d >= 0)
+        k[d >> 6] |= (uint64_t)1 << (d & 63);
+    }
+  }
+  for (bool ch = true; ch;) {
+    ch = false;
+    for (int b = nb - 1; b >= 0; b--) {
+      IrBlock *blk = f->blocks[b];
+      uint64_t *li = in + (size_t)b * w;
+      for (int j = 0; j < w; j++) {
+        uint64_t out = 0;
+        for (int s = 0; s < blk->nsuccs; s++)
+          out |= in[(size_t)blk->succs[s]->id * w + j];
+        uint64_t nw = gen[(size_t)b * w + j] | (out & ~kill[(size_t)b * w + j]);
+        if (nw != li[j]) {
+          li[j] = nw;
+          ch = true;
+        }
+      }
+    }
+  }
+  int *map = calloc(nv + 1, sizeof(int));
+  for (int b = 0; b < o->nb0; b++) {
+    if (!o->inR[b])
+      continue;
+    IrBlock *blk = o->clone[b];
+    for (int i = 0; i < blk->ninsts; i++) {
+      int d = ir_inst_def(&blk->insts[i]);
+      if (d > 0 && d < o->nv && !map[d] && !irt_is_vec(f->vregs[d].type))
+        map[d] = ir_new_vreg(f, f->vregs[d].type, NULL);
+    }
+  }
+  for (int b = 0; b < o->nb0; b++) {
+    if (!o->inR[b])
+      continue;
+    IrBlock *blk = o->clone[b];
+    for (int i = 0; i < blk->ninsts; i++) {
+      IrInst *x = &blk->insts[i];
+      int **ptrs;
+      int n = uses_of(x, &ptrs);
+      for (int u = 0; u < n; u++)
+        if (*ptrs[u] < o->nv && map[*ptrs[u]])
+          *ptrs[u] = map[*ptrs[u]];
+      if (x->has_dst && x->dst < o->nv && map[x->dst])
+        x->dst = map[x->dst];
+    }
+  }
+  // Copies: into the clone before PRE's jump, out of it before EX's jump.
+  uint64_t *lpre = in + (size_t)o->clone[o->E]->id * w;
+  uint64_t *lex = in + (size_t)o->ex->id * w;
+  IrBlock *ends[2] = {o->pre, o->ex};
+  for (int e = 0; e < 2; e++) {
+    IrBlock *blk = ends[e];
+    IrInst term = blk->insts[blk->ninsts - 1];
+    blk->ninsts--;
+    for (int v = 1; v < o->nv; v++) {
+      if (!map[v])
+        continue;
+      uint64_t *l = e == 0 ? lpre : lex;
+      if (!((l[v >> 6] >> (v & 63)) & 1))
+        continue;
+      IrType t = f->vregs[v].type;
+      IrInst *m = put(blk, IR_MOV, t, e == 0 ? map[v] : v);
+      m->a = ir_vreg_op(f, e == 0 ? v : map[v]);
+    }
+    IrInst *d = ir_append(blk, term.op);
+    *d = term;
+  }
+  free(map);
+  free(in);
+  free(gen);
+  free(kill);
+}
+
 // The outer-loop vectorizer. Runs on the first optimization's output (see
 // ir_optimize); the optimizer then runs again over the result.
 bool ir_vectorize_outer(IrFunc *f, int level) {
@@ -2255,6 +2354,8 @@ bool ir_vectorize_outer(IrFunc *f, int level) {
       ok = build_outer(&o);
       if (ok) {
         f->blocks[H]->insts[f->blocks[H]->ninsts - 1].target[0] = o.c1;
+        ir_compute_cfg(f);
+        rename_clone(&o);
       } else {
         rollback(f, nb_old);
       }
