@@ -1,0 +1,4 @@
+tests/out/
+*.o
+/andoc
+/libandoc.a
