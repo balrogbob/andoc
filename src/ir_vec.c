@@ -44,8 +44,7 @@
 //
 // Not done yet: outer-loop vectorization (matmul's j loop).
 //
-// Gate: nothing happens unless the environment variable ANDOC_IR_VEC is set
-// (read once). The emitters do not know the IR_V* ops yet.
+// On at -O2 and above; ANDOC_IR_VEC=0 turns it off (for bisecting).
 #include "ir.h"
 #include <stdlib.h>
 #include <string.h>
@@ -88,7 +87,10 @@ typedef struct {
 static bool vec_gate(void) {
   static int state = -1;
   if (state < 0)
-    state = getenv("ANDOC_IR_VEC") != NULL;
+  {
+    const char *e = getenv("ANDOC_IR_VEC");
+    state = !(e && strcmp(e, "0") == 0);
+  }
   return state == 1;
 }
 
@@ -550,6 +552,83 @@ static int vdst(Ctx *c, int v) {
   return c->vmap[v];
 }
 
+// Cost model (checked after translate): the vector body must fit in the
+// registers, and SSE2 must not get the operations it emulates badly.
+#define VEC_MAX_LIVE 10
+
+// Live V128 values across the body. A value defined in PRE, or read in VEC
+// before its first definition there (splats, reduction accumulators), is live
+// through the whole loop. Any other value is live from its definition to its
+// last use.
+static bool vec_pressure_ok(Ctx *c) {
+  IrBlock *vb = c->vec;
+  int nv = c->f->nvregs;
+  int *first = malloc(sizeof(int) * (nv + 1)), *last = malloc(sizeof(int) * (nv + 1));
+  bool *whole = calloc(nv + 1, sizeof(bool));
+  int *diff = calloc(vb->ninsts + 2, sizeof(int));
+  for (int v = 0; v < nv; v++)
+    first[v] = last[v] = -1;
+  for (int k = 0; k < vb->ninsts; k++) {
+    IrInst *in = &vb->insts[k];
+    int **ptrs;
+    int n = uses_of(in, &ptrs);
+    for (int u = 0; u < n; u++) {
+      int v = *ptrs[u];
+      if (v < 0 || v >= nv || vt(c, v) != IRT_V128)
+        continue;
+      if (first[v] < 0)
+        whole[v] = true;
+      last[v] = k;
+    }
+    if (in->has_dst && in->dst < nv && vt(c, in->dst) == IRT_V128 && first[in->dst] < 0)
+      first[in->dst] = k;
+  }
+  // Values used but never defined in VEC are live-in (PRE) and whole-loop too.
+  int nwhole = 0, peak = 0;
+  for (int v = 0; v < nv; v++) {
+    if (vt(c, v) != IRT_V128)
+      continue;
+    if (whole[v] || (first[v] < 0 && last[v] >= 0)) {
+      nwhole++;
+      continue;
+    }
+    if (first[v] < 0)
+      continue;
+    int e = last[v] < first[v] ? first[v] : last[v];
+    diff[first[v]]++;
+    diff[e + 1]--;
+  }
+  int run = 0;
+  for (int k = 0; k < vb->ninsts; k++) {
+    run += diff[k];
+    if (run > peak)
+      peak = run;
+  }
+  free(first);
+  free(last);
+  free(whole);
+  free(diff);
+  return nwhole + peak <= VEC_MAX_LIVE;
+}
+
+// SSE2 has no 64-bit arithmetic shift right (emulated in about 6
+// instructions), so such loops stay scalar on x86_64. The emulated I32
+// multiply (about 9 instructions for 4 lanes) still beats scalar imul once
+// the loads and stores are shared (measured: y[i] = x[i] * z[i] is 2x
+// faster vectorized), so it is allowed.
+static bool vec_cost_ok(Ctx *c) {
+  if (!vec_pressure_ok(c))
+    return false;
+  if (target.arch != ARCH_X86_64)
+    return true;
+  for (int k = 0; k < c->vec->ninsts; k++) {
+    IrInst *in = &c->vec->insts[k];
+    if (in->op == IR_VBIN && in->vop == IR_SAR && in->lane == IRT_I64)
+      return false;
+  }
+  return true;
+}
+
 // Emits the vector body into c->vec. false when some op cannot be translated.
 static bool translate(Ctx *c) {
   IrFunc *f = c->f;
@@ -625,13 +704,14 @@ static bool translate(Ctx *c) {
       break;
     }
     case IR_CONST: {
+      // A constant is the same every iteration: its splat goes to PRE.
       if (irt_is_fp(in->type)) {
         int t = newv(c, in->type);
-        IrInst *cst = put(c->vec, IR_CONST, in->type, t);
+        IrInst *cst = put(c->pre, IR_CONST, in->type, t);
         cst->fimm = in->fimm;
-        vsplat(c->vec, vdst(c, in->dst), in->type, reg(c, t));
+        vsplat(c->pre, vdst(c, in->dst), in->type, reg(c, t));
       } else {
-        vsplat(c->vec, vdst(c, in->dst), in->type, ir_imm_op(in->imm, in->type));
+        vsplat(c->pre, vdst(c, in->dst), in->type, ir_imm_op(in->imm, in->type));
       }
       break;
     }
@@ -831,7 +911,7 @@ static bool build(Ctx *c) {
   free(pb);
 
   // PRE, VEC: the vector body. Its splats and reduction identities go to PRE.
-  if (!translate(c))
+  if (!translate(c) || !vec_cost_ok(c))
     return false;
   int cnt = newv(c, IRT_I64);
   {
