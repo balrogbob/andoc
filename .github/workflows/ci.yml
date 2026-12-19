@@ -54,8 +54,10 @@ jobs:
       - name: Cross build for aarch64-linux-android
         run: tests/android/build.sh aarch64 "$ANDROID_NDK_LATEST_HOME" /tmp/and-aarch64 /tmp/py-arm64-v8a
       - name: Cross build for x86_64-linux-android
+        if: ${{ !cancelled() }}
         run: tests/android/build.sh x86_64 "$ANDROID_NDK_LATEST_HOME" /tmp/and-x86_64 /tmp/py-x86_64
       - name: Build andoc itself for Android with the NDK
+        if: ${{ !cancelled() }}
         run: |
           TC=$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin
           for a in aarch64 x86_64; do
@@ -63,11 +65,13 @@ jobs:
           done
           file /tmp/andoc-android-*
       - name: Enable KVM
+        if: ${{ !cancelled() }}
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
       - name: Run on an x86_64 emulator (prebuilt tests, then andoc on the device)
+        if: ${{ !cancelled() }}
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 30
