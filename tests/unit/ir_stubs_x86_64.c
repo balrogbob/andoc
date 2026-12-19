@@ -22,6 +22,15 @@ IrFunc *ir_build(Obj *fn, const char **why) {
   error("ir_build is not linked into the x86_64 emitter unit test");
 }
 
+void ir_inline(IrFunc *f, IrLookup lookup, int level) {
+  (void)f;
+  (void)lookup;
+  (void)level;
+}
+void ir_tail_recursion(IrFunc *f, int level) {
+  (void)f;
+  (void)level;
+}
 void ir_optimize(IrFunc *f, int level) {
   (void)f;
   (void)level;

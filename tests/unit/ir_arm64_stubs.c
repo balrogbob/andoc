@@ -10,6 +10,15 @@ IrFunc *ir_build(Obj *fn, const char **why) {
   return NULL;
 }
 
+void ir_inline(IrFunc *f, IrLookup lookup, int level) {
+  (void)f;
+  (void)lookup;
+  (void)level;
+}
+void ir_tail_recursion(IrFunc *f, int level) {
+  (void)f;
+  (void)level;
+}
 void ir_optimize(IrFunc *f, int level) {
   (void)f;
   (void)level;

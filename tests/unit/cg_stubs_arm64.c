@@ -27,3 +27,11 @@ bool ir_compile_function(Obj *fn, ObjFile *out) {
   (void)out;
   return false;
 }
+void ir_compile_module(Obj *prog, ObjFile *out) {
+  (void)prog;
+  (void)out;
+}
+bool ir_handled(Obj *fn) {
+  (void)fn;
+  return false;
+}

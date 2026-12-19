@@ -59,6 +59,15 @@ typedef enum {
   // bits; BSWAP reverses the bytes of the whole I32/I64.
   IR_CLZ, IR_CTZ, IR_POPCNT, IR_BSWAP,
 
+  // Overflow checks (C23 ckd_*, __builtin_*_overflow): dst (IRT_I32, 0 or
+  // 1) = whether a <op> b, computed exactly, is outside the range of
+  // Inst.type (IRT_I32 or IRT_I64) read as signed (Inst.is_signed) or
+  // unsigned. a and b have Inst.type and are read with the same signedness;
+  // b may be an immediate. The wrapped result itself is computed separately
+  // with IR_ADD/IR_SUB/IR_MUL (emitters may share the work when the two are
+  // adjacent).
+  IR_ADDO, IR_SUBO, IR_MULO,
+
   // Floating point, dst/a/b of Inst.type (IRT_F32 or IRT_F64).
   IR_FADD, IR_FSUB, IR_FMUL, IR_FDIV,
   IR_FNEG,                             // unary
@@ -136,7 +145,11 @@ typedef struct {
   IrType type;       // the operand's type (for call arguments)
 } IrOperand;
 
-// Address: base + offset. Exactly one base:
+// Address: base + index * scale + offset, where the index part is present
+// only when has_index is set (index: an I64 vreg; scale: 1, 2, 4 or 8).
+// The optimizer forms indexed addresses; emitters must accept them with any
+// base kind (materializing parts in scratch registers when the target has no
+// matching addressing mode). Exactly one base:
 //   IRA_VREG: an I64 vreg holding a pointer;
 //   IRA_SLOT: a frame slot of this function (IrFunc.slots[slot]);
 //   IRA_SYM:  a global object or function (Obj *sym, emitted with the same
@@ -150,6 +163,9 @@ typedef struct {
   int slot;
   Obj *sym;
   int64_t offset;
+  bool has_index;
+  int index;         // vreg (I64), when has_index
+  int scale;         // 1, 2, 4 or 8, when has_index
 } IrAddr;
 
 typedef struct IrBlock IrBlock;
@@ -169,6 +185,7 @@ typedef struct IrInst {
   int mem_size;
   bool mem_signed;
   bool is_volatile;  // a volatile access: never removed, merged or reordered
+  bool is_signed;    // IR_ADDO / IR_SUBO / IR_MULO
   // IR_CALL
   Obj *callee;
   IrOperand *args;
@@ -270,6 +287,20 @@ IrFunc *ir_build(Obj *fn, const char **why);
 // ir_opt.c. level is the -O level (1, 2, 3, or 's'==2).
 void ir_optimize(IrFunc *f, int level);
 
+// ir_inline.c. Module-level transformations run before ir_optimize.
+// ir_inline replaces calls in f whose callee has IR (lookup returns the
+// callee's IrFunc as built, never modified by the inliner; NULL when it has
+// none) with a copy of the callee's body, by the inliner's own size and
+// depth heuristics; it must not inline a function into itself more than its
+// recursion limit and must leave f verifying. ir_tail_recursion turns
+// self-recursive calls in tail position (and `return self(...) op x` for
+// associative, commutative integer op, with an accumulator) into loops.
+typedef IrFunc *(*IrLookup)(Obj *callee);
+void ir_inline(IrFunc *f, IrLookup lookup, int level);
+void ir_tail_recursion(IrFunc *f, int level);
+// Deep copy of a function's IR (blocks, instructions, vregs, slots).
+IrFunc *ir_clone(IrFunc *f);
+
 // Register allocation target description (filled by each emitter).
 typedef struct {
   // Allocatable registers, in preference order. Register numbers are the
@@ -294,8 +325,14 @@ void ir_regalloc(IrFunc *f, const IrTarget *t);
 bool ir_emit_x86_64(IrFunc *f, ObjFile *out);
 bool ir_emit_arm64(IrFunc *f, ObjFile *out);
 
-// Driver (ir.c): build, optimize, allocate and emit fn. Returns false when
-// the function must go through the old backend.
+// Driver (ir.c). ir_compile_module builds the IR of every function of prog
+// that the IR supports, runs the module-level passes (inlining, tail
+// recursion), optimizes and emits them; static functions left without any
+// reference are not emitted. ir_handled(fn) then says whether fn was taken
+// care of (emitted or dropped); the caller compiles the rest with the old
+// backend.
+void ir_compile_module(Obj *prog, ObjFile *out);
+bool ir_handled(Obj *fn);
 bool ir_compile_function(Obj *fn, ObjFile *out);
 
 #endif

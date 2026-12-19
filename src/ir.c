@@ -83,6 +83,8 @@ int ir_inst_uses(IrInst *in, int **out, int max) {
     USE(&in->b.vreg);
   if ((in->op == IR_LOAD || in->op == IR_STORE || in->op == IR_ADDR) && in->addr.kind == IRA_VREG)
     USE(&in->addr.vreg);
+  if ((in->op == IR_LOAD || in->op == IR_STORE || in->op == IR_ADDR) && in->addr.has_index)
+    USE(&in->addr.index);
   if (in->op == IR_CALL)
     for (int i = 0; i < in->nargs; i++)
       if (in->args[i].kind == IRO_VREG)
@@ -189,6 +191,7 @@ static const char *op_names[IR_NUM_OPS] = {
   [IR_COPY] = "copy", [IR_ZERO] = "zero", [IR_CALL] = "call", [IR_PARAM] = "param",
   [IR_JMP] = "jmp", [IR_BR] = "br", [IR_CBR] = "cbr", [IR_RET] = "ret",
   [IR_UNREACHABLE] = "unreachable", [IR_TRAP] = "trap",
+  [IR_ADDO] = "addo", [IR_SUBO] = "subo", [IR_MULO] = "mulo",
   [IR_CLZ] = "clz", [IR_CTZ] = "ctz", [IR_POPCNT] = "popcnt", [IR_BSWAP] = "bswap",
 };
 
@@ -227,6 +230,11 @@ static void print_addr(IrFunc *f, IrAddr *a, FILE *out) {
     fprintf(out, "slot%d", a->slot);
   else
     fprintf(out, "@%s", a->sym ? a->sym->name : "?");
+  if (a->has_index) {
+    fprintf(out, " + ");
+    print_vreg(f, a->index, out);
+    fprintf(out, "*%d", a->scale);
+  }
   if (a->offset)
     fprintf(out, "%+lld", (long long)a->offset);
   fprintf(out, "]");
@@ -241,6 +249,8 @@ static void print_inst(IrFunc *f, IrInst *in, FILE *out) {
   fprintf(out, "%s", in->op < IR_NUM_OPS && op_names[in->op] ? op_names[in->op] : "?");
   if (in->op == IR_CMP || in->op == IR_CBR)
     fprintf(out, ".%s", cond_names[in->cond]);
+  if (in->op == IR_ADDO || in->op == IR_SUBO || in->op == IR_MULO)
+    fprintf(out, ".%s", in->is_signed ? "s" : "u");
   fprintf(out, ".%s", type_names[in->type]);
   switch (in->op) {
   case IR_CONST:
@@ -371,7 +381,9 @@ void ir_verify(IrFunc *f, const char *when) {
         vfail(b, k, "param outside the entry block");
       if (in->has_dst) {
         check_vreg(b, k, in->dst);
-        IrType want = in->op == IR_CMP ? IRT_I32 : in->type;
+        bool flag_op = in->op == IR_CMP || in->op == IR_ADDO || in->op == IR_SUBO ||
+                       in->op == IR_MULO;
+        IrType want = flag_op ? IRT_I32 : in->type;
         if (f->vregs[in->dst].type != want)
           vfail(b, k, "dst type differs from instruction type (cmp: i32)");
       }
@@ -391,6 +403,14 @@ void ir_verify(IrFunc *f, const char *when) {
       case IR_UREM: case IR_AND: case IR_OR: case IR_XOR: case IR_SHL: case IR_SAR: case IR_SHR:
         if (irt_is_fp(in->type))
           vfail(b, k, "integer op with fp type");
+        check_operand(b, k, &in->a, in->type, false);
+        check_operand(b, k, &in->b, in->type, true);
+        break;
+      case IR_ADDO: case IR_SUBO: case IR_MULO:
+        if (irt_is_fp(in->type))
+          vfail(b, k, "overflow check with fp type");
+        if (!in->has_dst)
+          vfail(b, k, "overflow check without dst");
         check_operand(b, k, &in->a, in->type, false);
         check_operand(b, k, &in->b, in->type, true);
         break;
@@ -437,6 +457,14 @@ void ir_verify(IrFunc *f, const char *when) {
             vfail(b, k, "slot out of range");
         } else if (!in->addr.sym) {
           vfail(b, k, "symbol address without symbol");
+        }
+        if (in->addr.has_index) {
+          check_vreg(b, k, in->addr.index);
+          if (f->vregs[in->addr.index].type != IRT_I64)
+            vfail(b, k, "index vreg must be i64");
+          int sc = in->addr.scale;
+          if (sc != 1 && sc != 2 && sc != 4 && sc != 8)
+            vfail(b, k, "index scale must be 1, 2, 4 or 8");
         }
         if (in->op == IR_STORE)
           check_operand(b, k, &in->a, in->type, false);
@@ -557,8 +585,167 @@ static void verify_defs(IrFunc *f) {
   free(stack);
 }
 
+// --- Clone ---
+
+IrFunc *ir_clone(IrFunc *src) {
+  IrFunc *f = calloc(1, sizeof(IrFunc));
+  *f = *src;
+  f->blocks = calloc(src->nblocks ? src->nblocks : 1, sizeof(IrBlock *));
+  f->cap_blocks = src->nblocks;
+  for (int i = 0; i < src->nblocks; i++) {
+    src->blocks[i]->id = i;
+    IrBlock *b = calloc(1, sizeof(IrBlock));
+    *b = *src->blocks[i];
+    b->insts = calloc(b->cap ? b->cap : 1, sizeof(IrInst));
+    memcpy(b->insts, src->blocks[i]->insts, sizeof(IrInst) * b->ninsts);
+    b->preds = NULL;
+    b->npreds = 0;
+    f->blocks[i] = b;
+  }
+  for (int i = 0; i < f->nblocks; i++) {
+    IrBlock *b = f->blocks[i];
+    for (int k = 0; k < b->ninsts; k++) {
+      IrInst *in = &b->insts[k];
+      for (int t = 0; t < 2; t++)
+        if (in->target[t])
+          in->target[t] = f->blocks[in->target[t]->id];
+      if (in->nargs) {
+        IrOperand *a = calloc(in->nargs, sizeof(IrOperand));
+        memcpy(a, in->args, sizeof(IrOperand) * in->nargs);
+        in->args = a;
+      }
+    }
+  }
+  f->vregs = calloc(src->nvregs ? src->nvregs : 1, sizeof(IrVreg));
+  memcpy(f->vregs, src->vregs, sizeof(IrVreg) * src->nvregs);
+  f->cap_vregs = src->nvregs;
+  f->slots = calloc(src->nslots ? src->nslots : 1, sizeof(IrSlot));
+  memcpy(f->slots, src->slots, sizeof(IrSlot) * src->nslots);
+  f->cap_slots = src->nslots;
+  if (src->nparams) {
+    f->param_types = calloc(src->nparams, sizeof(IrType));
+    memcpy(f->param_types, src->param_types, sizeof(IrType) * src->nparams);
+  }
+  ir_compute_cfg(f);
+  return f;
+}
+
 // --- Driver --------------------------------------------------------------
 
+// Per-module state: the IR as built (pristine, for inlining) and the set of
+// functions handled here.
+static HashMap built_ir;     // symbol name -> IrFunc* (as built)
+static HashMap handled;      // symbol name -> (void *)1
+
+static IrFunc *lookup_built(Obj *callee) {
+  if (!callee || !callee->is_function)
+    return NULL;
+  return hashmap_get(&built_ir, callee->name);
+}
+
+bool ir_handled(Obj *fn) {
+  return hashmap_get(&handled, fn->name) != NULL;
+}
+
+static bool emit_ir(IrFunc *f, ObjFile *out) {
+  bool ok = target.arch == ARCH_ARM64 ? ir_emit_arm64(f, out) : ir_emit_x86_64(f, out);
+  if (!ok && opt_dump_ir)
+    fprintf(stderr, "; %s: emitter declined, direct backend\n", f->fn->name);
+  return ok;
+}
+
+static void mark_kept(HashMap *kept, char *name) {
+  hashmap_put(kept, name, (void *)1);
+}
+
+void ir_compile_module(Obj *prog, ObjFile *out) {
+  memset(&built_ir, 0, sizeof(built_ir));
+  memset(&handled, 0, sizeof(handled));
+  int n = 0;
+  for (Obj *fn = prog; fn; fn = fn->next)
+    n++;
+  Obj **fns = calloc(n ? n : 1, sizeof(Obj *));
+  IrFunc **irs = calloc(n ? n : 1, sizeof(IrFunc *));
+  int nf = 0;
+
+  // 1. Build.
+  for (Obj *fn = prog; fn; fn = fn->next) {
+    if (!fn->is_function || !fn->is_definition || !fn->is_live || fn->alias_target)
+      continue;
+    const char *why = NULL;
+    IrFunc *f = ir_build(fn, &why);
+    if (!f) {
+      if (opt_dump_ir)
+        fprintf(stderr, "; %s: direct backend (%s)\n", fn->name, why ? why : "unsupported");
+      continue;
+    }
+    ir_verify(f, "after ir_build");
+    hashmap_put(&built_ir, fn->name, f);
+    fns[nf] = fn;
+    irs[nf] = f;
+    nf++;
+  }
+
+  // 2. Module passes and optimization, on copies (the built IR stays
+  //    pristine for inlining into later functions).
+  for (int i = 0; i < nf; i++) {
+    IrFunc *f = ir_clone(irs[i]);
+    ir_tail_recursion(f, opt_level);
+    ir_verify(f, "after ir_tail_recursion");
+    ir_inline(f, lookup_built, opt_level);
+    ir_verify(f, "after ir_inline");
+    ir_optimize(f, opt_level);
+    ir_verify(f, "after ir_optimize");
+    irs[i] = f;
+  }
+
+  // 3. Which static functions are still referenced? References come from
+  //    every remaining call or symbol address in the optimized IR, from the
+  //    recorded references of functions the old backend compiles, from data
+  //    initializers, and from aliases. Roots (non-static, used, ctor/dtor)
+  //    are always kept.
+  HashMap kept = {0};
+  for (int i = 0; i < nf; i++) {
+    IrFunc *f = irs[i];
+    for (int b = 0; b < f->nblocks; b++)
+      for (int k = 0; k < f->blocks[b]->ninsts; k++) {
+        IrInst *in = &f->blocks[b]->insts[k];
+        if (in->op == IR_CALL && in->callee)
+          mark_kept(&kept, in->callee->name);
+        if ((in->op == IR_LOAD || in->op == IR_STORE || in->op == IR_ADDR) &&
+            in->addr.kind == IRA_SYM && in->addr.sym)
+          mark_kept(&kept, in->addr.sym->name);
+      }
+  }
+  for (Obj *o = prog; o; o = o->next) {
+    bool in_ir = o->is_function && hashmap_get(&built_ir, o->name);
+    if (!in_ir)
+      for (int r = 0; r < o->refs.len; r++)
+        mark_kept(&kept, o->refs.data[r]);
+    if (o->alias_target)
+      mark_kept(&kept, o->alias_target);
+  }
+
+  // 4. Emit (or drop).
+  for (int i = 0; i < nf; i++) {
+    Obj *fn = fns[i];
+    bool root = !fn->is_static || fn->is_used_attr || fn->constructor_prio > 0 ||
+                fn->destructor_prio > 0;
+    if (!root && !hashmap_get(&kept, fn->name)) {
+      if (opt_dump_ir)
+        fprintf(stderr, "; %s: dropped (every use was inlined)\n", fn->name);
+      fn->is_live = false;   // so emit_global_data emits no ctor entry etc.
+      hashmap_put(&handled, fn->name, (void *)1);
+      continue;
+    }
+    if (opt_dump_ir)
+      ir_print(irs[i], stderr);
+    if (emit_ir(irs[i], out))
+      hashmap_put(&handled, fn->name, (void *)1);
+  }
+}
+
+// Single function, no module passes (kept for tests and tools).
 bool ir_compile_function(Obj *fn, ObjFile *out) {
   const char *why = NULL;
   IrFunc *f = ir_build(fn, &why);
@@ -572,8 +759,5 @@ bool ir_compile_function(Obj *fn, ObjFile *out) {
   ir_verify(f, "after ir_optimize");
   if (opt_dump_ir)
     ir_print(f, stderr);
-  bool ok = target.arch == ARCH_ARM64 ? ir_emit_arm64(f, out) : ir_emit_x86_64(f, out);
-  if (!ok && opt_dump_ir)
-    fprintf(stderr, "; %s: emitter declined, direct backend\n", fn->name);
-  return ok;
+  return emit_ir(f, out);
 }

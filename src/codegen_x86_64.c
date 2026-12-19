@@ -2794,10 +2794,12 @@ static void gen_function(Obj *fn) {
 
 void codegen_x86_64(Obj *prog, ObjFile *out) {
   out_obj = out;
+  if (opt_level > 0)
+    ir_compile_module(prog, out);
   for (Obj *fn = prog; fn; fn = fn->next) {
     if (!fn->is_function || !fn->is_definition || !fn->is_live || fn->alias_target)
       continue;
-    if (opt_level > 0 && ir_compile_function(fn, out))
+    if (opt_level > 0 && ir_handled(fn))
       continue;
     gen_function(fn);
   }
