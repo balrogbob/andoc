@@ -20,6 +20,12 @@
 # by 3, 5, 7, 9, 15 (lea forms) for negative and extreme inputs.
 # Flags across stores (s14): a decrement stored to memory, then a branch on it,
 # reuses the sub's flags (x86_64 asm check on the Py_DECREF shape).
+# Folded static const pointers (s15): loads of `static T *const p = &target`
+# become the target's address (fold in src/ir_build.c load_value), including a
+# struct target, an addend into an array and a function pointer; negative
+# cases (mutable pointer to const, external, zero-initialised, volatile) keep
+# their loads. Output is also compared against gcc, and an objdump check
+# confirms the folded accesses reference the target, not the pointer.
 #
 # Environment: ANDOC overrides the compiler binary (default: <repo>/andoc).
 set -u
@@ -1304,7 +1310,82 @@ int main(void) {
 }
 EOF_OPT
 
-progs="s1 s2 s3 s4 s5 s6 s7 s8 s9 s10 s11 s12 s13 s14"
+# s15: loads of static const pointers fold to their target's address.
+cat > "$dir/s15.c" <<'EOF_OPT'
+#include <stdio.h>
+#include <stddef.h>
+
+/* Folded: static T *const p = &target; the load of p becomes &target. */
+struct S { int a; long b; int c[3]; };
+static struct S st = {1, 2, {3, 4, 5}};
+static struct S *const ps = &st;
+
+static int arr[10] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9};
+static int *const pa = &arr[3];          /* addend 12 */
+
+static int f(int v) { return v * 3 + 1; }
+static int (*const fp)(int) = f;         /* function target */
+
+static long sum_fields(int n) {
+  long s = 0;
+  for (int i = 0; i < n; i++) {
+    ps->a += i;
+    ps->b ^= (long)i << 3;
+    ps->c[i % 3] += ps->a;
+    s += ps->a + ps->b + ps->c[(i + 1) % 3];
+  }
+  return s;
+}
+
+/* Not folded: pointee const, pointer mutable and reassigned at run time. */
+static int x = 5, y = 9;
+static const int *q = &x;
+static void set_q(int which) { q = which ? &y : &x; }
+
+/* Not folded: external (non-static) const pointer. */
+int *const ext = &x;
+
+/* Not folded: no initializer (zero), only compared with NULL. */
+static int *const z;
+
+/* Not folded: volatile const pointer. */
+static int *const volatile vp = &x;
+
+int main(void) {
+  printf("sum %ld\n", sum_fields(7));
+  printf("st %d %ld %d %d %d\n", st.a, st.b, st.c[0], st.c[1], st.c[2]);
+
+  /* modify st directly: the folded access must see it */
+  st.a = 100;
+  st.c[2] = -4;
+  printf("after direct %d %d\n", ps->a, ps->c[2]);
+  ps->b = 77;
+  printf("via direct %ld\n", st.b);
+
+  /* addend != 0 and pointer arithmetic through the folded pointer */
+  int total = 0;
+  for (int i = -3; i < 4; i++) total += pa[i] * (i + 10);
+  printf("pa %d %d %d\n", *pa, pa[-3], (int)(pa + 6 - pa));
+  printf("total %d\n", total);
+  pa[1] = 40;
+  printf("arr %d %d\n", arr[4], pa[1]);
+
+  printf("fp %d %d\n", fp(5), fp(-2));
+
+  printf("q %d\n", *q);
+  set_q(1);
+  printf("q %d\n", *q);
+  set_q(0);
+  printf("q %d\n", *q);
+
+  printf("ext %d\n", *ext);
+  printf("z %d\n", z == NULL);
+  printf("vp %d\n", *vp);
+  return 0;
+}
+EOF_OPT
+
+progs="s1 s2 s3 s4 s5 s6 s7 s8 s9 s10 s11 s12 s13 s14 s15"
 fail=0
 run_arch() {
     local tag=$1 tgt=$2 cc=$3 run=$4
@@ -1367,6 +1448,42 @@ EOF_OPT
     else
         echo "skip x86_64 decref asm: objdump not installed"
     fi
+fi
+
+# s15 against gcc (the reference for the program's output), then the asm check.
+if command -v gcc >/dev/null; then
+    if gcc -w -o "$dir/s15.gcc" "$dir/s15.c" -lm && "$dir/s15.gcc" > "$dir/s15.gcc.out" &&
+       "$ANDOC" -O2 -c -o "$dir/s15.ref.o" "$dir/s15.c" && cc -o "$dir/s15.ref" "$dir/s15.ref.o" -lm &&
+       "$dir/s15.ref" > "$dir/s15.ref.out" && cmp -s "$dir/s15.gcc.out" "$dir/s15.ref.out"; then
+        echo "ok   s15 vs gcc"
+    else
+        echo "FAIL s15: -O2 output differs from gcc"; fail=1
+    fi
+fi
+
+# A load of a folded pointer must not reference the pointer's symbol in the
+# disassembled code; a plain mutable pointer must still be loaded from memory.
+cat > "$dir/s15a.c" <<'EOF_OPT'
+struct S { int a; int b; };
+static struct S st = {1, 2};
+static struct S *const ps = &st;
+static struct S *mp = &st;
+int get_folded(void) { return ps->b; }
+int get_mutable(void) { return mp->b; }
+EOF_OPT
+if "$ANDOC" -O2 -c -o "$dir/s15a.o" "$dir/s15a.c" && objdump -dr "$dir/s15a.o" > "$dir/s15a.dis"; then
+    # objdump shows a PC32 reloc to st+4 with the -4 bias as "st", so match
+    # the symbol names alone.
+    if grep -Eq 'R_X86_64_PC32[[:space:]]+ps([+-]|$)' "$dir/s15a.dis"; then
+        echo "FAIL s15 asm: folded pointer ps still referenced"; fail=1
+    elif grep -Eq 'R_X86_64_PC32[[:space:]]+st([+-]|$)' "$dir/s15a.dis" &&
+         grep -Eq 'R_X86_64_PC32[[:space:]]+mp([+-]|$)' "$dir/s15a.dis"; then
+        echo "ok   s15 asm: folded load references st, mutable pointer still loaded"
+    else
+        echo "FAIL s15 asm: expected st and mp references not found"; fail=1
+    fi
+else
+    echo "FAIL s15 asm: andoc or objdump failed"; fail=1
 fi
 
 if [ $fail -eq 0 ]; then
