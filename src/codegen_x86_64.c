@@ -665,8 +665,13 @@ static int64_t stack_slot_size(Type *t) {
   return is_agg(t) ? align_up(t->size, 8) : (t->kind == TY_LDOUBLE ? 16 : 8);
 }
 
+// Alignment of a stack-passed argument: its full type alignment (attributes
+// included, so aligned(32) gives 32), and at least 8. Like GCC, this is not
+// capped at 16 and is measured from the start of the stack argument area.
 static int64_t stack_slot_align(Type *t) {
-  return (t->kind == TY_LDOUBLE || t->align >= 16) ? 16 : 8;
+  if (t->kind == TY_LDOUBLE)
+    return 16;
+  return MAX(8, t->align);
 }
 
 // Byte layout of a MEMORY-class or non-fitting argument in the stack area.
@@ -979,12 +984,17 @@ static void gen_global_addr(Obj *v) {
   }
 }
 
-static void local_addr(Obj *v) {
+// Loads the address of local v into reg. Over-aligned locals and VLAs keep a
+// pointer in their frame slot (the object itself lives in an aligned region),
+// so their address is read from that slot, never computed from rbp.
+static void local_lea(int reg, Obj *v) {
   if (v->ty->kind == TY_VLA || is_overaligned(v))
-    enc_load(code, 8, RAX, rm_mem(RBP, v->offset));   // pointer slot
+    enc_load(code, 8, reg, rm_mem(RBP, v->offset));
   else
-    enc_lea(code, RAX, rm_mem(RBP, v->offset));
+    enc_lea(code, reg, rm_mem(RBP, v->offset));
 }
+
+static void local_addr(Obj *v) { local_lea(RAX, v); }
 
 // Address of an lvalue (or of a struct/union-valued expression) into rax.
 static void gen_addr(Node *n) {
@@ -1703,6 +1713,21 @@ static void gen_funcall(Node *n) {
     place_arg(&pl[i], &gp, &sse, &stack_used);
   int64_t area = align_up(stack_used, 16);
 
+  // Stack arguments aligned above 16 bytes: align rsp itself for the call, so
+  // the argument area is aligned absolutely. The old rsp is restored after.
+  int64_t realign = 0;
+  for (i = 0; i < nargs; i++)
+    if (!pl[i].in_regs && (pl[i].cls.n || pl[i].cls.mem))
+      realign = MAX(realign, stack_slot_align(pl[i].ty));
+  if (realign > 16) {
+    if (!n->var)
+      error_tok(n->tok, "internal error: over-aligned call without rsp slot");
+    enc_store(code, 8, rm_mem(RBP, n->var->offset), RSP);
+    enc_alu_ri(code, ALU_AND, 8, rm_reg(RSP), -realign);
+  } else {
+    realign = 0;
+  }
+
   if (area)
     enc_alu_ri(code, ALU_SUB, 8, rm_reg(RSP), area);
 
@@ -1724,7 +1749,7 @@ static void gen_funcall(Node *n) {
   if (ret_mem) {
     if (!n->ret_buffer)
       error_tok(n->tok, "internal error: struct call without ret_buffer");
-    enc_lea(code, RDI, rm_mem(RBP, n->ret_buffer->offset));
+    local_lea(RDI, n->ret_buffer);
   }
 
   // Register arguments.
@@ -1757,7 +1782,9 @@ static void gen_funcall(Node *n) {
     enc_call_r(code, R11);
   }
 
-  if (area)
+  if (realign)
+    enc_load(code, 8, RSP, rm_mem(RBP, n->var->offset));   // undoes the area and the alignment
+  else if (area)
     enc_alu_ri(code, ALU_ADD, 8, rm_reg(RSP), area);
   depth = depth0;
 
@@ -1767,27 +1794,28 @@ static void gen_funcall(Node *n) {
   if (is_agg(rty)) {
     if (!n->ret_buffer)
       error_tok(n->tok, "internal error: struct call without ret_buffer");
-    int64_t base = n->ret_buffer->offset;
+    Obj *rb = n->ret_buffer;
     if (ret_mem) {
-      enc_lea(code, RAX, rm_mem(RBP, base));
+      local_lea(RAX, rb);
       return;
     }
     if (rc.n == 0)
       return;
+    local_lea(R11, rb);   // r11 = the return buffer, whatever its alignment
     if (rc.wide) {
-      enc_movups_store(code, rm_mem(RBP, base), 0);
+      enc_movups_store(code, rm_mem(R11, 0), 0);
     } else {
       int gi = 0, si = 0;
       static const int ret_gp[2] = {RAX, RDX};
       for (int e = 0; e < rc.n; e++) {
-        Rm dst = rm_mem(RBP, base + 8 * e);
+        Rm dst = rm_mem(R11, 8 * e);
         if (rc.cls[e] == CL_INT)
           enc_store(code, 8, dst, ret_gp[gi++]);
         else
           enc_sse(code, PFX_F2, false, 0x11, si++, dst);
       }
     }
-    enc_lea(code, RAX, rm_mem(RBP, base));
+    local_lea(RAX, rb);
     return;
   }
   if (is_fp(rty))
@@ -2178,7 +2206,7 @@ static void gen_va_arg(Node *n) {
     enc_load(code, 4, RCX, rm_mem(R11, 4));
     enc_alu_ri(code, ALU_CMP, 4, rm_reg(RCX), 176 - 16 * ns);
     emit_jcc(CC_A, lover);
-    enc_lea(code, RDI, rm_mem(RBP, n->var->offset));
+    local_lea(RDI, n->var);
     enc_load(code, 8, RSI, rm_mem(R11, 16));
     enc_load(code, 4, RCX, rm_mem(R11, 0));
     enc_alu_rr(code, ALU_ADD, 8, RSI, RCX);
@@ -2195,16 +2223,17 @@ static void gen_va_arg(Node *n) {
     }
     enc_alu_ri(code, ALU_ADD, 4, rm_mem(R11, 0), 8 * ng);
     enc_alu_ri(code, ALU_ADD, 4, rm_mem(R11, 4), 16 * ns);
-    enc_lea(code, RDX, rm_mem(RBP, n->var->offset));
+    local_lea(RDX, n->var);
     emit_jmp(ldone);
   }
 
-  // Overflow area (stack-passed arguments), aligned to 8 or 16 bytes.
+  // Overflow area (stack-passed arguments). The pointer is aligned to the
+  // type's alignment (8, 16, 32, ...), as GCC does for over-aligned types.
   define_label(lover);
   enc_load(code, 8, RDX, rm_mem(R11, 8));
   if (t->align > 8) {
-    enc_alu_ri(code, ALU_ADD, 8, rm_reg(RDX), 15);
-    enc_alu_ri(code, ALU_AND, 8, rm_reg(RDX), -16);
+    enc_alu_ri(code, ALU_ADD, 8, rm_reg(RDX), t->align - 1);
+    enc_alu_ri(code, ALU_AND, 8, rm_reg(RDX), -t->align);
   }
   enc_lea(code, RCX, rm_mem(RDX, stack_slot_size(t)));
   enc_store(code, 8, rm_mem(R11, 8), RCX);
@@ -2507,6 +2536,21 @@ static void add_extra(Obj *v) {
   extra_objs[nextra++] = v;
 }
 
+// A call whose arguments include an aggregate aligned above 16 bytes may pass
+// it on the stack at a 32-byte (or larger) boundary. The caller then aligns
+// rsp for the call, because the callee's va_arg aligns the overflow area
+// absolutely (as GCC's callee does). gen_funcall keeps the saved rsp in n->var.
+static bool call_needs_realign(Node *n) {
+  for (Node *a = n->args; a; a = a->next)
+    if (is_agg(a->ty) && a->ty->align > 16)
+      return true;
+  return false;
+}
+
+// Type of the saved-rsp slot: 8 bytes, 8-aligned. Only kind, size and align
+// are read by frame allocation, so a file-local type keeps this unit-testable.
+static Type call_slot_ty = {.kind = TY_LONG, .size = 8, .align = 8};
+
 static void scan_expr(Node *n) {
   for (; n; n = n->next) {
     if (n->kind == ND_VAR && n->var->is_local)
@@ -2516,6 +2560,14 @@ static void scan_expr(Node *n) {
       returns_twice_fn = true;
     if (n->kind == ND_FUNCALL && n->ret_buffer)
       add_extra(n->ret_buffer);
+    if (n->kind == ND_FUNCALL && call_needs_realign(n)) {
+      Obj *s = xcalloc(1, sizeof(Obj));
+      s->ty = &call_slot_ty;   // saved rsp
+      s->align = 8;
+      s->is_local = true;
+      n->var = s;
+      add_extra(s);
+    }
     if (n->kind == ND_ALLOCA && !n->var) {
       // Saved rsp after this allocation (see gen_alloca and label_info).
       Obj *s = xcalloc(1, sizeof(Obj));

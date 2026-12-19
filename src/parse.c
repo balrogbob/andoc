@@ -2202,7 +2202,7 @@ static void global_init(Obj *var, Token **rest, Token *tok) {
 
   Type *ty = finalize_type(init);
   var->ty = ty;
-  var->align = ty->align ? ty->align : 1;
+  var->align = MAX(var->align, ty->align ? ty->align : 1);   // keep _Alignas / aligned()
   gbuf = xcalloc(ty->size ? ty->size : 1, 1);
   grel_head = NULL;
   grel_tail = &grel_head;

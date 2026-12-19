@@ -1,14 +1,32 @@
-// Over-aligned composites. The argument alignment of a composite is the
-// largest alignment of its members, not the attribute on the composite itself
-// (GCC's behaviour). A member declared with aligned(16) does raise it.
+// Over-aligned composites. A composite's argument alignment is its type
+// alignment with any aligned() attribute included, as GCC does on x86_64
+// (GCC 4.6 and later). A stack-passed argument starts at an offset that is a
+// multiple of that alignment, measured from the start of the stack argument
+// area. The examples below are checked against gcc's layout.
+//
+//   type  attribute  stack-argument alignment (gcc)
+//   A16   16         16
+//   NA    none       8
+//   A16c  16         16
+//   A32c  32         32
+//   MEM16 member 16  16
+//   NEST16 member 16 16
+//
+// Also covered: a register-returned over-aligned value (ret_buffer), and
+// va_arg of an over-aligned MEMORY-class struct (the overflow pointer is
+// aligned to the type's alignment, as GCC does).
+#include <stdarg.h>
 #include "../common.h"
 
-typedef struct { long x, y; } __attribute__((aligned(16))) A16;   // align 8 for args
-typedef struct { long x, y; } NA;                                  // align 8
-typedef struct { unsigned char c[16]; } __attribute__((aligned(16))) A16c;  // align 1
-typedef struct { unsigned char c[32]; } __attribute__((aligned(32))) A32c;  // align 1
-typedef struct { long a __attribute__((aligned(16))); long b; } MEM16;     // align 16
+typedef struct { long x, y; } __attribute__((aligned(16))) A16;   // stack align 16
+typedef struct { long x, y; } NA;                                  // stack align 8
+typedef struct { unsigned char c[16]; } __attribute__((aligned(16))) A16c;  // stack align 16
+typedef struct { unsigned char c[32]; } __attribute__((aligned(32))) A32c;  // stack align 32
+typedef struct { long a __attribute__((aligned(16))); long b; } MEM16;     // stack align 16
 typedef struct { A16 a, b; } NEST16;     // member align 16, size 32
+// Over-aligned but register-passed: INTEGER class (L32) and SSE class (D32).
+typedef struct { long a; } __attribute__((aligned(32))) L32;
+typedef struct { double d; } __attribute__((aligned(32))) D32;
 
 
 #ifdef ABI_CALLEE
@@ -52,11 +70,50 @@ typedef struct { A16 a, b; } NEST16;     // member align 16, size 32
   }
 #endif
 
-DEF(A16) DEF(NA) DEF(A16c) DEF(A32c) DEF(MEM16) DEF(NEST16)
+DEF(A16) DEF(NA) DEF(A16c) DEF(A32c) DEF(MEM16) DEF(NEST16) DEF(L32) DEF(D32)
+
+// Variadic: a 32-aligned MEMORY struct and a 32-aligned register struct are
+// read with va_arg. Overflow-area alignment is the diagnostic here.
+#ifdef ABI_CALLEE
+long vaa(int n, ...) {
+  va_list ap;
+  A32c p;
+  A16 q;
+  D32 d;
+  L32 l;
+  va_start(ap, n);
+  p = va_arg(ap, A32c);
+  show_bytes("vaa A32c", &p, sizeof p);
+  q = va_arg(ap, A16);
+  show_bytes("vaa A16", &q, sizeof q);
+  printf("vaa z %ld n %d\n", va_arg(ap, long), n);
+  d = va_arg(ap, D32);
+  show_bytes("vaa D32", &d, sizeof d);
+  l = va_arg(ap, L32);
+  show_bytes("vaa L32", &l, sizeof l);
+  va_end(ap);
+  return n;
+}
+#else
+long vaa(int, ...);
+static void run_va(void) {
+  A32c p;
+  A16 q;
+  D32 d;
+  L32 l;
+  fill(&p, sizeof p, 51);
+  fill(&q, sizeof q, 52);
+  fill(&d, sizeof d, 53);
+  fill(&l, sizeof l, 54);
+  printf("vaa ret %ld\n", vaa(5, p, q, 99L, d, l));
+}
+#endif
 
 #ifndef ABI_CALLEE
 int main(void) {
   run_A16(); run_NA(); run_A16c(); run_A32c(); run_MEM16(); run_NEST16();
+  run_L32(); run_D32();
+  run_va();
   return 0;
 }
 #endif
