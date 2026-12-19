@@ -647,8 +647,231 @@ static void case_crossing_callee_saved(void) {
   }
 }
 
+// --- Lifetime holes, hints, loops and spill choice ------------------------------
+
+// Two locals whose hulls overlap but whose live ranges do not: a is live in
+// its two ranges, b in its two, and the gaps are disjoint. With holes they
+// share a register.
+static void case_holes_share(void) {
+  IrFunc *f = new_fn(IRT_I32, true);
+  int a = vr(f, IRT_I32), b = vr(f, IRT_I32), d1 = vr(f, IRT_I32), d2 = vr(f, IRT_I32),
+      d3 = vr(f, IRT_I32), d4 = vr(f, IRT_I32);
+  IrBlock *blk = ir_new_block(f);
+  cnst(f, blk, a, 1);
+  binimm(f, blk, IR_ADD, d1, a, 1);  // a's first range ends here
+  cnst(f, blk, b, 2);
+  binimm(f, blk, IR_ADD, d2, b, 1);  // b's first range ends here
+  cnst(f, blk, a, 3);                // a's second range (a's hull covers b's)
+  binimm(f, blk, IR_ADD, d3, a, 1);
+  cnst(f, blk, b, 4);
+  binimm(f, blk, IR_ADD, d4, b, 1);
+  ret(f, blk, d4);
+  int spills = allocate_and_check(f, "holes_share");
+  CHECK(spills == 0, "holes_share: %d spills; interleaved locals with holes should share", spills);
+  CHECK(f->vregs[a].loc.kind == IRL_REG && f->vregs[b].loc.kind == IRL_REG &&
+            f->vregs[a].loc.reg == f->vregs[b].loc.reg,
+        "holes_share: interleaved locals a and b did not share a register");
+}
+
+// Five values are never live at once, but the hull of m (live at the start
+// and at the end, dead in the middle) covers four values live in the middle.
+// Hulls need five registers; ranges need four.
+static void case_holes_pressure(void) {
+  IrFunc *f = new_fn(IRT_I32, true);
+  int m = vr(f, IRT_I32), u = vr(f, IRT_I32), x1 = vr(f, IRT_I32), x2 = vr(f, IRT_I32),
+      x3 = vr(f, IRT_I32), s = vr(f, IRT_I32);
+  IrBlock *blk = ir_new_block(f);
+  cnst(f, blk, m, 1);
+  binimm(f, blk, IR_ADD, u, m, 1);  // m dies here; u lives to the end
+  cnst(f, blk, x1, 2);
+  cnst(f, blk, x2, 3);
+  cnst(f, blk, x3, 4);
+  bin(f, blk, IR_ADD, s, x1, x2);
+  bin(f, blk, IR_ADD, s, s, x3);
+  bin(f, blk, IR_ADD, s, s, u);
+  cnst(f, blk, m, 5);  // m is live again only from here on
+  bin(f, blk, IR_ADD, s, s, m);
+  ret(f, blk, s);
+  int spills = allocate_and_check(f, "holes_pressure");
+  CHECK(spills == 0, "holes_pressure: %d spills, the value dead in the middle should not block", spills);
+}
+
+// dst = op(src, x) where src dies at the instruction: dst takes src's
+// register even when a free register comes earlier in the pool. z dies first
+// (so reg of z is free and first in pool order), then a's register is the
+// only sensible choice for d.
+static void case_coalesce_two_address(void) {
+  IrFunc *f = new_fn(IRT_I32, true);
+  int z = vr(f, IRT_I32), a = vr(f, IRT_I32), q = vr(f, IRT_I32), d = vr(f, IRT_I32);
+  IrBlock *blk = ir_new_block(f);
+  cnst(f, blk, z, 1);
+  cnst(f, blk, a, 2);
+  binimm(f, blk, IR_ADD, q, z, 1);  // z dies; q takes the first free register
+  bin(f, blk, IR_ADD, d, a, q);     // a dies here: d should take a's register
+  ret(f, blk, d);
+  int spills = allocate_and_check(f, "coalesce_two_address");
+  CHECK(spills == 0, "coalesce_two_address: %d spills", spills);
+  CHECK(f->vregs[d].loc.kind == IRL_REG && f->vregs[a].loc.kind == IRL_REG &&
+            f->vregs[d].loc.reg == f->vregs[a].loc.reg,
+        "coalesce_two_address: d did not take the register of its dying operand a");
+}
+
+// dst = mov src, src dies: dst shares src's register.
+static void case_coalesce_move(void) {
+  IrFunc *f = new_fn(IRT_I32, true);
+  int z = vr(f, IRT_I32), a = vr(f, IRT_I32), t = vr(f, IRT_I32), w = vr(f, IRT_I32);
+  IrBlock *blk = ir_new_block(f);
+  cnst(f, blk, z, 1);
+  cnst(f, blk, a, 2);
+  binimm(f, blk, IR_ADD, w, z, 1);  // z dies; keeps reg of z busy only until here
+  put(blk, IR_MOV, IRT_I32, t)->a = ir_vreg_op(f, a);  // a dies here
+  bin(f, blk, IR_ADD, w, w, t);
+  ret(f, blk, w);
+  int spills = allocate_and_check(f, "coalesce_move");
+  CHECK(spills == 0, "coalesce_move: %d spills", spills);
+  CHECK(f->vregs[t].loc.kind == IRL_REG && f->vregs[a].loc.kind == IRL_REG &&
+            f->vregs[t].loc.reg == f->vregs[a].loc.reg,
+        "coalesce_move: t = mov a did not share a register with a");
+}
+
+// acc is live around the back edge, so it is live in the whole loop; t is
+// defined and used inside the loop and must not share its register.
+static void case_loop_carried(void) {
+  IrFunc *f = new_fn(IRT_I32, true);
+  int i = vr(f, IRT_I32), acc = vr(f, IRT_I32), n = vr(f, IRT_I32), t = vr(f, IRT_I32);
+  IrBlock *entry = ir_new_block(f), *head = ir_new_block(f), *body = ir_new_block(f),
+          *exit = ir_new_block(f);
+  cnst(f, entry, i, 0);
+  cnst(f, entry, acc, 0);
+  cnst(f, entry, n, 8);
+  jmp(entry, head);
+  cbr_vv(f, head, i, IRC_SLT, n, body, exit);
+  binimm(f, body, IR_MUL, t, i, 3);
+  bin(f, body, IR_ADD, acc, acc, t);
+  binimm(f, body, IR_ADD, i, i, 1);
+  jmp(body, head);
+  ret(f, exit, acc);
+  ir_compute_cfg(f);
+  int spills = allocate_and_check(f, "loop_carried");
+  CHECK(spills == 0, "loop_carried: %d spills", spills);
+  CHECK(f->vregs[t].loc.reg != f->vregs[acc].loc.reg && f->vregs[t].loc.reg != f->vregs[i].loc.reg,
+        "loop_carried: a value defined in the loop shares a register with a loop-carried value");
+}
+
+// v is live into a call only in a hole: it is redefined after the call and
+// not used across it, so it does not cross and may use a caller-saved
+// register. k is live across the call and must be callee-saved.
+static void case_crossing_with_holes(void) {
+  IrFunc *f = new_fn(IRT_I32, true);
+  int v = vr(f, IRT_I32), w = vr(f, IRT_I32), r = vr(f, IRT_I32), k = vr(f, IRT_I32),
+      y = vr(f, IRT_I32);
+  IrBlock *blk = ir_new_block(f);
+  cnst(f, blk, v, 1);
+  binimm(f, blk, IR_ADD, w, v, 1);  // v's first range ends before the call
+  cnst(f, blk, k, 7);
+  call(f, blk, r, 0, NULL);
+  cnst(f, blk, v, 2);  // v's second range starts after the call
+  bin(f, blk, IR_ADD, y, v, r);
+  bin(f, blk, IR_ADD, y, y, k);
+  bin(f, blk, IR_ADD, y, y, w);
+  ret(f, blk, y);
+  int spills = allocate_and_check(f, "crossing_with_holes");
+  CHECK(spills == 0, "crossing_with_holes: %d spills", spills);
+  CHECK(f->vregs[v].loc.kind == IRL_REG && !test_callee_saved(f->vregs[v].loc.reg, false),
+        "crossing_with_holes: v does not cross the call but got a callee-saved register");
+  CHECK(f->vregs[k].loc.kind == IRL_REG && test_callee_saved(f->vregs[k].loc.reg, false),
+        "crossing_with_holes: k crosses the call but is not in a callee-saved register");
+}
+
+// The call is the first instruction of a block laid out before the block
+// that defines x, so x's first position is the call's own position. x
+// crosses the call and must be callee-saved (an earlier version missed this).
+static void case_live_in_at_call_block(void) {
+  IrFunc *f = new_fn(IRT_I32, true);
+  int x = vr(f, IRT_I32), r = vr(f, IRT_I32), y = vr(f, IRT_I32);
+  IrBlock *entry = ir_new_block(f), *cb = ir_new_block(f), *def_b = ir_new_block(f);
+  jmp(entry, def_b);
+  call(f, cb, r, 0, NULL);
+  bin(f, cb, IR_ADD, y, x, r);
+  ret(f, cb, y);
+  cnst(f, def_b, x, 5);
+  jmp(def_b, cb);
+  int spills = allocate_and_check(f, "live_in_at_call_block");
+  (void)spills;
+  CHECK(f->vregs[x].loc.kind == IRL_REG && test_callee_saved(f->vregs[x].loc.reg, false),
+        "live_in_at_call_block: x crosses the call but is not in a callee-saved register");
+}
+
+// Seven values live in the loop, four registers. cc is used only after the
+// loop (weight 2), so it is spilled before the values used in the loop.
+static void case_spill_unused_in_loop(void) {
+  IrFunc *f = new_fn(IRT_I32, true);
+  int h1 = vr(f, IRT_I32), h2 = vr(f, IRT_I32), h3 = vr(f, IRT_I32), cc = vr(f, IRT_I32),
+      i = vr(f, IRT_I32), n = vr(f, IRT_I32), acc = vr(f, IRT_I32);
+  IrBlock *entry = ir_new_block(f), *head = ir_new_block(f), *body = ir_new_block(f),
+          *exit = ir_new_block(f);
+  cnst(f, entry, h1, 1);
+  cnst(f, entry, h2, 2);
+  cnst(f, entry, h3, 3);
+  cnst(f, entry, cc, 4);
+  cnst(f, entry, i, 0);
+  cnst(f, entry, n, 10);
+  cnst(f, entry, acc, 0);
+  jmp(entry, head);
+  cbr_vv(f, head, i, IRC_SLT, n, body, exit);
+  bin(f, body, IR_ADD, acc, acc, h1);
+  bin(f, body, IR_ADD, acc, acc, h2);
+  bin(f, body, IR_ADD, acc, acc, h3);
+  binimm(f, body, IR_ADD, i, i, 1);
+  jmp(body, head);
+  bin(f, exit, IR_ADD, acc, acc, cc);
+  ret(f, exit, acc);
+  ir_compute_cfg(f);
+  int spills = allocate_and_check(f, "spill_unused_in_loop");
+  CHECK(spills >= 3, "spill_unused_in_loop: %d spills, expected at least 3", spills);
+  CHECK(f->vregs[cc].loc.kind == IRL_SPILL,
+        "spill_unused_in_loop: a value used only after the loop was not spilled first");
+  CHECK(f->vregs[i].loc.kind == IRL_REG && f->vregs[acc].loc.kind == IRL_REG,
+        "spill_unused_in_loop: the loop counter or accumulator was spilled");
+}
+
+// An aggregate-returning call writes its result through operand b after
+// the call returns (ir.h, IR_CALL), so b is live across the call even when
+// nothing reads it afterwards. It must not get a caller-saved register.
+static Type aggr_type_stub;
+
+static void case_aggr_call_operand(void) {
+  IrFunc *f = new_fn(IRT_I32, true);
+  int p = vr(f, IRT_I64), y = vr(f, IRT_I32), k = vr(f, IRT_I32);
+  IrBlock *blk = ir_new_block(f);
+  cnst(f, blk, p, 0x1000);  // p is the result address; no reads after the call
+  cnst(f, blk, k, 3);
+  IrInst *in = put(blk, IR_CALL, IRT_I32, -1);  // aggregate calls have no dst
+  in->callee = &fake_callee;
+  in->aggr = &aggr_type_stub;
+  in->nargs = 0;
+  in->nfixed = 0;
+  in->args = calloc(1, sizeof(IrOperand));
+  in->b = ir_vreg_op(f, p);
+  binimm(f, blk, IR_ADD, y, k, 1);  // k is live across the call too
+  ret(f, blk, y);
+  ir_regalloc(f, &TARGET);
+  check_allocation(f, "aggr_call_operand");
+  CHECK(f->vregs[p].loc.kind == IRL_REG && test_callee_saved(f->vregs[p].loc.reg, false),
+        "aggr_call_operand: the result address b is live across the call but is not callee-saved");
+}
+
 int main(void) {
   case_straight_line();
+  case_aggr_call_operand();
+  case_holes_share();
+  case_holes_pressure();
+  case_coalesce_two_address();
+  case_coalesce_move();
+  case_loop_carried();
+  case_crossing_with_holes();
+  case_live_in_at_call_block();
+  case_spill_unused_in_loop();
   case_loop();
   case_diamond();
   case_calls();
