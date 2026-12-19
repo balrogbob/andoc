@@ -10,6 +10,8 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include <limits.h>
+#include <math.h>
 
 // Functions emitted from IR (tests/unit/test_ir_emit_arm64.c).
 int t_add_i32(int a, int b);
@@ -854,6 +856,646 @@ static void test_aggregates(void) {
   check_l("agg call S24 by ref on stack (ext callee)", t_agg_call_stack_s24(5), 8 + 5 + 12 + 21);
 }
 
+
+// --- Vectors (IRT_V128) ------------------------------------------------------
+//
+// Each VCASES entry is one IR function from test_ir_emit_arm64.c. It runs on
+// SETS input sets: lane values from edge cases (INT_MIN, INT_MAX, shifts 0 and
+// width-1, zeros, -0.0, NaN, infinities, denormals) and pseudo-random values.
+// The reference is computed lane by lane in C. The output buffer has 16 bytes
+// of canary before the result and 32 after, so a store of the wrong width is
+// caught. Source addresses are misaligned on purpose.
+
+enum { L_I32, L_I64, L_F32, L_F64 };
+enum {
+  OP_ADD, OP_SUB, OP_MUL, OP_AND, OP_OR, OP_XOR, OP_FADD, OP_FSUB, OP_FMUL, OP_FDIV,
+  OP_SHL, OP_SAR, OP_SHR,
+};
+enum {
+  C_BIN, C_SHIFT, C_SPLAT_REG, C_SPLAT_IMM, C_EXTRACT, C_MEM_V, C_MEM_S, C_MEM_G, C_MEM_X,
+  C_CALL, C_MOV,
+};
+
+typedef void (*vfn)(char *, char *, char *);
+typedef struct {
+  const char *name;
+  vfn f;
+  int cat, lane, op;
+  long long n;  // shift count, splat immediate, extract lane
+  int off, scale;
+} VCase;
+
+// Writes once per call; the functions take (a, b, out) and read them as I64.
+static unsigned char VMEM[1 << 15] __attribute__((aligned(16)));
+unsigned char ext_vtab[64] __attribute__((aligned(16)));
+enum { SETS = 24, SRC_OFF = 8192 + 1, SRCB_OFF = 24576 + 5, OUT_OFF = 1024 };
+
+static uint64_t vrng = 0x9e3779b97f4a7c15ull;
+static uint64_t vrnd(void) {
+  vrng ^= vrng << 13;
+  vrng ^= vrng >> 7;
+  vrng ^= vrng << 17;
+  return vrng;
+}
+
+static const int32_t EDGE32[] = {INT32_MIN, INT32_MAX, -1, 0, 1, 2, 31, 32, 63, -7, 0x40000000, 12345};
+static const int64_t EDGE64[] = {INT64_MIN, INT64_MAX, -1, 0, 1, 2, 31, 32, 33, 63,
+                                 0x100000000LL, -0x123456789LL};
+static const float EDGEF32[] = {0.0f, -0.0f, 1.5f, -2.25f, INFINITY, -INFINITY, NAN, 1e-40f,
+                                3e38f, 0.1f, 7.0f, -3.0f};
+static const double EDGEF64[] = {0.0, -0.0, 1.0, -1.5, 2.25, INFINITY, -INFINITY, NAN,
+                                 1e-310, 1e308, 3.0, 0.1};
+
+// Fills one lane of type lane at p with an edge or a random value.
+static void gen_lane(int lane, unsigned char *p) {
+  uint64_t r = vrnd();
+  bool edge = (r & 3) == 0;
+  uint64_t k = r >> 8;
+  switch (lane) {
+  case L_I32: {
+    int32_t v = edge ? EDGE32[k % (sizeof EDGE32 / sizeof EDGE32[0])] : (int32_t)(uint32_t)(k >> 8);
+    memcpy(p, &v, 4);
+    break;
+  }
+  case L_I64: {
+    int64_t v = edge ? EDGE64[k % (sizeof EDGE64 / sizeof EDGE64[0])] : (int64_t)k;
+    memcpy(p, &v, 8);
+    break;
+  }
+  case L_F32: {
+    float v = edge ? EDGEF32[k % (sizeof EDGEF32 / sizeof EDGEF32[0])] : 0;
+    if (!edge) {
+      uint32_t bits = (uint32_t)(k >> 8);
+      memcpy(&v, &bits, 4);
+    }
+    memcpy(p, &v, 4);
+    break;
+  }
+  default: {
+    double v = edge ? EDGEF64[k % (sizeof EDGEF64 / sizeof EDGEF64[0])] : 0;
+    if (!edge)
+      memcpy(&v, &k, 8);
+    memcpy(p, &v, 8);
+    break;
+  }
+  }
+}
+
+static int lane_bytes(int lane) { return lane == L_I32 || lane == L_F32 ? 4 : 8; }
+static int lane_count(int lane) { return 16 / lane_bytes(lane); }
+static bool lane_fp(int lane) { return lane == L_F32 || lane == L_F64; }
+
+// Lane-wise binary operation (integer wrap, fp per IEEE with -ffp-contract=off).
+static void ref_bin(int lane, int op, const unsigned char *a, const unsigned char *b, unsigned char *o) {
+  for (int k = 0; k < lane_count(lane); k++) {
+    const unsigned char *pa = a + k * lane_bytes(lane), *pb = b + k * lane_bytes(lane);
+    unsigned char *po = o + k * lane_bytes(lane);
+    switch (lane) {
+    case L_I32: {
+      uint32_t x, y, r = 0;
+      memcpy(&x, pa, 4);
+      memcpy(&y, pb, 4);
+      r = op == OP_ADD ? x + y : op == OP_SUB ? x - y : op == OP_MUL ? x * y
+          : op == OP_AND ? (x & y) : op == OP_OR ? (x | y) : (x ^ y);
+      memcpy(po, &r, 4);
+      break;
+    }
+    case L_I64: {
+      uint64_t x, y, r = 0;
+      memcpy(&x, pa, 8);
+      memcpy(&y, pb, 8);
+      r = op == OP_ADD ? x + y : op == OP_SUB ? x - y : op == OP_AND ? (x & y)
+          : op == OP_OR ? (x | y) : (x ^ y);
+      memcpy(po, &r, 8);
+      break;
+    }
+    case L_F32: {
+      float x, y, r;
+      memcpy(&x, pa, 4);
+      memcpy(&y, pb, 4);
+      r = op == OP_FADD ? x + y : op == OP_FSUB ? x - y : op == OP_FMUL ? x * y : x / y;
+      memcpy(po, &r, 4);
+      break;
+    }
+    default: {
+      double x, y, r;
+      memcpy(&x, pa, 8);
+      memcpy(&y, pb, 8);
+      r = op == OP_FADD ? x + y : op == OP_FSUB ? x - y : op == OP_FMUL ? x * y : x / y;
+      memcpy(po, &r, 8);
+      break;
+    }
+    }
+  }
+}
+
+// Lane-wise shift by an immediate count n (0 .. width-1).
+static void ref_shift(int lane, int op, long long n, const unsigned char *a, unsigned char *o) {
+  for (int k = 0; k < lane_count(lane); k++) {
+    const unsigned char *pa = a + k * lane_bytes(lane);
+    unsigned char *po = o + k * lane_bytes(lane);
+    if (lane == L_I32) {
+      uint32_t x, r;
+      memcpy(&x, pa, 4);
+      int s = (int)n;
+      r = op == OP_SHL ? x << s : op == OP_SAR ? (uint32_t)((int32_t)x >> s) : x >> s;
+      memcpy(po, &r, 4);
+    } else {
+      uint64_t x, r;
+      memcpy(&x, pa, 8);
+      int s = (int)n;
+      r = op == OP_SHL ? x << s : op == OP_SAR ? (uint64_t)((int64_t)x >> s) : x >> s;
+      memcpy(po, &r, 8);
+    }
+  }
+}
+
+// Lane-by-lane equality of nb bytes; fp lanes that are both NaN are equal.
+static bool lanes_same(int lane, const unsigned char *got, const unsigned char *want, int nb) {
+  int w = lane_bytes(lane);
+  for (int off = 0; off < nb; off += w) {
+    int n = nb - off < w ? nb - off : w;
+    if (lane_fp(lane) && n == w) {
+      if (lane == L_F32) {
+        float x, y;
+        memcpy(&x, got + off, 4);
+        memcpy(&y, want + off, 4);
+        if (x != x && y != y)
+          continue;
+      } else {
+        double x, y;
+        memcpy(&x, got + off, 8);
+        memcpy(&y, want + off, 8);
+        if (x != x && y != y)
+          continue;
+      }
+    }
+    if (memcmp(got + off, want + off, n) != 0)
+      return false;
+  }
+  return true;
+}
+
+// Output of the expected result of case c for the input sets (A, B, idx).
+// Returns the number of output bytes checked.
+static int expected(const VCase *c, const unsigned char *A, const unsigned char *B, long long idx,
+                    unsigned char *want) {
+  int lane = c->lane;
+  switch (c->cat) {
+  case C_BIN:
+    ref_bin(lane, c->op, A, B, want);
+    return 16;
+  case C_SHIFT:
+    ref_shift(lane, c->op, c->n, A, want);
+    return 16;
+  case C_SPLAT_REG:
+    for (int k = 0; k < lane_count(lane); k++)
+      memcpy(want + k * lane_bytes(lane), A, lane_bytes(lane));
+    return 16;
+  case C_SPLAT_IMM:
+    for (int k = 0; k < lane_count(lane); k++) {
+      if (lane == L_I32) {
+        int32_t v = (int32_t)c->n;
+        memcpy(want + 4 * k, &v, 4);
+      } else {
+        int64_t v = (int64_t)c->n;
+        memcpy(want + 8 * k, &v, 8);
+      }
+    }
+    return 16;
+  case C_EXTRACT:
+    memcpy(want, A + c->n * lane_bytes(lane), lane_bytes(lane));
+    return lane_bytes(lane);
+  case C_MEM_V:
+    memcpy(want, A + c->off, 16);
+    return 16;
+  case C_MEM_S:
+    memcpy(want, A, 16);
+    return 16;
+  case C_MEM_G:
+    memcpy(want, ext_vtab + c->off, 16);
+    return 16;
+  case C_MEM_X:
+    memcpy(want, A + c->off + idx * c->scale, 16);
+    return 16;
+  case C_CALL: {
+    long long seven = 7;
+    memcpy(want, A, 16);
+    memcpy(want + 16, &seven, 8);
+    return 24;
+  }
+  default:  // C_MOV
+    memcpy(want, A, 16);
+    return 16;
+  }
+}
+
+// Vector functions (generated names; emit_vector_tests in test_ir_emit_arm64.c).
+void vb_i32_add_r(char *, char *, char *);
+void vb_i32_sub_r(char *, char *, char *);
+void vb_i32_mul_r(char *, char *, char *);
+void vb_i32_and_r(char *, char *, char *);
+void vb_i32_or_r(char *, char *, char *);
+void vb_i32_xor_r(char *, char *, char *);
+void vb_i64_add_r(char *, char *, char *);
+void vb_i64_sub_r(char *, char *, char *);
+void vb_i64_and_r(char *, char *, char *);
+void vb_i64_or_r(char *, char *, char *);
+void vb_i64_xor_r(char *, char *, char *);
+void vb_f32_fadd_r(char *, char *, char *);
+void vb_f32_fsub_r(char *, char *, char *);
+void vb_f32_fmul_r(char *, char *, char *);
+void vb_f32_fdiv_r(char *, char *, char *);
+void vb_f64_fadd_r(char *, char *, char *);
+void vb_f64_fsub_r(char *, char *, char *);
+void vb_f64_fmul_r(char *, char *, char *);
+void vb_f64_fdiv_r(char *, char *, char *);
+void vs_i32_shl_0_r(char *, char *, char *);
+void vs_i32_shl_1_r(char *, char *, char *);
+void vs_i32_shl_5_r(char *, char *, char *);
+void vs_i32_shl_16_r(char *, char *, char *);
+void vs_i32_shl_31_r(char *, char *, char *);
+void vs_i32_sar_0_r(char *, char *, char *);
+void vs_i32_sar_1_r(char *, char *, char *);
+void vs_i32_sar_5_r(char *, char *, char *);
+void vs_i32_sar_16_r(char *, char *, char *);
+void vs_i32_sar_31_r(char *, char *, char *);
+void vs_i32_shr_0_r(char *, char *, char *);
+void vs_i32_shr_1_r(char *, char *, char *);
+void vs_i32_shr_5_r(char *, char *, char *);
+void vs_i32_shr_16_r(char *, char *, char *);
+void vs_i32_shr_31_r(char *, char *, char *);
+void vs_i64_shl_0_r(char *, char *, char *);
+void vs_i64_shl_1_r(char *, char *, char *);
+void vs_i64_shl_32_r(char *, char *, char *);
+void vs_i64_shl_63_r(char *, char *, char *);
+void vs_i64_sar_0_r(char *, char *, char *);
+void vs_i64_sar_1_r(char *, char *, char *);
+void vs_i64_sar_32_r(char *, char *, char *);
+void vs_i64_sar_63_r(char *, char *, char *);
+void vs_i64_shr_0_r(char *, char *, char *);
+void vs_i64_shr_1_r(char *, char *, char *);
+void vs_i64_shr_32_r(char *, char *, char *);
+void vs_i64_shr_63_r(char *, char *, char *);
+void vp_i32_reg_r(char *, char *, char *);
+void vp_i64_reg_r(char *, char *, char *);
+void vp_f32_reg_r(char *, char *, char *);
+void vp_f64_reg_r(char *, char *, char *);
+void vp_i32_imm0_r(char *, char *, char *);
+void vp_i32_imm1_r(char *, char *, char *);
+void vp_i32_imm2_r(char *, char *, char *);
+void vp_i64_imm0_r(char *, char *, char *);
+void vp_i64_imm1_r(char *, char *, char *);
+void vp_i64_imm2_r(char *, char *, char *);
+void ve_i32_0_r(char *, char *, char *);
+void ve_i32_1_r(char *, char *, char *);
+void ve_i32_2_r(char *, char *, char *);
+void ve_i32_3_r(char *, char *, char *);
+void ve_f32_0_r(char *, char *, char *);
+void ve_f32_1_r(char *, char *, char *);
+void ve_f32_2_r(char *, char *, char *);
+void ve_f32_3_r(char *, char *, char *);
+void ve_i64_0_r(char *, char *, char *);
+void ve_i64_1_r(char *, char *, char *);
+void ve_f64_0_r(char *, char *, char *);
+void ve_f64_1_r(char *, char *, char *);
+void vm_v_0_r(char *, char *, char *);
+void vm_v_3_r(char *, char *, char *);
+void vm_v_16_r(char *, char *, char *);
+void vm_v_n16_r(char *, char *, char *);
+void vm_v_4104_r(char *, char *, char *);
+void vm_s_0_r(char *, char *, char *);
+void vm_s_1_r(char *, char *, char *);
+void vm_s_8_r(char *, char *, char *);
+void vm_s_16_r(char *, char *, char *);
+void vm_g_0_r(char *, char *, char *);
+void vm_g_3_r(char *, char *, char *);
+void vm_g_32_r(char *, char *, char *);
+void vm_x_0_s1_r(char *, char *, char *);
+void vm_x_0_s2_r(char *, char *, char *);
+void vm_x_0_s4_r(char *, char *, char *);
+void vm_x_0_s8_r(char *, char *, char *);
+void vm_x_8_s1_r(char *, char *, char *);
+void vm_x_8_s8_r(char *, char *, char *);
+void vc_r(char *, char *, char *);
+void vmv_r(char *, char *, char *);
+void vb_i32_add_s(char *, char *, char *);
+void vb_i32_sub_s(char *, char *, char *);
+void vb_i32_mul_s(char *, char *, char *);
+void vb_i32_and_s(char *, char *, char *);
+void vb_i32_or_s(char *, char *, char *);
+void vb_i32_xor_s(char *, char *, char *);
+void vb_i64_add_s(char *, char *, char *);
+void vb_i64_sub_s(char *, char *, char *);
+void vb_i64_and_s(char *, char *, char *);
+void vb_i64_or_s(char *, char *, char *);
+void vb_i64_xor_s(char *, char *, char *);
+void vb_f32_fadd_s(char *, char *, char *);
+void vb_f32_fsub_s(char *, char *, char *);
+void vb_f32_fmul_s(char *, char *, char *);
+void vb_f32_fdiv_s(char *, char *, char *);
+void vb_f64_fadd_s(char *, char *, char *);
+void vb_f64_fsub_s(char *, char *, char *);
+void vb_f64_fmul_s(char *, char *, char *);
+void vb_f64_fdiv_s(char *, char *, char *);
+void vs_i32_shl_0_s(char *, char *, char *);
+void vs_i32_shl_1_s(char *, char *, char *);
+void vs_i32_shl_5_s(char *, char *, char *);
+void vs_i32_shl_16_s(char *, char *, char *);
+void vs_i32_shl_31_s(char *, char *, char *);
+void vs_i32_sar_0_s(char *, char *, char *);
+void vs_i32_sar_1_s(char *, char *, char *);
+void vs_i32_sar_5_s(char *, char *, char *);
+void vs_i32_sar_16_s(char *, char *, char *);
+void vs_i32_sar_31_s(char *, char *, char *);
+void vs_i32_shr_0_s(char *, char *, char *);
+void vs_i32_shr_1_s(char *, char *, char *);
+void vs_i32_shr_5_s(char *, char *, char *);
+void vs_i32_shr_16_s(char *, char *, char *);
+void vs_i32_shr_31_s(char *, char *, char *);
+void vs_i64_shl_0_s(char *, char *, char *);
+void vs_i64_shl_1_s(char *, char *, char *);
+void vs_i64_shl_32_s(char *, char *, char *);
+void vs_i64_shl_63_s(char *, char *, char *);
+void vs_i64_sar_0_s(char *, char *, char *);
+void vs_i64_sar_1_s(char *, char *, char *);
+void vs_i64_sar_32_s(char *, char *, char *);
+void vs_i64_sar_63_s(char *, char *, char *);
+void vs_i64_shr_0_s(char *, char *, char *);
+void vs_i64_shr_1_s(char *, char *, char *);
+void vs_i64_shr_32_s(char *, char *, char *);
+void vs_i64_shr_63_s(char *, char *, char *);
+void vp_i32_reg_s(char *, char *, char *);
+void vp_i64_reg_s(char *, char *, char *);
+void vp_f32_reg_s(char *, char *, char *);
+void vp_f64_reg_s(char *, char *, char *);
+void vp_i32_imm0_s(char *, char *, char *);
+void vp_i32_imm1_s(char *, char *, char *);
+void vp_i32_imm2_s(char *, char *, char *);
+void vp_i64_imm0_s(char *, char *, char *);
+void vp_i64_imm1_s(char *, char *, char *);
+void vp_i64_imm2_s(char *, char *, char *);
+void ve_i32_0_s(char *, char *, char *);
+void ve_i32_1_s(char *, char *, char *);
+void ve_i32_2_s(char *, char *, char *);
+void ve_i32_3_s(char *, char *, char *);
+void ve_f32_0_s(char *, char *, char *);
+void ve_f32_1_s(char *, char *, char *);
+void ve_f32_2_s(char *, char *, char *);
+void ve_f32_3_s(char *, char *, char *);
+void ve_i64_0_s(char *, char *, char *);
+void ve_i64_1_s(char *, char *, char *);
+void ve_f64_0_s(char *, char *, char *);
+void ve_f64_1_s(char *, char *, char *);
+void vm_v_0_s(char *, char *, char *);
+void vm_v_3_s(char *, char *, char *);
+void vm_v_16_s(char *, char *, char *);
+void vm_v_n16_s(char *, char *, char *);
+void vm_v_4104_s(char *, char *, char *);
+void vm_s_0_s(char *, char *, char *);
+void vm_s_1_s(char *, char *, char *);
+void vm_s_8_s(char *, char *, char *);
+void vm_s_16_s(char *, char *, char *);
+void vm_g_0_s(char *, char *, char *);
+void vm_g_3_s(char *, char *, char *);
+void vm_g_32_s(char *, char *, char *);
+void vm_x_0_s1_s(char *, char *, char *);
+void vm_x_0_s2_s(char *, char *, char *);
+void vm_x_0_s4_s(char *, char *, char *);
+void vm_x_0_s8_s(char *, char *, char *);
+void vm_x_8_s1_s(char *, char *, char *);
+void vm_x_8_s8_s(char *, char *, char *);
+void vc_s(char *, char *, char *);
+void vmv_s(char *, char *, char *);
+
+static const VCase VCASES[] = {
+  {"vb_i32_add_r", vb_i32_add_r, C_BIN, L_I32, OP_ADD, (long long)(0), 0, 0},
+  {"vb_i32_sub_r", vb_i32_sub_r, C_BIN, L_I32, OP_SUB, (long long)(0), 0, 0},
+  {"vb_i32_mul_r", vb_i32_mul_r, C_BIN, L_I32, OP_MUL, (long long)(0), 0, 0},
+  {"vb_i32_and_r", vb_i32_and_r, C_BIN, L_I32, OP_AND, (long long)(0), 0, 0},
+  {"vb_i32_or_r", vb_i32_or_r, C_BIN, L_I32, OP_OR, (long long)(0), 0, 0},
+  {"vb_i32_xor_r", vb_i32_xor_r, C_BIN, L_I32, OP_XOR, (long long)(0), 0, 0},
+  {"vb_i64_add_r", vb_i64_add_r, C_BIN, L_I64, OP_ADD, (long long)(0), 0, 0},
+  {"vb_i64_sub_r", vb_i64_sub_r, C_BIN, L_I64, OP_SUB, (long long)(0), 0, 0},
+  {"vb_i64_and_r", vb_i64_and_r, C_BIN, L_I64, OP_AND, (long long)(0), 0, 0},
+  {"vb_i64_or_r", vb_i64_or_r, C_BIN, L_I64, OP_OR, (long long)(0), 0, 0},
+  {"vb_i64_xor_r", vb_i64_xor_r, C_BIN, L_I64, OP_XOR, (long long)(0), 0, 0},
+  {"vb_f32_fadd_r", vb_f32_fadd_r, C_BIN, L_F32, OP_FADD, (long long)(0), 0, 0},
+  {"vb_f32_fsub_r", vb_f32_fsub_r, C_BIN, L_F32, OP_FSUB, (long long)(0), 0, 0},
+  {"vb_f32_fmul_r", vb_f32_fmul_r, C_BIN, L_F32, OP_FMUL, (long long)(0), 0, 0},
+  {"vb_f32_fdiv_r", vb_f32_fdiv_r, C_BIN, L_F32, OP_FDIV, (long long)(0), 0, 0},
+  {"vb_f64_fadd_r", vb_f64_fadd_r, C_BIN, L_F64, OP_FADD, (long long)(0), 0, 0},
+  {"vb_f64_fsub_r", vb_f64_fsub_r, C_BIN, L_F64, OP_FSUB, (long long)(0), 0, 0},
+  {"vb_f64_fmul_r", vb_f64_fmul_r, C_BIN, L_F64, OP_FMUL, (long long)(0), 0, 0},
+  {"vb_f64_fdiv_r", vb_f64_fdiv_r, C_BIN, L_F64, OP_FDIV, (long long)(0), 0, 0},
+  {"vs_i32_shl_0_r", vs_i32_shl_0_r, C_SHIFT, L_I32, OP_SHL, (long long)(0), 0, 0},
+  {"vs_i32_shl_1_r", vs_i32_shl_1_r, C_SHIFT, L_I32, OP_SHL, (long long)(1), 0, 0},
+  {"vs_i32_shl_5_r", vs_i32_shl_5_r, C_SHIFT, L_I32, OP_SHL, (long long)(5), 0, 0},
+  {"vs_i32_shl_16_r", vs_i32_shl_16_r, C_SHIFT, L_I32, OP_SHL, (long long)(16), 0, 0},
+  {"vs_i32_shl_31_r", vs_i32_shl_31_r, C_SHIFT, L_I32, OP_SHL, (long long)(31), 0, 0},
+  {"vs_i32_sar_0_r", vs_i32_sar_0_r, C_SHIFT, L_I32, OP_SAR, (long long)(0), 0, 0},
+  {"vs_i32_sar_1_r", vs_i32_sar_1_r, C_SHIFT, L_I32, OP_SAR, (long long)(1), 0, 0},
+  {"vs_i32_sar_5_r", vs_i32_sar_5_r, C_SHIFT, L_I32, OP_SAR, (long long)(5), 0, 0},
+  {"vs_i32_sar_16_r", vs_i32_sar_16_r, C_SHIFT, L_I32, OP_SAR, (long long)(16), 0, 0},
+  {"vs_i32_sar_31_r", vs_i32_sar_31_r, C_SHIFT, L_I32, OP_SAR, (long long)(31), 0, 0},
+  {"vs_i32_shr_0_r", vs_i32_shr_0_r, C_SHIFT, L_I32, OP_SHR, (long long)(0), 0, 0},
+  {"vs_i32_shr_1_r", vs_i32_shr_1_r, C_SHIFT, L_I32, OP_SHR, (long long)(1), 0, 0},
+  {"vs_i32_shr_5_r", vs_i32_shr_5_r, C_SHIFT, L_I32, OP_SHR, (long long)(5), 0, 0},
+  {"vs_i32_shr_16_r", vs_i32_shr_16_r, C_SHIFT, L_I32, OP_SHR, (long long)(16), 0, 0},
+  {"vs_i32_shr_31_r", vs_i32_shr_31_r, C_SHIFT, L_I32, OP_SHR, (long long)(31), 0, 0},
+  {"vs_i64_shl_0_r", vs_i64_shl_0_r, C_SHIFT, L_I64, OP_SHL, (long long)(0), 0, 0},
+  {"vs_i64_shl_1_r", vs_i64_shl_1_r, C_SHIFT, L_I64, OP_SHL, (long long)(1), 0, 0},
+  {"vs_i64_shl_32_r", vs_i64_shl_32_r, C_SHIFT, L_I64, OP_SHL, (long long)(32), 0, 0},
+  {"vs_i64_shl_63_r", vs_i64_shl_63_r, C_SHIFT, L_I64, OP_SHL, (long long)(63), 0, 0},
+  {"vs_i64_sar_0_r", vs_i64_sar_0_r, C_SHIFT, L_I64, OP_SAR, (long long)(0), 0, 0},
+  {"vs_i64_sar_1_r", vs_i64_sar_1_r, C_SHIFT, L_I64, OP_SAR, (long long)(1), 0, 0},
+  {"vs_i64_sar_32_r", vs_i64_sar_32_r, C_SHIFT, L_I64, OP_SAR, (long long)(32), 0, 0},
+  {"vs_i64_sar_63_r", vs_i64_sar_63_r, C_SHIFT, L_I64, OP_SAR, (long long)(63), 0, 0},
+  {"vs_i64_shr_0_r", vs_i64_shr_0_r, C_SHIFT, L_I64, OP_SHR, (long long)(0), 0, 0},
+  {"vs_i64_shr_1_r", vs_i64_shr_1_r, C_SHIFT, L_I64, OP_SHR, (long long)(1), 0, 0},
+  {"vs_i64_shr_32_r", vs_i64_shr_32_r, C_SHIFT, L_I64, OP_SHR, (long long)(32), 0, 0},
+  {"vs_i64_shr_63_r", vs_i64_shr_63_r, C_SHIFT, L_I64, OP_SHR, (long long)(63), 0, 0},
+  {"vp_i32_reg_r", vp_i32_reg_r, C_SPLAT_REG, L_I32, 0, (long long)(0), 0, 0},
+  {"vp_i64_reg_r", vp_i64_reg_r, C_SPLAT_REG, L_I64, 0, (long long)(0), 0, 0},
+  {"vp_f32_reg_r", vp_f32_reg_r, C_SPLAT_REG, L_F32, 0, (long long)(0), 0, 0},
+  {"vp_f64_reg_r", vp_f64_reg_r, C_SPLAT_REG, L_F64, 0, (long long)(0), 0, 0},
+  {"vp_i32_imm0_r", vp_i32_imm0_r, C_SPLAT_IMM, L_I32, 0, (long long)(-2147483647 - 1), 0, 0},
+  {"vp_i32_imm1_r", vp_i32_imm1_r, C_SPLAT_IMM, L_I32, 0, (long long)(0x7fffffff), 0, 0},
+  {"vp_i32_imm2_r", vp_i32_imm2_r, C_SPLAT_IMM, L_I32, 0, (long long)(-1), 0, 0},
+  {"vp_i64_imm0_r", vp_i64_imm0_r, C_SPLAT_IMM, L_I64, 0, (long long)(-9223372036854775807LL - 1), 0, 0},
+  {"vp_i64_imm1_r", vp_i64_imm1_r, C_SPLAT_IMM, L_I64, 0, (long long)(-1), 0, 0},
+  {"vp_i64_imm2_r", vp_i64_imm2_r, C_SPLAT_IMM, L_I64, 0, (long long)(0x123456789abcdefLL), 0, 0},
+  {"ve_i32_0_r", ve_i32_0_r, C_EXTRACT, L_I32, 0, (long long)(0), 0, 0},
+  {"ve_i32_1_r", ve_i32_1_r, C_EXTRACT, L_I32, 0, (long long)(1), 0, 0},
+  {"ve_i32_2_r", ve_i32_2_r, C_EXTRACT, L_I32, 0, (long long)(2), 0, 0},
+  {"ve_i32_3_r", ve_i32_3_r, C_EXTRACT, L_I32, 0, (long long)(3), 0, 0},
+  {"ve_f32_0_r", ve_f32_0_r, C_EXTRACT, L_F32, 0, (long long)(0), 0, 0},
+  {"ve_f32_1_r", ve_f32_1_r, C_EXTRACT, L_F32, 0, (long long)(1), 0, 0},
+  {"ve_f32_2_r", ve_f32_2_r, C_EXTRACT, L_F32, 0, (long long)(2), 0, 0},
+  {"ve_f32_3_r", ve_f32_3_r, C_EXTRACT, L_F32, 0, (long long)(3), 0, 0},
+  {"ve_i64_0_r", ve_i64_0_r, C_EXTRACT, L_I64, 0, (long long)(0), 0, 0},
+  {"ve_i64_1_r", ve_i64_1_r, C_EXTRACT, L_I64, 0, (long long)(1), 0, 0},
+  {"ve_f64_0_r", ve_f64_0_r, C_EXTRACT, L_F64, 0, (long long)(0), 0, 0},
+  {"ve_f64_1_r", ve_f64_1_r, C_EXTRACT, L_F64, 0, (long long)(1), 0, 0},
+  {"vm_v_0_r", vm_v_0_r, C_MEM_V, L_I32, 0, (long long)(0), 0, 0},
+  {"vm_v_3_r", vm_v_3_r, C_MEM_V, L_I32, 0, (long long)(0), 3, 0},
+  {"vm_v_16_r", vm_v_16_r, C_MEM_V, L_I32, 0, (long long)(0), 16, 0},
+  {"vm_v_n16_r", vm_v_n16_r, C_MEM_V, L_I32, 0, (long long)(0), -16, 0},
+  {"vm_v_4104_r", vm_v_4104_r, C_MEM_V, L_I32, 0, (long long)(0), 4104, 0},
+  {"vm_s_0_r", vm_s_0_r, C_MEM_S, L_I32, 0, (long long)(0), 0, 0},
+  {"vm_s_1_r", vm_s_1_r, C_MEM_S, L_I32, 0, (long long)(0), 1, 0},
+  {"vm_s_8_r", vm_s_8_r, C_MEM_S, L_I32, 0, (long long)(0), 8, 0},
+  {"vm_s_16_r", vm_s_16_r, C_MEM_S, L_I32, 0, (long long)(0), 16, 0},
+  {"vm_g_0_r", vm_g_0_r, C_MEM_G, L_I32, 0, (long long)(0), 0, 0},
+  {"vm_g_3_r", vm_g_3_r, C_MEM_G, L_I32, 0, (long long)(0), 3, 0},
+  {"vm_g_32_r", vm_g_32_r, C_MEM_G, L_I32, 0, (long long)(0), 32, 0},
+  {"vm_x_0_s1_r", vm_x_0_s1_r, C_MEM_X, L_I32, 0, (long long)(0), 0, 1},
+  {"vm_x_0_s2_r", vm_x_0_s2_r, C_MEM_X, L_I32, 0, (long long)(0), 0, 2},
+  {"vm_x_0_s4_r", vm_x_0_s4_r, C_MEM_X, L_I32, 0, (long long)(0), 0, 4},
+  {"vm_x_0_s8_r", vm_x_0_s8_r, C_MEM_X, L_I32, 0, (long long)(0), 0, 8},
+  {"vm_x_8_s1_r", vm_x_8_s1_r, C_MEM_X, L_I32, 0, (long long)(0), 8, 1},
+  {"vm_x_8_s8_r", vm_x_8_s8_r, C_MEM_X, L_I32, 0, (long long)(0), 8, 8},
+  {"vc_r", vc_r, C_CALL, L_I32, 0, (long long)(0), 0, 0},
+  {"vmv_r", vmv_r, C_MOV, L_I32, 0, (long long)(0), 0, 0},
+  {"vb_i32_add_s", vb_i32_add_s, C_BIN, L_I32, OP_ADD, (long long)(0), 0, 0},
+  {"vb_i32_sub_s", vb_i32_sub_s, C_BIN, L_I32, OP_SUB, (long long)(0), 0, 0},
+  {"vb_i32_mul_s", vb_i32_mul_s, C_BIN, L_I32, OP_MUL, (long long)(0), 0, 0},
+  {"vb_i32_and_s", vb_i32_and_s, C_BIN, L_I32, OP_AND, (long long)(0), 0, 0},
+  {"vb_i32_or_s", vb_i32_or_s, C_BIN, L_I32, OP_OR, (long long)(0), 0, 0},
+  {"vb_i32_xor_s", vb_i32_xor_s, C_BIN, L_I32, OP_XOR, (long long)(0), 0, 0},
+  {"vb_i64_add_s", vb_i64_add_s, C_BIN, L_I64, OP_ADD, (long long)(0), 0, 0},
+  {"vb_i64_sub_s", vb_i64_sub_s, C_BIN, L_I64, OP_SUB, (long long)(0), 0, 0},
+  {"vb_i64_and_s", vb_i64_and_s, C_BIN, L_I64, OP_AND, (long long)(0), 0, 0},
+  {"vb_i64_or_s", vb_i64_or_s, C_BIN, L_I64, OP_OR, (long long)(0), 0, 0},
+  {"vb_i64_xor_s", vb_i64_xor_s, C_BIN, L_I64, OP_XOR, (long long)(0), 0, 0},
+  {"vb_f32_fadd_s", vb_f32_fadd_s, C_BIN, L_F32, OP_FADD, (long long)(0), 0, 0},
+  {"vb_f32_fsub_s", vb_f32_fsub_s, C_BIN, L_F32, OP_FSUB, (long long)(0), 0, 0},
+  {"vb_f32_fmul_s", vb_f32_fmul_s, C_BIN, L_F32, OP_FMUL, (long long)(0), 0, 0},
+  {"vb_f32_fdiv_s", vb_f32_fdiv_s, C_BIN, L_F32, OP_FDIV, (long long)(0), 0, 0},
+  {"vb_f64_fadd_s", vb_f64_fadd_s, C_BIN, L_F64, OP_FADD, (long long)(0), 0, 0},
+  {"vb_f64_fsub_s", vb_f64_fsub_s, C_BIN, L_F64, OP_FSUB, (long long)(0), 0, 0},
+  {"vb_f64_fmul_s", vb_f64_fmul_s, C_BIN, L_F64, OP_FMUL, (long long)(0), 0, 0},
+  {"vb_f64_fdiv_s", vb_f64_fdiv_s, C_BIN, L_F64, OP_FDIV, (long long)(0), 0, 0},
+  {"vs_i32_shl_0_s", vs_i32_shl_0_s, C_SHIFT, L_I32, OP_SHL, (long long)(0), 0, 0},
+  {"vs_i32_shl_1_s", vs_i32_shl_1_s, C_SHIFT, L_I32, OP_SHL, (long long)(1), 0, 0},
+  {"vs_i32_shl_5_s", vs_i32_shl_5_s, C_SHIFT, L_I32, OP_SHL, (long long)(5), 0, 0},
+  {"vs_i32_shl_16_s", vs_i32_shl_16_s, C_SHIFT, L_I32, OP_SHL, (long long)(16), 0, 0},
+  {"vs_i32_shl_31_s", vs_i32_shl_31_s, C_SHIFT, L_I32, OP_SHL, (long long)(31), 0, 0},
+  {"vs_i32_sar_0_s", vs_i32_sar_0_s, C_SHIFT, L_I32, OP_SAR, (long long)(0), 0, 0},
+  {"vs_i32_sar_1_s", vs_i32_sar_1_s, C_SHIFT, L_I32, OP_SAR, (long long)(1), 0, 0},
+  {"vs_i32_sar_5_s", vs_i32_sar_5_s, C_SHIFT, L_I32, OP_SAR, (long long)(5), 0, 0},
+  {"vs_i32_sar_16_s", vs_i32_sar_16_s, C_SHIFT, L_I32, OP_SAR, (long long)(16), 0, 0},
+  {"vs_i32_sar_31_s", vs_i32_sar_31_s, C_SHIFT, L_I32, OP_SAR, (long long)(31), 0, 0},
+  {"vs_i32_shr_0_s", vs_i32_shr_0_s, C_SHIFT, L_I32, OP_SHR, (long long)(0), 0, 0},
+  {"vs_i32_shr_1_s", vs_i32_shr_1_s, C_SHIFT, L_I32, OP_SHR, (long long)(1), 0, 0},
+  {"vs_i32_shr_5_s", vs_i32_shr_5_s, C_SHIFT, L_I32, OP_SHR, (long long)(5), 0, 0},
+  {"vs_i32_shr_16_s", vs_i32_shr_16_s, C_SHIFT, L_I32, OP_SHR, (long long)(16), 0, 0},
+  {"vs_i32_shr_31_s", vs_i32_shr_31_s, C_SHIFT, L_I32, OP_SHR, (long long)(31), 0, 0},
+  {"vs_i64_shl_0_s", vs_i64_shl_0_s, C_SHIFT, L_I64, OP_SHL, (long long)(0), 0, 0},
+  {"vs_i64_shl_1_s", vs_i64_shl_1_s, C_SHIFT, L_I64, OP_SHL, (long long)(1), 0, 0},
+  {"vs_i64_shl_32_s", vs_i64_shl_32_s, C_SHIFT, L_I64, OP_SHL, (long long)(32), 0, 0},
+  {"vs_i64_shl_63_s", vs_i64_shl_63_s, C_SHIFT, L_I64, OP_SHL, (long long)(63), 0, 0},
+  {"vs_i64_sar_0_s", vs_i64_sar_0_s, C_SHIFT, L_I64, OP_SAR, (long long)(0), 0, 0},
+  {"vs_i64_sar_1_s", vs_i64_sar_1_s, C_SHIFT, L_I64, OP_SAR, (long long)(1), 0, 0},
+  {"vs_i64_sar_32_s", vs_i64_sar_32_s, C_SHIFT, L_I64, OP_SAR, (long long)(32), 0, 0},
+  {"vs_i64_sar_63_s", vs_i64_sar_63_s, C_SHIFT, L_I64, OP_SAR, (long long)(63), 0, 0},
+  {"vs_i64_shr_0_s", vs_i64_shr_0_s, C_SHIFT, L_I64, OP_SHR, (long long)(0), 0, 0},
+  {"vs_i64_shr_1_s", vs_i64_shr_1_s, C_SHIFT, L_I64, OP_SHR, (long long)(1), 0, 0},
+  {"vs_i64_shr_32_s", vs_i64_shr_32_s, C_SHIFT, L_I64, OP_SHR, (long long)(32), 0, 0},
+  {"vs_i64_shr_63_s", vs_i64_shr_63_s, C_SHIFT, L_I64, OP_SHR, (long long)(63), 0, 0},
+  {"vp_i32_reg_s", vp_i32_reg_s, C_SPLAT_REG, L_I32, 0, (long long)(0), 0, 0},
+  {"vp_i64_reg_s", vp_i64_reg_s, C_SPLAT_REG, L_I64, 0, (long long)(0), 0, 0},
+  {"vp_f32_reg_s", vp_f32_reg_s, C_SPLAT_REG, L_F32, 0, (long long)(0), 0, 0},
+  {"vp_f64_reg_s", vp_f64_reg_s, C_SPLAT_REG, L_F64, 0, (long long)(0), 0, 0},
+  {"vp_i32_imm0_s", vp_i32_imm0_s, C_SPLAT_IMM, L_I32, 0, (long long)(-2147483647 - 1), 0, 0},
+  {"vp_i32_imm1_s", vp_i32_imm1_s, C_SPLAT_IMM, L_I32, 0, (long long)(0x7fffffff), 0, 0},
+  {"vp_i32_imm2_s", vp_i32_imm2_s, C_SPLAT_IMM, L_I32, 0, (long long)(-1), 0, 0},
+  {"vp_i64_imm0_s", vp_i64_imm0_s, C_SPLAT_IMM, L_I64, 0, (long long)(-9223372036854775807LL - 1), 0, 0},
+  {"vp_i64_imm1_s", vp_i64_imm1_s, C_SPLAT_IMM, L_I64, 0, (long long)(-1), 0, 0},
+  {"vp_i64_imm2_s", vp_i64_imm2_s, C_SPLAT_IMM, L_I64, 0, (long long)(0x123456789abcdefLL), 0, 0},
+  {"ve_i32_0_s", ve_i32_0_s, C_EXTRACT, L_I32, 0, (long long)(0), 0, 0},
+  {"ve_i32_1_s", ve_i32_1_s, C_EXTRACT, L_I32, 0, (long long)(1), 0, 0},
+  {"ve_i32_2_s", ve_i32_2_s, C_EXTRACT, L_I32, 0, (long long)(2), 0, 0},
+  {"ve_i32_3_s", ve_i32_3_s, C_EXTRACT, L_I32, 0, (long long)(3), 0, 0},
+  {"ve_f32_0_s", ve_f32_0_s, C_EXTRACT, L_F32, 0, (long long)(0), 0, 0},
+  {"ve_f32_1_s", ve_f32_1_s, C_EXTRACT, L_F32, 0, (long long)(1), 0, 0},
+  {"ve_f32_2_s", ve_f32_2_s, C_EXTRACT, L_F32, 0, (long long)(2), 0, 0},
+  {"ve_f32_3_s", ve_f32_3_s, C_EXTRACT, L_F32, 0, (long long)(3), 0, 0},
+  {"ve_i64_0_s", ve_i64_0_s, C_EXTRACT, L_I64, 0, (long long)(0), 0, 0},
+  {"ve_i64_1_s", ve_i64_1_s, C_EXTRACT, L_I64, 0, (long long)(1), 0, 0},
+  {"ve_f64_0_s", ve_f64_0_s, C_EXTRACT, L_F64, 0, (long long)(0), 0, 0},
+  {"ve_f64_1_s", ve_f64_1_s, C_EXTRACT, L_F64, 0, (long long)(1), 0, 0},
+  {"vm_v_0_s", vm_v_0_s, C_MEM_V, L_I32, 0, (long long)(0), 0, 0},
+  {"vm_v_3_s", vm_v_3_s, C_MEM_V, L_I32, 0, (long long)(0), 3, 0},
+  {"vm_v_16_s", vm_v_16_s, C_MEM_V, L_I32, 0, (long long)(0), 16, 0},
+  {"vm_v_n16_s", vm_v_n16_s, C_MEM_V, L_I32, 0, (long long)(0), -16, 0},
+  {"vm_v_4104_s", vm_v_4104_s, C_MEM_V, L_I32, 0, (long long)(0), 4104, 0},
+  {"vm_s_0_s", vm_s_0_s, C_MEM_S, L_I32, 0, (long long)(0), 0, 0},
+  {"vm_s_1_s", vm_s_1_s, C_MEM_S, L_I32, 0, (long long)(0), 1, 0},
+  {"vm_s_8_s", vm_s_8_s, C_MEM_S, L_I32, 0, (long long)(0), 8, 0},
+  {"vm_s_16_s", vm_s_16_s, C_MEM_S, L_I32, 0, (long long)(0), 16, 0},
+  {"vm_g_0_s", vm_g_0_s, C_MEM_G, L_I32, 0, (long long)(0), 0, 0},
+  {"vm_g_3_s", vm_g_3_s, C_MEM_G, L_I32, 0, (long long)(0), 3, 0},
+  {"vm_g_32_s", vm_g_32_s, C_MEM_G, L_I32, 0, (long long)(0), 32, 0},
+  {"vm_x_0_s1_s", vm_x_0_s1_s, C_MEM_X, L_I32, 0, (long long)(0), 0, 1},
+  {"vm_x_0_s2_s", vm_x_0_s2_s, C_MEM_X, L_I32, 0, (long long)(0), 0, 2},
+  {"vm_x_0_s4_s", vm_x_0_s4_s, C_MEM_X, L_I32, 0, (long long)(0), 0, 4},
+  {"vm_x_0_s8_s", vm_x_0_s8_s, C_MEM_X, L_I32, 0, (long long)(0), 0, 8},
+  {"vm_x_8_s1_s", vm_x_8_s1_s, C_MEM_X, L_I32, 0, (long long)(0), 8, 1},
+  {"vm_x_8_s8_s", vm_x_8_s8_s, C_MEM_X, L_I32, 0, (long long)(0), 8, 8},
+  {"vc_s", vc_s, C_CALL, L_I32, 0, (long long)(0), 0, 0},
+  {"vmv_s", vmv_s, C_MOV, L_I32, 0, (long long)(0), 0, 0},
+};
+
+static void run_vcase(const VCase *c) {
+  unsigned char *A = VMEM + SRC_OFF, *B = VMEM + SRCB_OFF, *OB = VMEM + OUT_OFF;
+  int bad = 0;
+  char msg[160] = "";
+  for (int s = 0; s < SETS && !bad; s++) {
+    // Random source bytes everywhere the memory forms may read, then lane values.
+    for (int i = -16; i < 4200; i++)
+      A[i] = (unsigned char)vrnd();
+    for (int i = 0; i < 64; i++)
+      B[i] = (unsigned char)vrnd();
+    if (c->cat != C_MEM_V && c->cat != C_MEM_S && c->cat != C_MEM_G && c->cat != C_MEM_X) {
+      for (int k = 0; k < lane_count(c->lane); k++) {
+        gen_lane(c->lane, A + k * lane_bytes(c->lane));
+        gen_lane(c->lane, B + k * lane_bytes(c->lane));
+      }
+    }
+    memcpy(ext_vtab, A, 64);
+    long long idx = s & 3;
+    unsigned char want[32];
+    int nb = expected(c, A, B, idx, want);
+    memset(VMEM + OUT_OFF - 16, 0xA5, 16 + 64);
+    if (c->cat == C_MEM_X)
+      c->f((char *)A, (char *)(intptr_t)idx, (char *)(OB + 16));
+    else
+      c->f((char *)A, (char *)B, (char *)(OB + 16));
+    bool canary = true;
+    for (int i = -16; i < 0; i++)
+      canary = canary && OB[i] == 0xA5;
+    for (int i = nb; i < 48; i++)
+      canary = canary && OB[16 + i] == 0xA5;
+    if (!canary || !lanes_same(c->cat == C_CALL || c->cat == C_MOV || c->cat == C_MEM_S ? L_I64 : c->lane,
+                               OB + 16, want, nb)) {
+      bad = 1;
+      snprintf(msg, sizeof msg, "set %d: canary %s, nbytes %d", s, canary ? "ok" : "BROKEN", nb);
+    }
+  }
+  if (bad) {
+    printf("FAIL %s: %s\n", c->name, msg);
+    fails++;
+  } else {
+    printf("ok %s\n", c->name);
+  }
+}
+
+static void test_vectors(void) {
+  for (unsigned i = 0; i < sizeof VCASES / sizeof VCASES[0]; i++)
+    run_vcase(&VCASES[i]);
+}
+
 int main(void) {
   test_bitops();
   test_scalars();
@@ -866,6 +1508,7 @@ int main(void) {
   test_mulh();
   test_logic_zero();
   test_aggregates();
+  test_vectors();
   printf("%s: %d failed\n", fails ? "FAILED" : "passed", fails);
   return fails ? 1 : 0;
 }

@@ -194,7 +194,7 @@ static Obj *O_add, *O_sum, *O_fparith, *O_fpmask, *O_fplt, *O_fpne, *O_u2d, *O_d
     *O_f2l, *O_convs, *O_bits, *O_calld, *O_callind, *O_fmt, *O_many, *O_callmany, *O_livemany,
     *O_livecall, *O_livefp, *O_big, *O_copy, *O_gvar, *O_via, *O_mulst, *O_narrow, *O_ar32,
     *O_ar64, *O_cmpint, *O_bra, *O_brb, *O_fconst, *O_unreach, *O_manual;
-static Obj *X_snprintf, *X_id, *X_dbl, *X_many, *X_gvar, *X_tab;
+static Obj *X_snprintf, *X_id, *X_dbl, *X_many, *X_gvar, *X_tab, *X_vtab;
 
 // --- IR functions -----------------------------------------------------------
 
@@ -1661,6 +1661,314 @@ static int run_cmd(char *cmd) {
   return st == -1 ? -1 : WEXITSTATUS(st);
 }
 
+// --- Vectors (IRT_V128, IR_V*) ----------------------------------------------
+//
+// Every function takes (char *a, char *b, char *out) as I64 pointers (or, for
+// the indexed memory form, b is the index). "_r" versions let the register
+// allocator choose; "_s" versions put every vreg (pointers and V128 values
+// too) in its own spill slot, with the manual location mode (NO_RA), so the
+// spilled paths of every vector instruction and of its address forms run.
+
+// A vreg of type t. With spill set it lives in a spill slot of its own: 16
+// bytes (aligned to 16) for a V128, 8 bytes for a scalar.
+static int sv(IrType t, bool spill) {
+  int v = nv(t);
+  if (spill) {
+    int sz = irt_is_vec(t) ? 16 : 8;
+    setloc(v, IRL_SPILL, ir_new_slot(NF, sz, sz, NULL));
+  }
+  return v;
+}
+
+static void VLD(IrBlock *b, int dst, IrAddr ad, IrType lane) {
+  IrInst *in = ins(b, IR_VLOAD, IRT_V128, dst);
+  in->addr = ad;
+  in->lane = lane;
+  in->mem_size = 16;
+}
+
+static void VST(IrBlock *b, int a, IrAddr ad, IrType lane) {
+  IrInst *in = ins(b, IR_VSTORE, IRT_V128, -1);
+  in->a = R(a);
+  in->addr = ad;
+  in->lane = lane;
+  in->mem_size = 16;
+}
+
+static void VSPL(IrBlock *b, int dst, IrOperand src, IrType lane) {
+  IrInst *in = ins(b, IR_VSPLAT, IRT_V128, dst);
+  in->a = src;
+  in->lane = lane;
+}
+
+// dst = a <vop> bo (bo: a V128 vreg, or an immediate count for shifts).
+static void VOP(IrBlock *b, IrOp vop, IrType lane, int dst, int a, IrOperand bo) {
+  IrInst *in = ins(b, IR_VBIN, IRT_V128, dst);
+  in->vop = vop;
+  in->lane = lane;
+  in->a = R(a);
+  in->b = bo;
+}
+
+static void VEX(IrBlock *b, int dst, int a, IrType lane, int k) {
+  IrInst *in = ins(b, IR_VEXTRACT, lane, dst);
+  in->a = R(a);
+  in->lane = lane;
+  in->imm = k;
+}
+
+static const char *lane_name(IrType t) {
+  return t == IRT_I32 ? "i32" : t == IRT_I64 ? "i64" : t == IRT_F32 ? "f32" : "f64";
+}
+
+// Name part for an offset: "16", "n16" (negative).
+static void off_tag(char *buf, size_t n, int64_t off) {
+  if (off < 0)
+    snprintf(buf, n, "n%lld", (long long)-off);
+  else
+    snprintf(buf, n, "%lld", (long long)off);
+}
+
+static IrFunc *b_vbin(Obj *fn, IrType lane, IrOp vop, bool shift, int64_t cnt, bool spill) {
+  IrType pt[] = {IRT_I64, IRT_I64, IRT_I64};
+  begin(fn, false, IRT_I64, 3, pt);
+  IrBlock *e = nb();
+  int pa = sv(IRT_I64, spill), pb = sv(IRT_I64, spill), po = sv(IRT_I64, spill);
+  int va = sv(IRT_V128, spill), vb = sv(IRT_V128, spill), vd = sv(IRT_V128, spill);
+  P(e, pa, 0);
+  P(e, pb, 1);
+  P(e, po, 2);
+  VLD(e, va, AV(pa, 0), lane);
+  if (shift) {
+    VOP(e, vop, lane, vd, va, Im(cnt, IRT_I64));
+  } else {
+    VLD(e, vb, AV(pb, 0), lane);
+    VOP(e, vop, lane, vd, va, R(vb));
+  }
+  VST(e, vd, AV(po, 0), lane);
+  RET(e, -1);
+  return done();
+}
+
+// Splat of a loaded scalar (imm == false) or of an integer immediate.
+static IrFunc *b_vsplat(Obj *fn, IrType lane, bool imm, int64_t v, bool spill) {
+  IrType pt[] = {IRT_I64, IRT_I64, IRT_I64};
+  begin(fn, false, IRT_I64, 3, pt);
+  IrBlock *e = nb();
+  int pa = sv(IRT_I64, spill), pb = sv(IRT_I64, spill), po = sv(IRT_I64, spill);
+  int vd = sv(IRT_V128, spill);
+  P(e, pa, 0);
+  P(e, pb, 1);
+  P(e, po, 2);
+  if (imm) {
+    VSPL(e, vd, Im(v, lane), lane);
+  } else {
+    int x = sv(lane, spill);
+    LOAD(e, x, AV(pa, 0), irt_size(lane), false);
+    VSPL(e, vd, R(x), lane);
+  }
+  VST(e, vd, AV(po, 0), lane);
+  RET(e, -1);
+  return done();
+}
+
+// Lane k of a loaded vector, stored as a scalar of the lane type.
+static IrFunc *b_vextract(Obj *fn, IrType lane, int k, bool spill) {
+  IrType pt[] = {IRT_I64, IRT_I64, IRT_I64};
+  begin(fn, false, IRT_I64, 3, pt);
+  IrBlock *e = nb();
+  int pa = sv(IRT_I64, spill), pb = sv(IRT_I64, spill), po = sv(IRT_I64, spill);
+  int va = sv(IRT_V128, spill), x = sv(lane, spill);
+  P(e, pa, 0);
+  P(e, pb, 1);
+  P(e, po, 2);
+  VLD(e, va, AV(pa, 0), lane);
+  VEX(e, x, va, lane, k);
+  STORE(e, x, AV(po, 0), irt_size(lane));
+  RET(e, -1);
+  return done();
+}
+
+// Memory forms. kind 'v': vreg base + off; 's': a slot at off (written and
+// read back); 'g': a global (GOT); 'x': base + off + index * scale, the index
+// in b. The loaded vector is stored to out.
+static IrFunc *b_vmem(Obj *fn, char kind, int64_t off, int scale, bool spill) {
+  IrType pt[] = {IRT_I64, IRT_I64, IRT_I64};
+  begin(fn, false, IRT_I64, 3, pt);
+  IrBlock *e = nb();
+  int pa = sv(IRT_I64, spill), pb = sv(IRT_I64, spill), po = sv(IRT_I64, spill);
+  int va = sv(IRT_V128, spill), vb = sv(IRT_V128, spill);
+  P(e, pa, 0);
+  P(e, pb, 1);
+  P(e, po, 2);
+  switch (kind) {
+  case 'v':
+    VLD(e, va, AV(pa, off), IRT_I32);
+    break;
+  case 's': {
+    int slot = ir_new_slot(NF, 64, 16, NULL);
+    VLD(e, va, AV(pa, 0), IRT_I32);
+    VST(e, va, AS(slot, off), IRT_I32);
+    VLD(e, vb, AS(slot, off), IRT_I32);
+    va = vb;
+    break;
+  }
+  case 'g':
+    VLD(e, va, AG(X_vtab, off), IRT_I32);
+    break;
+  default:  // 'x': the index is the b parameter
+    VLD(e, va, AIX(AV(pa, off), pb, scale), IRT_I32);
+    break;
+  }
+  VST(e, va, AV(po, 0), IRT_I32);
+  RET(e, -1);
+  return done();
+}
+
+// A V128 live across a call (spilled by the register allocator when _r, by
+// hand when _s); the call result is stored at out + 16.
+static IrFunc *b_vcall(Obj *fn, bool spill) {
+  IrType pt[] = {IRT_I64, IRT_I64, IRT_I64};
+  begin(fn, false, IRT_I64, 3, pt);
+  IrBlock *e = nb();
+  int pa = sv(IRT_I64, spill), pb = sv(IRT_I64, spill), po = sv(IRT_I64, spill);
+  int va = sv(IRT_V128, spill), r = sv(IRT_I64, spill);
+  P(e, pa, 0);
+  P(e, pb, 1);
+  P(e, po, 2);
+  VLD(e, va, AV(pa, 0), IRT_I32);
+  IrOperand args[] = {Im(7, IRT_I64)};
+  CALL(e, X_id, -1, r, args, 1, 1, false);
+  VST(e, va, AV(po, 0), IRT_I32);
+  STORE(e, r, AV(po, 16), 8);
+  RET(e, -1);
+  return done();
+}
+
+// V128 move: out = a, through a copy vreg.
+static IrFunc *b_vmov(Obj *fn, bool spill) {
+  IrType pt[] = {IRT_I64, IRT_I64, IRT_I64};
+  begin(fn, false, IRT_I64, 3, pt);
+  IrBlock *e = nb();
+  int pa = sv(IRT_I64, spill), pb = sv(IRT_I64, spill), po = sv(IRT_I64, spill);
+  int va = sv(IRT_V128, spill), vb = sv(IRT_V128, spill);
+  P(e, pa, 0);
+  P(e, pb, 1);
+  P(e, po, 2);
+  VLD(e, va, AV(pa, 0), IRT_I64);
+  U(e, IR_MOV, vb, va);
+  VST(e, vb, AV(po, 0), IRT_I64);
+  RET(e, -1);
+  return done();
+}
+
+// Spec of the vector functions (names and parameters are shared with the
+// driver's table, tests/unit/ir_arm64_driver.c). One row per function kind.
+static const struct {
+  IrType lane;
+  IrOp op;
+  const char *tag;
+} VBIN_SPEC[] = {
+    {IRT_I32, IR_ADD, "add"},   {IRT_I32, IR_SUB, "sub"},   {IRT_I32, IR_MUL, "mul"},
+    {IRT_I32, IR_AND, "and"},   {IRT_I32, IR_OR, "or"},     {IRT_I32, IR_XOR, "xor"},
+    {IRT_I64, IR_ADD, "add"},   {IRT_I64, IR_SUB, "sub"},   {IRT_I64, IR_AND, "and"},
+    {IRT_I64, IR_OR, "or"},     {IRT_I64, IR_XOR, "xor"},   {IRT_F32, IR_FADD, "fadd"},
+    {IRT_F32, IR_FSUB, "fsub"}, {IRT_F32, IR_FMUL, "fmul"}, {IRT_F32, IR_FDIV, "fdiv"},
+    {IRT_F64, IR_FADD, "fadd"}, {IRT_F64, IR_FSUB, "fsub"}, {IRT_F64, IR_FMUL, "fmul"},
+    {IRT_F64, IR_FDIV, "fdiv"},
+};
+static const int SHIFT_CNT_I32[] = {0, 1, 5, 16, 31};
+static const int SHIFT_CNT_I64[] = {0, 1, 32, 63};
+static const struct {
+  IrOp op;
+  const char *tag;
+} SHIFT_SPEC[] = {{IR_SHL, "shl"}, {IR_SAR, "sar"}, {IR_SHR, "shr"}};
+static const int64_t SPLAT_IMM_I32[] = {-2147483647 - 1, 0x7fffffff, -1};
+static const int64_t SPLAT_IMM_I64[] = {-9223372036854775807LL - 1, -1, 0x123456789abcdefLL};
+static const int MEM_V_OFF[] = {0, 3, 16, -16, 4104};
+static const int MEM_S_OFF[] = {0, 1, 8, 16};
+static const int MEM_G_OFF[] = {0, 3, 32};
+static const struct {
+  int off, scale;
+} MEM_X_SPEC[] = {{0, 1}, {0, 2}, {0, 4}, {0, 8}, {8, 1}, {8, 8}};
+
+static void emit_vector_tests(ObjFile *out) {
+  char nm[96], ot[24];
+  for (int sp = 0; sp < 2; sp++) {
+    bool spill = sp == 1;
+    char sfx = spill ? 's' : 'r';
+    for (unsigned i = 0; i < sizeof VBIN_SPEC / sizeof VBIN_SPEC[0]; i++) {
+      snprintf(nm, sizeof nm, "vb_%s_%s_%c", lane_name(VBIN_SPEC[i].lane), VBIN_SPEC[i].tag, sfx);
+      emit(out, b_vbin(mkfn(strdup(nm), true, false), VBIN_SPEC[i].lane, VBIN_SPEC[i].op, false, 0,
+                       spill),
+           spill);
+    }
+    for (int l = 0; l < 2; l++) {
+      IrType lane = l ? IRT_I64 : IRT_I32;
+      const int *cnt = l ? SHIFT_CNT_I64 : SHIFT_CNT_I32;
+      int ncnt = l ? (int)(sizeof SHIFT_CNT_I64 / sizeof SHIFT_CNT_I64[0])
+                   : (int)(sizeof SHIFT_CNT_I32 / sizeof SHIFT_CNT_I32[0]);
+      for (unsigned s = 0; s < sizeof SHIFT_SPEC / sizeof SHIFT_SPEC[0]; s++)
+        for (int c = 0; c < ncnt; c++) {
+          snprintf(nm, sizeof nm, "vs_%s_%s_%d_%c", lane_name(lane), SHIFT_SPEC[s].tag, cnt[c], sfx);
+          emit(out, b_vbin(mkfn(strdup(nm), true, false), lane, SHIFT_SPEC[s].op, true, cnt[c], spill),
+               spill);
+        }
+    }
+    for (int r = 0; r < 4; r++) {
+      IrType lane = r == 0 ? IRT_I32 : r == 1 ? IRT_I64 : r == 2 ? IRT_F32 : IRT_F64;
+      snprintf(nm, sizeof nm, "vp_%s_reg_%c", lane_name(lane), sfx);
+      emit(out, b_vsplat(mkfn(strdup(nm), true, false), lane, false, 0, spill), spill);
+    }
+    for (int i = 0; i < 3; i++) {
+      snprintf(nm, sizeof nm, "vp_i32_imm%d_%c", i, sfx);
+      emit(out, b_vsplat(mkfn(strdup(nm), true, false), IRT_I32, true, SPLAT_IMM_I32[i], spill), spill);
+    }
+    for (int i = 0; i < 3; i++) {
+      snprintf(nm, sizeof nm, "vp_i64_imm%d_%c", i, sfx);
+      emit(out, b_vsplat(mkfn(strdup(nm), true, false), IRT_I64, true, SPLAT_IMM_I64[i], spill), spill);
+    }
+    for (int k = 0; k < 4; k++) {
+      snprintf(nm, sizeof nm, "ve_i32_%d_%c", k, sfx);
+      emit(out, b_vextract(mkfn(strdup(nm), true, false), IRT_I32, k, spill), spill);
+      snprintf(nm, sizeof nm, "ve_f32_%d_%c", k, sfx);
+      emit(out, b_vextract(mkfn(strdup(nm), true, false), IRT_F32, k, spill), spill);
+    }
+    for (int k = 0; k < 2; k++) {
+      snprintf(nm, sizeof nm, "ve_i64_%d_%c", k, sfx);
+      emit(out, b_vextract(mkfn(strdup(nm), true, false), IRT_I64, k, spill), spill);
+      snprintf(nm, sizeof nm, "ve_f64_%d_%c", k, sfx);
+      emit(out, b_vextract(mkfn(strdup(nm), true, false), IRT_F64, k, spill), spill);
+    }
+    for (unsigned i = 0; i < sizeof MEM_V_OFF / sizeof MEM_V_OFF[0]; i++) {
+      off_tag(ot, sizeof ot, MEM_V_OFF[i]);
+      snprintf(nm, sizeof nm, "vm_v_%s_%c", ot, sfx);
+      emit(out, b_vmem(mkfn(strdup(nm), true, false), 'v', MEM_V_OFF[i], 1, spill), spill);
+    }
+    for (unsigned i = 0; i < sizeof MEM_S_OFF / sizeof MEM_S_OFF[0]; i++) {
+      off_tag(ot, sizeof ot, MEM_S_OFF[i]);
+      snprintf(nm, sizeof nm, "vm_s_%s_%c", ot, sfx);
+      emit(out, b_vmem(mkfn(strdup(nm), true, false), 's', MEM_S_OFF[i], 1, spill), spill);
+    }
+    for (unsigned i = 0; i < sizeof MEM_G_OFF / sizeof MEM_G_OFF[0]; i++) {
+      off_tag(ot, sizeof ot, MEM_G_OFF[i]);
+      snprintf(nm, sizeof nm, "vm_g_%s_%c", ot, sfx);
+      emit(out, b_vmem(mkfn(strdup(nm), true, false), 'g', MEM_G_OFF[i], 1, spill), spill);
+    }
+    for (unsigned i = 0; i < sizeof MEM_X_SPEC / sizeof MEM_X_SPEC[0]; i++) {
+      off_tag(ot, sizeof ot, MEM_X_SPEC[i].off);
+      snprintf(nm, sizeof nm, "vm_x_%s_s%d_%c", ot, MEM_X_SPEC[i].scale, sfx);
+      emit(out, b_vmem(mkfn(strdup(nm), true, false), 'x', MEM_X_SPEC[i].off, MEM_X_SPEC[i].scale,
+                       spill),
+           spill);
+    }
+    snprintf(nm, sizeof nm, "vc_%c", sfx);
+    emit(out, b_vcall(mkfn(strdup(nm), true, false), spill), spill);
+    snprintf(nm, sizeof nm, "vmv_%c", sfx);
+    emit(out, b_vmov(mkfn(strdup(nm), true, false), spill), spill);
+  }
+}
+
 int main(int argc, char **argv) {
   char *out_dir = argc > 1 ? argv[1] : "tests/out/unit";
   mkdir(out_dir, 0777);
@@ -1768,6 +2076,10 @@ int main(int argc, char **argv) {
   X_tab->name = "ext_gtab";
   X_tab->ty = ty_long;
   emit_index_overflow_tests(out);
+  X_vtab = xcalloc(1, sizeof(Obj));
+  X_vtab->name = "ext_vtab";
+  X_vtab->ty = ty_long;
+  emit_vector_tests(out);
 
   char obj_path[1024], drv[1024], prog[1024], cmd[4096];
   snprintf(obj_path, sizeof obj_path, "%s/ir_emit_arm64_test.o", out_dir);

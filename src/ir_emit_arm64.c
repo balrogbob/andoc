@@ -6,7 +6,10 @@
 // Register use inside this file:
 //   allocatable int:  x9..x15 (caller-saved), x19..x28 (callee-saved)
 //   allocatable fp:   d16..d30 (caller-saved), d8..d15 (callee-saved; only the
-//                     low 64 bits are preserved, which is all a vreg uses)
+//                     low 64 bits are preserved, which is all a scalar fp vreg
+//                     uses). A V128 vreg (its q form, 16-byte spill slot) never
+//                     gets a callee-saved register (ir_regalloc), so no q
+//                     register is ever saved here.
 //   scratch int:      x16  first operand, address base, spilled pointer,
 //                          product of the overflow checks
 //                     x17  second operand / immediate, index register, large
@@ -247,6 +250,28 @@ static A64 a64_cnt8b(int rd, int rn) { return 0x0E205800u | rn << 5 | rd; }    /
 static A64 a64_addv8b(int rd, int rn) { return 0x0E31B800u | rn << 5 | rd; }   // ADDV Bd, Vn.8B
 static A64 a64_umov_b0(int rd, int rn) { return 0x0E013C00u | rn << 5 | rd; }  // UMOV Wd, Vn.B[0]
 
+// AdvSIMD (128-bit, Q = 1). Each base is the encoding with the register fields
+// zero; a64_vop3 adds Rm, Rn and Rd. Sizes follow the Arm ARM (Q=1 forms).
+static const A64 V_ADD_4S = 0x4EA08400u, V_ADD_2D = 0x4EE08400u;   // ADD Vd.4S / .2D
+static const A64 V_SUB_4S = 0x6EA08400u, V_SUB_2D = 0x6EE08400u;   // SUB
+static const A64 V_MUL_4S = 0x4EA09C00u;                             // MUL Vd.4S
+static const A64 V_AND = 0x4E201C00u, V_ORR = 0x4EA01C00u, V_EOR = 0x6E201C00u;  // .16B
+static const A64 V_FADD_4S = 0x4E20D400u, V_FADD_2D = 0x4E60D400u;  // FADD
+static const A64 V_FSUB_4S = 0x4EA0D400u, V_FSUB_2D = 0x4EE0D400u;  // FSUB
+static const A64 V_FMUL_4S = 0x6E20DC00u, V_FMUL_2D = 0x6E60DC00u;  // FMUL
+static const A64 V_FDIV_4S = 0x6E20FC00u, V_FDIV_2D = 0x6E60FC00u;  // FDIV
+static const A64 V_SHL = 0x4F005400u;   // SHL Vd, Vn, #immh:immb (immh:immb = esize + n)
+static const A64 V_SSHR = 0x4F000400u;  // SSHR (immh:immb = 2*esize - n)
+static const A64 V_USHR = 0x6F000400u;  // USHR (immh:immb = 2*esize - n)
+static const A64 V_DUP_W_4S = 0x4E040C00u, V_DUP_X_2D = 0x4E080C00u;  // DUP Vd, Wn / Xn
+static const A64 V_DUP_S0_4S = 0x4E040400u, V_DUP_D0_2D = 0x4E080400u;  // DUP Vd, Vn.S[0] / .D[0]
+static const A64 V_UMOV_W_S = 0x0E003C00u;   // UMOV Wd, Vn.S[k] (imm5 = k:100)
+static const A64 V_UMOV_X_D = 0x4E003C00u;   // UMOV Xd, Vn.D[k] (imm5 = k:1000)
+static const A64 V_DUP_SCALAR = 0x5E000400u;  // DUP Sd / Dd, Vn.S[k] / .D[k] (imm5 = k:100 / k:1000)
+static A64 a64_vop3(A64 base, int rd, int rn, int rm) { return base | (A64)rm << 16 | (A64)rn << 5 | (A64)rd; }
+// LDR / STR of a 128-bit Q register: unsigned immediate, unscaled and register offset.
+static const uint32_t MEM_STRQ = 0x3D800000u, MEM_LDRQ = 0x3DC00000u;
+
 // ADRP (page=true, offset in pages) or ADR (page=false).
 static A64 a64_adr(bool page, int rd, int64_t imm) {
   uint32_t u = (uint32_t)imm & 0x1FFFFFu;
@@ -407,6 +432,7 @@ static int log2_size(int size) {
   case 2: return 1;
   case 4: return 2;
   case 8: return 3;
+  case 16: return 4;
   }
   error("internal error: bad access size %d in arm64 emitter", size);
 }
@@ -493,7 +519,10 @@ static uint32_t gp_mem_op(int size, bool sgn, bool store) {
   }
 }
 
+// Opcode of an FP load or store of `size` bytes: 4 (s), 8 (d) or 16 (q, V128).
 static uint32_t fp_mem_op(int size, bool store) {
+  if (size == 16)
+    return store ? MEM_STRQ : MEM_LDRQ;
   if (size == 4)
     return store ? MEM_STRS : MEM_LDRS;
   return store ? MEM_STRD : MEM_LDRD;
@@ -564,6 +593,12 @@ static void mov_fp(int rd, int rs) {
     E(a64_fmov_reg(true, rd, rs));
 }
 
+// Whole 128-bit copy (the V128 form of a move: orr vD.16b, vN.16b, vN.16b).
+static void mov_vec(int rd, int rs) {
+  if (rd != rs)
+    E(a64_vop3(V_ORR, rd, rs, rs));
+}
+
 //
 // 3. Locations of vregs and the scratch protocol
 //
@@ -600,11 +635,14 @@ static void gp_done(int v, int reg) {
     st_gp(8, reg, BASE, slot_off(l->slot));
 }
 
+// Bytes of the spill slot of an fp-class vreg: 16 for a V128, else 8.
+static int fp_spill_size(int v) { return irt_is_vec(F->vregs[v].type) ? 16 : 8; }
+
 static int fp_src(int v, int scratch) {
   IrLoc *l = loc_of(v);
   if (l->kind == IRL_REG)
     return l->reg;
-  ld_fp(8, scratch, BASE, slot_off(l->slot));
+  ld_fp(fp_spill_size(v), scratch, BASE, slot_off(l->slot));
   return scratch;
 }
 
@@ -616,7 +654,7 @@ static int fp_dst(int v) {
 static void fp_done(int v, int reg) {
   IrLoc *l = loc_of(v);
   if (l->kind == IRL_SPILL)
-    st_fp(8, reg, BASE, slot_off(l->slot));
+    st_fp(fp_spill_size(v), reg, BASE, slot_off(l->slot));
 }
 
 // Copies vreg v into the fixed register dst (an argument register).
@@ -628,7 +666,7 @@ static void load_reg(int v, bool fp, int dst) {
     else
       mov_gp(true, dst, l->reg);
   } else if (fp) {
-    ld_fp(8, dst, BASE, slot_off(l->slot));
+    ld_fp(fp_spill_size(v), dst, BASE, slot_off(l->slot));
   } else {
     ld_gp(8, false, dst, BASE, slot_off(l->slot));
   }
@@ -1425,6 +1463,119 @@ static void emit_store(IrInst *in) {
   }
 }
 
+// Vectors (IR_V*, see ir.h). A V128 lives in a v register (its Q form); a
+// spilled one takes a 16-byte slot. Addresses go through mem_operand with the
+// 16-byte access size, so every IrAddr form works and nothing needs alignment
+// (ldr q / str q accept any address; unaligned offsets use the unscaled or
+// x17 forms of mem_imm).
+
+static void emit_vload(IrInst *in) {
+  int base, idx;
+  int64_t off;
+  bool sh;
+  mem_operand(&in->addr, 16, &base, &off, &idx, &sh);
+  int fd = fp_dst(in->dst);
+  mem_access(fp_mem_op(16, false), 16, fd, base, off, idx, sh);
+  fp_done(in->dst, fd);
+}
+
+static void emit_vstore(IrInst *in) {
+  int base, idx;
+  int64_t off;
+  bool sh;
+  mem_operand(&in->addr, 16, &base, &off, &idx, &sh);
+  int fv = fp_src(in->a.vreg, V0);
+  mem_access(fp_mem_op(16, true), 16, fv, base, off, idx, sh);
+}
+
+// dst = every lane set to a. Integer lanes: dup from a GPR (an immediate is
+// first built in x16); fp lanes: dup from lane 0 of the scalar register.
+static void emit_vsplat(IrInst *in) {
+  int fd = fp_dst(in->dst);
+  if (irt_is_fp(in->lane)) {
+    int fs = fp_src(in->a.vreg, V0);
+    E(a64_vop3(in->lane == IRT_F32 ? V_DUP_S0_4S : V_DUP_D0_2D, fd, fs, 0));
+  } else {
+    int rs;
+    if (in->a.kind == IRO_IMM) {
+      mov_imm(X16, in->a.imm);
+      rs = X16;
+    } else {
+      rs = is_zero_vreg(in->a.vreg) ? XZR : gp_src(in->a.vreg, X16);
+    }
+    // DUP Vd, Wn (.4S) or DUP Vd, Xn (.2D): the Rn field is rs.
+    E(a64_vop3(in->lane == IRT_I32 ? V_DUP_W_4S : V_DUP_X_2D, fd, rs, 0));
+  }
+  fp_done(in->dst, fd);
+}
+
+// Lane-wise three-register operation on the lane type. Integer add/sub and
+// the logical ops use .4S / .2D / .16B forms; fp uses .4S or .2D.
+static A64 vec_binop_word(IrOp vop, IrType lane, int rd, int rn, int rm) {
+  bool dbl = lane == IRT_I64 || lane == IRT_F64;
+  switch (vop) {
+  case IR_ADD: return a64_vop3(dbl ? V_ADD_2D : V_ADD_4S, rd, rn, rm);
+  case IR_SUB: return a64_vop3(dbl ? V_SUB_2D : V_SUB_4S, rd, rn, rm);
+  case IR_MUL: return a64_vop3(V_MUL_4S, rd, rn, rm);
+  case IR_AND: return a64_vop3(V_AND, rd, rn, rm);
+  case IR_OR: return a64_vop3(V_ORR, rd, rn, rm);
+  case IR_XOR: return a64_vop3(V_EOR, rd, rn, rm);
+  case IR_FADD: return a64_vop3(dbl ? V_FADD_2D : V_FADD_4S, rd, rn, rm);
+  case IR_FSUB: return a64_vop3(dbl ? V_FSUB_2D : V_FSUB_4S, rd, rn, rm);
+  case IR_FMUL: return a64_vop3(dbl ? V_FMUL_2D : V_FMUL_4S, rd, rn, rm);
+  case IR_FDIV: return a64_vop3(dbl ? V_FDIV_2D : V_FDIV_4S, rd, rn, rm);
+  default: break;
+  }
+  error("internal error: vector operation %d in arm64 emitter (%s)", (int)vop, F->fn->name);
+  return 0;
+}
+
+// dst = a <vop> b. A shift takes an immediate count b below the lane width:
+// SHL by n is SHL #n (immh:immb = esize + n); SAR / SHR by n are SSHR / USHR
+// (immh:immb = 2*esize - n), which need n >= 1, so a zero count is a copy.
+static void emit_vbin(IrInst *in) {
+  int fd = fp_dst(in->dst);
+  int fa = fp_src(in->a.vreg, V0);
+  if (in->vop == IR_SHL || in->vop == IR_SAR || in->vop == IR_SHR) {
+    int64_t n = in->b.imm;
+    int esize = irt_size(in->lane) * 8;
+    if (n == 0 && in->vop != IR_SHL) {
+      mov_vec(fd, fa);
+    } else {
+      uint32_t field = in->vop == IR_SHL ? (uint32_t)(esize + n) : (uint32_t)(2 * esize - n);
+      A64 base = in->vop == IR_SHL ? V_SHL : in->vop == IR_SAR ? V_SSHR : V_USHR;
+      E(base | field << 16 | (A64)fa << 5 | (A64)fd);
+    }
+  } else {
+    int fb = fp_src(in->b.vreg, V1);
+    E(vec_binop_word(in->vop, in->lane, fd, fa, fb));
+  }
+  fp_done(in->dst, fd);
+}
+
+// dst (scalar of the lane type) = lane imm of a: umov for integer lanes, dup
+// from the element for fp lanes.
+static void emit_vextract(IrInst *in) {
+  int k = (int)in->imm;
+  int fa = fp_src(in->a.vreg, V0);
+  if (irt_is_fp(in->lane)) {
+    int fd = fp_dst(in->dst);
+    uint32_t imm5 = in->lane == IRT_F64 ? (uint32_t)(k << 4 | 8) : (uint32_t)(k << 3 | 4);
+    E(V_DUP_SCALAR | imm5 << 16 | (A64)fa << 5 | (A64)fd);
+    fp_done(in->dst, fd);
+  } else {
+    int rd = gp_dst(in->dst);
+    if (in->lane == IRT_I32) {
+      uint32_t imm5 = (uint32_t)(k << 3 | 4);
+      E(V_UMOV_W_S | imm5 << 16 | (A64)fa << 5 | (A64)rd);
+    } else {
+      uint32_t imm5 = (uint32_t)(k << 4 | 8);
+      E(V_UMOV_X_D | imm5 << 16 | (A64)fa << 5 | (A64)rd);
+    }
+    gp_done(in->dst, rd);
+  }
+}
+
 static void emit_addr(IrInst *in) {
   int rd = gp_dst(in->dst);
   IrAddr *ad = &in->addr;
@@ -1681,7 +1832,12 @@ static void emit_inst(IrInst *in) {
     emit_const(in);
     break;
   case IR_MOV:
-    if (irt_is_fp(in->type)) {
+    if (irt_is_vec(in->type)) {
+      int fs = fp_src(in->a.vreg, V0);
+      int fd = fp_dst(in->dst);
+      mov_vec(fd, fs);
+      fp_done(in->dst, fd);
+    } else if (irt_is_fp(in->type)) {
       int fs = fp_src(in->a.vreg, V0);
       int fd = fp_dst(in->dst);
       mov_fp(fd, fs);
@@ -1746,6 +1902,11 @@ static void emit_inst(IrInst *in) {
   case IR_COPY: case IR_ZERO: emit_copy_zero(in); break;
   case IR_CALL: emit_call(in); break;
   case IR_PARAM: emit_param(in); break;
+  case IR_VLOAD: emit_vload(in); break;
+  case IR_VSTORE: emit_vstore(in); break;
+  case IR_VSPLAT: emit_vsplat(in); break;
+  case IR_VBIN: emit_vbin(in); break;
+  case IR_VEXTRACT: emit_vextract(in); break;
   default:
     error("internal error: unexpected IR op in arm64 emitter (%s)", F->fn->name);
   }
@@ -1977,7 +2138,34 @@ static void set_binding(ObjSymbol *sym, Obj *var) {
   }
 }
 
+// V128 values reach this emitter only in vector instructions and IR_MOV.
+// Parameters, results and call operands of V128 type are not implemented (the
+// vectorizer does not produce them), so such a function is declined.
+static bool vec_unsupported(IrFunc *f) {
+  for (int i = 0; i < f->nparams; i++)
+    if (irt_is_vec(f->param_types[i]))
+      return true;
+  if (f->has_ret && irt_is_vec(f->ret_type))
+    return true;
+  for (int b = 0; b < f->nblocks; b++)
+    for (int i = 0; i < f->blocks[b]->ninsts; i++) {
+      IrInst *in = &f->blocks[b]->insts[i];
+      if (in->op == IR_RET && in->has_a && irt_is_vec(f->vregs[in->a.vreg].type))
+        return true;
+      if (in->op == IR_CALL) {
+        if (in->has_dst && irt_is_vec(f->vregs[in->dst].type))
+          return true;
+        for (int k = 0; k < in->nargs; k++)
+          if (in->args[k].kind == IRO_VREG && irt_is_vec(f->vregs[in->args[k].vreg].type))
+            return true;
+      }
+    }
+  return false;
+}
+
 bool ir_emit_arm64(IrFunc *f, ObjFile *out) {
+  if (vec_unsupported(f))
+    return false;
   if (!getenv(ANDOC_IR_NO_RA_ENV))
     ir_regalloc(f, &ARM64_IR_TARGET);
   F = f;
