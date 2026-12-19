@@ -33,7 +33,7 @@ jobs:
       - name: C test suite
         run: tests/run_c_tests.sh --arch all
       - name: ABI tests (andoc and gcc objects calling each other)
-        run: tests/abi/run.sh --arch aarch64
+        run: tests/abi/run.sh --arch all
       - name: Runtime library tests
         run: if [ -x tests/rt/run.sh ]; then tests/rt/run.sh; fi
       - name: Real PyPI packages (x86_64)
