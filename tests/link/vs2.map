@@ -1,0 +1,12 @@
+/* Named node with an extern "C" block, a comment and an exact name that
+   takes precedence over the wildcard below. */
+VERS_1.0 {
+  global:
+    extern "C" {
+      PyInit_*;
+    };
+    keep_me;
+  local:
+    other_*;
+    spam_*;
+};

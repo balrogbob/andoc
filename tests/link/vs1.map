@@ -1,0 +1,7 @@
+# GNU-style: PyInit_* exported, everything else hidden.
+PYTHON_3.0 {
+  global:
+    PyInit_*;
+  local:
+    *;
+};

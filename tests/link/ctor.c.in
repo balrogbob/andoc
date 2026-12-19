@@ -1,0 +1,5 @@
+// ctor.c.in - one constructor per object; the order of equal priorities must
+// follow the link order.
+#include <stdio.h>
+void ctor_order_log(int);
+__attribute__((constructor)) static void c_NN(void) { ctor_order_log(NN); }

@@ -117,9 +117,9 @@ r=0; $LD -shared -o "$W/a64/far.so" "$W/a64/far.o" 2>"$W/a64/far.err" || r=$?
 if [ $r -ne 0 ] && grep -q 'out of range' "$W/a64/far.err"; then echo "PASS item5 far conditional branch reported"; else echo "FAIL item5 far branch: $(cat "$W/a64/far.err")"; fail=1; fi
 
 # item 6: RELRO layout (x86_64 and aarch64 outputs)
-for f in "$W/libtest.so" "$W/pie" "$W/a64/libtest.so" "$W/a64/tlsexe_placeholder"; do
+for f in "$W/libtest.so" "$W/pie" "$W/a64/libtest.so" "$W/a64/main"; do
   [ -f "$f" ] || continue
-  if python3 -I check_phdr.py "$f" >"$W/phdr.txt"; then echo "PASS item6 RELRO layout $(basename "$f")"; else echo "FAIL item6 $(basename "$f"): $(cat "$W/phdr.txt")"; fail=1; fi
+  if python3 -I check_phdr.py "$f" >"$W/phdr.txt"; then echo "PASS item6 RELRO layout ${f#$W/}"; else echo "FAIL item6 ${f#$W/}: $(cat "$W/phdr.txt")"; fail=1; fi
 done
 
 # item 7: C++ COMDAT copies of inline functions (cx_a/cx_b share them)
@@ -137,7 +137,7 @@ for i in $(seq 0 39); do
 done
 cc -c -fPIC ctor_main.c -o "$W/ctor_main.o"
 $LD -shared -soname libctor.so -o "$W/libctor.so" $files
-cc -o "$W/ctormain" "$W/ctor_main.o" -L"$W" -lctor
+cc -o "$W/ctormain" "$W/ctor_main.o" -Wl,--no-as-needed -L"$W" -lctor
 check "$(LD_LIBRARY_PATH="$W" "$W/ctormain")" "$(seq -s' ' 0 39)" "item8 constructor order follows link order"
 
 # item 9: aarch64 TLS, initial-exec in a shared object, local-exec in a PIE
