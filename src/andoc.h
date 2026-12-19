@@ -158,6 +158,7 @@ bool target_parse(char *triple, Target *out);
 void target_set_host_default(Target *out);  // the machine andoc itself runs on
 // Bytes of a long double constant in the target's format (see target.c).
 void ldouble_target_bytes(long double v, uint8_t out[16]);
+bool ldouble_literal_bits(Node *node, uint64_t *lo, uint64_t *hi); // parse.c: exact literal on binary128 targets
 
 //
 // tokenize.c

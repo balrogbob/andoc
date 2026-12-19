@@ -1328,7 +1328,8 @@ static void gen_num(Node *node) {
   if (is_fp_ty(ty)) {
     uint64_t lo, hi;
     if (ty->kind == TY_LDOUBLE) {
-      ldouble_bits(node->fval, &lo, &hi);
+      if (!ldouble_literal_bits(node, &lo, &hi))
+        ldouble_bits(node->fval, &lo, &hi);
     } else if (ty->kind == TY_FLOAT) {
       float f = (float)node->fval;
       uint32_t u;

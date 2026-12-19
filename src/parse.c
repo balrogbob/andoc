@@ -2330,20 +2330,257 @@ static bool i128_high_ones(Node *e) {
   }
 }
 
-// ---- Exact floating constants on aarch64 ----------------------------------
+// ---- Exact floating constants on binary128 targets ------------------------
 // eval_fp computes in the host's long double. On an x86_64 host that is x87
 // (64-bit significand), so a static 1.0L/3.0L was rounded to 64 bits before it
-// was emitted as a 113-bit value, and differs from gcc. On aarch64 the target's
-// long double is binary128, so static initializers are folded here in binary128
-// with the soft-float core of softfp128.h, rounding float and double
-// intermediates to their own precision as C requires (113 bits is enough for
-// that to match direct rounding for + - * /). Other targets keep eval_fp, so
-// their output does not change.
-// Still host precision: decimal literals (parsed by strtold) and constexpr
-// variables; the comparisons in eval_rel also remain host-precision.
+// was emitted as a 113-bit value, and differs from gcc. Where the target's long
+// double is binary128 (aarch64, and every Android target) static initializers
+// are folded here in binary128 with the soft-float core of softfp128.h,
+// rounding float and double intermediates to their own precision as C requires
+// (113 bits is enough for that to match direct rounding for + - * /), and
+// floating literals are converted from their text exactly (literal_round).
+// x86_64 Linux, whose long double is x87, keeps eval_fp: there the host
+// arithmetic is the target's.
+// Still host precision: constexpr variables, and the comparisons in eval_rel.
 
 static bool exact_fp_consts(void) {
-  return target.arch == ARCH_ARM64;
+  return target.long_double_is_quad;
+}
+
+// ---- Exact floating literals ----------------------------------------------
+// The tokenizer converts literals with host strtold, which on an x86_64 host
+// keeps 64 significand bits. For binary128 targets the literal's text is
+// converted again here, exactly: value = N / D with big integers N and D, then
+// the 128 leading quotient bits (plus a sticky bit) are rounded by round_pack.
+
+typedef struct {
+  uint32_t *d; // little-endian 32-bit limbs
+  int n;       // limbs in use (no leading zero limbs)
+  int cap;
+} Big;
+
+static void big_reserve(Big *b, int n) {
+  if (n <= b->cap)
+    return;
+  int cap = b->cap ? b->cap : 4;
+  while (cap < n)
+    cap *= 2;
+  uint32_t *d = calloc(cap, 4);
+  if (b->n)
+    memcpy(d, b->d, b->n * 4);
+  b->d = d;
+  b->cap = cap;
+}
+
+static void big_trim(Big *b) {
+  while (b->n && b->d[b->n - 1] == 0)
+    b->n--;
+}
+
+static void big_set(Big *b, uint32_t v) {
+  big_reserve(b, 1);
+  b->d[0] = v;
+  b->n = v ? 1 : 0;
+}
+
+// b = b * m + a
+static void big_muladd(Big *b, uint32_t m, uint32_t a) {
+  uint64_t carry = a;
+  for (int i = 0; i < b->n; i++) {
+    uint64_t t = (uint64_t)b->d[i] * m + carry;
+    b->d[i] = (uint32_t)t;
+    carry = t >> 32;
+  }
+  if (carry) {
+    big_reserve(b, b->n + 1);
+    b->d[b->n++] = (uint32_t)carry;
+  }
+}
+
+static void big_shl(Big *b, int64_t k) {
+  if (b->n == 0 || k == 0)
+    return;
+  int w = (int)(k / 32), r = (int)(k % 32);
+  big_reserve(b, b->n + w + 1);
+  b->d[b->n + w] = 0;
+  for (int i = b->n - 1; i >= 0; i--) {
+    uint32_t v = b->d[i];
+    b->d[i + w + 1] |= r ? v >> (32 - r) : 0;
+    b->d[i + w] = v << r;
+  }
+  for (int i = 0; i < w; i++)
+    b->d[i] = 0;
+  b->n += w + 1;
+  big_trim(b);
+}
+
+static int64_t big_bitlen(Big *b) {
+  if (b->n == 0)
+    return 0;
+  uint32_t top = b->d[b->n - 1];
+  int bits = 0;
+  while (top) {
+    bits++;
+    top >>= 1;
+  }
+  return (int64_t)(b->n - 1) * 32 + bits;
+}
+
+static int big_cmp(Big *a, Big *b) {
+  if (a->n != b->n)
+    return a->n < b->n ? -1 : 1;
+  for (int i = a->n - 1; i >= 0; i--)
+    if (a->d[i] != b->d[i])
+      return a->d[i] < b->d[i] ? -1 : 1;
+  return 0;
+}
+
+// a -= b, with a >= b.
+static void big_sub(Big *a, Big *b) {
+  int64_t borrow = 0;
+  for (int i = 0; i < a->n; i++) {
+    int64_t t = (int64_t)a->d[i] - (i < b->n ? b->d[i] : 0) - borrow;
+    borrow = t < 0;
+    a->d[i] = (uint32_t)(t + (borrow ? (int64_t)1 << 32 : 0));
+  }
+  big_trim(a);
+}
+
+static void big_pow(Big *b, uint32_t base, int64_t k) {
+  for (int64_t i = 0; i < k; i++)
+    big_muladd(b, base, 0);
+}
+
+static int hexval(char c) {
+  if (c >= '0' && c <= '9')
+    return c - '0';
+  return (c | 0x20) - 'a' + 10;
+}
+
+// Magnitude encoding of the floating literal at s[0..len) (suffix allowed) in
+// a format with `prec` significand bits and exponents emin..emax, correctly
+// rounded to nearest even.
+static u128 literal_round(char *s, int len, int prec, int emin, int emax) {
+  char *end = s + len;
+  bool hex = len > 2 && s[0] == '0' && (s[1] == 'x' || s[1] == 'X');
+  if (hex)
+    s += 2;
+  Big N = {0}, D = {0};
+  big_set(&N, 0);
+  big_set(&D, 1);
+  int64_t frac = 0; // digits after the point
+  bool seen_point = false;
+  for (; s < end; s++) {
+    if (*s == '.') {
+      seen_point = true;
+      continue;
+    }
+    if (hex ? !isxdigit((unsigned char)*s) : !isdigit((unsigned char)*s))
+      break;
+    big_muladd(&N, hex ? 16 : 10, hex ? hexval(*s) : *s - '0');
+    if (seen_point)
+      frac++;
+  }
+  int64_t exp = 0;
+  if (s < end && (hex ? (*s == 'p' || *s == 'P') : (*s == 'e' || *s == 'E'))) {
+    s++;
+    bool neg = false;
+    if (*s == '+' || *s == '-')
+      neg = *s++ == '-';
+    for (; s < end && isdigit((unsigned char)*s); s++)
+      if (exp < 1000000)
+        exp = exp * 10 + (*s - '0');
+    if (neg)
+      exp = -exp;
+  }
+  if (N.n == 0)
+    return mk(0, 0);
+
+  // Exponents far outside the format round to infinity or zero.
+  int64_t scale = hex ? exp - 4 * frac : exp - frac; // power of 2 or of 10
+  int64_t mag = hex ? scale + big_bitlen(&N) : (scale + big_bitlen(&N) * 30103 / 100000);
+  if (hex ? mag > emax + 2 : mag > emax / 3 + 2)
+    return mag_inf(prec, emax);
+  if (hex ? mag < emin - prec - 2 : mag < (emin - prec) / 3 - 2)
+    return mk(0, 0);
+
+  if (hex) {
+    if (scale >= 0)
+      big_shl(&N, scale);
+    else
+      big_shl(&D, -scale);
+  } else {
+    if (scale >= 0)
+      big_pow(&N, 10, scale);
+    else
+      big_pow(&D, 10, -scale);
+  }
+
+  // Scale so that 1 <= N/D < 2, then take 128 quotient bits.
+  int64_t e = big_bitlen(&N) - big_bitlen(&D);
+  if (e >= 0)
+    big_shl(&D, e);
+  else
+    big_shl(&N, -e);
+  if (big_cmp(&N, &D) < 0) {
+    e--;
+    big_shl(&N, 1);
+  }
+  u128 S = mk(0, 0);
+  for (int i = 127; i >= 0; i--) {
+    if (big_cmp(&N, &D) >= 0) {
+      big_sub(&N, &D);
+      if (i >= 64)
+        S.hi |= 1ULL << (i - 64);
+      else
+        S.lo |= 1ULL << i;
+    }
+    big_shl(&N, 1);
+  }
+  if (N.n)
+    S.lo |= 1; // sticky
+  return round_pack(e, S, prec, emin, emax);
+}
+
+// True if node is a floating literal straight from the source (not a folded
+// value), so its text can be converted again.
+static u128 quad_from_ieee(uint64_t bits, int fbits, int ebits);
+
+static Token *literal_token(Node *node) {
+  Token *t = node->tok;
+  if (node->kind != ND_NUM || !t || t->kind != TK_NUM || !t->ty || !is_flonum(t->ty))
+    return NULL;
+  if (t->ty->kind != node->ty->kind || t->fval != node->fval)
+    return NULL;
+  return t;
+}
+
+// Binary128 value of a floating literal node of type ty, exactly rounded to
+// ty's own precision.
+static u128 quad_of_literal(Token *t, Type *ty) {
+  if (ty->kind == TY_FLOAT) {
+    u128 m = literal_round(t->loc, t->len, 24, -126, 127);
+    return quad_from_ieee(m.lo, 23, 8);
+  }
+  if (ty->kind == TY_DOUBLE) {
+    u128 m = literal_round(t->loc, t->len, 53, -1022, 1023);
+    return quad_from_ieee(m.lo, 52, 11);
+  }
+  return literal_round(t->loc, t->len, BIN128_PREC, BIN128_EMIN, BIN128_EMAX);
+}
+
+// For code generators: the exact binary128 bits of a long double literal on a
+// binary128 target. Returns false (use node->fval) otherwise.
+bool ldouble_literal_bits(Node *node, uint64_t *lo, uint64_t *hi) {
+  if (!target.long_double_is_quad || node->ty->kind != TY_LDOUBLE)
+    return false;
+  Token *t = literal_token(node);
+  if (!t)
+    return false;
+  u128 q = quad_of_literal(t, node->ty);
+  *lo = q.lo;
+  *hi = q.hi;
+  return true;
 }
 
 // Binary128 bits of a host long double (exact: x87 and double widen exactly).
@@ -2429,8 +2666,12 @@ static u128 eval_quad(Node *node) {
   Type *ty = node->ty;
   switch (node->kind) {
   case ND_NUM:
-    if (is_flonum(ty))
+    if (is_flonum(ty)) {
+      Token *t = literal_token(node);
+      if (t)
+        return quad_of_literal(t, ty);
       return quad_fit(quad_of_host(node->fval), ty);
+    }
     return quad_of_int(node->val, ty->is_unsigned);
   case ND_CAST: {
     Type *src = node->lhs->ty;

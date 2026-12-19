@@ -1366,7 +1366,8 @@ static void gen_num(Node *n) {
     enc_movq_xg(code, true, 0, RAX);
   } else if (t->kind == TY_LDOUBLE) {
     uint64_t lo, hi;
-    ldbl_bits(n->fval, &lo, &hi);
+    if (!ldouble_literal_bits(n, &lo, &hi))
+      ldbl_bits(n->fval, &lo, &hi);
     enc_mov_imm(code, RAX, (int64_t)lo);
     enc_store(code, 8, rm_mem(RBP, scratch_off), RAX);
     enc_mov_imm(code, RAX, (int64_t)hi);

@@ -36,3 +36,9 @@ bool ir_handled(Obj *fn) {
   (void)fn;
   return false;
 }
+
+// parse.c: exact long double literals; the encoder tests use node->fval.
+bool ldouble_literal_bits(Node *node, uint64_t *lo, uint64_t *hi) {
+  (void)node; (void)lo; (void)hi;
+  return false;
+}
