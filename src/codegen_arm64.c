@@ -894,8 +894,17 @@ static void classify_arg(Type *ty, ArgState *st, ArgLoc *loc) {
     st->nsrn += hfa;
     return;
   }
-  if (hfa)
-    st->nsrn = 8;   // did not fit: the rest of the composite goes on the stack
+  if (hfa) {
+    // Did not fit in the SIMD registers: the HFA itself (by value, not by
+    // reference) goes on the stack, and no more SIMD registers are used.
+    st->nsrn = 8;
+    st->nsaa = align_to(st->nsaa, align16 ? 16 : 8);
+    loc->kind = LOC_STACK;
+    loc->stack_off = st->nsaa;
+    loc->stack_size = align_to(size, 8);
+    st->nsaa += loc->stack_size;
+    return;
+  }
   if (size > 16) {
     // Passed by reference: the caller copies it and passes a pointer.
     loc->byref = true;
@@ -1024,7 +1033,8 @@ static void load(Type *ty) {
     ld_gp(ty->size, !ty->is_unsigned, 0, 0, 0);
     return;
   case TY_VLA:
-    ld_gp(8, false, 0, 0, 0);
+    // An array-like value is its own address (as for TY_ARRAY): a VLA
+    // element such as m[r] of type int[cols] yields the address of the row.
     return;
   case TY_FLOAT:
     ld_fp(4, 0, 0, 0);
@@ -1657,7 +1667,10 @@ static void gen_expr(Node *node) {
     return;
   case ND_VAR:
     gen_addr(node);
-    load(node->ty);
+    if (node->ty->kind == TY_VLA)
+      ld_gp(8, false, 0, 0, 0);   // the variable's slot holds the data pointer
+    else
+      load(node->ty);
     return;
   case ND_VLA_PTR:
     gen_addr(node);
@@ -1944,6 +1957,13 @@ static void gen_stmt(Node *node) {
     return;
   case ND_LABEL:
     define_label(node->unique_label ? node->unique_label : node->label);
+    if (node->unique_label) {
+      // &&label in a static initializer relocates against this label, so
+      // give it a symbol (a local one: it is only used within this object).
+      ObjSymbol *lsym = obj_symbol(OUT, node->unique_label);
+      obj_define(lsym, TEXT, here(), 0, ST_NOTYPE);
+      lsym->bind = SB_LOCAL;
+    }
     if (node->lhs)
       gen_stmt(node->lhs);
     return;
