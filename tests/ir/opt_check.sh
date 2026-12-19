@@ -1588,7 +1588,173 @@ int main(void){ for (int i=0;i<64;i++) in[i] = (i*0x9E3779B97F4A7C15ULL) ^ (i&1 
  printf("%lld %lld\n",(long long)ev(5),(long long)ev(0)); return 0; }
 EOF_OPT
 
-progs="s1 s2 s3 s4 s5 s6 s7 s8 s9 s10 s11 s12 s13 s14 s15 s20 s21"
+cat > "$dir/s30.c" <<'EOF_OPT'
+#include <stdio.h>
+#include <stdlib.h>
+
+/* Dominator-scoped value numbering and redundant-branch folding (s30). */
+typedef struct { void *type; long size; } Obj;
+static int T1, T2;
+static void *TP1 = &T1, *TP2 = &T2;
+
+/* duplicate pure expressions: straight line, dominated block, siblings */
+__attribute__((noinline)) static long dup_straight(long a, long b) {
+  long x = a * b + 3, y = b * a + 3, z = (a ^ b) + (b ^ a);
+  return x * 1000 + y * 10 + z;
+}
+__attribute__((noinline)) static long dup_dominated(long a, long b, int c) {
+  long t = a * 7 + b;
+  long r = 0;
+  if (c) {
+    long u = a * 7 + b;      /* dominated duplicate */
+    r = u + t;
+    if (c > 5) { long v = (a * 7 + b) ^ 0x55; r += v; }
+  }
+  return r + t;
+}
+__attribute__((noinline)) static long siblings(long a, long b, int c) {
+  long r;
+  if (c) r = (a - b) * 3; else r = (a - b) * 5;   /* never merged across */
+  return r + (a - b);
+}
+/* locals reassigned between the two computations */
+__attribute__((noinline)) static long reassigned(long a, long b, int c) {
+  long x = a;
+  long p = x * b + 1;
+  if (c) x = a + 100;
+  long q = x * b + 1;      /* x differs when c: must not be merged with p */
+  return p * 7 + q;
+}
+__attribute__((noinline)) static long reassigned2(long a, long b) {
+  long s = 0, i = a;
+  long first = i + b;
+  i = i * 2;
+  long second = i + b;
+  s = first * 3 + second;
+  i = i - 5;
+  return s + (i + b);
+}
+/* a variable redefined each iteration, expression computed twice per iteration */
+__attribute__((noinline)) static long loop_redef(long n, long k) {
+  long s = 0, x = k;
+  for (long i = 0; i < n; i++) {
+    x = x * 3 + i;
+    long a = x * 5 + k;
+    s += a;
+    long b = x * 5 + k;      /* same iteration, same x: equal to a */
+    s ^= b;
+    x ^= 0x1234;
+    long c = x * 5 + k;      /* x changed: not equal to a */
+    s += c;
+  }
+  return s;
+}
+__attribute__((noinline)) static long loop_invariant(long n, long a, long b) {
+  long s = 0;
+  for (long i = 0; i < n; i++) {
+    long u = a * b + i, v = a * b + i;
+    s += u ^ v;
+    s += (u << 1) - v;
+  }
+  return s;
+}
+/* repeated type checks */
+__attribute__((noinline)) static long then_check(Obj *x, int c) {
+  long r = 0;
+  if (x->type == TP1) {
+    r += 1;
+    if (x->type == TP1) r += 10;      /* folds */
+    else r += 1000;
+    if (c) { if (x->type != TP1) r += 100000; else r += 100; }
+  } else {
+    if (x->type == TP1) r += 7777;    /* dead: folds the other way */
+    else r += 5;
+  }
+  return r;
+}
+__attribute__((noinline)) static long join_check(Obj *x, int c) {
+  long r = 0;
+  if (c) r += 1; else r += 2;
+  if (x->type == TP1) r += 10;
+  if (c > 3) { r *= 3; }
+  if (x->type == TP1) r += 100;       /* join: not a dominated edge */
+  return r;
+}
+__attribute__((noinline)) static long diamond_check(long a, long b, int c) {
+  long r = 0;
+  if (a < b) {
+    r += 1;
+    if (c) r += 2; else r += 4;
+  } else {
+    r += 8;
+  }
+  if (a < b) r += 16;                 /* join after both arms: stays */
+  else r += 32;
+  return r;
+}
+/* a check whose operand is reassigned between the two branches */
+__attribute__((noinline)) static long reassigned_check(long a, long b, int c) {
+  long x = a, r = 0;
+  if (x < b) {
+    r += 1;
+    if (c) x = b + 10;
+    if (x < b) r += 2; else r += 4;   /* x changed when c: must stay */
+  }
+  return r;
+}
+__attribute__((noinline)) static long loop_check(long n, long lim) {
+  long r = 0, x = 0;
+  for (long i = 0; i < n; i++) {
+    if (x < lim) {
+      x += 3;
+      if (x < lim) r += 1; else r += 100;   /* x was redefined: must stay */
+    } else {
+      if (x < lim) r += 10000; else r += 2;
+    }
+  }
+  return r;
+}
+/* x*x on a Python-like object: type pointer + size field, compact-int check */
+__attribute__((noinline)) static long pymul(Obj *a, Obj *b) {
+  if (a->type != TP1 || b->type != TP1) return -1;
+  long sa = a->size, sb = b->size;
+  if ((unsigned long)(sa + 4) > 8 || (unsigned long)(sb + 4) > 8) return -2;
+  if (sa == 0 || sb == 0) return 0;
+  long sign = (sa < 0) != (sb < 0);
+  long ua = sa < 0 ? -sa : sa, ub = sb < 0 ? -sb : sb;
+  long p = ua * ub;
+  return sign ? -p : p;
+}
+__attribute__((noinline)) static long unsigned_signed(unsigned a, int b) {
+  unsigned u = a * 3u; int s = (int)(a * 3u);
+  return (long)(u / 7u) + s + (a < 5u) + ((int)a < 5) + (a * 3u < 100u);
+}
+
+int main(void) {
+  Obj a = {&T1, 5}, b = {&T1, -3}, c = {&T2, 9}, z = {&T1, 0}, big = {&T1, 100};
+  Obj *objs[5] = {&a, &b, &c, &z, &big};
+  long h = 0;
+  for (long i = -3; i < 4; i++)
+    for (long j = -2; j < 5; j++) {
+      printf("%ld %ld %ld %ld %ld %ld\n", dup_straight(i, j), dup_dominated(i, j, (int)(i + j)),
+             siblings(i, j, (int)i), reassigned(i, j, (int)j), reassigned2(i, j), loop_redef(i + 4, j));
+      printf("%ld %ld %ld %ld\n", loop_invariant(i + 4, i, j), diamond_check(i, j, (int)i),
+             reassigned_check(i, j, (int)(i & 1)), loop_check(i + 5, j));
+    }
+  for (int i = 0; i < 5; i++) {
+    printf("%ld %ld %ld %ld\n", then_check(objs[i], i & 1), join_check(objs[i], i), join_check(objs[i], 0),
+           then_check(objs[i], 1));
+    for (int j = 0; j < 5; j++) printf("%ld ", pymul(objs[i], objs[j]));
+    printf("%ld\n", pymul(objs[i], objs[i]));
+  }
+  for (unsigned i = 0; i < 20; i += 3)
+    printf("%ld ", unsigned_signed(i * 0x30000000u, (int)i - 4));
+  printf("\n");
+  return 0;
+}
+EOF_OPT
+
+progs="s1 s2 s3 s4 s5 s6 s7 s8 s9 s10 s11 s12 s13 s14 s15 s20 s21 s30"
 fail=0
 run_arch() {
     local tag=$1 tgt=$2 cc=$3 run=$4
@@ -1687,6 +1853,29 @@ if "$ANDOC" -O2 -c -o "$dir/s15a.o" "$dir/s15a.c" && objdump -dr "$dir/s15a.o" >
     fi
 else
     echo "FAIL s15 asm: andoc or objdump failed"; fail=1
+fi
+
+# s30 IR-dump check: in the simple dominated case the second compare/branch
+# is gone at -O2 (one cbr in the function), and stays at -O1 / with the pass off.
+cat > "$dir/d30.c" <<'EOF_OPT'
+extern long g1(void), g2(void), g3(void);
+long dom_branch(long a, long b) {
+  if (a < b) {
+    long r = g1();
+    if (a < b) return r + g2();      /* implied by the dominating branch */
+    return g3();
+  }
+  return 0;
+}
+EOF_OPT
+count_cbr() { "$ANDOC" $1 -fdump-ir -c -o "$dir/d30.o" "$dir/d30.c" 2>&1 | grep -c -E '^ *(cbr|br)\b'; }
+n2=$(count_cbr -O2)
+n0=$(ANDOC_IR_GVN=0 count_cbr -O2)
+if [ "$n2" = 1 ] && [ "$n0" = 2 ]; then
+    echo "ok   dump d30 ($n0 -> $n2 branches)"
+else
+    echo "FAIL dump d30: expected 2 -> 1 branches with the pass off/on, got $n0 -> $n2"
+    fail=1
 fi
 
 if [ $fail -eq 0 ]; then

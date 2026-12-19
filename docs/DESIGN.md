@@ -246,6 +246,8 @@ one per IV step, see below):
 4. Simplify the CFG: jump threading through jump-only blocks (bounded hops),
    and merging a block into its only predecessor.
 5. Dead code elimination by global liveness.
+5b. At level 2 and up: dominator-scoped value numbering and redundant-branch
+   folding (`gvn_run`, below), before LICM.
 6. Loop-invariant code motion, repeated until nothing moves (level 1 and up).
 7. At level 2 and up: redundant-load elimination (see below) and one induction
    variable step.
@@ -269,8 +271,47 @@ fact is available.
 Invariants: memory is not reordered; a rewrite never changes the value of the
 instruction's own result; volatile accesses are never removed or merged.
 
-Limitations: no common-subexpression elimination or global value numbering.
-Redundant computations are removed only by propagation, folding and LICM.
+Limitations: value numbering (below) covers single-definition vregs only;
+loads are not numbered (`mem_opt` handles them), and multiply-defined promoted
+locals are never merged.
+
+#### Value numbering and redundant branches (`gvn_run`, level 2 and up)
+
+Runs once per round after DCE. It computes dominators (`compute_dominators`)
+and the definition count and site of every vreg, then:
+
+1. Walks the blocks in reverse postorder (dominators first). A pure
+   instruction (integer and FP arithmetic, shifts, compares, conversions,
+   bit operations, `IR_ADDR` on a vreg base; not division, loads, calls,
+   `IR_CONST`, `IR_MOV`, or a frame-slot/symbol `IR_ADDR`, which the emitters
+   rematerialize more cheaply than they could keep a value live) is keyed by
+   (op, type, from_type, bits, signedness, cond, operands, address fields).
+   An operand is a *canonical* vreg: single-definition, its definition
+   dominating the use, looked through single-definition copies, or an
+   immediate. Commutative integer ops and integer compares (mirroring the
+   condition) order their operands. If an earlier entry with an equal key
+   dominates this instruction, the instruction becomes `dst = mov other`; an
+   instruction whose result vreg has exactly one definition is added to the
+   table.
+2. For every block ending in `cbr`/`br`, looks at the strict dominators that
+   end in a conditional branch on the same condition (a `cbr`, or a `br` on a
+   single-definition compare result, are compared in the same compare form;
+   other `br c` compare as the truth of `c`). If one successor `S` of that
+   dominator has the dominator as its only predecessor and dominates the block,
+   the dominator's outcome on that edge is known: the same condition is true or
+   false, and an integer compare with the inverse condition the opposite. The
+   branch becomes a `jmp`; the unreachable arm is removed by the next round.
+
+Soundness: let I1 dominate I2 and let every operand be single-definition with a
+definition dominating I1. After the last execution of an operand's definition
+before I2, I1 must execute again before I2 (any path from the entry to I2
+contains I1), so I1 and I2 see the same operand values and I1's result is the
+value I2 would compute. A result vreg with one definition holds that value
+until I1 runs again. For branches, an edge `D -> S` with `S` having `D` as
+its only predecessor is the last edge taken out of `D` on every path that
+reaches a block dominated by `S`. No webs are assumed: a multiply-defined vreg
+is never used as an operand or as a table entry (only as the destination
+being replaced, which is always correct). `ANDOC_IR_GVN=0` disables the pass.
 
 #### Redundant loads and store-to-load forwarding (`mem_opt`)
 
@@ -539,6 +580,7 @@ is out of range.
   variable overrides `-O` on the command line.
 * **Switch off one pass.** `ANDOC_IR_VEC=0` disables both vectorizers;
   `ANDOC_IR_MEMFWD=0` disables redundant-load elimination and store forwarding;
+  `ANDOC_IR_GVN=0` disables value numbering and redundant-branch folding;
   `ANDOC_IR_AGGR=0` keeps structs and unions by value on the direct backend.
   `ANDOC_IR_TEST_NO_RA` skips the allocator and uses the locations already in
   the IR; it is a test hook for the unit tests, not for normal use.
