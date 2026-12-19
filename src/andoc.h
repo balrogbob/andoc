@@ -378,6 +378,7 @@ typedef enum {
   BI_MUL_OVERFLOW,
   BI_PREFETCH,      // no-op (operands still evaluated)
   BI_SETJMP,        // reserved
+  BI_UNREACHABLE,   // __builtin_unreachable (IR_UNREACHABLE; the old backends trap like BI_TRAP)
 } BuiltinKind;
 
 typedef enum { AT_ADD, AT_SUB, AT_AND, AT_OR, AT_XOR, AT_NAND } AtomicOp;

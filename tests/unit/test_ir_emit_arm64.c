@@ -194,7 +194,7 @@ static Obj *O_add, *O_sum, *O_fparith, *O_fpmask, *O_fplt, *O_fpne, *O_u2d, *O_d
     *O_f2l, *O_convs, *O_bits, *O_calld, *O_callind, *O_fmt, *O_many, *O_callmany, *O_livemany,
     *O_livecall, *O_livefp, *O_big, *O_copy, *O_gvar, *O_via, *O_mulst, *O_narrow, *O_ar32,
     *O_ar64, *O_cmpint, *O_bra, *O_brb, *O_fconst, *O_unreach, *O_manual;
-static Obj *X_snprintf, *X_id, *X_dbl, *X_many, *X_gvar;
+static Obj *X_snprintf, *X_id, *X_dbl, *X_many, *X_gvar, *X_tab;
 
 // --- IR functions -----------------------------------------------------------
 
@@ -789,6 +789,272 @@ static IrFunc *b_manual(void) {
   return done();
 }
 
+// --- Indexed addresses, overflow checks, high multiply, zero operands -------
+
+static void emit(ObjFile *out, IrFunc *f, bool manual);
+
+static IrAddr AIX(IrAddr ad, int index, int scale) {
+  ad.has_index = true;
+  ad.index = index;
+  ad.scale = scale;
+  return ad;
+}
+
+// long f(char *p, long i): load of `size` bytes from p + off + i*scale.
+static IrFunc *b_ldx(Obj *fn, int size, bool sgn, int scale, int64_t off) {
+  IrType pt[] = {IRT_I64, IRT_I64};
+  begin(fn, true, IRT_I64, 2, pt);
+  IrBlock *e = nb();
+  int p = nv(IRT_I64), i = nv(IRT_I64), r = nv(IRT_I64);
+  P(e, p, 0);
+  P(e, i, 1);
+  LOAD(e, r, AIX(AV(p, off), i, scale), size, sgn);
+  RET(e, r);
+  return done();
+}
+
+// void f(char *p, long i, long v): store of the low `size` bytes of v.
+static IrFunc *b_stx(Obj *fn, int size, int scale) {
+  IrType pt[] = {IRT_I64, IRT_I64, IRT_I64};
+  begin(fn, false, IRT_I64, 3, pt);
+  IrBlock *e = nb();
+  int p = nv(IRT_I64), i = nv(IRT_I64), v = nv(IRT_I64);
+  P(e, p, 0);
+  P(e, i, 1);
+  P(e, v, 2);
+  STORE(e, v, AIX(AV(p, 0), i, scale), size);
+  RET(e, -1);
+  return done();
+}
+
+// long f(long i, long v): store v into a frame slot at index i (scale 8),
+// then load it back through the same index.
+static IrFunc *b_slot_idx(Obj *fn) {
+  IrType pt[] = {IRT_I64, IRT_I64};
+  begin(fn, true, IRT_I64, 2, pt);
+  int slot = ir_new_slot(NF, 64, 8, NULL);
+  IrBlock *e = nb();
+  int i = nv(IRT_I64), v = nv(IRT_I64), r = nv(IRT_I64);
+  P(e, i, 0);
+  P(e, v, 1);
+  STORE(e, v, AIX(AS(slot, 0), i, 8), 8);
+  LOAD(e, r, AIX(AS(slot, 0), i, 8), 8, false);
+  RET(e, r);
+  return done();
+}
+
+// long f(long i, long v): the same through a global (IRA_SYM base).
+static IrFunc *b_sym_idx(Obj *fn) {
+  IrType pt[] = {IRT_I64, IRT_I64};
+  begin(fn, true, IRT_I64, 2, pt);
+  IrBlock *e = nb();
+  int i = nv(IRT_I64), v = nv(IRT_I64), r = nv(IRT_I64);
+  P(e, i, 0);
+  P(e, v, 1);
+  STORE(e, v, AIX(AG(X_tab, 0), i, 8), 8);
+  LOAD(e, r, AIX(AG(X_tab, 0), i, 8), 8, false);
+  RET(e, r);
+  return done();
+}
+
+// long f(long i, long v): IR_ADDR with an index (slot base, scale 4), then a
+// store through that address and a reload through the index: the value must
+// come back unchanged, which proves the address is slot + 4*i.
+static IrFunc *b_addr_idx(Obj *fn) {
+  IrType pt[] = {IRT_I64, IRT_I64};
+  begin(fn, true, IRT_I64, 2, pt);
+  int slot = ir_new_slot(NF, 64, 8, NULL);
+  IrBlock *e = nb();
+  int i = nv(IRT_I64), v = nv(IRT_I64), a = nv(IRT_I64), r = nv(IRT_I64);
+  P(e, i, 0);
+  P(e, v, 1);
+  ADDR(e, a, AIX(AS(slot, 0), i, 4));
+  STORE(e, v, AV(a, 0), 4);
+  LOAD(e, r, AIX(AS(slot, 0), i, 4), 4, true);
+  RET(e, r);
+  return done();
+}
+
+// long f(char *p, long i) with p and i spilled and the registers assigned by
+// hand: a leaf with two spill slots. Scale 8 with an 8-byte load uses the
+// register-offset form; scale 4 with an 8-byte load takes the add path.
+static IrFunc *b_spill_idx(Obj *fn, int scale) {
+  IrType pt[] = {IRT_I64, IRT_I64};
+  begin(fn, true, IRT_I64, 2, pt);
+  int s0 = ir_new_slot(NF, 8, 8, NULL), s1 = ir_new_slot(NF, 8, 8, NULL);
+  IrBlock *e = nb();
+  int p = nv(IRT_I64), i = nv(IRT_I64), r = nv(IRT_I64);
+  setloc(p, IRL_SPILL, s0);
+  setloc(i, IRL_SPILL, s1);
+  setloc(r, IRL_REG, 9);
+  P(e, p, 0);
+  P(e, i, 1);
+  LOAD(e, r, AIX(AV(p, 0), i, scale), 8, false);
+  RET(e, r);
+  return done();
+}
+
+// long f(long a, long b): ADDO / SUBO / MULO with both operands in registers.
+static IrFunc *b_ovf(Obj *fn, IrOp op, IrType t, bool sgn) {
+  IrType pt[] = {t, t};
+  begin(fn, true, IRT_I32, 2, pt);
+  IrBlock *e = nb();
+  int a = nv(t), b = nv(t), d = nv(IRT_I32);
+  P(e, a, 0);
+  P(e, b, 1);
+  IrInst *in = ins(e, op, t, d);
+  in->a = R(a);
+  in->b = R(b);
+  in->is_signed = sgn;
+  RET(e, d);
+  return done();
+}
+
+// int f(long a): the overflow check with an immediate second operand.
+static IrFunc *b_ovf_imm(Obj *fn, IrOp op, IrType t, bool sgn, int64_t imm) {
+  IrType pt[] = {t};
+  begin(fn, true, IRT_I32, 1, pt);
+  IrBlock *e = nb();
+  int a = nv(t), d = nv(IRT_I32);
+  P(e, a, 0);
+  IrInst *in = ins(e, op, t, d);
+  in->a = R(a);
+  in->b = Im(imm, t);
+  in->is_signed = sgn;
+  RET(e, d);
+  return done();
+}
+
+// long f(long a, long b): high half of the double-width product.
+static IrFunc *b_mulh(Obj *fn, IrOp op, IrType t, int64_t imm, bool use_imm) {
+  IrType pt[] = {t, t};
+  begin(fn, true, t, use_imm ? 1 : 2, pt);
+  IrBlock *e = nb();
+  int a = nv(t), b = nv(t), d = nv(t);
+  P(e, a, 0);
+  if (!use_imm)
+    P(e, b, 1);
+  IrInst *in = ins(e, op, t, d);
+  in->a = R(a);
+  in->b = use_imm ? Im(imm, t) : R(b);
+  RET(e, d);
+  return done();
+}
+
+// long f(long a): a logical operation with an immediate operand.
+static IrFunc *b_logic_imm(Obj *fn, IrOp op, IrType t, int64_t imm) {
+  IrType pt[] = {t};
+  begin(fn, true, t, 1, pt);
+  IrBlock *e = nb();
+  int a = nv(t), d = nv(t);
+  P(e, a, 0);
+  B(e, op, d, a, Im(imm, t));
+  RET(e, d);
+  return done();
+}
+
+// int f(long a): branch on a compared with zero, the zero given as an
+// immediate or as a vreg defined by IR_CONST 0 in the same block (cbz/cbnz).
+static IrFunc *b_cbz(Obj *fn, IrCond c, IrType t, bool imm_form) {
+  IrType pt[] = {t};
+  begin(fn, true, IRT_I32, 1, pt);
+  IrBlock *e = nb(), *tb = nb(), *fb = nb();
+  int a = nv(t), z = nv(t), one = nv(IRT_I32), zero = nv(IRT_I32);
+  P(e, a, 0);
+  K(e, z, 0);
+  if (imm_form)
+    CBR(e, c, a, Im(0, t), tb, fb);
+  else
+    CBR(e, c, a, R(z), tb, fb);
+  K(tb, one, 1);
+  RET(tb, one);
+  K(fb, zero, 0);
+  RET(fb, zero);
+  return done();
+}
+
+// void f(long *p): stores a zero constant (8 and 4 bytes) through p.
+static IrFunc *b_zstore(Obj *fn) {
+  IrType pt[] = {IRT_I64};
+  begin(fn, false, IRT_I64, 1, pt);
+  IrBlock *e = nb();
+  int p = nv(IRT_I64), z = nv(IRT_I64);
+  P(e, p, 0);
+  K(e, z, 0);
+  STORE(e, z, AV(p, 0), 8);
+  STORE(e, z, AV(p, 8), 4);
+  RET(e, -1);
+  return done();
+}
+
+// Registers every function of this section. Returns nothing; each is emitted
+// through emit() (the spill functions with manual registers).
+static void emit_index_overflow_tests(ObjFile *out) {
+  char nm[64];
+  for (int sz = 1; sz <= 8; sz *= 2)
+    for (int sg = 0; sg < (sz == 8 ? 1 : 2); sg++)
+      for (int sc = 1; sc <= 8; sc *= 2) {
+        snprintf(nm, sizeof nm, "t_ldx_%d%c_%d", sz, sg ? 's' : 'u', sc);
+        emit(out, b_ldx(mkfn(strdup(nm), true, false), sz, sg, sc, 0), false);
+      }
+  emit(out, b_ldx(mkfn("t_ldo_2s_4", true, false), 2, true, 4, 6), false);
+  emit(out, b_ldx(mkfn("t_ldo_8_8", true, false), 8, false, 8, -16), false);
+  for (int sz = 1; sz <= 8; sz *= 2)
+    for (int sc = 1; sc <= 8; sc *= 2) {
+      snprintf(nm, sizeof nm, "t_stx_%d_%d", sz, sc);
+      emit(out, b_stx(mkfn(strdup(nm), true, false), sz, sc), false);
+    }
+  emit(out, b_slot_idx(mkfn("t_slot_idx", true, false)), false);
+  emit(out, b_sym_idx(mkfn("t_sym_idx", true, false)), false);
+  emit(out, b_addr_idx(mkfn("t_addr_idx", true, false)), false);
+  emit(out, b_spill_idx(mkfn("t_spill_s8", true, false), 8), true);
+  emit(out, b_spill_idx(mkfn("t_spill_s4", true, false), 4), true);
+
+  static const IrOp ovf_ops[] = {IR_ADDO, IR_SUBO, IR_MULO};
+  static const char *ovf_names[] = {"add", "sub", "mul"};
+  for (int o = 0; o < 3; o++)
+    for (int w = 0; w < 2; w++)
+      for (int s = 0; s < 2; s++) {
+        IrType t = w ? IRT_I64 : IRT_I32;
+        snprintf(nm, sizeof nm, "t_ovf_%s_%s%s", ovf_names[o], w ? "i64" : "i32", s ? "s" : "u");
+        emit(out, b_ovf(mkfn(strdup(nm), true, false), ovf_ops[o], t, s), false);
+      }
+  struct { const char *name; IrOp op; IrType t; bool sgn; int64_t imm; } imms[] = {
+    {"t_ovfi_add_i64s_7", IR_ADDO, IRT_I64, true, 7},
+    {"t_ovfi_add_i32u_4096", IR_ADDO, IRT_I32, false, 4096},
+    {"t_ovfi_add_i64s_big", IR_ADDO, IRT_I64, true, 5000000000LL},
+    {"t_ovfi_sub_i64u_5000", IR_SUBO, IRT_I64, false, 5000},
+    {"t_ovfi_sub_i32s_neg", IR_SUBO, IRT_I32, true, -3},
+    {"t_ovfi_mul_i64s_m3", IR_MULO, IRT_I64, true, -3},
+    {"t_ovfi_mul_i32u_1000", IR_MULO, IRT_I32, false, 1000},
+  };
+  for (unsigned k = 0; k < sizeof imms / sizeof imms[0]; k++)
+    emit(out, b_ovf_imm(mkfn((char *)imms[k].name, true, false), imms[k].op, imms[k].t, imms[k].sgn,
+                        imms[k].imm), false);
+
+  for (int w = 0; w < 2; w++)
+    for (int s = 0; s < 2; s++) {
+      IrType t = w ? IRT_I64 : IRT_I32;
+      snprintf(nm, sizeof nm, "t_mulh_%s%s", w ? "i64" : "i32", s ? "s" : "u");
+      emit(out, b_mulh(mkfn(strdup(nm), true, false), s ? IR_SMULH : IR_UMULH, t, 0, false), false);
+      snprintf(nm, sizeof nm, "t_mulhi_%s%s", w ? "i64" : "i32", s ? "s" : "u");
+      int64_t imm = w ? (s ? 0x5555555555555556LL : (int64_t)0x8000000000000001ULL)
+                      : (s ? 0x55555556LL : 0x9249249LL);
+      emit(out, b_mulh(mkfn(strdup(nm), true, false), s ? IR_SMULH : IR_UMULH, t, imm, true), false);
+    }
+
+  emit(out, b_logic_imm(mkfn("t_andimm64", true, false), IR_AND, IRT_I64, 0x00FFFFFFFFFF0000LL), false);
+  emit(out, b_logic_imm(mkfn("t_xorimm64", true, false), IR_XOR, IRT_I64, (int64_t)0x8000000000000001ULL), false);
+  emit(out, b_logic_imm(mkfn("t_orimm32", true, false), IR_OR, IRT_I32, 0xFFFF0000LL), false);
+  emit(out, b_cbz(mkfn("t_cbz_eq_imm", true, false), IRC_EQ, IRT_I64, true), false);
+  emit(out, b_cbz(mkfn("t_cbz_ne_imm", true, false), IRC_NE, IRT_I64, true), false);
+  emit(out, b_cbz(mkfn("t_cbz_eq_reg", true, false), IRC_EQ, IRT_I64, false), false);
+  emit(out, b_cbz(mkfn("t_cbz_ne_reg", true, false), IRC_NE, IRT_I64, false), false);
+  emit(out, b_cbz(mkfn("t_cbz_ne_w_reg", true, false), IRC_NE, IRT_I32, false), false);
+  emit(out, b_cbz(mkfn("t_cbz_eq_w_imm", true, false), IRC_EQ, IRT_I32, true), false);
+  emit(out, b_zstore(mkfn("t_zstore", true, false)), false);
+}
+
 // --- Harness ----------------------------------------------------------------
 
 static int failures;
@@ -932,6 +1198,10 @@ int main(int argc, char **argv) {
   emit(out, b_unop(mkfn("t_bswap_i64", true, false), IR_BSWAP, IRT_I64), false);
   emit(out, b_trapguard(mkfn("t_trapguard", true, false)), false);
   emit(out, b_manual(), true);
+  X_tab = xcalloc(1, sizeof(Obj));
+  X_tab->name = "ext_gtab";
+  X_tab->ty = ty_long;
+  emit_index_overflow_tests(out);
 
   char obj_path[1024], drv[1024], prog[1024], cmd[4096];
   snprintf(obj_path, sizeof obj_path, "%s/ir_emit_arm64_test.o", out_dir);

@@ -1965,6 +1965,7 @@ static void gen_overflow(Node *n) {
 static void gen_builtin(Node *n) {
   switch (n->builtin) {
   case BI_TRAP:
+  case BI_UNREACHABLE:
     enc_ud2(code);
     return;
   case BI_CLZ:

@@ -515,8 +515,143 @@ static void check_bitops(void) {
     if (ird_trapguard(TG[i]) != TG[i] + 1) report("ird_trapguard", i, -1);
 }
 
+
+// --- High multiply (IR_SMULH / IR_UMULH) and overflow checks (IR_ADDO etc.) --
+// Edge values: INT_MIN, all-ones (-1 as unsigned), INT_MIN * -1 and the
+// values around the 2^31 / 2^32 / 3037000499.97 (sqrt(2^63)) boundaries.
+static const int32_t MH32[] = {INT32_MIN, INT32_MAX, -1, 0, 1, 2, -2, 0x12345678,
+                               0x40000000, -0x40000000, 65536, -65536};
+static const int64_t MH64[] = {INT64_MIN, INT64_MAX, -1, 0, 1, 2, -2, 0x123456789ABCDEFLL,
+                               1LL << 32, -(1LL << 32), 3037000499LL, 3037000500LL, -3037000500LL};
+#define NMH32 ((int)(sizeof(MH32) / sizeof(MH32[0])))
+#define NMH64 ((int)(sizeof(MH64) / sizeof(MH64[0])))
+
+extern int32_t ird_smulh_i32(int32_t, int32_t), ird_umulh_i32(int32_t, int32_t);
+extern int32_t ird_smulhi_i32(int32_t), ird_umulhi_i32(int32_t);
+extern int64_t ird_smulh_i64(int64_t, int64_t), ird_umulh_i64(int64_t, int64_t);
+extern int64_t ird_smulhi_i64(int64_t), ird_umulhi_i64(int64_t);
+
+static int32_t ref_smulh_i32(int32_t a, int32_t b) { return (int32_t)(((int64_t)a * (int64_t)b) >> 32); }
+static int32_t ref_umulh_i32(int32_t a, int32_t b) { return (int32_t)(((uint64_t)(uint32_t)a * (uint32_t)b) >> 32); }
+static int64_t ref_smulh_i64(int64_t a, int64_t b) { return (int64_t)(((__int128)a * b) >> 64); }
+static int64_t ref_umulh_i64(int64_t a, int64_t b) {
+  return (int64_t)(((unsigned __int128)(uint64_t)a * (uint64_t)b) >> 64);
+}
+
+static void check_mulh(void) {
+  for (int i = 0; i < NMH32; i++) {
+    for (int j = 0; j < NMH32; j++) {
+      if (ird_smulh_i32(MH32[i], MH32[j]) != ref_smulh_i32(MH32[i], MH32[j])) report("ird_smulh_i32", i, j);
+      if (ird_umulh_i32(MH32[i], MH32[j]) != ref_umulh_i32(MH32[i], MH32[j])) report("ird_umulh_i32", i, j);
+    }
+    if (ird_smulhi_i32(MH32[i]) != ref_smulh_i32(MH32[i], 5)) report("ird_smulhi_i32", i, -1);
+    if (ird_umulhi_i32(MH32[i]) != ref_umulh_i32(MH32[i], 5)) report("ird_umulhi_i32", i, -1);
+  }
+  for (int i = 0; i < NMH64; i++) {
+    for (int j = 0; j < NMH64; j++) {
+      if (ird_smulh_i64(MH64[i], MH64[j]) != ref_smulh_i64(MH64[i], MH64[j])) report("ird_smulh_i64", i, j);
+      if (ird_umulh_i64(MH64[i], MH64[j]) != ref_umulh_i64(MH64[i], MH64[j])) report("ird_umulh_i64", i, j);
+    }
+    if (ird_smulhi_i64(MH64[i]) != ref_smulh_i64(MH64[i], 5)) report("ird_smulhi_i64", i, -1);
+    if (ird_umulhi_i64(MH64[i]) != ref_umulh_i64(MH64[i], 5)) report("ird_umulhi_i64", i, -1);
+  }
+}
+
+#define OVF_PROTO(op, sn, ty, T) \
+  extern int32_t ird_##op##_##sn##_##ty(T, T); \
+  extern int32_t ird_##op##i_##sn##_##ty(T);
+OVF_PROTO(addo, s, i32, int32_t) OVF_PROTO(addo, u, i32, int32_t)
+OVF_PROTO(subo, s, i32, int32_t) OVF_PROTO(subo, u, i32, int32_t)
+OVF_PROTO(mulo, s, i32, int32_t) OVF_PROTO(mulo, u, i32, int32_t)
+OVF_PROTO(addo, s, i64, int64_t) OVF_PROTO(addo, u, i64, int64_t)
+OVF_PROTO(subo, s, i64, int64_t) OVF_PROTO(subo, u, i64, int64_t)
+OVF_PROTO(mulo, s, i64, int64_t) OVF_PROTO(mulo, u, i64, int64_t)
+
+// Each signed check uses the value bits as int, each unsigned check the same
+// bits as uint; the reference is gcc's own overflow builtin.
+#define OVF_CHECK(ty, T, UT, MH, N)                                                  \
+  static void check_ovf_##ty(void) {                                                 \
+    for (int i = 0; i < N; i++)                                                      \
+      for (int j = 0; j < N; j++) {                                                  \
+        T a = MH[i], b = MH[j], r;                                                   \
+        UT ua = (UT)a, ub = (UT)b, ur;                                               \
+        if (ird_addo_s_##ty(a, b) != __builtin_add_overflow(a, b, &r)) report("ird_addo_s_" #ty, i, j); \
+        if (ird_addo_u_##ty(a, b) != __builtin_add_overflow(ua, ub, &ur)) report("ird_addo_u_" #ty, i, j); \
+        if (ird_subo_s_##ty(a, b) != __builtin_sub_overflow(a, b, &r)) report("ird_subo_s_" #ty, i, j); \
+        if (ird_subo_u_##ty(a, b) != __builtin_sub_overflow(ua, ub, &ur)) report("ird_subo_u_" #ty, i, j); \
+        if (ird_mulo_s_##ty(a, b) != __builtin_mul_overflow(a, b, &r)) report("ird_mulo_s_" #ty, i, j); \
+        if (ird_mulo_u_##ty(a, b) != __builtin_mul_overflow(ua, ub, &ur)) report("ird_mulo_u_" #ty, i, j); \
+      }                                                                              \
+    for (int i = 0; i < N; i++) {                                                    \
+      T a = MH[i], r;                                                                \
+      UT ua = (UT)a, ur;                                                             \
+      if (ird_addoi_s_##ty(a) != __builtin_add_overflow(a, (T)5, &r)) report("ird_addoi_s_" #ty, i, -1); \
+      if (ird_addoi_u_##ty(a) != __builtin_add_overflow(ua, (UT)5, &ur)) report("ird_addoi_u_" #ty, i, -1); \
+      if (ird_suboi_s_##ty(a) != __builtin_sub_overflow(a, (T)5, &r)) report("ird_suboi_s_" #ty, i, -1); \
+      if (ird_suboi_u_##ty(a) != __builtin_sub_overflow(ua, (UT)5, &ur)) report("ird_suboi_u_" #ty, i, -1); \
+      if (ird_muloi_s_##ty(a) != __builtin_mul_overflow(a, (T)5, &r)) report("ird_muloi_s_" #ty, i, -1); \
+      if (ird_muloi_u_##ty(a) != __builtin_mul_overflow(ua, (UT)5, &ur)) report("ird_muloi_u_" #ty, i, -1); \
+    }                                                                                \
+  }
+OVF_CHECK(i32, int32_t, uint32_t, MH32, NMH32)
+OVF_CHECK(i64, int64_t, uint64_t, MH64, NMH64)
+
+// --- Indexed addresses ------------------------------------------------------
+// ibuf[32] is the base, so negative indices reach below it.
+static int64_t ibuf[64];
+static char *ibase(void) { return (char *)(ibuf + 32); }
+
+extern int64_t ird_idxld1(void *, int64_t), ird_idxld2(void *, int64_t);
+extern int64_t ird_idxld4(void *, int64_t), ird_idxld8(void *, int64_t);
+extern void ird_idxst1(void *, int64_t, int64_t), ird_idxst2(void *, int64_t, int64_t);
+extern void ird_idxst4(void *, int64_t, int64_t), ird_idxst8(void *, int64_t, int64_t);
+extern char *ird_idxaddr1(void *, int64_t), *ird_idxaddr2(void *, int64_t);
+extern char *ird_idxaddr4(void *, int64_t), *ird_idxaddr8(void *, int64_t);
+extern int64_t ird_idxspill1(void *, int64_t), ird_idxspill2(void *, int64_t);
+extern int64_t ird_idxspill4(void *, int64_t), ird_idxspill8(void *, int64_t);
+extern int64_t ird_idxslot(int64_t, int64_t);
+extern int64_t ird_idxsym(int64_t), ird_idxgot(int64_t);
+int64_t ird_garr[8] = {3, 14, 25, 36, 47, 58, 69, 80};   // ird_garr[i] = 11*i + 3
+
+static void rd64(char *p, int64_t *out) { memcpy(out, p, 8); }
+
+#define IDX_CHECK(S)                                                                  \
+  do {                                                                                \
+    for (int64_t i = -16; i <= 16; i++) {                                             \
+      int64_t want, got, v = 0x5a5a0000 + i, sp;                                      \
+      char *q = ibase() + i * S + 16;                                                 \
+      rd64(q, &want);                                                                 \
+      if (ird_idxld##S(ibase(), i) != want) report("ird_idxld" #S, (int)i, -1);       \
+      ird_idxst##S(ibase(), i, v);                                                    \
+      rd64(q, &got);                                                                  \
+      if (got != v) report("ird_idxst" #S, (int)i, -1);                               \
+      if (ird_idxaddr##S(ibase(), i) != ibase() + i * S + 8) report("ird_idxaddr" #S, (int)i, -1); \
+      rd64(ibase() + i * S + 8, &sp);                                                 \
+      if (ird_idxspill##S(ibase(), i) != sp + 10) report("ird_idxspill" #S, (int)i, -1); \
+    }                                                                                 \
+  } while (0)
+
+static void check_index(void) {
+  for (int k = 0; k < 64; k++)
+    ibuf[k] = k * 3 + 1;
+  IDX_CHECK(1);
+  IDX_CHECK(2);
+  IDX_CHECK(4);
+  IDX_CHECK(8);
+  for (int64_t i = 0; i < 8; i++) {
+    int64_t v = i * 1000 + 3;
+    if (ird_idxslot(i, v) != v) report("ird_idxslot", (int)i, -1);
+    if (ird_idxsym(i) != i * 100 + 7) report("ird_idxsym", (int)i, -1);
+    if (ird_idxgot(i) != ird_garr[i]) report("ird_idxgot", (int)i, -1);
+  }
+}
+
 int main(void) {
   check_bitops();
+  check_mulh();
+  check_ovf_i32();
+  check_ovf_i64();
+  check_index();
   CHECK_INT_OP(add, 5);
   CHECK_INT_OP(sub, 5);
   CHECK_INT_OP(mul, 5);

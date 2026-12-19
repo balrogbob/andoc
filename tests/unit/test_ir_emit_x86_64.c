@@ -171,6 +171,7 @@ static const struct { const char *name; IrOp op; } INT_BIN[] = {
   {"add", IR_ADD}, {"sub", IR_SUB}, {"mul", IR_MUL}, {"sdiv", IR_SDIV}, {"udiv", IR_UDIV},
   {"srem", IR_SREM}, {"urem", IR_UREM}, {"band", IR_AND}, {"bor", IR_OR}, {"bxor", IR_XOR},
   {"shl", IR_SHL}, {"sar", IR_SAR}, {"shr", IR_SHR},
+  {"smulh", IR_SMULH}, {"umulh", IR_UMULH},
 };
 #define NINT_BIN ((int)(sizeof(INT_BIN) / sizeof(INT_BIN[0])))
 
@@ -681,6 +682,194 @@ static void g_trapguard(ObjFile *o, const char *nm, bool manual) {
   emit_fn(o, f, manual);
 }
 
+
+// --- Overflow checks: name(a, b) -> flag (I32) of a <op> b ----------------
+static void g_ovf(ObjFile *o, const char *nm, IrOp op, IrType t, bool sg, bool imm, bool manual) {
+  IrType pt[2] = {t, t};
+  IrFunc *f = new_fn(nm, true, IRT_I32, imm ? 1 : 2, pt);
+  int pv[2];
+  IrBlock *b = entry_block(f, pv);
+  int d = nv(f, IRT_I32);
+  IrInst *in = ins(b, op, t);
+  in->has_dst = true;
+  in->dst = d;
+  in->a = V(f, pv[0]);
+  in->b = imm ? K(5, t) : V(f, pv[1]);
+  in->is_signed = sg;
+  ret_v(b, f, d);
+  emit_fn(o, f, manual);
+}
+
+// --- Indexed addresses: base + index * scale + offset (ir.h) ---------------
+// Global objects for the symbol forms. ird_sarr is local to this object
+// (RIP-relative), ird_garr is defined by the driver (GOT).
+static Obj *g_garr, *g_sarr;
+
+static void define_sarr(ObjFile *o) {
+  ObjSection *ds = obj_section(o, ".data", SEC_PROGBITS, SECF_ALLOC | SECF_WRITE, 8);
+  size_t off = ds->data.len;
+  for (int i = 0; i < 8; i++)
+    buf_u64(&ds->data, (uint64_t)(i * 100 + 7));
+  ObjSymbol *s = obj_symbol(o, "ird_sarr");
+  obj_define(s, ds, off, 64, ST_OBJECT);
+  s->bind = SB_LOCAL;
+}
+
+// (p: I64, i: I64) -> I64: load [p + i*s + 16].
+static void g_idx_ld(ObjFile *o, const char *nm, int s, bool manual) {
+  IrType pt[2] = {IRT_I64, IRT_I64};
+  IrFunc *f = new_fn(nm, true, IRT_I64, 2, pt);
+  int pv[2];
+  IrBlock *b = entry_block(f, pv);
+  int d = nv(f, IRT_I64);
+  IrInst *in = ins(b, IR_LOAD, IRT_I64);
+  in->has_dst = true;
+  in->dst = d;
+  in->addr = (IrAddr){.kind = IRA_VREG, .vreg = pv[0], .offset = 16, .has_index = true, .index = pv[1], .scale = s};
+  in->mem_size = 8;
+  ret_v(b, f, d);
+  emit_fn(o, f, manual);
+}
+
+// (p: I64, i: I64, v: I64): store v at [p + i*s + 16].
+static void g_idx_st(ObjFile *o, const char *nm, int s, bool manual) {
+  IrType pt[3] = {IRT_I64, IRT_I64, IRT_I64};
+  IrFunc *f = new_fn(nm, false, IRT_I32, 3, pt);
+  int pv[3];
+  IrBlock *b = entry_block(f, pv);
+  IrInst *in = ins(b, IR_STORE, IRT_I64);
+  in->a = V(f, pv[2]);
+  in->addr = (IrAddr){.kind = IRA_VREG, .vreg = pv[0], .offset = 16, .has_index = true, .index = pv[1], .scale = s};
+  in->mem_size = 8;
+  ret_void(b, f);
+  emit_fn(o, f, manual);
+}
+
+// (p: I64, i: I64) -> I64: p + i*s + 8 (IR_ADDR).
+static void g_idx_addr(ObjFile *o, const char *nm, int s, bool manual) {
+  IrType pt[2] = {IRT_I64, IRT_I64};
+  IrFunc *f = new_fn(nm, true, IRT_I64, 2, pt);
+  int pv[2];
+  IrBlock *b = entry_block(f, pv);
+  int d = nv(f, IRT_I64);
+  IrInst *in = ins(b, IR_ADDR, IRT_I64);
+  in->has_dst = true;
+  in->dst = d;
+  in->addr = (IrAddr){.kind = IRA_VREG, .vreg = pv[0], .offset = 8, .has_index = true, .index = pv[1], .scale = s};
+  ret_v(b, f, d);
+  emit_fn(o, f, manual);
+}
+
+// (p: I64, i: I64) -> I64: base and index both spilled. Vregs 2..5 hold
+// live constants so that the moves of p and i into vregs 6 and 7 are the
+// ones that spill in manual mode (the first six integer vregs get registers).
+static void g_idx_spill(ObjFile *o, const char *nm, int s, bool manual) {
+  IrType pt[2] = {IRT_I64, IRT_I64};
+  IrFunc *f = new_fn(nm, true, IRT_I64, 2, pt);
+  int pv[2];
+  IrBlock *b = entry_block(f, pv);
+  int dk[4];
+  for (int k = 0; k < 4; k++) {
+    dk[k] = nv(f, IRT_I64);
+    konst(b, IRT_I64, dk[k], k + 1);
+  }
+  int q = nv(f, IRT_I64), j = nv(f, IRT_I64);
+  IrInst *m = ins(b, IR_MOV, IRT_I64);
+  m->has_dst = true;
+  m->dst = q;
+  m->a = V(f, pv[0]);
+  m = ins(b, IR_MOV, IRT_I64);
+  m->has_dst = true;
+  m->dst = j;
+  m->a = V(f, pv[1]);
+  int r = nv(f, IRT_I64);
+  IrInst *in = ins(b, IR_LOAD, IRT_I64);
+  in->has_dst = true;
+  in->dst = r;
+  in->addr = (IrAddr){.kind = IRA_VREG, .vreg = q, .offset = 8, .has_index = true, .index = j, .scale = s};
+  in->mem_size = 8;
+  int acc = r;
+  for (int k = 0; k < 4; k++) {
+    int n = nv(f, IRT_I64);
+    bin(b, IR_ADD, IRT_I64, n, V(f, acc), V(f, dk[k]));
+    acc = n;
+  }
+  ret_v(b, f, acc);
+  emit_fn(o, f, manual);
+}
+
+// (i: I64, v: I64) -> I64: store v at slot + i*8 + 16 and load it back.
+static void g_idx_slot(ObjFile *o, bool manual) {
+  IrType pt[2] = {IRT_I64, IRT_I64};
+  IrFunc *f = new_fn("ird_idxslot", true, IRT_I64, 2, pt);
+  int pv[2];
+  IrBlock *b = entry_block(f, pv);
+  int sl = ir_new_slot(f, 128, 8, NULL);
+  IrInst *st = ins(b, IR_STORE, IRT_I64);
+  st->a = V(f, pv[1]);
+  st->addr = (IrAddr){.kind = IRA_SLOT, .slot = sl, .offset = 16, .has_index = true, .index = pv[0], .scale = 8};
+  st->mem_size = 8;
+  int r = nv(f, IRT_I64);
+  IrInst *ld = ins(b, IR_LOAD, IRT_I64);
+  ld->has_dst = true;
+  ld->dst = r;
+  ld->addr = (IrAddr){.kind = IRA_SLOT, .slot = sl, .offset = 16, .has_index = true, .index = pv[0], .scale = 8};
+  ld->mem_size = 8;
+  ret_v(b, f, r);
+  emit_fn(o, f, manual);
+}
+
+// (i: I64) -> I64: local symbol ird_sarr[i] (RIP-relative lea, then SIB) and
+// GOT symbol ird_garr[i] (a GOT load, then SIB).
+static void g_idx_sym(ObjFile *o, const char *nm, bool local, bool manual) {
+  IrType pt[1] = {IRT_I64};
+  IrFunc *f = new_fn(nm, true, IRT_I64, 1, pt);
+  int pv[1];
+  IrBlock *b = entry_block(f, pv);
+  int r = nv(f, IRT_I64);
+  IrInst *ld = ins(b, IR_LOAD, IRT_I64);
+  ld->has_dst = true;
+  ld->dst = r;
+  ld->addr.kind = IRA_SYM;
+  ld->addr.sym = local ? g_sarr : g_garr;
+  ld->addr.offset = 0;
+  ld->addr.has_index = true;
+  ld->addr.index = pv[0];
+  ld->addr.scale = 8;
+  ld->mem_size = 8;
+  ret_v(b, f, r);
+  emit_fn(o, f, manual);
+}
+
+static void g_index_all(ObjFile *o, bool manual) {
+  char nm[64];
+  static const int SC[4] = {1, 2, 4, 8};
+  for (int k = 0; k < 4; k++) {
+    g_idx_ld(o, NAMEF(nm, "ird_idxld%d", SC[k]), SC[k], manual);
+    g_idx_st(o, NAMEF(nm, "ird_idxst%d", SC[k]), SC[k], manual);
+    g_idx_addr(o, NAMEF(nm, "ird_idxaddr%d", SC[k]), SC[k], manual);
+    g_idx_spill(o, NAMEF(nm, "ird_idxspill%d", SC[k]), SC[k], manual);
+  }
+  g_idx_slot(o, manual);
+  g_idx_sym(o, "ird_idxsym", true, manual);
+  g_idx_sym(o, "ird_idxgot", false, manual);
+}
+
+static void g_ovf_all(ObjFile *o, bool manual) {
+  char nm[64];
+  static const struct { const char *name; IrOp op; } OV[] = {
+    {"add", IR_ADDO}, {"sub", IR_SUBO}, {"mul", IR_MULO},
+  };
+  static const IrType IT[2] = {IRT_I32, IRT_I64};
+  for (int k = 0; k < 3; k++)
+    for (int sg = 0; sg < 2; sg++)
+      for (int w = 0; w < 2; w++) {
+        const char *sn = sg ? "s" : "u";
+        g_ovf(o, NAMEF(nm, "ird_%so_%s_%s", OV[k].name, sn, tyname(IT[w])), OV[k].op, IT[w], sg, false, manual);
+        g_ovf(o, NAMEF(nm, "ird_%soi_%s_%s", OV[k].name, sn, tyname(IT[w])), OV[k].op, IT[w], sg, true, manual);
+      }
+}
+
 static void build_all(ObjFile *o, bool manual) {
   char nm[64];
   static const IrType FT[2] = {IRT_F32, IRT_F64};
@@ -804,6 +993,8 @@ static void build_all(ObjFile *o, bool manual) {
   g_relay(o, manual);
   g_live(o, manual);
   g_fconst(o, manual);
+  g_index_all(o, manual);
+  g_ovf_all(o, manual);
 }
 
 // Data object for the file-local int: defined in .data, bound locally.
@@ -833,6 +1024,12 @@ static int run_mode(const char *outdir, bool manual) {
   g_gvar->is_function = false;
   g_gvar->is_extern = true;
   define_sloc(o);
+  g_sarr = mkobj("ird_sarr", true);
+  g_sarr->is_static = true;
+  define_sarr(o);
+  g_garr = mkobj("ird_garr", false);
+  g_garr->is_function = false;
+  g_garr->is_extern = true;
   build_all(o, manual);
   elf_write_object(o, path);
 

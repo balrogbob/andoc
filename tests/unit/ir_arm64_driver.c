@@ -414,6 +414,339 @@ static void test_bitops(void) {
   check_bool("trap guard (no trap taken)", ok_tg);
 }
 
+// Indexed loads and stores. Names match emit_index_overflow_tests in
+// test_ir_emit_arm64.c: t_ldx_<size><s|u>_<scale>, t_stx_<size>_<scale>.
+typedef long (*ldx_fn)(char *, long);
+typedef void (*stx_fn)(char *, long, long);
+long t_ldx_1s_1(char *p, long i);
+long t_ldx_1s_2(char *p, long i);
+long t_ldx_1s_4(char *p, long i);
+long t_ldx_1s_8(char *p, long i);
+long t_ldx_1u_1(char *p, long i);
+long t_ldx_1u_2(char *p, long i);
+long t_ldx_1u_4(char *p, long i);
+long t_ldx_1u_8(char *p, long i);
+long t_ldx_2s_1(char *p, long i);
+long t_ldx_2s_2(char *p, long i);
+long t_ldx_2s_4(char *p, long i);
+long t_ldx_2s_8(char *p, long i);
+long t_ldx_2u_1(char *p, long i);
+long t_ldx_2u_2(char *p, long i);
+long t_ldx_2u_4(char *p, long i);
+long t_ldx_2u_8(char *p, long i);
+long t_ldx_4s_1(char *p, long i);
+long t_ldx_4s_2(char *p, long i);
+long t_ldx_4s_4(char *p, long i);
+long t_ldx_4s_8(char *p, long i);
+long t_ldx_4u_1(char *p, long i);
+long t_ldx_4u_2(char *p, long i);
+long t_ldx_4u_4(char *p, long i);
+long t_ldx_4u_8(char *p, long i);
+long t_ldx_8u_1(char *p, long i);
+long t_ldx_8u_2(char *p, long i);
+long t_ldx_8u_4(char *p, long i);
+long t_ldx_8u_8(char *p, long i);
+long t_ldo_2s_4(char *p, long i);
+long t_ldo_8_8(char *p, long i);
+void t_stx_1_1(char *p, long i, long v);
+void t_stx_1_2(char *p, long i, long v);
+void t_stx_1_4(char *p, long i, long v);
+void t_stx_1_8(char *p, long i, long v);
+void t_stx_2_1(char *p, long i, long v);
+void t_stx_2_2(char *p, long i, long v);
+void t_stx_2_4(char *p, long i, long v);
+void t_stx_2_8(char *p, long i, long v);
+void t_stx_4_1(char *p, long i, long v);
+void t_stx_4_2(char *p, long i, long v);
+void t_stx_4_4(char *p, long i, long v);
+void t_stx_4_8(char *p, long i, long v);
+void t_stx_8_1(char *p, long i, long v);
+void t_stx_8_2(char *p, long i, long v);
+void t_stx_8_4(char *p, long i, long v);
+void t_stx_8_8(char *p, long i, long v);
+static const struct { const char *name; ldx_fn f; int size; bool sgn; int scale; int off; } LDX[] = {
+  {"t_ldx_1s_1", t_ldx_1s_1, 1, true, 1, 0},
+  {"t_ldx_1s_2", t_ldx_1s_2, 1, true, 2, 0},
+  {"t_ldx_1s_4", t_ldx_1s_4, 1, true, 4, 0},
+  {"t_ldx_1s_8", t_ldx_1s_8, 1, true, 8, 0},
+  {"t_ldx_1u_1", t_ldx_1u_1, 1, false, 1, 0},
+  {"t_ldx_1u_2", t_ldx_1u_2, 1, false, 2, 0},
+  {"t_ldx_1u_4", t_ldx_1u_4, 1, false, 4, 0},
+  {"t_ldx_1u_8", t_ldx_1u_8, 1, false, 8, 0},
+  {"t_ldx_2s_1", t_ldx_2s_1, 2, true, 1, 0},
+  {"t_ldx_2s_2", t_ldx_2s_2, 2, true, 2, 0},
+  {"t_ldx_2s_4", t_ldx_2s_4, 2, true, 4, 0},
+  {"t_ldx_2s_8", t_ldx_2s_8, 2, true, 8, 0},
+  {"t_ldx_2u_1", t_ldx_2u_1, 2, false, 1, 0},
+  {"t_ldx_2u_2", t_ldx_2u_2, 2, false, 2, 0},
+  {"t_ldx_2u_4", t_ldx_2u_4, 2, false, 4, 0},
+  {"t_ldx_2u_8", t_ldx_2u_8, 2, false, 8, 0},
+  {"t_ldx_4s_1", t_ldx_4s_1, 4, true, 1, 0},
+  {"t_ldx_4s_2", t_ldx_4s_2, 4, true, 2, 0},
+  {"t_ldx_4s_4", t_ldx_4s_4, 4, true, 4, 0},
+  {"t_ldx_4s_8", t_ldx_4s_8, 4, true, 8, 0},
+  {"t_ldx_4u_1", t_ldx_4u_1, 4, false, 1, 0},
+  {"t_ldx_4u_2", t_ldx_4u_2, 4, false, 2, 0},
+  {"t_ldx_4u_4", t_ldx_4u_4, 4, false, 4, 0},
+  {"t_ldx_4u_8", t_ldx_4u_8, 4, false, 8, 0},
+  {"t_ldx_8u_1", t_ldx_8u_1, 8, false, 1, 0},
+  {"t_ldx_8u_2", t_ldx_8u_2, 8, false, 2, 0},
+  {"t_ldx_8u_4", t_ldx_8u_4, 8, false, 4, 0},
+  {"t_ldx_8u_8", t_ldx_8u_8, 8, false, 8, 0},
+  {"t_ldo_2s_4", t_ldo_2s_4, 2, true, 4, 6},
+  {"t_ldo_8_8", t_ldo_8_8, 8, false, 8, -16},
+};
+static const struct { const char *name; stx_fn f; int size; int scale; } STX[] = {
+  {"t_stx_1_1", t_stx_1_1, 1, 1},
+  {"t_stx_1_2", t_stx_1_2, 1, 2},
+  {"t_stx_1_4", t_stx_1_4, 1, 4},
+  {"t_stx_1_8", t_stx_1_8, 1, 8},
+  {"t_stx_2_1", t_stx_2_1, 2, 1},
+  {"t_stx_2_2", t_stx_2_2, 2, 2},
+  {"t_stx_2_4", t_stx_2_4, 2, 4},
+  {"t_stx_2_8", t_stx_2_8, 2, 8},
+  {"t_stx_4_1", t_stx_4_1, 4, 1},
+  {"t_stx_4_2", t_stx_4_2, 4, 2},
+  {"t_stx_4_4", t_stx_4_4, 4, 4},
+  {"t_stx_4_8", t_stx_4_8, 4, 8},
+  {"t_stx_8_1", t_stx_8_1, 8, 1},
+  {"t_stx_8_2", t_stx_8_2, 8, 2},
+  {"t_stx_8_4", t_stx_8_4, 8, 4},
+  {"t_stx_8_8", t_stx_8_8, 8, 8},
+};
+int t_slot_idx(long i, long v);
+int t_sym_idx(long i, long v);
+long t_addr_idx(long i, long v);
+long t_spill_s8(char *p, long i);
+long t_spill_s4(char *p, long i);
+int t_ovf_add_i32u(long a, long b);
+int t_ovf_add_i32s(long a, long b);
+int t_ovf_add_i64u(long a, long b);
+int t_ovf_add_i64s(long a, long b);
+int t_ovf_sub_i32u(long a, long b);
+int t_ovf_sub_i32s(long a, long b);
+int t_ovf_sub_i64u(long a, long b);
+int t_ovf_sub_i64s(long a, long b);
+int t_ovf_mul_i32u(long a, long b);
+int t_ovf_mul_i32s(long a, long b);
+int t_ovf_mul_i64u(long a, long b);
+int t_ovf_mul_i64s(long a, long b);
+int t_ovfi_add_i64s_7(long a);
+int t_ovfi_add_i32u_4096(long a);
+int t_ovfi_add_i64s_big(long a);
+int t_ovfi_sub_i64u_5000(long a);
+int t_ovfi_sub_i32s_neg(long a);
+int t_ovfi_mul_i64s_m3(long a);
+int t_ovfi_mul_i32u_1000(long a);
+int t_mulh_i32u(long a, long b);
+int t_mulh_i32s(long a, long b);
+long t_mulh_i64u(long a, long b);
+long t_mulh_i64s(long a, long b);
+int t_mulhi_i32u(long a);
+int t_mulhi_i32s(long a);
+long t_mulhi_i64u(long a);
+long t_mulhi_i64s(long a);
+long t_andimm64(long a);
+long t_xorimm64(long a);
+int t_orimm32(long a);
+int t_cbz_eq_imm(long a);
+int t_cbz_ne_imm(long a);
+int t_cbz_eq_reg(long a);
+int t_cbz_ne_reg(long a);
+int t_cbz_ne_w_reg(long a);
+int t_cbz_eq_w_imm(long a);
+void t_zstore(long *p);
+extern long ext_gtab[8];
+long ext_gtab[8];
+
+// Edge values for pairs of operands (I32 functions read the low 32 bits).
+static const long EDGE[] = {0, 1, -1, 2, -2, 7, -7, 3, 0x12345678L, INT32_MIN, INT32_MAX,
+                            0xFFFFFFFFL, 0x100000001L, -0x100000001L, INT64_MIN, INT64_MAX,
+                            (long)0x8000000000000000UL + 1};
+#define NEDGE ((int)(sizeof EDGE / sizeof EDGE[0]))
+
+static long ref_load(const char *addr, int size, bool sgn) {
+  if (size == 1) { uint8_t u; memcpy(&u, addr, 1); return sgn ? (long)(int8_t)u : (long)u; }
+  if (size == 2) { uint16_t u; memcpy(&u, addr, 2); return sgn ? (long)(int16_t)u : (long)u; }
+  if (size == 4) { uint32_t u; memcpy(&u, addr, 4); return sgn ? (long)(int32_t)u : (long)u; }
+  long x; memcpy(&x, addr, 8); return x;
+}
+
+static void test_indexed(void) {
+  static long lb[64];
+  char *base = (char *)lb + 128;
+  static const long IDX[] = {-4, -1, 0, 1, 3, 4};
+  for (unsigned k = 0; k < sizeof LDX / sizeof LDX[0]; k++)
+    for (unsigned j = 0; j < sizeof IDX / sizeof IDX[0]; j++) {
+      char name[80];
+      snprintf(name, sizeof name, "%s[%ld]", LDX[k].name, IDX[j]);
+      for (int q = 0; q < 256; q++)
+        ((char *)lb)[q] = (char)(q * 37 + 11);
+      long want = ref_load(base + LDX[k].off + IDX[j] * LDX[k].scale, LDX[k].size, LDX[k].sgn);
+      check_l(name, LDX[k].f(base, IDX[j]), want);
+    }
+  for (unsigned k = 0; k < sizeof STX / sizeof STX[0]; k++)
+    for (unsigned j = 0; j < sizeof IDX / sizeof IDX[0]; j++) {
+      char name[80];
+      long v = 0x1122334455667788L + (long)j * 0x0101010101010101L;
+      snprintf(name, sizeof name, "%s[%ld]", STX[k].name, IDX[j]);
+      memset(lb, 0, sizeof lb);
+      STX[k].f(base, IDX[j], v);
+      unsigned long got = 0, mask = STX[k].size == 8 ? ~0UL : ((1UL << (8 * STX[k].size)) - 1);
+      memcpy(&got, base + IDX[j] * STX[k].scale, STX[k].size);
+      check_l(name, (long)got, (long)(v & (long)mask));
+    }
+  for (long i = 0; i < 8; i++) {
+    char name[80];
+    snprintf(name, sizeof name, "slot index [%ld]", i);
+    check_l(name, t_slot_idx(i, 1000 + i), 1000 + i);
+    snprintf(name, sizeof name, "global index [%ld]", i);
+    ext_gtab[i] = -1;
+    check_l(name, t_sym_idx(i, 77 * i + 5), 77 * i + 5);
+    check_l("global index stored", ext_gtab[i], 77 * i + 5);
+  }
+  for (long i = 0; i < 16; i++) {
+    char name[80];
+    snprintf(name, sizeof name, "address with index [%ld]", i);
+    check_l(name, t_addr_idx(i, 0x7000 + i), (long)(int32_t)(0x7000 + i));
+  }
+  static long lp[32];
+  char *p = (char *)lp + 128;
+  for (int q = 0; q < 256; q++)
+    ((char *)lp)[q] = (char)(q * 13 + 3);
+  for (long i = -4; i <= 4; i++) {
+    char name[80];
+    snprintf(name, sizeof name, "spilled base and index, scale 8 [%ld]", i);
+    check_l(name, t_spill_s8(p, i), ref_load(p + 8 * i, 8, false));
+    snprintf(name, sizeof name, "spilled base and index, scale 4 [%ld]", i);
+    check_l(name, t_spill_s4(p, i), ref_load(p + 4 * i, 8, false));
+  }
+}
+
+static int ovf_ref(int op, bool w64, bool sgn, long a, long b) {
+  int r = 0;
+  if (!w64) {
+    if (sgn) {
+      int32_t x = (int32_t)a, y = (int32_t)b, z;
+      r = op == 0 ? __builtin_add_overflow(x, y, &z) : op == 1 ? __builtin_sub_overflow(x, y, &z)
+                                                              : __builtin_mul_overflow(x, y, &z);
+    } else {
+      uint32_t x = (uint32_t)a, y = (uint32_t)b, z;
+      r = op == 0 ? __builtin_add_overflow(x, y, &z) : op == 1 ? __builtin_sub_overflow(x, y, &z)
+                                                              : __builtin_mul_overflow(x, y, &z);
+    }
+  } else if (sgn) {
+    int64_t x = a, y = b, z;
+    r = op == 0 ? __builtin_add_overflow(x, y, &z) : op == 1 ? __builtin_sub_overflow(x, y, &z)
+                                                            : __builtin_mul_overflow(x, y, &z);
+  } else {
+    uint64_t x = a, y = b, z;
+    r = op == 0 ? __builtin_add_overflow(x, y, &z) : op == 1 ? __builtin_sub_overflow(x, y, &z)
+                                                            : __builtin_mul_overflow(x, y, &z);
+  }
+  return r;
+}
+
+static void test_overflow(void) {
+  typedef int (*ovf2)(long, long);
+  static const struct { const char *name; ovf2 f; int op; bool w64, sgn; } T[] = {
+    {"addo i32 u", t_ovf_add_i32u, 0, false, false}, {"addo i32 s", t_ovf_add_i32s, 0, false, true},
+    {"addo i64 u", t_ovf_add_i64u, 0, true, false},  {"addo i64 s", t_ovf_add_i64s, 0, true, true},
+    {"subo i32 u", t_ovf_sub_i32u, 1, false, false}, {"subo i32 s", t_ovf_sub_i32s, 1, false, true},
+    {"subo i64 u", t_ovf_sub_i64u, 1, true, false},  {"subo i64 s", t_ovf_sub_i64s, 1, true, true},
+    {"mulo i32 u", t_ovf_mul_i32u, 2, false, false}, {"mulo i32 s", t_ovf_mul_i32s, 2, false, true},
+    {"mulo i64 u", t_ovf_mul_i64u, 2, true, false},  {"mulo i64 s", t_ovf_mul_i64s, 2, true, true},
+  };
+  for (unsigned k = 0; k < sizeof T / sizeof T[0]; k++) {
+    int bad = 0;
+    for (int a = 0; a < NEDGE; a++)
+      for (int b = 0; b < NEDGE; b++)
+        if (T[k].f(EDGE[a], EDGE[b]) != ovf_ref(T[k].op, T[k].w64, T[k].sgn, EDGE[a], EDGE[b]))
+          bad++;
+    char name[80];
+    snprintf(name, sizeof name, "overflow %s (%d pairs)", T[k].name, NEDGE * NEDGE);
+    check_bool(name, bad == 0);
+  }
+  static const struct { const char *name; int (*f)(long); int op; bool w64, sgn; long imm; } I[] = {
+    {"addo imm i64 s 7", t_ovfi_add_i64s_7, 0, true, true, 7},
+    {"addo imm i32 u 4096", t_ovfi_add_i32u_4096, 0, false, false, 4096},
+    {"addo imm i64 s big", t_ovfi_add_i64s_big, 0, true, true, 5000000000L},
+    {"subo imm i64 u 5000", t_ovfi_sub_i64u_5000, 1, true, false, 5000},
+    {"subo imm i32 s -3", t_ovfi_sub_i32s_neg, 1, false, true, -3},
+    {"mulo imm i64 s -3", t_ovfi_mul_i64s_m3, 2, true, true, -3},
+    {"mulo imm i32 u 1000", t_ovfi_mul_i32u_1000, 2, false, false, 1000},
+  };
+  for (unsigned k = 0; k < sizeof I / sizeof I[0]; k++) {
+    int bad = 0;
+    for (int a = 0; a < NEDGE; a++)
+      if (I[k].f(EDGE[a]) != ovf_ref(I[k].op, I[k].w64, I[k].sgn, EDGE[a], I[k].imm))
+        bad++;
+    check_bool(I[k].name, bad == 0);
+  }
+}
+
+static long ref_mulh(bool sgn, bool w64, long a, long b) {
+  if (!w64) {
+    if (sgn)
+      return (int32_t)(((int64_t)(int32_t)a * (int32_t)b) >> 32);
+    return (long)(int32_t)(uint32_t)(((uint64_t)(uint32_t)a * (uint32_t)b) >> 32);
+  }
+  if (sgn)
+    return (long)(int64_t)(((__int128)a * (__int128)b) >> 64);
+  return (long)(uint64_t)(((unsigned __int128)(uint64_t)a * (uint64_t)b) >> 64);
+}
+
+static void test_mulh(void) {
+  static const long EX[] = {0, 1, -1, 2, 0x55555556L, INT32_MIN, INT32_MAX, 0xFFFFFFFFL,
+                            INT64_MIN, INT64_MAX, (long)0x8000000000000001UL, (long)~0UL,
+                            0x5555555555555556L, 0x12345678L, -0x100000001L};
+  int n = (int)(sizeof EX / sizeof EX[0]);
+  int bad[4] = {0, 0, 0, 0};
+  for (int a = 0; a < n; a++)
+    for (int b = 0; b < n; b++) {
+      if ((long)t_mulh_i32u(EX[a], EX[b]) != ref_mulh(false, false, EX[a], EX[b])) bad[0]++;
+      if ((long)t_mulh_i32s(EX[a], EX[b]) != ref_mulh(true, false, EX[a], EX[b])) bad[1]++;
+      if (t_mulh_i64u(EX[a], EX[b]) != ref_mulh(false, true, EX[a], EX[b])) bad[2]++;
+      if (t_mulh_i64s(EX[a], EX[b]) != ref_mulh(true, true, EX[a], EX[b])) bad[3]++;
+    }
+  check_bool("mulh i32 u (reg)", bad[0] == 0);
+  check_bool("mulh i32 s (reg)", bad[1] == 0);
+  check_bool("mulh i64 u (reg)", bad[2] == 0);
+  check_bool("mulh i64 s (reg)", bad[3] == 0);
+  bad[0] = bad[1] = bad[2] = bad[3] = 0;
+  for (int a = 0; a < n; a++) {
+    if ((long)t_mulhi_i32u(EX[a]) != ref_mulh(false, false, EX[a], 0x9249249L)) bad[0]++;
+    if ((long)t_mulhi_i32s(EX[a]) != ref_mulh(true, false, EX[a], 0x55555556L)) bad[1]++;
+    if (t_mulhi_i64u(EX[a]) != ref_mulh(false, true, EX[a], (long)0x8000000000000001UL)) bad[2]++;
+    if (t_mulhi_i64s(EX[a]) != ref_mulh(true, true, EX[a], 0x5555555555555556L)) bad[3]++;
+  }
+  check_bool("mulh imm i32 u", bad[0] == 0);
+  check_bool("mulh imm i32 s", bad[1] == 0);
+  check_bool("mulh imm i64 u", bad[2] == 0);
+  check_bool("mulh imm i64 s", bad[3] == 0);
+}
+
+static void test_logic_zero(void) {
+  check_l("and imm i64", t_andimm64(0x1234FFFF56789ABCL), 0x1234FFFF56789ABCL & 0x00FFFFFFFFFF0000L);
+  check_l("xor imm i64", t_xorimm64(0x1234L), 0x1234L ^ (long)0x8000000000000001UL);
+  check_l("or imm i32", (long)t_orimm32(0x12345678L), (long)((int32_t)0x12345678 | (int32_t)0xFFFF0000u));
+  long vals[] = {0, 1, -1, 0x100000000L, 0x80000000L};
+  for (int k = 0; k < 5; k++) {
+    long v = vals[k];
+    check_l("cbz eq imm", t_cbz_eq_imm(v), v == 0);
+    check_l("cbz ne imm", t_cbz_ne_imm(v), v != 0);
+    check_l("cbz eq reg", t_cbz_eq_reg(v), v == 0);
+    check_l("cbz ne reg", t_cbz_ne_reg(v), v != 0);
+    check_l("cbz ne w reg", t_cbz_ne_w_reg(v), (int32_t)v != 0);
+    check_l("cbz eq w imm", t_cbz_eq_w_imm(v), (int32_t)v == 0);
+  }
+  long buf[2] = {-1, -1};
+  t_zstore(buf);
+  check_l("store zero 8 bytes", buf[0], 0);
+  check_l("store zero 4 bytes", buf[1], (long)0xFFFFFFFF00000000UL);
+}
+
+
 int main(void) {
   test_bitops();
   test_scalars();
@@ -421,6 +754,10 @@ int main(void) {
   test_memory();
   test_arith();
   test_control();
+  test_indexed();
+  test_overflow();
+  test_mulh();
+  test_logic_zero();
   printf("%s: %d failed\n", fails ? "FAILED" : "passed", fails);
   return fails ? 1 : 0;
 }

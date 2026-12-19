@@ -421,7 +421,320 @@ int main(void) {
 }
 EOF_OPT
 
-progs="s1 s2 s3 s4 s5"
+cat > "$dir/s6.c" <<'EOF_OPT'
+#include <stdio.h>
+#include <stdint.h>
+#include <limits.h>
+
+#define N 7
+static double ma[N][N], mb[N][N], mc[N][N];
+
+static void matmul(void) {
+  for (int i = 0; i < N; i++)
+    for (int j = 0; j < N; j++) {
+      double s = 0.0;
+      for (int k = 0; k < N; k++)
+        s += ma[i][k] * mb[k][j];
+      mc[i][j] = s;
+    }
+}
+
+static int reassigned(int n) {
+  int base = 3, acc = 0;
+  for (int i = 0; i < n; i++) {
+    acc += base * i;
+    if (i % 4 == 3) base += 2;
+  }
+  return acc + base;
+}
+
+static int guarded_div(int n, int d) {
+  int r = 0;
+  for (int i = 0; i < n; i++) {
+    if (d != 0) r += 100 / d + i;
+    else r -= i;
+  }
+  return r;
+}
+
+static int tab[64];
+static long ltab[64];
+static unsigned char ctab[64];
+static short stab[64];
+
+static int int_index(int n) {
+  int s = 0;
+  for (int i = -10; i < n; i++) {
+    tab[i + 16] = i * 3;
+    s += tab[i + 16];
+  }
+  return s;
+}
+
+static long long long_index(long n) {
+  long long s = 0;
+  for (long i = 0; i < n; i++) {
+    ltab[i] = i * i;
+    s += ltab[i] - ltab[n - 1 - i];
+  }
+  return s;
+}
+
+static unsigned unsigned_index(unsigned n) {
+  unsigned s = 0;
+  for (unsigned i = 0; i < n; i++) {
+    ctab[i & 63] = (unsigned char)(i * 7);
+    s += ctab[i & 63] + stab[(i * 5) & 63];
+    stab[(i * 5) & 63] = (short)s;
+  }
+  return s;
+}
+
+static int char_index(int n) {
+  int s = 0;
+  for (int i = 0; i < n; i++) {
+    char c = (char)(i - 5);
+    s += tab[(int)(c & 63)];
+    tab[(int)(c & 63)] += i;
+  }
+  return s;
+}
+
+struct soa { int xs[16]; double ys[16]; int n; };
+static struct soa S;
+
+static double soa_sum(int rows) {
+  double t = 0;
+  for (int r = 0; r < rows; r++)
+    for (int c = 0; c < 4; c++) {
+      S.xs[(r * 4 + c) & 15] += r * c;
+      S.ys[(r + c) & 15] += S.xs[(r * 4 + c) & 15] * 0.5;
+      t += S.ys[(r + c) & 15];
+    }
+  return t;
+}
+
+static int grid[5][6];
+
+static int grid_walk(void) {
+  int s = 0;
+  for (int i = 0; i < 5; i++)
+    for (int j = 0; j < 6; j++) {
+      grid[i][j] = i * 10 + j;
+      s += grid[(i + 1) % 5][j] - grid[i][(j + 5) % 6];
+    }
+  return s;
+}
+
+static int pointer_walk(int *p, int n) {
+  int s = 0;
+  int *q = p + 2;
+  for (int i = 0; i < n; i++) {
+    s += q[i & 3] + p[i];
+    q = p + (i & 1);
+  }
+  return s + (int)(q - p);
+}
+
+static void ovf(int a, int b) {
+  int r;
+  long lr;
+  printf("%d ", __builtin_add_overflow(INT_MAX, 1, &r));
+  printf("%d ", __builtin_sub_overflow(INT_MIN, 1, &r));
+  printf("%d ", __builtin_mul_overflow(46341, 46341, &r));
+  printf("%d ", __builtin_mul_overflow(46340, 46340, &r));
+  printf("%d ", __builtin_add_overflow(a, b, &r));
+  printf("%d ", __builtin_mul_overflow(a, b, &lr));
+  int o = __builtin_sub_overflow(a, b, &r);
+  printf("%d\n", o + r);
+}
+
+int main(void) {
+  for (int i = 0; i < N; i++)
+    for (int j = 0; j < N; j++) {
+      ma[i][j] = i + 0.5 * j;
+      mb[i][j] = (i * j) % 5 - 1.25;
+    }
+  matmul();
+  double tr = 0;
+  for (int i = 0; i < N; i++) tr += mc[i][i];
+  printf("trace %.3f\n", tr);
+  printf("reassigned %d\n", reassigned(20));
+  printf("guarded %d %d\n", guarded_div(10, 0), guarded_div(10, 7));
+  printf("int_index %d\n", int_index(20));
+  printf("long_index %lld\n", long_index(30));
+  printf("unsigned_index %u\n", unsigned_index(50));
+  printf("char_index %d\n", char_index(12));
+  printf("soa %.3f\n", soa_sum(6));
+  printf("grid %d\n", grid_walk());
+  int arr[8] = {1, 2, 3, 4, 5, 6, 7, 8};
+  printf("ptr %d\n", pointer_walk(arr, 8));
+  ovf(7, -3);
+  ovf(INT_MAX, 2);
+  return 0;
+}
+EOF_OPT
+
+cat > "$dir/s7.c" <<'EOF_OPT'
+#include <stdio.h>
+#include <stdint.h>
+static uint64_t rs = 88172645463325252ull;
+static uint64_t nx(void) { rs ^= rs << 13; rs ^= rs >> 7; rs ^= rs << 17; return rs; }
+static int sd0(int n) { return n / (3); } static int sr0(int n) { return n % (3); }
+static unsigned ud0(unsigned n) { return n / 3u; } static unsigned ur0(unsigned n) { return n % 3u; }
+static int sd1(int n) { return n / (5); } static int sr1(int n) { return n % (5); }
+static unsigned ud1(unsigned n) { return n / 5u; } static unsigned ur1(unsigned n) { return n % 5u; }
+static int sd2(int n) { return n / (6); } static int sr2(int n) { return n % (6); }
+static unsigned ud2(unsigned n) { return n / 6u; } static unsigned ur2(unsigned n) { return n % 6u; }
+static int sd3(int n) { return n / (7); } static int sr3(int n) { return n % (7); }
+static unsigned ud3(unsigned n) { return n / 7u; } static unsigned ur3(unsigned n) { return n % 7u; }
+static int sd4(int n) { return n / (9); } static int sr4(int n) { return n % (9); }
+static unsigned ud4(unsigned n) { return n / 9u; } static unsigned ur4(unsigned n) { return n % 9u; }
+static int sd5(int n) { return n / (10); } static int sr5(int n) { return n % (10); }
+static unsigned ud5(unsigned n) { return n / 10u; } static unsigned ur5(unsigned n) { return n % 10u; }
+static int sd6(int n) { return n / (12); } static int sr6(int n) { return n % (12); }
+static unsigned ud6(unsigned n) { return n / 12u; } static unsigned ur6(unsigned n) { return n % 12u; }
+static int sd7(int n) { return n / (25); } static int sr7(int n) { return n % (25); }
+static unsigned ud7(unsigned n) { return n / 25u; } static unsigned ur7(unsigned n) { return n % 25u; }
+static int sd8(int n) { return n / (100); } static int sr8(int n) { return n % (100); }
+static unsigned ud8(unsigned n) { return n / 100u; } static unsigned ur8(unsigned n) { return n % 100u; }
+static int sd9(int n) { return n / (125); } static int sr9(int n) { return n % (125); }
+static unsigned ud9(unsigned n) { return n / 125u; } static unsigned ur9(unsigned n) { return n % 125u; }
+static int sd10(int n) { return n / (641); } static int sr10(int n) { return n % (641); }
+static unsigned ud10(unsigned n) { return n / 641u; } static unsigned ur10(unsigned n) { return n % 641u; }
+static int sd11(int n) { return n / (1000); } static int sr11(int n) { return n % (1000); }
+static unsigned ud11(unsigned n) { return n / 1000u; } static unsigned ur11(unsigned n) { return n % 1000u; }
+static int sd12(int n) { return n / (7919); } static int sr12(int n) { return n % (7919); }
+static unsigned ud12(unsigned n) { return n / 7919u; } static unsigned ur12(unsigned n) { return n % 7919u; }
+static int sd13(int n) { return n / (65537); } static int sr13(int n) { return n % (65537); }
+static unsigned ud13(unsigned n) { return n / 65537u; } static unsigned ur13(unsigned n) { return n % 65537u; }
+static int sd14(int n) { return n / (1000000007); } static int sr14(int n) { return n % (1000000007); }
+static unsigned ud14(unsigned n) { return n / 1000000007u; } static unsigned ur14(unsigned n) { return n % 1000000007u; }
+static int sd15(int n) { return n / (2147483647); } static int sr15(int n) { return n % (2147483647); }
+static unsigned ud15(unsigned n) { return n / 2147483647u; } static unsigned ur15(unsigned n) { return n % 2147483647u; }
+static int sd16(int n) { return n / (-2); } static int sr16(int n) { return n % (-2); }
+static unsigned ud16(unsigned n) { return n / -2u; } static unsigned ur16(unsigned n) { return n % -2u; }
+static int sd17(int n) { return n / (-3); } static int sr17(int n) { return n % (-3); }
+static unsigned ud17(unsigned n) { return n / -3u; } static unsigned ur17(unsigned n) { return n % -3u; }
+static int sd18(int n) { return n / (-5); } static int sr18(int n) { return n % (-5); }
+static unsigned ud18(unsigned n) { return n / -5u; } static unsigned ur18(unsigned n) { return n % -5u; }
+static int sd19(int n) { return n / (-7); } static int sr19(int n) { return n % (-7); }
+static unsigned ud19(unsigned n) { return n / -7u; } static unsigned ur19(unsigned n) { return n % -7u; }
+static int sd20(int n) { return n / (-100); } static int sr20(int n) { return n % (-100); }
+static unsigned ud20(unsigned n) { return n / -100u; } static unsigned ur20(unsigned n) { return n % -100u; }
+static int sd21(int n) { return n / (-7919); } static int sr21(int n) { return n % (-7919); }
+static unsigned ud21(unsigned n) { return n / -7919u; } static unsigned ur21(unsigned n) { return n % -7919u; }
+static int sd22(int n) { return n / (-2147483647); } static int sr22(int n) { return n % (-2147483647); }
+static unsigned ud22(unsigned n) { return n / -2147483647u; } static unsigned ur22(unsigned n) { return n % -2147483647u; }
+static int sd23(int n) { return n / (-2147483648); } static int sr23(int n) { return n % (-2147483648); }
+static unsigned ud23(unsigned n) { return n / -2147483648u; } static unsigned ur23(unsigned n) { return n % -2147483648u; }
+static int sd24(int n) { return n / (4); } static int sr24(int n) { return n % (4); }
+static unsigned ud24(unsigned n) { return n / 4u; } static unsigned ur24(unsigned n) { return n % 4u; }
+static int sd25(int n) { return n / (8); } static int sr25(int n) { return n % (8); }
+static unsigned ud25(unsigned n) { return n / 8u; } static unsigned ur25(unsigned n) { return n % 8u; }
+static int sd26(int n) { return n / (1024); } static int sr26(int n) { return n % (1024); }
+static unsigned ud26(unsigned n) { return n / 1024u; } static unsigned ur26(unsigned n) { return n % 1024u; }
+static int sd27(int n) { return n / (1073741825); } static int sr27(int n) { return n % (1073741825); }
+static unsigned ud27(unsigned n) { return n / 1073741825u; } static unsigned ur27(unsigned n) { return n % 1073741825u; }
+static int sd28(int n) { return n / (1073741823); } static int sr28(int n) { return n % (1073741823); }
+static unsigned ud28(unsigned n) { return n / 1073741823u; } static unsigned ur28(unsigned n) { return n % 1073741823u; }
+static long long sdl0(long long n) { return n / (3LL); } static long long srl0(long long n) { return n % (3LL); }
+static long long sdl1(long long n) { return n / (5LL); } static long long srl1(long long n) { return n % (5LL); }
+static long long sdl2(long long n) { return n / (6LL); } static long long srl2(long long n) { return n % (6LL); }
+static long long sdl3(long long n) { return n / (7LL); } static long long srl3(long long n) { return n % (7LL); }
+static long long sdl4(long long n) { return n / (9LL); } static long long srl4(long long n) { return n % (9LL); }
+static long long sdl5(long long n) { return n / (10LL); } static long long srl5(long long n) { return n % (10LL); }
+static long long sdl6(long long n) { return n / (12LL); } static long long srl6(long long n) { return n % (12LL); }
+static long long sdl7(long long n) { return n / (25LL); } static long long srl7(long long n) { return n % (25LL); }
+static long long sdl8(long long n) { return n / (100LL); } static long long srl8(long long n) { return n % (100LL); }
+static long long sdl9(long long n) { return n / (1000000007LL); } static long long srl9(long long n) { return n % (1000000007LL); }
+static long long sdl10(long long n) { return n / (4294967297LL); } static long long srl10(long long n) { return n % (4294967297LL); }
+static long long sdl11(long long n) { return n / (9223372036854775807LL); } static long long srl11(long long n) { return n % (9223372036854775807LL); }
+static long long sdl12(long long n) { return n / (-3LL); } static long long srl12(long long n) { return n % (-3LL); }
+static long long sdl13(long long n) { return n / (-7LL); } static long long srl13(long long n) { return n % (-7LL); }
+static long long sdl14(long long n) { return n / (-100LL); } static long long srl14(long long n) { return n % (-100LL); }
+static long long sdl15(long long n) { return n / (-9223372036854775807LL); } static long long srl15(long long n) { return n % (-9223372036854775807LL); }
+static long long sdl16(long long n) { return n / (-9223372036854775807LL-1LL); } static long long srl16(long long n) { return n % (-9223372036854775807LL-1LL); }
+static long long sdl17(long long n) { return n / (6700417LL); } static long long srl17(long long n) { return n % (6700417LL); }
+static long long sdl18(long long n) { return n / (281474976710657LL); } static long long srl18(long long n) { return n % (281474976710657LL); }
+static long long sdl19(long long n) { return n / (1099511627776LL); } static long long srl19(long long n) { return n % (1099511627776LL); }
+static unsigned long long udl0(unsigned long long n) { return n / 3ull; } static unsigned long long url0(unsigned long long n) { return n % 3ull; }
+static unsigned long long udl1(unsigned long long n) { return n / 5ull; } static unsigned long long url1(unsigned long long n) { return n % 5ull; }
+static unsigned long long udl2(unsigned long long n) { return n / 7ull; } static unsigned long long url2(unsigned long long n) { return n % 7ull; }
+static unsigned long long udl3(unsigned long long n) { return n / 10ull; } static unsigned long long url3(unsigned long long n) { return n % 10ull; }
+static unsigned long long udl4(unsigned long long n) { return n / 100ull; } static unsigned long long url4(unsigned long long n) { return n % 100ull; }
+static unsigned long long udl5(unsigned long long n) { return n / 1000000007ull; } static unsigned long long url5(unsigned long long n) { return n % 1000000007ull; }
+static unsigned long long udl6(unsigned long long n) { return n / 4294967297ull; } static unsigned long long url6(unsigned long long n) { return n % 4294967297ull; }
+static unsigned long long udl7(unsigned long long n) { return n / 18446744073709551615ull; } static unsigned long long url7(unsigned long long n) { return n % 18446744073709551615ull; }
+static unsigned long long udl8(unsigned long long n) { return n / 9223372036854775809ull; } static unsigned long long url8(unsigned long long n) { return n % 9223372036854775809ull; }
+static unsigned long long udl9(unsigned long long n) { return n / 1099511627775ull; } static unsigned long long url9(unsigned long long n) { return n % 1099511627775ull; }
+static int edges32[] = {0, 1, -1, 2, -2, 7, -7, 100, 2147483647, (int)-2147483647 - 1, 46341, -46341, 123456789, -123456789};
+int main(void) { unsigned long long h = 0; long k;
+ for (k = 0; k < 200000; k++) { int n = (k < 14) ? edges32[k] : (int)nx(); unsigned un = (unsigned)n; long long ln = (long long)(((unsigned long long)n << 32) ^ nx()); unsigned long long ul = nx() ^ (unsigned long long)k;
+  h = h * 31 + (unsigned)sd0(n) + (unsigned)sr0(n) * 3 + ud0(un) * 5 + ur0(un) * 7;
+  h = h * 31 + (unsigned)sd1(n) + (unsigned)sr1(n) * 3 + ud1(un) * 5 + ur1(un) * 7;
+  h = h * 31 + (unsigned)sd2(n) + (unsigned)sr2(n) * 3 + ud2(un) * 5 + ur2(un) * 7;
+  h = h * 31 + (unsigned)sd3(n) + (unsigned)sr3(n) * 3 + ud3(un) * 5 + ur3(un) * 7;
+  h = h * 31 + (unsigned)sd4(n) + (unsigned)sr4(n) * 3 + ud4(un) * 5 + ur4(un) * 7;
+  h = h * 31 + (unsigned)sd5(n) + (unsigned)sr5(n) * 3 + ud5(un) * 5 + ur5(un) * 7;
+  h = h * 31 + (unsigned)sd6(n) + (unsigned)sr6(n) * 3 + ud6(un) * 5 + ur6(un) * 7;
+  h = h * 31 + (unsigned)sd7(n) + (unsigned)sr7(n) * 3 + ud7(un) * 5 + ur7(un) * 7;
+  h = h * 31 + (unsigned)sd8(n) + (unsigned)sr8(n) * 3 + ud8(un) * 5 + ur8(un) * 7;
+  h = h * 31 + (unsigned)sd9(n) + (unsigned)sr9(n) * 3 + ud9(un) * 5 + ur9(un) * 7;
+  h = h * 31 + (unsigned)sd10(n) + (unsigned)sr10(n) * 3 + ud10(un) * 5 + ur10(un) * 7;
+  h = h * 31 + (unsigned)sd11(n) + (unsigned)sr11(n) * 3 + ud11(un) * 5 + ur11(un) * 7;
+  h = h * 31 + (unsigned)sd12(n) + (unsigned)sr12(n) * 3 + ud12(un) * 5 + ur12(un) * 7;
+  h = h * 31 + (unsigned)sd13(n) + (unsigned)sr13(n) * 3 + ud13(un) * 5 + ur13(un) * 7;
+  h = h * 31 + (unsigned)sd14(n) + (unsigned)sr14(n) * 3 + ud14(un) * 5 + ur14(un) * 7;
+  h = h * 31 + (unsigned)sd15(n) + (unsigned)sr15(n) * 3 + ud15(un) * 5 + ur15(un) * 7;
+  h = h * 31 + (unsigned)sd16(n) + (unsigned)sr16(n) * 3 + ud16(un) * 5 + ur16(un) * 7;
+  h = h * 31 + (unsigned)sd17(n) + (unsigned)sr17(n) * 3 + ud17(un) * 5 + ur17(un) * 7;
+  h = h * 31 + (unsigned)sd18(n) + (unsigned)sr18(n) * 3 + ud18(un) * 5 + ur18(un) * 7;
+  h = h * 31 + (unsigned)sd19(n) + (unsigned)sr19(n) * 3 + ud19(un) * 5 + ur19(un) * 7;
+  h = h * 31 + (unsigned)sd20(n) + (unsigned)sr20(n) * 3 + ud20(un) * 5 + ur20(un) * 7;
+  h = h * 31 + (unsigned)sd21(n) + (unsigned)sr21(n) * 3 + ud21(un) * 5 + ur21(un) * 7;
+  h = h * 31 + (unsigned)sd22(n) + (unsigned)sr22(n) * 3 + ud22(un) * 5 + ur22(un) * 7;
+  h = h * 31 + (unsigned)sd23(n) + (unsigned)sr23(n) * 3 + ud23(un) * 5 + ur23(un) * 7;
+  h = h * 31 + (unsigned)sd24(n) + (unsigned)sr24(n) * 3 + ud24(un) * 5 + ur24(un) * 7;
+  h = h * 31 + (unsigned)sd25(n) + (unsigned)sr25(n) * 3 + ud25(un) * 5 + ur25(un) * 7;
+  h = h * 31 + (unsigned)sd26(n) + (unsigned)sr26(n) * 3 + ud26(un) * 5 + ur26(un) * 7;
+  h = h * 31 + (unsigned)sd27(n) + (unsigned)sr27(n) * 3 + ud27(un) * 5 + ur27(un) * 7;
+  h = h * 31 + (unsigned)sd28(n) + (unsigned)sr28(n) * 3 + ud28(un) * 5 + ur28(un) * 7;
+  h = h * 31 + (unsigned long long)sdl0(ln) + (unsigned long long)srl0(ln) * 3;
+  h = h * 31 + (unsigned long long)sdl1(ln) + (unsigned long long)srl1(ln) * 3;
+  h = h * 31 + (unsigned long long)sdl2(ln) + (unsigned long long)srl2(ln) * 3;
+  h = h * 31 + (unsigned long long)sdl3(ln) + (unsigned long long)srl3(ln) * 3;
+  h = h * 31 + (unsigned long long)sdl4(ln) + (unsigned long long)srl4(ln) * 3;
+  h = h * 31 + (unsigned long long)sdl5(ln) + (unsigned long long)srl5(ln) * 3;
+  h = h * 31 + (unsigned long long)sdl6(ln) + (unsigned long long)srl6(ln) * 3;
+  h = h * 31 + (unsigned long long)sdl7(ln) + (unsigned long long)srl7(ln) * 3;
+  h = h * 31 + (unsigned long long)sdl8(ln) + (unsigned long long)srl8(ln) * 3;
+  h = h * 31 + (unsigned long long)sdl9(ln) + (unsigned long long)srl9(ln) * 3;
+  h = h * 31 + (unsigned long long)sdl10(ln) + (unsigned long long)srl10(ln) * 3;
+  h = h * 31 + (unsigned long long)sdl11(ln) + (unsigned long long)srl11(ln) * 3;
+  h = h * 31 + (unsigned long long)sdl12(ln) + (unsigned long long)srl12(ln) * 3;
+  h = h * 31 + (unsigned long long)sdl13(ln) + (unsigned long long)srl13(ln) * 3;
+  h = h * 31 + (unsigned long long)sdl14(ln) + (unsigned long long)srl14(ln) * 3;
+  h = h * 31 + (unsigned long long)sdl15(ln) + (unsigned long long)srl15(ln) * 3;
+  h = h * 31 + (unsigned long long)sdl16(ln) + (unsigned long long)srl16(ln) * 3;
+  h = h * 31 + (unsigned long long)sdl17(ln) + (unsigned long long)srl17(ln) * 3;
+  h = h * 31 + (unsigned long long)sdl18(ln) + (unsigned long long)srl18(ln) * 3;
+  h = h * 31 + (unsigned long long)sdl19(ln) + (unsigned long long)srl19(ln) * 3;
+  h = h * 31 + udl0(ul) + url0(ul) * 3;
+  h = h * 31 + udl1(ul) + url1(ul) * 3;
+  h = h * 31 + udl2(ul) + url2(ul) * 3;
+  h = h * 31 + udl3(ul) + url3(ul) * 3;
+  h = h * 31 + udl4(ul) + url4(ul) * 3;
+  h = h * 31 + udl5(ul) + url5(ul) * 3;
+  h = h * 31 + udl6(ul) + url6(ul) * 3;
+  h = h * 31 + udl7(ul) + url7(ul) * 3;
+  h = h * 31 + udl8(ul) + url8(ul) * 3;
+  h = h * 31 + udl9(ul) + url9(ul) * 3;
+ }
+ printf("div checksum %llu\n", h); printf("%d %d %u\n", sd0(-100), sr2(-100), ud1(4000000000u)); return 0; }
+EOF_OPT
+
+progs="s1 s2 s3 s4 s5 s6 s7"
 fail=0
 run_arch() {
     local tag=$1 tgt=$2 cc=$3 run=$4

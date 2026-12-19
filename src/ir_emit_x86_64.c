@@ -49,7 +49,7 @@ enum {
 
 enum { ALU_ADD, ALU_OR, ALU_ADC, ALU_SBB, ALU_AND, ALU_SUB, ALU_XOR, ALU_CMP };
 enum { SHIFT_SHL = 4, SHIFT_SHR = 5, SHIFT_SAR = 7 };
-enum { GRP3_NOT = 2, GRP3_NEG = 3, GRP3_DIV = 6, GRP3_IDIV = 7 };
+enum { GRP3_NOT = 2, GRP3_NEG = 3, GRP3_MUL = 4, GRP3_IMUL1 = 5, GRP3_DIV = 6, GRP3_IDIV = 7 };
 
 #define NO_FIXUP ((size_t)-1)
 #define PFX_66 0x66
@@ -62,17 +62,27 @@ typedef struct {
   int kind;      // RM_REG: register; RM_MEM: base register; RM_RIP: unused
   int reg;
   int32_t disp;  // RM_MEM only
+  int index;     // RM_MEM: index register, or -1 for none (no SIB index)
+  int scale;     // RM_MEM with an index: 1, 2, 4 or 8
 } Rm;
 
-static Rm rm_reg(int r) { return (Rm){RM_REG, r, 0}; }
-static Rm rm_mem(int base, int64_t disp) { return (Rm){RM_MEM, base, (int32_t)disp}; }
-static Rm rm_rip(void) { return (Rm){RM_RIP, 0, 0}; }
+static Rm rm_reg(int r) { return (Rm){RM_REG, r, 0, -1, 1}; }
+static Rm rm_mem(int base, int64_t disp) { return (Rm){RM_MEM, base, (int32_t)disp, -1, 1}; }
+static Rm rm_rip(void) { return (Rm){RM_RIP, 0, 0, -1, 1}; }
+static Rm rm_sib(int base, int index, int scale, int64_t disp) {
+  return (Rm){RM_MEM, base, (int32_t)disp, index, scale};
+}
 
 static bool is8hi(int r) { return r >= 4 && r <= 7; }
 static bool fits32(int64_t v) { return v >= INT32_MIN && v <= INT32_MAX; }
 
 // ModRM (+SIB, +disp). Returns the offset of the disp32 for RIP-relative
 // operands, otherwise NO_FIXUP.
+//
+// SIB rules: an index field of 100b (rsp) means "no index", and rsp itself
+// is never an index here (the pools exclude it). A base of rsp/r12 (low bits
+// 100b) needs a SIB byte; a base of rbp/r13 (101b) cannot use mod 00, so it
+// always gets a disp8 (the mod choice below already does that).
 static size_t e_modrm(ByteBuf *b, int reg, Rm rm) {
   uint8_t r = (uint8_t)((reg & 7) << 3);
   if (rm.kind == RM_REG) {
@@ -94,9 +104,13 @@ static size_t e_modrm(ByteBuf *b, int reg, Rm rm) {
     mod = 1;
   else
     mod = 2;
-  buf_u8(b, (uint8_t)((mod << 6) | r | base));
-  if (base == 4)
-    buf_u8(b, 0x24); // SIB: no index; base is rsp or r12
+  bool sib = rm.index >= 0 || base == 4;
+  buf_u8(b, (uint8_t)((mod << 6) | r | (sib ? 4 : base)));
+  if (sib) {
+    int ss = rm.scale == 8 ? 3 : rm.scale == 4 ? 2 : rm.scale == 2 ? 1 : 0;
+    int idx = rm.index >= 0 ? (rm.index & 7) : 4;
+    buf_u8(b, (uint8_t)((ss << 6) | (idx << 3) | base));
+  }
   if (mod == 1)
     buf_u8(b, (uint8_t)(int8_t)d);
   else if (mod == 2)
@@ -110,6 +124,8 @@ static size_t e_insn(ByteBuf *b, int pfx, bool w, bool force_rex, const uint8_t 
   uint8_t rex = (uint8_t)(0x40 | (w ? 8 : 0) | (((reg >> 3) & 1) << 2));
   if (rm.kind != RM_RIP)
     rex |= (uint8_t)((rm.reg >> 3) & 1);
+  if (rm.kind == RM_MEM && rm.index >= 0)
+    rex |= (uint8_t)(((rm.index >> 3) & 1) << 1); // REX.X
   if (pfx)
     buf_u8(b, (uint8_t)pfx);
   if (rex != 0x40 || force_rex)
@@ -172,6 +188,12 @@ static void enc_push(ByteBuf *b, int reg) {
   buf_u8(b, (uint8_t)(0x50 + (reg & 7)));
 }
 
+static void enc_pop(ByteBuf *b, int reg) {
+  if (reg >= 8)
+    buf_u8(b, 0x41);
+  buf_u8(b, (uint8_t)(0x58 + (reg & 7)));
+}
+
 // dst = dst op src (register forms, sz 1/4/8).
 static void enc_alu_rr(ByteBuf *b, int op, int sz, int dst, int src) {
   uint8_t opc = (uint8_t)(op * 8 + (sz == 1 ? 0 : 1));
@@ -184,6 +206,13 @@ static void enc_alu_mr(ByteBuf *b, int op, int sz, Rm dst, int src) {
   uint8_t opc = (uint8_t)(op * 8 + (sz == 1 ? 0 : 1));
   bool force = sz == 1 && is8hi(src);
   e_insn(b, 0, sz == 8, force, &opc, 1, src, dst);
+}
+
+// dst op= [r/m] (register-destination form: add reg, r/m). sz 1/4/8.
+static void enc_alu_rm(ByteBuf *b, int op, int sz, int dst, Rm src) {
+  uint8_t opc = (uint8_t)(op * 8 + (sz == 1 ? 2 : 3));
+  bool force = sz == 1 && (is8hi(dst) || (src.kind == RM_REG && is8hi(src.reg)));
+  e_insn(b, 0, sz == 8, force, &opc, 1, dst, src);
 }
 
 // dst op= imm (80/81/83 forms). imm must fit the operand size.
@@ -210,24 +239,28 @@ static void enc_imul_rr(ByteBuf *b, int sz, int dst, Rm src) {
   e_insn(b, 0, sz == 8, false, opc, 2, dst, src);
 }
 
-// dst = src * imm32.
-static void enc_imul_rri(ByteBuf *b, int sz, int dst, int src, int32_t imm) {
+// dst = src * imm32 (src: register or memory; the 3-operand form).
+static void enc_imul_rmi(ByteBuf *b, int sz, int dst, Rm src, int32_t imm) {
   if (imm >= -128 && imm <= 127) {
     uint8_t opc = 0x6B;
-    e_insn(b, 0, sz == 8, false, &opc, 1, dst, rm_reg(src));
+    e_insn(b, 0, sz == 8, false, &opc, 1, dst, src);
     buf_u8(b, (uint8_t)(int8_t)imm);
     return;
   }
   uint8_t opc = 0x69;
-  e_insn(b, 0, sz == 8, false, &opc, 1, dst, rm_reg(src));
+  e_insn(b, 0, sz == 8, false, &opc, 1, dst, src);
   buf_u32(b, (uint32_t)imm);
 }
 
-// Group 3 (not, neg, div, idiv) on a register of size sz.
-static void enc_grp3(ByteBuf *b, int sz, int ext, int reg) {
+// Group 3 (not, neg, mul, div, idiv) on a register or memory operand of size sz.
+static void enc_grp3_rm(ByteBuf *b, int sz, int ext, Rm rm) {
   uint8_t opc = 0xF7;
-  e_insn(b, 0, sz == 8, false, &opc, 1, ext, rm_reg(reg));
+  e_insn(b, 0, sz == 8, false, &opc, 1, ext, rm);
 }
+static void enc_grp3(ByteBuf *b, int sz, int ext, int reg) { enc_grp3_rm(b, sz, ext, rm_reg(reg)); }
+
+// xor r32, r32: zero a register (clobbers the flags).
+static void enc_zero(ByteBuf *b, int reg) { enc_alu_rr(b, ALU_XOR, 4, reg, reg); }
 
 // Sign-extend the dividend: cdq (sz 4) or cqo (sz 8).
 static void enc_cdq(ByteBuf *b, int sz) {
@@ -337,7 +370,7 @@ enum { PL_GPR, PL_XMM, PL_STK };
 typedef struct {
   int kind;
   int reg;       // PL_GPR / PL_XMM
-  int64_t off;   // PL_STK: offset from rbp
+  int64_t off;   // PL_STK: offset from the entry rsp (the return address is at 0)
 } PLoc;
 
 typedef struct { size_t at; int lab; } Fixup;
@@ -349,6 +382,15 @@ static ByteBuf *code;           // sec->data
 static IrBlock *next_blk;       // block laid out after the current one (or NULL)
 static int saved_regs[5], nsaved;
 static PLoc *ploc;              // one per scalar parameter (F->nparams)
+
+// Frame. A function that makes no call is a leaf: it has no frame pointer,
+// its slots are addressed from rsp (below rsp in the red zone when they fit
+// in 128 bytes, else above a `sub rsp`), and it pushes only the callee-saved
+// registers it uses. Any other function keeps the rbp frame, so the rbp
+// chain stays intact for debuggers and profilers.
+static int frame_base;          // RBP (framed function) or RSP (leaf)
+static int64_t frame_sub;       // bytes subtracted from rsp after the pushes
+static int64_t entry_adj;       // bytes between the entry rsp and frame_base
 
 // Labels: 0..nblocks-1 are the blocks (label id == block id); larger ids are
 // local labels for multi-instruction sequences. Positions are offsets in sec->data.
@@ -419,7 +461,7 @@ static Rm vrm(int v) {
   IrLoc *l = &F->vregs[v].loc;
   if (l->kind == IRL_REG)
     return rm_reg(l->reg);
-  return rm_mem(RBP, F->slots[l->slot].offset);
+  return rm_mem(frame_base, F->slots[l->slot].offset);
 }
 
 static int64_t imm_of(IrOperand *o) {
@@ -531,39 +573,62 @@ static void mem_fix(Mem *m, size_t at) {
     add_reloc(at, R_X86_64_PC32, m->sym, m->addend - 4);
 }
 
-// Address of an IrAddr. Loads through a register `scratch` when needed.
-static Mem addr_mem(IrAddr *ad, int scratch) {
+// Address of an IrAddr: base + index * scale + offset (see ir.h). Scratch
+// registers are fixed so that callers can rely on them: RCX holds a spilled
+// or materialized base, RDX a spilled index, R11 a large offset. None of them
+// is ever a vreg's register, and no caller keeps a value in them across this.
+static Mem addr_mem(IrAddr *ad) {
   Mem m = {0};
+  int idx = -1, scale = 1;
+  if (ad->has_index) {
+    Rm ix = vrm(ad->index);
+    if (ix.kind == RM_REG) {
+      idx = ix.reg;
+    } else {
+      enc_load(code, 8, RDX, ix);
+      idx = RDX;
+    }
+    scale = ad->scale;
+  }
   switch (ad->kind) {
   case IRA_VREG: {
     Rm p = vrm(ad->vreg);
-    int base = p.kind == RM_REG ? p.reg : scratch;
+    int base = p.kind == RM_REG ? p.reg : RCX;
     if (p.kind != RM_REG)
-      enc_load(code, 8, scratch, p);
-    if (fits32(ad->offset)) {
-      m.rm = rm_mem(base, ad->offset);
-    } else {
-      if (base != scratch)
-        enc_mov_rr(code, 8, scratch, base);
-      enc_mov_imm(code, R11, ad->offset);
-      enc_alu_rr(code, ALU_ADD, 8, scratch, R11);
-      m.rm = rm_mem(scratch, 0);
+      enc_load(code, 8, RCX, p);
+    int64_t disp = ad->offset;
+    if (!fits32(disp)) {
+      // Fold the offset into the base first: rcx = base + offset.
+      if (base != RCX)
+        enc_mov_rr(code, 8, RCX, base);
+      enc_mov_imm(code, R11, disp);
+      enc_alu_rr(code, ALU_ADD, 8, RCX, R11);
+      base = RCX;
+      disp = 0;
     }
+    m.rm = rm_sib(base, idx, scale, disp);
     break;
   }
   case IRA_SLOT:
-    m.rm = rm_mem(RBP, F->slots[ad->slot].offset + ad->offset);
+    // The slot's frame-base offset plus the access offset (fits32, see precheck).
+    m.rm = rm_sib(frame_base, idx, scale, F->slots[ad->slot].offset + ad->offset);
     break;
   case IRA_SYM:
-    if (is_local_binding(ad->sym)) {
+    if (is_local_binding(ad->sym) && idx < 0) {
       m.rm = rm_rip();
       m.sym = ad->sym;
       m.addend = ad->offset;
+    } else if (is_local_binding(ad->sym)) {
+      // RIP-relative operands cannot take an index: lea the address into rcx.
+      Mem t = {rm_rip(), ad->sym, ad->offset};
+      size_t at = enc_lea(code, RCX, t.rm);
+      mem_fix(&t, at);
+      m.rm = rm_sib(RCX, idx, scale, 0);
     } else {
-      // Address of the object from its GOT entry, then [scratch + offset].
-      size_t at = enc_load(code, 8, scratch, rm_rip());
+      // Address of the object from its GOT entry, then [rcx + index*scale + offset].
+      size_t at = enc_load(code, 8, RCX, rm_rip());
       add_reloc(at, R_X86_64_REX_GOTPCRELX, ad->sym, -4);
-      m.rm = rm_mem(scratch, ad->offset);
+      m.rm = rm_sib(RCX, idx, scale, ad->offset);
     }
     break;
   }
@@ -579,12 +644,53 @@ static void emit_alu(IrInst *in, int op) {
   if (vdead(v))
     return;
   int sz = size_of(in->type);
-  int t = pick_gpr(v, &in->b);
-  mov_int(8, rm_reg(t), vrm(in->a.vreg), -1);
-  if (in->b.kind == IRO_IMM && (sz == 4 || fits32(imm_of(&in->b))))
-    enc_alu_ri(code, op, sz, rm_reg(t), imm_of(&in->b));
-  else
-    enc_alu_rr(code, op, sz, t, gpr_of(&in->b, RCX));
+  IrOperand a = in->a, b = in->b;
+  Rm d = vrm(v);
+  // A commutative op whose b already sits in dst's register is done in place
+  // with the operands swapped.
+  bool comm = op == ALU_ADD || op == ALU_AND || op == ALU_OR || op == ALU_XOR;
+  if (comm && d.kind == RM_REG && a.kind == IRO_VREG && b.kind == IRO_VREG) {
+    Rm bm = vrm(b.vreg);
+    if (bm.kind == RM_REG && bm.reg == d.reg) {
+      IrOperand t = a;
+      a = b;
+      b = t;
+    }
+  }
+  // dst = a + b or a - imm into a different register: one lea, flags untouched.
+  if (d.kind == RM_REG && a.kind == IRO_VREG && (op == ALU_ADD || op == ALU_SUB)) {
+    Rm am = vrm(a.vreg);
+    if (am.kind == RM_REG && am.reg != d.reg) {
+      if (b.kind == IRO_IMM && fits32(imm_of(&b)) && fits32(op == ALU_ADD ? imm_of(&b) : -imm_of(&b))) {
+        int64_t k = op == ALU_ADD ? imm_of(&b) : -imm_of(&b);
+        enc_lea(code, d.reg, rm_sib(am.reg, -1, 1, k));
+        return;
+      }
+      if (op == ALU_ADD && b.kind == IRO_VREG) {
+        Rm bm = vrm(b.vreg);
+        if (bm.kind == RM_REG) {
+          enc_lea(code, d.reg, rm_sib(am.reg, bm.reg, 1, 0));
+          return;
+        }
+      }
+    }
+  }
+  int t = pick_gpr(v, &b);
+  mov_int(8, rm_reg(t), vrm(a.vreg), -1);
+  if (b.kind == IRO_IMM) {
+    if (sz == 4 || fits32(imm_of(&b))) {
+      enc_alu_ri(code, op, sz, rm_reg(t), imm_of(&b));
+    } else {
+      enc_mov_imm(code, RCX, imm_of(&b));
+      enc_alu_rr(code, op, sz, t, RCX);
+    }
+  } else {
+    Rm bm = vrm(b.vreg);
+    if (bm.kind == RM_REG)
+      enc_alu_rr(code, op, sz, t, bm.reg);
+    else
+      enc_alu_rm(code, op, sz, t, bm); // op reg, [slot]: no load into a scratch
+  }
   put_gpr(v, t);
 }
 
@@ -593,13 +699,123 @@ static void emit_mul(IrInst *in) {
   if (vdead(v))
     return;
   int sz = size_of(in->type);
-  int t = pick_gpr(v, &in->b);
-  mov_int(8, rm_reg(t), vrm(in->a.vreg), -1);
-  if (in->b.kind == IRO_IMM && (sz == 4 || fits32(imm_of(&in->b))))
-    enc_imul_rri(code, sz, t, t, (int32_t)imm_of(&in->b));
-  else
-    enc_imul_rr(code, sz, t, rm_reg(gpr_of(&in->b, RCX)));
+  IrOperand *b = &in->b;
+  int t = pick_gpr(v, b);
+  if (b->kind == IRO_IMM && (sz == 4 || fits32(imm_of(b)))) {
+    // imul dst, src, imm: the 3-operand form, which needs no copy of a.
+    enc_imul_rmi(code, sz, t, vrm(in->a.vreg), (int32_t)imm_of(b));
+  } else {
+    mov_int(8, rm_reg(t), vrm(in->a.vreg), -1);
+    if (b->kind == IRO_IMM) {
+      enc_mov_imm(code, RCX, imm_of(b));
+      enc_imul_rr(code, sz, t, rm_reg(RCX));
+    } else {
+      enc_imul_rr(code, sz, t, vrm(b->vreg));
+    }
+  }
   put_gpr(v, t);
+}
+
+// Overflow checks (IR_ADDO, IR_SUBO, IR_MULO; ir.h). The operation runs on
+// rax (and rdx for the unsigned multiply), the flags of the operation are
+// read right after it. Add and sub: CF is the unsigned carry / borrow, OF
+// the signed overflow. Multiply: imul sets OF=CF when the signed product
+// does not fit; mul sets OF=CF when the high half is nonzero.
+static void emit_ovf(IrInst *in) {
+  int v = in->dst;
+  if (vdead(v))
+    return;
+  int sz = size_of(in->type);
+  bool sg = in->is_signed;
+  IrOperand *b = &in->b;
+  bool imm32 = b->kind == IRO_IMM && (sz == 4 || fits32(imm_of(b)));
+  mov_int(8, rm_reg(RAX), vrm(in->a.vreg), -1);
+  int cc;
+  if (in->op == IR_MULO) {
+    if (sg) {
+      if (imm32) {
+        enc_imul_rmi(code, sz, RAX, rm_reg(RAX), (int32_t)imm_of(b));
+      } else {
+        if (b->kind == IRO_IMM) {
+          enc_mov_imm(code, RCX, imm_of(b));
+          enc_imul_rr(code, sz, RAX, rm_reg(RCX));
+        } else {
+          enc_imul_rr(code, sz, RAX, vrm(b->vreg));
+        }
+      }
+    } else {
+      // mul r/m: rdx:rax = rax * src. A 32-bit operand uses edx:eax.
+      if (b->kind == IRO_IMM) {
+        enc_mov_imm(code, RCX, imm_of(b));
+        enc_grp3_rm(code, sz, GRP3_MUL, rm_reg(RCX));
+      } else {
+        enc_grp3_rm(code, sz, GRP3_MUL, vrm(b->vreg));
+      }
+    }
+    cc = CC_O; // mul/imul: OF = CF
+  } else {
+    int op = in->op == IR_ADDO ? ALU_ADD : ALU_SUB;
+    if (imm32) {
+      enc_alu_ri(code, op, sz, rm_reg(RAX), imm_of(b));
+    } else if (b->kind == IRO_IMM) {
+      enc_mov_imm(code, RCX, imm_of(b));
+      enc_alu_rr(code, op, sz, RAX, RCX);
+    } else {
+      Rm bm = vrm(b->vreg);
+      if (bm.kind == RM_REG)
+        enc_alu_rr(code, op, sz, RAX, bm.reg);
+      else
+        enc_alu_rm(code, op, sz, RAX, bm);
+    }
+    cc = sg ? CC_O : CC_B; // unsigned: carry out (add) or borrow (sub)
+  }
+  enc_setcc(code, cc, RAX);
+  enc_extend(code, 1, false, false, RAX, rm_reg(RAX)); // movzx eax, al
+  put_gpr(v, RAX);
+}
+
+// High half of the product (IR_SMULH / IR_UMULH; ir.h). I64 uses the
+// one-operand mul/imul: rdx:rax = rax * src, dst = rdx. I32 widens both
+// operands to 64 bits (movsxd for signed, a 32-bit mov for unsigned), does
+// a 64-bit imul, and takes the high 32 bits of the product with a shift.
+// The 64-bit product of two 32-bit values never wraps in the signed case
+// and the low 64 bits are exact in the unsigned case, so the shift is right.
+static void emit_mulh(IrInst *in) {
+  int v = in->dst;
+  if (vdead(v))
+    return;
+  bool sg = in->op == IR_SMULH;
+  IrOperand *b = &in->b;
+  Rm am = vrm(in->a.vreg);
+  if (in->type == IRT_I64) {
+    mov_int(8, rm_reg(RAX), am, -1);
+    Rm bm;
+    if (b->kind == IRO_IMM) {
+      enc_mov_imm(code, RCX, imm_of(b));
+      bm = rm_reg(RCX);
+    } else {
+      bm = vrm(b->vreg);
+    }
+    enc_grp3_rm(code, 8, sg ? GRP3_IMUL1 : GRP3_MUL, bm);
+    put_gpr(v, RDX);
+    return;
+  }
+  if (sg)
+    enc_extend(code, 4, true, true, RAX, am);   // movsxd rax, a
+  else
+    enc_load(code, 4, RAX, am);                 // mov eax, a (zero-extends)
+  if (b->kind == IRO_IMM) {
+    enc_mov_imm(code, RCX, sg ? imm_of(b) : (int64_t)(uint32_t)imm_of(b));
+  } else {
+    Rm bm = vrm(b->vreg);
+    if (sg)
+      enc_extend(code, 4, true, true, RCX, bm);
+    else
+      enc_load(code, 4, RCX, bm);
+  }
+  enc_imul_rr(code, 8, RAX, rm_reg(RCX));
+  enc_shift_imm(code, 8, sg ? SHIFT_SAR : SHIFT_SHR, RAX, 32);
+  put_gpr(v, RAX);
 }
 
 // Division uses rax:rdx, so the dividend is in rax and the divisor in rcx.
@@ -808,7 +1024,21 @@ static int int_cc(IrCond c) {
 static void emit_int_cmp(IrOperand *a, IrOperand *b, int sz) {
   Rm am = vrm(a->vreg);
   if (b->kind == IRO_IMM && (sz == 4 || fits32(imm_of(b)))) {
-    enc_alu_ri(code, ALU_CMP, sz, am, imm_of(b));
+    // cmp r, 0 sets the same flags for every condition as test r, r.
+    if (imm_of(b) == 0 && am.kind == RM_REG)
+      enc_test_rr(code, sz, am.reg, am.reg);
+    else
+      enc_alu_ri(code, ALU_CMP, sz, am, imm_of(b));
+  } else if (am.kind == RM_REG) {
+    if (b->kind == IRO_VREG) {
+      Rm bm = vrm(b->vreg);
+      if (bm.kind == RM_REG)
+        enc_alu_rr(code, ALU_CMP, sz, am.reg, bm.reg);
+      else
+        enc_alu_rm(code, ALU_CMP, sz, am.reg, bm);
+    } else {
+      enc_alu_rr(code, ALU_CMP, sz, am.reg, gpr_of(b, RCX));
+    }
   } else {
     enc_alu_mr(code, ALU_CMP, sz, am, gpr_of(b, RCX));
   }
@@ -832,8 +1062,11 @@ static void emit_cmp(IrInst *in) {
 static void emit_branch(IrInst *in) {
   IrBlock *t = in->target[0], *f = in->target[1];
   if (in->op == IR_BR) {
-    int r = gpr_of(&in->a, RAX);
-    enc_test_rr(code, size_of(in->a.type), r, r);
+    Rm am = in->a.kind == IRO_VREG ? vrm(in->a.vreg) : rm_reg(gpr_of(&in->a, RAX));
+    if (am.kind == RM_MEM)
+      enc_alu_ri(code, ALU_CMP, size_of(in->a.type), am, 0); // cmp [slot], 0
+    else
+      enc_test_rr(code, size_of(in->a.type), am.reg, am.reg);
     branch_cc(CC_NE, t, f);
     return;
   }
@@ -1020,7 +1253,7 @@ static void emit_conv(IrInst *in) {
 static void emit_load(IrInst *in) {
   int v = in->dst;
   bool dead = vdead(v);
-  Mem m = addr_mem(&in->addr, RCX);
+  Mem m = addr_mem(&in->addr);
   if (irt_is_fp(in->type)) {
     int x = pick_xmm(v, NULL);
     size_t at = enc_sse(code, in->mem_size == 4 ? PFX_F3 : PFX_F2, false, 0x10, x, m.rm);
@@ -1054,13 +1287,13 @@ static void emit_store(IrInst *in) {
     int x = src.kind == RM_REG ? src.reg : XMM_SCRATCH;
     if (src.kind != RM_REG)
       mov_xmm(rm_reg(XMM_SCRATCH), src, XMM_SCRATCH);
-    Mem m = addr_mem(&in->addr, RCX);
+    Mem m = addr_mem(&in->addr);
     size_t at = enc_sse(code, in->mem_size == 4 ? PFX_F3 : PFX_F2, false, 0x11, x, m.rm);
     mem_fix(&m, at);
     return;
   }
   int r = gpr_of(&in->a, RAX);
-  Mem m = addr_mem(&in->addr, RCX);
+  Mem m = addr_mem(&in->addr);
   size_t at = enc_store(code, in->mem_size, m.rm, r);
   mem_fix(&m, at);
 }
@@ -1070,7 +1303,7 @@ static void emit_addr(IrInst *in) {
   if (vdead(v))
     return;
   int t = pick_gpr(v, NULL);
-  Mem m = addr_mem(&in->addr, t);
+  Mem m = addr_mem(&in->addr);
   size_t at = enc_lea(code, t, m.rm);
   mem_fix(&m, at);
   put_gpr(v, t);
@@ -1162,8 +1395,13 @@ static void emit_call(IrInst *in) {
         mov_int(8, rm_reg(dst), vrm(o->vreg), -1);
     }
   }
-  if (in->variadic)
-    enc_mov_imm(code, RAX, xi); // al = number of vector registers used
+  if (in->variadic) {
+    // al = number of vector registers used
+    if (xi == 0)
+      enc_zero(code, RAX);
+    else
+      enc_mov_imm(code, RAX, xi);
+  }
 
   if (in->callee) {
     size_t at = enc_call(code);
@@ -1195,7 +1433,7 @@ static void emit_param(IrInst *in) {
     mov_xmm(d, rm_reg(p->reg), XMM_SCRATCH);
     break;
   default: {
-    Rm src = rm_mem(RBP, p->off);
+    Rm src = rm_mem(frame_base, p->off + entry_adj);
     if (fp)
       mov_xmm(d, src, XMM_SCRATCH);
     else
@@ -1205,10 +1443,22 @@ static void emit_param(IrInst *in) {
   }
 }
 
+// Restores the callee-saved registers and returns. A framed function points
+// rsp at its save area (rbp - 8*nsaved) and pops them, then `leave` drops the
+// frame. A leaf adds back its sub, then pops.
 static void emit_epilogue(void) {
-  for (int i = 0; i < nsaved; i++)
-    enc_load(code, 8, saved_regs[i], rm_mem(RBP, -8 * (i + 1)));
-  enc_leave(code);
+  if (frame_base == RBP) {
+    if (nsaved)
+      enc_lea(code, RSP, rm_mem(RBP, -8 * nsaved));
+    for (int i = nsaved - 1; i >= 0; i--)
+      enc_pop(code, saved_regs[i]);
+    enc_leave(code);
+  } else {
+    if (frame_sub)
+      enc_alu_ri(code, ALU_ADD, 8, rm_reg(RSP), frame_sub);
+    for (int i = nsaved - 1; i >= 0; i--)
+      enc_pop(code, saved_regs[i]);
+  }
   enc_ret(code);
 }
 
@@ -1219,7 +1469,11 @@ static void emit_inst(IrInst *in) {
       emit_fconst(in);
     } else if (!vdead(in->dst)) {
       int t = pick_gpr(in->dst, NULL);
-      enc_mov_imm(code, t, in->type == IRT_I32 ? (int64_t)(int32_t)in->imm : in->imm);
+      int64_t k = in->type == IRT_I32 ? (int64_t)(int32_t)in->imm : in->imm;
+      if (k == 0)
+        enc_zero(code, t); // flags are never live across a constant
+      else
+        enc_mov_imm(code, t, k);
       put_gpr(in->dst, t);
     }
     break;
@@ -1237,6 +1491,8 @@ static void emit_inst(IrInst *in) {
   case IR_OR: emit_alu(in, ALU_OR); break;
   case IR_XOR: emit_alu(in, ALU_XOR); break;
   case IR_MUL: emit_mul(in); break;
+  case IR_ADDO: case IR_SUBO: case IR_MULO: emit_ovf(in); break;
+  case IR_SMULH: case IR_UMULH: emit_mulh(in); break;
   case IR_SDIV: emit_div(in, true, false); break;
   case IR_UDIV: emit_div(in, false, false); break;
   case IR_SREM: emit_div(in, true, true); break;
@@ -1325,6 +1581,10 @@ static bool precheck(void) {
       if ((in->op == IR_LOAD || in->op == IR_STORE || in->op == IR_ADDR) &&
           in->addr.kind == IRA_VREG && !valid_loc(in->addr.vreg))
         return false;
+      if ((in->op == IR_LOAD || in->op == IR_STORE || in->op == IR_ADDR) && in->addr.has_index &&
+          (!valid_loc(in->addr.index) || !(in->addr.scale == 1 || in->addr.scale == 2 ||
+                                           in->addr.scale == 4 || in->addr.scale == 8)))
+        return false;
       if (in->op == IR_COPY || in->op == IR_ZERO)
         if (!operand_ok(&in->a) || (in->op == IR_COPY && !operand_ok(&in->b)))
           return false;
@@ -1364,17 +1624,20 @@ static void compute_param_locs(void) {
     PLoc *p = &ploc[k];
     if (irt_is_fp(F->param_types[k])) {
       if (xi < 8) { p->kind = PL_XMM; p->reg = xi++; }
-      else { p->kind = PL_STK; p->off = 16 + 8 * stk++; }
+      else { p->kind = PL_STK; p->off = 8 + 8 * stk++; }
     } else {
       if (gi < 6) { p->kind = PL_GPR; p->reg = arg_gp[gi++]; }
-      else { p->kind = PL_STK; p->off = 16 + 8 * stk++; }
+      else { p->kind = PL_STK; p->off = 8 + 8 * stk++; }
     }
   }
 }
 
 static int64_t align_up(int64_t x, int64_t a) { return (x + a - 1) / a * a; }
 
-// Callee-saved registers used, slot offsets and the frame size.
+// Callee-saved registers used, slot offsets and the frame. Returns the number
+// of bytes between the entry rsp and the value of rsp in the body (the
+// return address is not counted), for the stack-size report. Sets frame_base,
+// frame_sub and entry_adj (see the globals above).
 static int64_t layout_frame(void) {
   bool used[16] = {false};
   for (int v = 0; v < F->nvregs; v++) {
@@ -1388,33 +1651,83 @@ static int64_t layout_frame(void) {
     if (used[cs[i]])
       saved_regs[nsaved++] = cs[i];
 
-  int64_t cur = 8 * nsaved;
-  for (int s = 0; s < F->nslots; s++) {
-    IrSlot *sl = &F->slots[s];
-    int64_t a = sl->align > 16 ? 16 : sl->align;
-    cur = align_up(cur + sl->size, a);
-    sl->offset = -cur;
-  }
+  // Slots that something references: spill slots of allocated vregs and
+  // slots whose address is taken. The others get no space.
+  bool *slot_used = calloc(F->nslots ? F->nslots : 1, sizeof(bool));
+  bool has_call = false;
   int64_t maxout = 0;
+  for (int v = 0; v < F->nvregs; v++)
+    if (F->vregs[v].loc.kind == IRL_SPILL)
+      slot_used[F->vregs[v].loc.slot] = true;
   for (int k = 0; k < F->nblocks; k++) {
     IrBlock *b = F->blocks[k];
-    for (int i = 0; i < b->ninsts; i++)
-      if (b->insts[i].op == IR_CALL) {
-        int64_t n = 8 * call_stack_args(&b->insts[i]);
+    for (int i = 0; i < b->ninsts; i++) {
+      IrInst *in = &b->insts[i];
+      if ((in->op == IR_LOAD || in->op == IR_STORE || in->op == IR_ADDR) && in->addr.kind == IRA_SLOT)
+        slot_used[in->addr.slot] = true;
+      if (in->op == IR_CALL) {
+        has_call = true;
+        int64_t n = 8 * call_stack_args(in);
         if (n > maxout)
           maxout = n;
       }
+    }
   }
-  return align_up(cur + maxout, 16);
+
+  int64_t total;
+  if (has_call) {
+    // Framed: slots sit below the saved registers, offsets from rbp.
+    frame_base = RBP;
+    entry_adj = 8;
+    int64_t cur = 8 * nsaved;
+    for (int s = 0; s < F->nslots; s++) {
+      IrSlot *sl = &F->slots[s];
+      if (!slot_used[s])
+        continue;
+      int64_t a = sl->align > 16 ? 16 : sl->align;
+      cur = align_up(cur + sl->size, a);
+      sl->offset = -cur;
+    }
+    // The outgoing stack-argument area sits at the bottom, at rsp + 0.
+    total = align_up(cur + maxout, 16);
+    frame_sub = total - 8 * nsaved;
+  } else {
+    // Leaf: nothing is called, so the stack alignment is not needed. The
+    // slot area is at most 128 bytes: it goes in the red zone below rsp, with
+    // no sub. Larger areas are reserved with sub rsp, rounded to 16.
+    frame_base = RSP;
+    int64_t cur = 0;
+    for (int s = 0; s < F->nslots; s++) {
+      IrSlot *sl = &F->slots[s];
+      if (!slot_used[s])
+        continue;
+      int64_t a = sl->align > 16 ? 16 : sl->align;
+      cur = align_up(cur + sl->size, a);
+      sl->offset = -cur; // relative to the top of the area for now
+    }
+    int64_t top = cur <= 128 ? 0 : align_up(cur, 16);
+    for (int s = 0; s < F->nslots; s++)
+      if (slot_used[s])
+        F->slots[s].offset += top;
+    frame_sub = top;
+    entry_adj = 8 * nsaved + frame_sub;
+    total = entry_adj;
+  }
+  free(slot_used);
+  return total;
 }
 
-static void emit_prologue(int64_t frame) {
-  enc_push(code, RBP);
-  enc_mov_rr(code, 8, RBP, RSP);
-  if (frame)
-    enc_alu_ri(code, ALU_SUB, 8, rm_reg(RSP), frame);
+// Pushes the frame: rbp frame first, then the callee-saved registers (each
+// push is one 8-byte save), then the rest of the frame.
+static void emit_prologue(void) {
+  if (frame_base == RBP) {
+    enc_push(code, RBP);
+    enc_mov_rr(code, 8, RBP, RSP);
+  }
   for (int i = 0; i < nsaved; i++)
-    enc_store(code, 8, rm_mem(RBP, -8 * (i + 1)), saved_regs[i]);
+    enc_push(code, saved_regs[i]);
+  if (frame_sub)
+    enc_alu_ri(code, ALU_SUB, 8, rm_reg(RSP), frame_sub);
 }
 
 static void set_func_binding(ObjSymbol *sym, Obj *fn) {
@@ -1456,7 +1769,7 @@ bool ir_emit_x86_64(IrFunc *f, ObjFile *out) {
   nlab = nfix = 0;
   for (int i = 0; i < f->nblocks; i++)
     new_label();
-  emit_prologue(frame);
+  emit_prologue();
 
   for (int i = 0; i < f->nblocks; i++) {
     IrBlock *b = f->blocks[i];

@@ -2710,6 +2710,7 @@ static void gen_builtin(Node *node) {
   bool x = node->lhs ? node->lhs->ty->size == 8 : true;
   switch (node->builtin) {
   case BI_TRAP:
+  case BI_UNREACHABLE:
     E(a64_brk(1000));
     return;
   case BI_CLZ:

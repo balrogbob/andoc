@@ -19,6 +19,10 @@
 #include <setjmp.h>
 #include "ir.h"
 
+// Overflow builtins are lowered to IR_ADDO/SUBO/MULO. Set to false to leave
+// them to the direct backends (for example while the emitters lack the ops).
+static const bool lower_overflow = true;
+
 typedef struct {
   bool promoted;   // true: the variable lives in `vreg`; false: in `slot`
   int vreg;
@@ -215,10 +219,12 @@ static void scan_call(Ctx *c, Node *n) {
 // backend.
 static bool builtin_in_ir(BuiltinKind k) {
   switch (k) {
-  case BI_PREFETCH: case BI_TRAP:
+  case BI_PREFETCH: case BI_TRAP: case BI_UNREACHABLE:
   case BI_CLZ: case BI_CTZ: case BI_POPCOUNT: case BI_PARITY: case BI_FFS:
-  case BI_BSWAP16: case BI_BSWAP32: case BI_BSWAP64:
+  case BI_BSWAP16: case BI_BSWAP32: case BI_BSWAP64: case BI_CLRSB:
     return true;
+  case BI_ADD_OVERFLOW: case BI_SUB_OVERFLOW: case BI_MUL_OVERFLOW:
+    return lower_overflow;
   default:
     return false;
   }
@@ -976,6 +982,58 @@ static int gen_ffs(Ctx *c, int v) {
   return r;
 }
 
+// Whether every value of the operand type a is exactly representable in the
+// result type t (so converting it to t does not change it).
+static bool ovf_operand_ok(Type *a, Type *t) {
+  switch (a->kind) {
+  case TY_BOOL: case TY_CHAR: case TY_SHORT: case TY_INT: case TY_LONG: case TY_LLONG:
+    break;
+  default:
+    return false;
+  }
+  if (a->size > t->size)
+    return false;
+  if (is_uns(a) == is_uns(t))
+    return true;
+  // An unsigned operand narrower than a signed result fits in it.
+  return is_uns(a) && !is_uns(t) && a->size < t->size;
+}
+
+// __builtin_{add,sub,mul}_overflow(a, b, result). Supported when the result
+// type is a 32- or 64-bit integer and both operands are exact in it (see
+// ovf_operand_ok); other combinations are left to the direct backends.
+// The flag comes from IR_ADDO/SUBO/MULO and the wrapped sum from IR_ADD/SUB/MUL.
+static int gen_overflow(Ctx *c, Node *n) {
+  Type *t = n->cond->ty->base;
+  if ((t->kind != TY_INT && t->kind != TY_LONG && t->kind != TY_LLONG) ||
+      !ovf_operand_ok(n->lhs->ty, t) || !ovf_operand_ok(n->rhs->ty, t))
+    bail(c, "overflow builtin with operand or result types the IR does not lower");
+  IrType tt = ir_type(c, t);
+  int a = gen_expr(c, n->lhs);
+  int b = gen_expr(c, n->rhs);
+  int p = gen_expr(c, n->cond);
+  int ca = conv(c, a, n->lhs->ty, t);
+  int cb = conv(c, b, n->rhs->ty, t);
+
+  IrOp flag_op, wrap_op;
+  switch (n->builtin) {
+  case BI_ADD_OVERFLOW: flag_op = IR_ADDO; wrap_op = IR_ADD; break;
+  case BI_SUB_OVERFLOW: flag_op = IR_SUBO; wrap_op = IR_SUB; break;
+  default:              flag_op = IR_MULO; wrap_op = IR_MUL; break;
+  }
+  int flag = new_vreg(c, IRT_I32);
+  IrInst *in = emit(c, flag_op, tt);
+  in->has_dst = true;
+  in->dst = flag;
+  in->a = vop(c, ca);
+  in->b = vop(c, cb);
+  in->is_signed = !is_uns(t);
+
+  int res = emit_bin(c, wrap_op, tt, ca, vop(c, cb));
+  store_value(c, (IrAddr){.kind = IRA_VREG, .vreg = p}, t, res, t->is_volatile);
+  return flag;
+}
+
 // The integer builtins of codegen_*.c. The operand is lhs (already converted
 // to the builtin's C argument type, so its IR type gives the width).
 static int gen_builtin(Ctx *c, Node *n) {
@@ -983,6 +1041,15 @@ static int gen_builtin(Ctx *c, Node *n) {
     gen_expr(c, n->lhs);
     return -1;
   }
+  if (n->builtin == BI_UNREACHABLE) {
+    // Code after it goes in a fresh block that ir_remove_unreachable drops.
+    emit(c, IR_UNREACHABLE, IRT_I32);
+    c->cur = NULL;
+    return -1;
+  }
+  if (n->builtin == BI_ADD_OVERFLOW || n->builtin == BI_SUB_OVERFLOW ||
+      n->builtin == BI_MUL_OVERFLOW)
+    return gen_overflow(c, n);
   if (n->builtin == BI_TRAP) {
     // __builtin_trap and __builtin_unreachable share BI_TRAP (parse.c), so
     // both become a trap; the code after it is unreachable and gets a new block.
@@ -1015,6 +1082,17 @@ static int gen_builtin(Ctx *c, Node *n) {
     return emit_un(c, IR_BSWAP, IRT_I32, v);
   case BI_BSWAP64:
     return emit_un(c, IR_BSWAP, IRT_I64, v);
+  case BI_CLRSB: {
+    // clrsb(x) = clz(x ^ (x >> (W-1))) - 1. Shifting left by one and or-ing in
+    // a 1 keeps the value nonzero (the top bit of the xor is always 0) and
+    // gives clz - 1 for nonzero values and W - 1 for 0 and -1.
+    int w = t == IRT_I32 ? 32 : 64;
+    int sh = emit_bin(c, IR_SAR, t, v, ir_imm_op(w - 1, t));
+    int x = emit_bin(c, IR_XOR, t, v, vop(c, sh));
+    int x2 = emit_bin(c, IR_SHL, t, x, ir_imm_op(1, t));
+    int x3 = emit_bin(c, IR_OR, t, x2, ir_imm_op(1, t));
+    return int_result(c, emit_un(c, IR_CLZ, t, x3));
+  }
   default:
     bail(c, "builtin not implemented in the IR");
   }

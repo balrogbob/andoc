@@ -3836,7 +3836,7 @@ static Node *builtin_expr(Token **rest, Token *tok) {
   }
   if (!strcmp(nm, "__builtin_trap") || !strcmp(nm, "__builtin_unreachable")) {
     r = new_node(ND_BUILTIN, tok);
-    r->builtin = BI_TRAP;
+    r->builtin = !strcmp(nm, "__builtin_unreachable") ? BI_UNREACHABLE : BI_TRAP;
     r->ty = ty_void;
     return r;
   }
