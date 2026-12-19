@@ -27,9 +27,13 @@
 // vreg that is live only around a call in a hole does not cross it.
 // An aggregate-returning call writes its result through operand b after it
 // returns, so b's range is extended past the call (see ir.h, IR_CALL).
+// A V128 vreg never gets a callee-saved register (SysV has none for xmm, and
+// AAPCS64 keeps only the low 64 bits of v8-v15), so a V128 that crosses a
+// call is spilled up front and takes no register at all.
 //
 // Hints. For dst = mov src, and for two-address-like ops (dst = op(src, x),
-// and dst = op(x, src) for commutative ops), dst prefers src's register. The
+// and dst = op(x, src) for commutative ops; IR_VBIN takes only its a
+// operand), dst prefers src's register. The
 // hint is used when src already has a register and dst's ranges are free in
 // it (which is the usual case when src dies at the instruction).
 //
@@ -66,6 +70,7 @@ typedef struct {
   bool ref;          // some instruction defines or uses it
   bool fp;
   bool crosses;      // live across an IR_CALL (see the file comment)
+  bool vec;          // IRT_V128: 16-byte value, never in a callee-saved register
   bool spilled;
   int reg;           // allocated register, or -1
   int slot;          // spilled: index into IrFunc.slots
@@ -152,14 +157,17 @@ static bool weight_less(const Iv *x, const Iv *y) {
   return x->num * y->len < y->num * x->len;
 }
 
-static bool may_hold(const IrTarget *t, int reg, bool fp, bool crosses) {
-  if (!crosses)
-    return true;
+static bool is_callee_saved(const IrTarget *t, int reg, bool fp) {
   return t->callee_saved && t->callee_saved(reg, fp);
 }
 
-static bool is_callee_saved(const IrTarget *t, int reg, bool fp) {
-  return t->callee_saved && t->callee_saved(reg, fp);
+// May c be given reg? A value that crosses a call needs a callee-saved
+// register; a V128 never gets one (its upper 64 bits are not preserved).
+static bool may_hold(const IrTarget *t, int reg, const Iv *c) {
+  bool cs = is_callee_saved(t, reg, c->fp);
+  if (cs && c->vec)
+    return false;
+  return c->crosses ? cs : true;
 }
 
 // --- Occupancy of registers and spill slots -----------------------------
@@ -241,7 +249,7 @@ static int first_free(const IrTarget *t, const int *pool, int npool, const Occs 
   for (int pass = c->crosses ? 1 : 0; pass < 2; pass++)
     for (int p = 0; p < npool; p++) {
       int reg = pool[p];
-      if (!may_hold(t, reg, c->fp, c->crosses))
+      if (!may_hold(t, reg, c))
         continue;
       if (pass == 0 && is_callee_saved(t, reg, c->fp))
         continue;
@@ -292,6 +300,10 @@ static void hint_inst(Iv *iv, IrInst *in) {
       set_hint(iv, d, in->a.vreg);
     if (b_vreg)
       set_hint(iv, d, in->b.vreg);
+    break;
+  case IR_VBIN:  // two-address: dst = a <vop> b (b may be a V128 or a count)
+    if (a_vreg)
+      set_hint(iv, d, in->a.vreg);
     break;
   default:
     break;
@@ -372,6 +384,7 @@ void ir_regalloc(IrFunc *f, const IrTarget *t) {
   Iv *iv = calloc(nv, sizeof(Iv));
   for (int v = 0; v < nv; v++) {
     iv[v].fp = irt_is_fp(f->vregs[v].type);
+    iv[v].vec = irt_is_vec(f->vregs[v].type);
     iv[v].reg = -1;
     iv[v].hint = -1;
     iv[v].slot = -1;
@@ -468,6 +481,9 @@ void ir_regalloc(IrFunc *f, const IrTarget *t) {
       if (lo < ncalls && calls[lo] + 1 < r.e)
         iv[v].crosses = true;
     }
+    // A V128 that crosses a call has no register it may use: spill it now.
+    if (iv[v].crosses && iv[v].vec)
+      iv[v].spilled = true;
   }
   free(calls);
 
@@ -491,6 +507,8 @@ void ir_regalloc(IrFunc *f, const IrTarget *t) {
   for (int i = 0; i < nref; i++) {
     int v = order[i];
     Iv *c = &iv[v];
+    if (c->spilled)  // already decided (a V128 across a call)
+      continue;
     int cl = c->fp ? 1 : 0;
     const int *pl = pool[cl];
     int np = npool[cl];
@@ -500,7 +518,7 @@ void ir_regalloc(IrFunc *f, const IrTarget *t) {
     // The register of the hinted vreg, when it is allowed and free for c.
     if (c->hint >= 0) {
       const Iv *h = &iv[c->hint];
-      if (h->ref && h->fp == c->fp && h->reg >= 0 && may_hold(t, h->reg, c->fp, c->crosses) &&
+      if (h->ref && h->fp == c->fp && h->reg >= 0 && may_hold(t, h->reg, c) &&
           (c->crosses || !is_callee_saved(t, h->reg, c->fp))) {
         int hp = pool_index(pl, np, h->reg);
         if (hp >= 0 && occ_free(&o[hp], c))
@@ -521,7 +539,7 @@ void ir_regalloc(IrFunc *f, const IrTarget *t) {
     int best = -1;
     const Iv *best_worst = NULL;
     for (int q = 0; q < np; q++) {
-      if (!may_hold(t, pl[q], c->fp, c->crosses))
+      if (!may_hold(t, pl[q], c))
         continue;
       int n = occ_victims(&o[q], c, mark, ++stamp, victims);
       const Iv *worst = NULL;
@@ -555,25 +573,37 @@ void ir_regalloc(IrFunc *f, const IrTarget *t) {
   }
 
   // --- Spill slots: first fit in start order, so vregs with disjoint ranges share ---
+  // A slot is 8 or 16 bytes (16-byte slots are 16-aligned). A V128 needs a
+  // 16-byte slot. A scalar prefers an 8-byte slot and may use a 16-byte one
+  // only when no 8-byte slot is free.
   Occs *so = NULL;
-  int *slot_of = NULL;
+  int *slot_of = NULL, *slot_sz = NULL;
   int nso = 0, cap_so = 0;
   for (int i = 0; i < nref; i++) {
     int v = order[i];
     Iv *c = &iv[v];
     if (!c->spilled)
       continue;
-    int k = 0;
-    while (k < nso && !occ_free(&so[k], c))
-      k++;
-    if (k == nso) {
+    int k = -1;
+    for (int pass = 0; pass < 2 && k < 0; pass++)
+      for (int j = 0; j < nso && k < 0; j++) {
+        bool s16 = slot_sz[j] == 16;
+        bool usable = pass == 0 ? (!s16 && !c->vec) : s16;
+        if (usable && occ_free(&so[j], c))
+          k = j;
+      }
+    if (k < 0) {
       if (nso == cap_so) {
         cap_so = cap_so ? 2 * cap_so : 8;
         so = realloc(so, sizeof(Occs) * cap_so);
         slot_of = realloc(slot_of, sizeof(int) * cap_so);
+        slot_sz = realloc(slot_sz, sizeof(int) * cap_so);
         memset(so + nso, 0, sizeof(Occs) * (cap_so - nso));
       }
-      slot_of[k] = ir_new_slot(f, 8, 8, NULL);
+      int size = c->vec ? 16 : 8;
+      slot_of[nso] = ir_new_slot(f, size, size, NULL);
+      slot_sz[nso] = size;
+      k = nso;
       nso++;
     }
     occ_add(&so[k], c, v);
@@ -614,5 +644,6 @@ void ir_regalloc(IrFunc *f, const IrTarget *t) {
     free(so[k].a);
   free(so);
   free(slot_of);
+  free(slot_sz);
 #undef ROW
 }

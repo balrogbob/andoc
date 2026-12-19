@@ -195,8 +195,8 @@ static int manual_uses(IrInst *in, int *out) {
     out[n++] = in->a.vreg;
   if (in->b.kind == IRO_VREG)
     out[n++] = in->b.vreg;
-  if ((in->op == IR_LOAD || in->op == IR_STORE || in->op == IR_ADDR) &&
-      in->addr.kind == IRA_VREG)
+  if ((in->op == IR_LOAD || in->op == IR_STORE || in->op == IR_ADDR || in->op == IR_VLOAD ||
+       in->op == IR_VSTORE) && in->addr.kind == IRA_VREG)
     out[n++] = in->addr.vreg;
   if (in->op == IR_CALL)
     for (int i = 0; i < in->nargs; i++)
@@ -204,6 +204,9 @@ static int manual_uses(IrInst *in, int *out) {
         out[n++] = in->args[i].vreg;
   return n;
 }
+
+// The target the checker validates against (set by a case that uses another).
+static const IrTarget *chk_target = &TARGET;
 
 static int manual_def(IrInst *in) {
   return in->has_dst ? in->dst : -1;
@@ -288,15 +291,27 @@ static void check_allocation(IrFunc *f, const char *name) {
     CHECK(l->kind != IRL_NONE, "%s: %%%d has no location", name, v);
     if (l->kind == IRL_REG) {
       bool fp = irt_is_fp(f->vregs[v].type);
-      const int *pool = fp ? fp_regs : int_regs;
-      int np = fp ? 2 : 4, found = 0;
+      const int *pool = fp ? chk_target->fp_regs : chk_target->int_regs;
+      int np = fp ? chk_target->n_fp_regs : chk_target->n_int_regs, found = 0;
       for (int i = 0; i < np; i++)
         found |= pool[i] == l->reg;
       CHECK(found, "%s: %%%d (%s) in register %d outside its target list", name, v,
             fp ? "fp" : "int", l->reg);
+      CHECK(!(irt_is_vec(f->vregs[v].type) && chk_target->callee_saved &&
+              chk_target->callee_saved(l->reg, true)),
+            "%s: V128 %%%d in callee-saved register %d", name, v, l->reg);
     } else if (l->kind == IRL_SPILL) {
       CHECK(l->slot >= 0 && l->slot < f->nslots, "%s: %%%d spill slot %d out of range", name, v,
             l->slot);
+      if (l->slot >= 0 && l->slot < f->nslots) {
+        // A slot holds the value: at least its size, aligned for it.
+        int64_t need = irt_size(f->vregs[v].type);
+        IrSlot *sl = &f->slots[l->slot];
+        CHECK(sl->size >= need && sl->align >= need,
+              "%s: %%%d (%s, %lld bytes) in slot %d of %lld bytes, align %d", name, v,
+              irt_is_vec(f->vregs[v].type) ? "V128" : "scalar", (long long)need, l->slot,
+              (long long)sl->size, sl->align);
+      }
     }
   }
 
@@ -357,9 +372,13 @@ static void check_allocation(IrFunc *f, const char *name) {
           if (!cur[v] || v == d)
             continue;
           IrLoc *l = &f->vregs[v].loc;
-          if (l->kind == IRL_REG)
-            CHECK(test_callee_saved(l->reg, irt_is_fp(f->vregs[v].type)),
+          if (l->kind == IRL_REG) {
+            CHECK(!irt_is_vec(f->vregs[v].type),
+                  "%s: V128 %%%d crosses a call in register %d", where, v, l->reg);
+            CHECK(chk_target->callee_saved &&
+                      chk_target->callee_saved(l->reg, irt_is_fp(f->vregs[v].type)),
                   "%s: %%%d crosses a call in caller-saved register %d", where, v, l->reg);
+          }
         }
 
       // Live before: (live after - result) + operands.
@@ -862,6 +881,252 @@ static void case_aggr_call_operand(void) {
         "aggr_call_operand: the result address b is live across the call but is not callee-saved");
 }
 
+// --- 128-bit vectors (IRT_V128) ------------------------------------------------
+
+// A target whose fp pool starts with a callee-saved register (20). V128 values
+// must never be given it; scalar fp values may.
+static const int fp_regs_cs[] = {20, 10, 11};
+static bool test_callee_saved_fp(int reg, bool is_fp) {
+  return is_fp ? reg == 20 : (reg == 3 || reg == 4);
+}
+static const IrTarget FPCS_TARGET = {int_regs, 4, fp_regs_cs, 3, test_callee_saved_fp};
+
+// Allocates f with target t, checks it against t, and returns the spill count.
+static int allocate_with(IrFunc *f, const IrTarget *t, const char *name) {
+  ir_regalloc(f, t);
+  chk_target = t;
+  check_allocation(f, name);
+  chk_target = &TARGET;
+  return count_spills(f);
+}
+
+static void vload(IrFunc *f, IrBlock *b, int dst, int p) {
+  (void)f;
+  IrInst *in = put(b, IR_VLOAD, IRT_V128, dst);
+  in->lane = IRT_I32;
+  in->addr.kind = IRA_VREG;
+  in->addr.vreg = p;
+}
+
+static void vstore(IrFunc *f, IrBlock *b, int p, int a) {
+  IrInst *in = put(b, IR_VSTORE, IRT_V128, -1);
+  in->lane = IRT_I32;
+  in->a = ir_vreg_op(f, a);
+  in->addr.kind = IRA_VREG;
+  in->addr.vreg = p;
+}
+
+// dst = a <vop> c, lane-wise (I32 lanes)
+static void vbin(IrFunc *f, IrBlock *b, IrOp vop, int dst, int a, int c) {
+  IrInst *in = put(b, IR_VBIN, IRT_V128, dst);
+  in->vop = vop;
+  in->lane = IRT_I32;
+  in->a = ir_vreg_op(f, a);
+  in->b = ir_vreg_op(f, c);
+}
+
+// V128 vregs get fp registers, and their loads, adds and stores check out.
+static void case_v128_fp_regs(void) {
+  IrFunc *f = new_fn(IRT_I32, true);
+  int p = vr(f, IRT_I64), x = vr(f, IRT_V128), y = vr(f, IRT_V128), z = vr(f, IRT_V128);
+  int r = vr(f, IRT_I32);
+  IrBlock *blk = ir_new_block(f);
+  cnst(f, blk, p, 0);
+  vload(f, blk, x, p);
+  vload(f, blk, y, p);
+  vbin(f, blk, IR_ADD, z, x, y);
+  vstore(f, blk, p, z);
+  cnst(f, blk, r, 0);
+  ret(f, blk, r);
+  int spills = allocate_and_check(f, "v128_fp_regs");
+  CHECK(spills == 0, "v128_fp_regs: %d spills with two fp registers", spills);
+  int vs[3] = {x, y, z};
+  for (int i = 0; i < 3; i++)
+    CHECK(f->vregs[vs[i]].loc.kind == IRL_REG &&
+              (f->vregs[vs[i]].loc.reg == 10 || f->vregs[vs[i]].loc.reg == 11),
+          "v128_fp_regs: V128 %%%d not in an fp register", vs[i]);
+}
+
+// Three V128 values live together with two fp registers: one is spilled, and
+// the spill slot is 16 bytes, aligned 16.
+static void case_v128_spill_slots(void) {
+  IrFunc *f = new_fn(IRT_I32, true);
+  int p = vr(f, IRT_I64), x = vr(f, IRT_V128), y = vr(f, IRT_V128), z = vr(f, IRT_V128);
+  int w = vr(f, IRT_V128), w2 = vr(f, IRT_V128), r = vr(f, IRT_I32);
+  IrBlock *blk = ir_new_block(f);
+  cnst(f, blk, p, 0);
+  vload(f, blk, x, p);
+  vload(f, blk, y, p);
+  vload(f, blk, z, p);
+  vbin(f, blk, IR_ADD, w, x, y);
+  vbin(f, blk, IR_ADD, w2, w, z);
+  vstore(f, blk, p, w2);
+  cnst(f, blk, r, 0);
+  ret(f, blk, r);
+  int spills = allocate_and_check(f, "v128_spill_slots");
+  CHECK(spills >= 1, "v128_spill_slots: no spill with three V128 live and two fp registers");
+  for (int v = 0; v < f->nvregs; v++)
+    if (f->vregs[v].loc.kind == IRL_SPILL && irt_is_vec(f->vregs[v].type)) {
+      IrSlot *sl = &f->slots[f->vregs[v].loc.slot];
+      CHECK(sl->size == 16 && sl->align == 16,
+            "v128_spill_slots: V128 %%%d in a slot of %lld bytes, align %d", v,
+            (long long)sl->size, sl->align);
+    }
+}
+
+// A scalar F64 spilled first (it crosses a call) takes an 8-byte slot. A V128
+// spilled later, with disjoint range, must not share that 8-byte slot.
+static void case_v128_slot_separation(void) {
+  IrFunc *f = new_fn(IRT_I32, true);
+  int p = vr(f, IRT_I64), xf = vr(f, IRT_F64), xr = vr(f, IRT_F64), k = vr(f, IRT_I32);
+  int a = vr(f, IRT_V128), b = vr(f, IRT_V128), c = vr(f, IRT_V128);
+  int w = vr(f, IRT_V128), w2 = vr(f, IRT_V128), r = vr(f, IRT_I32);
+  IrBlock *blk = ir_new_block(f);
+  cnst(f, blk, p, 0);
+  fconst(f, blk, xf, 1.5);
+  cnst(f, blk, k, 1);
+  call(f, blk, -1, 1, (int[]){k});
+  bin(f, blk, IR_FADD, xr, xf, xf);  // xf dies here, after the call
+  vload(f, blk, a, p);
+  vload(f, blk, b, p);
+  vload(f, blk, c, p);
+  vbin(f, blk, IR_ADD, w, a, b);
+  vbin(f, blk, IR_ADD, w2, w, c);
+  vstore(f, blk, p, w2);
+  cnst(f, blk, r, 0);
+  ret(f, blk, r);
+  allocate_and_check(f, "v128_slot_separation");
+  CHECK(f->vregs[xf].loc.kind == IRL_SPILL, "v128_slot_separation: xf not spilled");
+  int xslot = f->vregs[xf].loc.slot;
+  CHECK(f->slots[xslot].size == 8, "v128_slot_separation: scalar slot is %lld bytes",
+        (long long)f->slots[xslot].size);
+  int nv128 = 0;
+  for (int v = 0; v < f->nvregs; v++)
+    if (f->vregs[v].loc.kind == IRL_SPILL && irt_is_vec(f->vregs[v].type)) {
+      nv128++;
+      CHECK(f->vregs[v].loc.slot != xslot,
+            "v128_slot_separation: V128 %%%d shares the 8-byte slot of xf", v);
+    }
+  CHECK(nv128 >= 1, "v128_slot_separation: no V128 spilled with three live and two fp regs");
+}
+
+// A V128 live across a call is spilled, under both targets. A V128 that is
+// not live across a call gets an fp register.
+static void case_v128_across_call(void) {
+  const IrTarget *targets[2] = {&TARGET, &FPCS_TARGET};
+  const char *names[2] = {"v128_across_call", "v128_across_call(fp callee-saved)"};
+  for (int ti = 0; ti < 2; ti++) {
+    IrFunc *f = new_fn(IRT_I32, true);
+    int p = vr(f, IRT_I64), x = vr(f, IRT_V128), y = vr(f, IRT_V128), k = vr(f, IRT_I32);
+    int r = vr(f, IRT_I32);
+    IrBlock *blk = ir_new_block(f);
+    cnst(f, blk, p, 0);
+    vload(f, blk, y, p);
+    vstore(f, blk, p, y);  // y dies before the call
+    vload(f, blk, x, p);
+    cnst(f, blk, k, 1);
+    call(f, blk, -1, 1, (int[]){k});
+    vstore(f, blk, p, x);  // x is live across the call
+    cnst(f, blk, r, 0);
+    ret(f, blk, r);
+    int spills = allocate_with(f, targets[ti], names[ti]);
+    CHECK(f->vregs[x].loc.kind == IRL_SPILL, "%s: V128 across a call not spilled", names[ti]);
+    CHECK(spills >= 1, "%s: %d spills", names[ti], spills);
+    if (f->vregs[x].loc.kind == IRL_SPILL)
+      CHECK(f->slots[f->vregs[x].loc.slot].size == 16,
+            "%s: V128 across a call in a slot of %lld bytes", names[ti],
+            (long long)f->slots[f->vregs[x].loc.slot].size);
+    CHECK(f->vregs[y].loc.kind == IRL_REG, "%s: V128 not live across a call got no register",
+          names[ti]);
+  }
+}
+
+// With a callee-saved fp register in the pool, three V128 values live together
+// get only the two caller-saved registers, so one spills. Three scalar F64
+// values live together use the callee-saved one.
+static void case_v128_never_callee_saved(void) {
+  IrFunc *f = new_fn(IRT_I32, true);
+  int p = vr(f, IRT_I64), x = vr(f, IRT_V128), y = vr(f, IRT_V128), z = vr(f, IRT_V128);
+  int w = vr(f, IRT_V128), w2 = vr(f, IRT_V128), r = vr(f, IRT_I32);
+  IrBlock *blk = ir_new_block(f);
+  cnst(f, blk, p, 0);
+  vload(f, blk, x, p);
+  vload(f, blk, y, p);
+  vload(f, blk, z, p);
+  vbin(f, blk, IR_ADD, w, x, y);
+  vbin(f, blk, IR_ADD, w2, w, z);
+  vstore(f, blk, p, w2);
+  cnst(f, blk, r, 0);
+  ret(f, blk, r);
+  int spills = allocate_with(f, &FPCS_TARGET, "v128_never_callee_saved");
+  CHECK(spills == 1, "v128_never_callee_saved: %d spills, expected 1", spills);
+  for (int v = 0; v < f->nvregs; v++)
+    CHECK(!(irt_is_vec(f->vregs[v].type) && f->vregs[v].loc.kind == IRL_REG &&
+            f->vregs[v].loc.reg == 20),
+          "v128_never_callee_saved: V128 %%%d in callee-saved register 20", v);
+
+  // Control: scalars do use the callee-saved fp register when the rest are busy.
+  f = new_fn(IRT_F64, true);
+  int x2 = vr(f, IRT_F64), y2 = vr(f, IRT_F64), z2 = vr(f, IRT_F64);
+  int s1 = vr(f, IRT_F64), s2 = vr(f, IRT_F64);
+  blk = ir_new_block(f);
+  fconst(f, blk, x2, 1.0);
+  fconst(f, blk, y2, 2.0);
+  fconst(f, blk, z2, 3.0);
+  bin(f, blk, IR_FADD, s1, x2, y2);
+  bin(f, blk, IR_FADD, s2, s1, z2);
+  ret(f, blk, s2);
+  spills = allocate_with(f, &FPCS_TARGET, "scalar_fp_callee_saved");
+  CHECK(spills == 0, "scalar_fp_callee_saved: %d spills, expected 0", spills);
+  int used20 = 0;
+  int sv[3] = {x2, y2, z2};
+  for (int i = 0; i < 3; i++)
+    used20 += f->vregs[sv[i]].loc.kind == IRL_REG && f->vregs[sv[i]].loc.reg == 20;
+  CHECK(used20 == 1, "scalar_fp_callee_saved: %d scalars in register 20, expected 1", used20);
+}
+
+// dst = a <vop> b (a V128) takes a's register when a dies here. y is defined
+// first so that the first free fp register is not x's.
+static void case_v128_vbin_hint(void) {
+  IrFunc *f = new_fn(IRT_I32, true);
+  int p = vr(f, IRT_I64), y = vr(f, IRT_V128), x = vr(f, IRT_V128), t = vr(f, IRT_V128);
+  int r = vr(f, IRT_I32);
+  IrBlock *blk = ir_new_block(f);
+  cnst(f, blk, p, 0);
+  vload(f, blk, y, p);
+  vload(f, blk, x, p);
+  vbin(f, blk, IR_ADD, t, x, y);  // x and y die here
+  vstore(f, blk, p, t);
+  cnst(f, blk, r, 0);
+  ret(f, blk, r);
+  int spills = allocate_and_check(f, "v128_vbin_hint");
+  CHECK(spills == 0, "v128_vbin_hint: %d spills", spills);
+  CHECK(f->vregs[t].loc.kind == IRL_REG && f->vregs[x].loc.kind == IRL_REG &&
+            f->vregs[t].loc.reg == f->vregs[x].loc.reg,
+        "v128_vbin_hint: dst did not take the register of its dying operand a");
+}
+
+// dst = mov src (V128) with src dying: dst shares src's register.
+static void case_v128_move_hint(void) {
+  IrFunc *f = new_fn(IRT_I32, true);
+  int p = vr(f, IRT_I64), b = vr(f, IRT_V128), a = vr(f, IRT_V128), m = vr(f, IRT_V128);
+  int t = vr(f, IRT_V128), r = vr(f, IRT_I32);
+  IrBlock *blk = ir_new_block(f);
+  cnst(f, blk, p, 0);
+  vload(f, blk, b, p);
+  vload(f, blk, a, p);
+  put(blk, IR_MOV, IRT_V128, m)->a = ir_vreg_op(f, a);  // a dies here
+  vbin(f, blk, IR_ADD, t, b, m);
+  vstore(f, blk, p, t);
+  cnst(f, blk, r, 0);
+  ret(f, blk, r);
+  int spills = allocate_and_check(f, "v128_move_hint");
+  CHECK(spills == 0, "v128_move_hint: %d spills", spills);
+  CHECK(f->vregs[m].loc.kind == IRL_REG && f->vregs[a].loc.kind == IRL_REG &&
+            f->vregs[m].loc.reg == f->vregs[a].loc.reg,
+        "v128_move_hint: m = mov a did not share a register with a");
+}
+
 int main(void) {
   case_straight_line();
   case_aggr_call_operand();
@@ -882,6 +1147,13 @@ int main(void) {
   case_wide();
   case_leaf_prefers_caller_saved();
   case_crossing_callee_saved();
+  case_v128_fp_regs();
+  case_v128_spill_slots();
+  case_v128_slot_separation();
+  case_v128_across_call();
+  case_v128_never_callee_saved();
+  case_v128_vbin_hint();
+  case_v128_move_hint();
   if (n_failed) {
     fprintf(stderr, "ir_regalloc: %d of %d checks failed\n", n_failed, n_checks);
     return 1;
