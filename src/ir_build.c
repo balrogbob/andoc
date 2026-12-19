@@ -88,6 +88,55 @@ static bool is_scalar_ty(Type *t) {
   return is_intlike(t) || t->kind == TY_PTR || is_fp_ty(t);
 }
 
+// Aggregates (struct/union by value) in calls, parameters and results are
+// only built when ANDOC_IR_AGGR is set (and not "0"): the emitters for them
+// are being brought up, and until then such functions bail as before. The
+// orchestrator removes the gate at integration.
+static bool aggr_enabled(void) {
+  static int on = -1;
+  if (on < 0) {
+    // On by default; ANDOC_IR_AGGR=0 keeps aggregates on the direct backend
+    // (for bisecting).
+    const char *e = getenv("ANDOC_IR_AGGR");
+    on = !(e && strcmp(e, "0") == 0);
+  }
+  return on;
+}
+
+// Reason an aggregate passed or returned by value cannot be built, or NULL.
+// Flexible array members, zero-sized and over-aligned types keep the old
+// backend (its frame and ABI code treat them specially).
+static const char *agg_problem(Type *t, int depth) {
+  if (!t)
+    return NULL;
+  if (depth > 32)
+    return "type nested too deeply";
+  switch (t->kind) {
+  case TY_ARRAY:
+    return agg_problem(t->base, depth + 1);
+  case TY_STRUCT: case TY_UNION:
+    if (t->is_flexible)
+      return "struct or union with a flexible array member by value";
+    for (Member *m = t->members; m; m = m->next) {
+      const char *p = agg_problem(m->ty, depth + 1);
+      if (p)
+        return p;
+    }
+    return NULL;
+  default:
+    return NULL;
+  }
+}
+
+// The same check for a top-level aggregate type.
+static const char *agg_value_problem(Type *t) {
+  if (t->size <= 0)
+    return "zero-sized struct or union by value";
+  if (t->align > 16)
+    return "over-aligned struct or union by value";
+  return agg_problem(t, 0);
+}
+
 // Unsignedness of a comparison after the usual conversions.
 static bool common_unsigned(Type *a, Type *b) {
   int s = MAX(a->size, b->size);
@@ -199,20 +248,34 @@ static void mark_root(Ctx *c, Node *n) {
 }
 
 static void scan_call(Ctx *c, Node *n) {
-  if (n->ret_buffer)
+  bool agg_ok = aggr_enabled();
+  // ret_buffer is the old backend's frame temp for a struct result; the IR
+  // allocates its own.
+  if (n->ret_buffer && !agg_ok)
     bail(c, "function returns a struct or union by value");
   if (!n->func_ty)
     bail(c, "call without a function type");
-  if (is_agg_ty(n->func_ty->return_ty))
-    bail(c, "function returns a struct or union by value");
+  Type *rt = n->func_ty->return_ty;
+  if (is_agg_ty(rt)) {
+    if (!agg_ok)
+      bail(c, "function returns a struct or union by value");
+    const char *p = agg_value_problem(rt);
+    if (p)
+      bail(c, p);
+  }
   if (n->lhs->kind == ND_VAR && n->lhs->var->ty->kind == TY_FUNC) {
     char *name = n->lhs->var->name;
     if (strstr(name, "setjmp") || !strcmp(name, "vfork"))
       bail(c, "call to setjmp-like function");
   }
   for (Node *a = n->args; a; a = a->next)
-    if (is_agg_ty(a->ty))
-      bail(c, "struct or union passed by value");
+    if (is_agg_ty(a->ty)) {
+      if (!agg_ok)
+        bail(c, "struct or union passed by value");
+      const char *p = agg_value_problem(a->ty);
+      if (p)
+        bail(c, p);
+    }
 }
 
 // Builtins the IR lowers (gen_builtin). The rest fall back to the direct
@@ -431,8 +494,11 @@ static void emit_cbr(Ctx *c, IrCond cond, int a, IrOperand b, IrBlock *yes, IrBl
   c->cur = NULL;
 }
 
+// Returns v (-1 for none). In a function returning an aggregate, v is the
+// I64 address of the result.
 static void emit_ret(Ctx *c, int v) {
   IrInst *in = emit(c, IR_RET, c->f->ret_type);
+  in->aggr = c->f->ret_aggr;
   if (v >= 0) {
     in->has_a = true;
     in->a = vop(c, v);
@@ -567,6 +633,22 @@ static int load_value(Ctx *c, IrAddr a, Type *t, bool vol) {
 static void store_value(Ctx *c, IrAddr a, Type *t, int v, bool vol) {
   int size = t->kind == TY_FLOAT ? 4 : t->size;
   emit_store(c, a, v, size, vol);
+}
+
+// The I64 address of a new frame temporary holding an aggregate of type t.
+static int agg_temp_addr(Ctx *c, Type *t) {
+  int slot = ir_new_slot(c->f, t->size, t->align, NULL);
+  return addr_vreg(c, (IrAddr){.kind = IRA_SLOT, .slot = slot});
+}
+
+// The address of a new zeroed temporary of aggregate type t (the value of a
+// `return;` or of falling off the end of an aggregate-returning function).
+static int agg_zero_temp(Ctx *c, Type *t) {
+  int a = agg_temp_addr(c, t);
+  IrInst *in = emit(c, IR_ZERO, IRT_I64);
+  in->a = vop(c, a);
+  in->imm = t->size;
+  return a;
 }
 
 static IrAddr gen_addr(Ctx *c, Node *n);
@@ -876,11 +958,15 @@ static int gen_call(Ctx *c, Node *n) {
     nargs++;
   IrOperand *args = calloc(nargs ? nargs : 1, sizeof(IrOperand));
   int i = 0;
+  // An aggregate argument is the address of its value: the emitter copies
+  // the memory at the call, after every argument has been evaluated.
   for (Node *a = n->args; a; a = a->next, i++) {
     int v = gen_expr(c, a);
     if (v < 0)
       bail(c, "void argument");
     args[i] = vop(c, v);
+    if (is_agg_ty(a->ty))
+      args[i].aggr = a->ty;
   }
   bool variadic = ft->is_variadic;
   int nfixed = 0;
@@ -890,8 +976,12 @@ static int gen_call(Ctx *c, Node *n) {
     nfixed = nargs;
 
   bool ret_void = rty->kind == TY_VOID;
+  bool ret_agg = is_agg_ty(rty);
   IrType rt = ret_void ? IRT_I32 : ir_type(c, rty);
-  int dst = ret_void ? -1 : new_vreg(c, rt);
+  // An aggregate result is written to a new temporary, whose address is
+  // passed in b (the temporary must be set up before the call).
+  int agg_addr = ret_agg ? agg_temp_addr(c, rty) : -1;
+  int dst = (ret_void || ret_agg) ? -1 : new_vreg(c, rt);
   bool noret = callee && callee->is_noreturn;
   IrInst *in = emit(c, IR_CALL, rt);
   in->callee = callee;
@@ -902,6 +992,10 @@ static int gen_call(Ctx *c, Node *n) {
   in->is_noreturn = noret;
   if (!direct)
     in->a = vop(c, fp);
+  if (ret_agg) {
+    in->aggr = rty;
+    in->b = vop(c, agg_addr);
+  }
   if (dst >= 0) {
     in->has_dst = true;
     in->dst = dst;
@@ -910,6 +1004,8 @@ static int gen_call(Ctx *c, Node *n) {
     emit(c, IR_UNREACHABLE, IRT_I32);
     c->cur = NULL;
   }
+  if (ret_agg)
+    return agg_addr;
   // The callee may leave the upper bits of a narrow result undefined.
   if (dst >= 0)
     dst = narrow(c, dst, rty);
@@ -1195,6 +1291,14 @@ static IrBlock *case_block(Ctx *c, Node *cs) {
 
 static void gen_return(Ctx *c, Node *n) {
   Type *rt = c->fn->ty->return_ty;
+  if (c->f->ret_aggr) {
+    // The value of an aggregate expression is its address.
+    int a = n->lhs ? gen_expr(c, n->lhs) : -1;
+    if (a < 0)
+      a = agg_zero_temp(c, rt);
+    emit_ret(c, a);
+    return;
+  }
   int v = -1;
   if (n->lhs) {
     int x = gen_expr(c, n->lhs);
@@ -1366,21 +1470,38 @@ static void build(Ctx *c) {
     bail(c, "variadic function");
   if (fn->alloca_bottom)
     bail(c, "alloca or variable-length array");
+  bool agg_ok = aggr_enabled();
   Type *rt = fn->ty->return_ty;
-  if (is_agg_ty(rt))
-    bail(c, "function returns a struct or union by value");
+  if (is_agg_ty(rt)) {
+    if (!agg_ok)
+      bail(c, "function returns a struct or union by value");
+    const char *ap = agg_value_problem(rt);
+    if (ap)
+      bail(c, ap);
+  }
   const char *p = type_problem(rt, 0);
   if (p)
     bail(c, p);
-  if (rt->kind != TY_VOID && !is_scalar_ty(rt))
+  if (rt->kind != TY_VOID && !is_scalar_ty(rt) && !is_agg_ty(rt))
     bail(c, "unsupported return type");
   int np = 0;
+  bool any_agg_param = false;
   for (Obj *v = fn->params; v; v = v->next) {
     const char *tp = type_problem(v->ty, 0);
     if (tp)
       bail(c, tp);
-    if (!is_scalar_ty(v->ty))
+    if (is_agg_ty(v->ty)) {
+      if (!agg_ok)
+        bail(c, "struct or union parameter");
+      const char *ap = agg_value_problem(v->ty);
+      if (ap)
+        bail(c, ap);
+      if (v->ty->is_volatile)
+        bail(c, "volatile struct or union parameter");
+      any_agg_param = true;
+    } else if (!is_scalar_ty(v->ty)) {
       bail(c, "struct, union or array parameter");
+    }
     np++;
   }
   for (Obj *v = fn->locals; v; v = v->next)
@@ -1389,10 +1510,19 @@ static void build(Ctx *c) {
 
   IrFunc *f = ir_new_func(fn);
   c->f = f;
-  f->has_ret = rt->kind != TY_VOID;
-  f->ret_type = f->has_ret ? ir_type(c, rt) : IRT_I32;
+  if (is_agg_ty(rt)) {
+    // The result is returned through an address (IR_RET with aggr).
+    f->has_ret = false;
+    f->ret_type = IRT_I64;
+    f->ret_aggr = rt;
+  } else {
+    f->has_ret = rt->kind != TY_VOID;
+    f->ret_type = f->has_ret ? ir_type(c, rt) : IRT_I32;
+  }
   f->nparams = np;
   f->param_types = calloc(np ? np : 1, sizeof(IrType));
+  if (any_agg_param)
+    f->param_aggr = calloc(np, sizeof(Type *));
 
   IrBlock *entry = alloc_block(c);
   place(c, entry);
@@ -1400,6 +1530,8 @@ static void build(Ctx *c) {
   // Parameters: IR_PARAM first, as the entry block requires. A promoted
   // parameter is defined directly in its vreg; the others are copied to
   // their frame slots below.
+  // An aggregate parameter is stored by its IR_PARAM straight into its slot.
+  // IR_PARAM indices count every C parameter.
   int *ptmp = calloc(np ? np : 1, sizeof(int));
   int i = 0;
   for (Obj *v = fn->params; v; v = v->next, i++) {
@@ -1407,6 +1539,16 @@ static void build(Ctx *c) {
     f->param_types[i] = t;
     VarInfo *vi = calloc(1, sizeof(VarInfo));
     ptr_put(&c->vars, v, vi);
+    if (is_agg_ty(v->ty)) {
+      f->param_aggr[i] = v->ty;
+      vi->slot = ir_new_slot(f, v->ty->size, MAX(v->ty->align, v->align), v);
+      ptmp[i] = -1;
+      IrInst *in = emit(c, IR_PARAM, IRT_I64);
+      in->aggr = v->ty;
+      in->addr = (IrAddr){.kind = IRA_SLOT, .slot = vi->slot};
+      in->imm = i;
+      continue;
+    }
     int d;
     if (promotable(c, v)) {
       vi->promoted = true;
@@ -1424,7 +1566,7 @@ static void build(Ctx *c) {
   i = 0;
   for (Obj *v = fn->params; v; v = v->next, i++) {
     VarInfo *vi = var_info(c, v);
-    if (vi->promoted)
+    if (vi->promoted || is_agg_ty(v->ty))
       continue;
     vi->slot = ir_new_slot(f, v->ty->size, MAX(v->ty->align, v->align), v);
     store_value(c, (IrAddr){.kind = IRA_SLOT, .slot = vi->slot}, v->ty, ptmp[i],
@@ -1445,7 +1587,9 @@ static void build(Ctx *c) {
   // return an unspecified value, which is zero here.
   if (c->cur) {
     int v = -1;
-    if (f->has_ret)
+    if (f->ret_aggr)
+      v = agg_zero_temp(c, rt);
+    else if (f->has_ret)
       v = (!strcmp(fn->name, "main") && rt->kind == TY_INT) ? zero_vreg(c, IRT_I32)
                                                             : zero_vreg(c, f->ret_type);
     emit_ret(c, v);

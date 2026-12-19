@@ -76,6 +76,30 @@ static int64_t accumulate_identity(IrOp op) {
   }
 }
 
+// Does f take or return an aggregate by value? Such functions are neither
+// inlined nor turned into loops: their parameters are stored from memory and
+// their result goes through an address.
+static bool has_aggr_abi(IrFunc *f) {
+  if (f->ret_aggr)
+    return true;
+  for (int i = 0; f->param_aggr && i < f->nparams; i++)
+    if (f->param_aggr[i])
+      return true;
+  return false;
+}
+
+// Does this call pass an aggregate argument or receive an aggregate result?
+// Its arguments are then copies of memory, not values the callee's IR_PARAMs
+// can take over.
+static bool call_has_aggr(IrInst *call) {
+  if (call->aggr)
+    return true;
+  for (int i = 0; i < call->nargs; i++)
+    if (call->args[i].aggr)
+      return true;
+  return false;
+}
+
 // An instruction with no operands and a given op; dst unset.
 static IrInst mk_inst(IrOp op, IrType t) {
   IrInst in;
@@ -300,6 +324,9 @@ typedef struct {
 void ir_tail_recursion(IrFunc *f, int level) {
   if (level < 1 || f->nblocks == 0 || !f->fn)
     return;
+  // Aggregate parameters and results are not rebound to loop vregs.
+  if (has_aggr_abi(f))
+    return;
   // A frame slot whose address is taken may be reached from the next
   // iteration, where the same slot would be reused for a new invocation.
   for (int bi = 0; bi < f->nblocks; bi++)
@@ -336,6 +363,8 @@ void ir_tail_recursion(IrFunc *f, int level) {
       IrInst *in = &b->insts[k];
       if (in->op != IR_CALL || in->callee != f->fn || in->is_noreturn || in->variadic ||
           in->nargs != f->nparams || in->nfixed != in->nargs || in->has_dst != f->has_ret)
+        continue;
+      if (call_has_aggr(in))
         continue;
       if (f->has_ret && in->type != f->ret_type)
         continue;
@@ -466,6 +495,9 @@ static bool calls_itself(IrFunc *cf) {
 static bool may_inline(IrFunc *f, IrFunc *cf, IrInst *call, int depth, int level) {
   if (!cf->fn || cf->nblocks == 0 || !call->callee)
     return false;
+  // The copy would read the aggregate's address as a scalar argument.
+  if (has_aggr_abi(cf) || call_has_aggr(call))
+    return false;
   if (cf->nparams != call->nargs || call->nfixed != call->nargs || call->variadic)
     return false;
   if (call->has_dst != cf->has_ret || (cf->has_ret && cf->ret_type != call->type))
@@ -526,6 +558,8 @@ static void inline_call(IrFunc *f, int bi, int k, IrFunc *cf, int **depth) {
         d->dst = vmap[d->dst];
       if (d->a.kind == IRO_VREG)
         d->a.vreg = vmap[d->a.vreg];
+      // A call's b is the result address of an aggregate result (IR_CALL
+      // with aggr); the args are copied whole, so their aggr fields survive.
       if (d->b.kind == IRO_VREG)
         d->b.vreg = vmap[d->b.vreg];
       if (d->op == IR_LOAD || d->op == IR_STORE || d->op == IR_ADDR) {
