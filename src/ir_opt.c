@@ -1974,6 +1974,15 @@ static int lower_const_divs(IrFunc *f) {
 // stride. Sharing of those between accesses with the same step, and the
 // once-per-stride strength reduction of i*n, are not done.
 static int ir_opt_level = 1;
+static bool iv_allowed = true;   // false during the pre-pass for ir_vectorize_outer
+
+static bool has_loop_nest(IrFunc *f) {
+  ir_compute_cfg(f);
+  for (int i = 0; i < f->nblocks; i++)
+    if (f->blocks[i]->loop_depth >= 2)
+      return true;
+  return false;
+}
 
 typedef struct {
   IrFunc *f;
@@ -2720,6 +2729,17 @@ void ir_optimize(IrFunc *f, int level) {
   ir_opt_level = level;
   if (lower_const_div)
     lower_const_divs(f);
+  // Outer-loop vectorization needs the address arithmetic as written
+  // (base + sext(i*n + j)*8, ...), before IV strength reduction turns it into
+  // pointer and offset IVs with run-time steps. So a function with a loop
+  // nest is first optimized without IV steps, offered to the outer-loop
+  // vectorizer, and then optimized again with them.
+  if (level >= 2 && has_loop_nest(f)) {
+    iv_allowed = false;
+    opt_rounds(f);
+    iv_allowed = true;
+    ir_vectorize_outer(f, level);
+  }
   opt_rounds(f);
   // Propagation can turn more divisors into constants (e.g. an inlined
   // helper's parameter); lower those too and tidy up once more.
@@ -2766,7 +2786,7 @@ static void opt_rounds(IrFunc *f) {
     // One IV step per round: the next round folds the copies it leaves (a
     // sext replaced by a copy of the shared counter, for instance), so the
     // address forms the next step sees are the final ones.
-    if (ir_opt_level >= 2 && ivsteps < IV_STEPS_MAX && iv_step(f)) {
+    if (ir_opt_level >= 2 && iv_allowed && ivsteps < IV_STEPS_MAX && iv_step(f)) {
       o->changes++;
       ivsteps++;
     }

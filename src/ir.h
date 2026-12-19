@@ -360,6 +360,16 @@ void ir_optimize(IrFunc *f, int level);
 // opt_fast_math.
 void ir_vectorize(IrFunc *f, int level);
 
+// ir_vec.c: outer-loop vectorizer (level >= 2), called by ir_optimize for
+// functions with a loop nest after a first optimization pass WITHOUT
+// induction-variable strength reduction, so addresses are still in their
+// source form (base + sext(i*n + j) * size, with promoted locals as
+// counters) and loops are not yet rotated. Vectorizes an outer loop over
+// lanes when its body (including inner loops) is uniform across lanes
+// (e.g. matmul's j loop), keeping each lane's operations in source order.
+// Returns true when it changed f. ir_optimize optimizes f again afterwards.
+bool ir_vectorize_outer(IrFunc *f, int level);
+
 // ir_inline.c. Module-level transformations run before ir_optimize.
 // ir_inline replaces calls in f whose callee has IR (lookup returns the
 // callee's IrFunc as built, never modified by the inliner; NULL when it has

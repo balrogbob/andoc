@@ -1028,3 +1028,9 @@ void ir_vectorize(IrFunc *f, int level) {
       ir_compute_cfg(f);
   ir_compute_cfg(f);
 }
+
+bool ir_vectorize_outer(IrFunc *f, int level) {
+  (void)f;
+  (void)level;
+  return false;
+}
