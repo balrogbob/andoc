@@ -394,6 +394,9 @@ static bool returns_twice_fn;
 static int slot_next;
 static int64_t locals_size;   // bytes of frame used below rbp by locals/scratch
 static int ret_label;         // jump target for ND_RETURN
+static bool uses_dynamic_stack(void);
+static int label_stub(int id);
+static void live_vla_push(int64_t off);
 static int64_t scratch_off;   // 16-byte scratch slot (struct returns, constants)
 static int64_t hidden_ret_off;// saved hidden result pointer (MEMORY returns)
 static int64_t va_save_off;   // register save area of variadic functions
@@ -828,7 +831,11 @@ static void convert_fp_to_int(Type *from, Type *to) {
     define_label(done);
     return;
   }
-  enc_sse(code, sd ? PFX_F2 : PFX_F3, true, 0x2C, RAX, rm_reg(0));
+  // Targets narrower than int, and signed int, convert through the 32-bit cvtt
+  // form (out-of-range inputs give 0x80000000 "integer indefinite", then
+  // truncate), as gcc and clang do. unsigned int keeps the 64-bit form.
+  bool wide = to->size > 4 || (to->size == 4 && is_unsigned_ty(to));
+  enc_sse(code, sd ? PFX_F2 : PFX_F3, wide, 0x2C, RAX, rm_reg(0));
   normalize(to);
 }
 
@@ -1068,19 +1075,52 @@ static void bf_extend(int reg, int w, bool sign) {
   enc_shift_imm(code, sign ? SHIFT_SAR : SHIFT_SHR, true, reg, (uint8_t)(64 - w));
 }
 
+// Bytes a bit-field occupies from its unit address. A packed field can
+// overhang its declared type (e.g. unsigned b:30 at bit 4), so this can exceed
+// sizeof(type); such fields are accessed byte by byte over exactly this span.
+static int bf_span(Member *m) {
+  return (m->bit_offset + m->bit_width + 7) / 8;
+}
+
+static bool bf_overhangs(Member *m) {
+  return m->bit_offset + m->bit_width > m->ty->size * 8;
+}
+
 static void gen_bitfield_load(Node *n) {
   Member *m = n->member;
   gen_addr(n);
-  load_zext(m->ty->size, RAX, rm_mem(RAX, 0));
+  if (!bf_overhangs(m)) {
+    load_zext(m->ty->size, RAX, rm_mem(RAX, 0));
+    if (m->bit_offset)
+      enc_shift_imm(code, SHIFT_SHR, true, RAX, (uint8_t)m->bit_offset);
+    bf_extend(RAX, m->bit_width, !is_unsigned_ty(m->ty));
+    return;
+  }
+  // Gather the span into rcx (bytes 0..7 little-endian), then shift out the
+  // bit offset; a ninth byte, if any, supplies the top bits.
+  int nb = bf_span(m);
+  enc_mov_rr(code, 8, RDX, RAX);
+  enc_alu_rr(code, ALU_XOR, 4, RCX, RCX);
+  for (int i = MIN(nb, 8) - 1; i >= 0; i--) {
+    enc_shift_imm(code, SHIFT_SHL, true, RCX, 8);
+    load_zext(1, R8, rm_mem(RDX, i));
+    enc_alu_rr(code, ALU_OR, 8, RCX, R8);
+  }
   if (m->bit_offset)
-    enc_shift_imm(code, SHIFT_SHR, true, RAX, (uint8_t)m->bit_offset);
+    enc_shift_imm(code, SHIFT_SHR, true, RCX, (uint8_t)m->bit_offset);
+  if (nb > 8) {
+    // nb == 9 implies bit_offset >= 1, so the shift count is 1..63.
+    load_zext(1, R8, rm_mem(RDX, 8));
+    enc_shift_imm(code, SHIFT_SHL, true, R8, (uint8_t)(64 - m->bit_offset));
+    enc_alu_rr(code, ALU_OR, 8, RCX, R8);
+  }
+  enc_mov_rr(code, 8, RAX, RCX);
   bf_extend(RAX, m->bit_width, !is_unsigned_ty(m->ty));
 }
 
 static void gen_bitfield_assign(Node *n) {
   Member *m = n->lhs->member;
   int sz = m->ty->size, bo = m->bit_offset, w = m->bit_width;
-  uint64_t mask = (w >= 64 ? ~0ULL : ((1ULL << w) - 1)) << bo;
   gen_addr(n->lhs);                 // storage unit address
   int ka = push_rax();
   gen_expr(n->rhs);                 // value in rax
@@ -1088,15 +1128,38 @@ static void gen_bitfield_assign(Node *n) {
   enc_mov_rr(code, 8, RDX, RAX);    // rdx: value, shifted below
   enc_load(code, 8, RDI, rm_mem(RBP, temp_disp(ka)));
   pop_temp(ka);
-  load_zext(sz, RCX, rm_mem(RDI, 0));
-  enc_mov_imm(code, R8, (int64_t)~mask);
-  enc_alu_rr(code, ALU_AND, 8, RCX, R8);
-  if (bo)
-    enc_shift_imm(code, SHIFT_SHL, true, RDX, (uint8_t)bo);
-  enc_mov_imm(code, R9, (int64_t)mask);
-  enc_alu_rr(code, ALU_AND, 8, RDX, R9);
-  enc_alu_rr(code, ALU_OR, 8, RCX, RDX);
-  enc_store(code, sz, rm_mem(RDI, 0), RCX);
+  if (!bf_overhangs(m)) {
+    uint64_t mask = (w >= 64 ? ~0ULL : ((1ULL << w) - 1)) << bo;
+    load_zext(sz, RCX, rm_mem(RDI, 0));
+    enc_mov_imm(code, R8, (int64_t)~mask);
+    enc_alu_rr(code, ALU_AND, 8, RCX, R8);
+    if (bo)
+      enc_shift_imm(code, SHIFT_SHL, true, RDX, (uint8_t)bo);
+    enc_mov_imm(code, R9, (int64_t)mask);
+    enc_alu_rr(code, ALU_AND, 8, RDX, R9);
+    enc_alu_rr(code, ALU_OR, 8, RCX, RDX);
+    enc_store(code, sz, rm_mem(RDI, 0), RCX);
+  } else {
+    // Read-modify-write each byte of the span. Constant per byte: the field
+    // bits it holds (bm) and the value's bit that lands on its bit 0 (sh).
+    // Bits of rdx above the field never reach a byte mask, so no pre-masking.
+    int nb = bf_span(m);
+    for (int i = 0; i < nb; i++) {
+      int lo = MAX(bo, 8 * i), hi = MIN(bo + w, 8 * i + 8);
+      unsigned bm = ((1u << (hi - lo)) - 1) << (lo - 8 * i);
+      int sh = 8 * i - bo;
+      enc_mov_rr(code, 8, RCX, RDX);
+      if (sh > 0)
+        enc_shift_imm(code, SHIFT_SHR, true, RCX, (uint8_t)sh);
+      else if (sh < 0)
+        enc_shift_imm(code, SHIFT_SHL, true, RCX, (uint8_t)-sh);
+      enc_alu_ri(code, ALU_AND, 8, rm_reg(RCX), (int64_t)bm);
+      load_zext(1, R8, rm_mem(RDI, i));
+      enc_alu_ri(code, ALU_AND, 4, rm_reg(R8), (int64_t)(~bm & 0xff));
+      enc_alu_rr(code, ALU_OR, 8, R8, RCX);
+      enc_store(code, 1, rm_mem(RDI, i), R8);
+    }
+  }
   enc_mov_rr(code, 8, RAX, RSI);
   bf_extend(RAX, w, !is_unsigned_ty(m->ty));
 }
@@ -1384,6 +1447,11 @@ static void gen_alloca(Node *n) {
   enc_alu_ri(code, ALU_ADD, 8, rm_reg(RAX), 15);
   enc_alu_ri(code, ALU_AND, 8, rm_reg(RAX), -16);
   enc_alu_rr(code, ALU_SUB, 8, RSP, RAX);
+  if (n->var) {
+    // Frame slot kept by scan_expr: rsp after this allocation, used by jumps.
+    enc_store(code, 8, rm_mem(RBP, n->var->offset), RSP);
+    live_vla_push(n->var->offset);
+  }
   enc_mov_rr(code, 8, RAX, RSP);
 }
 
@@ -1484,7 +1552,8 @@ static void gen_expr(Node *n) {
     return;
   case ND_LABEL_VAL: {
     size_t at = enc_lea(code, RAX, rm_rip());
-    add_fixup(at, label_for_name(n->unique_label));
+    int target = label_for_name(n->unique_label);
+    add_fixup(at, uses_dynamic_stack() ? label_stub(target) : target);
     return;
   }
   case ND_CAS: case ND_EXCH: case ND_ATOMIC_RMW: case ND_ATOMIC_LOAD:
@@ -2203,6 +2272,65 @@ static void restore_sp(int k) {
   enc_load(code, 8, RSP, rm_mem(RBP, temp_disp(k)));
 }
 
+// Jumps out of VLA scopes (C11 6.2.4: a VLA's storage lasts until its scope
+// ends). A label's rsp level is the rsp just after the innermost VLA allocated
+// before it in lexical order, or the function's base level if none is live.
+// Each label in a function that uses the dynamic stack gets a stub that
+// reloads rsp from that level and then jumps to the label. Gotos and &&label
+// values in such functions go through the stub, so they also cover computed
+// goto. Functions without dynamic storage are unaffected.
+typedef struct {
+  int64_t level;    // rbp offset of the saved rsp (after the VLA allocation); 0 = base
+  bool has_stub;
+  int stub;         // label of the stub, valid if has_stub
+} LabelSp;
+
+static LabelSp *label_sp;
+static int cap_label_sp;
+static int64_t *live_vla;         // rbp offsets of saved rsp for live VLA allocations
+static int nlive_vla, cap_live_vla;
+static int64_t base_sp_off;       // rbp offset of rsp right after the prologue
+
+static LabelSp *label_info(int id) {
+  if (id >= cap_label_sp) {
+    int ncap = MAX(id + 1, 2 * cap_label_sp);
+    label_sp = realloc(label_sp, sizeof(LabelSp) * ncap);
+    memset(label_sp + cap_label_sp, 0, sizeof(LabelSp) * (ncap - cap_label_sp));
+    cap_label_sp = ncap;
+  }
+  return &label_sp[id];
+}
+
+static void live_vla_push(int64_t off) {
+  if (nlive_vla == cap_live_vla) {
+    cap_live_vla = cap_live_vla ? cap_live_vla * 2 : 8;
+    live_vla = realloc(live_vla, sizeof(int64_t) * cap_live_vla);
+  }
+  live_vla[nlive_vla++] = off;
+}
+
+// Stub that restores rsp to label `id`'s level and jumps there.
+static int label_stub(int id) {
+  if (!label_info(id)->has_stub) {
+    int stub = new_label();
+    LabelSp *ls = label_info(id);
+    ls->has_stub = true;
+    ls->stub = stub;
+  }
+  return label_info(id)->stub;
+}
+
+static void emit_label_stubs(void) {
+  for (int id = 0; id < cap_label_sp; id++) {
+    LabelSp ls = label_sp[id];
+    if (!ls.has_stub)
+      continue;
+    define_label(ls.stub);
+    enc_load(code, 8, RSP, rm_mem(RBP, ls.level ? ls.level : base_sp_off));
+    emit_jmp(id);
+  }
+}
+
 // Set by gen_switch for its body block: case labels jump into that block past
 // its entry, so the switch's own save/restore covers it instead.
 static bool switch_body_pending;
@@ -2247,8 +2375,10 @@ static void gen_stmt(Node *n) {
     bool skip_save = switch_body_pending;
     switch_body_pending = false;
     int sp_slot = uses_dynamic_stack() && !skip_save ? save_sp() : -1;
+    int live_outer = nlive_vla;   // VLAs declared in this block end with it
     for (Node *s = n->body; s; s = s->next)
       gen_stmt(s);
+    nlive_vla = live_outer;
     if (sp_slot >= 0) {
       restore_sp(sp_slot);
       pop_temp(sp_slot);
@@ -2329,15 +2459,21 @@ static void gen_stmt(Node *n) {
     }
     emit_jmp(ret_label);
     return;
-  case ND_GOTO:
-    emit_jmp(label_for_name(n->unique_label));
+  case ND_GOTO: {
+    int target = label_for_name(n->unique_label);
+    emit_jmp(uses_dynamic_stack() ? label_stub(target) : target);
     return;
+  }
   case ND_GOTO_EXPR:
     gen_expr(n->lhs);
     enc_jmp_r(code, RAX);
     return;
   case ND_LABEL:
-    define_label(label_for_name(n->unique_label));
+    {
+      int id = label_for_name(n->unique_label);
+      define_label(id);
+      label_info(id)->level = nlive_vla ? live_vla[nlive_vla - 1] : 0;
+    }
     if (n->unique_label) {
       // &&label in a static initializer relocates against this label, so
       // give it a local symbol at the label's offset.
@@ -2380,6 +2516,15 @@ static void scan_expr(Node *n) {
       returns_twice_fn = true;
     if (n->kind == ND_FUNCALL && n->ret_buffer)
       add_extra(n->ret_buffer);
+    if (n->kind == ND_ALLOCA && !n->var) {
+      // Saved rsp after this allocation (see gen_alloca and label_info).
+      Obj *s = xcalloc(1, sizeof(Obj));
+      s->ty = n->ty;   // the allocation's pointer type: 8 bytes, 8-aligned
+      s->align = 8;
+      s->is_local = true;
+      n->var = s;
+      add_extra(s);
+    }
     if (n->kind == ND_VLA_PTR) {
       add_extra(n->var);
       if (n->var->ty->vla_size)
@@ -2559,9 +2704,16 @@ static void gen_function(Obj *fn) {
     assign_local(v);
   for (int k = 0; k < nextra; k++)
     assign_local(extra_objs[k]);
+  nlive_vla = 0;
+  if (label_sp)
+    memset(label_sp, 0, sizeof(LabelSp) * cap_label_sp);
+  if (uses_dynamic_stack())
+    base_sp_off = alloc_frame(8, 8);
 
   size_t frame_imm;
   emit_prologue(fn, pp, np, ret_mem, &frame_imm);
+  if (uses_dynamic_stack())
+    enc_store(code, 8, rm_mem(RBP, base_sp_off), RSP);
 
   gen_stmt(fn->body);
 
@@ -2571,6 +2723,8 @@ static void gen_function(Obj *fn) {
   define_label(ret_label);
   enc_leave(code);
   enc_ret(code);
+  if (uses_dynamic_stack())
+    emit_label_stubs();
 
   int64_t frame = align_to((uint64_t)(locals_size + 16 * (int64_t)max_depth), 16);
   buf_patch_u32(code, frame_imm, (uint32_t)frame);
