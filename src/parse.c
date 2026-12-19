@@ -3,6 +3,7 @@
 // Obj list for globals) and evaluates constant expressions and global
 // initializers. Builtins are lowered here; see docs/components/parser.md.
 #include "andoc.h"
+#include "softfp128.h"
 #include <math.h>
 #include <float.h>
 
@@ -2329,7 +2330,164 @@ static bool i128_high_ones(Node *e) {
   }
 }
 
+// ---- Exact floating constants on aarch64 ----------------------------------
+// eval_fp computes in the host's long double. On an x86_64 host that is x87
+// (64-bit significand), so a static 1.0L/3.0L was rounded to 64 bits before it
+// was emitted as a 113-bit value, and differs from gcc. On aarch64 the target's
+// long double is binary128, so static initializers are folded here in binary128
+// with the soft-float core of softfp128.h, rounding float and double
+// intermediates to their own precision as C requires (113 bits is enough for
+// that to match direct rounding for + - * /). Other targets keep eval_fp, so
+// their output does not change.
+// Still host precision: decimal literals (parsed by strtold) and constexpr
+// variables; the comparisons in eval_rel also remain host-precision.
+
+static bool exact_fp_consts(void) {
+  return target.arch == ARCH_ARM64;
+}
+
+// Binary128 bits of a host long double (exact: x87 and double widen exactly).
+static u128 quad_of_host(long double v) {
+  uint8_t b[16];
+  ldouble_target_bytes(v, b);
+  u128 q = {0, 0};
+  for (int i = 7; i >= 0; i--) {
+    q.lo = (q.lo << 8) | b[i];
+    q.hi = (q.hi << 8) | b[8 + i];
+  }
+  return q;
+}
+
+// Binary128 value of an integer (exact for 64-bit values, which fit 113 bits).
+static u128 quad_of_int(int64_t v, bool is_unsigned) {
+  bool neg = !is_unsigned && v < 0;
+  uint64_t m = neg ? 0 - (uint64_t)v : (uint64_t)v;
+  u128 zero = {0, 0};
+  if (m == 0)
+    return zero;
+  return with_sign(pack_from_m(m, 0, BIN128_PREC, BIN128_EMIN, BIN128_EMAX), neg);
+}
+
+// Bits of q in an IEEE format with fbits fraction and ebits exponent bits
+// (double: 52/11, float: 23/8), rounded to nearest even.
+static uint64_t quad_to_ieee(u128 q, int fbits, int ebits) {
+  int emax = (1 << (ebits - 1)) - 1;
+  uint64_t maxe = (1ULL << ebits) - 1, mag;
+  switch (classify(q)) {
+  case CL_ZERO:
+    mag = 0;
+    break;
+  case CL_INF:
+    mag = maxe << fbits;
+    break;
+  case CL_NAN:
+    mag = (maxe << fbits) | (1ULL << (fbits - 1));
+    break;
+  default: {
+    fp_t x = unpack_fin(q);
+    mag = round_pack(x.e, x.S, fbits + 1, 1 - emax, emax).lo;
+    break;
+  }
+  }
+  return ((q.hi >> 63) << (fbits + ebits)) | mag;
+}
+
+// The binary128 value of IEEE bits (exact widening).
+static u128 quad_from_ieee(uint64_t bits, int fbits, int ebits) {
+  int emax = (1 << (ebits - 1)) - 1;
+  uint64_t maxe = (1ULL << ebits) - 1;
+  uint64_t sign = bits >> (fbits + ebits), E = (bits >> fbits) & maxe;
+  uint64_t frac = bits & ((1ULL << fbits) - 1), be;
+  u128 f;
+  if (E == maxe) {
+    be = 0x7fff;
+    f = shl128(mk(0, frac), 112 - fbits);
+  } else if (E == 0) {
+    if (frac == 0)
+      return mk(sign << 63, 0);
+    int p = 63 - clz64(frac);                 // leading bit of the subnormal
+    be = (uint64_t)((int64_t)p + 1 - emax - fbits + 16383);
+    f = shl128(mk(0, frac & ~(1ULL << p)), 112 - p);
+  } else {
+    be = (uint64_t)((int64_t)E - emax + 16383);
+    f = shl128(mk(0, frac), 112 - fbits);
+  }
+  return mk((sign << 63) | (be << 48) | (f.hi & M48), f.lo);
+}
+
+// Rounds a binary128 value to the precision of ty (float or double).
+static u128 quad_fit(u128 q, Type *ty) {
+  if (ty->kind == TY_FLOAT)
+    return quad_from_ieee(quad_to_ieee(q, 23, 8), 23, 8);
+  if (ty->kind == TY_DOUBLE)
+    return quad_from_ieee(quad_to_ieee(q, 52, 11), 52, 11);
+  return q;
+}
+
+// Value of a floating constant expression in binary128; mirrors eval_fp.
+static u128 eval_quad(Node *node) {
+  Type *ty = node->ty;
+  switch (node->kind) {
+  case ND_NUM:
+    if (is_flonum(ty))
+      return quad_fit(quad_of_host(node->fval), ty);
+    return quad_of_int(node->val, ty->is_unsigned);
+  case ND_CAST: {
+    Type *src = node->lhs->ty;
+    u128 x = is_flonum(src) ? eval_quad(node->lhs)
+                            : quad_of_int(eval_rel(node->lhs, NULL), src->is_unsigned);
+    return quad_fit(x, ty);
+  }
+  case ND_NEG: {
+    u128 x = eval_quad(node->lhs);
+    x.hi ^= SIGN64;
+    return x;
+  }
+  case ND_ADD:
+  case ND_SUB:
+  case ND_MUL:
+  case ND_DIV: {
+    u128 a = eval_quad(node->lhs), b = eval_quad(node->rhs), r;
+    if (node->kind == ND_ADD)
+      r = tf_addsub(a, b, 0);
+    else if (node->kind == ND_SUB)
+      r = tf_addsub(a, b, 1);
+    else if (node->kind == ND_MUL)
+      r = tf_mul(a, b);
+    else
+      r = tf_div(a, b);
+    return quad_fit(r, ty);
+  }
+  case ND_COND:
+    return eval_rel(node->cond, NULL) ? eval_quad(node->then) : eval_quad(node->els);
+  case ND_COMMA:
+    eval_rel(node->lhs, NULL);
+    return eval_quad(node->rhs);
+  default:
+    // Other forms (named constants, ...) take the host value.
+    return quad_fit(quad_of_host(eval_fp(node)), ty);
+  }
+}
+
+// Little-endian store of the low n bytes of v.
+static void put_le(char *dst, uint64_t v, int n) {
+  for (int i = 0; i < n; i++)
+    dst[i] = (char)(v >> (8 * i));
+}
+
 static void write_scalar(Node *expr, Type *ty, int64_t off) {
+  if (is_flonum(ty) && exact_fp_consts()) {
+    u128 q = eval_quad(new_cast(expr, ty));
+    if (ty->kind == TY_LDOUBLE) {
+      put_le(gbuf + off, q.lo, 8);
+      put_le(gbuf + off + 8, q.hi, 8);
+    } else if (ty->kind == TY_FLOAT) {
+      put_le(gbuf + off, quad_to_ieee(q, 23, 8), 4);
+    } else {
+      put_le(gbuf + off, quad_to_ieee(q, 52, 11), 8);
+    }
+    return;
+  }
   if (is_flonum(ty)) {
     long double v = eval_fp(new_cast(expr, ty));
     if (ty->kind == TY_FLOAT) {
