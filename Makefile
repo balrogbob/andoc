@@ -20,7 +20,7 @@ libandoc.a: $(LIB_OBJS)
 RT_SRCS := $(wildcard runtime/*.c)
 
 rt: andoc
-	for pair in aarch64:aarch64-linux-gnu x86_64:x86_64-linux-android24; do \
+	for pair in aarch64:aarch64-linux-android24 x86_64:x86_64-linux-android24; do \
 	  arch=$${pair%%:*}; triple=$${pair#*:}; \
 	  mkdir -p lib/$$arch/rt-obj && \
 	  rm -f lib/$$arch/rt-obj/*.o lib/$$arch/libandoc_rt.a || exit 1; \
