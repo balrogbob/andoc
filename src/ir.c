@@ -866,50 +866,76 @@ void ir_compile_module(Obj *prog, ObjFile *out) {
     irs[i] = f;
   }
 
-  // 3. Which static functions are still referenced? References come from
-  //    every remaining call or symbol address in the optimized IR, from the
-  //    recorded references of functions the old backend compiles, from data
-  //    initializers, and from aliases. Roots (non-static, used, ctor/dtor)
-  //    are always kept.
-  HashMap kept = {0};
-  for (int i = 0; i < nf; i++) {
-    IrFunc *f = irs[i];
-    for (int b = 0; b < f->nblocks; b++)
-      for (int k = 0; k < f->blocks[b]->ninsts; k++) {
-        IrInst *in = &f->blocks[b]->insts[k];
-        if (in->op == IR_CALL && in->callee)
-          mark_kept(&kept, in->callee->name);
-        if (ir_op_has_addr(in->op) &&
-            in->addr.kind == IRA_SYM && in->addr.sym)
-          mark_kept(&kept, in->addr.sym->name);
-      }
-  }
-  for (Obj *o = prog; o; o = o->next) {
-    bool in_ir = o->is_function && hashmap_get(&built_ir, o->name);
-    if (!in_ir)
-      for (int r = 0; r < o->refs.len; r++)
-        mark_kept(&kept, o->refs.data[r]);
-    if (o->alias_target)
-      mark_kept(&kept, o->alias_target);
-  }
-
-  // 4. Emit (or drop).
-  for (int i = 0; i < nf; i++) {
-    Obj *fn = fns[i];
-    bool root = !fn->is_static || fn->is_used_attr || fn->constructor_prio > 0 ||
-                fn->destructor_prio > 0;
-    if (!root && !hashmap_get(&kept, fn->name)) {
-      if (opt_dump_ir)
-        fprintf(stderr, "; %s: dropped (no references left)\n", fn->name);
-      fn->is_live = false;   // so emit_global_data emits no ctor entry etc.
-      hashmap_put(&handled, fn->name, (void *)1);
-      continue;
+  // 3./4. Which static functions are still referenced, and emission.
+  //    References come from every remaining call or symbol address in the
+  //    optimized IR, from the recorded references of functions the old
+  //    backend compiles, from data initializers, and from aliases. Roots
+  //    (non-static, used, ctor/dtor) are always kept. An emitter may still
+  //    decline a function; the old backend then compiles its AST, whose
+  //    references (static callees the inliner absorbed, say) must be kept
+  //    too. So functions are emitted as they become kept, declines add their
+  //    AST references, and the remaining ones are dropped only at the end.
+  bool *done = calloc(nf ? nf : 1, sizeof(bool));
+  bool *declined = calloc(nf ? nf : 1, sizeof(bool));
+  for (bool again = true; again;) {
+    again = false;
+    HashMap kept = {0};
+    for (int i = 0; i < nf; i++) {
+      if (declined[i])
+        continue;
+      IrFunc *f = irs[i];
+      for (int b = 0; b < f->nblocks; b++)
+        for (int k = 0; k < f->blocks[b]->ninsts; k++) {
+          IrInst *in = &f->blocks[b]->insts[k];
+          if (in->op == IR_CALL && in->callee)
+            mark_kept(&kept, in->callee->name);
+          if (ir_op_has_addr(in->op) &&
+              in->addr.kind == IRA_SYM && in->addr.sym)
+            mark_kept(&kept, in->addr.sym->name);
+        }
     }
-    if (opt_dump_ir)
-      ir_print(irs[i], stderr);
-    if (emit_ir(irs[i], out))
-      hashmap_put(&handled, fn->name, (void *)1);
+    for (Obj *o = prog; o; o = o->next) {
+      bool in_ir = o->is_function && hashmap_get(&built_ir, o->name);
+      if (in_ir)
+        for (int i = 0; i < nf; i++)
+          if (fns[i] == o && declined[i])
+            in_ir = false;
+      if (!in_ir)
+        for (int r = 0; r < o->refs.len; r++)
+          mark_kept(&kept, o->refs.data[r]);
+      if (o->alias_target)
+        mark_kept(&kept, o->alias_target);
+    }
+    for (int i = 0; i < nf; i++) {
+      if (done[i])
+        continue;
+      Obj *fn = fns[i];
+      bool root = !fn->is_static || fn->is_used_attr || fn->constructor_prio > 0 ||
+                  fn->destructor_prio > 0;
+      if (!root && !hashmap_get(&kept, fn->name))
+        continue;
+      done[i] = true;
+      if (opt_dump_ir)
+        ir_print(irs[i], stderr);
+      if (emit_ir(irs[i], out)) {
+        hashmap_put(&handled, fn->name, (void *)1);
+      } else {
+        declined[i] = true;
+        again = true;   // its AST references may keep more functions
+      }
+    }
+    free(kept.buckets);
   }
+  for (int i = 0; i < nf; i++) {
+    if (done[i])
+      continue;
+    if (opt_dump_ir)
+      fprintf(stderr, "; %s: dropped (no references left)\n", fns[i]->name);
+    fns[i]->is_live = false;   // so emit_global_data emits no ctor entry etc.
+    hashmap_put(&handled, fns[i]->name, (void *)1);
+  }
+  free(done);
+  free(declined);
 }
 
 // Single function, no module passes (kept for tests and tools).
