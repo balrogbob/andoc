@@ -484,6 +484,7 @@ extern bool opt_visibility_hidden;// -fvisibility=hidden
 // function through the IR (ir.h) when it can. -Os/-Oz count as 2, -Ofast as 3.
 // The environment variable ANDOC_OPT_LEVEL overrides the command line.
 extern int opt_level;
+extern bool opt_fast_math;        // -ffast-math / -Ofast: fp reassociation allowed
 extern bool opt_dump_ir;          // -fdump-ir: print the IR (or why a function fell back) to stderr
 
 //

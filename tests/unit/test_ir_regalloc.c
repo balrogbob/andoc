@@ -24,6 +24,7 @@
 Target target;
 int opt_level;
 bool opt_dump_ir;
+bool opt_fast_math;
 
 IrFunc *ir_build(Obj *fn, const char **why) {
   (void)fn;

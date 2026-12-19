@@ -35,10 +35,22 @@
 
 #include "andoc.h"
 
-typedef enum { IRT_I32, IRT_I64, IRT_F32, IRT_F64 } IrType;
+// IRT_V128 is a 128-bit SIMD value (SSE2 xmm / NEON q register). It lives
+// in the fp/vector register class (irt_is_fp is true for it, irt_is_vec
+// tells it apart), is spilled to 16-byte slots aligned to 16, and is only
+// produced and consumed by the vector instructions (IR_V*) and IR_MOV.
+// Its lane type is a property of each vector instruction (Inst.lane), not
+// of the vreg. Only the optimizer's vectorizer creates V128 values, after
+// inlining, so the builder and the inliner never see them.
+typedef enum { IRT_I32, IRT_I64, IRT_F32, IRT_F64, IRT_V128 } IrType;
 
-static inline bool irt_is_fp(IrType t) { return t == IRT_F32 || t == IRT_F64; }
-static inline int irt_size(IrType t) { return (t == IRT_I32 || t == IRT_F32) ? 4 : 8; }
+static inline bool irt_is_vec(IrType t) { return t == IRT_V128; }
+static inline bool irt_is_fp(IrType t) { return t == IRT_F32 || t == IRT_F64 || t == IRT_V128; }
+static inline int irt_size(IrType t) {
+  return t == IRT_V128 ? 16 : (t == IRT_I32 || t == IRT_F32) ? 4 : 8;
+}
+// Lanes of a V128 with lane type t (I32/F32: 4, I64/F64: 2).
+static inline int irt_lanes(IrType t) { return 16 / irt_size(t); }
 
 typedef enum {
   // dst = constant. I32/I64: Inst.imm. F32/F64: Inst.fimm.
@@ -134,6 +146,26 @@ typedef enum {
   //   aggr->size bytes, aligned for it). This is a store to that slot.
   IR_PARAM,
 
+  // Vectors (128-bit, see IRT_V128). Inst.lane is the lane type (I32, I64,
+  // F32 or F64). These are the only instructions that read or write V128
+  // values besides IR_MOV; existing scalar passes must leave them alone.
+  // - IR_VLOAD:  dst (V128) = the 16 bytes at Inst.addr (any IrAddr form,
+  //   indexed included). No alignment is assumed (movups / ldr q).
+  // - IR_VSTORE: the 16 bytes at Inst.addr = a (V128). Unaligned.
+  // - IR_VSPLAT: dst (V128) = every lane set to a (a scalar vreg of the lane
+  //   type, or an integer immediate for integer lanes).
+  // - IR_VBIN:   dst (V128) = lane-wise a <Inst.vop> b. vop is one of
+  //   IR_ADD, IR_SUB, IR_AND, IR_OR, IR_XOR (integer lanes),
+  //   IR_MUL (I32 lanes only; SSE2 has no pmulld, so the x86 emitter
+  //   emulates it), IR_SHL, IR_SAR, IR_SHR (integer lanes, b an immediate
+  //   count < lane width), IR_FADD, IR_FSUB, IR_FMUL, IR_FDIV (F32/F64
+  //   lanes). a and b are V128 vregs except for the shift count.
+  // - IR_VEXTRACT: dst (scalar of the lane type) = lane Inst.imm of a.
+  // Vectors never cross calls in a register: ir_regalloc spills a V128 that
+  // is live across a call (AAPCS64 only preserves the low 64 bits of v8-v15,
+  // and SysV preserves no xmm register).
+  IR_VLOAD, IR_VSTORE, IR_VSPLAT, IR_VBIN, IR_VEXTRACT,
+
   // Terminators.
   IR_JMP,            // goto target[0]
   IR_BR,             // if (a != 0) goto target[0] else target[1]; a is I32/I64
@@ -213,6 +245,8 @@ typedef struct IrInst {
   bool mem_signed;
   bool is_volatile;  // a volatile access: never removed, merged or reordered
   bool is_signed;    // IR_ADDO / IR_SUBO / IR_MULO
+  IrType lane;       // IR_V*: lane type
+  IrOp vop;          // IR_VBIN: the lane-wise operation
   // IR_CALL
   Obj *callee;
   IrOperand *args;
@@ -319,6 +353,12 @@ IrFunc *ir_build(Obj *fn, const char **why);
 
 // ir_opt.c. level is the -O level (1, 2, 3, or 's'==2).
 void ir_optimize(IrFunc *f, int level);
+
+// ir_vec.c: loop vectorizer, called from ir_optimize (level >= 2). Turns
+// suitable loops into 128-bit vector loops (IR_V*) with a scalar remainder.
+// Floating-point reductions, which reorder the additions, only with
+// opt_fast_math.
+void ir_vectorize(IrFunc *f, int level);
 
 // ir_inline.c. Module-level transformations run before ir_optimize.
 // ir_inline replaces calls in f whose callee has IR (lookup returns the

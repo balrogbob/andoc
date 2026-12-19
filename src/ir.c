@@ -74,6 +74,10 @@ int ir_inst_def(IrInst *in) {
   return in->has_dst ? in->dst : -1;
 }
 
+static bool ir_op_has_addr(IrOp op) {
+  return op == IR_LOAD || op == IR_STORE || op == IR_ADDR || op == IR_VLOAD || op == IR_VSTORE;
+}
+
 int ir_inst_uses(IrInst *in, int **out, int max) {
   int n = 0;
 #define USE(p) do { if (n < max) out[n] = (p); n++; } while (0)
@@ -81,9 +85,9 @@ int ir_inst_uses(IrInst *in, int **out, int max) {
     USE(&in->a.vreg);
   if (in->b.kind == IRO_VREG)
     USE(&in->b.vreg);
-  if ((in->op == IR_LOAD || in->op == IR_STORE || in->op == IR_ADDR) && in->addr.kind == IRA_VREG)
+  if (ir_op_has_addr(in->op) && in->addr.kind == IRA_VREG)
     USE(&in->addr.vreg);
-  if ((in->op == IR_LOAD || in->op == IR_STORE || in->op == IR_ADDR) && in->addr.has_index)
+  if (ir_op_has_addr(in->op) && in->addr.has_index)
     USE(&in->addr.index);
   if (in->op == IR_CALL)
     for (int i = 0; i < in->nargs; i++)
@@ -194,6 +198,8 @@ static const char *op_names[IR_NUM_OPS] = {
   [IR_UNREACHABLE] = "unreachable", [IR_TRAP] = "trap",
   [IR_ADDO] = "addo", [IR_SUBO] = "subo", [IR_MULO] = "mulo",
   [IR_CLZ] = "clz", [IR_CTZ] = "ctz", [IR_POPCNT] = "popcnt", [IR_BSWAP] = "bswap",
+  [IR_VLOAD] = "vload", [IR_VSTORE] = "vstore", [IR_VSPLAT] = "vsplat", [IR_VBIN] = "vbin",
+  [IR_VEXTRACT] = "vextract",
 };
 
 static const char *cond_names[] = {
@@ -201,7 +207,7 @@ static const char *cond_names[] = {
   "feq", "fne", "flt", "fle", "fgt", "fge",
 };
 
-static const char *type_names[] = {"i32", "i64", "f32", "f64"};
+static const char *type_names[] = {"i32", "i64", "f32", "f64", "v128"};
 
 static void print_vreg(IrFunc *f, int v, FILE *out) {
   fprintf(out, "%%%d", v);
@@ -253,7 +259,18 @@ static void print_inst(IrFunc *f, IrInst *in, FILE *out) {
   if (in->op == IR_ADDO || in->op == IR_SUBO || in->op == IR_MULO)
     fprintf(out, ".%s", in->is_signed ? "s" : "u");
   fprintf(out, ".%s", type_names[in->type]);
+  if (in->op >= IR_VLOAD && in->op <= IR_VEXTRACT) {
+    fprintf(out, " <%s x%d>", type_names[in->lane], irt_lanes(in->lane));
+    if (in->op == IR_VBIN)
+      fprintf(out, " %s", in->vop < IR_NUM_OPS && op_names[in->vop] ? op_names[in->vop] : "?");
+    if (in->op == IR_VEXTRACT)
+      fprintf(out, " lane %lld", (long long)in->imm);
+  }
   switch (in->op) {
+  case IR_VLOAD: case IR_VSTORE:
+    fprintf(out, " ");
+    print_addr(f, &in->addr, out);
+    break;
   case IR_CONST:
     if (irt_is_fp(in->type))
       fprintf(out, " %.17g", in->fimm);
@@ -374,6 +391,65 @@ static void check_operand(IrBlock *b, int k, IrOperand *o, IrType t, bool allow_
     vfail(b, k, "operand type mismatch");
 }
 
+static bool vec_vop_ok(IrOp vop, IrType lane) {
+  bool fp = irt_is_fp(lane);
+  switch (vop) {
+  case IR_ADD: case IR_SUB: case IR_AND: case IR_OR: case IR_XOR:
+  case IR_SHL: case IR_SAR: case IR_SHR:
+    return !fp;
+  case IR_MUL:
+    return lane == IRT_I32;
+  case IR_FADD: case IR_FSUB: case IR_FMUL: case IR_FDIV:
+    return fp;
+  default:
+    return false;
+  }
+}
+
+static void check_vector(IrFunc *f, IrBlock *b, int k, IrInst *in) {
+  IrType lane = in->lane;
+  if (lane != IRT_I32 && lane != IRT_I64 && lane != IRT_F32 && lane != IRT_F64)
+    vfail(b, k, "vector instruction without a valid lane type");
+  switch (in->op) {
+  case IR_VLOAD:
+    if (in->type != IRT_V128 || !in->has_dst)
+      vfail(b, k, "vload must define a v128");
+    break;
+  case IR_VSTORE:
+    check_operand(b, k, &in->a, IRT_V128, false);
+    break;
+  case IR_VSPLAT:
+    if (in->type != IRT_V128)
+      vfail(b, k, "vsplat must define a v128");
+    check_operand(b, k, &in->a, lane, !irt_is_fp(lane));
+    break;
+  case IR_VBIN: {
+    if (in->type != IRT_V128)
+      vfail(b, k, "vbin must define a v128");
+    if (!vec_vop_ok(in->vop, lane))
+      vfail(b, k, "vbin operation not allowed for this lane type");
+    check_operand(b, k, &in->a, IRT_V128, false);
+    if (in->vop == IR_SHL || in->vop == IR_SAR || in->vop == IR_SHR) {
+      if (in->b.kind != IRO_IMM || in->b.imm < 0 || in->b.imm >= irt_size(lane) * 8)
+        vfail(b, k, "vector shift needs an immediate count below the lane width");
+    } else {
+      check_operand(b, k, &in->b, IRT_V128, false);
+    }
+    break;
+  }
+  case IR_VEXTRACT:
+    if (in->type != lane)
+      vfail(b, k, "vextract result must have the lane type");
+    check_operand(b, k, &in->a, IRT_V128, false);
+    if (in->imm < 0 || in->imm >= irt_lanes(lane))
+      vfail(b, k, "vextract lane out of range");
+    break;
+  default:
+    break;
+  }
+  (void)f;
+}
+
 static void verify_defs(IrFunc *f);
 
 void ir_verify(IrFunc *f, const char *when) {
@@ -395,6 +471,8 @@ void ir_verify(IrFunc *f, const char *when) {
         vfail(b, k, "terminator in the middle of a block");
       if (in->op == IR_PARAM && (i != 0))
         vfail(b, k, "param outside the entry block");
+      if (in->type == IRT_V128 && in->op != IR_MOV && !(in->op >= IR_VLOAD && in->op <= IR_VEXTRACT))
+        vfail(b, k, "v128 type on a scalar instruction");
       if (in->aggr && in->has_dst)
         vfail(b, k, "aggregate call/param defines a vreg");
       if (in->op == IR_PARAM && in->aggr && in->addr.kind != IRA_SLOT)
@@ -474,7 +552,12 @@ void ir_verify(IrFunc *f, const char *when) {
         if (irt_is_fp(f->vregs[in->a.vreg].type))
           vfail(b, k, "br needs an integer vreg");
         break;
-      case IR_LOAD: case IR_STORE: case IR_ADDR:
+      case IR_VSPLAT: case IR_VBIN: case IR_VEXTRACT:
+        check_vector(f, b, k, in);
+        break;
+      case IR_LOAD: case IR_STORE: case IR_ADDR: case IR_VLOAD: case IR_VSTORE:
+        if (in->op == IR_VLOAD || in->op == IR_VSTORE)
+          check_vector(f, b, k, in);
         if (in->addr.kind == IRA_VREG) {
           check_vreg(b, k, in->addr.vreg);
           if (f->vregs[in->addr.vreg].type != IRT_I64)
@@ -495,8 +578,8 @@ void ir_verify(IrFunc *f, const char *when) {
         }
         if (in->op == IR_STORE)
           check_operand(b, k, &in->a, in->type, false);
-        if (in->op != IR_ADDR && in->mem_size != 1 && in->mem_size != 2 && in->mem_size != 4 &&
-            in->mem_size != 8)
+        if ((in->op == IR_LOAD || in->op == IR_STORE) && in->mem_size != 1 && in->mem_size != 2 &&
+            in->mem_size != 4 && in->mem_size != 8)
           vfail(b, k, "bad memory access size");
         if (in->op == IR_ADDR && in->type != IRT_I64)
           vfail(b, k, "addr must be i64");
@@ -753,7 +836,7 @@ void ir_compile_module(Obj *prog, ObjFile *out) {
         IrInst *in = &f->blocks[b]->insts[k];
         if (in->op == IR_CALL && in->callee)
           mark_kept(&kept, in->callee->name);
-        if ((in->op == IR_LOAD || in->op == IR_STORE || in->op == IR_ADDR) &&
+        if (ir_op_has_addr(in->op) &&
             in->addr.kind == IRA_SYM && in->addr.sym)
           mark_kept(&kept, in->addr.sym->name);
       }

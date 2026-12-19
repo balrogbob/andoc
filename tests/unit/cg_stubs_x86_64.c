@@ -21,6 +21,7 @@ File **get_input_files(void) {
 // The optimizing backend is not linked into this test: -O0 only.
 int opt_level;
 bool opt_dump_ir;
+bool opt_fast_math;
 bool ir_compile_function(Obj *fn, ObjFile *out) {
   (void)fn;
   (void)out;

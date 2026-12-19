@@ -1035,11 +1035,13 @@ static void cc_parse(StringArray *args) {
     else if (!strcmp(a, "-fvisibility=hidden")) opt_visibility_hidden = true;
     else if (!strcmp(a, "-fvisibility=default")) opt_visibility_hidden = false;
     else if (!strcmp(a, "-fdump-ir")) opt_dump_ir = true;
+    else if (!strcmp(a, "-ffast-math") || !strcmp(a, "-fassociative-math")) opt_fast_math = true;
+    else if (!strcmp(a, "-fno-fast-math") || !strcmp(a, "-fno-associative-math")) opt_fast_math = false;
     else if (startswith(a, "-O")) {
       char *l = a + 2;
       if (!*l) opt_level = 1;
       else if (!strcmp(l, "s") || !strcmp(l, "z")) opt_level = 2;
-      else if (!strcmp(l, "fast")) opt_level = 3;
+      else if (!strcmp(l, "fast")) opt_level = 3, opt_fast_math = true;
       else if (!strcmp(l, "g")) opt_level = 1;
       else if (isdigit((unsigned char)*l)) opt_level = MIN(atoi(l), 3);
     }
