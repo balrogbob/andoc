@@ -1,8 +1,1312 @@
-// ir_build.c - typed AST -> IR (stub; see ir.h).
+// ir_build.c - typed AST -> IR (see ir.h).
+//
+// One function at a time. A pre-scan rejects what the IR does not model;
+// the build itself can still bail for an internal limit. Bailing is a
+// longjmp back to ir_build, which returns NULL with *why set, so the
+// original backend (codegen_x86_64.c) compiles the function instead.
+//
+// Semantics follow codegen_x86_64.c. In particular:
+//  - an integer value is kept extended to 32 bits (I32) or 64 bits (I64),
+//    so ND_CAST between integer widths is extension or truncation, and
+//    narrowing to char/short re-extends the low bits (normalize() there);
+//  - the rhs of a binary operator or comparison is evaluated before the lhs,
+//    and an assignment evaluates its address before its value;
+//  - a struct value is its address.
+//
+// Layout: blocks are numbered in the order they are placed in the function,
+// and a block is placed when code starts filling it, so loops are contiguous
+// (ir_compute_cfg estimates loop depth from layout order).
+#include <setjmp.h>
 #include "ir.h"
 
+typedef struct {
+  bool promoted;   // true: the variable lives in `vreg`; false: in `slot`
+  int vreg;
+  int slot;
+} VarInfo;
+
+typedef struct {
+  Obj *fn;
+  IrFunc *f;
+  IrBlock *cur;          // block receiving instructions; NULL after a terminator
+  jmp_buf jb;
+  const char *why;
+  HashMap addr_taken;    // Obj * -> (void *)1: locals whose address is taken
+  HashMap seen;          // Obj * -> (void *)1: locals referenced in the body
+  Obj **seen_list;       // the same locals, in first-reference order
+  int nseen, cap_seen;
+  HashMap vars;          // Obj * -> VarInfo *
+  HashMap labels;        // unique_label string -> IrBlock *
+  HashMap cases;         // ND_CASE node * -> IrBlock *
+} Ctx;
+
+static noreturn void bail(Ctx *c, const char *why) {
+  c->why = why;
+  longjmp(c->jb, 1);
+}
+
+// --- Pointer-keyed maps ----------------------------------------------------
+
+// HashMap keys are byte strings that are not copied; pointer keys get a
+// private copy of the pointer's bytes.
+static void *ptr_get(HashMap *m, const void *p) {
+  return hashmap_get2(m, (char *)&p, sizeof(p));
+}
+
+static void ptr_put(HashMap *m, const void *p, void *val) {
+  char *key = xcalloc(1, sizeof(p));
+  memcpy(key, &p, sizeof(p));
+  hashmap_put2(m, key, sizeof(p), val);
+}
+
+// --- Types -----------------------------------------------------------------
+
+static bool is_fp_ty(Type *t) { return t->kind == TY_FLOAT || t->kind == TY_DOUBLE; }
+static bool is_agg_ty(Type *t) { return t->kind == TY_STRUCT || t->kind == TY_UNION; }
+
+// Pointers, arrays and bool count as unsigned (as in codegen_x86_64.c).
+static bool is_uns(Type *t) {
+  return t->kind == TY_BOOL || t->kind == TY_PTR || t->kind == TY_ARRAY || t->is_unsigned;
+}
+
+static bool is_intlike(Type *t) {
+  switch (t->kind) {
+  case TY_BOOL: case TY_CHAR: case TY_SHORT: case TY_INT: case TY_LONG: case TY_LLONG:
+  case TY_ENUM:
+    return true;
+  default:
+    return false;
+  }
+}
+
+// Types that live in a vreg when they are local variables.
+static bool is_scalar_ty(Type *t) {
+  return is_intlike(t) || t->kind == TY_PTR || is_fp_ty(t);
+}
+
+// Unsignedness of a comparison after the usual conversions.
+static bool common_unsigned(Type *a, Type *b) {
+  int s = MAX(a->size, b->size);
+  return (a->size == s && is_uns(a)) || (b->size == s && is_uns(b));
+}
+
+// Reason the function cannot be built when type t (or a part of it) is one
+// the IR does not model, or NULL.
+static const char *type_problem(Type *t, int depth) {
+  if (!t)
+    return NULL;
+  if (depth > 32)
+    return "type nested too deeply";
+  if (t->is_atomic)
+    return "_Atomic object";
+  switch (t->kind) {
+  case TY_LDOUBLE:
+    return "long double";
+  case TY_INT128:
+    return "__int128";
+  case TY_VLA:
+    return "variable-length array";
+  case TY_ARRAY:
+    return type_problem(t->base, depth + 1);
+  case TY_STRUCT: case TY_UNION:
+    for (Member *m = t->members; m; m = m->next) {
+      const char *p = type_problem(m->ty, depth + 1);
+      if (p)
+        return p;
+    }
+    return NULL;
+  default:
+    return NULL;
+  }
+}
+
+// IR type of a non-void C value. Aggregates and functions are addresses.
+static IrType ir_type(Ctx *c, Type *t) {
+  switch (t->kind) {
+  case TY_FLOAT:
+    return IRT_F32;
+  case TY_DOUBLE:
+    return IRT_F64;
+  case TY_BOOL: case TY_CHAR: case TY_SHORT: case TY_INT: case TY_ENUM:
+    return t->size > 4 ? IRT_I64 : IRT_I32;
+  case TY_LONG: case TY_LLONG: case TY_PTR: case TY_FUNC: case TY_ARRAY: case TY_STRUCT:
+  case TY_UNION:
+    return IRT_I64;
+  default:
+    bail(c, "unsupported value type");
+  }
+}
+
+// The value of an integer constant of type t, as the IR stores it.
+static int64_t imm_of(IrType t, int64_t v) {
+  return t == IRT_I32 ? (int64_t)(int32_t)v : v;
+}
+
+// Volatile lvalue: the object or a containing object is volatile-qualified.
+static bool vol_node(Node *n) {
+  if (n->ty && n->ty->is_volatile)
+    return true;
+  if (n->kind == ND_VAR && n->var->ty->is_volatile)
+    return true;
+  if (n->kind == ND_MEMBER)
+    return vol_node(n->lhs);
+  return false;
+}
+
+// --- Pre-scan --------------------------------------------------------------
+
+static void note_local(Ctx *c, Obj *v) {
+  if (ptr_get(&c->seen, v))
+    return;
+  ptr_put(&c->seen, v, (void *)1);
+  if (c->nseen == c->cap_seen) {
+    c->cap_seen = c->cap_seen ? 2 * c->cap_seen : 16;
+    c->seen_list = realloc(c->seen_list, sizeof(Obj *) * c->cap_seen);
+  }
+  c->seen_list[c->nseen++] = v;
+}
+
+// The object an lvalue expression designates, for address-taking: an
+// ND_ADDR (or a member access, which needs the base's address) of a local
+// makes it memory-resident.
+static void mark_root(Ctx *c, Node *n) {
+  while (n) {
+    switch (n->kind) {
+    case ND_COMMA:
+      n = n->rhs;
+      break;
+    case ND_MEMBER:
+      n = n->lhs;
+      break;
+    case ND_COND:
+      mark_root(c, n->then);
+      n = n->els;
+      break;
+    case ND_VAR:
+      if (n->var->is_local) {
+        note_local(c, n->var);
+        ptr_put(&c->addr_taken, n->var, (void *)1);
+      }
+      return;
+    default:
+      return;
+    }
+  }
+}
+
+static void scan_call(Ctx *c, Node *n) {
+  if (n->ret_buffer)
+    bail(c, "function returns a struct or union by value");
+  if (!n->func_ty)
+    bail(c, "call without a function type");
+  if (is_agg_ty(n->func_ty->return_ty))
+    bail(c, "function returns a struct or union by value");
+  if (n->lhs->kind == ND_VAR && n->lhs->var->ty->kind == TY_FUNC) {
+    char *name = n->lhs->var->name;
+    if (strstr(name, "setjmp") || !strcmp(name, "vfork"))
+      bail(c, "call to setjmp-like function");
+  }
+  for (Node *a = n->args; a; a = a->next)
+    if (is_agg_ty(a->ty))
+      bail(c, "struct or union passed by value");
+}
+
+static void scan(Ctx *c, Node *n) {
+  for (; n; n = n->next) {
+    const char *p = type_problem(n->ty, 0);
+    if (p)
+      bail(c, p);
+    switch (n->kind) {
+    case ND_ASM:
+      bail(c, "inline assembly");
+    case ND_CAS: case ND_EXCH: case ND_ATOMIC_RMW: case ND_ATOMIC_LOAD: case ND_ATOMIC_STORE:
+    case ND_FENCE:
+      bail(c, "atomic operation");
+    case ND_GOTO_EXPR:
+      bail(c, "computed goto");
+    case ND_LABEL_VAL:
+      bail(c, "address of a label");
+    case ND_VA_START: case ND_VA_ARG: case ND_VA_COPY:
+      bail(c, "variadic argument access");
+    case ND_ALLOCA: case ND_VLA_PTR:
+      bail(c, "variable-length array or alloca");
+    case ND_BUILTIN:
+      if (n->builtin != BI_PREFETCH)
+        bail(c, "builtin not implemented in the IR");
+      break;
+    case ND_VAR:
+      if (n->var->is_tls)
+        bail(c, "thread-local variable");
+      if (n->var->is_local)
+        note_local(c, n->var);
+      break;
+    case ND_MEMZERO:
+      if (n->var && n->var->is_local)
+        note_local(c, n->var);
+      break;
+    case ND_MEMBER:
+      if (n->member->is_bitfield && n->member->bit_offset + n->member->bit_width >
+                                        n->member->ty->size * 8)
+        bail(c, "packed bit-field overhangs its storage unit");
+      mark_root(c, n->lhs);
+      break;
+    case ND_ADDR:
+      mark_root(c, n->lhs);
+      break;
+    case ND_FUNCALL:
+      scan_call(c, n);
+      break;
+    default:
+      break;
+    }
+    scan(c, n->lhs);
+    scan(c, n->rhs);
+    scan(c, n->cond);
+    scan(c, n->then);
+    scan(c, n->els);
+    scan(c, n->init);
+    scan(c, n->inc);
+    scan(c, n->body);
+    scan(c, n->args);
+  }
+}
+
+// --- Blocks and instructions -----------------------------------------------
+
+static IrBlock *alloc_block(Ctx *c) {
+  (void)c;
+  return calloc(1, sizeof(IrBlock));
+}
+
+static void jump(Ctx *c, IrBlock *t) {
+  if (!c->cur)
+    return;
+  IrInst *in = ir_append(c->cur, IR_JMP);
+  in->target[0] = t;
+  c->cur = NULL;
+}
+
+// Append b to the function's layout and make it the current block. If the
+// current block falls through, it jumps to b.
+static void place(Ctx *c, IrBlock *b) {
+  jump(c, b);
+  IrFunc *f = c->f;
+  if (f->nblocks == f->cap_blocks) {
+    f->cap_blocks = f->cap_blocks ? 2 * f->cap_blocks : 16;
+    f->blocks = realloc(f->blocks, sizeof(IrBlock *) * f->cap_blocks);
+  }
+  b->id = f->nblocks;
+  f->blocks[f->nblocks++] = b;
+  c->cur = b;
+}
+
+// Code after a terminator is unreachable; it goes in a fresh block that
+// ir_remove_unreachable drops.
+static IrInst *emit(Ctx *c, IrOp op, IrType t) {
+  if (!c->cur)
+    place(c, alloc_block(c));
+  IrInst *in = ir_append(c->cur, op);
+  in->type = t;
+  return in;
+}
+
+static int new_vreg(Ctx *c, IrType t) {
+  return ir_new_vreg(c->f, t, NULL);
+}
+
+static IrType vtype(Ctx *c, int v) {
+  return c->f->vregs[v].type;
+}
+
+static IrOperand vop(Ctx *c, int v) {
+  return ir_vreg_op(c->f, v);
+}
+
+// dst = op(a, b) with dst of type t; b may be an immediate.
+static int emit_bin(Ctx *c, IrOp op, IrType t, int a, IrOperand b) {
+  int d = new_vreg(c, t);
+  IrInst *in = emit(c, op, t);
+  in->has_dst = true;
+  in->dst = d;
+  in->a = vop(c, a);
+  in->b = b;
+  return d;
+}
+
+// dst = op(a) with dst of type t.
+static int emit_un(Ctx *c, IrOp op, IrType t, int a) {
+  int d = new_vreg(c, t);
+  IrInst *in = emit(c, op, t);
+  in->has_dst = true;
+  in->dst = d;
+  in->a = vop(c, a);
+  return d;
+}
+
+// Conversions. SEXT/ZEXT extend the low `bits` of a; the others ignore bits.
+static int emit_cvt(Ctx *c, IrOp op, IrType dst, int a, int bits) {
+  int d = new_vreg(c, dst);
+  IrInst *in = emit(c, op, dst);
+  in->has_dst = true;
+  in->dst = d;
+  in->a = vop(c, a);
+  in->from_type = vtype(c, a);
+  in->bits = bits;
+  return d;
+}
+
+static void const_into(Ctx *c, int d, int64_t v) {
+  IrType t = vtype(c, d);
+  IrInst *in = emit(c, IR_CONST, t);
+  in->has_dst = true;
+  in->dst = d;
+  in->imm = imm_of(t, v);
+}
+
+static void fconst_into(Ctx *c, int d, double v) {
+  IrType t = vtype(c, d);
+  IrInst *in = emit(c, IR_CONST, t);
+  in->has_dst = true;
+  in->dst = d;
+  in->fimm = t == IRT_F32 ? (double)(float)v : v;
+}
+
+// A new vreg of type t holding zero.
+static int zero_vreg(Ctx *c, IrType t) {
+  int d = new_vreg(c, t);
+  if (irt_is_fp(t))
+    fconst_into(c, d, 0);
+  else
+    const_into(c, d, 0);
+  return d;
+}
+
+static void emit_mov(Ctx *c, int dst, int src) {
+  if (vtype(c, dst) != vtype(c, src))
+    bail(c, "internal: move between different types");
+  IrInst *in = emit(c, IR_MOV, vtype(c, dst));
+  in->has_dst = true;
+  in->dst = dst;
+  in->a = vop(c, src);
+}
+
+// dst (I32) = a <cond> b; the type of the comparison is a's type.
+static int emit_cmp(Ctx *c, IrCond cond, int a, IrOperand b) {
+  int d = new_vreg(c, IRT_I32);
+  IrInst *in = emit(c, IR_CMP, vtype(c, a));
+  in->has_dst = true;
+  in->dst = d;
+  in->cond = cond;
+  in->a = vop(c, a);
+  in->b = b;
+  return d;
+}
+
+static void emit_cbr(Ctx *c, IrCond cond, int a, IrOperand b, IrBlock *yes, IrBlock *no) {
+  IrInst *in = emit(c, IR_CBR, vtype(c, a));
+  in->cond = cond;
+  in->a = vop(c, a);
+  in->b = b;
+  in->target[0] = yes;
+  in->target[1] = no;
+  c->cur = NULL;
+}
+
+static void emit_ret(Ctx *c, int v) {
+  IrInst *in = emit(c, IR_RET, c->f->ret_type);
+  if (v >= 0) {
+    in->has_a = true;
+    in->a = vop(c, v);
+  }
+  c->cur = NULL;
+}
+
+// Extends or truncates an I32 value to the canonical form of integer type t
+// (char and short are held sign- or zero-extended in I32).
+static int narrow(Ctx *c, int v, Type *t) {
+  if (!is_intlike(t) || t->size >= 4)
+    return v;
+  return emit_cvt(c, is_uns(t) ? IR_ZEXT : IR_SEXT, IRT_I32, v, t->size * 8);
+}
+
+// Converts value v of C type `from` to C type `to`, as convert() does.
+// Returns -1 for void.
+static int conv(Ctx *c, int v, Type *from, Type *to) {
+  if (to->kind == TY_VOID)
+    return -1;
+  if (is_agg_ty(to))
+    return v;
+  if (to->kind == TY_BOOL) {
+    if (is_fp_ty(from))
+      return emit_cmp(c, IRC_FNE, v, vop(c, zero_vreg(c, vtype(c, v))));
+    return emit_cmp(c, IRC_NE, v, ir_imm_op(0, vtype(c, v)));
+  }
+  bool ff = is_fp_ty(from), tf = is_fp_ty(to);
+  if (ff && tf) {
+    if (from->kind == to->kind)
+      return v;
+    return emit_cvt(c, from->kind == TY_FLOAT ? IR_FEXT : IR_FTRUNC,
+                    to->kind == TY_FLOAT ? IRT_F32 : IRT_F64, v, 0);
+  }
+  if (ff) {
+    // Narrow targets go through the 32-bit form and are then extended, as
+    // convert_fp_to_int does.
+    IrType dst = to->size > 4 ? IRT_I64 : IRT_I32;
+    IrOp op = (is_uns(to) && to->size >= 4) ? IR_FTOUI : IR_FTOSI;
+    int r = emit_cvt(c, op, dst, v, 0);
+    return narrow(c, r, to);
+  }
+  if (tf) {
+    IrOp op = is_uns(from) ? IR_UITOF : IR_SITOF;
+    return emit_cvt(c, op, to->kind == TY_FLOAT ? IRT_F32 : IRT_F64, v, 0);
+  }
+  if (from->kind == to->kind && from->size == to->size && is_uns(from) == is_uns(to))
+    return v;
+  IrType dt = ir_type(c, to);
+  IrType st = vtype(c, v);
+  if (dt == st)
+    return dt == IRT_I32 ? narrow(c, v, to) : v;
+  if (dt == IRT_I64)
+    return emit_cvt(c, is_uns(from) ? IR_ZEXT : IR_SEXT, IRT_I64, v, 32);
+  return narrow(c, emit_cvt(c, IR_TRUNC, IRT_I32, v, 0), to);
+}
+
+// --- Variables and addresses -----------------------------------------------
+
+static VarInfo *var_info(Ctx *c, Obj *v) {
+  VarInfo *vi = ptr_get(&c->vars, v);
+  if (!vi)
+    bail(c, "internal: unknown local variable");
+  return vi;
+}
+
+static bool promotable(Ctx *c, Obj *v) {
+  return is_scalar_ty(v->ty) && !v->ty->is_volatile && !ptr_get(&c->addr_taken, v);
+}
+
+// Address of a variable's memory: a frame slot or a global symbol.
+static IrAddr var_addr(Ctx *c, Obj *v) {
+  if (!v->is_local)
+    return (IrAddr){.kind = IRA_SYM, .sym = v};
+  VarInfo *vi = var_info(c, v);
+  if (vi->promoted)
+    bail(c, "internal: address of a register variable");
+  return (IrAddr){.kind = IRA_SLOT, .slot = vi->slot};
+}
+
+// The address as an I64 vreg (the address itself when it has no offset).
+static int addr_vreg(Ctx *c, IrAddr a) {
+  if (a.kind == IRA_VREG && a.offset == 0)
+    return a.vreg;
+  int d = new_vreg(c, IRT_I64);
+  IrInst *in = emit(c, IR_ADDR, IRT_I64);
+  in->has_dst = true;
+  in->dst = d;
+  in->addr = a;
+  return d;
+}
+
+static int emit_load(Ctx *c, IrAddr a, IrType t, int mem_size, bool sign, bool vol) {
+  int d = new_vreg(c, t);
+  IrInst *in = emit(c, IR_LOAD, t);
+  in->has_dst = true;
+  in->dst = d;
+  in->addr = a;
+  in->mem_size = mem_size;
+  in->mem_signed = sign;
+  in->is_volatile = vol;
+  return d;
+}
+
+static void emit_store(Ctx *c, IrAddr a, int v, int mem_size, bool vol) {
+  IrInst *in = emit(c, IR_STORE, vtype(c, v));
+  in->a = vop(c, v);
+  in->addr = a;
+  in->mem_size = mem_size;
+  in->is_volatile = vol;
+}
+
+// Value of an object of type t at address a. Aggregates and functions are
+// their address; arrays decay to it.
+static int load_value(Ctx *c, IrAddr a, Type *t, bool vol) {
+  switch (t->kind) {
+  case TY_ARRAY: case TY_FUNC: case TY_STRUCT: case TY_UNION:
+    return addr_vreg(c, a);
+  case TY_FLOAT:
+    return emit_load(c, a, IRT_F32, 4, false, vol);
+  case TY_DOUBLE:
+    return emit_load(c, a, IRT_F64, 8, false, vol);
+  default:
+    break;
+  }
+  IrType t2 = ir_type(c, t);
+  if (t2 == IRT_I64)
+    return emit_load(c, a, IRT_I64, 8, false, vol);
+  return emit_load(c, a, IRT_I32, t->size, !is_uns(t), vol);
+}
+
+static void store_value(Ctx *c, IrAddr a, Type *t, int v, bool vol) {
+  int size = t->kind == TY_FLOAT ? 4 : t->size;
+  emit_store(c, a, v, size, vol);
+}
+
+static IrAddr gen_addr(Ctx *c, Node *n);
+static int gen_expr(Ctx *c, Node *n);
+static void gen_stmt(Ctx *c, Node *n);
+
+// Address of an lvalue (or of an aggregate-valued expression).
+static IrAddr gen_addr(Ctx *c, Node *n) {
+  switch (n->kind) {
+  case ND_VAR:
+    return var_addr(c, n->var);
+  case ND_DEREF:
+    return (IrAddr){.kind = IRA_VREG, .vreg = gen_expr(c, n->lhs)};
+  case ND_MEMBER: {
+    IrAddr a = gen_addr(c, n->lhs);
+    a.offset += n->member->offset;
+    return a;
+  }
+  case ND_COMMA:
+    gen_expr(c, n->lhs);
+    return gen_addr(c, n->rhs);
+  default:
+    if (is_agg_ty(n->ty) || n->ty->kind == TY_FUNC || n->ty->kind == TY_ARRAY)
+      return (IrAddr){.kind = IRA_VREG, .vreg = gen_expr(c, n)};
+    bail(c, "not an lvalue");
+  }
+}
+
+// --- Bit-fields ------------------------------------------------------------
+
+// Mirrors gen_bitfield_load (non-overhanging fields only).
+static int gen_bitfield_load(Ctx *c, Node *n) {
+  Member *m = n->member;
+  IrAddr a = gen_addr(c, n);
+  IrType t = m->ty->size == 8 ? IRT_I64 : IRT_I32;
+  int bits = irt_size(t) * 8;
+  int w = m->bit_width;
+  int v = emit_load(c, a, t, m->ty->size, false, vol_node(n));
+  if (m->bit_offset)
+    v = emit_bin(c, IR_SHR, t, v, ir_imm_op(m->bit_offset, t));
+  if (w < bits) {
+    int sh = bits - w;
+    v = emit_bin(c, IR_SHL, t, v, ir_imm_op(sh, t));
+    v = emit_bin(c, is_uns(m->ty) ? IR_SHR : IR_SAR, t, v, ir_imm_op(sh, t));
+  }
+  return v;
+}
+
+// Mirrors gen_bitfield_assign (non-overhanging fields only). The result is
+// the assigned value's low w bits, extended as the field's type.
+static int gen_bitfield_assign(Ctx *c, Node *n) {
+  Member *m = n->lhs->member;
+  IrType t = m->ty->size == 8 ? IRT_I64 : IRT_I32;
+  int bits = irt_size(t) * 8;
+  int w = m->bit_width, bo = m->bit_offset, sz = m->ty->size;
+  bool vol = vol_node(n->lhs);
+  IrAddr a = gen_addr(c, n->lhs);
+  int v = gen_expr(c, n->rhs);
+  v = conv(c, v, n->rhs->ty, m->ty);
+  // The unit is read after the value, as in the original backend.
+  int u = emit_load(c, a, t, sz, false, vol);
+  uint64_t mask = (w >= 64 ? ~0ULL : ((1ULL << w) - 1)) << bo;
+  int cleared = emit_bin(c, IR_AND, t, u, ir_imm_op(imm_of(t, (int64_t)~mask), t));
+  int shifted = bo ? emit_bin(c, IR_SHL, t, v, ir_imm_op(bo, t)) : v;
+  int masked = emit_bin(c, IR_AND, t, shifted, ir_imm_op(imm_of(t, (int64_t)mask), t));
+  int nu = emit_bin(c, IR_OR, t, cleared, vop(c, masked));
+  emit_store(c, a, nu, sz, vol);
+  int r = v;
+  if (w < bits) {
+    int sh = bits - w;
+    r = emit_bin(c, IR_SHL, t, r, ir_imm_op(sh, t));
+    r = emit_bin(c, is_uns(m->ty) ? IR_SHR : IR_SAR, t, r, ir_imm_op(sh, t));
+  }
+  return r;
+}
+
+// --- Expressions -----------------------------------------------------------
+
+static int gen_num(Ctx *c, Node *n) {
+  if (is_fp_ty(n->ty)) {
+    int d = new_vreg(c, ir_type(c, n->ty));
+    fconst_into(c, d, (double)n->fval);
+    return d;
+  }
+  int d = new_vreg(c, ir_type(c, n->ty));
+  const_into(c, d, n->val);
+  return d;
+}
+
+static Type *fp_common(Type *a, Type *b) {
+  if (a->kind == TY_DOUBLE)
+    return a;
+  if (b->kind == TY_DOUBLE)
+    return b;
+  return a;
+}
+
+// Evaluates both operands of a comparison, converted to their common type.
+// Mirrors gen_compare / gen_fp_compare: rhs first.
+static void compare_operands(Ctx *c, Node *n, int *pa, int *pb, bool *fp, bool *uns) {
+  Node *l = n->lhs, *r = n->rhs;
+  int b = gen_expr(c, r);
+  int a = gen_expr(c, l);
+  if (is_fp_ty(l->ty) || is_fp_ty(r->ty)) {
+    Type *ct = is_fp_ty(l->ty) && is_fp_ty(r->ty) ? fp_common(l->ty, r->ty)
+               : is_fp_ty(l->ty) ? l->ty : r->ty;
+    *pa = conv(c, a, l->ty, ct);
+    *pb = conv(c, b, r->ty, ct);
+    *fp = true;
+    *uns = false;
+    return;
+  }
+  bool wide = vtype(c, a) == IRT_I64 || vtype(c, b) == IRT_I64;
+  Type *ct = wide ? ty_long : ty_int;
+  *pa = conv(c, a, l->ty, ct);
+  *pb = conv(c, b, r->ty, ct);
+  *fp = false;
+  *uns = common_unsigned(l->ty, r->ty);
+}
+
+static IrCond cmp_cond(NodeKind k, bool fp, bool uns) {
+  if (fp) {
+    switch (k) {
+    case ND_EQ: return IRC_FEQ;
+    case ND_NE: return IRC_FNE;
+    case ND_LT: return IRC_FLT;
+    default: return IRC_FLE;
+    }
+  }
+  switch (k) {
+  case ND_EQ: return IRC_EQ;
+  case ND_NE: return IRC_NE;
+  case ND_LT: return uns ? IRC_ULT : IRC_SLT;
+  default: return uns ? IRC_ULE : IRC_SLE;
+  }
+}
+
+static int gen_compare(Ctx *c, Node *n) {
+  int a, b;
+  bool fp, uns;
+  compare_operands(c, n, &a, &b, &fp, &uns);
+  return emit_cmp(c, cmp_cond(n->kind, fp, uns), a, vop(c, b));
+}
+
+// Branches to yes or no according to the truth of n (short-circuiting &&,
+// ||, ! and the comma operator).
+static void gen_cond_br(Ctx *c, Node *n, IrBlock *yes, IrBlock *no) {
+  switch (n->kind) {
+  case ND_LOGAND: {
+    IrBlock *mid = alloc_block(c);
+    gen_cond_br(c, n->lhs, mid, no);
+    place(c, mid);
+    gen_cond_br(c, n->rhs, yes, no);
+    return;
+  }
+  case ND_LOGOR: {
+    IrBlock *mid = alloc_block(c);
+    gen_cond_br(c, n->lhs, yes, mid);
+    place(c, mid);
+    gen_cond_br(c, n->rhs, yes, no);
+    return;
+  }
+  case ND_NOT:
+    gen_cond_br(c, n->lhs, no, yes);
+    return;
+  case ND_COMMA:
+    gen_expr(c, n->lhs);
+    gen_cond_br(c, n->rhs, yes, no);
+    return;
+  case ND_EQ: case ND_NE: case ND_LT: case ND_LE: {
+    int a, b;
+    bool fp, uns;
+    compare_operands(c, n, &a, &b, &fp, &uns);
+    emit_cbr(c, cmp_cond(n->kind, fp, uns), a, vop(c, b), yes, no);
+    return;
+  }
+  default: {
+    int v = gen_expr(c, n);
+    if (is_fp_ty(n->ty))
+      emit_cbr(c, IRC_FNE, v, vop(c, zero_vreg(c, vtype(c, v))), yes, no);
+    else
+      emit_cbr(c, IRC_NE, v, ir_imm_op(0, vtype(c, v)), yes, no);
+    return;
+  }
+  }
+}
+
+// a && b and a || b as a value: 0 or 1 in an I32 vreg.
+static int gen_logical(Ctx *c, Node *n) {
+  int res = new_vreg(c, IRT_I32);
+  IrBlock *yes = alloc_block(c), *no = alloc_block(c), *end = alloc_block(c);
+  gen_cond_br(c, n, yes, no);
+  place(c, yes);
+  const_into(c, res, 1);
+  jump(c, end);
+  place(c, no);
+  const_into(c, res, 0);
+  jump(c, end);
+  place(c, end);
+  return res;
+}
+
+static int gen_cond_expr(Ctx *c, Node *n) {
+  bool is_void = n->ty->kind == TY_VOID;
+  int res = is_void ? -1 : new_vreg(c, ir_type(c, n->ty));
+  IrBlock *tb = alloc_block(c), *eb = alloc_block(c), *end = alloc_block(c);
+  gen_cond_br(c, n->cond, tb, eb);
+  place(c, tb);
+  int v = gen_expr(c, n->then);
+  if (!is_void)
+    emit_mov(c, res, conv(c, v, n->then->ty, n->ty));
+  jump(c, end);
+  place(c, eb);
+  v = gen_expr(c, n->els);
+  if (!is_void)
+    emit_mov(c, res, conv(c, v, n->els->ty, n->ty));
+  jump(c, end);
+  place(c, end);
+  return res;
+}
+
+// Mirrors gen_int_binop / gen_fp_binop: rhs first, then lhs.
+static int gen_binop(Ctx *c, Node *n) {
+  Type *t = n->ty;
+  int b = gen_expr(c, n->rhs);
+  int a = gen_expr(c, n->lhs);
+  if (is_fp_ty(t)) {
+    a = conv(c, a, n->lhs->ty, t);
+    b = conv(c, b, n->rhs->ty, t);
+    IrType ft = ir_type(c, t);
+    IrOp op;
+    switch (n->kind) {
+    case ND_ADD: op = IR_FADD; break;
+    case ND_SUB: op = IR_FSUB; break;
+    case ND_MUL: op = IR_FMUL; break;
+    case ND_DIV: op = IR_FDIV; break;
+    default: bail(c, "invalid floating-point operator");
+    }
+    return emit_bin(c, op, ft, a, vop(c, b));
+  }
+  IrType it = ir_type(c, t);
+  a = conv(c, a, n->lhs->ty, t);
+  // Shift counts are converted to the shifted type (count is taken mod width).
+  b = conv(c, b, n->rhs->ty, t);
+  bool uns = is_uns(t);
+  IrOp op;
+  switch (n->kind) {
+  case ND_ADD: op = IR_ADD; break;
+  case ND_SUB: op = IR_SUB; break;
+  case ND_MUL: op = IR_MUL; break;
+  case ND_DIV: op = uns ? IR_UDIV : IR_SDIV; break;
+  case ND_MOD: op = uns ? IR_UREM : IR_SREM; break;
+  case ND_BITAND: op = IR_AND; break;
+  case ND_BITOR: op = IR_OR; break;
+  case ND_BITXOR: op = IR_XOR; break;
+  case ND_SHL: op = IR_SHL; break;
+  case ND_SHR: op = uns ? IR_SHR : IR_SAR; break;
+  default: bail(c, "invalid integer operator");
+  }
+  return emit_bin(c, op, it, a, vop(c, b));
+}
+
+// Mirrors gen_assign and gen_bitfield_assign.
+static int gen_assign(Ctx *c, Node *n) {
+  Node *l = n->lhs;
+  if (l->kind == ND_MEMBER && l->member->is_bitfield)
+    return gen_bitfield_assign(c, n);
+  if (is_agg_ty(l->ty)) {
+    if (vol_node(l))
+      bail(c, "volatile aggregate assignment");
+    int dst = addr_vreg(c, gen_addr(c, l));
+    if (l->kind == ND_VAR && n->rhs->kind == ND_VAR && n->rhs->var == l->var)
+      return dst;   // self-assignment: nothing to copy (and copies must not overlap)
+    int src = gen_expr(c, n->rhs);
+    if (l->ty->size > 0) {
+      IrInst *in = emit(c, IR_COPY, IRT_I64);
+      in->a = vop(c, dst);
+      in->b = vop(c, src);
+      in->imm = l->ty->size;
+    }
+    return dst;
+  }
+  if (l->kind == ND_VAR && l->var->is_local && var_info(c, l->var)->promoted) {
+    int vreg = var_info(c, l->var)->vreg;
+    int v = gen_expr(c, n->rhs);
+    v = conv(c, v, n->rhs->ty, l->ty);
+    emit_mov(c, vreg, v);
+    return vreg;
+  }
+  IrAddr a = gen_addr(c, l);
+  int v = gen_expr(c, n->rhs);
+  v = conv(c, v, n->rhs->ty, l->ty);
+  store_value(c, a, l->ty, v, vol_node(l));
+  return v;
+}
+
+// Mirrors gen_funcall for scalar arguments and results. The callee is
+// evaluated first, then the arguments left to right.
+static int gen_call(Ctx *c, Node *n) {
+  Type *rty = n->ty;
+  Type *ft = n->func_ty;
+  bool direct = n->lhs->kind == ND_VAR && n->lhs->var->ty->kind == TY_FUNC;
+  Obj *callee = direct ? n->lhs->var : NULL;
+  int fp = direct ? -1 : gen_expr(c, n->lhs);
+  int nargs = 0;
+  for (Node *a = n->args; a; a = a->next)
+    nargs++;
+  IrOperand *args = calloc(nargs ? nargs : 1, sizeof(IrOperand));
+  int i = 0;
+  for (Node *a = n->args; a; a = a->next, i++) {
+    int v = gen_expr(c, a);
+    if (v < 0)
+      bail(c, "void argument");
+    args[i] = vop(c, v);
+  }
+  bool variadic = ft->is_variadic;
+  int nfixed = 0;
+  for (Type *p = ft->params; p; p = p->next)
+    nfixed++;
+  if (!variadic)
+    nfixed = nargs;
+
+  bool ret_void = rty->kind == TY_VOID;
+  IrType rt = ret_void ? IRT_I32 : ir_type(c, rty);
+  int dst = ret_void ? -1 : new_vreg(c, rt);
+  bool noret = callee && callee->is_noreturn;
+  IrInst *in = emit(c, IR_CALL, rt);
+  in->callee = callee;
+  in->args = args;
+  in->nargs = nargs;
+  in->nfixed = nfixed;
+  in->variadic = variadic;
+  in->is_noreturn = noret;
+  if (!direct)
+    in->a = vop(c, fp);
+  if (dst >= 0) {
+    in->has_dst = true;
+    in->dst = dst;
+  }
+  if (noret) {
+    emit(c, IR_UNREACHABLE, IRT_I32);
+    c->cur = NULL;
+  }
+  // The callee may leave the upper bits of a narrow result undefined.
+  if (dst >= 0)
+    dst = narrow(c, dst, rty);
+  return dst;
+}
+
+static int gen_stmt_expr(Ctx *c, Node *n) {
+  Node *b = n->body;
+  Node *list = (b && b->kind == ND_BLOCK) ? b->body : b;
+  int res = -1;
+  Type *last = NULL;
+  for (Node *s = list; s; s = s->next) {
+    if (!s->next && s->kind == ND_EXPR_STMT && s->lhs) {
+      res = gen_expr(c, s->lhs);
+      last = s->lhs->ty;
+    } else {
+      gen_stmt(c, s);
+    }
+  }
+  if (n->ty->kind == TY_VOID)
+    return -1;
+  if (res < 0 || !last)
+    return zero_vreg(c, ir_type(c, n->ty));
+  return conv(c, res, last, n->ty);
+}
+
+static void gen_memzero(Ctx *c, Node *n) {
+  Obj *v = n->var;
+  if (!v || !v->is_local)
+    bail(c, "internal: zeroing a non-local");
+  VarInfo *vi = var_info(c, v);
+  if (vi->promoted) {
+    if (is_fp_ty(v->ty))
+      fconst_into(c, vi->vreg, 0);
+    else
+      const_into(c, vi->vreg, 0);
+    return;
+  }
+  if (v->ty->size > 0) {
+    // The address is computed first: emit() must not come before the
+    // instruction that defines its operand.
+    int a = addr_vreg(c, var_addr(c, v));
+    IrInst *in = emit(c, IR_ZERO, IRT_I64);
+    in->a = vop(c, a);
+    in->imm = v->ty->size;
+  }
+}
+
+static int gen_expr(Ctx *c, Node *n) {
+  switch (n->kind) {
+  case ND_NULL_EXPR:
+    return -1;
+  case ND_NUM:
+    return gen_num(c, n);
+  case ND_VAR:
+    if (n->var->is_local) {
+      VarInfo *vi = var_info(c, n->var);
+      if (vi->promoted)
+        return vi->vreg;
+    }
+    return load_value(c, var_addr(c, n->var), n->ty, vol_node(n));
+  case ND_MEMBER:
+    if (n->member->is_bitfield)
+      return gen_bitfield_load(c, n);
+    return load_value(c, gen_addr(c, n), n->ty, vol_node(n));
+  case ND_DEREF:
+    return load_value(c, gen_addr(c, n), n->ty, vol_node(n));
+  case ND_ADDR:
+    return addr_vreg(c, gen_addr(c, n->lhs));
+  case ND_CAST: {
+    int v = gen_expr(c, n->lhs);
+    return conv(c, v, n->lhs->ty, n->ty);
+  }
+  case ND_ASSIGN:
+    return gen_assign(c, n);
+  case ND_COMMA:
+    gen_expr(c, n->lhs);
+    return gen_expr(c, n->rhs);
+  case ND_COND:
+    return gen_cond_expr(c, n);
+  case ND_LOGAND:
+  case ND_LOGOR:
+    return gen_logical(c, n);
+  case ND_NOT: {
+    int v = gen_expr(c, n->lhs);
+    if (is_fp_ty(n->lhs->ty))
+      return emit_cmp(c, IRC_FEQ, v, vop(c, zero_vreg(c, vtype(c, v))));
+    return emit_cmp(c, IRC_EQ, v, ir_imm_op(0, vtype(c, v)));
+  }
+  case ND_BITNOT: {
+    int v = conv(c, gen_expr(c, n->lhs), n->lhs->ty, n->ty);
+    return emit_un(c, IR_NOT, ir_type(c, n->ty), v);
+  }
+  case ND_NEG: {
+    int v = conv(c, gen_expr(c, n->lhs), n->lhs->ty, n->ty);
+    return emit_un(c, is_fp_ty(n->ty) ? IR_FNEG : IR_NEG, ir_type(c, n->ty), v);
+  }
+  case ND_ADD: case ND_SUB: case ND_MUL: case ND_DIV: case ND_MOD:
+  case ND_BITAND: case ND_BITOR: case ND_BITXOR: case ND_SHL: case ND_SHR:
+    return gen_binop(c, n);
+  case ND_EQ: case ND_NE: case ND_LT: case ND_LE:
+    return gen_compare(c, n);
+  case ND_FUNCALL:
+    return gen_call(c, n);
+  case ND_STMT_EXPR:
+    return gen_stmt_expr(c, n);
+  case ND_EXPR_STMT:
+    if (n->lhs)
+      gen_expr(c, n->lhs);
+    return -1;
+  case ND_MEMZERO:
+    gen_memzero(c, n);
+    return -1;
+  case ND_BUILTIN:
+    // Only __builtin_prefetch (the scan admits nothing else): evaluate the
+    // address and drop it.
+    gen_expr(c, n->lhs);
+    return -1;
+  default:
+    bail(c, "unsupported expression");
+  }
+}
+
+// --- Statements ------------------------------------------------------------
+
+// Block for a goto/break/continue/label name, created on first reference.
+static IrBlock *named_block(Ctx *c, char *name) {
+  if (!name)
+    return alloc_block(c);
+  IrBlock *b = hashmap_get(&c->labels, name);
+  if (!b) {
+    b = alloc_block(c);
+    hashmap_put(&c->labels, name, b);
+  }
+  return b;
+}
+
+static IrBlock *case_block(Ctx *c, Node *cs) {
+  IrBlock *b = ptr_get(&c->cases, cs);
+  if (!b) {
+    b = alloc_block(c);
+    ptr_put(&c->cases, cs, b);
+  }
+  return b;
+}
+
+static void gen_return(Ctx *c, Node *n) {
+  Type *rt = c->fn->ty->return_ty;
+  int v = -1;
+  if (n->lhs) {
+    int x = gen_expr(c, n->lhs);
+    if (rt->kind != TY_VOID)
+      v = conv(c, x, n->lhs->ty, rt);
+  }
+  if (c->f->has_ret && v < 0)
+    v = zero_vreg(c, c->f->ret_type);
+  if (!c->f->has_ret)
+    v = -1;
+  emit_ret(c, v);
+}
+
+// Mirrors gen_switch: a compare chain over the case labels, then default.
+static void gen_switch(Ctx *c, Node *n) {
+  int v = gen_expr(c, n->cond);
+  IrType t = vtype(c, v);
+  IrBlock *brk = named_block(c, n->brk_label);
+  for (Node *cs = n->case_next; cs; cs = cs->case_next) {
+    IrBlock *target = case_block(c, cs);
+    IrBlock *next = alloc_block(c);
+    if (cs->begin == cs->end) {
+      emit_cbr(c, IRC_EQ, v, ir_imm_op(imm_of(t, cs->begin), t), target, next);
+    } else {
+      // begin <= x <= end as one unsigned compare of x - begin.
+      int d = emit_bin(c, IR_SUB, t, v, ir_imm_op(imm_of(t, cs->begin), t));
+      emit_cbr(c, IRC_ULE, d, ir_imm_op(imm_of(t, cs->end - cs->begin), t), target, next);
+    }
+    place(c, next);
+  }
+  jump(c, n->default_case ? case_block(c, n->default_case) : brk);
+  gen_stmt(c, n->then);
+  place(c, brk);
+}
+
+static void gen_stmt(Ctx *c, Node *n) {
+  if (!n)
+    return;
+  switch (n->kind) {
+  case ND_NULL_EXPR:
+    return;
+  case ND_BLOCK:
+    for (Node *s = n->body; s; s = s->next)
+      gen_stmt(c, s);
+    return;
+  case ND_IF: {
+    IrBlock *then_b = alloc_block(c), *end_b = alloc_block(c);
+    IrBlock *else_b = n->els ? alloc_block(c) : end_b;
+    gen_cond_br(c, n->cond, then_b, else_b);
+    place(c, then_b);
+    gen_stmt(c, n->then);
+    jump(c, end_b);
+    if (n->els) {
+      place(c, else_b);
+      gen_stmt(c, n->els);
+      jump(c, end_b);
+    }
+    place(c, end_b);
+    return;
+  }
+  case ND_FOR: {
+    gen_stmt(c, n->init);
+    IrBlock *cond_b = alloc_block(c), *body_b = alloc_block(c);
+    IrBlock *cont_b = named_block(c, n->cont_label);
+    IrBlock *brk_b = named_block(c, n->brk_label);
+    place(c, cond_b);
+    if (n->cond)
+      gen_cond_br(c, n->cond, body_b, brk_b);
+    else
+      jump(c, body_b);
+    place(c, body_b);
+    gen_stmt(c, n->then);
+    place(c, cont_b);
+    gen_stmt(c, n->inc);
+    jump(c, cond_b);
+    place(c, brk_b);
+    return;
+  }
+  case ND_DO: {
+    IrBlock *body_b = alloc_block(c);
+    IrBlock *cont_b = named_block(c, n->cont_label);
+    IrBlock *brk_b = named_block(c, n->brk_label);
+    place(c, body_b);
+    gen_stmt(c, n->then);
+    place(c, cont_b);
+    gen_cond_br(c, n->cond, body_b, brk_b);
+    place(c, brk_b);
+    return;
+  }
+  case ND_SWITCH:
+    gen_switch(c, n);
+    return;
+  case ND_CASE:
+    place(c, case_block(c, n));
+    gen_stmt(c, n->lhs);
+    return;
+  case ND_RETURN:
+    gen_return(c, n);
+    return;
+  case ND_GOTO:
+    jump(c, named_block(c, n->unique_label));
+    return;
+  case ND_LABEL:
+    place(c, named_block(c, n->unique_label));
+    gen_stmt(c, n->lhs);
+    return;
+  case ND_EXPR_STMT:
+    if (n->lhs)
+      gen_expr(c, n->lhs);
+    return;
+  default:
+    gen_expr(c, n);
+    return;
+  }
+}
+
+// --- Function --------------------------------------------------------------
+
+// Every jump target must be a block of the function, and every block must
+// end in a terminator; otherwise ir_verify would abort the compiler.
+static void validate(Ctx *c) {
+  IrFunc *f = c->f;
+  HashMap *placed = calloc(1, sizeof(HashMap));
+  for (int i = 0; i < f->nblocks; i++)
+    ptr_put(placed, f->blocks[i], (void *)1);
+  for (int i = 0; i < f->nblocks; i++) {
+    IrBlock *b = f->blocks[i];
+    if (b->ninsts == 0 || !ir_is_terminator(b->insts[b->ninsts - 1].op))
+      bail(c, "internal: block without a terminator");
+    for (int k = 0; k < b->ninsts; k++)
+      for (int t = 0; t < 2; t++) {
+        IrBlock *tg = b->insts[k].target[t];
+        if (tg && !ptr_get(placed, tg))
+          bail(c, "internal: jump to a label that was never placed");
+      }
+  }
+}
+
+// Gives a local variable its storage: a vreg (zeroed at entry) when it is a
+// promotable scalar, otherwise a frame slot.
+static void define_local(Ctx *c, Obj *v) {
+  if (ptr_get(&c->vars, v))
+    return;
+  VarInfo *vi = calloc(1, sizeof(VarInfo));
+  ptr_put(&c->vars, v, vi);
+  if (promotable(c, v)) {
+    vi->promoted = true;
+    vi->vreg = ir_new_vreg(c->f, ir_type(c, v->ty), v->name);
+    if (is_fp_ty(v->ty))
+      fconst_into(c, vi->vreg, 0);
+    else
+      const_into(c, vi->vreg, 0);
+  } else {
+    vi->slot = ir_new_slot(c->f, v->ty->size, MAX(v->ty->align, v->align), v);
+  }
+}
+
+static void check_local(Ctx *c, Obj *v) {
+  const char *p = type_problem(v->ty, 0);
+  if (p)
+    bail(c, p);
+  if (MAX(v->ty->align, v->align) > 16)
+    bail(c, "over-aligned local");
+}
+
+static void build(Ctx *c) {
+  Obj *fn = c->fn;
+  if (fn->is_variadic_def)
+    bail(c, "variadic function");
+  if (fn->alloca_bottom)
+    bail(c, "alloca or variable-length array");
+  Type *rt = fn->ty->return_ty;
+  if (is_agg_ty(rt))
+    bail(c, "function returns a struct or union by value");
+  const char *p = type_problem(rt, 0);
+  if (p)
+    bail(c, p);
+  if (rt->kind != TY_VOID && !is_scalar_ty(rt))
+    bail(c, "unsupported return type");
+  int np = 0;
+  for (Obj *v = fn->params; v; v = v->next) {
+    const char *tp = type_problem(v->ty, 0);
+    if (tp)
+      bail(c, tp);
+    if (!is_scalar_ty(v->ty))
+      bail(c, "struct, union or array parameter");
+    np++;
+  }
+  for (Obj *v = fn->locals; v; v = v->next)
+    check_local(c, v);
+  scan(c, fn->body);
+
+  IrFunc *f = ir_new_func(fn);
+  c->f = f;
+  f->has_ret = rt->kind != TY_VOID;
+  f->ret_type = f->has_ret ? ir_type(c, rt) : IRT_I32;
+  f->nparams = np;
+  f->param_types = calloc(np ? np : 1, sizeof(IrType));
+
+  IrBlock *entry = alloc_block(c);
+  place(c, entry);
+
+  // Parameters: IR_PARAM first, as the entry block requires. A promoted
+  // parameter is defined directly in its vreg; the others are copied to
+  // their frame slots below.
+  int *ptmp = calloc(np ? np : 1, sizeof(int));
+  int i = 0;
+  for (Obj *v = fn->params; v; v = v->next, i++) {
+    IrType t = ir_type(c, v->ty);
+    f->param_types[i] = t;
+    VarInfo *vi = calloc(1, sizeof(VarInfo));
+    ptr_put(&c->vars, v, vi);
+    int d;
+    if (promotable(c, v)) {
+      vi->promoted = true;
+      d = ir_new_vreg(f, t, v->name);
+      vi->vreg = d;
+    } else {
+      d = new_vreg(c, t);
+    }
+    ptmp[i] = d;
+    IrInst *in = emit(c, IR_PARAM, t);
+    in->has_dst = true;
+    in->dst = d;
+    in->imm = i;
+  }
+  i = 0;
+  for (Obj *v = fn->params; v; v = v->next, i++) {
+    VarInfo *vi = var_info(c, v);
+    if (vi->promoted)
+      continue;
+    vi->slot = ir_new_slot(f, v->ty->size, MAX(v->ty->align, v->align), v);
+    store_value(c, (IrAddr){.kind = IRA_SLOT, .slot = vi->slot}, v->ty, ptmp[i],
+                v->ty->is_volatile);
+  }
+
+  // Other locals: promoted scalars start at zero; the rest get frame slots.
+  // The scan also saw locals that are not in fn->locals (if any); they get
+  // the same treatment.
+  for (Obj *v = fn->locals; v; v = v->next)
+    define_local(c, v);
+  for (int k = 0; k < c->nseen; k++)
+    define_local(c, c->seen_list[k]);
+
+  gen_stmt(c, fn->body);
+
+  // Falling off the end: main returns 0 (C99 5.1.2.2.3); other functions
+  // return an unspecified value, which is zero here.
+  if (c->cur) {
+    int v = -1;
+    if (f->has_ret)
+      v = (!strcmp(fn->name, "main") && rt->kind == TY_INT) ? zero_vreg(c, IRT_I32)
+                                                            : zero_vreg(c, f->ret_type);
+    emit_ret(c, v);
+  }
+
+  validate(c);
+  ir_remove_unreachable(f);
+}
+
 IrFunc *ir_build(Obj *fn, const char **why) {
-  (void)fn;
-  *why = "ir_build not implemented";
-  return NULL;
+  Ctx *c = calloc(1, sizeof(Ctx));
+  c->fn = fn;
+  if (setjmp(c->jb)) {
+    if (why)
+      *why = c->why ? c->why : "unsupported construct";
+    return NULL;
+  }
+  build(c);
+  return c->f;
 }

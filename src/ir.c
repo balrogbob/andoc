@@ -346,6 +346,8 @@ static void check_operand(IrBlock *b, int k, IrOperand *o, IrType t, bool allow_
     vfail(b, k, "operand type mismatch");
 }
 
+static void verify_defs(IrFunc *f);
+
 void ir_verify(IrFunc *f, const char *when) {
   verify_f = f;
   verify_when = when;
@@ -476,6 +478,60 @@ void ir_verify(IrFunc *f, const char *when) {
         vfail(b, k, "conditional branch without two targets");
     }
   }
+  verify_defs(f);
+}
+
+// Use-before-definition check: forward "possibly defined" dataflow. A use
+// of a vreg that no path from the entry can have defined is a builder bug.
+static void verify_defs(IrFunc *f) {
+  int nv = f->nvregs, w = (nv + 63) / 64;
+  if (nv == 0)
+    return;
+  ir_compute_cfg(f);
+  uint64_t *out = calloc((size_t)f->nblocks * w, 8);
+  uint64_t *cur = calloc(w, 8);
+  bool changed = true;
+  while (changed) {
+    changed = false;
+    for (int i = 0; i < f->nblocks; i++) {
+      IrBlock *b = f->blocks[i];
+      memset(cur, 0, 8 * w);
+      for (int p = 0; p < b->npreds; p++)
+        for (int k = 0; k < w; k++)
+          cur[k] |= out[(size_t)b->preds[p]->id * w + k];
+      for (int k = 0; k < b->ninsts; k++) {
+        int d = ir_inst_def(&b->insts[k]);
+        if (d >= 0)
+          cur[d / 64] |= 1ULL << (d % 64);
+      }
+      for (int k = 0; k < w; k++) {
+        if (cur[k] & ~out[(size_t)i * w + k]) {
+          out[(size_t)i * w + k] |= cur[k];
+          changed = true;
+        }
+      }
+    }
+  }
+  for (int i = 0; i < f->nblocks; i++) {
+    IrBlock *b = f->blocks[i];
+    memset(cur, 0, 8 * w);
+    for (int p = 0; p < b->npreds; p++)
+      for (int k = 0; k < w; k++)
+        cur[k] |= out[(size_t)b->preds[p]->id * w + k];
+    for (int k = 0; k < b->ninsts; k++) {
+      IrInst *in = &b->insts[k];
+      int *uses[64];
+      int n = ir_inst_uses(in, uses, 64);
+      for (int u = 0; u < n && u < 64; u++)
+        if (!(cur[*uses[u] / 64] & (1ULL << (*uses[u] % 64))))
+          vfail(b, k, "vreg used before any definition can reach it");
+      int d = ir_inst_def(in);
+      if (d >= 0)
+        cur[d / 64] |= 1ULL << (d % 64);
+    }
+  }
+  free(out);
+  free(cur);
 }
 
 // --- Driver --------------------------------------------------------------

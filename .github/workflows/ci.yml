@@ -36,6 +36,11 @@ jobs:
         run: |
           cc --version | head -1
           tests/abi/run.sh --arch all
+      - name: Optimizing backend (C and ABI tests at -O2, IR build check)
+        run: |
+          tests/ir/build_check.sh
+          ANDOC_OPT_LEVEL=2 tests/run_c_tests.sh --arch all
+          ANDOC_OPT_LEVEL=2 tests/abi/run.sh --arch all
       - name: Keep ABI test objects on failure
         if: failure()
         uses: actions/upload-artifact@v4
