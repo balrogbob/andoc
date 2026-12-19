@@ -22,6 +22,8 @@ Type *ty_ullong;
 Type *ty_float;
 Type *ty_double;
 Type *ty_ldouble;
+Type *ty_int128;     // __int128 (16 bytes, align 16)
+Type *ty_uint128;    // unsigned __int128
 
 static Type *new_type(TypeKind kind, int size, int align) {
   Type *ty = xcalloc(1, sizeof(Type));
@@ -58,6 +60,8 @@ void init_types(void) {
   ty_float = new_type(TY_FLOAT, 4, 4);
   ty_double = new_type(TY_DOUBLE, 8, 8);
   ty_ldouble = new_type(TY_LDOUBLE, 16, 16);
+  ty_int128 = new_type(TY_INT128, 16, 16);
+  ty_uint128 = new_unsigned(TY_INT128, 16);
 }
 
 bool is_integer(Type *ty) {

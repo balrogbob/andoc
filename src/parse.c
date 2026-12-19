@@ -120,6 +120,19 @@ static bool attr_is(Token *tok, char *s) {
   return n == (int)strlen(s) && !strncmp(p, s, n);
 }
 
+extern Type *ty_int128;
+extern Type *ty_uint128;
+
+static bool is_i128(Type *ty) {
+  return ty && ty->kind == TY_INT128;
+}
+
+// __int128 values can be declared, sized and aligned, but not yet computed
+// with, converted or assigned.
+static void reject_i128_value(Token *tok) {
+  error_tok(tok, "arithmetic on __int128 is not supported yet");
+}
+
 static char *new_label(void) {
   return format(".L.%d", unique_counter++);
 }
@@ -201,6 +214,11 @@ static Node *new_node(NodeKind kind, Token *tok) {
 static Node *new_unary_node(NodeKind kind, Node *lhs, Token *tok) {
   Node *n = new_node(kind, tok);
   n->lhs = lhs;
+  if (kind == ND_NEG || kind == ND_NOT || kind == ND_BITNOT) {
+    add_type(lhs);
+    if (is_i128(lhs->ty))
+      reject_i128_value(tok);
+  }
   add_type(n);
   return n;
 }
@@ -209,6 +227,18 @@ static Node *new_binary(NodeKind kind, Node *lhs, Node *rhs, Token *tok) {
   Node *n = new_node(kind, tok);
   n->lhs = lhs;
   n->rhs = rhs;
+  switch (kind) {
+  case ND_ADD: case ND_SUB: case ND_MUL: case ND_DIV: case ND_MOD:
+  case ND_BITAND: case ND_BITOR: case ND_BITXOR: case ND_SHL: case ND_SHR:
+  case ND_EQ: case ND_NE: case ND_LT: case ND_LE: case ND_LOGAND: case ND_LOGOR:
+    add_type(lhs);
+    add_type(rhs);
+    if (is_i128(lhs->ty) || is_i128(rhs->ty))
+      reject_i128_value(tok);
+    break;
+  default:
+    break;
+  }
   add_type(n);
   return n;
 }
@@ -297,6 +327,9 @@ Node *new_cast(Node *expr, Type *ty) {
   add_type(expr);
   if (expr->ty == ty)
     return expr;
+  if ((is_i128(expr->ty) || is_i128(ty)) &&
+      !(is_i128(expr->ty) && is_i128(ty) && expr->ty->is_unsigned == ty->is_unsigned))
+    reject_i128_value(expr->tok);
   Node *n = new_node(ND_CAST, expr->tok);
   n->lhs = expr;
   n->ty = ty;
@@ -595,9 +628,12 @@ static bool is_typename(Token *tok) {
     "_Atomic", "__attribute__", "__attribute", "_Alignas", "alignas", "_Noreturn",
     "noreturn", "typeof", "__typeof", "__typeof__", "typeof_unqual", "__builtin_va_list",
     "_Nonnull", "_Nullable", "_Null_unspecified", "__nonnull", "__nullable",
-    "__null_unspecified", "_Complex", "__complex__", "__int128", "__extension__",
+    "__null_unspecified", "_Complex", "__complex__", "__int128", "__int128_t", "__uint128_t", "__extension__",
     "_Float32", "_Float64", "_Float32x", "_Float64x", "_Float128", NULL,
   };
+  // GCC's __int128_t names are plain identifiers for the tokenizer.
+  if (equal(tok, "__int128_t") || equal(tok, "__uint128_t"))
+    return true;
   // GCC's _FloatN names are not keywords for the tokenizer.
   if (equal(tok, "_Float32") || equal(tok, "_Float64") || equal(tok, "_Float32x") ||
       equal(tok, "_Float64x") || equal(tok, "_Float128"))
@@ -626,6 +662,7 @@ enum {
 static Type *declspec(Token **rest, Token *tok, Attr *attr) {
   int counter = 0;
   int longs = 0;
+  bool i128 = false;
   Type *ty = NULL;
   bool is_const = false, is_volatile = false, is_atomic = false;
 
@@ -728,7 +765,14 @@ static Type *declspec(Token **rest, Token *tok, Attr *attr) {
     } else if (equal(tok, "_Complex") || equal(tok, "__complex__")) {
       error_tok(tok, "complex numbers are not supported");
     } else if (equal(tok, "__int128")) {
-      error_tok(tok, "__int128 is not supported");
+      // combines with signed/unsigned/int only
+      if (ty || longs || i128 || (counter & (SP_VOID | SP_BOOL | SP_CHAR | SP_SHORT | SP_FLOAT | SP_DOUBLE)))
+        break;
+      i128 = true;
+    } else if (equal(tok, "__int128_t") || equal(tok, "__uint128_t")) {
+      if (ty || counter || longs || i128)
+        break;
+      ty = equal(tok, "__int128_t") ? ty_int128 : ty_uint128;
     } else if (equal(tok, "void")) {
       counter += SP_VOID;
     } else if (equal(tok, "_Bool") || equal(tok, "bool")) {
@@ -757,6 +801,8 @@ static Type *declspec(Token **rest, Token *tok, Attr *attr) {
     tok = tok->next;
   }
 
+  if (i128 && !ty)
+    ty = (counter & SP_UNSIGNED) ? ty_uint128 : ty_int128;
   if (!ty) {
     int c = counter;
     bool uns = c & SP_UNSIGNED;
@@ -2271,6 +2317,8 @@ static void check_assignable(Node *lhs, Token *tok) {
 
 static Node *assign_to(Node *lhs, Node *rhs, Token *tok) {
   add_type(lhs);
+  if (is_i128(lhs->ty))
+    reject_i128_value(tok);
   check_assignable(lhs, tok);
   add_type(rhs);
   if (is_struct_or_union(lhs->ty)) {
