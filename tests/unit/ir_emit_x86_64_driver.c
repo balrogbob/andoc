@@ -786,7 +786,423 @@ static void check_aggregates(void) {
     failures += drv_ag_bad;
   }
 }
+// --- 128-bit vectors (IRT_V128) ---------------------------------------------
+// Functions come from test_ir_emit_x86_64.c (build_vec), in four variants _v0.._v3
+// that differ in which vector and integer values are spilled (see there).
+
+int64_t ird_vgarr[8];  // stored by the GOT copy form (ird_vcp_gstore)
+
+#define NVAR_D 4
+#define DECL4(ret, n, args)                                   \
+  extern ret n##_v0 args; extern ret n##_v1 args;             \
+  extern ret n##_v2 args; extern ret n##_v3 args;
+#define ROW4(n) {n##_v0, n##_v1, n##_v2, n##_v3}
+
+typedef void (*vbin_fn)(const void *, const void *, void *);
+enum { VO_ADD, VO_SUB, VO_AND, VO_OR, VO_XOR, VO_MUL, VO_SHL, VO_SHR, VO_SAR, VO_FADD, VO_FSUB, VO_FMUL, VO_FDIV };
+enum { VL_I32, VL_I64, VL_F32, VL_F64 };
+
+// name, operation, lane type, shift count (shifts only)
+#define VB_LIST(X)                                                                            \
+  X(ird_vb_add_i32, VO_ADD, VL_I32, 0) X(ird_vb_sub_i32, VO_SUB, VL_I32, 0)                   \
+  X(ird_vb_and_i32, VO_AND, VL_I32, 0) X(ird_vb_or_i32, VO_OR, VL_I32, 0)                     \
+  X(ird_vb_xor_i32, VO_XOR, VL_I32, 0) X(ird_vb_mul_i32, VO_MUL, VL_I32, 0)                   \
+  X(ird_vb_add_i64, VO_ADD, VL_I64, 0) X(ird_vb_sub_i64, VO_SUB, VL_I64, 0)                   \
+  X(ird_vb_and_i64, VO_AND, VL_I64, 0) X(ird_vb_or_i64, VO_OR, VL_I64, 0)                     \
+  X(ird_vb_xor_i64, VO_XOR, VL_I64, 0)                                                         \
+  X(ird_vb_shl_i32_c0, VO_SHL, VL_I32, 0) X(ird_vb_shl_i32_c1, VO_SHL, VL_I32, 1)             \
+  X(ird_vb_shl_i32_c5, VO_SHL, VL_I32, 5) X(ird_vb_shl_i32_c31, VO_SHL, VL_I32, 31)           \
+  X(ird_vb_shr_i32_c0, VO_SHR, VL_I32, 0) X(ird_vb_shr_i32_c1, VO_SHR, VL_I32, 1)             \
+  X(ird_vb_shr_i32_c5, VO_SHR, VL_I32, 5) X(ird_vb_shr_i32_c31, VO_SHR, VL_I32, 31)           \
+  X(ird_vb_sar_i32_c0, VO_SAR, VL_I32, 0) X(ird_vb_sar_i32_c1, VO_SAR, VL_I32, 1)             \
+  X(ird_vb_sar_i32_c5, VO_SAR, VL_I32, 5) X(ird_vb_sar_i32_c31, VO_SAR, VL_I32, 31)           \
+  X(ird_vb_shl_i64_c0, VO_SHL, VL_I64, 0) X(ird_vb_shl_i64_c1, VO_SHL, VL_I64, 1)             \
+  X(ird_vb_shl_i64_c5, VO_SHL, VL_I64, 5) X(ird_vb_shl_i64_c32, VO_SHL, VL_I64, 32)           \
+  X(ird_vb_shl_i64_c63, VO_SHL, VL_I64, 63)                                                    \
+  X(ird_vb_shr_i64_c0, VO_SHR, VL_I64, 0) X(ird_vb_shr_i64_c1, VO_SHR, VL_I64, 1)             \
+  X(ird_vb_shr_i64_c5, VO_SHR, VL_I64, 5) X(ird_vb_shr_i64_c32, VO_SHR, VL_I64, 32)           \
+  X(ird_vb_shr_i64_c63, VO_SHR, VL_I64, 63)                                                    \
+  X(ird_vb_sar_i64_c0, VO_SAR, VL_I64, 0) X(ird_vb_sar_i64_c1, VO_SAR, VL_I64, 1)             \
+  X(ird_vb_sar_i64_c5, VO_SAR, VL_I64, 5) X(ird_vb_sar_i64_c32, VO_SAR, VL_I64, 32)           \
+  X(ird_vb_sar_i64_c63, VO_SAR, VL_I64, 63)                                                    \
+  X(ird_vb_fadd_f32, VO_FADD, VL_F32, 0) X(ird_vb_fsub_f32, VO_FSUB, VL_F32, 0)               \
+  X(ird_vb_fmul_f32, VO_FMUL, VL_F32, 0) X(ird_vb_fdiv_f32, VO_FDIV, VL_F32, 0)               \
+  X(ird_vb_fadd_f64, VO_FADD, VL_F64, 0) X(ird_vb_fsub_f64, VO_FSUB, VL_F64, 0)               \
+  X(ird_vb_fmul_f64, VO_FMUL, VL_F64, 0) X(ird_vb_fdiv_f64, VO_FDIV, VL_F64, 0)
+
+#define VB_DECL(n, op, lane, cnt) DECL4(void, n, (const void *, const void *, void *))
+VB_LIST(VB_DECL)
+
+typedef struct { const char *nm; vbin_fn f[NVAR_D]; int op, lane, cnt; } VbCase;
+#define VB_TAB(n, op, lane, cnt) {#n, ROW4(n), op, lane, cnt},
+static const VbCase VB_CASES[] = {VB_LIST(VB_TAB)};
+
+DECL4(void, ird_vs_i32, (int32_t, void *))
+DECL4(void, ird_vs_i64, (int64_t, void *))
+DECL4(void, ird_vs_f32, (float, void *))
+DECL4(void, ird_vs_f64, (double, void *))
+DECL4(void, ird_vsi_i32, (void *))
+DECL4(void, ird_vsi_i64, (void *))
+
+DECL4(int32_t, ird_ve_i32_k0, (const void *))
+DECL4(int32_t, ird_ve_i32_k1, (const void *))
+DECL4(int32_t, ird_ve_i32_k2, (const void *))
+DECL4(int32_t, ird_ve_i32_k3, (const void *))
+DECL4(float, ird_ve_f32_k0, (const void *))
+DECL4(float, ird_ve_f32_k1, (const void *))
+DECL4(float, ird_ve_f32_k2, (const void *))
+DECL4(float, ird_ve_f32_k3, (const void *))
+DECL4(int64_t, ird_ve_i64_k0, (const void *))
+DECL4(int64_t, ird_ve_i64_k1, (const void *))
+DECL4(double, ird_ve_f64_k0, (const void *))
+DECL4(double, ird_ve_f64_k1, (const void *))
+
+DECL4(void, ird_vcp_plain, (const void *, void *))
+DECL4(void, ird_vcp_off, (const void *, void *))
+DECL4(void, ird_vcp_idx, (const void *, int64_t, void *))
+DECL4(void, ird_vcp_slot, (const void *, void *))
+DECL4(void, ird_vcp_slotidx, (const void *, int64_t, void *))
+DECL4(void, ird_vcp_sym, (const void *, void *))
+DECL4(void, ird_vcp_symidx, (const void *, int64_t, void *))
+DECL4(void, ird_vcp_gsymidx, (const void *, int64_t, void *))
+DECL4(void, ird_vcp_gstore, (const void *, void *))
+DECL4(void, ird_vcp_spbase, (const void *, void *))
+
+// --- sample lanes and C reference -------------------------------------------
+
+static const int32_t S32[] = {0, 1, -1, INT32_MIN, INT32_MAX, 0x7fff0000, 12345, -98765, 31, -2};
+static const int64_t S64[] = {0, 1, -1, INT64_MIN, INT64_MAX, 0x7fffffff00000000LL,
+                              123456789012LL, -98765432109LL, 63, -2};
+static const float SF32[] = {0.0f, -0.0f, 1.5f, -2.25f, NAN, INFINITY, -INFINITY, 1e30f, 0.1f, -7.0f};
+static const double SF64[] = {0.0, -0.0, 1.5, -2.25, NAN, INFINITY, -INFINITY, 1e300, 0.1, -7.0};
+#define NS 10
+
+static int lanes_of(int lane) { return lane == VL_I32 || lane == VL_F32 ? 4 : 2; }
+static int width_of(int lane) { return 16 / lanes_of(lane); }
+
+// Fills A and B for test t: lane 0 walks every pair of samples over t = 0..99.
+static void fill_in(int lane, int t, unsigned char *A, unsigned char *B) {
+  int n = lanes_of(lane);
+  for (int i = 0; i < n; i++) {
+    int ia = (t / NS + i) % NS, ib = (t % NS + 3 * i) % NS;
+    switch (lane) {
+    case VL_I32: memcpy(A + 4 * i, &S32[ia], 4); memcpy(B + 4 * i, &S32[ib], 4); break;
+    case VL_I64: memcpy(A + 8 * i, &S64[ia], 8); memcpy(B + 8 * i, &S64[ib], 8); break;
+    case VL_F32: memcpy(A + 4 * i, &SF32[ia], 4); memcpy(B + 4 * i, &SF32[ib], 4); break;
+    case VL_F64: memcpy(A + 8 * i, &SF64[ia], 8); memcpy(B + 8 * i, &SF64[ib], 8); break;
+    }
+  }
+}
+
+static int32_t rv_i32(int op, int32_t x, int32_t y, int c) {
+  uint32_t ux = (uint32_t)x, uy = (uint32_t)y;
+  switch (op) {
+  case VO_ADD: return (int32_t)(ux + uy);
+  case VO_SUB: return (int32_t)(ux - uy);
+  case VO_AND: return x & y;
+  case VO_OR: return x | y;
+  case VO_XOR: return x ^ y;
+  case VO_MUL: return (int32_t)(ux * uy);
+  case VO_SHL: return (int32_t)(ux << c);
+  case VO_SHR: return (int32_t)(ux >> c);
+  case VO_SAR: return x >> c;
+  }
+  return 0;
+}
+
+static int64_t rv_i64(int op, int64_t x, int64_t y, int c) {
+  uint64_t ux = (uint64_t)x, uy = (uint64_t)y;
+  switch (op) {
+  case VO_ADD: return (int64_t)(ux + uy);
+  case VO_SUB: return (int64_t)(ux - uy);
+  case VO_AND: return x & y;
+  case VO_OR: return x | y;
+  case VO_XOR: return x ^ y;
+  case VO_SHL: return (int64_t)(ux << c);
+  case VO_SHR: return (int64_t)(ux >> c);
+  case VO_SAR: return x >> c;
+  }
+  return 0;
+}
+
+static float rv_f32(int op, float x, float y) {
+  switch (op) {
+  case VO_FADD: return x + y;
+  case VO_FSUB: return x - y;
+  case VO_FMUL: return x * y;
+  case VO_FDIV: return x / y;
+  }
+  return 0;
+}
+
+static double rv_f64(int op, double x, double y) {
+  switch (op) {
+  case VO_FADD: return x + y;
+  case VO_FSUB: return x - y;
+  case VO_FMUL: return x * y;
+  case VO_FDIV: return x / y;
+  }
+  return 0;
+}
+
+static void vb_ref(const VbCase *c, const unsigned char *a, const unsigned char *b, unsigned char *o) {
+  for (int i = 0; i < lanes_of(c->lane); i++) {
+    int w = width_of(c->lane);
+    const unsigned char *pa = a + i * w, *pb = b + i * w;
+    unsigned char *po = o + i * w;
+    switch (c->lane) {
+    case VL_I32: {
+      int32_t x, y, r;
+      memcpy(&x, pa, 4);
+      memcpy(&y, pb, 4);
+      r = rv_i32(c->op, x, y, c->cnt);
+      memcpy(po, &r, 4);
+      break;
+    }
+    case VL_I64: {
+      int64_t x, y, r;
+      memcpy(&x, pa, 8);
+      memcpy(&y, pb, 8);
+      r = rv_i64(c->op, x, y, c->cnt);
+      memcpy(po, &r, 8);
+      break;
+    }
+    case VL_F32: {
+      float x, y, r;
+      memcpy(&x, pa, 4);
+      memcpy(&y, pb, 4);
+      r = rv_f32(c->op, x, y);
+      memcpy(po, &r, 4);
+      break;
+    }
+    case VL_F64: {
+      double x, y, r;
+      memcpy(&x, pa, 8);
+      memcpy(&y, pb, 8);
+      r = rv_f64(c->op, x, y);
+      memcpy(po, &r, 8);
+      break;
+    }
+    }
+  }
+}
+
+// Lanes compare bit for bit, except that any two NaNs are equal.
+static int lane_eq(int lane, const unsigned char *p, const unsigned char *q) {
+  if (lane == VL_F32) {
+    float x, y;
+    memcpy(&x, p, 4);
+    memcpy(&y, q, 4);
+    if (isnan(x) && isnan(y))
+      return 1;
+  } else if (lane == VL_F64) {
+    double x, y;
+    memcpy(&x, p, 8);
+    memcpy(&y, q, 8);
+    if (isnan(x) && isnan(y))
+      return 1;
+  }
+  return memcmp(p, q, width_of(lane)) == 0;
+}
+
+static int vec_eq(int lane, const unsigned char *got, const unsigned char *want) {
+  for (int i = 0; i < lanes_of(lane); i++)
+    if (!lane_eq(lane, got + i * width_of(lane), want + i * width_of(lane)))
+      return 0;
+  return 1;
+}
+
+// buf[off..off+n) must equal want; every other byte of buf must still be the sentinel.
+static void check_region(const char *nm, int t, int v, const unsigned char *buf, int len, int off,
+                         const unsigned char *want, int n) {
+  for (int i = 0; i < len; i++) {
+    unsigned char e = (i >= off && i < off + n) ? want[i - off] : 0xA5;
+    if (buf[i] != e) {
+      char tag[128];
+      snprintf(tag, sizeof tag, "%s_v%d byte %d", nm, v, i);
+      report(tag, t, 0);
+      return;
+    }
+  }
+}
+
+static void check_vbin(void) {
+  for (size_t c = 0; c < sizeof VB_CASES / sizeof VB_CASES[0]; c++) {
+    const VbCase *k = &VB_CASES[c];
+    for (int t = 0; t < NS * NS; t++) {
+      unsigned char A[16], B[16], W[16];
+      fill_in(k->lane, t, A, B);
+      vb_ref(k, A, B, W);
+      unsigned char abuf[64] = {0}, bbuf[64] = {0};
+      memcpy(abuf + 1, A, 16); // unaligned inputs
+      memcpy(bbuf + 7, B, 16);
+      for (int v = 0; v < NVAR_D; v++) {
+        unsigned char ob[64];
+        memset(ob, 0xA5, sizeof ob);
+        k->f[v](abuf + 1, bbuf + 7, ob + 3); // unaligned output
+        check_region(k->nm, t, v, ob, sizeof ob, 3, W, 16);
+      }
+    }
+  }
+}
+
+static void check_vsplat(void) {
+  static void (*const VS32[NVAR_D])(int32_t, void *) = ROW4(ird_vs_i32);
+  static void (*const VS64[NVAR_D])(int64_t, void *) = ROW4(ird_vs_i64);
+  static void (*const VSF32[NVAR_D])(float, void *) = ROW4(ird_vs_f32);
+  static void (*const VSF64[NVAR_D])(double, void *) = ROW4(ird_vs_f64);
+  static void (*const VSI32[NVAR_D])(void *) = ROW4(ird_vsi_i32);
+  static void (*const VSI64[NVAR_D])(void *) = ROW4(ird_vsi_i64);
+  for (int v = 0; v < NVAR_D; v++) {
+    unsigned char ob[64], want[16];
+    for (int i = 0; i < NS; i++) {
+      // i32: every lane is the scalar, including INT_MIN and -1
+      int32_t x32 = S32[i];
+      for (int l = 0; l < 4; l++) memcpy(want + 4 * l, &x32, 4);
+      memset(ob, 0xA5, sizeof ob);
+      VS32[v](x32, ob + 3);
+      check_region("ird_vs_i32", i, v, ob, sizeof ob, 3, want, 16);
+      // i64
+      int64_t x64 = S64[i];
+      for (int l = 0; l < 2; l++) memcpy(want + 8 * l, &x64, 8);
+      memset(ob, 0xA5, sizeof ob);
+      VS64[v](x64, ob + 3);
+      check_region("ird_vs_i64", i, v, ob, sizeof ob, 3, want, 16);
+      // f32: -0.0 and NaN lanes
+      float xf = SF32[i];
+      for (int l = 0; l < 4; l++) memcpy(want + 4 * l, &xf, 4);
+      memset(ob, 0xA5, sizeof ob);
+      VSF32[v](xf, ob + 3);
+      if (!vec_eq(VL_F32, ob + 3, want)) report("ird_vs_f32", i, v);
+      // f64
+      double xd = SF64[i];
+      for (int l = 0; l < 2; l++) memcpy(want + 8 * l, &xd, 8);
+      memset(ob, 0xA5, sizeof ob);
+      VSF64[v](xd, ob + 3);
+      if (!vec_eq(VL_F64, ob + 3, want)) report("ird_vs_f64", i, v);
+    }
+    // immediates
+    int32_t i32 = -2;
+    for (int l = 0; l < 4; l++) memcpy(want + 4 * l, &i32, 4);
+    memset(ob, 0xA5, sizeof ob);
+    VSI32[v](ob + 3);
+    check_region("ird_vsi_i32", 0, v, ob, sizeof ob, 3, want, 16);
+    int64_t i64 = -3000000000LL;
+    for (int l = 0; l < 2; l++) memcpy(want + 8 * l, &i64, 8);
+    memset(ob, 0xA5, sizeof ob);
+    VSI64[v](ob + 3);
+    check_region("ird_vsi_i64", 0, v, ob, sizeof ob, 3, want, 16);
+  }
+}
+
+// Extract: one function per (lane type, lane); result must be the lane's value.
+static void check_vext(void) {
+  static int32_t (*const E32[4][NVAR_D])(const void *) = {
+    ROW4(ird_ve_i32_k0), ROW4(ird_ve_i32_k1), ROW4(ird_ve_i32_k2), ROW4(ird_ve_i32_k3)};
+  static float (*const EF32[4][NVAR_D])(const void *) = {
+    ROW4(ird_ve_f32_k0), ROW4(ird_ve_f32_k1), ROW4(ird_ve_f32_k2), ROW4(ird_ve_f32_k3)};
+  static int64_t (*const E64[2][NVAR_D])(const void *) = {ROW4(ird_ve_i64_k0), ROW4(ird_ve_i64_k1)};
+  static double (*const EF64[2][NVAR_D])(const void *) = {ROW4(ird_ve_f64_k0), ROW4(ird_ve_f64_k1)};
+  for (int t = 0; t < NS * NS; t++) {
+    unsigned char A[16], B[16];
+    fill_in(VL_I32, t, A, B);
+    for (int k = 0; k < 4; k++)
+      for (int v = 0; v < NVAR_D; v++) {
+        int32_t want, got = E32[k][v](A);
+        memcpy(&want, A + 4 * k, 4);
+        if (got != want) report("ird_ve_i32", t, k * 10 + v);
+      }
+    fill_in(VL_F32, t, A, B);
+    for (int k = 0; k < 4; k++)
+      for (int v = 0; v < NVAR_D; v++) {
+        unsigned char gotb[4], wantb[4];
+        float got = EF32[k][v](A);
+        memcpy(gotb, &got, 4);
+        memcpy(wantb, A + 4 * k, 4);
+        if (!lane_eq(VL_F32, gotb, wantb)) report("ird_ve_f32", t, k * 10 + v);
+      }
+    fill_in(VL_I64, t, A, B);
+    for (int k = 0; k < 2; k++)
+      for (int v = 0; v < NVAR_D; v++) {
+        int64_t want, got = E64[k][v](A);
+        memcpy(&want, A + 8 * k, 8);
+        if (got != want) report("ird_ve_i64", t, k * 10 + v);
+      }
+    fill_in(VL_F64, t, A, B);
+    for (int k = 0; k < 2; k++)
+      for (int v = 0; v < NVAR_D; v++) {
+        unsigned char gotb[8], wantb[8];
+        double got = EF64[k][v](A);
+        memcpy(gotb, &got, 8);
+        memcpy(wantb, A + 8 * k, 8);
+        if (!lane_eq(VL_F64, gotb, wantb)) report("ird_ve_f64", t, k * 10 + v);
+      }
+  }
+}
+
+// Copy forms. Expected bytes: see the comments in test_ir_emit_x86_64.c.
+static void check_vcopy(void) {
+  static void (*const PL[NVAR_D])(const void *, void *) = ROW4(ird_vcp_plain);
+  static void (*const OF[NVAR_D])(const void *, void *) = ROW4(ird_vcp_off);
+  static void (*const SL[NVAR_D])(const void *, void *) = ROW4(ird_vcp_slot);
+  static void (*const SY[NVAR_D])(const void *, void *) = ROW4(ird_vcp_sym);
+  static void (*const SP[NVAR_D])(const void *, void *) = ROW4(ird_vcp_spbase);
+  static void (*const GS[NVAR_D])(const void *, void *) = ROW4(ird_vcp_gstore);
+  static void (*const IX[NVAR_D])(const void *, int64_t, void *) = ROW4(ird_vcp_idx);
+  static void (*const SI[NVAR_D])(const void *, int64_t, void *) = ROW4(ird_vcp_slotidx);
+  static void (*const SYI[NVAR_D])(const void *, int64_t, void *) = ROW4(ird_vcp_symidx);
+  static void (*const GSI[NVAR_D])(const void *, int64_t, void *) = ROW4(ird_vcp_gsymidx);
+
+  unsigned char src[64], sarr[64], want[16];
+  for (int i = 0; i < 64; i++)
+    src[i] = (unsigned char)(i * 7 + 3);
+  for (int k = 0; k < 8; k++) {
+    uint64_t x = (uint64_t)(k * 100 + 7); // ird_sarr in the object: u64 i*100+7
+    memcpy(sarr + 8 * k, &x, 8);
+  }
+  unsigned char ob[64];
+  for (int v = 0; v < NVAR_D; v++) {
+    memset(ob, 0xA5, sizeof ob); PL[v](src, ob);
+    check_region("ird_vcp_plain", 0, v, ob, 64, 0, src, 16);
+    memset(ob, 0xA5, sizeof ob); OF[v](src, ob);
+    check_region("ird_vcp_off", 0, v, ob, 64, 5, src + 3, 16);
+    memset(ob, 0xA5, sizeof ob); SL[v](src, ob);
+    check_region("ird_vcp_slot", 0, v, ob, 64, 0, src, 16);
+    memset(ob, 0xA5, sizeof ob); SY[v](src, ob);
+    check_region("ird_vcp_sym", 0, v, ob, 64, 0, src, 16);
+    memset(ob, 0xA5, sizeof ob); SP[v](src, ob);
+    check_region("ird_vcp_spbase", 0, v, ob, 64, 0, src, 16);
+    memset(ob, 0xA5, sizeof ob); GS[v](src, ob);
+    check_region("ird_vcp_gstore", 0, v, ob, 64, 0, src, 16);
+    memcpy(want, src, 16);
+    if (memcmp((unsigned char *)ird_vgarr + 16, want, 16) != 0)
+      report("ird_vcp_gstore (global)", 0, v);
+    for (int i = 0; i < 3; i++) {
+      memset(ob, 0xA5, sizeof ob); IX[v](src, i, ob);
+      check_region("ird_vcp_idx", i, v, ob, 64, 8 * i, src + i + 1, 16);
+    }
+    for (int i = 0; i < 2; i++) {
+      memset(ob, 0xA5, sizeof ob); SI[v](src, i, ob);
+      check_region("ird_vcp_slotidx", i, v, ob, 64, 0, src, 16);
+    }
+    for (int i = 0; i < 3; i++) {
+      memset(ob, 0xA5, sizeof ob); SYI[v](src, i, ob);
+      check_region("ird_vcp_symidx", i, v, ob, 64, 0, sarr + 8 + i, 16);
+      memset(ob, 0xA5, sizeof ob); GSI[v](src, i, ob);
+      check_region("ird_vcp_gsymidx", i, v, ob, 64, 0, (const unsigned char *)ird_garr + 8 + i, 16);
+    }
+  }
+}
+
+static void check_vectors(void) {
+  check_vbin();
+  check_vsplat();
+  check_vext();
+  check_vcopy();
+}
+
 int main(void) {
+  check_vectors();
   check_bitops();
   check_mulh();
   check_ovf_i32();

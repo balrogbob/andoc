@@ -1852,6 +1852,226 @@ static void emit_epilogue(void) {
   enc_ret(code);
 }
 
+// ===========================================================================
+// 5b. 128-bit vectors (IRT_V128, see ir.h). SSE2 only: no SSE3 and later.
+//
+// Scratch: xmm0 (VS0), xmm1 (VS1) and xmm15 (XMM_SCRATCH). A spilled V128 is
+// loaded into a register with movups before any packed op uses it: the
+// legacy SSE forms with a memory operand need 16-byte alignment, and the leaf
+// frame does not guarantee it.
+// ===========================================================================
+
+// Ops whose Inst.addr is a memory address (scalar and vector).
+static bool is_mem_op(IrOp op) {
+  return op == IR_LOAD || op == IR_STORE || op == IR_ADDR || op == IR_VLOAD || op == IR_VSTORE;
+}
+
+#define VS0 0
+#define VS1 1
+
+// Packed op with an immediate: prefix 0F op /ext ib (the shifts and pshufd).
+static void enc_sse_ib(ByteBuf *b, int pfx, uint8_t op, int reg, Rm rm, uint8_t imm) {
+  enc_sse(b, pfx, false, op, reg, rm);
+  buf_u8(b, imm);
+}
+
+// Packed register-register op: pfx 0F op /r with reg = x, rm = y.
+static void vop_rr(int pfx, uint8_t op, int x, int y) { enc_sse(code, pfx, false, op, x, rm_reg(y)); }
+
+// Copies a 16-byte V128 location to another (movaps reg,reg; movups otherwise).
+static void mov_vec(Rm d, Rm s, int scratch) {
+  if (d.kind == RM_REG && s.kind == RM_REG) {
+    if (d.reg != s.reg)
+      enc_sse(code, 0, false, 0x28, d.reg, rm_reg(s.reg)); // movaps
+  } else if (d.kind == RM_REG) {
+    enc_sse(code, 0, false, 0x10, d.reg, s);               // movups load
+  } else if (s.kind == RM_REG) {
+    enc_sse(code, 0, false, 0x11, s.reg, d);               // movups store
+  } else {
+    enc_sse(code, 0, false, 0x10, scratch, s);
+    enc_sse(code, 0, false, 0x11, scratch, d);
+  }
+}
+
+// Register holding V128 vreg v: its own, or `scratch` after a 16-byte load.
+static int vec_src(int v, int scratch) {
+  Rm m = vrm(v);
+  if (m.kind == RM_REG)
+    return m.reg;
+  enc_sse(code, 0, false, 0x10, scratch, m); // movups
+  return scratch;
+}
+
+// Stores xmm register x into V128 vreg v (no-op for dead vregs).
+static void put_vec(int v, int x) {
+  if (vdead(v))
+    return;
+  mov_vec(vrm(v), rm_reg(x), XMM_SCRATCH);
+}
+
+// I32 lanes: a * b mod 2^32 without pmulld. pmuludq multiplies the low dwords
+// of each qword (lanes 0 and 2); the same on the shifted operands gives lanes
+// 1 and 3. Then the low dwords are gathered back in lane order.
+static void vec_mul32(IrInst *in, int v) {
+  mov_vec(rm_reg(VS0), vrm(in->a.vreg), VS0);
+  mov_vec(rm_reg(VS1), vrm(in->b.vreg), VS1);
+  mov_vec(rm_reg(XMM_SCRATCH), rm_reg(VS0), VS0);
+  vop_rr(PFX_66, 0xF4, XMM_SCRATCH, VS1);                  // pmuludq: t1 = a0b0, a2b2
+  enc_sse_ib(code, PFX_66, 0x73, 2, rm_reg(VS0), 32);      // psrlq a, 32
+  enc_sse_ib(code, PFX_66, 0x73, 2, rm_reg(VS1), 32);      // psrlq b, 32
+  vop_rr(PFX_66, 0xF4, VS0, VS1);                          // pmuludq: t2 = a1b1, a3b3
+  enc_sse_ib(code, PFX_66, 0x70, XMM_SCRATCH, rm_reg(XMM_SCRATCH), 0x08); // pshufd t1 -> d0 d2 d0 d0
+  enc_sse_ib(code, PFX_66, 0x70, VS0, rm_reg(VS0), 0x08);                 // pshufd t2 -> d0 d2 d0 d0
+  vop_rr(PFX_66, 0x62, XMM_SCRATCH, VS0);                  // punpckldq: d0 t2_0 d1 t2_1
+  put_vec(v, XMM_SCRATCH);
+}
+
+// I64 arithmetic shift right by an immediate, without psraq (SSE2 has none).
+// The sign of each qword is copied into a mask (psrad, then pshufd to the high
+// dword of each qword), shifted to the top c bits, and or-ed into the logical
+// shift. A count of 0 shifts the mask out (psllq 64 clears it).
+static void vec_sar64(IrInst *in, int v) {
+  int c = (int)in->b.imm;
+  mov_vec(rm_reg(VS1), vrm(in->a.vreg), VS1);
+  mov_vec(rm_reg(VS0), rm_reg(VS1), VS0);
+  enc_sse_ib(code, PFX_66, 0x72, 4, rm_reg(VS0), 31);      // psrad 31: dword sign masks
+  enc_sse_ib(code, PFX_66, 0x70, VS0, rm_reg(VS0), 0xF5);  // pshufd 1,1,3,3: qword sign masks
+  enc_sse_ib(code, PFX_66, 0x73, 6, rm_reg(VS0), (uint8_t)(64 - c)); // psllq 64-c
+  enc_sse_ib(code, PFX_66, 0x73, 2, rm_reg(VS1), (uint8_t)c);        // psrlq c
+  vop_rr(PFX_66, 0xEB, VS1, VS0);                          // por
+  put_vec(v, VS1);
+}
+
+static void emit_vbin(IrInst *in) {
+  int v = in->dst;
+  if (vdead(v))
+    return;
+  IrType L = in->lane;
+  if (in->vop == IR_MUL) {
+    vec_mul32(in, v);
+    return;
+  }
+  if (in->vop == IR_SAR && L == IRT_I64) {
+    vec_sar64(in, v);
+    return;
+  }
+  if (in->vop == IR_SHL || in->vop == IR_SHR || in->vop == IR_SAR) {
+    // Immediate count, in place: group 0F 72 for dwords, 0F 73 for qwords.
+    int x = pick_xmm(v, NULL);
+    mov_vec(rm_reg(x), vrm(in->a.vreg), XMM_SCRATCH);
+    uint8_t grp = L == IRT_I32 ? 0x72 : 0x73;
+    int ext = in->vop == IR_SHL ? 6 : in->vop == IR_SHR ? 2 : 4; // psll / psrl / psra
+    enc_sse_ib(code, PFX_66, grp, ext, rm_reg(x), (uint8_t)in->b.imm);
+    put_vec(v, x);
+    return;
+  }
+  // Two-operand forms. x is the destination register unless it is b's, in
+  // which case scratch is used. a is copied to x first, then b is read.
+  int x = pick_xmm(v, &in->b);
+  mov_vec(rm_reg(x), vrm(in->a.vreg), XMM_SCRATCH);
+  int y = vec_src(in->b.vreg, VS1);
+  uint8_t op;
+  int pfx = 0x66;
+  switch (in->vop) {
+  case IR_ADD: op = L == IRT_I32 ? 0xFE : 0xD4; break;  // paddd / paddq
+  case IR_SUB: op = L == IRT_I32 ? 0xFA : 0xFB; break;  // psubd / psubq
+  case IR_AND: op = 0xDB; break;                        // pand
+  case IR_OR: op = 0xEB; break;                         // por
+  case IR_XOR: op = 0xEF; break;                        // pxor
+  case IR_FADD: op = 0x58; pfx = L == IRT_F64 ? 0x66 : 0; break; // addps / addpd
+  case IR_FMUL: op = 0x59; pfx = L == IRT_F64 ? 0x66 : 0; break; // mulps / mulpd
+  case IR_FSUB: op = 0x5C; pfx = L == IRT_F64 ? 0x66 : 0; break; // subps / subpd
+  case IR_FDIV: op = 0x5E; pfx = L == IRT_F64 ? 0x66 : 0; break; // divps / divpd
+  default: return; // rejected by ir_verify
+  }
+  vop_rr(pfx, op, x, y);
+  put_vec(v, x);
+}
+
+static void emit_vsplat(IrInst *in) {
+  int v = in->dst;
+  if (vdead(v))
+    return;
+  IrType L = in->lane;
+  int x = pick_xmm(v, NULL);
+  if (L == IRT_I32 || L == IRT_I64) {
+    bool w = L == IRT_I64;
+    if (in->a.kind == IRO_IMM) {
+      int64_t k = w ? in->a.imm : (int64_t)(int32_t)in->a.imm;
+      enc_mov_imm(code, RAX, k);
+      enc_movq_xg(code, w, x, RAX);                       // movd / movq x, rax
+    } else {
+      enc_sse(code, PFX_66, w, 0x6E, x, vrm(in->a.vreg)); // movd / movq x, r/m
+    }
+    if (L == IRT_I32)
+      enc_sse_ib(code, PFX_66, 0x70, x, rm_reg(x), 0);    // pshufd $0
+    else
+      vop_rr(PFX_66, 0x6C, x, x);                         // punpcklqdq x, x
+  } else {
+    Rm s = vrm(in->a.vreg);
+    if (s.kind == RM_REG) {
+      if (s.reg != x)
+        enc_sse(code, 0, false, 0x28, x, rm_reg(s.reg));  // movaps
+    } else {
+      enc_sse(code, L == IRT_F32 ? PFX_F3 : PFX_F2, false, 0x10, x, s); // movss / movsd
+    }
+    if (L == IRT_F32)
+      enc_sse_ib(code, 0, 0xC6, x, rm_reg(x), 0);         // shufps $0
+    else
+      enc_sse(code, 0, false, 0x16, x, rm_reg(x));        // movlhps x, x
+  }
+  put_vec(v, x);
+}
+
+static void emit_vextract(IrInst *in) {
+  int v = in->dst;
+  if (vdead(v))
+    return;
+  IrType L = in->lane;
+  int k = (int)in->imm;
+  int s = vec_src(in->a.vreg, VS0);
+  if (L == IRT_I32 || L == IRT_I64) {
+    int src = s;
+    if (L == IRT_I32 && k != 0) {
+      enc_sse_ib(code, PFX_66, 0x70, VS1, rm_reg(s), (uint8_t)(k * 0x55)); // pshufd: lane k to all
+      src = VS1;
+    } else if (L == IRT_I64 && k != 0) {
+      enc_sse_ib(code, PFX_66, 0x70, VS1, rm_reg(s), 0xEE);                // pshufd: qword 1 to both
+      src = VS1;
+    }
+    int r = pick_gpr(v, NULL);
+    enc_movq_gx(code, L == IRT_I64, r, src);             // movd / movq r, x
+    put_gpr(v, r);
+  } else {
+    int x = pick_xmm(v, NULL);
+    if (k == 0) {
+      if (x != s)
+        enc_sse(code, 0, false, 0x28, x, rm_reg(s));    // movaps
+    } else if (L == IRT_F32) {
+      enc_sse_ib(code, PFX_66, 0x70, x, rm_reg(s), (uint8_t)(k * 0x55)); // pshufd: lane k to all
+    } else {
+      enc_sse(code, 0, false, 0x12, x, rm_reg(s));      // movhlps x, s: lane 1 down
+    }
+    put_xmm(v, x);
+  }
+}
+
+static void emit_vload(IrInst *in) {
+  int v = in->dst;
+  int x = pick_xmm(v, NULL);                             // scratch when dead
+  Mem m = addr_mem(&in->addr);
+  size_t at = enc_sse(code, 0, false, 0x10, x, m.rm);   // movups x, [addr]
+  mem_fix(&m, at);
+  put_vec(v, x);
+}
+
+static void emit_vstore(IrInst *in) {
+  int s = vec_src(in->a.vreg, XMM_SCRATCH);
+  Mem m = addr_mem(&in->addr);
+  size_t at = enc_sse(code, 0, false, 0x11, s, m.rm);   // movups [addr], s
+  mem_fix(&m, at);
+}
+
 static void emit_inst(IrInst *in) {
   switch (in->op) {
   case IR_CONST:
@@ -1870,7 +2090,9 @@ static void emit_inst(IrInst *in) {
   case IR_MOV:
     if (vdead(in->dst))
       break;
-    if (irt_is_fp(in->type))
+    if (irt_is_vec(in->type))
+      mov_vec(vrm(in->dst), vrm(in->a.vreg), XMM_SCRATCH);
+    else if (irt_is_fp(in->type))
       mov_xmm(vrm(in->dst), vrm(in->a.vreg), XMM_SCRATCH);
     else
       mov_int(8, vrm(in->dst), vrm(in->a.vreg), RAX);
@@ -1906,6 +2128,11 @@ static void emit_inst(IrInst *in) {
   case IR_LOAD: emit_load(in); break;
   case IR_STORE: emit_store(in); break;
   case IR_ADDR: emit_addr(in); break;
+  case IR_VLOAD: emit_vload(in); break;
+  case IR_VSTORE: emit_vstore(in); break;
+  case IR_VSPLAT: emit_vsplat(in); break;
+  case IR_VBIN: emit_vbin(in); break;
+  case IR_VEXTRACT: emit_vextract(in); break;
   case IR_COPY: emit_copy_zero(in, true); break;
   case IR_ZERO: emit_copy_zero(in, false); break;
   case IR_CALL: emit_call(in); break;
@@ -1978,10 +2205,10 @@ static bool precheck(void) {
       IrInst *in = &b->insts[k];
       if (!operand_ok(&in->a) || !operand_ok(&in->b))
         return false;
-      if ((in->op == IR_LOAD || in->op == IR_STORE || in->op == IR_ADDR) &&
+      if (is_mem_op(in->op) &&
           in->addr.kind == IRA_VREG && !valid_loc(in->addr.vreg))
         return false;
-      if ((in->op == IR_LOAD || in->op == IR_STORE || in->op == IR_ADDR) && in->addr.has_index &&
+      if (is_mem_op(in->op) && in->addr.has_index &&
           (!valid_loc(in->addr.index) || !(in->addr.scale == 1 || in->addr.scale == 2 ||
                                            in->addr.scale == 4 || in->addr.scale == 8)))
         return false;
@@ -2005,7 +2232,7 @@ static bool precheck(void) {
         return false;
       // Symbol and slot addresses are disp32 operands. A vreg base with a big
       // offset is handled in addr_mem with an add.
-      if ((in->op == IR_LOAD || in->op == IR_STORE || in->op == IR_ADDR) &&
+      if (is_mem_op(in->op) &&
           in->addr.kind != IRA_VREG && !fits32(in->addr.offset))
         return false;
       if (in->op == IR_PARAM && (in->imm < 0 || in->imm >= F->nparams))
@@ -2076,7 +2303,7 @@ static int64_t layout_frame(void) {
     IrBlock *b = F->blocks[k];
     for (int i = 0; i < b->ninsts; i++) {
       IrInst *in = &b->insts[i];
-      if ((in->op == IR_LOAD || in->op == IR_STORE || in->op == IR_ADDR ||
+      if ((is_mem_op(in->op) ||
            (in->op == IR_PARAM && in->aggr)) && in->addr.kind == IRA_SLOT)
         slot_used[in->addr.slot] = true;
       if (in->op == IR_CALL) {
@@ -2091,8 +2318,16 @@ static int64_t layout_frame(void) {
     }
   }
 
+  // A slot needing 16-byte alignment (a V128 spill) is addressed from rbp,
+  // which is 16-aligned in a framed function; a leaf addresses from rsp, whose
+  // alignment depends on the pushes. So such a function is framed.
+  bool need16 = false;
+  for (int s = 0; s < F->nslots; s++)
+    if (slot_used[s] && F->slots[s].align > 8)
+      need16 = true;
+
   int64_t total;
-  if (has_call) {
+  if (has_call || need16) {
     // Framed: slots sit below the saved registers, offsets from rbp.
     frame_base = RBP;
     entry_adj = 8;

@@ -153,7 +153,8 @@ static void assign_manual(IrFunc *f) {
         continue;
       }
     }
-    r->loc = (IrLoc){IRL_SPILL, 0, ir_new_slot(f, 8, 8, NULL)};
+    int sz = irt_is_vec(r->type) ? 16 : 8; // a V128 spill is a 16-byte slot
+    r->loc = (IrLoc){IRL_SPILL, 0, ir_new_slot(f, sz, sz, NULL)};
   }
 }
 
@@ -1240,6 +1241,341 @@ static void build_aggr(ObjFile *o, bool manual) {
     agg_build(o, &ASHAPES[i], manual);
 }
 
+// --- Vectors (IRT_V128, SSE2) ----------------------------------------------
+// Each function exists in NVAR variants, _v<k>. Variant k creates VPF[k] dummy
+// F64 vregs and VPI[k] dummy I64 vregs after the parameters. In manual mode
+// the fp pool (xmm8..14) and the integer pool run out after those, so the
+// vector values created next are in registers or spill slots as the variant
+// says (_v0: all in registers; _v1: two in registers, the rest spilled; _v2:
+// all spilled; _v3: all spilled and the pointers copied into spilled integers).
+// In spill mode the allocator decides and the variants only differ in shape.
+#define NVAR 4
+static const int VPF[NVAR] = {0, 5, 7, 7};
+static const int VPI[NVAR] = {0, 0, 0, 3};
+
+static void vpads(IrFunc *f, int v) {
+  for (int i = 0; i < VPF[v]; i++)
+    nv(f, IRT_F64);
+  for (int i = 0; i < VPI[v]; i++)
+    nv(f, IRT_I64);
+}
+
+static void vname(char *buf, size_t n, const char *base, int v) { snprintf(buf, n, "%s_v%d", base, v); }
+
+static void vld(IrBlock *b, int dst, IrAddr ad) {
+  IrInst *in = ins(b, IR_VLOAD, IRT_V128);
+  in->has_dst = true;
+  in->dst = dst;
+  in->lane = IRT_I32;
+  in->addr = ad;
+}
+
+static void vst(IrBlock *b, IrFunc *f, int src, IrAddr ad) {
+  IrInst *in = ins(b, IR_VSTORE, IRT_V128);
+  in->a = V(f, src);
+  in->lane = IRT_I32;
+  in->addr = ad;
+}
+
+static void mov_i(IrBlock *b, IrFunc *f, int dst, int src) {
+  IrInst *in = ins(b, IR_MOV, IRT_I64);
+  in->has_dst = true;
+  in->dst = dst;
+  in->a = V(f, src);
+}
+
+static IrAddr a_vreg(int vreg, int64_t off) {
+  IrAddr ad = {0};
+  ad.kind = IRA_VREG;
+  ad.vreg = vreg;
+  ad.offset = off;
+  return ad;
+}
+
+static IrAddr a_vidx(int vreg, int idx, int scale, int64_t off) {
+  IrAddr ad = a_vreg(vreg, off);
+  ad.has_index = true;
+  ad.index = idx;
+  ad.scale = scale;
+  return ad;
+}
+
+// idx < 0: no index.
+static IrAddr a_slot(int slot, int idx, int scale, int64_t off) {
+  IrAddr ad = {0};
+  ad.kind = IRA_SLOT;
+  ad.slot = slot;
+  ad.offset = off;
+  if (idx >= 0) {
+    ad.has_index = true;
+    ad.index = idx;
+    ad.scale = scale;
+  }
+  return ad;
+}
+
+static IrAddr a_sym(Obj *sym, int idx, int scale, int64_t off) {
+  IrAddr ad = {0};
+  ad.kind = IRA_SYM;
+  ad.sym = sym;
+  ad.offset = off;
+  if (idx >= 0) {
+    ad.has_index = true;
+    ad.index = idx;
+    ad.scale = scale;
+  }
+  return ad;
+}
+
+// dst = a <vop> b (lanes of lane), or a <shift> cnt when shift is set.
+static void g_vbin(ObjFile *o, const char *base, IrOp vop, IrType lane, int64_t cnt, bool shift, bool manual) {
+  for (int v = 0; v < NVAR; v++) {
+    char nm[96];
+    vname(nm, sizeof nm, base, v);
+    IrType pt[3] = {IRT_I64, IRT_I64, IRT_I64};
+    IrFunc *f = new_fn(nm, false, IRT_I32, 3, pt);
+    int pv[3];
+    IrBlock *b = entry_block(f, pv);
+    vpads(f, v);
+    int va = nv(f, IRT_V128), vb = nv(f, IRT_V128), vr = nv(f, IRT_V128);
+    vld(b, va, a_vreg(pv[0], 0));
+    vld(b, vb, a_vreg(pv[1], 0));
+    IrInst *in = ins(b, IR_VBIN, IRT_V128);
+    in->has_dst = true;
+    in->dst = vr;
+    in->lane = lane;
+    in->vop = vop;
+    in->a = V(f, va);
+    if (shift)
+      in->b = K(cnt, IRT_I32);
+    else
+      in->b = V(f, vb);
+    vst(b, f, vr, a_vreg(pv[2], 0));
+    ret_void(b, f);
+    emit_fn(o, f, manual);
+  }
+}
+
+// dst = splat(x) for a scalar parameter x (imm == false), or dst = splat(iv)
+// for an integer immediate iv (imm == true). dst pointer is the last parameter.
+static void g_vsplat(ObjFile *o, const char *base, IrType lane, bool imm, int64_t iv, bool manual) {
+  for (int v = 0; v < NVAR; v++) {
+    char nm[96];
+    vname(nm, sizeof nm, base, v);
+    IrType pt[2] = {imm ? IRT_I64 : lane, IRT_I64};
+    IrFunc *f = new_fn(nm, false, IRT_I32, imm ? 1 : 2, pt);
+    int pv[2];
+    IrBlock *b = entry_block(f, pv);
+    int out = imm ? pv[0] : pv[1];
+    vpads(f, v);
+    int vr = nv(f, IRT_V128);
+    IrInst *in = ins(b, IR_VSPLAT, IRT_V128);
+    in->has_dst = true;
+    in->dst = vr;
+    in->lane = lane;
+    in->a = imm ? K(iv, lane) : V(f, pv[0]);
+    vst(b, f, vr, a_vreg(out, 0));
+    ret_void(b, f);
+    emit_fn(o, f, manual);
+  }
+}
+
+// Returns lane k of a V128 loaded from the pointer parameter.
+static void g_vext(ObjFile *o, const char *base, IrType lane, int k, bool manual) {
+  for (int v = 0; v < NVAR; v++) {
+    char nm[96];
+    vname(nm, sizeof nm, base, v);
+    IrType pt[1] = {IRT_I64};
+    IrFunc *f = new_fn(nm, true, lane, 1, pt);
+    int pv[1];
+    IrBlock *b = entry_block(f, pv);
+    vpads(f, v);
+    int va = nv(f, IRT_V128);
+    vld(b, va, a_vreg(pv[0], 0));
+    int d = nv(f, lane);
+    IrInst *in = ins(b, IR_VEXTRACT, lane);
+    in->has_dst = true;
+    in->dst = d;
+    in->lane = lane;
+    in->imm = k;
+    in->a = V(f, va);
+    ret_v(b, f, d);
+    emit_fn(o, f, manual);
+  }
+}
+
+static Obj *g_vsarr;  // local 64-byte array for CP_SYM (ird_sarr is read by ird_idxsym)
+
+// Copy forms: each copies 16 bytes through the address form in its comment.
+enum {
+  CP_PLAIN,    // [src+0] -> [dst+0]
+  CP_OFF,      // [src+3] -> [dst+5]: both unaligned
+  CP_IDX,      // [src+i+1] -> [dst+8*i]: indexed, scales 1 and 8
+  CP_SLOT,     // frame slot: store src, load it back, copy to [dst]
+  CP_SLOTIDX,  // frame slot with index: [slot+8*i]
+  CP_SYM,      // local symbol ird_vsarr at offset 32 (RIP-relative)
+  CP_SYMIDX,   // local symbol with index: [ird_sarr+i+8] -> [dst]
+  CP_GSYMIDX,  // global ird_garr (GOT) with index: [ird_garr+i+8] -> [dst]
+  CP_GSTORE,   // global ird_vgarr (GOT): store src at +16, and copy to [dst]
+  CP_SPBASE,   // src and dst copied into spilled integers first
+  NCP
+};
+
+static const char *CP_NAME[NCP] = {
+  "ird_vcp_plain", "ird_vcp_off", "ird_vcp_idx", "ird_vcp_slot", "ird_vcp_slotidx",
+  "ird_vcp_sym", "ird_vcp_symidx", "ird_vcp_gsymidx", "ird_vcp_gstore", "ird_vcp_spbase",
+};
+
+static void g_vcopy(ObjFile *o, int form, Obj *gvg, bool manual) {
+  bool three = form == CP_IDX || form == CP_SLOTIDX || form == CP_SYMIDX || form == CP_GSYMIDX;
+  for (int v = 0; v < NVAR; v++) {
+    char nm[96];
+    vname(nm, sizeof nm, CP_NAME[form], v);
+    IrType pt[3] = {IRT_I64, IRT_I64, IRT_I64};
+    IrFunc *f = new_fn(nm, false, IRT_I32, three ? 3 : 2, pt);
+    int pv[3];
+    IrBlock *b = entry_block(f, pv);
+    vpads(f, v);
+    int src = pv[0];
+    int idx = three ? pv[1] : -1;
+    int dst = three ? pv[2] : pv[1];
+    if (form == CP_SPBASE) {
+      src = nv(f, IRT_I64);
+      mov_i(b, f, src, pv[0]);
+      dst = nv(f, IRT_I64);
+      mov_i(b, f, dst, pv[1]);
+    }
+    int va = nv(f, IRT_V128), vb = nv(f, IRT_V128);
+    switch (form) {
+    case CP_PLAIN:
+    case CP_SPBASE:
+      vld(b, va, a_vreg(src, 0));
+      vst(b, f, va, a_vreg(dst, 0));
+      break;
+    case CP_OFF:
+      vld(b, va, a_vreg(src, 3));
+      vst(b, f, va, a_vreg(dst, 5));
+      break;
+    case CP_IDX:
+      vld(b, va, a_vidx(src, idx, 1, 1));
+      vst(b, f, va, a_vidx(dst, idx, 8, 0));
+      break;
+    case CP_SLOT: {
+      int s = ir_new_slot(f, 16, 16, NULL);
+      vld(b, va, a_vreg(src, 0));
+      vst(b, f, va, a_slot(s, -1, 1, 0));
+      vld(b, vb, a_slot(s, -1, 1, 0));
+      vst(b, f, vb, a_vreg(dst, 0));
+      break;
+    }
+    case CP_SLOTIDX: {
+      int s = ir_new_slot(f, 32, 16, NULL);
+      vld(b, va, a_vreg(src, 0));
+      vst(b, f, va, a_slot(s, idx, 8, 0));
+      vld(b, vb, a_slot(s, idx, 8, 0));
+      vst(b, f, vb, a_vreg(dst, 0));
+      break;
+    }
+    case CP_SYM:
+      vld(b, va, a_vreg(src, 0));
+      vst(b, f, va, a_sym(g_vsarr, -1, 1, 32));
+      vld(b, vb, a_sym(g_vsarr, -1, 1, 32));
+      vst(b, f, vb, a_vreg(dst, 0));
+      break;
+    case CP_SYMIDX:
+      vld(b, va, a_sym(g_sarr, idx, 1, 8));
+      vst(b, f, va, a_vreg(dst, 0));
+      break;
+    case CP_GSYMIDX:
+      vld(b, va, a_sym(g_garr, idx, 1, 8));
+      vst(b, f, va, a_vreg(dst, 0));
+      break;
+    case CP_GSTORE:
+      vld(b, va, a_vreg(src, 0));
+      vst(b, f, va, a_sym(gvg, -1, 1, 16));
+      vst(b, f, va, a_vreg(dst, 0));
+      break;
+    }
+    ret_void(b, f);
+    emit_fn(o, f, manual);
+  }
+}
+
+static void build_vec(ObjFile *o, bool manual) {
+  // The driver defines ird_vgarr; the GOT copy form stores into it.
+  Obj *vg = mkobj("ird_vgarr", false);
+  vg->is_function = false;
+  vg->is_extern = true;
+
+  ObjSection *ds = obj_section(o, ".data", SEC_PROGBITS, SECF_ALLOC | SECF_WRITE, 8);
+  size_t off = ds->data.len;
+  for (int i = 0; i < 64; i++)
+    buf_u8(&ds->data, 0);
+  ObjSymbol *sy = obj_symbol(o, "ird_vsarr");
+  obj_define(sy, ds, off, 64, ST_OBJECT);
+  sy->bind = SB_LOCAL;
+  g_vsarr = mkobj("ird_vsarr", true);
+  g_vsarr->is_static = true;
+
+  static const struct { const char *name; IrOp op; } VB[] = {
+    {"add", IR_ADD}, {"sub", IR_SUB}, {"and", IR_AND}, {"or", IR_OR}, {"xor", IR_XOR}, {"mul", IR_MUL},
+  };
+  char nm[96];
+  for (int k = 0; k < 6; k++) {
+    snprintf(nm, sizeof nm, "ird_vb_%s_i32", VB[k].name);
+    g_vbin(o, nm, VB[k].op, IRT_I32, 0, false, manual);
+  }
+  for (int k = 0; k < 5; k++) {
+    snprintf(nm, sizeof nm, "ird_vb_%s_i64", VB[k].name);
+    g_vbin(o, nm, VB[k].op, IRT_I64, 0, false, manual);
+  }
+  // Shifts by immediate counts, including 0 and width-1.
+  static const struct { const char *name; IrOp op; } SH[] = {{"shl", IR_SHL}, {"shr", IR_SHR}, {"sar", IR_SAR}};
+  static const int64_t C32[] = {0, 1, 5, 31}, C64[] = {0, 1, 5, 32, 63};
+  for (int k = 0; k < 3; k++) {
+    for (int c = 0; c < 4; c++) {
+      snprintf(nm, sizeof nm, "ird_vb_%s_i32_c%d", SH[k].name, (int)C32[c]);
+      g_vbin(o, nm, SH[k].op, IRT_I32, C32[c], true, manual);
+    }
+    for (int c = 0; c < 5; c++) {
+      snprintf(nm, sizeof nm, "ird_vb_%s_i64_c%d", SH[k].name, (int)C64[c]);
+      g_vbin(o, nm, SH[k].op, IRT_I64, C64[c], true, manual);
+    }
+  }
+  static const struct { const char *name; IrOp op; } FB[] = {
+    {"fadd", IR_FADD}, {"fsub", IR_FSUB}, {"fmul", IR_FMUL}, {"fdiv", IR_FDIV},
+  };
+  for (int k = 0; k < 4; k++) {
+    snprintf(nm, sizeof nm, "ird_vb_%s_f32", FB[k].name);
+    g_vbin(o, nm, FB[k].op, IRT_F32, 0, false, manual);
+    snprintf(nm, sizeof nm, "ird_vb_%s_f64", FB[k].name);
+    g_vbin(o, nm, FB[k].op, IRT_F64, 0, false, manual);
+  }
+
+  g_vsplat(o, "ird_vs_i32", IRT_I32, false, 0, manual);
+  g_vsplat(o, "ird_vs_i64", IRT_I64, false, 0, manual);
+  g_vsplat(o, "ird_vs_f32", IRT_F32, false, 0, manual);
+  g_vsplat(o, "ird_vs_f64", IRT_F64, false, 0, manual);
+  g_vsplat(o, "ird_vsi_i32", IRT_I32, true, -2, manual);
+  g_vsplat(o, "ird_vsi_i64", IRT_I64, true, -3000000000LL, manual);
+
+  for (int k = 0; k < 4; k++) {
+    snprintf(nm, sizeof nm, "ird_ve_i32_k%d", k);
+    g_vext(o, nm, IRT_I32, k, manual);
+    snprintf(nm, sizeof nm, "ird_ve_f32_k%d", k);
+    g_vext(o, nm, IRT_F32, k, manual);
+  }
+  for (int k = 0; k < 2; k++) {
+    snprintf(nm, sizeof nm, "ird_ve_i64_k%d", k);
+    g_vext(o, nm, IRT_I64, k, manual);
+    snprintf(nm, sizeof nm, "ird_ve_f64_k%d", k);
+    g_vext(o, nm, IRT_F64, k, manual);
+  }
+
+  for (int form = 0; form < NCP; form++)
+    g_vcopy(o, form, vg, manual);
+}
+
 static int run_mode(const char *outdir, bool manual) {
   char path[512], drv[512], cmd[2048];
   snprintf(path, sizeof path, "%s/ir_emit_x86_64_%s.o", outdir, manual ? "manual" : "spill");
@@ -1265,6 +1601,7 @@ static int run_mode(const char *outdir, bool manual) {
   g_garr->is_extern = true;
   build_all(o, manual);
   build_aggr(o, manual);
+  build_vec(o, manual);
   elf_write_object(o, path);
 
   const char *cc = getenv("CC") ? getenv("CC") : "cc";
