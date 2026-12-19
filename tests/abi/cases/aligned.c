@@ -1,20 +1,32 @@
-// Over-aligned composites. A composite's argument alignment is its type
-// alignment with any aligned() attribute included, as GCC does on x86_64
-// (GCC 4.6 and later). A stack-passed argument starts at an offset that is a
-// multiple of that alignment, measured from the start of the stack argument
-// area. The examples below are checked against gcc's layout.
+// Over-aligned composites. This case runs on x86_64 and aarch64, and the two
+// architectures use different argument rules.
 //
-//   type  attribute  stack-argument alignment (gcc)
-//   A16   16         16
-//   NA    none       8
-//   A16c  16         16
-//   A32c  32         32
-//   MEM16 member 16  16
-//   NEST16 member 16 16
+// x86_64-specific (System V, as GCC implements it): a composite's argument
+// alignment is its type alignment with any aligned() attribute included
+// (GCC 4.6 and later), so aligned(32) gives 32. A stack-passed argument starts
+// at an offset that is a multiple of that alignment, measured from the start
+// of the stack argument area. The caller realigns rsp for such calls. The
+// va_arg overflow pointer is aligned to the type's alignment, and a
+// register-returned over-aligned value goes through ret_buffer.
 //
-// Also covered: a register-returned over-aligned value (ret_buffer), and
-// va_arg of an over-aligned MEMORY-class struct (the overflow pointer is
-// aligned to the type's alignment, as GCC does).
+// AAPCS64 (aarch64) differs: a composite's alignment is the largest alignment
+// of its members, and an aligned() attribute on the composite itself does not
+// raise it. The stack argument alignment is then capped at 8 or 16: a
+// composite whose member alignment is 16 or more is placed on a 16-byte
+// boundary, anything else on an 8-byte boundary. Natural alignment is used up
+// to 16, never 32 (see arg_align and classify_arg in src/codegen_arm64.c).
+//
+// The table gives the stack-argument alignment for each case. The x86_64
+// column is gcc's; the aarch64 column is what src/codegen_arm64.c computes, and
+// gcc agrees with it (tests/abi/run.sh passes on both architectures).
+//
+//   type    attribute   x86_64 stack alignment (gcc)   aarch64 stack alignment
+//   A16     16          16                             8   (members are long)
+//   NA      none        8                              8
+//   A16c    16          16                             8   (members are char)
+//   A32c    32          32                             8   (members are char)
+//   MEM16   member 16   16                             16  (member align 16)
+//   NEST16  member 16   16                             16  (member align 16)
 #include <stdarg.h>
 #include "../common.h"
 
