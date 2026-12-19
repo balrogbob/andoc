@@ -15,6 +15,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
       - name: Install cross tools
         run: |
           sudo apt-get update -qq
@@ -29,9 +32,6 @@ jobs:
         run: tests/run_c_tests.sh --arch all
       - name: Runtime library tests
         run: if [ -x tests/rt/run.sh ]; then tests/rt/run.sh; fi
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.13"
       - name: Real PyPI packages (x86_64)
         run: PY=python3.13 tests/pypi/run.sh
 

@@ -1145,12 +1145,26 @@ static Type *enum_specifier(Token **rest, Token *tok) {
     tok = tok->next;
   }
 
+  // C23 / clang extension: a fixed underlying type, "enum E : size_t { ... }"
+  // (used by Bionic headers). The enum takes that type's size and signedness.
+  Type *fixed = NULL;
+  if (equal(tok, ":")) {
+    fixed = declspec(&tok, tok->next, &(Attr){0});
+    if (!is_integer(fixed) || fixed->kind == TY_BOOL)
+      error_tok(tok, "an enum's underlying type must be an integer type");
+  }
+
   if (tag && !equal(tok, "{")) {
     Type *ty = find_tag_any(tag);
     if (!ty) {
       ty = enum_type();
       ty->array_len = INCOMPLETE_TAG;
       hashmap_put2(&scope->tags, tag->loc, tag->len, ty);
+    }
+    if (fixed) {
+      ty->size = ty->align = fixed->size;
+      ty->is_unsigned = fixed->is_unsigned;
+      ty->array_len = 0;
     }
     *rest = tok;
     return ty;
@@ -1219,6 +1233,10 @@ static Type *enum_specifier(Token **rest, Token *tok) {
   } else {
     ty->size = 8;
     ty->is_unsigned = hi > INT64_MAX;
+  }
+  if (fixed) {
+    ty->size = fixed->size;
+    ty->is_unsigned = fixed->is_unsigned;
   }
   ty->align = ty->size;
   ty->array_len = 0;

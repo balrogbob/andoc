@@ -45,9 +45,12 @@ got3=$("$W/pie")
 check "$got3" "exe = 43" "scenario3 x86_64 PIE executable"
 
 # scenario 4: CPython extension module
-cc -c -fPIC -I/usr/include/python3.13 spam.c -o "$W/spam.o"
-$LD -shared -o "$W/spam.cpython-313-x86_64-linux-gnu.so" "$W/spam.o"
-got4=$(cd "$W" && python3.13 -c 'import spam; print(spam.add(2, 3), spam.name())')
+PY=${PY:-python3}
+PYINC=$($PY -c 'import sysconfig; print(sysconfig.get_paths()["include"])')
+PYEXT=$($PY -c 'import sysconfig; print(sysconfig.get_config_var("EXT_SUFFIX"))')
+cc -c -fPIC -I"$PYINC" spam.c -o "$W/spam.o"
+$LD -shared -o "$W/spam$PYEXT" "$W/spam.o"
+got4=$(cd "$W" && $PY -c 'import spam; print(spam.add(2, 3), spam.name())')
 check "$got4" "5 spam" "scenario4 CPython extension"
 
 # ---- aarch64 (scenarios 1 and 2 under qemu) ---------------------------
