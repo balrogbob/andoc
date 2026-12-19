@@ -114,13 +114,6 @@ run_one_arch() {
             total_fail=$((total_fail + 1)); failed_list+=("$label")
             continue
         fi
-        # Long double on x86_64 Linux is x87 80-bit, which the andoc runtime
-        # does not model; only run it in self-check mode there.
-        if [ "$t" = longdouble ] && [ "$arch" = x86_64 ] && [ $self_check -eq 0 ]; then
-            echo "SKIP $label (long double is x87 on x86_64 Linux)"
-            total_skip=$((total_skip + 1))
-            continue
-        fi
 
         rm -f "$obj" "$exe" "$log"
         local ok=1

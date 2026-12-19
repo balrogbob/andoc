@@ -9,8 +9,9 @@
 //
 // Code model: an expression's value is in rax (integers, pointers, and the
 // address of struct/union values), in rax:rdx (__int128: low and high halves),
-// or in xmm0 (float, double, and long double as a 16-byte IEEE binary128
-// value). Every integer value in rax is kept
+// or in xmm0 (float, double, and long double as a 16-byte value: IEEE
+// binary128 for quad targets such as Android, the x87 80-bit format in the
+// low 10 bytes for x86_64 Linux). Every integer value in rax is kept
 // extended to 64 bits according to its type, so arithmetic is done in 64 bits
 // followed by normalize(). Intermediate values are spilled to 16-byte frame
 // temporaries (temp k is at rbp - locals_size - 16*(k+1)), so rsp only moves
@@ -615,19 +616,35 @@ static bool is_overaligned(Obj *v) {
 }
 
 // SysV classification of a value (psABI 3.2.3).
-typedef enum { CL_NONE, CL_INT, CL_SSE } EightClass;
+// CL_X87 / CL_X87UP: the two halves of an x87 long double (x86_64 Linux only).
+// CL_MEM is a merged class that forces the whole value into memory.
+typedef enum { CL_NONE, CL_INT, CL_SSE, CL_X87, CL_X87UP, CL_MEM } EightClass;
 typedef struct {
   bool mem;        // MEMORY class: passed/returned in memory
   int n;           // eightbytes (0 for empty aggregates and void)
   EightClass cls[2];
-  bool wide;       // a single SSE register holds all 16 bytes (long double)
+  bool wide;       // a single SSE register holds all 16 bytes (binary128 long double)
+  bool x87;        // x87 long double (scalar, or a struct whose only class is X87/X87UP):
+                   // passed in memory, returned in st(0)
 } ArgClass;
 
+static bool is_x87_class(EightClass c) { return c == CL_X87 || c == CL_X87UP; }
+
+// psABI 3.2.3 merge of two classes of one eightbyte.
 static void merge_class(EightClass *slot, EightClass c) {
-  if (c == CL_INT)
-    *slot = CL_INT;
-  else if (*slot == CL_NONE)
+  EightClass s = *slot;
+  if (c == CL_NONE || s == c)
+    return;
+  if (s == CL_NONE)
     *slot = c;
+  else if (s == CL_MEM || c == CL_MEM)
+    *slot = CL_MEM;
+  else if (s == CL_INT || c == CL_INT)
+    *slot = CL_INT;
+  else if (is_x87_class(s) || is_x87_class(c))
+    *slot = CL_MEM;
+  else
+    *slot = CL_SSE;
 }
 
 static void classify_into(Type *t, int64_t base, ArgClass *c) {
@@ -659,9 +676,16 @@ static void classify_into(Type *t, int64_t base, ArgClass *c) {
     merge_class(&c->cls[base / 8 % 2], CL_SSE);
     return;
   case TY_LDOUBLE:
-    merge_class(&c->cls[0], CL_SSE);
-    merge_class(&c->cls[1], CL_SSE);
-    c->wide = true;
+    if (target.long_double_is_quad) {
+      merge_class(&c->cls[0], CL_SSE);
+      merge_class(&c->cls[1], CL_SSE);
+      c->wide = true;
+    } else if (base != 0) {
+      c->mem = true;   // long double is 16-aligned, so this cannot happen
+    } else {
+      merge_class(&c->cls[0], CL_X87);
+      merge_class(&c->cls[1], CL_X87UP);
+    }
     return;
   case TY_INT128:
     merge_class(&c->cls[0], CL_INT);
@@ -673,6 +697,24 @@ static void classify_into(Type *t, int64_t base, ArgClass *c) {
   }
 }
 
+// psABI cleanup after merging (x87 only): an X87UP must follow an X87, an X87
+// that is not followed by X87UP, or any MEMORY eightbyte, makes the whole value
+// MEMORY. A value of exactly {X87, X87UP} is an x87 long double.
+static void classify_x87(ArgClass *c) {
+  for (int i = 0; i < c->n; i++) {
+    EightClass k = c->cls[i];
+    bool bad = k == CL_MEM ||
+               (k == CL_X87UP && (i == 0 || c->cls[i - 1] != CL_X87)) ||
+               (k == CL_X87 && (i + 1 >= c->n || c->cls[i + 1] != CL_X87UP));
+    if (bad) {
+      c->mem = true;
+      return;
+    }
+  }
+  if (c->n == 2 && c->cls[0] == CL_X87)
+    c->x87 = true;
+}
+
 static ArgClass classify(Type *t) {
   ArgClass c = {0};
   if (t->kind == TY_VOID)
@@ -681,6 +723,13 @@ static ArgClass classify(Type *t) {
     c.n = 1;
     c.cls[0] = CL_SSE;
     c.wide = true;
+    if (!target.long_double_is_quad) {
+      c.n = 2;
+      c.cls[0] = CL_X87;
+      c.cls[1] = CL_X87UP;
+      c.wide = false;
+      c.x87 = true;
+    }
     return c;
   }
   if (t->kind == TY_INT128) {
@@ -701,10 +750,14 @@ static ArgClass classify(Type *t) {
     return c;
   }
   classify_into(t, 0, &c);
+  if (c.mem)
+    return c;
   c.n = (t->size + 7) / 8;
   for (int i = 0; i < c.n; i++)
     if (c.cls[i] == CL_NONE)
       c.cls[i] = CL_SSE;   // padding-only eightbyte
+  if (!target.long_double_is_quad)
+    classify_x87(&c);
   return c;
 }
 
@@ -732,7 +785,7 @@ static const int arg_gp_regs[6] = {RDI, RSI, RDX, RCX, R8, R9};
 // Decide whether a value fits in the remaining argument registers.
 // Returns true when the value is passed in registers.
 static bool place_in_regs(ArgClass c, int *gp, int *sse) {
-  if (c.mem || c.n == 0)
+  if (c.mem || c.n == 0 || c.x87)
     return false;
   int ng, ns;
   regs_needed(c, &ng, &ns);
@@ -2260,7 +2313,12 @@ static void gen_funcall(Node *n) {
     if (rc.n == 0)
       return;
     local_lea(R11, rb);   // r11 = the return buffer, whatever its alignment
-    if (rc.wide) {
+    if (rc.x87) {
+      // st(0) -> the buffer; zero the 6 padding bytes first (fstp writes 10).
+      enc_mov_imm(code, RCX, 0);
+      enc_store(code, 8, rm_mem(R11, 8), RCX);
+      enc_fstp_m80(code, rm_mem(R11, 0));
+    } else if (rc.wide) {
       enc_movups_store(code, rm_mem(R11, 0), 0);
     } else {
       int gi = 0, si = 0;
@@ -2274,6 +2332,10 @@ static void gen_funcall(Node *n) {
       }
     }
     local_lea(RAX, rb);
+    return;
+  }
+  if (rty->kind == TY_LDOUBLE && !target.long_double_is_quad) {
+    x87_pop_to_xmm0();   // st(0) -> xmm0; this also empties the x87 stack
     return;
   }
   if (is_fp(rty))
@@ -2637,7 +2699,7 @@ static void gen_va_arg(Node *n) {
   int lover = new_label(), ldone = new_label();
   gen_expr(n->lhs);
   enc_mov_rr(code, 8, R11, RAX);   // r11 = address of the va_list
-  if (c.mem || c.n == 0) {
+  if (c.mem || c.n == 0 || c.x87) {
     emit_jmp(lover);
   } else if (t->kind == TY_INT128) {
     // Both halves come from two consecutive GP save slots, so the value is
@@ -2738,6 +2800,10 @@ static void gen_agg_return(Type *rt) {
   if (c.n == 0)
     return;
   copy_mem(RBP, scratch_off, RAX, 0, rt->size);
+  if (c.x87) {
+    enc_fld_m80(code, rm_mem(RBP, scratch_off));
+    return;
+  }
   if (c.wide) {
     enc_movups_load(code, 0, rm_mem(RBP, scratch_off));
     return;
@@ -2969,6 +3035,8 @@ static void gen_stmt(Node *n) {
       gen_expr(n->lhs);
       if (is_agg(rt))
         gen_agg_return(rt);
+      else if (rt->kind == TY_LDOUBLE && !target.long_double_is_quad)
+        x87_push_from_xmm0(TY_LDOUBLE);
     }
     emit_jmp(ret_label);
     return;
