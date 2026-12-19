@@ -2402,6 +2402,20 @@ static void emit_vstore(IrInst *in) {
   mem_fix(&m, at);
 }
 
+// True when every machine instruction emit_store emits for `in` leaves the
+// flags alone. The value must be a vreg: an immediate may be materialized
+// with xor (enc_zero), and gpr_of's enc_mov_imm is a mov, but the restriction
+// is kept regardless. A large IRA_VREG offset is folded into the base with an
+// add (addr_mem), which writes the flags. Everything else in emit_store and
+// addr_mem is a mov, lea or sse move; spilled operands are loaded with movs.
+static bool store_keeps_flags(IrInst *in) {
+  if (in->a.kind != IRO_VREG)
+    return false;
+  if (in->addr.kind == IRA_VREG && !fits32(in->addr.offset))
+    return false;
+  return true;
+}
+
 static void emit_inst(IrInst *in) {
   prev_flags_v = flags_v;
   prev_flags_sz = flags_sz;
@@ -2461,7 +2475,14 @@ static void emit_inst(IrInst *in) {
     emit_conv(in);
     break;
   case IR_LOAD: emit_load(in); break;
-  case IR_STORE: emit_store(in); break;
+  case IR_STORE:
+    emit_store(in);
+    if (store_keeps_flags(in)) {
+      flags_v = prev_flags_v;
+      flags_sz = prev_flags_sz;
+      flags_cmp = prev_flags_cmp;
+    }
+    break;
   case IR_ADDR: emit_addr(in); break;
   case IR_VLOAD: emit_vload(in); break;
   case IR_VSTORE: emit_vstore(in); break;

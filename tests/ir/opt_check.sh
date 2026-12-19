@@ -18,6 +18,8 @@
 # both signs, (x != 0) & (x < 0), b * c for a 0/1 value b, extensions of 0/1
 # values, wide constants in loops, repeated compares with zero, and products
 # by 3, 5, 7, 9, 15 (lea forms) for negative and extreme inputs.
+# Flags across stores (s14): a decrement stored to memory, then a branch on it,
+# reuses the sub's flags (x86_64 asm check on the Py_DECREF shape).
 #
 # Environment: ANDOC overrides the compiler binary (default: <repo>/andoc).
 set -u
@@ -1225,7 +1227,84 @@ int main(int argc, char **argv) {
 }
 EOF_OPT
 
-progs="s1 s2 s3 s4 s5 s6 s7 s8 s9 s10 s11 s12 s13"
+# s14: a flag-setting decrement whose result is stored to memory before the
+# branch on it. The store is a mov and keeps the flags record, so the branch
+# reuses the flags of the decrement: the stored value is the compared vreg
+# itself, another value is stored, an immediate 0 is stored, the conditions
+# are ==, != and < 0 (which the ALU flags may not serve), and it runs in a loop.
+cat > "$dir/s14.c" <<'EOF_OPT'
+#include <stdio.h>
+#include <limits.h>
+static long dec_self(long *p) {
+  long n = *p - 1;
+  *p = n;                       /* the compared vreg itself is stored */
+  if (n == 0) return 100;
+  return n;
+}
+static long dec_other(long *p, long *q) {
+  long n = *p - 1;
+  *q = n + 7;                   /* a different value is stored */
+  if (n == 0) return 1;
+  if (n != 0) return 2;
+  return 3;
+}
+static long dec_imm0(long *p) {
+  long n = *p - 1;
+  *p = 0;                       /* an immediate 0 is stored */
+  if (n == 0) return 4;
+  return n * 2;
+}
+static int dec_lt(long *p) {
+  long n = *p - 1;
+  *p = n;
+  if (n < 0) return -1;         /* a condition other than ==/!= */
+  if (n >= 0) return 1;
+  return 0;
+}
+static int dec_i32(int *p) {
+  int m = *p - 1;
+  *p = m;
+  if (m == 0) return 7;
+  if (m < 0) return 8;
+  return 9;
+}
+static long loop_dec(long *p, int k) {
+  long hits = 0;
+  for (int i = 0; i < k; i++) {
+    long n = *p - 1;
+    *p = n;
+    if (n == 0) hits += 1;
+    if (n < 0) hits += 10;
+    if (n != 0) hits += 100;
+    *p = n + 1;                 /* restore so the loop keeps counting down */
+  }
+  return hits;
+}
+int main(void) {
+  /* each call is sequenced before the reads of the value it changes */
+  long a = 3, b = 1, c = 0, d = LONG_MIN + 1, q = 0, z = 0, r;
+  r = dec_self(&a);   printf("%ld %ld\n", r, a);
+  r = dec_self(&b);   printf("%ld %ld\n", r, b);
+  r = dec_self(&c);   printf("%ld %ld\n", r, c);
+  r = dec_self(&d);   printf("%ld %ld\n", r, d);
+  r = dec_other(&a, &q); printf("%ld %ld %ld\n", r, a, q);
+  r = dec_other(&c, &q); printf("%ld %ld %ld\n", r, c, q);
+  r = dec_imm0(&a);   printf("%ld %ld\n", r, a);
+  r = dec_imm0(&b);   printf("%ld %ld\n", r, b);
+  a = 3; c = 0; d = LONG_MIN + 1;
+  printf("%d ", dec_lt(&a)); printf("%d ", dec_lt(&c)); printf("%d\n", dec_lt(&d));
+  printf("%ld\n", z);
+  int i1 = 2, i2 = 1, i3 = 0;
+  printf("%d %d ", dec_i32(&i1), dec_i32(&i2)); printf("%d\n", dec_i32(&i3));
+  long counter = 5;
+  r = loop_dec(&counter, 9); printf("%ld %ld\n", r, counter);
+  long lc = 0;
+  r = loop_dec(&lc, 4); printf("%ld %ld\n", r, lc);
+  return 0;
+}
+EOF_OPT
+
+progs="s1 s2 s3 s4 s5 s6 s7 s8 s9 s10 s11 s12 s13 s14"
 fail=0
 run_arch() {
     local tag=$1 tgt=$2 cc=$3 run=$4
@@ -1258,6 +1337,35 @@ if [ "$arch" = all ] || [ "$arch" = aarch64 ]; then
         run_arch aarch64 "--target=aarch64-linux-gnu" aarch64-linux-gnu-gcc "qemu-aarch64 -L /usr/aarch64-linux-gnu"
     else
         echo "skip aarch64: aarch64-linux-gnu-gcc or qemu-aarch64 not installed"
+    fi
+fi
+
+# s14 asm check (x86_64): the Py_DECREF shape. The branch on the decremented
+# refcount must reuse the flags of the sub across the store, so the function
+# has no test instruction (a redundant test would show up here).
+if [ "$arch" = all ] || [ "$arch" = x86_64 ]; then
+    if command -v objdump >/dev/null; then
+        cat > "$dir/decref.c" <<'EOF_OPT'
+struct obj { long refcnt; };
+void dealloc(struct obj *o);
+void decref(struct obj *o) {
+  if (--o->refcnt == 0) dealloc(o);
+}
+EOF_OPT
+        if ! "$ANDOC" -O2 -c -o "$dir/decref.o" "$dir/decref.c" 2> "$dir/err"; then
+            echo "FAIL x86_64 decref asm: andoc -O2 failed"; cat "$dir/err"; fail=1
+        else
+            body=$(objdump -d --no-show-raw-insn "$dir/decref.o" | awk '/<decref>:/{f=1;next} /^$/{f=0} f')
+            if echo "$body" | grep -q 'sub' && echo "$body" | grep -q 'jne' &&
+               ! echo "$body" | grep -qw 'test'; then
+                echo "ok   x86_64 decref asm (no redundant test)"
+            else
+                echo "FAIL x86_64 decref asm: redundant test before the branch"
+                echo "$body"; fail=1
+            fi
+        fi
+    else
+        echo "skip x86_64 decref asm: objdump not installed"
     fi
 fi
 
