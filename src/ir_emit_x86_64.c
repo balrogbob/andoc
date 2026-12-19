@@ -1186,6 +1186,13 @@ static void emit_cmp(IrInst *in) {
     emit_fp_setcc(in->cond);
   } else {
     emit_int_cmp(&in->a, &in->b, size_of(in->type));
+    // emit_int_cmp records that the flags describe a (against 0). When the
+    // result overwrites a (x = x == 0, a loop-carried flag), they describe
+    // the old value, so the record must not survive.
+    if (in->a.kind == IRO_VREG && in->a.vreg == v) {
+      flags_v = -1;
+      flags_cmp = false;
+    }
     Rm d = vrm(v);
     if (d.kind == RM_REG) {
       // setcc / movzx straight into the destination register.

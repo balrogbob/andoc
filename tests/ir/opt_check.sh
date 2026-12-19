@@ -1195,7 +1195,37 @@ int main(void) {
 }
 EOF_OPT
 
-progs="s1 s2 s3 s4 s5 s6 s7 s8 s9 s10 s11 s12"
+# s13: a compare whose result overwrites its own operand (x = x == 0) must not
+# leave the flags recorded as describing x for the next branch on x.
+cat > "$dir/s13.c" <<'EOF_OPT'
+#include <stdio.h>
+static int f(int x) {
+  int r = 0;
+  for (int i = 0; i < 3; i++) {
+    x = (x == 0);
+    if (x == 0) r += 1; else r += 10;
+  }
+  return r;
+}
+static int g(long x) {
+  int r = 0;
+  for (int i = 0; i < 5; i++) {
+    x = (x != 0);
+    if (x) r = r * 3 + 1; else r = r * 3 + 2;
+    x = (x < 1);
+    if (!x) r += 100;
+  }
+  return r;
+}
+int main(int argc, char **argv) {
+  (void)argv;
+  printf("%d %d %d\n", f(argc - 1), f(7), f(-3));
+  printf("%d %d %d\n", g(argc - 1), g(5), g(-1));
+  return 0;
+}
+EOF_OPT
+
+progs="s1 s2 s3 s4 s5 s6 s7 s8 s9 s10 s11 s12 s13"
 fail=0
 run_arch() {
     local tag=$1 tgt=$2 cc=$3 run=$4
