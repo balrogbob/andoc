@@ -85,12 +85,24 @@
 
 #define LK_SHN_ABS 0xfff1
 
+// Segments: R, RX, RW holding RELRO data, RW holding the rest (lazy PLT GOT,
+// .data, .bss). The RELRO end is rounded up to a page before segment 3 starts.
+#define LK_SEG_RELRO 2
+#define LK_SEG_RW 3
+#define LK_NSEG 4
+#define LK_COMMON_PAGE 0x1000
+
 #define LK_ET_DYN 3
 #define LK_ET_REL 1
 
 // Relocation types that are not in andoc.h.
 #define LK_R_AARCH64_ADR_PREL_LO21 274
 #define LK_R_AARCH64_ADR_PREL_PG_HI21_NC 276
+#define LK_R_AARCH64_TSTBR14 279
+#define LK_R_AARCH64_TLSIE_ADR_GOTTPREL_PAGE21 541
+#define LK_R_AARCH64_TLSIE_LD64_GOTTPREL_LO12_NC 542
+#define LK_R_AARCH64_TLSLE_ADD_TPREL_HI12 549
+#define LK_R_AARCH64_TLSLE_ADD_TPREL_LO12_NC 551
 
 // Dynamic relocation types for the target (resolved by arch at use).
 enum {
@@ -274,10 +286,6 @@ static OSec **osecs;
 static int nosecs, caposecs;
 static char *interp_str;
 
-// version script: patterns of "local:" entries hide symbols
-static char **vs_local;
-static int nvs_local, capvs_local;
-
 #define VEC_PUSH(arr, n, cap, x)                                             \
   do {                                                                       \
     if ((n) == (cap)) {                                                      \
@@ -422,6 +430,10 @@ static void register_object(LFile *f) {
     is->sec = s;
     is->file = f;
     is->alive = (s->flags & SECF_ALLOC) != 0;
+    // Unwind tables are dropped: without .eh_frame_hdr the unwinder cannot
+    // find them anyway, and their relocations may name discarded COMDAT copies.
+    if (name_matches(s->name, ".eh_frame"))
+      is->alive = false;
     // COMDAT group signature (ObjSection.comdat_sig); link_data is ours.
     char *sig = s->comdat_sig;
     if (is->alive && sig) {
@@ -498,7 +510,7 @@ static bool member_defines_undef(ObjFile *o) {
     if (s->bind == SB_LOCAL || !s->name || !(s->sec || s->is_abs) || s->is_common)
       continue;
     Sym *y = hashmap_get(&symtab, s->name);
-    if (y && y->undef && !y->def && !y->so_def && !y->common)
+    if (y && y->strong_undef && !y->def && !y->so_def && !y->common)
       return true;
   }
   return false;
@@ -666,55 +678,123 @@ static void add_script(char *path, char *text, int depth) {
 }
 
 // ---------------------------------------------------------------------------
-// Version script (only "local:" patterns matter; "global:" keeps symbols)
+// Version script: "global:" / "local:" patterns decide which defined symbols
+// are exported. Exact names take precedence over wildcards; a name matching no
+// pattern is exported. Version node names and extern "C" blocks are accepted.
 // ---------------------------------------------------------------------------
 
-static void parse_version_script(char *path) {
-  size_t len = 0;
-  char *text = read_file_contents(path, &len);
-  if (!text)
-    error("cannot open version script %s", path);
+typedef struct {
+  char *pat;
+  bool global;   // true: "global:" (export), false: "local:" (hide)
+  bool wild;     // pattern has *, ? or [
+} VsRule;
+
+static VsRule *vs_rules;
+static int nvs_rules, capvs_rules;
+
+// Splits a version script into words; comments are dropped, quoted words
+// lose their quotes ("C++" becomes C++).
+static StringArray vs_tokens(char *text) {
   StringArray t = {0};
   char *p = text;
   while (*p) {
     if (startswith(p, "/*")) {
       char *e = strstr(p + 2, "*/");
       p = e ? e + 2 : p + strlen(p);
+    } else if (*p == '#') {
+      while (*p && *p != '\n')
+        p++;
     } else if (isspace((unsigned char)*p)) {
       p++;
-    } else if (*p == '{' || *p == '}' || *p == ';' || *p == ':') {
+    } else if (strchr("{};:", *p)) {
       strarray_push(&t, xstrndup(p, 1));
       p++;
+    } else if (*p == '"') {
+      char *e = strchr(p + 1, '"');
+      size_t n = e ? (size_t)(e - p - 1) : strlen(p + 1);
+      strarray_push(&t, xstrndup(p + 1, n));
+      p = e ? e + 1 : p + strlen(p);
     } else {
       char *s = p;
-      while (*p && !isspace((unsigned char)*p) && !strchr("{};:", *p))
+      while (*p && !isspace((unsigned char)*p) && !strchr("{};:\"", *p))
         p++;
       strarray_push(&t, xstrndup(s, p - s));
     }
   }
-  bool local_mode = false;
-  for (int i = 0; i < t.len; i++) {
-    char *w = t.data[i];
-    if (i + 1 < t.len && !strcmp(t.data[i + 1], ":") &&
-        (!strcmp(w, "local") || !strcmp(w, "global"))) {
-      local_mode = !strcmp(w, "local");
+  return t;
+}
+
+static void vs_add_rule(char *pat, bool global) {
+  VsRule r = {pat, global, strpbrk(pat, "*?[") != NULL};
+  VEC_PUSH(vs_rules, nvs_rules, capvs_rules, r);
+}
+
+// Parses the entries of one version node (or of an extern block) starting at
+// t[i], up to and including the closing '}'. Returns the index after it.
+// Entries without a label are global.
+static int vs_body(StringArray *t, int i, bool global) {
+  while (i < t->len && strcmp(t->data[i], "}")) {
+    char *w = t->data[i];
+    if (!strcmp(w, ";")) {
       i++;
       continue;
     }
-    if (i + 1 < t.len && !strcmp(t.data[i + 1], ";") && strcmp(w, ";") &&
-        strcmp(w, "{") && strcmp(w, "}") && local_mode) {
-      VEC_PUSH(vs_local, nvs_local, capvs_local, w);
+    if (i + 1 < t->len && !strcmp(t->data[i + 1], ":") &&
+        (!strcmp(w, "global") || !strcmp(w, "local"))) {
+      global = !strcmp(w, "global");
+      i += 2;
+      continue;
     }
+    if (!strcmp(w, "extern") || !strcmp(w, "{")) {
+      // extern "C" { ... }: the language name is ignored
+      while (i < t->len && strcmp(t->data[i], "{"))
+        i++;
+      if (i >= t->len)
+        break;
+      i = vs_body(t, i + 1, global);
+      continue;
+    }
+    vs_add_rule(w, global);
+    i++;
+  }
+  return i < t->len ? i + 1 : i;
+}
+
+static void parse_version_script(char *path) {
+  size_t len = 0;
+  char *text = read_file_contents(path, &len);
+  if (!text)
+    error("cannot open version script %s", path);
+  StringArray t = vs_tokens(text);
+  int i = 0;
+  while (i < t.len) {
+    // A node is [name [: parent]] { body } [;]; the names are not needed.
+    if (strcmp(t.data[i], "{")) {
+      i++;
+      continue;
+    }
+    i = vs_body(&t, i + 1, true);
   }
 }
 
-static bool version_hidden(char *name) {
-  for (int i = 0; i < nvs_local; i++)
-    if (!fnmatch(vs_local[i], name, 0))
-      return true;
-  return false;
+// 1 = exported by a "global:" rule, 0 = hidden by a "local:" rule,
+// -1 = no rule matches (the default applies).
+static int vs_lookup(char *name) {
+  for (int i = 0; i < nvs_rules; i++)
+    if (!vs_rules[i].wild && !strcmp(vs_rules[i].pat, name))
+      return vs_rules[i].global;
+  for (int i = 0; i < nvs_rules; i++)
+    if (vs_rules[i].wild && vs_rules[i].global && !fnmatch(vs_rules[i].pat, name, 0))
+      return 1;
+  for (int i = 0; i < nvs_rules; i++)
+    if (vs_rules[i].wild && !vs_rules[i].global && !fnmatch(vs_rules[i].pat, name, 0))
+      return 0;
+  return -1;
 }
 
+static bool version_hidden(char *name) { return vs_lookup(name) == 0; }
+
+// ---------------------------------------------------------------------------
 // ---------------------------------------------------------------------------
 // Symbol definitions that the linker creates
 // ---------------------------------------------------------------------------
@@ -825,12 +905,12 @@ static OSec *os_new(char *name, int rank, uint64_t flags, uint32_t type) {
   OSec *os = zalloc(sizeof(OSec));
   os->name = name;
   os->rank = rank;
-  os->seg = rank < 10 ? 0 : rank < 20 ? 1 : 2;
+  os->seg = rank < 10 ? 0 : rank < 20 ? 1 : rank <= 26 ? LK_SEG_RELRO : LK_SEG_RW;
   os->align = 1;
   os->flags = LK_SHF_ALLOC | flags;
   if (os->seg == 1)
     os->flags |= LK_SHF_EXEC;
-  if (os->seg == 2)
+  if (os->seg >= LK_SEG_RELRO)
     os->flags |= LK_SHF_WRITE;
   os->type = type;
   os->nobits = type == LK_SHT_NOBITS;
@@ -1089,7 +1169,10 @@ static void scan_reloc(LFile *f, ISec *is, ObjReloc *r) {
     return;
   y->referenced = true;
   bool exec = is->sec->flags & SECF_EXEC;
-  if (is_undefined(y) && r->sym->bind != SB_WEAK && (!is_shared || opts->no_undefined))
+  // Local symbols that are undefined here belong to discarded COMDAT groups
+  // and resolve to 0.
+  if (is_undefined(y) && !y->local && r->sym->bind != SB_WEAK &&
+      (!is_shared || opts->no_undefined))
     error("%s: undefined reference to '%s'", f->name, y->name);
 
   switch (r->type) {
@@ -1109,14 +1192,18 @@ static void scan_reloc(LFile *f, ISec *is, ObjReloc *r) {
     }
     break;
   case R_AARCH64_ADR_PREL_PG_HI21:
+  case LK_R_AARCH64_ADR_PREL_PG_HI21_NC:
   case LK_R_AARCH64_ADR_PREL_LO21:
+  case LK_R_AARCH64_TSTBR14:
     if (y->preempt)
       error_pic(is, r, y);
     break;
   case R_X86_64_PLT32:
   case R_AARCH64_CALL26:
   case R_AARCH64_JUMP26:
-    if (y->preempt)
+    // Undefined (weak) targets get a PLT entry too: the loader fills its
+    // JUMP_SLOT with 0 when nothing defines the symbol.
+    if (y->preempt || is_undefined(y))
       alloc_plt(y);
     break;
   case R_X86_64_GOTPCREL:
@@ -1140,6 +1227,17 @@ static void scan_reloc(LFile *f, ISec *is, ObjReloc *r) {
   case R_AARCH64_TLSDESC_LD64_LO12:
   case R_AARCH64_TLSDESC_ADD_LO12:
     alloc_tlsdesc(y);
+    break;
+  case LK_R_AARCH64_TLSIE_ADR_GOTTPREL_PAGE21:
+  case LK_R_AARCH64_TLSIE_LD64_GOTTPREL_LO12_NC:
+    alloc_gottp(y);
+    break;
+  case LK_R_AARCH64_TLSLE_ADD_TPREL_HI12:
+  case LK_R_AARCH64_TLSLE_ADD_TPREL_LO12_NC:
+    if (is_shared)
+      error("%s: local-exec TLS relocation type %d against '%s' cannot be used in a "
+            "shared object; use -ftls-model=global-dynamic or initial-exec",
+            f->name, r->type, y->name);
     break;
   case R_X86_64_TPOFF32:
     if (is_shared)
@@ -1243,7 +1341,8 @@ static void build_dynsym(void) {
     if (y->def || y->common) {
       if (y->exported)
         exp[nexports++] = y;
-    } else if (!y->lkind && y->referenced && (y->so_def || is_shared)) {
+    } else if (!y->lkind && y->referenced &&
+               (y->so_def || is_shared || y->plt_idx >= 0)) {
       y->imported = true;
       imp[nimports++] = y;
     }
@@ -1446,18 +1545,18 @@ static void build_dynamic(void) {
 // Layout: segments, addresses and file offsets
 // ---------------------------------------------------------------------------
 
-static uint64_t seg_first_off[3], seg_first_addr[3], seg_file_end[3], seg_mem_end[3],
-    seg_delta[3];
-static bool seg_present[3];
+static uint64_t seg_first_off[LK_NSEG], seg_first_addr[LK_NSEG], seg_file_end[LK_NSEG],
+    seg_mem_end[LK_NSEG], seg_delta[LK_NSEG];
+static bool seg_present[LK_NSEG];
 static int nphdr;
 static uint64_t file_end;
 static uint64_t tls_start, tls_mem, tls_align, tls_filesz;
 static bool has_tls;
-static uint64_t relro_start, relro_end;
+static uint64_t relro_start, relro_end; // RELRO = segment LK_SEG_RELRO, unrounded
 
 static void count_phdrs(void) {
   bool tls = false;
-  for (int s = 0; s < 3; s++)
+  for (int s = 0; s < LK_NSEG; s++)
     seg_present[s] = false;
   seg_present[0] = true;
   for (int i = 0; i < nosecs; i++) {
@@ -1468,7 +1567,7 @@ static void count_phdrs(void) {
   nphdr = 0;
   if (!is_shared)
     nphdr += 2; // PHDR, INTERP
-  for (int s = 0; s < 3; s++)
+  for (int s = 0; s < LK_NSEG; s++)
     if (seg_present[s])
       nphdr++;
   nphdr += 1 + (tls ? 1 : 0) + 1 + 1; // DYNAMIC, TLS, RELRO, STACK
@@ -1480,7 +1579,7 @@ static void layout(void) {
   uint64_t hdr_size = 64 + 56 * nphdr;
   uint64_t off = hdr_size, delta = 0, maxaddr = hdr_size;
   int cur = -1;
-  for (int s = 0; s < 3; s++)
+  for (int s = 0; s < LK_NSEG; s++)
     seg_present[s] = false;
   for (int i = 0; i < nosecs; i++)
     seg_present[osecs[i]->seg] = true;
@@ -1539,7 +1638,7 @@ static void layout(void) {
   if (cur >= 0 && !seg_file_end[cur])
     seg_file_end[cur] = off;
   seg_mem_end[cur] = maxaddr;
-  for (int s = 0; s < 3; s++) {
+  for (int s = 0; s < LK_NSEG; s++) {
     if (!seg_present[s])
       continue;
     if (!seg_file_end[s])
@@ -1549,7 +1648,7 @@ static void layout(void) {
   seg_file_end[0] = seg_file_end[0] ? seg_file_end[0] : file_end;
   seg_mem_end[0] = seg_mem_end[0] ? seg_mem_end[0] : hdr_size;
   // Segment 0 end and memsz: take the max over all sections of the segment.
-  for (int s = 0; s < 3; s++) {
+  for (int s = 0; s < LK_NSEG; s++) {
     if (seg_present[s] && seg_mem_end[s] == 0)
       seg_mem_end[s] = seg_first_addr[s];
   }
@@ -1574,25 +1673,17 @@ static void compute_tls_relro(void) {
     }
     tls_mem = end - tls_start;
   }
-  relro_start = 0;
-  relro_end = 0;
-  static const char *names[] = {".init_array", ".fini_array", ".data.rel.ro", ".dynamic", ".got", NULL};
-  for (int i = 0; names[i]; i++) {
-    OSec *os = os_find((char *)names[i]);
-    if (!os)
-      continue;
-    if (!relro_start || os->addr < relro_start)
-      relro_start = os->addr;
-    if (os->addr + os->size > relro_end)
-      relro_end = os->addr + os->size;
-  }
+  // RELRO is segment LK_SEG_RELRO: .tdata/.tbss, .init_array, .fini_array,
+  // .data.rel.ro, .dynamic and .got (contiguous, see collect/rank).
+  relro_start = seg_first_addr[LK_SEG_RELRO];
+  relro_end = seg_mem_end[LK_SEG_RELRO];
 }
 
 // Addresses and values of the linker-defined symbols.
 static uint64_t data_end_addr(void) {
   for (int i = 0; i < nosecs; i++) {
     OSec *os = osecs[i];
-    if (os->seg == 2 && os->nobits && !os->tls_nobits)
+    if (os->seg >= LK_SEG_RELRO && os->nobits && !os->tls_nobits)
       return os->addr;
   }
   return seg_mem_end[2] ? seg_mem_end[2] : file_end;
@@ -1606,7 +1697,7 @@ static uint64_t lkind_value(Sym *y) {
   case LK_EHDR: return 0;
   case LK_END: {
     uint64_t m = 0;
-    for (int s = 0; s < 3; s++)
+    for (int s = 0; s < LK_NSEG; s++)
       if (seg_present[s] && seg_mem_end[s] > m)
         m = seg_mem_end[s];
     return m;
@@ -1923,14 +2014,27 @@ static void patch_imm12(uint8_t *p, uint32_t imm) {
   wr32(p, insn);
 }
 
-// Patches an ADRP / ADR immediate (page offset in units given by v).
-static void patch_adr(ISec *is, uint8_t *p, int64_t v) {
-  if (v != ((v << 43) >> 43))
-    error("%s: aarch64 ADR/ADRP relocation out of range", is->file ? is->file->name : "<linker>");
+// Patches an ADRP / ADR immediate (page offset in units given by v); the
+// value is truncated to 21 bits (the _NC relocations do not check it).
+static void patch_adr_raw(uint8_t *p, int64_t v) {
   uint32_t insn = rd32(p);
   insn &= ~((3u << 29) | (0x7ffffu << 5));
   insn |= ((uint32_t)(v & 3) << 29) | ((uint32_t)((v >> 2) & 0x7ffff) << 5);
   wr32(p, insn);
+}
+
+static void patch_adr(ISec *is, uint8_t *p, int64_t v) {
+  if (v != ((v << 43) >> 43))
+    error("%s: aarch64 ADR/ADRP relocation out of range", is->file ? is->file->name : "<linker>");
+  patch_adr_raw(p, v);
+}
+
+// Local-exec TLS offset of a symbol at address S, relative to the thread
+// pointer (variant I on aarch64: a 16-byte TCB, then the TLS block).
+static int64_t aarch64_tpoff(ISec *is, uint64_t S, int64_t A) {
+  if (!has_tls)
+    error("%s: TLS relocation without a TLS segment", is->file ? is->file->name : "<linker>");
+  return (int64_t)align_to(16, tls_align) + (int64_t)(S - tls_start) + A;
 }
 
 static uint64_t got_slot_addr(Sym *y, int kind) { return os_got->addr + y->gotoff[kind]; }
@@ -1948,9 +2052,10 @@ static void apply_one(ISec *is, ObjReloc *r, Sym *y, uint64_t P, uint8_t *loc) {
     S = plt_entry_addr(y->plt_idx);
   else if (y->plt_idx >= 0 && (r->type == R_X86_64_PC32 || r->type == R_AARCH64_PREL32))
     S = plt_entry_addr(y->plt_idx);
-  // Undefined weak call: branch to the next instruction.
+  // Call to an undefined symbol without a PLT entry (not reached: such
+  // calls always get one): branch to the next instruction.
   if (is_call_type(r->type) && is_undefined(y) && y->plt_idx < 0)
-    S = P + (is_arm ? 4 : 1) - A;
+    S = is_arm ? P + 4 - A : P - A;
   int64_t v;
   switch (r->type) {
   case R_X86_64_64:
@@ -2036,6 +2141,31 @@ static void apply_one(ISec *is, ObjReloc *r, Sym *y, uint64_t P, uint8_t *loc) {
     patch_adr(is, loc, pv);
     break;
   }
+  case LK_R_AARCH64_ADR_PREL_PG_HI21_NC: {
+    int64_t pv = ((int64_t)((S + A) & ~0xfffULL) - (int64_t)(P & ~0xfffULL)) >> 12;
+    patch_adr_raw(loc, pv);
+    break;
+  }
+  case LK_R_AARCH64_TLSIE_ADR_GOTTPREL_PAGE21: {
+    uint64_t G = got_slot_addr(y, GK_GOTTP);
+    int64_t pv = ((int64_t)(G & ~0xfffULL) - (int64_t)(P & ~0xfffULL)) >> 12;
+    patch_adr(is, loc, pv);
+    break;
+  }
+  case LK_R_AARCH64_TLSIE_LD64_GOTTPREL_LO12_NC:
+    patch_imm12(loc, (uint32_t)((got_slot_addr(y, GK_GOTTP) & 0xfff) >> 3));
+    break;
+  case LK_R_AARCH64_TLSLE_ADD_TPREL_HI12:
+    v = aarch64_tpoff(is, S, A);
+    if (v < 0 || v >= (1LL << 24))
+      error("%s: aarch64 TLS offset %lld of '%s' out of range", is->file ? is->file->name : "<linker>",
+            (long long)v, y->name);
+    patch_imm12(loc, (uint32_t)((v >> 12) & 0xfff));
+    break;
+  case LK_R_AARCH64_TLSLE_ADD_TPREL_LO12_NC:
+    v = aarch64_tpoff(is, S, A);
+    patch_imm12(loc, (uint32_t)(v & 0xfff));
+    break;
   case R_AARCH64_ADD_ABS_LO12_NC:
   case R_AARCH64_LDST8_ABS_LO12_NC:
     patch_imm12(loc, (uint32_t)((S + A) & 0xfff));
@@ -2054,9 +2184,25 @@ static void apply_one(ISec *is, ObjReloc *r, Sym *y, uint64_t P, uint8_t *loc) {
     break;
   case R_AARCH64_CONDBR19: {
     v = (int64_t)(S + A - P);
+    if (v < -(1LL << 20) || v >= (1LL << 20))
+      error("%s: aarch64 conditional branch out of range to '%s' (distance %lld, "
+            "limit +-1 MiB)",
+            is->file ? is->file->name : "<linker>", y->name, (long long)v);
     uint32_t insn = rd32(loc);
     insn &= ~(0x7ffffu << 5);
     insn |= ((uint32_t)((v >> 2) & 0x7ffff)) << 5;
+    wr32(loc, insn);
+    break;
+  }
+  case LK_R_AARCH64_TSTBR14: {
+    v = (int64_t)(S + A - P);
+    if (v < -(1LL << 15) || v >= (1LL << 15))
+      error("%s: aarch64 test-bit branch out of range to '%s' (distance %lld, "
+            "limit +-32 KiB)",
+            is->file ? is->file->name : "<linker>", y->name, (long long)v);
+    uint32_t insn = rd32(loc);
+    insn &= ~(0x3fffu << 5);
+    insn |= ((uint32_t)((v >> 2) & 0x3fff)) << 5;
     wr32(loc, insn);
     break;
   }
@@ -2064,8 +2210,8 @@ static void apply_one(ISec *is, ObjReloc *r, Sym *y, uint64_t P, uint8_t *loc) {
   case R_AARCH64_CALL26: {
     v = (int64_t)(S + A - P);
     if (v < -(1LL << 27) || v >= (1LL << 27))
-      error("%s: aarch64 branch out of range to '%s'", is->file ? is->file->name : "<linker>",
-            y->name);
+      error("%s: aarch64 branch out of range to '%s' (distance %lld, limit +-128 MiB)",
+            is->file ? is->file->name : "<linker>", y->name, (long long)v);
     uint32_t insn = rd32(loc);
     insn &= ~0x3ffffffu;
     insn |= (uint32_t)((v >> 2) & 0x3ffffff);
@@ -2133,6 +2279,29 @@ static int cmp_init_prio(const void *a, const void *b) {
   return px < py ? -1 : px > py;
 }
 
+// Stable bottom-up merge sort by priority; equal priorities keep input order.
+static void stable_sort_isecs(ISec **a, int n) {
+  ISec **tmp = zalloc(sizeof(ISec *) * (n ? n : 1));
+  for (int w = 1; w < n; w *= 2) {
+    for (int lo = 0; lo < n; lo += 2 * w) {
+      int mid = lo + w < n ? lo + w : n;
+      int hi = lo + 2 * w < n ? lo + 2 * w : n;
+      int i = lo, j = mid, k = lo;
+      while (i < mid && j < hi) {
+        if (cmp_init_prio(&a[j], &a[i]) < 0)
+          tmp[k++] = a[j++];
+        else
+          tmp[k++] = a[i++];
+      }
+      while (i < mid)
+        tmp[k++] = a[i++];
+      while (j < hi)
+        tmp[k++] = a[j++];
+    }
+    memcpy(a, tmp, sizeof(ISec *) * n);
+  }
+}
+
 // Computes offsets of input sections inside each output section and sizes.
 static void size_input_sections(void) {
   for (int i = 0; i < nosecs; i++) {
@@ -2140,7 +2309,7 @@ static void size_input_sections(void) {
     if (os->internal)
       continue;
     if (os->type == LK_SHT_INIT_ARRAY || os->type == LK_SHT_FINI_ARRAY)
-      qsort(os->isecs, os->nisecs, sizeof(ISec *), cmp_init_prio);
+      stable_sort_isecs(os->isecs, os->nisecs);
     uint64_t off = 0;
     for (int j = 0; j < os->nisecs; j++) {
       ISec *is = os->isecs[j];
@@ -2260,8 +2429,9 @@ static void write_phdrs(uint8_t *img) {
     emit_phdr(&p, LK_PT_INTERP, LK_PF_R, os_interp->off, os_interp->addr,
               os_interp->size, os_interp->size, 1);
   }
-  static const uint32_t segflags[3] = {LK_PF_R, LK_PF_R | LK_PF_X, LK_PF_R | LK_PF_W};
-  for (int s = 0; s < 3; s++) {
+  static const uint32_t segflags[LK_NSEG] = {LK_PF_R, LK_PF_R | LK_PF_X, LK_PF_R | LK_PF_W,
+                                             LK_PF_R | LK_PF_W};
+  for (int s = 0; s < LK_NSEG; s++) {
     if (!seg_present[s])
       continue;
     uint64_t vaddr = s == 0 ? 0 : seg_first_addr[s];
@@ -2275,8 +2445,14 @@ static void write_phdrs(uint8_t *img) {
     OSec *first = os_find(".tdata") ? os_find(".tdata") : os_find(".tbss");
     emit_phdr(&p, LK_PT_TLS, LK_PF_R, first->off, tls_start, tls_filesz, tls_mem, tls_align);
   }
-  emit_phdr(&p, LK_PT_GNU_RELRO, LK_PF_R, relro_start - seg_delta[2], relro_start,
-            relro_end - relro_start, relro_end - relro_start, 1);
+  // RELRO covers the whole of segment 2. Its end is rounded up to the common
+  // page size (4 KiB, as lld does), not to page_size: the address range between
+  // the two would have no mapping and mprotect() would fail. Bionic rounds to
+  // its runtime page (4 KiB or 16 KiB), which is covered by this rounding and
+  // ends before segment 3 (which starts on a page_size boundary, see layout).
+  uint64_t relro_size = align_to(relro_end, LK_COMMON_PAGE) - relro_start;
+  emit_phdr(&p, LK_PT_GNU_RELRO, LK_PF_R, seg_first_off[LK_SEG_RELRO], relro_start,
+            relro_size, relro_size, 1);
   emit_phdr(&p, LK_PT_GNU_STACK, LK_PF_R | LK_PF_W, 0, 0, 0, 0, 16);
 }
 
@@ -2296,7 +2472,7 @@ static void write_output(void) {
   }
   uint32_t symtab_name = shstr.len, strtab_name = 0, shstr_name = 0;
   if (!strip) {
-    buf_write(&shstr, ".symtab_b", 8);
+    buf_write(&shstr, ".symtab", 8);
     strtab_name = shstr.len;
     buf_write(&shstr, ".strtab", 8);
   }

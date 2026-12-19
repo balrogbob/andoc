@@ -561,6 +561,34 @@ static int PUSH_DEPTH;
 static int *PUSH_SLOT;     // frame offset of slot i
 static int PUSH_CAP;
 
+// Functions that call setjmp-like functions return twice: the code between
+// the setjmp call and a longjmp must not overwrite operand slots that the
+// setjmp call site still reads after the second return. Such functions give
+// every push its own slot instead of reusing slots by depth.
+static bool RETURNS_TWICE;
+
+static void scan_returns_twice(Node *n) {
+  for (; n; n = n->next) {
+    if (n->kind == ND_FUNCALL && n->lhs && n->lhs->kind == ND_VAR && n->lhs->var->ty->kind == TY_FUNC &&
+        strstr(n->lhs->var->name, "setjmp"))
+      RETURNS_TWICE = true;
+    scan_returns_twice(n->lhs);
+    scan_returns_twice(n->rhs);
+    scan_returns_twice(n->cond);
+    scan_returns_twice(n->then);
+    scan_returns_twice(n->els);
+    scan_returns_twice(n->init);
+    scan_returns_twice(n->inc);
+    scan_returns_twice(n->body);
+    scan_returns_twice(n->args);
+    scan_returns_twice(n->asm_outputs);
+    scan_returns_twice(n->asm_inputs);
+    scan_returns_twice(n->cas_addr);
+    scan_returns_twice(n->cas_old);
+    scan_returns_twice(n->cas_new);
+  }
+}
+
 static int push_slot(int depth) {
   if (depth >= PUSH_CAP) {
     int newcap = PUSH_CAP ? PUSH_CAP * 2 : 64;
@@ -571,7 +599,7 @@ static int push_slot(int depth) {
       PUSH_SLOT[i] = 0;
     PUSH_CAP = newcap;
   }
-  if (PUSH_SLOT[depth] == 0)
+  if (RETURNS_TWICE || PUSH_SLOT[depth] == 0)
     PUSH_SLOT[depth] = alloc_frame(16, 16);
   return PUSH_SLOT[depth];
 }
@@ -1777,9 +1805,35 @@ static void gen_return(Node *node) {
   b_label(CUR_RET_LABEL);
 }
 
+// Functions with VLAs or alloca() move sp at run time. Each block and loop
+// records sp on entry (when the function uses such storage) and puts it back
+// on exit, so storage declared in a scope is released when the scope ends.
+static bool uses_dynamic_stack(void) {
+  return CUR_FN && CUR_FN->alloca_bottom;
+}
+
+static int save_sp(void) {
+  int slot = alloc_frame(8, 8);
+  E(a64_addsub_imm(true, false, false, 9, SP, 0, false));   // mov x9, sp
+  st_gp(8, 9, FP, slot);
+  return slot;
+}
+
+static void restore_sp(int slot) {
+  ld_gp(8, false, 9, FP, slot);
+  E(a64_addsub_imm(true, false, false, SP, 9, 0, false));   // mov sp, x9
+}
+
 static void gen_stmt(Node *node) {
   switch (node->kind) {
   case ND_BLOCK:
+    if (uses_dynamic_stack()) {
+      int slot = save_sp();
+      for (Node *n = node->body; n; n = n->next)
+        gen_stmt(n);
+      restore_sp(slot);
+      return;
+    }
     for (Node *n = node->body; n; n = n->next)
       gen_stmt(n);
     return;
@@ -1814,6 +1868,7 @@ static void gen_stmt(Node *node) {
     char *cont = node->cont_label ? node->cont_label : new_label_name("for.cont");
     if (node->init)
       gen_stmt(node->init);
+    int sp_slot = uses_dynamic_stack() ? save_sp() : 0;
     define_label(begin);
     if (node->cond) {
       gen_expr(node->cond);
@@ -1822,28 +1877,38 @@ static void gen_stmt(Node *node) {
     }
     gen_stmt(node->then);
     define_label(cont);
+    if (sp_slot)
+      restore_sp(sp_slot);
     if (node->inc)
       gen_stmt(node->inc);
     b_label(begin);
     define_label(brk);
+    if (sp_slot)
+      restore_sp(sp_slot);
     return;
   }
   case ND_DO: {
     char *begin = new_label_name("do.begin");
     char *brk = node->brk_label ? node->brk_label : new_label_name("do.end");
     char *cont = node->cont_label ? node->cont_label : new_label_name("do.cont");
+    int sp_slot = uses_dynamic_stack() ? save_sp() : 0;
     define_label(begin);
     gen_stmt(node->then);
     define_label(cont);
+    if (sp_slot)
+      restore_sp(sp_slot);
     gen_expr(node->cond);
     test_nonzero(node->cond->ty);
     bcond_label(CC_NE, begin);
     define_label(brk);
+    if (sp_slot)
+      restore_sp(sp_slot);
     return;
   }
   case ND_SWITCH: {
     char *brk = node->brk_label ? node->brk_label : new_label_name("sw.end");
     bool uns = node->cond->ty->is_unsigned;
+    int sp_slot = uses_dynamic_stack() ? save_sp() : 0;
     gen_expr(node->cond);
     for (Node *c = node->case_next; c; c = c->case_next) {
       char *lbl = case_label(c);
@@ -1868,6 +1933,8 @@ static void gen_stmt(Node *node) {
       b_label(brk);
     gen_stmt(node->then);
     define_label(brk);
+    if (sp_slot)
+      restore_sp(sp_slot);
     return;
   }
   case ND_CASE:
@@ -1900,6 +1967,25 @@ static void gen_stmt(Node *node) {
 // 7. Calls, prologue and epilogue, variadic functions
 //
 
+// Type of an argument after array/function decay (arguments in the variadic
+// part of a call are not converted by the parser, so decay them here).
+// Only the class of a decayed argument matters (an 8-byte pointer), so one
+// shared pointer-shaped Type serves all of them.
+static Type DECAYED_PTR;
+
+static Type *arg_type(Node *a) {
+  if (a->ty->kind == TY_ARRAY || a->ty->kind == TY_FUNC) {
+    if (DECAYED_PTR.kind != TY_PTR) {
+      DECAYED_PTR.kind = TY_PTR;
+      DECAYED_PTR.size = 8;
+      DECAYED_PTR.align = 8;
+      DECAYED_PTR.is_unsigned = true;
+    }
+    return &DECAYED_PTR;
+  }
+  return a->ty;
+}
+
 static void gen_funcall(Node *node) {
   int nargs = 0;
   for (Node *a = node->args; a; a = a->next)
@@ -1908,7 +1994,7 @@ static void gen_funcall(Node *node) {
   ArgState st = {0, 0, 0};
   int i = 0;
   for (Node *a = node->args; a; a = a->next, i++)
-    classify_arg(a->ty, &st, &locs[i]);
+    classify_arg(arg_type(a), &st, &locs[i]);
   int64_t S = align_to(st.nsaa, 16);
 
   Obj *direct = (node->lhs->kind == ND_VAR && node->lhs->var->is_function) ? node->lhs->var : NULL;
@@ -1935,7 +2021,7 @@ static void gen_funcall(Node *node) {
   int argbase = PUSH_DEPTH;
   i = 0;
   for (Node *a = node->args; a; a = a->next, i++) {
-    Type *t = a->ty;
+    Type *t = arg_type(a);
     gen_expr(a);
     if (is_agg(t)) {
       if (locs[i].byref) {
@@ -1965,9 +2051,9 @@ static void gen_funcall(Node *node) {
     if (L->kind != LOC_STACK)
       continue;
     int slot = PUSH_SLOT[argbase + i];
-    if (is_agg(a->ty) && !L->byref) {
+    if (is_agg(arg_type(a)) && !L->byref) {
       ld_gp(8, false, 9, FP, slot);
-      copy_bytes(SP, L->stack_off, 9, 0, a->ty->size);
+      copy_bytes(SP, L->stack_off, 9, 0, arg_type(a)->size);
     } else {
       copy_bytes(SP, L->stack_off, FP, slot, L->stack_size);
     }
@@ -1979,10 +2065,10 @@ static void gen_funcall(Node *node) {
     ArgLoc *L = &locs[i];
     int slot = PUSH_SLOT[argbase + i];
     if (L->kind == LOC_GP) {
-      if (is_agg(a->ty) && !L->byref) {
+      if (is_agg(arg_type(a)) && !L->byref) {
         ld_gp(8, false, 9, FP, slot);
         for (int w = 0; w < L->nregs; w++)
-          gather_bytes(L->reg + w, 9, 8 * w, MIN(8, a->ty->size - 8 * w));
+          gather_bytes(L->reg + w, 9, 8 * w, MIN(8, arg_type(a)->size - 8 * w));
       } else {
         ld_gp(8, false, L->reg, FP, slot);
       }
@@ -1990,7 +2076,7 @@ static void gen_funcall(Node *node) {
       if (L->hfa) {
         Leaf lv[4];
         int nl = 0;
-        leaves_of(a->ty, 0, lv, &nl);
+        leaves_of(arg_type(a), 0, lv, &nl);
         ld_gp(8, false, 9, FP, slot);
         for (int j = 0; j < nl; j++)
           ld_fp(lv[j].size, L->reg + j, 9, lv[j].off);
@@ -2224,6 +2310,9 @@ static void gen_function(Obj *fn) {
   VA_SAVE = 0;
   VA_NGP = VA_NFP = 0;
   VA_STACK = 0;
+  RETURNS_TWICE = false;
+  if (fn->body)
+    scan_returns_twice(fn->body);
   CUR_RET_LABEL = new_label_name("ret");
 
   ObjSection *sec = fn->section ? obj_section(OUT, fn->section, SEC_PROGBITS, SECF_ALLOC | SECF_EXEC, 16)
@@ -2418,7 +2507,7 @@ static void gen_overflow(Node *node) {
   }
   st_gp(T->size, 5, 4, 0);
   E(a64_addsub_imm(true, true, true, XZR, 9, 0, false));   // cmp x9, #0
-  E(a64_cset(true, 0, CC_EQ));                              // result: no overflow
+  E(a64_cset(true, 0, CC_NE));                              // result: overflow (x9 != 0)
 }
 
 // __builtin_* that compute on lhs; result in x0 or w0.

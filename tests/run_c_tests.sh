@@ -17,6 +17,7 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 SRC="$ROOT/tests/c"
 OUT_BASE="${OUT_BASE:-$ROOT/tests/out}"
 ANDOC=${ANDOC:-$ROOT/andoc}
+export ANDOC_RESOURCE_DIR=${ANDOC_RESOURCE_DIR:-$ROOT}
 
 arch_req=all
 self_check=0

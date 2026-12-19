@@ -841,6 +841,37 @@ static bool is_const_node(Node *n);
 static Obj *declare_global(Token *name_tok, Type *ty, Attr *attr, bool is_def);
 static Obj *find_global_obj(char *name);
 
+// True if a `__attribute__((packed))` follows the struct body whose first
+// member token is tok (the body's '{' has been consumed).
+static bool trailing_packed_attr(Token *tok) {
+  int depth = 1;
+  Token *t = tok;
+  for (; t->kind != TK_EOF; t = t->next) {
+    if (equal(t, "{"))
+      depth++;
+    else if (equal(t, "}") && --depth == 0) {
+      t = t->next;
+      break;
+    }
+  }
+  while (equal(t, "__attribute__") || equal(t, "__attribute")) {
+    t = skip(t->next, "(");
+    t = t->next;  // the inner '('; the loop below scans its contents
+    int pd = 1;
+    while (t->kind != TK_EOF && pd > 0) {
+      if (equal(t, "("))
+        pd++;
+      else if (equal(t, ")"))
+        pd--;
+      else if (t->kind == TK_IDENT && attr_is(t, "packed"))
+        return true;
+      t = t->next;
+    }
+    t = skip(t, ")");  // the outer ')' of __attribute__(( ))
+  }
+  return false;
+}
+
 static Type *struct_decl(Token **rest, Token *tok, bool is_union) {
   Attr attr;
   init_attr(&attr);
@@ -900,7 +931,9 @@ static Type *struct_decl(Token **rest, Token *tok, bool is_union) {
   int64_t union_bytes = 0;    // union: largest member size
   int64_t struct_align = 1;
   bool is_flex = false;
-  bool packed = attr.is_packed;
+  // GCC/Clang accept __attribute__((packed)) after the closing brace, but the
+  // layout below needs it, so look for it before laying out the members.
+  bool packed = attr.is_packed || trailing_packed_attr(tok);
 
   while (!equal(tok, "}")) {
     if (tok->kind == TK_EOF)
@@ -999,7 +1032,7 @@ static Type *struct_decl(Token **rest, Token *tok, bool is_union) {
         if (width == 0) {
           if (!is_union)
             bits = align_to(bits, unit);
-          continue;   // zero-width bit-fields have no member
+          goto next_declarator;   // zero-width bit-fields have no member
         }
         m->is_bitfield = true;
         m->bit_width = (int)width;
@@ -1035,6 +1068,7 @@ static Type *struct_decl(Token **rest, Token *tok, bool is_union) {
       }
       cur = cur->next = m;
 
+    next_declarator:
       if (equal(tok, ",")) {
         tok = tok->next;
         continue;
@@ -1569,6 +1603,13 @@ static int64_t eval_rel(Node *node, char ***label) {
   case ND_COMMA:
     eval_rel(node->lhs, NULL);
     return eval_rel(node->rhs, label);
+  case ND_LABEL_VAL:
+    // &&label in a static initializer: the label's name is only known once
+    // the function is finished (resolve_gotos fills node->unique_label).
+    if (!label)
+      error_tok(node->tok, "expression is not a compile-time constant");
+    *label = &node->unique_label;
+    return 0;
   default:
     error_tok(node->tok, "expression is not a compile-time constant");
   }
@@ -2546,29 +2587,52 @@ static Node *mul_expr(Token **rest, Token *tok) {
   }
 }
 
+// Parse a type name. Any run-time size computations that its VLA dimensions
+// need are returned in *pre (not left pending for the enclosing declaration).
+static Type *type_name_with_size(Token **rest, Token *tok, Node **pre) {
+  Node *saved = vla_pending;
+  vla_pending = NULL;
+  Type *ty = type_name(rest, tok);
+  *pre = vla_pending;
+  vla_pending = saved;
+  return ty;
+}
+
+static Node *cast_to_type(Token **rest, Token *tok, Type *ty, Token *start);
+
 static Node *cast_expr(Token **rest, Token *tok) {
   if (equal(tok, "(") && is_typename(tok->next)) {
     Token *start = tok;
-    Type *ty = type_name(&tok, tok->next);
+    Node *pre = NULL;
+    Type *ty = type_name_with_size(&tok, tok->next, &pre);
     tok = skip(tok, ")");
     if (equal(tok, "{")) {
+      if (pre)
+        error_tok(start, "variably modified type in compound literal is not supported");
       Node *lit = compound_literal(&tok, tok, ty, start);
       return postfix_rest(rest, tok, lit);
     }
-    Node *e = cast_expr(rest, tok);
-    add_type(e);
-    if (ty->kind == TY_VOID)
-      return new_cast(e, ty_void);
-    if (is_struct_or_union(ty)) {
-      if (!is_compatible(e->ty, ty))
-        error_tok(start, "invalid cast to a struct type");
-      return e;
-    }
-    if (ty->kind == TY_ARRAY || ty->kind == TY_FUNC)
-      error_tok(start, "invalid cast to an array or function type");
-    return new_cast(e, ty);
+    if (pre)
+      return new_comma(pre, cast_to_type(rest, tok, ty, start), start);
+    return cast_to_type(rest, tok, ty, start);
   }
   return unary(rest, tok);
+}
+
+// The operand and conversion of a cast to ty (the type name is already parsed).
+static Node *cast_to_type(Token **rest, Token *tok, Type *ty, Token *start) {
+  Node *e = cast_expr(rest, tok);
+  add_type(e);
+  if (ty->kind == TY_VOID)
+    return new_cast(e, ty_void);
+  if (is_struct_or_union(ty)) {
+    if (!is_compatible(e->ty, ty))
+      error_tok(start, "invalid cast to a struct type");
+    return e;
+  }
+  if (ty->kind == TY_ARRAY || ty->kind == TY_FUNC)
+    error_tok(start, "invalid cast to an array or function type");
+  return new_cast(e, ty);
 }
 
 static Node *new_sizeof_node(Type *ty, Token *tok) {
@@ -2623,9 +2687,10 @@ static Node *unary(Token **rest, Token *tok) {
   if (equal(tok, "sizeof")) {
     if (equal(tok->next, "(") && is_typename(tok->next->next)) {
       Token *t = tok->next->next;
-      Type *ty = type_name(&t, t);
+      Node *pre = NULL;
+      Type *ty = type_name_with_size(&t, t, &pre);
       *rest = skip(t, ")");
-      return new_sizeof_node(ty, tok);
+      return new_comma(pre, new_sizeof_node(ty, tok), tok);
     }
     Node *e = unary(rest, tok->next);
     add_type(e);
@@ -2813,7 +2878,8 @@ static Node *generic_selection(Token **rest, Token *tok) {
   tok = skip(tok->next, "(");
   Node *ctrl = assign(&tok, tok);
   add_type(ctrl);
-  Type *ct = decay_type(ctrl->ty);
+  // Lvalue conversion: arrays and functions decay, qualifiers are dropped (C11 6.5.1.1p2).
+  Type *ct = unqualified(decay_type(ctrl->ty));
   Node *sel = NULL, *def = NULL;
   while (equal(tok, ",")) {
     tok = tok->next;
@@ -2825,7 +2891,9 @@ static Node *generic_selection(Token **rest, Token *tok) {
       Type *t = type_name(&tok, tok);
       tok = skip(tok, ":");
       Node *e = assign(&tok, tok);
-      if (!sel && is_compatible(t, ct))
+      // The controlling type is unqualified after lvalue conversion, so an
+      // association type with top-level qualifiers never matches it.
+      if (!sel && !t->is_const && !t->is_volatile && !t->is_atomic && is_compatible(t, ct))
         sel = e;
     }
   }
@@ -3099,18 +3167,35 @@ static Type *unqual_pointee(Node *p, Token *tok) {
   return unqualified(base);
 }
 
+// Operation of an RMW builtin. Match the operation word right after the
+// prefix so that "__sync_fetch_and_xor" is XOR, not AND.
 static AtomicOp atomic_rmw_op(char *name) {
-  if (strstr(name, "add"))
+  char *s = name;
+  if (startswith(s, "__sync_fetch_and_"))
+    s += 17;
+  else if (startswith(s, "__atomic_fetch_"))
+    s += 15;
+  else if (startswith(s, "__c11_atomic_fetch_"))
+    s += 19;
+  else if (startswith(s, "__sync_"))       // __sync_OP_and_fetch
+    s += 7;
+  else if (startswith(s, "__c11_atomic_"))
+    s += 13;
+  else if (startswith(s, "__atomic_"))     // __atomic_OP_fetch
+    s += 9;
+  if (startswith(s, "add"))
     return AT_ADD;
-  if (strstr(name, "sub"))
+  if (startswith(s, "sub"))
     return AT_SUB;
-  if (strstr(name, "nand"))
+  if (startswith(s, "nand"))
     return AT_NAND;
-  if (strstr(name, "and"))
+  if (startswith(s, "and"))
     return AT_AND;
-  if (strstr(name, "xor"))
+  if (startswith(s, "xor"))
     return AT_XOR;
-  return AT_OR;
+  if (startswith(s, "or"))
+    return AT_OR;
+  unreachable();
 }
 
 static Node *atomic_node(NodeKind k, Node *lhs, Node *rhs, Token *tok, Type *ty) {
@@ -3623,7 +3708,10 @@ static Node *declaration(Token **rest, Token *tok) {
     if (va.is_typedef) {
       VarScope *vs = push_var(scope, name->loc, name->len);
       vs->type_def = ty;
-      vla_pending = NULL;
+      // A typedef of a VLA computes its size where the typedef is declared.
+      Node *pre = flush_vla_pending(name);
+      if (pre)
+        append_node(&cur->next, pre), cur = cur->next;
     } else if (ty->kind == TY_FUNC) {
       vla_pending = NULL;
       Obj *fn = declare_global(name, ty, &va, false);
@@ -3892,7 +3980,10 @@ static Node *stmt(Token **rest, Token *tok) {
   if (tok->kind == TK_IDENT && equal(tok->next, ":")) {
     Node *n = new_node(ND_LABEL, tok);
     n->label = tok_name(tok);
-    n->unique_label = new_label();
+    // Symbol name for this label; also the name used by &&label relocations
+    // in static initializers, so backends define it as a local symbol here.
+    n->unique_label = format(".L%s.label.%s.%d", cur_fn ? cur_fn->name : "",
+                             n->label, unique_counter++);
     if (hashmap_get(&cur_labels, n->label))
       error_tok(tok, "duplicate label '%s'", n->label);
     hashmap_put(&cur_labels, n->label, n);
