@@ -161,7 +161,10 @@ typedef enum {
   //   count < lane width), IR_FADD, IR_FSUB, IR_FMUL, IR_FDIV (F32/F64
   //   lanes), IR_SITOF (lane F32 from I32 lanes, or F64 from I64 lanes; a
   //   only, b is IRO_NONE; SSE2 has no I64 -> F64 form, so the x86 emitter
-  //   accepts only F32). a and b are V128 vregs except for the shift count.
+  //   accepts only F32), IR_SEXT / IR_ZEXT (lane I64: the I32 lanes 2*imm
+  //   and 2*imm+1 of a, i.e. Inst.imm 0 the low half and 1 the high half,
+  //   sign- or zero-extended to two I64 lanes; a only, b is IRO_NONE).
+  //   a and b are V128 vregs except for the shift count.
   // - IR_VEXTRACT: dst (scalar of the lane type) = lane Inst.imm of a.
   // Vectors never cross calls in a register: ir_regalloc spills a V128 that
   // is live across a call (AAPCS64 only preserves the low 64 bits of v8-v15,
@@ -355,8 +358,8 @@ IrFunc *ir_build(Obj *fn, const char **why);
 
 // ir_opt.c. level is the -O level (1, 2, 3, or 's'==2).
 void ir_optimize(IrFunc *f, int level);
-// Scalar cleanup only (propagation, folding, CFG, DCE, LICM; no IV steps,
-// loop rotation or vectorization): run on a callee before it is offered for
+// Scalar cleanup only (propagation, folding, CFG, DCE, LICM and, at level
+// >= 2, load forwarding; no IV steps, loop rotation or vectorization): run on a callee before it is offered for
 // inlining, so its size is measured on cleaned-up IR (see ir_compile_module).
 void ir_optimize_early(IrFunc *f, int level);
 
@@ -378,8 +381,8 @@ bool ir_vectorize_outer(IrFunc *f, int level);
 
 // ir_inline.c. Module-level transformations run before ir_optimize.
 // ir_inline replaces calls in f whose callee has IR (lookup returns the
-// callee's IrFunc as built, never modified by the inliner; NULL when it has
-// none) with a copy of the callee's body, by the inliner's own size and
+// callee's IrFunc after its own tail recursion, inlining and early cleanup,
+// which the inliner only reads; NULL when it has none) with a copy of the callee's body, by the inliner's own size and
 // depth heuristics; it must not inline a function into itself more than its
 // recursion limit and must leave f verifying. ir_tail_recursion turns
 // self-recursive calls in tail position (and `return self(...) op x` for

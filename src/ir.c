@@ -403,6 +403,8 @@ static bool vec_vop_ok(IrOp vop, IrType lane) {
     return fp;
   case IR_SITOF:
     return fp;
+  case IR_SEXT: case IR_ZEXT:
+    return lane == IRT_I64;
   default:
     return false;
   }
@@ -437,6 +439,9 @@ static void check_vector(IrFunc *f, IrBlock *b, int k, IrInst *in) {
     } else if (in->vop == IR_SITOF) {
       if (in->b.kind != IRO_NONE)
         vfail(b, k, "vector int-to-float conversion takes one operand");
+    } else if (in->vop == IR_SEXT || in->vop == IR_ZEXT) {
+      if (in->b.kind != IRO_NONE || (in->imm != 0 && in->imm != 1))
+        vfail(b, k, "vector extension takes one operand and a half (imm 0 or 1)");
     } else {
       check_operand(b, k, &in->b, IRT_V128, false);
     }

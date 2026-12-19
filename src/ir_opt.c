@@ -1,7 +1,7 @@
 // ir_opt.c - IR optimizations (see ir.h).
 //
 // ir_optimize runs rounds of the passes below until nothing changes (at most
-// OPT_MAX_ROUNDS):
+// OPT_MAX_ROUNDS, plus one round per IV step):
 //
 //   1. remove unreachable blocks, thread jumps through jump-only blocks,
 //      merge a block into its only predecessor              (simplify_cfg)
@@ -11,10 +11,14 @@
 //      redundant extension removal, constant branch folding and compare /
 //      branch fusion                                        (walk_block)
 //   3. dead code elimination by global liveness             (dce)
-//   4. (level >= 2) loop-invariant code motion, then induction-variable
-//      strength reduction of affine i64 indexes into pointer IVs (iv_step)
-//   5. once, at the end: loop rotation, so each iteration has one
-//      conditional branch and no unconditional jump         (loop_rotate)
+//   4. loop-invariant code motion                           (licm_step)
+//   5. (level >= 2) redundant-load elimination and store-to-load forwarding
+//      (mem_opt), and induction-variable strength reduction of affine i64
+//      indexes into pointer IVs, one step per round          (iv_step)
+//   6. once, before the rounds: division by constants (lower_const_divs);
+//      once, at the end: loop rotation, so each iteration has one
+//      conditional branch and no unconditional jump         (loop_rotate),
+//      then the loop vectorizer (ir_vec.c)
 //
 // Why this is valid without SSA. A fact is one definition site whose result
 // is a known function of a source at a later point:
@@ -42,10 +46,11 @@
 // rewrite keeps the value of the instruction's result unchanged, so the fact
 // bits computed before the walk remain true after it.
 //
-// Memory is never reordered or removed: loads and stores keep their order and
-// their volatile flag, calls, copies and zeroing are never touched, and dead
-// code elimination only removes side-effect-free value computations and
-// non-volatile loads whose results are not live.
+// Memory is never reordered: loads and stores keep their order and their
+// volatile flag, and calls, copies and zeroing are never touched. Loads are
+// removed only by dead code elimination (non-volatile loads whose results are
+// not live) and by mem_opt (a non-volatile load whose value is already in a
+// vreg on every path; see its section); stores are never removed.
 //
 // Indexed addresses (form_indexed below) and loop-invariant code motion
 // (licm_step) are described at their definitions.
@@ -1789,9 +1794,8 @@ static bool licm_step(IrFunc *f) {
 // 1994): signed for |d| >= 2 (Figure 5.2), unsigned for d >= 3 that is not a
 // power of two, in the add form (Figure 4.1). Powers of two are already
 // shifts for UDIV (simplify_int_bin). The results are exact for every
-// dividend, with C's truncation toward zero. The lowering is gated: the
-// emitters do not implement the high multiplies yet, so lower_const_div stays
-// false until they do.
+// dividend, with C's truncation toward zero. Both emitters implement the high
+// multiplies; lower_const_div is a switch for bisecting.
 //
 // Signed, width N, |d| >= 2, l = ceil(log2 |d|), m' = 1 + floor(2^(N+l-1) / |d|)
 // reduced to a signed N-bit value (m' = m - 2^N), s = l - 1:
@@ -3111,7 +3115,18 @@ static void mem_set_unary(MemOpt *m, IrInst *in, IrOp op, IrType from, int bits,
 }
 
 // Replaces load `in` by the value of available fact mf, when they match.
+static bool mem_forward_1(MemOpt *m, IrInst *in, MemFact *mf);
 static bool mem_forward(MemOpt *m, IrInst *in, MemFact *mf) {
+  if (!mem_forward_1(m, in, mf))
+    return false;
+  // The instruction is no load any more: drop its memory fields.
+  memset(&in->addr, 0, sizeof(in->addr));
+  in->mem_size = 0;
+  in->mem_signed = false;
+  return true;
+}
+
+static bool mem_forward_1(MemOpt *m, IrInst *in, MemFact *mf) {
   IrType t = in->type;
   int n = in->mem_size;
   int full = irt_size(t);
@@ -3307,7 +3322,7 @@ void ir_optimize(IrFunc *f, int level) {
   // iteration). Nothing after this relies on the natural loops.
   loop_rotate(f);
   // Loop vectorizer (ir_vec.c): after rotation, so each innermost loop is one
-  // block. Does nothing unless ANDOC_IR_VEC is set.
+  // block. ANDOC_IR_VEC=0 turns it off.
   if (level >= 2)
     ir_vectorize(f, level);
 }

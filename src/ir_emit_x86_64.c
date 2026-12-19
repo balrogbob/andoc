@@ -2024,6 +2024,21 @@ static void emit_vbin(IrInst *in) {
     put_vec(v, x);
     return;
   }
+  if (in->vop == IR_SEXT || in->vop == IR_ZEXT) {
+    // Two I32 lanes (low or high half) to I64 lanes: interleave with their
+    // sign masks (psrad 31) or with zero (punpckldq / punpckhdq).
+    int x = pick_xmm(v, NULL);
+    mov_vec(rm_reg(x), vrm(in->a.vreg), XMM_SCRATCH);
+    if (in->vop == IR_SEXT) {
+      enc_sse(code, 0, false, 0x28, VS1, rm_reg(x));        // movaps xmm1, x
+      enc_sse_ib(code, PFX_66, 0x72, 4, rm_reg(VS1), 31);   // psrad xmm1, 31
+    } else {
+      vop_rr(PFX_66, 0xEF, VS1, VS1);                       // pxor xmm1, xmm1
+    }
+    vop_rr(PFX_66, in->imm ? 0x6A : 0x62, x, VS1);          // punpckh/ldq x, xmm1
+    put_vec(v, x);
+    return;
+  }
   if (in->vop == IR_SHL || in->vop == IR_SHR || in->vop == IR_SAR) {
     // Immediate count, in place: group 0F 72 for dwords, 0F 73 for qwords.
     int x = pick_xmm(v, NULL);
