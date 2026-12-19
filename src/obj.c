@@ -15,6 +15,10 @@ ObjSection *obj_section(ObjFile *o, char *name, SecKind kind, uint64_t flags, ui
         o->secs[i]->align = align;
       return o->secs[i];
     }
+  return obj_section_new(o, name, kind, flags, align);
+}
+
+ObjSection *obj_section_new(ObjFile *o, char *name, SecKind kind, uint64_t flags, uint64_t align) {
   ObjSection *s = xcalloc(1, sizeof(ObjSection));
   s->name = name;
   s->kind = kind;

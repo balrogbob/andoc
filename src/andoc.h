@@ -686,6 +686,8 @@ struct ObjSection {
   int nrelocs, cap_relocs;
   int index;         // assigned by elf_write / linker
   void *link_data;   // linker scratch
+  char *comdat_sig;  // COMDAT group signature (sections of one group share it), or NULL
+  uint32_t sh_type;  // original ELF sh_type when read from a file (0 = derive from kind)
 };
 
 typedef enum { SB_LOCAL, SB_GLOBAL, SB_WEAK } SymBind;
@@ -717,6 +719,9 @@ typedef struct {
 ObjFile *obj_new(int machine, char *name);
 // Returns the section with this name, creating it with the given kind/flags/align.
 ObjSection *obj_section(ObjFile *o, char *name, SecKind kind, uint64_t flags, uint64_t align);
+// Always create a new section, even if one with this name exists (object
+// files read from disk may repeat section names).
+ObjSection *obj_section_new(ObjFile *o, char *name, SecKind kind, uint64_t flags, uint64_t align);
 // Get or create a non-local symbol by name (created as undefined global NOTYPE).
 ObjSymbol *obj_symbol(ObjFile *o, char *name);
 // Create a local symbol (never merged by name).
