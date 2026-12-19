@@ -2060,6 +2060,72 @@ static void put_bits(char *buf, int64_t pos, int64_t width, uint64_t val) {
   }
 }
 
+// The target's in-memory bytes of the long double v (from the host's own
+// long double format, without libm: frexpl/ldexpl are not in older Bionic).
+// Host formats: binary128 (aarch64, Android), x87 80-bit (x86_64), or
+// binary64 (hosts where long double is double).
+static void ldouble_target_bytes(long double v, uint8_t out[16]) {
+  // Decompose into sign, unbiased exponent class and a 113-bit significand
+  // (hi:lo, fraction bits only, 112 bits), in binary128 terms.
+  uint64_t sign, bexp, fhi, flo;   // bexp: binary128 biased exponent
+  if (LDBL_MANT_DIG == 113) {
+    uint64_t w[2];
+    memcpy(w, &v, 16);
+    sign = w[1] >> 63;
+    bexp = (w[1] >> 48) & 0x7fff;
+    fhi = w[1] & 0xffffffffffffULL;
+    flo = w[0];
+  } else if (LDBL_MANT_DIG == 64) {
+    uint64_t mant = 0;
+    uint16_t se = 0;
+    memcpy(&mant, &v, 8);
+    memcpy(&se, (char *)&v + 8, 2);
+    sign = se >> 15;
+    bexp = se & 0x7fff;
+    uint64_t frac = mant & 0x7fffffffffffffffULL;
+    // x87 and binary128 share the bias and minimum exponent, so denormals
+    // (exponent field 0, integer bit 0) map field for field.
+    fhi = frac >> 15;
+    flo = (frac & 0x7fff) << 49;
+  } else {
+    double d = (double)v;
+    uint64_t b;
+    memcpy(&b, &d, 8);
+    sign = b >> 63;
+    uint64_t e = (b >> 52) & 0x7ff, frac = b & 0xfffffffffffffULL;
+    if (e == 0x7ff)
+      bexp = 0x7fff;
+    else if (e == 0 && frac == 0)
+      bexp = 0;
+    else if (e == 0) {                 // binary64 denormal: normal in binary128
+      int sh = 0;
+      while (!(frac & (1ULL << 52))) { frac <<= 1; sh++; }
+      frac &= 0xfffffffffffffULL;
+      bexp = (uint64_t)(1 - 1023 + 16383 - sh);
+    } else
+      bexp = e - 1023 + 16383;
+    fhi = frac >> 4;
+    flo = (frac & 0xf) << 60;
+  }
+
+  if (target.long_double_is_quad) {
+    uint64_t hi = (sign << 63) | (bexp << 48) | fhi;
+    memcpy(out, &flo, 8);
+    memcpy(out + 8, &hi, 8);
+    return;
+  }
+  // x87 80-bit: explicit integer bit, 63 fraction bits (truncated).
+  uint64_t frac63 = (fhi << 15) | (flo >> 49);
+  uint64_t mant = frac63;
+  if (bexp != 0)
+    mant |= 1ULL << 63;
+  if (bexp == 0x7fff && (fhi | flo))
+    mant |= 1ULL << 62;                // keep NaNs NaN after truncation
+  uint16_t se = (uint16_t)((sign << 15) | bexp);
+  memcpy(out, &mant, 8);
+  memcpy(out + 8, &se, 2);
+}
+
 static void write_scalar(Node *expr, Type *ty, int64_t off) {
   if (is_flonum(ty)) {
     long double v = eval_fp(new_cast(expr, ty));
@@ -2072,26 +2138,7 @@ static void write_scalar(Node *expr, Type *ty, int64_t off) {
     } else {
       // long double: IEEE binary128 (Android, aarch64) or x87 80-bit (x86_64 Linux)
       uint8_t bytes[16] = {0};
-      if (v != 0) {
-        int exp;
-        long double m = frexpl(fabsl(v), &exp);   // m in [0.5, 1)
-        int sign = signbit(v) ? 1 : 0;
-        if (target.long_double_is_quad) {
-          long double f = 2 * m - 1;               // fraction in [0, 1)
-          uint64_t n = (uint64_t)ldexpl(f, 63);    // 63 fraction bits
-          uint64_t lo = n << 49;                   // fraction bits 63..0 of 112
-          uint64_t hi = n >> 15;                   // fraction bits 111..64
-          uint64_t biased = (uint64_t)(exp - 1 + 16383);
-          uint64_t h = ((uint64_t)sign << 63) | (biased << 48) | hi;
-          memcpy(bytes, &lo, 8);
-          memcpy(bytes + 8, &h, 8);
-        } else {
-          uint64_t mant = (uint64_t)ldexpl(m, 64);
-          uint16_t se = (uint16_t)((sign << 15) | (exp - 1 + 16383));
-          memcpy(bytes, &mant, 8);
-          memcpy(bytes + 8, &se, 2);
-        }
-      }
+      ldouble_target_bytes(v, bytes);
       memcpy(gbuf + off, bytes, 16);
     }
     return;
