@@ -110,19 +110,40 @@ typedef enum {
   // immediates, each with its IrType in IrOperand.type); Inst.nfixed is the
   // number of named parameters (== nargs unless the callee is variadic,
   // Inst.variadic). Result in dst when Inst.type is valid (has_dst).
-  // Only scalar arguments and results: aggregates never reach the IR.
+  //
+  // Aggregates (struct/union by value; long double never reaches the IR):
+  // - argument i with args[i].aggr != NULL: args[i] is an I64 vreg holding
+  //   the ADDRESS of the aggregate (args[i].type is IRT_I64); the emitter
+  //   copies it into registers / the stack area / a caller-made copy, as the
+  //   ABI classifies args[i].aggr, reading the memory at the call.
+  // - Inst.aggr != NULL: the call returns that aggregate; it has no dst, and
+  //   operand b (an I64 vreg) is the address the emitter writes the result
+  //   to (passed as the hidden result pointer when the ABI returns it in
+  //   memory: rdi on x86_64, x8 on aarch64). The region does not overlap any
+  //   argument's memory.
+  // A call reads and writes memory, so passes already keep these in order.
   IR_CALL,
 
-  // dst = the incoming argument number Inst.imm of the function (scalar,
-  // in ABI order counting only scalar params). Only in the entry block,
-  // before any other instruction except other IR_PARAMs.
+  // The incoming argument number Inst.imm of the function, counting every
+  // C parameter in order (scalars and aggregates; never the hidden result
+  // pointer). Only in the entry block, before any other instruction except
+  // other IR_PARAMs.
+  // - Scalar (Inst.aggr == NULL): dst = the argument.
+  // - Aggregate (Inst.aggr != NULL): no dst; the emitter stores the incoming
+  //   value into Inst.addr (always an IRA_SLOT address of a slot at least
+  //   aggr->size bytes, aligned for it). This is a store to that slot.
   IR_PARAM,
 
   // Terminators.
   IR_JMP,            // goto target[0]
   IR_BR,             // if (a != 0) goto target[0] else target[1]; a is I32/I64
   IR_CBR,            // if (a <cond> b) goto target[0] else target[1]
-  IR_RET,            // return a (if Inst.has_a) / return
+  IR_RET,            // return a (if Inst.has_a) / return. With Inst.aggr
+                     // != NULL, a is an I64 vreg holding the address of the
+                     // aggregate to return (a read of that memory); the
+                     // emitter loads it into the result registers or copies
+                     // it to the hidden result pointer (and returns that
+                     // pointer in rax on x86_64).
   IR_UNREACHABLE,    // __builtin_unreachable(); also after noreturn calls
   IR_TRAP,           // __builtin_trap(): executes a trap instruction (ud2 / brk).
                      // Unlike IR_UNREACHABLE it is reached at run time, so
@@ -147,6 +168,8 @@ typedef struct {
   int vreg;          // IRO_VREG
   int64_t imm;       // IRO_IMM (integers only; fp constants use IR_CONST)
   IrType type;       // the operand's type (for call arguments)
+  Type *aggr;        // call arguments only: non-NULL = aggregate passed by
+                     // value, the vreg holds its address (see IR_CALL)
 } IrOperand;
 
 // Address: base + index * scale + offset, where the index part is present
@@ -199,6 +222,8 @@ typedef struct IrInst {
   // terminators
   IrBlock *target[2];
   bool has_a;        // IR_RET with a value
+  Type *aggr;        // IR_CALL result / IR_PARAM / IR_RET: the aggregate
+                     // type, NULL for scalars (see those ops)
   Token *tok;        // for error messages; may be NULL
 } IrInst;
 
@@ -246,9 +271,13 @@ typedef struct {
   int nslots, cap_slots;
   IrType ret_type;
   bool has_ret;      // returns a scalar value
-  int nparams;       // scalar parameters (IR_PARAM indices 0..nparams-1)
+  Type *ret_aggr;    // non-NULL: returns this aggregate (has_ret is false)
+  int nparams;       // all C parameters (IR_PARAM indices 0..nparams-1)
   IrType *param_types;  // nparams entries; set by ir_build for EVERY parameter,
-                        // even ones whose IR_PARAM is later removed
+                        // even ones whose IR_PARAM is later removed;
+                        // IRT_I64 for an aggregate parameter
+  Type **param_aggr;    // nparams entries (or NULL when the function has no
+                        // aggregate parameter): the aggregate's type, else NULL
 } IrFunc;
 
 // --- Construction (ir.c) -------------------------------------------------

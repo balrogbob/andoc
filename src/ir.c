@@ -276,8 +276,19 @@ static void print_inst(IrFunc *f, IrInst *in, FILE *out) {
     fprintf(out, " ");
     print_addr(f, &in->addr, out);
     break;
-  case IR_COPY: case IR_ZERO: case IR_PARAM:
+  case IR_COPY: case IR_ZERO:
     fprintf(out, " #%lld", (long long)in->imm);
+    break;
+  case IR_PARAM:
+    fprintf(out, " #%lld", (long long)in->imm);
+    if (in->aggr) {
+      fprintf(out, " agg%d -> ", in->aggr->size);
+      print_addr(f, &in->addr, out);
+    }
+    break;
+  case IR_RET:
+    if (in->aggr)
+      fprintf(out, " agg%d", in->aggr->size);
     break;
   case IR_CALL:
     fprintf(out, " %s%s(", in->callee ? "@" : "*", in->callee ? in->callee->name : "");
@@ -286,9 +297,13 @@ static void print_inst(IrFunc *f, IrInst *in, FILE *out) {
         fprintf(out, ", ");
       if (i == in->nfixed && in->variadic)
         fprintf(out, "... ");
+      if (in->args[i].aggr)
+        fprintf(out, "agg%d ", in->args[i].aggr->size);
       print_operand(f, &in->args[i], out);
     }
     fprintf(out, ")");
+    if (in->aggr)
+      fprintf(out, " -> agg%d", in->aggr->size);
     break;
   default:
     break;
@@ -380,6 +395,16 @@ void ir_verify(IrFunc *f, const char *when) {
         vfail(b, k, "terminator in the middle of a block");
       if (in->op == IR_PARAM && (i != 0))
         vfail(b, k, "param outside the entry block");
+      if (in->aggr && in->has_dst)
+        vfail(b, k, "aggregate call/param defines a vreg");
+      if (in->op == IR_PARAM && in->aggr && in->addr.kind != IRA_SLOT)
+        vfail(b, k, "aggregate param must store to a slot");
+      if (in->op == IR_CALL && in->aggr) {
+        if (in->b.kind != IRO_VREG)
+          vfail(b, k, "aggregate call result needs an address vreg in b");
+        else
+          check_operand(b, k, &in->b, IRT_I64, false);
+      }
       if (in->has_dst) {
         check_vreg(b, k, in->dst);
         bool flag_op = in->op == IR_CMP || in->op == IR_ADDO || in->op == IR_SUBO ||
@@ -486,6 +511,8 @@ void ir_verify(IrFunc *f, const char *when) {
           check_operand(b, k, &in->a, IRT_I64, false);
         for (int j = 0; j < in->nargs; j++) {
           IrOperand *o = &in->args[j];
+          if (o->aggr && (o->kind != IRO_VREG || o->type != IRT_I64))
+            vfail(b, k, "aggregate call argument must be an i64 address vreg");
           if (o->kind == IRO_VREG) {
             check_vreg(b, k, o->vreg);
             if (f->vregs[o->vreg].type != o->type)
@@ -496,6 +523,14 @@ void ir_verify(IrFunc *f, const char *when) {
         }
         break;
       case IR_RET:
+        if (in->aggr != f->ret_aggr)
+          vfail(b, k, "aggregate return differs from the function's");
+        if (in->aggr) {
+          if (!in->has_a)
+            vfail(b, k, "aggregate return without an address");
+          check_operand(b, k, &in->a, IRT_I64, false);
+          break;
+        }
         if (in->has_a != f->has_ret)
           vfail(b, k, "return value presence differs from the function's");
         if (in->has_a)
@@ -627,6 +662,10 @@ IrFunc *ir_clone(IrFunc *src) {
   if (src->nparams) {
     f->param_types = calloc(src->nparams, sizeof(IrType));
     memcpy(f->param_types, src->param_types, sizeof(IrType) * src->nparams);
+    if (src->param_aggr) {
+      f->param_aggr = calloc(src->nparams, sizeof(Type *));
+      memcpy(f->param_aggr, src->param_aggr, sizeof(Type *) * src->nparams);
+    }
   }
   ir_compute_cfg(f);
   return f;
