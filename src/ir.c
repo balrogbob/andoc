@@ -766,10 +766,45 @@ IrFunc *ir_clone(IrFunc *src) {
 static HashMap built_ir;     // symbol name -> IrFunc* (as built)
 static HashMap handled;      // symbol name -> (void *)1
 
-static IrFunc *lookup_built(Obj *callee) {
+// Bottom-up inlining. A callee is offered to its callers with its own calls
+// already inlined and the result cleaned up (tail recursion, ir_inline,
+// ir_optimize_early), so its size is measured the way it will be copied, and
+// chains
+// of small helpers (Py_TYPE inside Py_IS_TYPE inside PyObject_TypeCheck ...)
+// are flattened whatever their depth, the way the depth limit alone cannot.
+// Memoized per function; a function whose inlining is in progress (a call
+// cycle) is offered as built.
+static HashMap inlined_ir;   // symbol name -> IrFunc* (as built, then inlined)
+static HashMap inlining;     // symbol name -> (void *)1 while in progress
+
+static IrFunc *inlined_of(Obj *fn);
+
+static IrFunc *lookup_inlined(Obj *callee) {
   if (!callee || !callee->is_function)
     return NULL;
-  return hashmap_get(&built_ir, callee->name);
+  if (!hashmap_get(&built_ir, callee->name))
+    return NULL;
+  return inlined_of(callee);
+}
+
+static IrFunc *inlined_of(Obj *fn) {
+  IrFunc *done = hashmap_get(&inlined_ir, fn->name);
+  if (done)
+    return done;
+  IrFunc *built = hashmap_get(&built_ir, fn->name);
+  if (hashmap_get(&inlining, fn->name))
+    return built;
+  hashmap_put(&inlining, fn->name, (void *)1);
+  IrFunc *f = ir_clone(built);
+  ir_tail_recursion(f, opt_level);
+  ir_verify(f, "after ir_tail_recursion");
+  ir_inline(f, lookup_inlined, opt_level);
+  ir_verify(f, "after ir_inline");
+  ir_optimize_early(f, opt_level);
+  ir_verify(f, "after ir_optimize_early");
+  hashmap_delete(&inlining, fn->name);
+  hashmap_put(&inlined_ir, fn->name, f);
+  return f;
 }
 
 bool ir_handled(Obj *fn) {
@@ -790,6 +825,8 @@ static void mark_kept(HashMap *kept, char *name) {
 void ir_compile_module(Obj *prog, ObjFile *out) {
   memset(&built_ir, 0, sizeof(built_ir));
   memset(&handled, 0, sizeof(handled));
+  memset(&inlined_ir, 0, sizeof(inlined_ir));
+  memset(&inlining, 0, sizeof(inlining));
   int n = 0;
   for (Obj *fn = prog; fn; fn = fn->next)
     n++;
@@ -818,11 +855,7 @@ void ir_compile_module(Obj *prog, ObjFile *out) {
   // 2. Module passes and optimization, on copies (the built IR stays
   //    pristine for inlining into later functions).
   for (int i = 0; i < nf; i++) {
-    IrFunc *f = ir_clone(irs[i]);
-    ir_tail_recursion(f, opt_level);
-    ir_verify(f, "after ir_tail_recursion");
-    ir_inline(f, lookup_built, opt_level);
-    ir_verify(f, "after ir_inline");
+    IrFunc *f = ir_clone(inlined_of(fns[i]));
     ir_optimize(f, opt_level);
     ir_verify(f, "after ir_optimize");
     irs[i] = f;

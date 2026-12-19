@@ -2754,6 +2754,15 @@ void ir_optimize(IrFunc *f, int level) {
     ir_vectorize(f, level);
 }
 
+void ir_optimize_early(IrFunc *f, int level) {
+  if (level < 1 || f->nblocks == 0)
+    return;
+  ir_opt_level = level;
+  iv_allowed = false;
+  opt_rounds(f);
+  iv_allowed = true;
+}
+
 static void opt_rounds(IrFunc *f) {
   Opt *o = calloc(1, sizeof(Opt));
   o->f = f;

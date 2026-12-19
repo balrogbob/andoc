@@ -355,6 +355,10 @@ IrFunc *ir_build(Obj *fn, const char **why);
 
 // ir_opt.c. level is the -O level (1, 2, 3, or 's'==2).
 void ir_optimize(IrFunc *f, int level);
+// Scalar cleanup only (propagation, folding, CFG, DCE, LICM; no IV steps,
+// loop rotation or vectorization): run on a callee before it is offered for
+// inlining, so its size is measured on cleaned-up IR (see ir_compile_module).
+void ir_optimize_early(IrFunc *f, int level);
 
 // ir_vec.c: loop vectorizer, called from ir_optimize (level >= 2). Turns
 // suitable loops into 128-bit vector loops (IR_V*) with a scalar remainder.

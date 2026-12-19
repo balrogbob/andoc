@@ -32,6 +32,11 @@ void ir_tail_recursion(IrFunc *f, int level) {
   (void)f;
   (void)level;
 }
+void ir_optimize_early(IrFunc *f, int level) {
+  (void)f;
+  (void)level;
+}
+
 void ir_optimize(IrFunc *f, int level) {
   (void)f;
   (void)level;

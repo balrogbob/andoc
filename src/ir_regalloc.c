@@ -320,8 +320,551 @@ static int cmp_order(const void *x, const void *y) {
   return a < b ? -1 : a > b;
 }
 
+// --- Webs: one vreg per connected group of definitions and uses ----------
+//
+// The IR is not SSA, and C code (Cython's above all) reuses one variable for
+// unrelated values: __pyx_t_1 holds a dozen different objects in a function.
+// Such a vreg has one long, fragmented live range and a low spill weight, so
+// it tends to be spilled even where each of its values is hot. Here every
+// vreg with more than one definition is split into webs: definitions that
+// reach a common use are merged (union-find over reaching definitions), and
+// each web gets its own vreg. Uses that no definition reaches (undefined
+// values) form a web of their own. The web of the first definition keeps the
+// original vreg; the others are renamed. Values of different webs never meet
+// at a use, so the meaning of the function is unchanged.
+static int uf_find(int *p, int x) {
+  while (p[x] != x) {
+    p[x] = p[p[x]];
+    x = p[x];
+  }
+  return x;
+}
+
+static void build_webs(IrFunc *f) {
+  int nv = f->nvregs, nb = f->nblocks;
+  int *ndef = calloc(nv, sizeof(int));
+  for (int b = 0; b < nb; b++)
+    for (int k = 0; k < f->blocks[b]->ninsts; k++) {
+      int d = ir_inst_def(&f->blocks[b]->insts[k]);
+      if (d >= 0)
+        ndef[d]++;
+    }
+  // Def sites of multi-def vregs: ids 0..m-1, then one "undefined" node per
+  // such vreg (m + index).
+  int m = 0;
+  int *first_def = malloc(sizeof(int) * nv), *ndefs_v = calloc(nv, sizeof(int));
+  int *undef_node = malloc(sizeof(int) * nv);
+  for (int v = 0; v < nv; v++) {
+    first_def[v] = -1;
+    undef_node[v] = -1;
+    if (ndef[v] > 1) {
+      first_def[v] = m;
+      m += ndef[v];
+    }
+  }
+  if (m == 0 || m > 200000) {
+    free(ndef);
+    free(first_def);
+    free(ndefs_v);
+    free(undef_node);
+    return;
+  }
+  int nnodes = m;
+  for (int v = 0; v < nv; v++)
+    if (ndef[v] > 1)
+      undef_node[v] = nnodes++;
+  int *site_v = malloc(sizeof(int) * m);
+  // Assign ids in layout order.
+  int **site_of = malloc(sizeof(int *) * nb);   // per block, per inst: def id or -1
+  for (int b = 0; b < nb; b++) {
+    IrBlock *bl = f->blocks[b];
+    site_of[b] = malloc(sizeof(int) * (bl->ninsts + 1));
+    for (int k = 0; k < bl->ninsts; k++) {
+      int d = ir_inst_def(&bl->insts[k]);
+      if (d >= 0 && ndef[d] > 1) {
+        int id = first_def[d] + ndefs_v[d]++;
+        site_of[b][k] = id;
+        site_v[id] = d;
+      } else {
+        site_of[b][k] = -1;
+      }
+    }
+  }
+  // Reaching definitions (bitsets over def ids).
+  size_t W = (size_t)(m + 63) / 64;
+  uint64_t *gen = calloc((size_t)nb * W + 1, sizeof(uint64_t));
+  uint64_t *kill = calloc((size_t)nb * W + 1, sizeof(uint64_t));
+  uint64_t *rin = calloc((size_t)nb * W + 1, sizeof(uint64_t));
+  uint64_t *rout = calloc((size_t)nb * W + 1, sizeof(uint64_t));
+  int *lastdef = malloc(sizeof(int) * nv);
+  for (int v = 0; v < nv; v++)
+    lastdef[v] = -1;
+  for (int b = 0; b < nb; b++) {
+    IrBlock *bl = f->blocks[b];
+    uint64_t *g = gen + (size_t)b * W, *kl = kill + (size_t)b * W;
+    for (int k = 0; k < bl->ninsts; k++) {
+      int id = site_of[b][k];
+      if (id < 0)
+        continue;
+      int v = site_v[id];
+      for (int j = 0; j < ndef[v]; j++)
+        bit_set(kl, first_def[v] + j);
+      lastdef[v] = id;
+    }
+    for (int k = 0; k < bl->ninsts; k++) {
+      int id = site_of[b][k];
+      if (id >= 0 && lastdef[site_v[id]] == id) {
+        bit_set(g, id);
+        lastdef[site_v[id]] = -1;
+      }
+    }
+  }
+  for (bool ch = true; ch;) {
+    ch = false;
+    for (int b = 0; b < nb; b++) {
+      IrBlock *bl = f->blocks[b];
+      uint64_t *in = rin + (size_t)b * W, *out = rout + (size_t)b * W;
+      for (size_t w = 0; w < W; w++) {
+        uint64_t x = 0;
+        for (int p = 0; p < bl->npreds; p++)
+          x |= rout[(size_t)bl->preds[p]->id * W + w];
+        in[w] = x;
+        uint64_t o = gen[(size_t)b * W + w] | (x & ~kill[(size_t)b * W + w]);
+        if (o != out[w]) {
+          out[w] = o;
+          ch = true;
+        }
+      }
+    }
+  }
+  // Union the definitions reaching each use.
+  int *par = malloc(sizeof(int) * nnodes);
+  for (int i = 0; i < nnodes; i++)
+    par[i] = i;
+  // In-block reaching definition per vreg: cur[v], valid when ep[v] == epoch.
+  int *cur = malloc(sizeof(int) * nv), *ep = calloc(nv, sizeof(int));
+  int epoch = 0;
+#define CUR(v) (ep[v] == epoch ? cur[v] : -1)
+  for (int b = 0; b < nb; b++) {
+    IrBlock *bl = f->blocks[b];
+    epoch++;
+    uint64_t *in = rin + (size_t)b * W;
+    for (int k = 0; k < bl->ninsts; k++) {
+      IrInst *ins = &bl->insts[k];
+      int **ps;
+      int n = inst_uses(ins, &ps);
+      for (int i = 0; i < n; i++) {
+        int v = *ps[i];
+        if (ndef[v] < 2)
+          continue;
+        int root = -1;
+        if (CUR(v) >= 0) {
+          root = cur[v];
+        } else {
+          for (int j = 0; j < ndef[v]; j++) {
+            int id = first_def[v] + j;
+            if (!bit_get(in, id))
+              continue;
+            if (root < 0)
+              root = id;
+            else
+              par[uf_find(par, id)] = uf_find(par, root);
+          }
+          if (root < 0)
+            root = undef_node[v];
+        }
+        // Record the use's web: union with a per-use anchor is not needed;
+        // the use is renamed through its root below (stored in a side table).
+        (void)root;
+      }
+      int id = site_of[b][k];
+      if (id >= 0) {
+        cur[site_v[id]] = id;
+        ep[site_v[id]] = epoch;
+      }
+    }
+  }
+  // Second walk: rename. A web's vreg is chosen per root; the root holding
+  // the vreg's first definition (or its undefined node) keeps the original.
+  int *newv_of = malloc(sizeof(int) * nnodes);
+  for (int i = 0; i < nnodes; i++)
+    newv_of[i] = -1;
+  for (int v = 0; v < nv; v++)
+    if (ndef[v] > 1)
+      newv_of[uf_find(par, first_def[v])] = v;
+  for (int b = 0; b < nb; b++) {
+    IrBlock *bl = f->blocks[b];
+    epoch++;
+    uint64_t *in = rin + (size_t)b * W;
+    for (int k = 0; k < bl->ninsts; k++) {
+      IrInst *ins = &bl->insts[k];
+      int **ps;
+      int n = inst_uses(ins, &ps);
+      for (int i = 0; i < n; i++) {
+        int v = *ps[i];
+        if (v >= nv || ndef[v] < 2)
+          continue;
+        int root = -1;
+        if (CUR(v) >= 0) {
+          root = cur[v];
+        } else {
+          for (int j = 0; j < ndef[v] && root < 0; j++)
+            if (bit_get(in, first_def[v] + j))
+              root = first_def[v] + j;
+          if (root < 0)
+            root = undef_node[v];
+        }
+        root = uf_find(par, root);
+        if (newv_of[root] < 0)
+          newv_of[root] = ir_new_vreg(f, f->vregs[v].type, f->vregs[v].name);
+        *ps[i] = newv_of[root];
+      }
+      int id = site_of[b][k];
+      if (id >= 0) {
+        int v = site_v[id];
+        cur[v] = id;
+        ep[v] = epoch;
+        int root = uf_find(par, id);
+        if (newv_of[root] < 0)
+          newv_of[root] = ir_new_vreg(f, f->vregs[v].type, f->vregs[v].name);
+        ins->dst = newv_of[root];
+      }
+    }
+  }
+  for (int b = 0; b < nb; b++)
+    free(site_of[b]);
+  free(site_of);
+  free(site_v);
+#undef CUR
+  free(newv_of);
+  free(cur);
+  free(ep);
+  free(par);
+  free(lastdef);
+  free(gen);
+  free(kill);
+  free(rin);
+  free(rout);
+  free(ndef);
+  free(first_def);
+  free(ndefs_v);
+  free(undef_node);
+}
+
+// --- Live-range splitting at loop boundaries ------------------------------
+//
+// In an outermost loop that contains a call, every value that is referenced
+// in the loop and also outside it gets a vreg of its own inside the loop:
+//   entry:  a new preheader on the edges into the header: v' = mov v (when v
+//           is live into the header)
+//   inside: every definition and use of v becomes v'
+//   exits:  a new block on each exit edge: v = mov v' (when v is live into
+//           the exit's target)
+// v' is then a short, dense range that competes for a callee-saved register
+// on its own weight, while v keeps the long range outside the loop (an error
+// cleanup path that reads every temp, say), which is light and spills
+// cheaply. The copies keep every value: inside the loop only v' is used, and
+// it holds v's value at entry and hands it back at every exit.
+#define SPLIT_MAX 256      // values split per loop
+
+static void retarget(IrInst *term, IrBlock *from, IrBlock *to) {
+  int nt = term->op == IR_CBR || term->op == IR_BR ? 2 : term->op == IR_JMP ? 1 : 0;
+  for (int q = 0; q < nt; q++)
+    if (term->target[q] == from)
+      term->target[q] = to;
+}
+
+static IrBlock *edge_block(IrFunc *f, IrBlock *to) {
+  IrBlock *e = ir_new_block(f);
+  IrInst *j = ir_append(e, IR_JMP);
+  j->type = IRT_I32;
+  j->target[0] = to;
+  return e;
+}
+
+static void insert_before_term(IrBlock *b, IrInst in) {
+  IrInst *slot = ir_append(b, in.op);
+  (void)slot;
+  b->insts[b->ninsts - 1] = b->insts[b->ninsts - 2];
+  b->insts[b->ninsts - 2] = in;
+}
+
+static void split_loops(IrFunc *f) {
+  ir_compute_cfg(f);
+  int nb = f->nblocks, nv = f->nvregs;
+  if (nb < 2 || nv == 0)
+    return;
+  // Back edges by DFS (iterative): u -> h with h on the stack.
+  int *state = calloc(nb, sizeof(int));     // 0 new, 1 on stack, 2 done
+  int *stk = malloc(sizeof(int) * (nb + 1)), *nxt = calloc(nb, sizeof(int));
+  int *loop_of = malloc(sizeof(int) * nb);  // outermost loop header per block, -1
+  for (int b = 0; b < nb; b++)
+    loop_of[b] = -1;
+  int *bes = malloc(sizeof(int) * 2 * (nb * 2 + 1)), nbe = 0;
+  int sp = 0;
+  stk[sp++] = 0;
+  state[0] = 1;
+  while (sp) {
+    int u = stk[sp - 1];
+    IrBlock *ub = f->blocks[u];
+    if (nxt[u] < ub->nsuccs) {
+      int w = ub->succs[nxt[u]++]->id;
+      if (state[w] == 0) {
+        state[w] = 1;
+        stk[sp++] = w;
+      } else if (state[w] == 1) {
+        bes[2 * nbe] = u;
+        bes[2 * nbe + 1] = w;
+        nbe++;
+      }
+    } else {
+      state[u] = 2;
+      sp--;
+    }
+  }
+  if (nbe == 0) {
+    free(state);
+    free(stk);
+    free(nxt);
+    free(loop_of);
+    free(bes);
+    return;
+  }
+  // Loop bodies (natural loop of each back edge), merged per header; then
+  // outermost: a header inside another loop's body belongs to that loop.
+  bool *body = calloc((size_t)nb * 1, sizeof(bool));
+  int *hdrs = malloc(sizeof(int) * nbe), nh = 0;
+  for (int e = 0; e < nbe; e++) {
+    bool seen = false;
+    for (int q = 0; q < nh; q++)
+      seen |= hdrs[q] == bes[2 * e + 1];
+    if (!seen)
+      hdrs[nh++] = bes[2 * e + 1];
+  }
+  bool **bod = malloc(sizeof(bool *) * nh);
+  for (int q = 0; q < nh; q++) {
+    int h = hdrs[q];
+    bod[q] = calloc(nb, sizeof(bool));
+    bod[q][h] = true;
+    sp = 0;
+    for (int e = 0; e < nbe; e++)
+      if (bes[2 * e + 1] == h && !bod[q][bes[2 * e]]) {
+        bod[q][bes[2 * e]] = true;
+        stk[sp++] = bes[2 * e];
+      }
+    while (sp) {
+      int u = stk[--sp];
+      IrBlock *ub = f->blocks[u];
+      for (int p = 0; p < ub->npreds; p++) {
+        int w = ub->preds[p]->id;
+        if (!bod[q][w]) {
+          bod[q][w] = true;
+          stk[sp++] = w;
+        }
+      }
+    }
+  }
+  free(body);
+  bool *outer = malloc(nh ? nh : 1);
+  for (int q = 0; q < nh; q++) {
+    outer[q] = true;
+    for (int r = 0; r < nh; r++)
+      if (r != q && bod[r][hdrs[q]] && !(bod[q][hdrs[r]] && r > q))
+        outer[q] = false;
+  }
+
+  // Liveness (live-in bitsets over vregs).
+  size_t W = (size_t)(nv + 63) / 64;
+  uint64_t *gen = calloc((size_t)nb * W + 1, sizeof(uint64_t));
+  uint64_t *kill = calloc((size_t)nb * W + 1, sizeof(uint64_t));
+  uint64_t *lin = calloc((size_t)nb * W + 1, sizeof(uint64_t));
+  for (int b = 0; b < nb; b++) {
+    IrBlock *bl = f->blocks[b];
+    uint64_t *g = gen + (size_t)b * W, *kl = kill + (size_t)b * W;
+    for (int k = 0; k < bl->ninsts; k++) {
+      int **ps;
+      int n = inst_uses(&bl->insts[k], &ps);
+      for (int i = 0; i < n; i++)
+        if (!bit_get(kl, *ps[i]))
+          bit_set(g, *ps[i]);
+      int d = ir_inst_def(&bl->insts[k]);
+      if (d >= 0)
+        bit_set(kl, d);
+    }
+    // An aggregate call writes through b after returning: b stays live.
+  }
+  for (bool ch = true; ch;) {
+    ch = false;
+    for (int b = nb - 1; b >= 0; b--) {
+      IrBlock *bl = f->blocks[b];
+      for (size_t w = 0; w < W; w++) {
+        uint64_t o = 0;
+        for (int s2 = 0; s2 < bl->nsuccs; s2++)
+          o |= lin[(size_t)bl->succs[s2]->id * W + w];
+        uint64_t x = gen[(size_t)b * W + w] | (o & ~kill[(size_t)b * W + w]);
+        if (x != lin[(size_t)b * W + w]) {
+          lin[(size_t)b * W + w] = x;
+          ch = true;
+        }
+      }
+    }
+  }
+
+  int *map = malloc(sizeof(int) * nv);
+  bool *in_loop_ref = malloc(nv), *out_ref = malloc(nv);
+  for (int q = 0; q < nh; q++) {
+    if (!outer[q] || hdrs[q] == 0)
+      continue;
+    bool *L = bod[q];
+    int h = hdrs[q];
+    bool has_call = false;
+    for (int b = 0; b < nb && !has_call; b++)
+      if (L[b])
+        for (int k = 0; k < f->blocks[b]->ninsts; k++)
+          if (f->blocks[b]->insts[k].op == IR_CALL)
+            has_call = true;
+    if (!has_call)
+      continue;
+    memset(in_loop_ref, 0, nv);
+    memset(out_ref, 0, nv);
+    for (int b = 0; b < nb; b++) {
+      IrBlock *bl = f->blocks[b];
+      bool *ref = L[b] ? in_loop_ref : out_ref;
+      for (int k = 0; k < bl->ninsts; k++) {
+        IrInst *in = &bl->insts[k];
+        int **ps;
+        int n = inst_uses(in, &ps);
+        // Vregs made by an earlier loop's split (>= nv) are left alone.
+        for (int i = 0; i < n; i++)
+          if (*ps[i] < nv)
+            ref[*ps[i]] = true;
+        int d = ir_inst_def(in);
+        if (d >= 0 && d < nv)
+          ref[d] = true;
+        // Values tied to an aggregate call or a vector are left alone.
+        if (L[b] && in->op == IR_CALL && in->aggr && in->b.kind == IRO_VREG && in->b.vreg < nv)
+          in_loop_ref[in->b.vreg] = false, out_ref[in->b.vreg] = false;
+      }
+    }
+    int nsplit = 0;
+    for (int v = 0; v < nv; v++) {
+      map[v] = -1;
+      if (!in_loop_ref[v] || !out_ref[v] || irt_is_vec(f->vregs[v].type) || nsplit >= SPLIT_MAX)
+        continue;
+      map[v] = ir_new_vreg(f, f->vregs[v].type, f->vregs[v].name);
+      nsplit++;
+    }
+    if (!nsplit)
+      continue;
+    // Exits: edges b (in L) -> x (not in L). Collect first (blocks are added).
+    int nex = 0;
+    int *exb = malloc(sizeof(int) * (nb * 2 + 1)), *exx = malloc(sizeof(int) * (nb * 2 + 1));
+    for (int b = 0; b < nb; b++) {
+      if (!L[b])
+        continue;
+      IrBlock *bl = f->blocks[b];
+      for (int s2 = 0; s2 < bl->nsuccs; s2++) {
+        int x = bl->succs[s2]->id;
+        if (L[x])
+          continue;
+        bool dup = false;
+        for (int e = 0; e < nex; e++)
+          dup |= exb[e] == b && exx[e] == x;
+        if (!dup) {
+          exb[nex] = b;
+          exx[nex] = x;
+          nex++;
+        }
+      }
+    }
+    // Entry preds of the header (outside L).
+    IrBlock *hb = f->blocks[h];
+    int npre = 0;
+    IrBlock **pre = malloc(sizeof(IrBlock *) * (hb->npreds + 1));
+    for (int p = 0; p < hb->npreds; p++)
+      if (!L[hb->preds[p]->id])
+        pre[npre++] = hb->preds[p];
+    // Rename inside the loop (before adding copies, which are outside it).
+    for (int b = 0; b < nb; b++) {
+      if (!L[b])
+        continue;
+      IrBlock *bl = f->blocks[b];
+      for (int k = 0; k < bl->ninsts; k++) {
+        IrInst *in = &bl->insts[k];
+        int **ps;
+        int n = inst_uses(in, &ps);
+        for (int i = 0; i < n; i++)
+          if (*ps[i] < nv && map[*ps[i]] >= 0)
+            *ps[i] = map[*ps[i]];
+        if (in->has_dst && in->dst < nv && map[in->dst] >= 0)
+          in->dst = map[in->dst];
+      }
+    }
+    // Preheader with the entry copies.
+    IrBlock *P = edge_block(f, hb);
+    for (int v = 0; v < nv; v++)
+      if (map[v] >= 0 && bit_get(lin + (size_t)h * W, v)) {
+        IrInst m;
+        memset(&m, 0, sizeof m);
+        m.op = IR_MOV;
+        m.type = f->vregs[v].type;
+        m.has_dst = true;
+        m.dst = map[v];
+        m.a = ir_vreg_op(f, v);
+        insert_before_term(P, m);
+      }
+    for (int p = 0; p < npre; p++)
+      retarget(&pre[p]->insts[pre[p]->ninsts - 1], hb, P);
+    // Exit blocks with the copies back.
+    for (int e = 0; e < nex; e++) {
+      IrBlock *xb = f->blocks[exx[e]];
+      IrBlock *E = edge_block(f, xb);
+      bool any = false;
+      for (int v = 0; v < nv; v++)
+        if (map[v] >= 0 && bit_get(lin + (size_t)exx[e] * W, v)) {
+          IrInst m;
+          memset(&m, 0, sizeof m);
+          m.op = IR_MOV;
+          m.type = f->vregs[v].type;
+          m.has_dst = true;
+          m.dst = v;
+          m.a = ir_vreg_op(f, map[v]);
+          insert_before_term(E, m);
+          any = true;
+        }
+      (void)any;
+      IrBlock *bb = f->blocks[exb[e]];
+      retarget(&bb->insts[bb->ninsts - 1], xb, E);
+    }
+    free(pre);
+    free(exb);
+    free(exx);
+    // Later loops see the new preheader and exit blocks as predecessors.
+    ir_compute_cfg(f);
+  }
+  free(map);
+  free(in_loop_ref);
+  free(out_ref);
+  for (int q = 0; q < nh; q++)
+    free(bod[q]);
+  free(bod);
+  free(outer);
+  free(hdrs);
+  free(gen);
+  free(kill);
+  free(lin);
+  free(state);
+  free(stk);
+  free(nxt);
+  free(loop_of);
+  free(bes);
+  ir_compute_cfg(f);
+}
+
 void ir_regalloc(IrFunc *f, const IrTarget *t) {
   ir_compute_cfg(f);
+  build_webs(f);
+  split_loops(f);
   int nv = f->nvregs, nb = f->nblocks;
   for (int v = 0; v < nv; v++)
     f->vregs[v].loc = (IrLoc){.kind = IRL_NONE};
