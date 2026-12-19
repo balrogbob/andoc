@@ -21,6 +21,9 @@ build test_x86_64_enc tests/unit/test_x86_64_enc.c src/util.c src/obj.c \
   src/target.c src/codegen_common.c tests/unit/cg_stubs_x86_64.c
 build test_arm64_enc tests/unit/test_arm64_enc.c tests/unit/cg_stubs_arm64.c \
   src/util.c src/obj.c src/target.c src/codegen_common.c
+build test_ir_emit_arm64 tests/unit/test_ir_emit_arm64.c tests/unit/ir_arm64_stubs.c \
+  src/ir.c src/ir_regalloc.c src/ir_emit_arm64.c src/type.c src/parse.c src/tokenize.c \
+  src/preprocess.c src/util.c src/target.c src/obj.c src/elf_write.c src/codegen_common.c -lm
 build test_ir_regalloc tests/unit/test_ir_regalloc.c src/util.c src/ir.c src/ir_regalloc.c
 
 run "$OUT/test_pp"
@@ -29,6 +32,7 @@ run "$OUT/test_elf" x86_64
 if command -v qemu-aarch64 >/dev/null && command -v aarch64-linux-gnu-gcc >/dev/null; then
   run "$OUT/test_elf" aarch64
   run "$OUT/test_arm64_enc"
+  run "$OUT/test_ir_emit_arm64" "$OUT"
 else
   echo "skip: aarch64 checks need qemu-aarch64 and aarch64-linux-gnu-gcc"
 fi
