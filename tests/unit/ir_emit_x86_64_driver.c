@@ -1,0 +1,527 @@
+// ir_emit_x86_64_driver.c - C side of test_ir_emit_x86_64. Linked with the
+// object the test writes; checks every generated function against C
+// semantics. Prints each failure and exits non-zero if any check failed.
+//
+// Integer ops use unsigned casts where C would overflow (add/sub/mul/shifts),
+// so the expected values are the wrapped results the IR defines. Division
+// inputs avoid zero and INT_MIN / -1.
+#include <math.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+
+int32_t ird_gvar = 5;
+
+static int failures;
+
+// --- sample inputs -----------------------------------------------------------
+
+static const int32_t A32[] = {0, 1, -1, 7, -7, 100, -100, 12345, -2, 31};
+static const int32_t B32[] = {3, -3, 5, 1, 31, -2, 9, -7, 100, 7};
+static const int64_t A64[] = {0, 1, -1, 7, -7, 1000000007LL, -1000000007LL, 123456789012LL, -2, 63};
+static const int64_t B64[] = {3, -3, 5, 1, 31, -2, 9, -7, 100, 7};
+static const float AF32[] = {0.0f, -0.0f, 1.5f, -2.25f, 3.0f, 1e30f, NAN, INFINITY, 0.1f, -7.0f};
+static const double AF64[] = {0.0, -0.0, 1.5, -2.25, 3.0, 1e300, NAN, INFINITY, 0.1, -7.0};
+#define N(a) ((int)(sizeof(a) / sizeof((a)[0])))
+
+static int same_f32(float x, float y) { return (isnan(x) && isnan(y)) || x == y; }
+static int same_f64(double x, double y) { return (isnan(x) && isnan(y)) || x == y; }
+
+static void report(const char *nm, int i, int j) {
+  fprintf(stderr, "FAIL %s (sample %d, %d)\n", nm, i, j);
+  failures++;
+}
+
+// --- reference definitions ----------------------------------------------------
+
+#define REF_BIN(name, T, expr) static T ref_##name(T a, T b) { return (T)(expr); }
+#define REF_CMP(name, T, expr) static int ref_##name(T a, T b) { return (expr) ? 1 : 0; }
+
+REF_BIN(add_i32, int32_t, (uint32_t)a + (uint32_t)b)
+REF_BIN(sub_i32, int32_t, (uint32_t)a - (uint32_t)b)
+REF_BIN(mul_i32, int32_t, (uint32_t)a * (uint32_t)b)
+REF_BIN(sdiv_i32, int32_t, a / b)
+REF_BIN(udiv_i32, int32_t, (uint32_t)a / (uint32_t)b)
+REF_BIN(srem_i32, int32_t, a % b)
+REF_BIN(urem_i32, int32_t, (uint32_t)a % (uint32_t)b)
+REF_BIN(band_i32, int32_t, a & b)
+REF_BIN(bor_i32, int32_t, a | b)
+REF_BIN(bxor_i32, int32_t, a ^ b)
+REF_BIN(shl_i32, int32_t, (uint32_t)a << (b & 31))
+REF_BIN(sar_i32, int32_t, a >> (b & 31))
+REF_BIN(shr_i32, int32_t, (uint32_t)a >> (b & 31))
+
+REF_BIN(add_i64, int64_t, (uint64_t)a + (uint64_t)b)
+REF_BIN(sub_i64, int64_t, (uint64_t)a - (uint64_t)b)
+REF_BIN(mul_i64, int64_t, (uint64_t)a * (uint64_t)b)
+REF_BIN(sdiv_i64, int64_t, a / b)
+REF_BIN(udiv_i64, int64_t, (uint64_t)a / (uint64_t)b)
+REF_BIN(srem_i64, int64_t, a % b)
+REF_BIN(urem_i64, int64_t, (uint64_t)a % (uint64_t)b)
+REF_BIN(band_i64, int64_t, a & b)
+REF_BIN(bor_i64, int64_t, a | b)
+REF_BIN(bxor_i64, int64_t, a ^ b)
+REF_BIN(shl_i64, int64_t, (uint64_t)a << (b & 63))
+REF_BIN(sar_i64, int64_t, a >> (b & 63))
+REF_BIN(shr_i64, int64_t, (uint64_t)a >> (b & 63))
+
+REF_BIN(fadd_f32, float, a + b)
+REF_BIN(fsub_f32, float, a - b)
+REF_BIN(fmul_f32, float, a * b)
+REF_BIN(fdiv_f32, float, a / b)
+REF_BIN(fadd_f64, double, a + b)
+REF_BIN(fsub_f64, double, a - b)
+REF_BIN(fmul_f64, double, a * b)
+REF_BIN(fdiv_f64, double, a / b)
+
+REF_CMP(eq_i32, int32_t, a == b)
+REF_CMP(ne_i32, int32_t, a != b)
+REF_CMP(slt_i32, int32_t, a < b)
+REF_CMP(sle_i32, int32_t, a <= b)
+REF_CMP(sgt_i32, int32_t, a > b)
+REF_CMP(sge_i32, int32_t, a >= b)
+REF_CMP(ult_i32, int32_t, (uint32_t)a < (uint32_t)b)
+REF_CMP(ule_i32, int32_t, (uint32_t)a <= (uint32_t)b)
+REF_CMP(ugt_i32, int32_t, (uint32_t)a > (uint32_t)b)
+REF_CMP(uge_i32, int32_t, (uint32_t)a >= (uint32_t)b)
+REF_CMP(eq_i64, int64_t, a == b)
+REF_CMP(ne_i64, int64_t, a != b)
+REF_CMP(slt_i64, int64_t, a < b)
+REF_CMP(sle_i64, int64_t, a <= b)
+REF_CMP(sgt_i64, int64_t, a > b)
+REF_CMP(sge_i64, int64_t, a >= b)
+REF_CMP(ult_i64, int64_t, (uint64_t)a < (uint64_t)b)
+REF_CMP(ule_i64, int64_t, (uint64_t)a <= (uint64_t)b)
+REF_CMP(ugt_i64, int64_t, (uint64_t)a > (uint64_t)b)
+REF_CMP(uge_i64, int64_t, (uint64_t)a >= (uint64_t)b)
+REF_CMP(feq_f32, float, a == b)
+REF_CMP(fne_f32, float, a != b)
+REF_CMP(flt_f32, float, a < b)
+REF_CMP(fle_f32, float, a <= b)
+REF_CMP(fgt_f32, float, a > b)
+REF_CMP(fge_f32, float, a >= b)
+REF_CMP(feq_f64, double, a == b)
+REF_CMP(fne_f64, double, a != b)
+REF_CMP(flt_f64, double, a < b)
+REF_CMP(fle_f64, double, a <= b)
+REF_CMP(fgt_f64, double, a > b)
+REF_CMP(fge_f64, double, a >= b)
+
+// --- generic checkers --------------------------------------------------------
+
+#define SAME_EQ(x, y) ((x) == (y))
+
+#define CHECK2(sfx, T, RT, ARR, BRR, NA, SAME)                                  \
+  static void chk2_##sfx(const char *nm, RT (*f)(T, T), RT (*r)(T, T)) {        \
+    for (int i = 0; i < NA; i++)                                                \
+      for (int j = 0; j < NA; j++) {                                            \
+        T a = ARR[i], b = BRR[j];                                               \
+        RT x = f(a, b), y = r(a, b);                                            \
+        if (!SAME(x, y)) report(nm, i, j);                                      \
+      }                                                                         \
+  }                                                                             \
+  static void chki_##sfx(const char *nm, RT (*f)(T), RT (*r)(T, T), T k) {      \
+    for (int i = 0; i < NA; i++) {                                              \
+      RT x = f(ARR[i]), y = r(ARR[i], k);                                       \
+      if (!SAME(x, y)) report(nm, i, -1);                                       \
+    }                                                                           \
+  }
+
+#define CHECK1(sfx, T, RT, ARR, NA, SAME)                                       \
+  static void chk1_##sfx(const char *nm, RT (*f)(T), RT (*r)(T)) {              \
+    for (int i = 0; i < NA; i++) {                                              \
+      RT x = f(ARR[i]), y = r(ARR[i]);                                          \
+      if (!SAME(x, y)) report(nm, i, -1);                                       \
+    }                                                                           \
+  }
+
+CHECK2(i32, int32_t, int32_t, A32, B32, N(A32), SAME_EQ)
+CHECK2(i64, int64_t, int64_t, A64, B64, N(A64), SAME_EQ)
+CHECK2(f32, float, float, AF32, AF32, N(AF32), same_f32)
+CHECK2(f64, double, double, AF64, AF64, N(AF64), same_f64)
+CHECK2(c32, int32_t, int, A32, B32, N(A32), SAME_EQ)
+CHECK2(c64, int64_t, int, A64, B64, N(A64), SAME_EQ)
+CHECK2(cf32, float, int, AF32, AF32, N(AF32), SAME_EQ)
+CHECK2(cf64, double, int, AF64, AF64, N(AF64), SAME_EQ)
+CHECK1(f32u, float, float, AF32, N(AF32), same_f32)
+CHECK1(f64u, double, double, AF64, N(AF64), same_f64)
+
+extern int32_t ird_sub_share_i32(int32_t, int32_t), ird_shl_share_i32(int32_t, int32_t);
+extern int64_t ird_sub_share_i64(int64_t, int64_t), ird_shl_share_i64(int64_t, int64_t);
+extern double ird_fsub_share_f64(double, double);
+extern float ird_fdiv_share_f32(float, float);
+
+extern int32_t ird_brnz_i32_f(int32_t), ird_brnz_i32_r(int32_t);
+extern int32_t ird_brnz_i64_f(int64_t), ird_brnz_i64_r(int64_t);
+
+// --- arithmetic ---------------------------------------------------------------
+
+#define BIN_I32(op)                                                              \
+  extern int32_t ird_##op##_i32(int32_t, int32_t);                               \
+  extern int32_t ird_##op##i_i32(int32_t);
+
+#define BIN_I64(op)                                                              \
+  extern int64_t ird_##op##_i64(int64_t, int64_t);                               \
+  extern int64_t ird_##op##i_i64(int64_t);
+
+#define BIN_F32(op)                                                              \
+  extern float ird_##op##_f32(float, float);
+
+#define BIN_F64(op)                                                              \
+  extern double ird_##op##_f64(double, double);
+
+#define CHECK_INT_OP(op, K)                                                      \
+  do {                                                                           \
+    chk2_i32("ird_" #op "_i32", ird_##op##_i32, ref_##op##_i32);                 \
+    chk2_i64("ird_" #op "_i64", ird_##op##_i64, ref_##op##_i64);                 \
+    chki_i32("ird_" #op "i_i32", ird_##op##i_i32, ref_##op##_i32, (int32_t)K);   \
+    chki_i64("ird_" #op "i_i64", ird_##op##i_i64, ref_##op##_i64, (int64_t)K);   \
+  } while (0)
+
+BIN_I32(add) BIN_I32(sub) BIN_I32(mul) BIN_I32(sdiv) BIN_I32(udiv) BIN_I32(srem)
+BIN_I32(urem) BIN_I32(band) BIN_I32(bor) BIN_I32(bxor) BIN_I32(shl) BIN_I32(sar) BIN_I32(shr)
+BIN_I64(add) BIN_I64(sub) BIN_I64(mul) BIN_I64(sdiv) BIN_I64(udiv) BIN_I64(srem)
+BIN_I64(urem) BIN_I64(band) BIN_I64(bor) BIN_I64(bxor) BIN_I64(shl) BIN_I64(sar) BIN_I64(shr)
+BIN_F32(fadd) BIN_F32(fsub) BIN_F32(fmul) BIN_F32(fdiv)
+BIN_F64(fadd) BIN_F64(fsub) BIN_F64(fmul) BIN_F64(fdiv)
+
+extern int32_t ird_neg_i32(int32_t), ird_not_i32(int32_t);
+extern int64_t ird_neg_i64(int64_t), ird_not_i64(int64_t);
+extern float ird_fneg_f32(float);
+extern double ird_fneg_f64(double);
+static int32_t ref_neg32(int32_t a) { return (int32_t)(0u - (uint32_t)a); }
+static int32_t ref_not32(int32_t a) { return ~a; }
+static int64_t ref_neg64(int64_t a) { return (int64_t)(0u - (uint64_t)a); }
+static int64_t ref_not64(int64_t a) { return ~a; }
+static float ref_fneg_f32(float a) { return -a; }
+static double ref_fneg_f64(double a) { return -a; }
+
+// Comparisons (IR_CMP) and branches (IR_CBR, both layouts) share the references.
+#define CMP_DECL(c, t, sfx)                                                      \
+  extern int ird_cmp_##c##_##sfx(t, t);                                          \
+  extern int ird_br_##c##_##sfx##_f(t, t);                                       \
+  extern int ird_br_##c##_##sfx##_r(t, t);
+
+#define CMP_CHECK(c, sfx, chk)                                                   \
+  chk("ird_cmp_" #c "_" #sfx, ird_cmp_##c##_##sfx, ref_##c##_##sfx);            \
+  chk("ird_br_" #c "_" #sfx "_f", ird_br_##c##_##sfx##_f, ref_##c##_##sfx);      \
+  chk("ird_br_" #c "_" #sfx "_r", ird_br_##c##_##sfx##_r, ref_##c##_##sfx);
+
+CMP_DECL(eq, int32_t, i32) CMP_DECL(ne, int32_t, i32) CMP_DECL(slt, int32_t, i32)
+CMP_DECL(sle, int32_t, i32) CMP_DECL(sgt, int32_t, i32) CMP_DECL(sge, int32_t, i32)
+CMP_DECL(ult, int32_t, i32) CMP_DECL(ule, int32_t, i32) CMP_DECL(ugt, int32_t, i32)
+CMP_DECL(uge, int32_t, i32)
+CMP_DECL(eq, int64_t, i64) CMP_DECL(ne, int64_t, i64) CMP_DECL(slt, int64_t, i64)
+CMP_DECL(sle, int64_t, i64) CMP_DECL(sgt, int64_t, i64) CMP_DECL(sge, int64_t, i64)
+CMP_DECL(ult, int64_t, i64) CMP_DECL(ule, int64_t, i64) CMP_DECL(ugt, int64_t, i64)
+CMP_DECL(uge, int64_t, i64)
+CMP_DECL(feq, float, f32) CMP_DECL(fne, float, f32) CMP_DECL(flt, float, f32)
+CMP_DECL(fle, float, f32) CMP_DECL(fgt, float, f32) CMP_DECL(fge, float, f32)
+CMP_DECL(feq, double, f64) CMP_DECL(fne, double, f64) CMP_DECL(flt, double, f64)
+CMP_DECL(fle, double, f64) CMP_DECL(fgt, double, f64) CMP_DECL(fge, double, f64)
+
+// --- conversions --------------------------------------------------------------
+
+extern int32_t ird_sext8_i32(int32_t), ird_sext16_i32(int32_t);
+extern int64_t ird_sext8_i64(int64_t), ird_sext16_i64(int64_t), ird_sext32_i64(int64_t);
+extern int64_t ird_sext8_i32_i64(int32_t);
+extern int32_t ird_zext8_i32(int32_t), ird_zext16_i32(int32_t);
+extern int64_t ird_zext8_i64(int64_t), ird_zext16_i64(int64_t), ird_zext32_i64(int64_t);
+extern int64_t ird_zext16_i32_i64(int32_t);
+extern int32_t ird_trunc_i64_i32(int64_t);
+extern double ird_sitof_i32_f64(int32_t), ird_sitof_i64_f64(int64_t), ird_uitof_i32_f64(int32_t),
+  ird_uitof_i64_f64(int64_t);
+extern float ird_sitof_i64_f32(int64_t), ird_uitof_i64_f32(int64_t);
+extern int32_t ird_ftosi_f64_i32(double), ird_ftoui_f64_i32(double);
+extern int64_t ird_ftosi_f32_i64(float), ird_ftoui_f64_i64(double), ird_ftoui_f32_i64(float);
+extern double ird_fext_f32_f64(float);
+extern float ird_ftrunc_f64_f32(double);
+extern int32_t ird_bitcast_f32_i32(float);
+extern float ird_bitcast_i32_f32(int32_t);
+extern double ird_bitcast_i64_f64(int64_t);
+extern int64_t ird_bitcast_f64_i64(double);
+
+static void check_conversions(void) {
+  static const int32_t I32S[] = {0, 1, -1, 127, -128, 255, 300, -300, 70000, -70000, 2147483647, -2147483647};
+  static const int64_t I64S[] = {0, 1, -1, 255, -3, 4294967295LL, -4294967296LL, 1LL << 40, -(1LL << 40)};
+  static const uint64_t U64S[] = {0, 1, (1ULL << 53) + 1, 1ULL << 63, (1ULL << 63) + 12345, UINT64_MAX, 1000};
+  static const double DF[] = {0.0, 1.9, -1.9, 1e9, -2147483647.5, 3e9, 4e9 - 0.5, 9.2e18, 1.5e19};
+  static const float FF[] = {0.0f, 0.5f, 3.7f, -3.7f, 3e9f, 1.8e19f, 1e15f};
+  int i;
+  for (i = 0; i < N(I32S); i++) {
+    int32_t a = I32S[i];
+    if (ird_sext8_i32(a) != (int32_t)(int8_t)a) report("ird_sext8_i32", i, -1);
+    if (ird_sext16_i32(a) != (int32_t)(int16_t)a) report("ird_sext16_i32", i, -1);
+    if (ird_sext8_i32_i64(a) != (int64_t)(int8_t)a) report("ird_sext8_i32_i64", i, -1);
+    if (ird_zext8_i32(a) != (int32_t)(uint8_t)a) report("ird_zext8_i32", i, -1);
+    if (ird_zext16_i32(a) != (int32_t)(uint16_t)a) report("ird_zext16_i32", i, -1);
+    if (ird_zext16_i32_i64(a) != (int64_t)(uint16_t)a) report("ird_zext16_i32_i64", i, -1);
+    if (ird_sitof_i32_f64(a) != (double)a) report("ird_sitof_i32_f64", i, -1);
+    if (ird_uitof_i32_f64(a) != (double)(uint32_t)a) report("ird_uitof_i32_f64", i, -1);
+  }
+  for (i = 0; i < N(I64S); i++) {
+    int64_t a = I64S[i];
+    if (ird_sext8_i64(a) != (int64_t)(int8_t)a) report("ird_sext8_i64", i, -1);
+    if (ird_sext16_i64(a) != (int64_t)(int16_t)a) report("ird_sext16_i64", i, -1);
+    if (ird_sext32_i64(a) != (int64_t)(int32_t)a) report("ird_sext32_i64", i, -1);
+    if (ird_zext8_i64(a) != (int64_t)(uint8_t)a) report("ird_zext8_i64", i, -1);
+    if (ird_zext16_i64(a) != (int64_t)(uint16_t)a) report("ird_zext16_i64", i, -1);
+    if (ird_zext32_i64(a) != (int64_t)(uint32_t)a) report("ird_zext32_i64", i, -1);
+    if (ird_trunc_i64_i32(a) != (int32_t)a) report("ird_trunc_i64_i32", i, -1);
+    if (ird_sitof_i64_f64(a) != (double)a) report("ird_sitof_i64_f64", i, -1);
+    if (ird_sitof_i64_f32(a) != (float)a) report("ird_sitof_i64_f32", i, -1);
+  }
+  for (i = 0; i < (int)(sizeof(U64S) / sizeof(U64S[0])); i++) {
+    uint64_t a = U64S[i];
+    if (ird_uitof_i64_f64((int64_t)a) != (double)a) report("ird_uitof_i64_f64", i, -1);
+    if (ird_uitof_i64_f32((int64_t)a) != (float)a) report("ird_uitof_i64_f32", i, -1);
+  }
+  // Float to integer: only inputs in range, since C leaves the rest undefined.
+  for (i = 0; i < N(DF); i++) {
+    double d = DF[i];
+    if (fabs(d) < 2e9) {
+      if (ird_ftosi_f64_i32(d) != (int32_t)d) report("ird_ftosi_f64_i32", i, -1);
+      if (ird_sitof_i32_f64((int32_t)d) != (double)(int32_t)d) report("ird_sitof_i32_f64", i, -1);
+    }
+    if (d >= 0 && d < 4e9 && ird_ftoui_f64_i32(d) != (int32_t)(uint32_t)d)
+      report("ird_ftoui_f64_i32", i, -1);
+    if (d >= 0 && d < 1.8e19 && ird_ftoui_f64_i64(d) != (int64_t)(uint64_t)d)
+      report("ird_ftoui_f64_i64", i, -1);
+    if (ird_fext_f32_f64((float)d) != (double)(float)d) report("ird_fext_f32_f64", i, -1);
+    if (ird_ftrunc_f64_f32(d) != (float)d) report("ird_ftrunc_f64_f32", i, -1);
+  }
+  for (i = 0; i < N(FF); i++) {
+    float f = FF[i];
+    if (fabsf(f) < 9e18f && ird_ftosi_f32_i64(f) != (int64_t)f) report("ird_ftosi_f32_i64", i, -1);
+    if (f >= 0 && f < 1.8e19f && ird_ftoui_f32_i64(f) != (int64_t)(uint64_t)f)
+      report("ird_ftoui_f32_i64", i, -1);
+  }
+  // bit casts
+  float f1 = 1.25f;
+  uint32_t bits1;
+  memcpy(&bits1, &f1, 4);
+  if (ird_bitcast_f32_i32(f1) != (int32_t)bits1) report("ird_bitcast_f32_i32", 0, -1);
+  if (ird_bitcast_i32_f32((int32_t)bits1) != f1) report("ird_bitcast_i32_f32", 0, -1);
+  double d1 = -2.5;
+  int64_t bits2;
+  memcpy(&bits2, &d1, 8);
+  if (ird_bitcast_f64_i64(d1) != bits2) report("ird_bitcast_f64_i64", 0, -1);
+  if (ird_bitcast_i64_f64(bits2) != d1) report("ird_bitcast_i64_f64", 0, -1);
+}
+
+// --- memory, calls and misc ----------------------------------------------------
+
+extern int64_t ird_ld8s_i64(const void *), ird_ld8u_i64(const void *), ird_ld16s_i64(const void *),
+  ird_ld16u_i64(const void *), ird_ld32s_i64(const void *), ird_ld32u_i64(const void *),
+  ird_ld64_i64(const void *);
+extern int32_t ird_ld8s_i32(const void *), ird_ld16u_i32(const void *), ird_ld32_i32(const void *);
+extern float ird_ldf32(const void *);
+extern double ird_ldf64(const void *);
+extern void ird_st8_i32(void *, int32_t), ird_st16_i32(void *, int32_t), ird_st32_i64(void *, int64_t),
+  ird_st64_i64(void *, int64_t), ird_stf32(void *, float), ird_stf64(void *, double);
+extern int64_t ird_sum(const int64_t *, int64_t);
+extern int32_t ird_sloc_inc(void), ird_getg(void);
+extern void ird_setg(int32_t);
+extern int64_t ird_slot(int64_t);
+extern void ird_copy15(void *, const void *), ird_copy200(void *, const void *);
+extern void ird_zero20(void *), ird_zero100(void *);
+extern int32_t ird_fmt(char *, int64_t, const char *, int32_t, double);
+extern int32_t ird_call_add(int32_t, int32_t), ird_call_ind(void *, int32_t, int32_t);
+extern double ird_stackargs(int32_t, int32_t, int32_t, int32_t, int32_t, int32_t, int32_t, int32_t,
+                            int32_t, int32_t, double, double, double, double, double, double, double,
+                            double, double, double);
+extern double ird_relay(double);
+extern int32_t ird_live(int32_t);
+extern double ird_fconst(void);
+extern float ird_fconst32(void);
+int32_t ird_add_i32(int32_t, int32_t); // defined by the IR, called directly by ird_call_add
+
+static void check_memory(void) {
+  int8_t b8 = -3;
+  uint8_t u8 = 253;
+  int16_t s16 = -300;
+  uint16_t u16 = 65236;
+  int32_t s32 = -70000;
+  uint32_t u32 = 4294897296u;
+  int64_t s64 = -5000000000LL;
+  int64_t got;
+  if ((got = ird_ld8s_i64(&b8)) != -3) report("ird_ld8s_i64", 0, -1);
+  if ((got = ird_ld8u_i64(&b8)) != 253) report("ird_ld8u_i64", 0, -1);
+  if ((got = ird_ld16s_i64(&s16)) != -300) report("ird_ld16s_i64", 0, -1);
+  if ((got = ird_ld16u_i64(&u16)) != 65236) report("ird_ld16u_i64", 0, -1);
+  if ((got = ird_ld32s_i64(&s32)) != -70000) report("ird_ld32s_i64", 0, -1);
+  if ((got = ird_ld32u_i64(&u32)) != 4294897296LL) report("ird_ld32u_i64", 0, -1);
+  if ((got = ird_ld64_i64(&s64)) != -5000000000LL) report("ird_ld64_i64", 0, -1);
+  if (ird_ld8s_i32(&b8) != -3) report("ird_ld8s_i32", 0, -1);
+  if (ird_ld16u_i32(&u16) != 65236) report("ird_ld16u_i32", 0, -1);
+  if (ird_ld32_i32(&s32) != -70000) report("ird_ld32_i32", 0, -1);
+  float fv = 0.75f;
+  double dv = -1.125;
+  if (ird_ldf32(&fv) != fv) report("ird_ldf32", 0, -1);
+  if (ird_ldf64(&dv) != dv) report("ird_ldf64", 0, -1);
+  (void)u8;
+
+  int8_t sb = 0;
+  int16_t sh = 0;
+  int32_t sw = 0;
+  int64_t sq = 0;
+  float sf = 0;
+  double sd = 0;
+  ird_st8_i32(&sb, 0x1ff);            // only the low byte is stored: -1
+  ird_st16_i32(&sh, -2);
+  ird_st32_i64(&sw, 0x123456789LL);   // low 32 bits
+  ird_st64_i64(&sq, -77);
+  ird_stf32(&sf, 3.5f);
+  ird_stf64(&sd, -0.25);
+  if (sb != -1) report("ird_st8_i32", 0, -1);
+  if (sh != -2) report("ird_st16_i32", 0, -1);
+  if (sw != 0x23456789) report("ird_st32_i64", 0, -1);
+  if (sq != -77) report("ird_st64_i64", 0, -1);
+  if (sf != 3.5f) report("ird_stf32", 0, -1);
+  if (sd != -0.25) report("ird_stf64", 0, -1);
+
+  int64_t arr[7] = {1, 2, 3, 4, 5, 6, 7};
+  if (ird_sum(arr, 7) != 28) report("ird_sum", 0, -1);
+  if (ird_sum(arr, 0) != 0) report("ird_sum empty", 0, -1);
+
+  if (ird_sloc_inc() != 1 || ird_sloc_inc() != 2 || ird_sloc_inc() != 3)
+    report("ird_sloc_inc", 0, -1);
+
+  if (ird_getg() != 5) report("ird_getg", 0, -1);
+  ird_setg(9);
+  if (ird_gvar != 9 || ird_getg() != 9) report("ird_setg", 0, -1);
+
+  if (ird_slot(0x1122334455667788LL) != 0x1122334455667788LL) report("ird_slot", 0, -1);
+
+  char src[256], dst[256];
+  for (int i = 0; i < 256; i++)
+    src[i] = (char)(i * 7 + 1);
+  memset(dst, 0x5a, sizeof dst);
+  ird_copy15(dst, src);
+  if (memcmp(dst, src, 15) != 0 || dst[15] != 0x5a) report("ird_copy15", 0, -1);
+  memset(dst, 0x5a, sizeof dst);
+  ird_copy200(dst, src);
+  if (memcmp(dst, src, 200) != 0 || dst[200] != 0x5a) report("ird_copy200", 0, -1);
+  memset(dst, 0x5a, sizeof dst);
+  ird_zero20(dst);
+  for (int i = 0; i < 256; i++)
+    if (dst[i] != (i < 20 ? 0 : 0x5a)) { report("ird_zero20", i, -1); break; }
+  memset(dst, 0x5a, sizeof dst);
+  ird_zero100(dst);
+  for (int i = 0; i < 256; i++)
+    if (dst[i] != (i < 100 ? 0 : 0x5a)) { report("ird_zero100", i, -1); break; }
+
+  char buf[64];
+  int32_t n = ird_fmt(buf, sizeof buf, "%d %.2f", 42, 2.5);
+  if (n != 7 || strcmp(buf, "42 2.50") != 0) report("ird_fmt", 0, -1);
+
+  if (ird_call_add(40, 2) != 42) report("ird_call_add", 0, -1);
+  if (ird_call_ind((void *)ird_add_i32, -5, 12) != 7) report("ird_call_ind", 0, -1);
+}
+
+static void check_calls_and_pressure(void) {
+  double sum = 0;
+  for (int i = 0; i < 10; i++)
+    sum += i + 1;
+  double dsum = 0;
+  for (int i = 0; i < 10; i++)
+    dsum += 0.5 * (i + 1);
+  double got = ird_stackargs(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 3.5,
+                             4.0, 4.5, 5.0);
+  if (got != sum + dsum) {
+    fprintf(stderr, "FAIL ird_stackargs: got %g want %g\n", got, sum + dsum);
+    failures++;
+  }
+  // relay(x): ints 1..10 plus ten copies of x.
+  double x = 0.25;
+  double r = ird_relay(x);
+  if (r != sum + 10 * x) {
+    fprintf(stderr, "FAIL ird_relay: got %g want %g\n", r, sum + 10 * x);
+    failures++;
+  }
+  for (int32_t a = -3; a <= 3; a++)
+    if (ird_live(a) != 14 * a + 91) report("ird_live", a, -1);
+  if (ird_fconst() != 2.5) report("ird_fconst", 0, -1);
+  if (ird_fconst32() != 1.25f) report("ird_fconst32", 0, -1);
+}
+
+// --- main -----------------------------------------------------------------------
+
+int main(void) {
+  CHECK_INT_OP(add, 5);
+  CHECK_INT_OP(sub, 5);
+  CHECK_INT_OP(mul, 5);
+  CHECK_INT_OP(sdiv, 5);
+  CHECK_INT_OP(udiv, 5);
+  CHECK_INT_OP(srem, 5);
+  CHECK_INT_OP(urem, 5);
+  CHECK_INT_OP(band, 5);
+  CHECK_INT_OP(bor, 5);
+  CHECK_INT_OP(bxor, 5);
+  CHECK_INT_OP(shl, 3);
+  CHECK_INT_OP(sar, 3);
+  CHECK_INT_OP(shr, 3);
+
+  // Destination in the second operand's register (two-address hazard).
+  chk2_i32("ird_sub_share_i32", ird_sub_share_i32, ref_sub_i32);
+  chk2_i64("ird_sub_share_i64", ird_sub_share_i64, ref_sub_i64);
+  chk2_i32("ird_shl_share_i32", ird_shl_share_i32, ref_shl_i32);
+  chk2_i64("ird_shl_share_i64", ird_shl_share_i64, ref_shl_i64);
+  chk2_f64("ird_fsub_share_f64", ird_fsub_share_f64, ref_fsub_f64);
+  chk2_f32("ird_fdiv_share_f32", ird_fdiv_share_f32, ref_fdiv_f32);
+
+  chk2_f32("ird_fadd_f32", ird_fadd_f32, ref_fadd_f32);
+  chk2_f32("ird_fsub_f32", ird_fsub_f32, ref_fsub_f32);
+  chk2_f32("ird_fmul_f32", ird_fmul_f32, ref_fmul_f32);
+  chk2_f32("ird_fdiv_f32", ird_fdiv_f32, ref_fdiv_f32);
+  chk2_f64("ird_fadd_f64", ird_fadd_f64, ref_fadd_f64);
+  chk2_f64("ird_fsub_f64", ird_fsub_f64, ref_fsub_f64);
+  chk2_f64("ird_fmul_f64", ird_fmul_f64, ref_fmul_f64);
+  chk2_f64("ird_fdiv_f64", ird_fdiv_f64, ref_fdiv_f64);
+
+  for (int i = 0; i < N(A32); i++) {
+    if (ird_neg_i32(A32[i]) != ref_neg32(A32[i])) report("ird_neg_i32", i, -1);
+    if (ird_not_i32(A32[i]) != ref_not32(A32[i])) report("ird_not_i32", i, -1);
+  }
+  for (int i = 0; i < N(A64); i++) {
+    if (ird_neg_i64(A64[i]) != ref_neg64(A64[i])) report("ird_neg_i64", i, -1);
+    if (ird_not_i64(A64[i]) != ref_not64(A64[i])) report("ird_not_i64", i, -1);
+  }
+  chk1_f32u("ird_fneg_f32", ird_fneg_f32, ref_fneg_f32);
+  chk1_f64u("ird_fneg_f64", ird_fneg_f64, ref_fneg_f64);
+
+  CMP_CHECK(eq, i32, chk2_c32) CMP_CHECK(ne, i32, chk2_c32) CMP_CHECK(slt, i32, chk2_c32)
+  CMP_CHECK(sle, i32, chk2_c32) CMP_CHECK(sgt, i32, chk2_c32) CMP_CHECK(sge, i32, chk2_c32)
+  CMP_CHECK(ult, i32, chk2_c32) CMP_CHECK(ule, i32, chk2_c32) CMP_CHECK(ugt, i32, chk2_c32)
+  CMP_CHECK(uge, i32, chk2_c32)
+  CMP_CHECK(eq, i64, chk2_c64) CMP_CHECK(ne, i64, chk2_c64) CMP_CHECK(slt, i64, chk2_c64)
+  CMP_CHECK(sle, i64, chk2_c64) CMP_CHECK(sgt, i64, chk2_c64) CMP_CHECK(sge, i64, chk2_c64)
+  CMP_CHECK(ult, i64, chk2_c64) CMP_CHECK(ule, i64, chk2_c64) CMP_CHECK(ugt, i64, chk2_c64)
+  CMP_CHECK(uge, i64, chk2_c64)
+  CMP_CHECK(feq, f32, chk2_cf32) CMP_CHECK(fne, f32, chk2_cf32) CMP_CHECK(flt, f32, chk2_cf32)
+  CMP_CHECK(fle, f32, chk2_cf32) CMP_CHECK(fgt, f32, chk2_cf32) CMP_CHECK(fge, f32, chk2_cf32)
+  CMP_CHECK(feq, f64, chk2_cf64) CMP_CHECK(fne, f64, chk2_cf64) CMP_CHECK(flt, f64, chk2_cf64)
+  CMP_CHECK(fle, f64, chk2_cf64) CMP_CHECK(fgt, f64, chk2_cf64) CMP_CHECK(fge, f64, chk2_cf64)
+
+  for (int i = 0; i < N(A32); i++) {
+    int want = A32[i] != 0;
+    if (ird_brnz_i32_f(A32[i]) != want) report("ird_brnz_i32_f", i, -1);
+    if (ird_brnz_i32_r(A32[i]) != want) report("ird_brnz_i32_r", i, -1);
+  }
+  for (int i = 0; i < N(A64); i++) {
+    int want = A64[i] != 0;
+    if (ird_brnz_i64_f(A64[i]) != want) report("ird_brnz_i64_f", i, -1);
+    if (ird_brnz_i64_r(A64[i]) != want) report("ird_brnz_i64_r", i, -1);
+  }
+
+  check_conversions();
+  check_memory();
+  check_calls_and_pressure();
+
+  if (failures) {
+    fprintf(stderr, "%d check(s) failed\n", failures);
+    return 1;
+  }
+  printf("driver: all checks passed\n");
+  return 0;
+}

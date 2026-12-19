@@ -217,8 +217,9 @@ typedef struct {
   int nslots, cap_slots;
   IrType ret_type;
   bool has_ret;      // returns a scalar value
-  int nparams;       // scalar parameters (IR_PARAM indices 0..nparams)
-  IrType *param_types;
+  int nparams;       // scalar parameters (IR_PARAM indices 0..nparams-1)
+  IrType *param_types;  // nparams entries; set by ir_build for EVERY parameter,
+                        // even ones whose IR_PARAM is later removed
 } IrFunc;
 
 // --- Construction (ir.c) -------------------------------------------------
