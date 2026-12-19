@@ -26,6 +26,8 @@ jobs:
         run: make andoc && if grep -q "^rt:" Makefile; then make rt; fi
       - name: Unit tests
         run: tests/unit/run.sh
+      - name: Driver tests
+        run: sh tests/driver/run.sh
       - name: Linker tests
         run: tests/link/run.sh
       - name: C test suite

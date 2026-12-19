@@ -598,7 +598,7 @@ static char *find_lib(char *name) {
   error("cannot find -l%s", name);
 }
 
-static char *resolve_script_word(char *word) {
+static char *resolve_script_word(char *word, int depth) {
   if (file_exists(word))
     return word;
   for (int i = 0; i < opts->lib_paths.len; i++) {
@@ -606,7 +606,9 @@ static char *resolve_script_word(char *word) {
     if (file_exists(p))
       return p;
   }
-  error("cannot find %s (named in linker script)", word);
+  if (depth > 0)
+    error("cannot find %s (named in linker script)", word);
+  error("%s: No such file or directory", word);
 }
 
 static void add_input_arg(char *arg, int depth, bool as_needed) {
@@ -614,7 +616,7 @@ static void add_input_arg(char *arg, int depth, bool as_needed) {
     add_file(find_lib(arg + 2), depth, as_needed);
     return;
   }
-  add_file(resolve_script_word(arg), depth, as_needed);
+  add_file(resolve_script_word(arg, depth), depth, as_needed);
 }
 
 // Splits a linker script into words, dropping /* */ comments.
