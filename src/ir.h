@@ -159,7 +159,9 @@ typedef enum {
   //   IR_MUL (I32 lanes only; SSE2 has no pmulld, so the x86 emitter
   //   emulates it), IR_SHL, IR_SAR, IR_SHR (integer lanes, b an immediate
   //   count < lane width), IR_FADD, IR_FSUB, IR_FMUL, IR_FDIV (F32/F64
-  //   lanes). a and b are V128 vregs except for the shift count.
+  //   lanes), IR_SITOF (lane F32 from I32 lanes, or F64 from I64 lanes; a
+  //   only, b is IRO_NONE; SSE2 has no I64 -> F64 form, so the x86 emitter
+  //   accepts only F32). a and b are V128 vregs except for the shift count.
   // - IR_VEXTRACT: dst (scalar of the lane type) = lane Inst.imm of a.
   // Vectors never cross calls in a register: ir_regalloc spills a V128 that
   // is live across a call (AAPCS64 only preserves the low 64 bits of v8-v15,

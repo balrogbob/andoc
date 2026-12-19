@@ -1536,7 +1536,10 @@ static A64 vec_binop_word(IrOp vop, IrType lane, int rd, int rn, int rm) {
 static void emit_vbin(IrInst *in) {
   int fd = fp_dst(in->dst);
   int fa = fp_src(in->a.vreg, V0);
-  if (in->vop == IR_SHL || in->vop == IR_SAR || in->vop == IR_SHR) {
+  if (in->vop == IR_SITOF) {
+    // SCVTF Vd.4S, Vn.4S / SCVTF Vd.2D, Vn.2D
+    E((in->lane == IRT_F32 ? 0x4E21D800u : 0x4E61D800u) | (A64)fa << 5 | (A64)fd);
+  } else if (in->vop == IR_SHL || in->vop == IR_SAR || in->vop == IR_SHR) {
     int64_t n = in->b.imm;
     int esize = irt_size(in->lane) * 8;
     if (n == 0 && in->vop != IR_SHL) {

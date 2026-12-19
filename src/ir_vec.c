@@ -28,7 +28,9 @@
 // per-iteration advance is exactly the element size (base invariant or a
 // pointer IV, index invariant or an IV with stride scale*step), integer
 // add/sub/and/or/xor/mul(I32)/shifts-by-constant and fp add/sub/mul/div,
-// moves, bit casts and constants in the body. A carried scalar is a
+// moves, bit casts, int-to-float conversion (I32 -> F32; I64 -> F64 on arm64
+// only) and constants in the body. A counter or IV used as data before its
+// update (iota: a[i] = i, s += i) becomes a vector of its lane values. A carried scalar is a
 // reduction s = s op x (op add/and/or/xor for integers; fadd/fmul for fp
 // only with opt_fast_math). Trip conditions: < <= (signed or unsigned) and
 // !=, counter with step 1, bound invariant or constant.
@@ -39,7 +41,8 @@
 // the same base with another offset or index is refused outright.
 //
 // Refused (the loop is left alone): calls, division, narrow or mixed sizes,
-// non-contiguous accesses, IV values used as data, temps live after the loop,
+// non-contiguous accesses, IV values used as data after their update, temps
+// live after the loop,
 // carried non-reduction values, a trip count that is not a single entry edge.
 //
 // Outer-loop vectorization (ir_vectorize_outer, the j loop of a nest such as
@@ -75,6 +78,8 @@ typedef struct {
   bool *skip;              // position of an IV update in B
   int *vmap;               // V128 vreg per scalar vreg (-1)
   int *vsp;                // V128 splat per invariant vreg (-1)
+  int *viota;              // V128 lane values of an IV used as data (-1)
+  int *iotas, niota;       // the IVs with a viota, in creation order
   IrOp *rop;               // reduction operation per vreg
   int *canon;              // IVs proved equal at every iteration: representative
   Acc *acc;
@@ -238,12 +243,13 @@ static bool analyze(Ctx *c) {
   IrInst *term = &B->insts[c->term];
 
   // Per-vreg facts. Positions are indexes in B.
+  c->niota = 0;
   for (int v = 0; v < nv; v++) {
     c->ndef[v] = c->nuse[v] = 0;
     c->fdef[v] = c->fuse[v] = -1;
     c->outuse[v] = false;
     c->cls[v] = CL_NONE;
-    c->vmap[v] = c->vsp[v] = -1;
+    c->vmap[v] = c->vsp[v] = c->viota[v] = -1;
   }
   for (int bb = 0; bb < nb; bb++) {
     IrBlock *blk = f->blocks[bb];
@@ -451,6 +457,14 @@ static bool analyze(Ctx *c) {
       if (size_of_type(in->type) != c->sz || size_of_type(in->from_type) != c->sz)
         return false;
       break;
+    case IR_SITOF:
+      // I32 -> F32 lanes; I64 -> F64 lanes only on arm64 (SSE2 has none).
+      if (!((in->type == IRT_F32 && in->from_type == IRT_I32) ||
+            (in->type == IRT_F64 && in->from_type == IRT_I64 && target.arch != ARCH_X86_64)))
+        return false;
+      if (size_of_type(in->type) != c->sz)
+        return false;
+      break;
     default:
       return false;
     }
@@ -487,7 +501,7 @@ static bool analyze(Ctx *c) {
       if (size_of_type(t) != c->sz)
         return false;
       IrOperand *x = a_is ? &r->b : &r->a;
-      if (x->kind == IRO_VREG && c->cls[x->vreg] != CL_NONE)
+      if (x->kind == IRO_VREG && c->cls[x->vreg] == CL_RED)
         return false;
       c->cls[v] = CL_RED;
       c->rop[v] = r->op;
@@ -518,6 +532,46 @@ static bool red_identity(IrOp op, int64_t *iv, double *fv) {
   }
 }
 
+// Iota: an IV v used as data at position k of B. Its lanes in a vector
+// iteration are v, v + s, ..., v + (L-1)s (s its step), built in PRE through a
+// 16-byte frame slot (L scalar stores, one vector load), and advanced by L*s
+// at the end of each vector iteration (translate). The use must come before
+// v's own update in B (it then sees the iteration's start value), and v must
+// be an integer of the element size.
+static int iota_of(Ctx *c, int v, IrType lane, int k) {
+  IrType t = vt(c, v);
+  if (irt_is_fp(lane) || size_of_type(t) != c->sz || size_of_type(lane) != c->sz)
+    return -1;
+  if (c->fdef[v] <= k)
+    return -1;
+  if (c->viota[v] >= 0)
+    return c->viota[v];
+  IrFunc *f = c->f;
+  int slot = ir_new_slot(f, 16, 16, NULL);
+  for (int j = 0; j < c->lanes; j++) {
+    int x = v;
+    if (j) {
+      x = newv(c, t);
+      sbin(c->pre, IR_ADD, t, x, reg(c, v), ir_imm_op(c->step[v] * j, t));
+    }
+    IrInst *st = put(c->pre, IR_STORE, t, -1);
+    st->a = reg(c, x);
+    st->mem_size = c->sz;
+    st->addr.kind = IRA_SLOT;
+    st->addr.slot = slot;
+    st->addr.offset = j * c->sz;
+  }
+  int d = newv(c, IRT_V128);
+  IrInst *ld = put(c->pre, IR_VLOAD, IRT_V128, d);
+  ld->lane = t;
+  ld->addr.kind = IRA_SLOT;
+  ld->addr.slot = slot;
+  ld->addr.offset = 0;
+  c->viota[v] = d;
+  c->iotas[c->niota++] = v;
+  return d;
+}
+
 // The V128 vreg for operand o of an op on lanes of type `lane`, emitted into
 // the vector loop (or a splat into PRE). -1 when it cannot be represented.
 static int vop_of(Ctx *c, IrOperand *o, IrType lane, int k) {
@@ -532,7 +586,7 @@ static int vop_of(Ctx *c, IrOperand *o, IrType lane, int k) {
     return -1;
   int v = o->vreg;
   if (c->cls[v] == CL_IV || c->cls[v] == CL_CTR)
-    return -1;
+    return iota_of(c, v, lane, k);
   if (c->cls[v] == CL_RED)
     return c->vmap[v];
   if (c->ndef[v] == 0) {
@@ -628,6 +682,8 @@ static bool vec_cost_blocks(IrFunc *f, IrBlock **bl, int nbl) {
       IrInst *in = &bl[b]->insts[k];
       if (in->op == IR_VBIN && in->vop == IR_SAR && in->lane == IRT_I64)
         return false;
+      if (in->op == IR_VBIN && in->vop == IR_SITOF && in->lane == IRT_F64)
+        return false;
     }
   return true;
 }
@@ -702,6 +758,15 @@ static bool translate(Ctx *c) {
       vbin(c->vec, vdst(c, in->dst), lane, in->op, a, bo, f);
       break;
     }
+    case IR_SITOF: {
+      int a = vop_of(c, &in->a, in->from_type, k);
+      if (a < 0)
+        return false;
+      IrOperand none;
+      memset(&none, 0, sizeof none);
+      vbin(c->vec, vdst(c, in->dst), in->type, IR_SITOF, a, none, f);
+      break;
+    }
     case IR_MOV: case IR_BITCAST: {
       int a = vop_of(c, &in->a, in->type, k);
       if (a < 0)
@@ -725,6 +790,15 @@ static bool translate(Ctx *c) {
     default:
       return false;
     }
+  }
+
+  // Iotas advance by L times their step (after every use in the body).
+  for (int q = 0; q < c->niota; q++) {
+    int v = c->iotas[q];
+    IrType t = vt(c, v);
+    int s = newv(c, IRT_V128);
+    vsplat(c->pre, s, t, ir_imm_op(c->step[v] * c->lanes, t));
+    vbin(c->vec, c->viota[v], t, IR_ADD, c->viota[v], reg(c, s), f);
   }
 
   // Induction variables advance by L times their step; cnt counts vector
@@ -995,18 +1069,21 @@ static bool try_loop(IrFunc *f, int bi) {
   c.skip = calloc(B->ninsts + 1, sizeof(bool));
   c.vmap = calloc(nv + 1, sizeof(int));
   c.vsp = calloc(nv + 1, sizeof(int));
+  c.viota = calloc(nv + 1, sizeof(int));
+  c.iotas = calloc(nv + 1, sizeof(int));
   c.rop = calloc(nv + 1, sizeof(IrOp));
   c.canon = calloc(nv + 1, sizeof(int));
   c.acc = calloc(B->ninsts + 1, sizeof(Acc));
 
   bool ok = analyze(&c);
   if (ok) {
-    int nb_old = f->nblocks;
+    int nb_old = f->nblocks, ns_old = f->nslots;
     ok = build(&c);
     if (ok) {
       ht->target[0] = c.c1;
     } else {
       rollback(f, nb_old);
+      f->nslots = ns_old;   // iota slots of the failed build
     }
   }
   free(c.ndef);
@@ -1019,6 +1096,8 @@ static bool try_loop(IrFunc *f, int bi) {
   free(c.skip);
   free(c.vmap);
   free(c.vsp);
+  free(c.viota);
+  free(c.iotas);
   free(c.rop);
   free(c.canon);
   free(c.acc);

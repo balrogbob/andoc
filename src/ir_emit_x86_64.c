@@ -1955,6 +1955,19 @@ static void emit_vbin(IrInst *in) {
     vec_sar64(in, v);
     return;
   }
+  if (in->vop == IR_SITOF) {
+    // I32 lanes -> F32 lanes (cvtdq2ps). SSE2 has no I64 -> F64 form; the
+    // vectorizer does not produce one for x86_64.
+    if (L != IRT_F32)
+      error("internal error: vector I64 -> F64 conversion in x86_64 emitter (%s)", F->fn->name);
+    // A spilled a is loaded with movups first: legacy SSE memory operands
+    // must be 16-byte aligned.
+    int x = pick_xmm(v, NULL);
+    mov_vec(rm_reg(VS0), vrm(in->a.vreg), XMM_SCRATCH);
+    enc_sse(code, 0, false, 0x5B, x, rm_reg(VS0));        // cvtdq2ps x, a
+    put_vec(v, x);
+    return;
+  }
   if (in->vop == IR_SHL || in->vop == IR_SHR || in->vop == IR_SAR) {
     // Immediate count, in place: group 0F 72 for dwords, 0F 73 for qwords.
     int x = pick_xmm(v, NULL);

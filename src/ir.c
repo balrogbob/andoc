@@ -401,6 +401,8 @@ static bool vec_vop_ok(IrOp vop, IrType lane) {
     return lane == IRT_I32;
   case IR_FADD: case IR_FSUB: case IR_FMUL: case IR_FDIV:
     return fp;
+  case IR_SITOF:
+    return fp;
   default:
     return false;
   }
@@ -432,6 +434,9 @@ static void check_vector(IrFunc *f, IrBlock *b, int k, IrInst *in) {
     if (in->vop == IR_SHL || in->vop == IR_SAR || in->vop == IR_SHR) {
       if (in->b.kind != IRO_IMM || in->b.imm < 0 || in->b.imm >= irt_size(lane) * 8)
         vfail(b, k, "vector shift needs an immediate count below the lane width");
+    } else if (in->vop == IR_SITOF) {
+      if (in->b.kind != IRO_NONE)
+        vfail(b, k, "vector int-to-float conversion takes one operand");
     } else {
       check_operand(b, k, &in->b, IRT_V128, false);
     }
