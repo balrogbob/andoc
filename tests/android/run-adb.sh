@@ -46,15 +46,19 @@ if [ -n "$ANDOC_DEV" ]; then
   adb push "$ROOT/tests/c/." "$D/src/" >/dev/null
   E="ANDOC_RESOURCE_DIR=$D/res"
   if adb shell "cd $D && $E ./andoc -w -c -o self/common.o src/common.c && $E ./andoc -w -c -o self/abi_helper.o src/abi_helper.c" ; then
+    # Each test is compiled on the device twice: by the direct backend (-O0)
+    # and by the optimizing backend (-O2).
+    for opt in -O0 -O2; do
     for src in "$ROOT"/tests/c/*.c; do
       t=$(basename "$src" .c)
       case $t in common|abi_helper) continue;; esac
-      log=$(adb shell "cd $D && $E ./andoc -std=gnu11 -w -o self/$t src/$t.c self/common.o self/abi_helper.o -lm 2>&1; echo __STATUS=\$?" | tr -d '\r')
+      log=$(adb shell "cd $D && $E ./andoc -std=gnu11 $opt -w -o self/$t src/$t.c self/common.o self/abi_helper.o -lm 2>&1; echo __STATUS=\$?" | tr -d '\r')
       if ! echo "$log" | grep -q '^__STATUS=0$'; then
-        echo "FAIL self-hosted/$t (compile on device)"; echo "$log" | tail -n 15 | sed 's/^/    /'
-        fail=$((fail+1)); failed+=("self-hosted/$t"); continue
+        echo "FAIL self-hosted$opt/$t (compile on device)"; echo "$log" | tail -n 15 | sed 's/^/    /'
+        fail=$((fail+1)); failed+=("self-hosted$opt/$t"); continue
       fi
-      run_dev "self-hosted/$t" "./self/$t"
+      run_dev "self-hosted$opt/$t" "./self/$t"
+    done
     done
   else
     echo "FAIL self-hosted helpers (andoc on device cannot compile common.c)"

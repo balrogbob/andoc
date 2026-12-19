@@ -72,6 +72,11 @@ jobs:
       - name: Cross build for x86_64-linux-android
         if: ${{ !cancelled() }}
         run: tests/android/build.sh x86_64 "$ANDROID_NDK_LATEST_HOME" /tmp/and-x86_64 /tmp/py-x86_64
+      - name: Cross build both architectures at -O2 (optimizing backend)
+        if: ${{ !cancelled() }}
+        run: |
+          ANDOC_TEST_OPT=-O2 tests/android/build.sh aarch64 "$ANDROID_NDK_LATEST_HOME" /tmp/and-aarch64-O2
+          ANDOC_TEST_OPT=-O2 tests/android/build.sh x86_64 "$ANDROID_NDK_LATEST_HOME" /tmp/and-x86_64-O2
       - name: Build andoc itself for Android with the NDK
         if: ${{ !cancelled() }}
         run: |
@@ -95,4 +100,4 @@ jobs:
           target: default
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot
-          script: tests/android/run-adb.sh /tmp/and-x86_64 /tmp/andoc-android-x86_64
+          script: tests/android/run-adb.sh /tmp/and-x86_64 /tmp/andoc-android-x86_64 && tests/android/run-adb.sh /tmp/and-x86_64-O2

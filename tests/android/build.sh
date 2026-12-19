@@ -47,7 +47,7 @@ check_elf() {  # FILE KIND(exe|so) -> prints problems
   return 0
 }
 
-CF="-std=gnu11 -O0 -w"
+CF="-std=gnu11 ${ANDOC_TEST_OPT:--O0} -w"   # ANDOC_TEST_OPT=-O2 tests the optimizing backend
 $CLANG $CF -fPIC -c -o "$OUT/common.o" "$ROOT/tests/c/common.c" || exit 1
 $CLANG $CF -fPIC -c -o "$OUT/abi_helper.o" "$ROOT/tests/c/abi_helper.c" || exit 1
 
