@@ -495,6 +495,8 @@ static bool calls_itself(IrFunc *cf) {
 static bool may_inline(IrFunc *f, IrFunc *cf, IrInst *call, int depth, int level) {
   if (!cf->fn || cf->nblocks == 0 || !call->callee)
     return false;
+  if (cf->fn->is_noinline)
+    return false;
   // The copy would read the aggregate's address as a scalar argument.
   if (has_aggr_abi(cf) || call_has_aggr(call))
     return false;
@@ -515,6 +517,8 @@ static bool may_inline(IrFunc *f, IrFunc *cf, IrInst *call, int depth, int level
     return false;
   if (jumps_to_entry(cf))
     return false;
+  if (cf->fn->is_always_inline)
+    return true;
   int limit = cf->fn->is_inline ? INLINE_SIZE_INLINE : level >= 2 ? INLINE_SIZE_O2 : INLINE_SIZE_O1;
   return count_insts(cf) <= limit;
 }
@@ -642,7 +646,7 @@ void ir_inline(IrFunc *f, IrLookup lookup, int level) {
       int csize = count_insts(cf);
       // Tiny callees (CPython/Cython helper macros as functions) are always
       // worth inlining; larger ones must fit the caller's growth budget.
-      if (csize > INLINE_SIZE_TINY && cur + csize > budget)
+      if (csize > INLINE_SIZE_TINY && !cf->fn->is_always_inline && cur + csize > budget)
         continue;
       inline_call(f, bi, k, cf, &depth);
       cur += csize;

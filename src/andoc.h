@@ -263,6 +263,8 @@ struct Obj {
   char *section;       // __attribute__((section("name"))), or NULL
   char *alias_target;  // __attribute__((alias("sym"))), or NULL
   bool is_used_attr;   // __attribute__((used)): always emit
+  bool is_noinline;    // __attribute__((noinline)) / noipa: never inlined
+  bool is_always_inline; // __attribute__((always_inline)): inlined past size limits
 
   // Global variable
   bool is_tentative;

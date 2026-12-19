@@ -24,6 +24,8 @@ typedef struct {
   bool is_noreturn;
   bool is_weak;
   bool is_used;
+  bool is_noinline;     // noinline / noipa
+  bool is_always_inline;
   bool is_gnu_inline;
   bool is_packed;
   bool is_constexpr;  // C23 constexpr object (see check_constexpr_decl)
@@ -473,6 +475,10 @@ static void apply_attr(Attr *attr, Token *name, Token *open) {
     attr->is_weak = true;
   } else if (attr_is(name, "used")) {
     attr->is_used = true;
+  } else if (attr_is(name, "noinline") || attr_is(name, "noipa")) {
+    attr->is_noinline = true;
+  } else if (attr_is(name, "always_inline")) {
+    attr->is_always_inline = true;
   } else if (attr_is(name, "noreturn")) {
     attr->is_noreturn = true;
   } else if (attr_is(name, "gnu_inline")) {
@@ -2579,6 +2585,10 @@ static Obj *declare_global(Token *name_tok, Type *ty, Attr *attr, bool is_def) {
       o->is_weak = true;
     if (attr->is_used)
       o->is_used_attr = true;
+    if (attr->is_noinline)
+      o->is_noinline = true;
+    if (attr->is_always_inline)
+      o->is_always_inline = true;
     if (attr->align > (int)o->align)
       o->align = attr->align;
     if (attr->section)

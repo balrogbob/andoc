@@ -78,6 +78,23 @@ if [ "$arch" = all ] || [ "$arch" = aarch64 ]; then
     fi
 fi
 
+# Attributes: f1, f2 and f4 stay calls (noinline / noipa); big is always inlined.
+tmpo=${TMPDIR:-/tmp}/andoc_inline_attrs.$$.o
+if "$ANDOC" -O2 -x c -c "$ROOT/tests/ir/inline/attrs.c.in" -o "$tmpo" 2>/dev/null; then
+    calls=$(objdump -dr "$tmpo" | grep -cE 'R_X86_64_PLT32[[:space:]]+(f1|f2|f4|big)')
+    bigcalls=$(objdump -dr "$tmpo" | grep -cE 'R_X86_64_PLT32[[:space:]]+big')
+    nb=$(objdump -t "$tmpo" | grep -c ' big$')
+    if [ "$calls" -eq 3 ] && [ "$bigcalls" -eq 0 ]; then
+        echo "ok   attrs (noinline calls kept, always_inline inlined)"
+    else
+        echo "FAIL attrs: expected 3 calls to f1/f2/f4 and none to big, got $calls/$bigcalls (big symbols: $nb)"
+        fail=1
+    fi
+else
+    echo "FAIL attrs: compile failed"; fail=1
+fi
+rm -f "$tmpo"
+
 if [ $fail -eq 0 ]; then
     echo "inline_check: all passed"
 else

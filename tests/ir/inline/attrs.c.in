@@ -1,0 +1,15 @@
+/* noinline / always_inline must be honoured at -O2 (checked by inline_check.sh
+ * on the object's calls, not by running it). */
+static int f1(int x);
+__attribute__((noinline)) static int f1(int x) { return x + 1; }
+static int f2(int x) __attribute__((noinline));
+static int f2(int x) { return x + 2; }
+__attribute__((noipa)) static int f4(int x) { return x + 4; }
+static inline __attribute__((always_inline)) int big(int x) {
+    int s = 0;
+    for (int i = 0; i < x; i++)
+        s += i * i + (i ^ x) + (i >> 2) * 3 + (i & 7) * (i | 3) + x / (i + 1) + (s >> 3) +
+             (i % 5) * (x % 7) + (s ^ i) + ((s + i) >> 1) + (x - i) * (x + i) + (i << 2);
+    return s;
+}
+int g(int x) { return f1(x) + f2(x) + f4(x) + big(x) + big(x + 1) + big(x + 2) + big(x + 3) + big(x + 4); }
