@@ -100,6 +100,11 @@ static void add_logic_shift_mul(void) {
   ck(a64_bfm(BF_SBFM, true, 18, 19, 40, 63), "asr x18, x19, #40");
 
   ck(a64_madd(true, false, 0, 1, 2, 3), "madd x0, x1, x2, x3");
+  ck(a64_umulh(10, 0, 2), "umulh x10, x0, x2");
+  ck(a64_addsub_reg(true, true, true, XZR, 2, 0), "subs xzr, x2, x0");
+  ck(a64_adc(true, true, true, XZR, 3, 1), "sbcs xzr, x3, x1");
+  ck(a64_addsub_reg(true, true, true, 0, XZR, 0), "subs x0, xzr, x0");
+  ck(a64_adc(true, true, false, 1, XZR, 1), "sbc x1, xzr, x1");
   ck(a64_madd(false, true, 4, 5, 6, 7), "msub w4, w5, w6, w7");
   ck(a64_madd(true, true, 0, 2, 1, 0), "msub x0, x2, x1, x0");
   ck(a64_mul(true, 0, 1, 2), "mul x0, x1, x2");

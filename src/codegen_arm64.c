@@ -14,6 +14,7 @@
 // Code generation model: a stack machine. An expression's value is left in
 // x0 (integers and pointers, always normalized to their type: sign- or
 // zero-extended to 64 bits), d0/s0 (float, double), or q0 (long double).
+// __int128 values are the pair x0 (low half) and x1 (high half).
 // Struct/union/array values are addresses in x0. Temporaries are spilled to
 // 16-byte frame slots indexed by a static push depth (x29-relative, so
 // alloca() and calls never disturb them). Registers x9-x17 are scratch;
@@ -634,6 +635,28 @@ static void pop_q(int rt) {
   PUSH_DEPTH--;
   ld_fp(16, rt, FP, PUSH_SLOT[PUSH_DEPTH]);
 }
+
+// __int128 values live in x0 (low half) and x1 (high half). The pair is
+// spilled to one 16-byte slot: low at +0, high at +8.
+static void push_gp2(void) {
+  int slot = push_slot(PUSH_DEPTH);
+  st_gp(8, 0, FP, slot);
+  st_gp(8, 1, FP, slot + 8);
+  PUSH_DEPTH++;
+}
+static void pop_gp2(void) {
+  PUSH_DEPTH--;
+  ld_gp(8, false, 1, FP, PUSH_SLOT[PUSH_DEPTH] + 8);
+  ld_gp(8, false, 0, FP, PUSH_SLOT[PUSH_DEPTH]);
+}
+
+// Stores the pair x0:x1 to [rn + 0 .. +15]. rn must not be x0 or x1.
+static void store_gp2(int rn) {
+  st_gp(8, 0, rn, 0);
+  st_gp(8, 1, rn, 8);
+}
+
+static void mov_x(int rd, int rm) { E(a64_logic_reg(LOG_ORR, true, rd, XZR, rm)); }
 // Reads a slot without popping it.
 
 // Copies n bytes from [sb + soff] to [db + doff]. Bases must not be x13,
@@ -877,6 +900,10 @@ static bool is_fp_ty(Type *ty) {
   return ty->kind == TY_FLOAT || ty->kind == TY_DOUBLE || ty->kind == TY_LDOUBLE;
 }
 
+static bool is_i128(Type *ty) {
+  return ty && ty->kind == TY_INT128;
+}
+
 // Places one argument (or return value) of type ty. For stack arguments the
 // stack offset is relative to the caller's sp at the call.
 static void classify_arg(Type *ty, ArgState *st, ArgLoc *loc) {
@@ -903,6 +930,26 @@ static void classify_arg(Type *ty, ArgState *st, ArgLoc *loc) {
       loc->stack_size = 16;
     }
     st->nsaa += loc->stack_size;
+    return;
+  }
+  if (ty->kind == TY_INT128) {
+    // AAPCS64 C.13: 16-byte alignment, so the value starts at an even GP
+    // register (an odd NGRN is skipped), or goes to the stack if the pair
+    // does not fit (then NGRN = 8 and NSAA is rounded up to 16).
+    if (st->ngrn <= 6) {
+      st->ngrn += st->ngrn & 1;
+      loc->kind = LOC_GP;
+      loc->reg = st->ngrn;
+      loc->nregs = 2;
+      st->ngrn += 2;
+      return;
+    }
+    st->ngrn = 8;
+    st->nsaa = align_to(st->nsaa, 16);
+    loc->kind = LOC_STACK;
+    loc->stack_off = st->nsaa;
+    loc->stack_size = 16;
+    st->nsaa += 16;
     return;
   }
   if (!is_agg(ty)) {
@@ -1088,6 +1135,11 @@ static void load(Type *ty) {
   case TY_LDOUBLE:
     ld_fp(16, 0, 0, 0);
     return;
+  case TY_INT128:
+    // Loads the high half first: the low load overwrites the address in x0.
+    ld_gp(8, false, 1, 0, 8);
+    ld_gp(8, false, 0, 0, 0);
+    return;
   }
 }
 
@@ -1132,6 +1184,9 @@ static void test_nonzero(Type *ty) {
     E(a64_movi_zero_q(1));
     call_sym("__netf2");
     E(a64_addsub_imm(false, true, true, XZR, 0, 0, false));   // cmp w0, #0
+  } else if (ty->kind == TY_INT128) {
+    E(a64_logic_reg(LOG_ORR, true, 9, 0, 1));                 // x9 = lo | hi
+    E(a64_addsub_imm(true, true, true, XZR, 9, 0, false));    // cmp x9, #0
   } else {
     E(a64_addsub_imm(true, true, true, XZR, 0, 0, false));    // cmp x0, #0
   }
@@ -1145,11 +1200,26 @@ static void cast(Type *from, Type *to) {
     return;
   bool from_fp = is_fp_ty(from), to_fp = is_fp_ty(to);
 
+  bool from128 = from->kind == TY_INT128, to128 = to->kind == TY_INT128;
+
   if (!from_fp && !to_fp) {
     if (to->kind == TY_BOOL) {
-      E(a64_addsub_imm(true, true, true, XZR, 0, 0, false));
+      if (from128) {
+        E(a64_logic_reg(LOG_ORR, true, 9, 0, 1));               // x9 = lo | hi
+        E(a64_addsub_imm(true, true, true, XZR, 9, 0, false));  // cmp x9, #0
+      } else {
+        E(a64_addsub_imm(true, true, true, XZR, 0, 0, false));
+      }
       E(a64_cset(true, 0, CC_NE));
-    } else if (to->size < 8) {
+    } else if (to128 && !from128) {
+      // Widen: x0 is already the 64-bit normalized value; x1 is its sign
+      // (asr #63) or zero extension.
+      bool uns = from->is_unsigned || from->kind == TY_PTR;
+      if (uns)
+        mov_imm(1, 0);
+      else
+        E(a64_bfm(BF_SBFM, true, 1, 0, 63, 63));
+    } else if (!to128 && to->size < 8) {
       normalize_int(to->size, to->is_unsigned);
     }
     return;
@@ -1158,6 +1228,15 @@ static void cast(Type *from, Type *to) {
   if (!from_fp) {
     // integer -> floating point
     bool uns = from->is_unsigned || from->kind == TY_PTR;
+    if (from128) {
+      if (to->kind == TY_LDOUBLE)
+        error("__int128 to long double conversion is not supported on aarch64 yet");
+      if (to->kind == TY_DOUBLE)
+        call_sym(uns ? "__floatuntidf" : "__floattidf");
+      else
+        call_sym(uns ? "__floatuntisf" : "__floattisf");
+      return;
+    }
     if (to->kind == TY_LDOUBLE) {
       call_sym(uns ? "__floatunditf" : "__floatditf");
       return;
@@ -1178,6 +1257,15 @@ static void cast(Type *from, Type *to) {
       return;
     }
     bool uns = to->is_unsigned;
+    if (to128) {
+      if (from->kind == TY_LDOUBLE)
+        error("long double to __int128 conversion is not supported on aarch64 yet");
+      if (from->kind == TY_DOUBLE)
+        call_sym(uns ? "__fixunsdfti" : "__fixdfti");
+      else
+        call_sym(uns ? "__fixunssfti" : "__fixsfti");
+      return;
+    }
     if (from->kind == TY_LDOUBLE) {
       call_sym(uns ? "__fixunstfdi" : "__fixtfdi");
     } else {
@@ -1283,6 +1371,14 @@ static void gen_num(Node *node) {
     return;
   }
   mov_imm(0, node->val);
+  if (ty->kind == TY_INT128) {
+    // The node holds a 64-bit value: extend it to the 128-bit type.
+    if (ty->is_unsigned || node->val >= 0)
+      mov_imm(1, 0);
+    else
+      mov_imm(1, -1);
+    return;
+  }
   if (ty->size < 8)
     normalize_int(ty->size, ty->is_unsigned);
 }
@@ -1572,10 +1668,98 @@ static void gen_fp_compare(Node *node) {
   E(a64_cset(true, 0, cond));
 }
 
+// __int128 operation: lhs in x0:x1, rhs in x2:x3 (for shifts, x2 holds the
+// count). The result is left in x0:x1. Add, subtract, logic, multiply and
+// compare are inline, using the carry flags. Division, remainder and shifts
+// call the libgcc-compatible helpers from runtime/int128.c.
+static void gen_i128_binop(Node *node) {
+  bool uns = node->lhs->ty->is_unsigned;
+  switch (node->kind) {
+  case ND_ADD:
+    E(a64_addsub_reg(true, false, true, 0, 0, 2));    // adds x0, x0, x2
+    E(a64_adc(true, false, false, 1, 1, 3));          // adc  x1, x1, x3
+    return;
+  case ND_SUB:
+    E(a64_addsub_reg(true, true, true, 0, 0, 2));     // subs x0, x0, x2
+    E(a64_adc(true, true, false, 1, 1, 3));           // sbc  x1, x1, x3
+    return;
+  case ND_BITAND:
+    E(a64_logic_reg(LOG_AND, true, 0, 0, 2));
+    E(a64_logic_reg(LOG_AND, true, 1, 1, 3));
+    return;
+  case ND_BITOR:
+    E(a64_logic_reg(LOG_ORR, true, 0, 0, 2));
+    E(a64_logic_reg(LOG_ORR, true, 1, 1, 3));
+    return;
+  case ND_BITXOR:
+    E(a64_logic_reg(LOG_EOR, true, 0, 0, 2));
+    E(a64_logic_reg(LOG_EOR, true, 1, 1, 3));
+    return;
+  case ND_MUL:
+    // lo = alo*blo; hi = umulh(alo, blo) + alo*bhi + ahi*blo (mod 2^64).
+    E(a64_mul(true, 9, 0, 2));
+    E(a64_umulh(10, 0, 2));
+    E(a64_madd(true, false, 10, 0, 3, 10));
+    E(a64_madd(true, false, 10, 1, 2, 10));
+    mov_x(0, 9);
+    mov_x(1, 10);
+    return;
+  case ND_DIV:
+    call_sym(uns ? "__udivti3" : "__divti3");
+    return;
+  case ND_MOD:
+    call_sym(uns ? "__umodti3" : "__modti3");
+    return;
+  case ND_SHL:
+    call_sym("__ashlti3");
+    return;
+  case ND_SHR:
+    call_sym(uns ? "__lshrti3" : "__ashrti3");
+    return;
+  case ND_EQ:
+  case ND_NE:
+    E(a64_logic_reg(LOG_EOR, true, 0, 0, 2));
+    E(a64_logic_reg(LOG_EOR, true, 1, 1, 3));
+    E(a64_logic_reg(LOG_ORR, true, 0, 0, 1));          // zero iff equal
+    E(a64_addsub_imm(true, true, true, XZR, 0, 0, false));
+    E(a64_cset(true, 0, node->kind == ND_EQ ? CC_EQ : CC_NE));
+    return;
+  case ND_LT:
+  case ND_LE:
+    // cmp lo, then sbcs hi: N, V and C are those of the full 128-bit
+    // subtraction, but ADC/SBC set Z from the high word alone, so the Z-based
+    // conditions (LE, LS) are not valid. Use the N/V and C conditions only:
+    // a < b is lhs - rhs < 0, and a <= b is b - a >= 0 (operands swapped).
+    if (node->kind == ND_LT) {
+      E(a64_addsub_reg(true, true, true, XZR, 0, 2));  // cmp  x0, x2
+      E(a64_adc(true, true, true, XZR, 1, 3));         // sbcs xzr, x1, x3
+      E(a64_cset(true, 0, uns ? CC_LO : CC_LT));
+    } else {
+      E(a64_addsub_reg(true, true, true, XZR, 2, 0));  // cmp  x2, x0
+      E(a64_adc(true, true, true, XZR, 3, 1));         // sbcs xzr, x3, x1
+      E(a64_cset(true, 0, uns ? CC_HS : CC_GE));
+    }
+    return;
+  default:
+    unreachable();
+  }
+}
+
 // Integer or floating comparison/arith dispatch for ND_ADD..ND_LE.
 static void gen_binary(Node *node) {
   Type *ty = node->lhs->ty;
   bool fp = is_fp_ty(ty);
+  if (is_i128(ty)) {   // the operand type decides (a shift's result is its lhs type)
+    gen_expr(node->lhs);
+    push_gp2();
+    gen_expr(node->rhs);
+    // The shift count (or the right operand) moves to x2:x3.
+    mov_x(2, 0);
+    mov_x(3, 1);
+    pop_gp2();
+    gen_i128_binop(node);
+    return;
+  }
   // lhs first, then rhs; the value of lhs lives in a slot while rhs is computed.
   if (fp) {
     gen_expr(node->lhs);
@@ -1614,6 +1798,11 @@ static void gen_not(Node *node) {
 
 static void gen_negate(Node *node) {
   Type *ty = node->ty;
+  if (is_i128(ty)) {
+    E(a64_addsub_reg(true, true, true, 0, XZR, 0));    // negs x0, xzr, x0
+    E(a64_adc(true, true, false, 1, XZR, 1));          // ngc  x1, x1 (sbc xzr, x1)
+    return;
+  }
   if (ty->kind == TY_FLOAT || ty->kind == TY_DOUBLE) {
     E(a64_fneg(ty->kind == TY_DOUBLE, 0, 0));
     return;
@@ -1635,6 +1824,8 @@ static void gen_negate(Node *node) {
 
 static void gen_bitnot(Node *node) {
   E(a64_logic_reg(LOG_ORN, true, 0, XZR, 0));
+  if (is_i128(node->ty))
+    E(a64_logic_reg(LOG_ORN, true, 1, XZR, 1));
   normalize_int(node->ty->size, node->ty->is_unsigned);
 }
 
@@ -1684,6 +1875,16 @@ static void gen_assign(Node *node) {
     pop_gp(1);
     copy_bytes(1, 0, 0, 0, lty->size);
     E(a64_logic_reg(LOG_ORR, true, 0, XZR, 1));
+    return;
+  }
+  if (is_i128(lty)) {
+    // The value is in x0:x1, so the address goes through x2.
+    gen_addr(node->lhs);
+    push_gp();
+    gen_expr(node->rhs);
+    cast(node->rhs->ty, lty);
+    pop_gp(2);
+    store_gp2(2);
     return;
   }
   gen_addr(node->lhs);
@@ -2210,6 +2411,8 @@ static void gen_funcall(Node *node) {
       push_q();
     } else if (is_fp_ty(t)) {
       push_fp(t->kind == TY_DOUBLE);
+    } else if (is_i128(t)) {
+      push_gp2();
     } else {
       push_gp();
     }
@@ -2243,6 +2446,9 @@ static void gen_funcall(Node *node) {
         ld_gp(8, false, 9, FP, slot);
         for (int w = 0; w < L->nregs; w++)
           gather_bytes(L->reg + w, 9, 8 * w, MIN(8, arg_type(a)->size - 8 * w));
+      } else if (is_i128(arg_type(a))) {
+        ld_gp(8, false, L->reg, FP, slot);
+        ld_gp(8, false, L->reg + 1, FP, slot + 8);
       } else {
         ld_gp(8, false, L->reg, FP, slot);
       }
@@ -2313,6 +2519,10 @@ static void store_param(Obj *p, ArgLoc *L) {
       obj_frame_addr(10, p);
       for (int w = 0; w < L->nregs; w++)
         scatter_bytes(L->reg + w, 10, 8 * w, MIN(8, size - 8 * w));
+    } else if (is_i128(p->ty)) {
+      obj_frame_addr(10, p);
+      st_gp(8, L->reg, 10, 0);
+      st_gp(8, L->reg + 1, 10, 8);
     } else if (L->byref) {
       obj_frame_addr(10, p);
       copy_bytes(10, 0, L->reg, 0, size);
@@ -2592,6 +2802,8 @@ static void gen_popcount(void) {
 static void gen_overflow(Node *node) {
   Type *at = node->lhs->ty, *bt = node->rhs->ty;
   Type *T = node->cond->ty->base;
+  if (is_i128(at) || is_i128(bt) || is_i128(T))
+    error_tok(node->tok, "__int128 overflow builtins are not supported on aarch64 yet");
   bool sa = !at->is_unsigned && at->kind != TY_PTR;
   bool sb = !bt->is_unsigned && bt->kind != TY_PTR;
   int bits = T->size * 8;
@@ -2798,6 +3010,8 @@ static void bits_to_fp(Type *ty) {
 }
 
 static void gen_atomic(Node *node) {
+  if (is_i128(node->ty))
+    error_tok(node->tok, "__int128 atomic operations are not supported on aarch64 yet");
   switch (node->kind) {
   case ND_FENCE:
     E(A64_DMB_ISH);
@@ -2892,6 +3106,8 @@ static void gen_atomic(Node *node) {
 // current value through the expected pointer.
 static void gen_cas(Node *node) {
   Type *T = node->cas_addr->ty->base;
+  if (is_i128(T))
+    error_tok(node->tok, "__int128 atomic operations are not supported on aarch64 yet");
   int sz = size_log2_of(T);
   int size = T->size;
   gen_expr(node->cas_addr);
