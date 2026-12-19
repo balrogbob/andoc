@@ -1,0 +1,38 @@
+// cg_stubs_arm64.c - the parser and x86_64 backend symbols that the aarch64
+// encoder test links against. The encoder test only exercises the aarch64
+// encoder and label code, so these are never reached.
+
+#include "andoc.h"
+
+File **get_input_files(void) {
+  return NULL;
+}
+
+Obj *find_global(char *name) {
+  (void)name;
+  return NULL;
+}
+
+void codegen_x86_64(Obj *prog, ObjFile *out) {
+  (void)prog;
+  (void)out;
+  error("codegen_x86_64 is not linked into the aarch64 encoder test");
+}
+
+// The optimizing backend is not linked into this test: -O0 only.
+int opt_level;
+bool opt_dump_ir;
+bool opt_fast_math;
+bool ir_compile_function(Obj *fn, ObjFile *out) {
+  (void)fn;
+  (void)out;
+  return false;
+}
+void ir_compile_module(Obj *prog, ObjFile *out) {
+  (void)prog;
+  (void)out;
+}
+bool ir_handled(Obj *fn) {
+  (void)fn;
+  return false;
+}

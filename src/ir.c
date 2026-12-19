@@ -1,0 +1,892 @@
+// ir.c - IR construction helpers, CFG, verifier, printer, and the per-
+// function driver of the optimizing backend. See ir.h.
+#include "ir.h"
+
+static void *grow(void *p, int *cap, int need, size_t elem) {
+  if (need <= *cap)
+    return p;
+  int n = *cap ? *cap : 8;
+  while (n < need)
+    n *= 2;
+  p = realloc(p, elem * n);
+  memset((char *)p + elem * *cap, 0, elem * (n - *cap));
+  *cap = n;
+  return p;
+}
+
+IrFunc *ir_new_func(Obj *fn) {
+  IrFunc *f = calloc(1, sizeof(IrFunc));
+  f->fn = fn;
+  return f;
+}
+
+IrBlock *ir_new_block(IrFunc *f) {
+  f->blocks = grow(f->blocks, &f->cap_blocks, f->nblocks + 1, sizeof(IrBlock *));
+  IrBlock *b = calloc(1, sizeof(IrBlock));
+  b->id = f->nblocks;
+  f->blocks[f->nblocks++] = b;
+  return b;
+}
+
+int ir_new_vreg(IrFunc *f, IrType t, char *name) {
+  f->vregs = grow(f->vregs, &f->cap_vregs, f->nvregs + 1, sizeof(IrVreg));
+  IrVreg *v = &f->vregs[f->nvregs];
+  v->type = t;
+  v->name = name;
+  return f->nvregs++;
+}
+
+int ir_new_slot(IrFunc *f, int64_t size, int align, Obj *var) {
+  f->slots = grow(f->slots, &f->cap_slots, f->nslots + 1, sizeof(IrSlot));
+  IrSlot *s = &f->slots[f->nslots];
+  s->size = size < 1 ? 1 : size;
+  s->align = align < 1 ? 1 : align;
+  s->var = var;
+  return f->nslots++;
+}
+
+IrInst *ir_append(IrBlock *b, IrOp op) {
+  if (b->ninsts == b->cap) {
+    b->cap = b->cap ? b->cap * 2 : 8;
+    b->insts = realloc(b->insts, sizeof(IrInst) * b->cap);
+  }
+  IrInst *in = &b->insts[b->ninsts++];
+  memset(in, 0, sizeof(*in));
+  in->op = op;
+  in->dst = -1;
+  return in;
+}
+
+bool ir_is_terminator(IrOp op) {
+  return op == IR_JMP || op == IR_BR || op == IR_CBR || op == IR_RET || op == IR_UNREACHABLE ||
+         op == IR_TRAP;
+}
+
+IrOperand ir_vreg_op(IrFunc *f, int vreg) {
+  return (IrOperand){.kind = IRO_VREG, .vreg = vreg, .type = f->vregs[vreg].type};
+}
+
+IrOperand ir_imm_op(int64_t v, IrType t) {
+  return (IrOperand){.kind = IRO_IMM, .imm = v, .type = t};
+}
+
+int ir_inst_def(IrInst *in) {
+  return in->has_dst ? in->dst : -1;
+}
+
+static bool ir_op_has_addr(IrOp op) {
+  return op == IR_LOAD || op == IR_STORE || op == IR_ADDR || op == IR_VLOAD || op == IR_VSTORE;
+}
+
+int ir_inst_uses(IrInst *in, int **out, int max) {
+  int n = 0;
+#define USE(p) do { if (n < max) out[n] = (p); n++; } while (0)
+  if (in->a.kind == IRO_VREG)
+    USE(&in->a.vreg);
+  if (in->b.kind == IRO_VREG)
+    USE(&in->b.vreg);
+  if (ir_op_has_addr(in->op) && in->addr.kind == IRA_VREG)
+    USE(&in->addr.vreg);
+  if (ir_op_has_addr(in->op) && in->addr.has_index)
+    USE(&in->addr.index);
+  if (in->op == IR_CALL)
+    for (int i = 0; i < in->nargs; i++)
+      if (in->args[i].kind == IRO_VREG)
+        USE(&in->args[i].vreg);
+#undef USE
+  return n;
+}
+
+// --- CFG -----------------------------------------------------------------
+
+static void add_pred(IrBlock *b, IrBlock *p) {
+  for (int i = 0; i < b->npreds; i++)
+    if (b->preds[i] == p)
+      return;
+  b->preds = realloc(b->preds, sizeof(IrBlock *) * (b->npreds + 1));
+  b->preds[b->npreds++] = p;
+}
+
+void ir_compute_cfg(IrFunc *f) {
+  for (int i = 0; i < f->nblocks; i++) {
+    IrBlock *b = f->blocks[i];
+    b->id = i;
+    b->npreds = 0;
+    b->nsuccs = 0;
+    b->loop_depth = 0;
+  }
+  for (int i = 0; i < f->nblocks; i++) {
+    IrBlock *b = f->blocks[i];
+    if (b->ninsts == 0)
+      continue;
+    IrInst *t = &b->insts[b->ninsts - 1];
+    int ns = (t->op == IR_JMP) ? 1 : (t->op == IR_BR || t->op == IR_CBR) ? 2 : 0;
+    for (int k = 0; k < ns; k++) {
+      IrBlock *s = t->target[k];
+      if (k == 1 && s == t->target[0])
+        break;
+      b->succs[b->nsuccs++] = s;
+      add_pred(s, b);
+    }
+  }
+  // Loop depth estimate: a back edge p -> h (h laid out at or before p)
+  // marks the blocks between h and p in layout order. The builder lays
+  // loops out contiguously, so this is close to the real nesting.
+  for (int i = 0; i < f->nblocks; i++) {
+    IrBlock *p = f->blocks[i];
+    for (int k = 0; k < p->nsuccs; k++) {
+      IrBlock *h = p->succs[k];
+      if (h->id <= p->id)
+        for (int j = h->id; j <= p->id; j++)
+          f->blocks[j]->loop_depth++;
+    }
+  }
+}
+
+void ir_remove_unreachable(IrFunc *f) {
+  if (f->nblocks == 0)
+    return;
+  bool *seen = calloc(f->nblocks, 1);
+  IrBlock **stack = calloc(f->nblocks, sizeof(IrBlock *));
+  int sp = 0;
+  for (int i = 0; i < f->nblocks; i++)
+    f->blocks[i]->id = i;
+  stack[sp++] = f->blocks[0];
+  seen[0] = true;
+  while (sp) {
+    IrBlock *b = stack[--sp];
+    if (b->ninsts == 0)
+      continue;
+    IrInst *t = &b->insts[b->ninsts - 1];
+    int ns = (t->op == IR_JMP) ? 1 : (t->op == IR_BR || t->op == IR_CBR) ? 2 : 0;
+    for (int k = 0; k < ns; k++) {
+      IrBlock *s = t->target[k];
+      if (!seen[s->id]) {
+        seen[s->id] = true;
+        stack[sp++] = s;
+      }
+    }
+  }
+  int n = 0;
+  for (int i = 0; i < f->nblocks; i++)
+    if (seen[i])
+      f->blocks[n++] = f->blocks[i];
+  f->nblocks = n;
+  free(seen);
+  free(stack);
+  ir_compute_cfg(f);
+}
+
+// --- Printer -------------------------------------------------------------
+
+static const char *op_names[IR_NUM_OPS] = {
+  [IR_CONST] = "const", [IR_MOV] = "mov",
+  [IR_ADD] = "add", [IR_SUB] = "sub", [IR_MUL] = "mul",
+  [IR_SDIV] = "sdiv", [IR_UDIV] = "udiv", [IR_SREM] = "srem", [IR_UREM] = "urem",
+  [IR_AND] = "and", [IR_OR] = "or", [IR_XOR] = "xor",
+  [IR_SHL] = "shl", [IR_SAR] = "sar", [IR_SHR] = "shr",
+  [IR_SMULH] = "smulh", [IR_UMULH] = "umulh",
+  [IR_NEG] = "neg", [IR_NOT] = "not",
+  [IR_FADD] = "fadd", [IR_FSUB] = "fsub", [IR_FMUL] = "fmul", [IR_FDIV] = "fdiv",
+  [IR_FNEG] = "fneg", [IR_CMP] = "cmp",
+  [IR_SEXT] = "sext", [IR_ZEXT] = "zext", [IR_TRUNC] = "trunc",
+  [IR_SITOF] = "sitof", [IR_UITOF] = "uitof", [IR_FTOSI] = "ftosi", [IR_FTOUI] = "ftoui",
+  [IR_FEXT] = "fext", [IR_FTRUNC] = "ftrunc", [IR_BITCAST] = "bitcast",
+  [IR_LOAD] = "load", [IR_STORE] = "store", [IR_ADDR] = "addr",
+  [IR_COPY] = "copy", [IR_ZERO] = "zero", [IR_CALL] = "call", [IR_PARAM] = "param",
+  [IR_JMP] = "jmp", [IR_BR] = "br", [IR_CBR] = "cbr", [IR_RET] = "ret",
+  [IR_UNREACHABLE] = "unreachable", [IR_TRAP] = "trap",
+  [IR_ADDO] = "addo", [IR_SUBO] = "subo", [IR_MULO] = "mulo",
+  [IR_CLZ] = "clz", [IR_CTZ] = "ctz", [IR_POPCNT] = "popcnt", [IR_BSWAP] = "bswap",
+  [IR_VLOAD] = "vload", [IR_VSTORE] = "vstore", [IR_VSPLAT] = "vsplat", [IR_VBIN] = "vbin",
+  [IR_VEXTRACT] = "vextract",
+};
+
+static const char *cond_names[] = {
+  "eq", "ne", "slt", "sle", "sgt", "sge", "ult", "ule", "ugt", "uge",
+  "feq", "fne", "flt", "fle", "fgt", "fge",
+};
+
+static const char *type_names[] = {"i32", "i64", "f32", "f64", "v128"};
+
+static void print_vreg(IrFunc *f, int v, FILE *out) {
+  fprintf(out, "%%%d", v);
+  if (v >= 0 && v < f->nvregs) {
+    IrLoc *l = &f->vregs[v].loc;
+    if (l->kind == IRL_REG)
+      fprintf(out, "{r%d}", l->reg);
+    else if (l->kind == IRL_SPILL)
+      fprintf(out, "{s%d}", l->slot);
+  }
+}
+
+static void print_operand(IrFunc *f, IrOperand *o, FILE *out) {
+  if (o->kind == IRO_VREG)
+    print_vreg(f, o->vreg, out);
+  else if (o->kind == IRO_IMM)
+    fprintf(out, "%lld", (long long)o->imm);
+  else
+    fprintf(out, "_");
+}
+
+static void print_addr(IrFunc *f, IrAddr *a, FILE *out) {
+  fprintf(out, "[");
+  if (a->kind == IRA_VREG)
+    print_vreg(f, a->vreg, out);
+  else if (a->kind == IRA_SLOT)
+    fprintf(out, "slot%d", a->slot);
+  else
+    fprintf(out, "@%s", a->sym ? a->sym->name : "?");
+  if (a->has_index) {
+    fprintf(out, " + ");
+    print_vreg(f, a->index, out);
+    fprintf(out, "*%d", a->scale);
+  }
+  if (a->offset)
+    fprintf(out, "%+lld", (long long)a->offset);
+  fprintf(out, "]");
+}
+
+static void print_inst(IrFunc *f, IrInst *in, FILE *out) {
+  fprintf(out, "    ");
+  if (in->has_dst) {
+    print_vreg(f, in->dst, out);
+    fprintf(out, " = ");
+  }
+  fprintf(out, "%s", in->op < IR_NUM_OPS && op_names[in->op] ? op_names[in->op] : "?");
+  if (in->op == IR_CMP || in->op == IR_CBR)
+    fprintf(out, ".%s", cond_names[in->cond]);
+  if (in->op == IR_ADDO || in->op == IR_SUBO || in->op == IR_MULO)
+    fprintf(out, ".%s", in->is_signed ? "s" : "u");
+  fprintf(out, ".%s", type_names[in->type]);
+  if (in->op >= IR_VLOAD && in->op <= IR_VEXTRACT) {
+    fprintf(out, " <%s x%d>", type_names[in->lane], irt_lanes(in->lane));
+    if (in->op == IR_VBIN)
+      fprintf(out, " %s", in->vop < IR_NUM_OPS && op_names[in->vop] ? op_names[in->vop] : "?");
+    if (in->op == IR_VEXTRACT)
+      fprintf(out, " lane %lld", (long long)in->imm);
+  }
+  switch (in->op) {
+  case IR_VLOAD: case IR_VSTORE:
+    fprintf(out, " ");
+    print_addr(f, &in->addr, out);
+    break;
+  case IR_CONST:
+    if (irt_is_fp(in->type))
+      fprintf(out, " %.17g", in->fimm);
+    else
+      fprintf(out, " %lld", (long long)in->imm);
+    break;
+  case IR_SEXT: case IR_ZEXT:
+    fprintf(out, " (%d bits of %s)", in->bits, type_names[in->from_type]);
+    break;
+  case IR_TRUNC: case IR_SITOF: case IR_UITOF: case IR_FTOSI: case IR_FTOUI:
+  case IR_FEXT: case IR_FTRUNC: case IR_BITCAST:
+    fprintf(out, " (from %s)", type_names[in->from_type]);
+    break;
+  case IR_LOAD: case IR_STORE:
+    fprintf(out, " %s%d%s ", in->mem_signed ? "s" : "u", in->mem_size * 8,
+            in->is_volatile ? " volatile" : "");
+    print_addr(f, &in->addr, out);
+    break;
+  case IR_ADDR:
+    fprintf(out, " ");
+    print_addr(f, &in->addr, out);
+    break;
+  case IR_COPY: case IR_ZERO:
+    fprintf(out, " #%lld", (long long)in->imm);
+    break;
+  case IR_PARAM:
+    fprintf(out, " #%lld", (long long)in->imm);
+    if (in->aggr) {
+      fprintf(out, " agg%d -> ", in->aggr->size);
+      print_addr(f, &in->addr, out);
+    }
+    break;
+  case IR_RET:
+    if (in->aggr)
+      fprintf(out, " agg%d", in->aggr->size);
+    break;
+  case IR_CALL:
+    fprintf(out, " %s%s(", in->callee ? "@" : "*", in->callee ? in->callee->name : "");
+    for (int i = 0; i < in->nargs; i++) {
+      if (i)
+        fprintf(out, ", ");
+      if (i == in->nfixed && in->variadic)
+        fprintf(out, "... ");
+      if (in->args[i].aggr)
+        fprintf(out, "agg%d ", in->args[i].aggr->size);
+      print_operand(f, &in->args[i], out);
+    }
+    fprintf(out, ")");
+    if (in->aggr)
+      fprintf(out, " -> agg%d", in->aggr->size);
+    break;
+  default:
+    break;
+  }
+  if (in->a.kind != IRO_NONE) {
+    fprintf(out, " ");
+    print_operand(f, &in->a, out);
+  }
+  if (in->b.kind != IRO_NONE) {
+    fprintf(out, ", ");
+    print_operand(f, &in->b, out);
+  }
+  if (in->op == IR_JMP || in->op == IR_BR || in->op == IR_CBR) {
+    fprintf(out, " -> b%d", in->target[0]->id);
+    if (in->op != IR_JMP)
+      fprintf(out, ", b%d", in->target[1]->id);
+  }
+  fprintf(out, "\n");
+}
+
+void ir_print(IrFunc *f, FILE *out) {
+  for (int i = 0; i < f->nblocks; i++)
+    f->blocks[i]->id = i;
+  fprintf(out, "function %s (%d vregs, %d slots)\n", f->fn ? f->fn->name : "?", f->nvregs,
+          f->nslots);
+  for (int i = 0; i < f->nslots; i++)
+    fprintf(out, "  slot%d: size %lld align %d%s%s\n", i, (long long)f->slots[i].size,
+            f->slots[i].align, f->slots[i].var ? " " : "",
+            f->slots[i].var ? f->slots[i].var->name : "");
+  for (int i = 0; i < f->nblocks; i++) {
+    IrBlock *b = f->blocks[i];
+    fprintf(out, "  b%d:", i);
+    if (b->loop_depth)
+      fprintf(out, "  ; loop depth %d", b->loop_depth);
+    fprintf(out, "\n");
+    for (int k = 0; k < b->ninsts; k++)
+      print_inst(f, &b->insts[k], out);
+  }
+}
+
+// --- Verifier ------------------------------------------------------------
+
+static IrFunc *verify_f;
+static const char *verify_when;
+
+static noreturn void vfail(IrBlock *b, int k, const char *msg) {
+  fprintf(stderr, "IR verification failed %s: %s (b%d, instruction %d)\n", verify_when, msg,
+          b ? b->id : -1, k);
+  ir_print(verify_f, stderr);
+  error("internal error: invalid IR in %s", verify_f->fn ? verify_f->fn->name : "?");
+}
+
+static void check_vreg(IrBlock *b, int k, int v) {
+  if (v < 0 || v >= verify_f->nvregs)
+    vfail(b, k, "vreg out of range");
+}
+
+static void check_operand(IrBlock *b, int k, IrOperand *o, IrType t, bool allow_imm) {
+  if (o->kind == IRO_NONE)
+    vfail(b, k, "missing operand");
+  if (o->kind == IRO_IMM) {
+    if (!allow_imm || irt_is_fp(t))
+      vfail(b, k, "immediate not allowed here");
+    return;
+  }
+  check_vreg(b, k, o->vreg);
+  if (verify_f->vregs[o->vreg].type != t)
+    vfail(b, k, "operand type mismatch");
+}
+
+static bool vec_vop_ok(IrOp vop, IrType lane) {
+  bool fp = irt_is_fp(lane);
+  switch (vop) {
+  case IR_ADD: case IR_SUB: case IR_AND: case IR_OR: case IR_XOR:
+  case IR_SHL: case IR_SAR: case IR_SHR:
+    return !fp;
+  case IR_MUL:
+    return lane == IRT_I32;
+  case IR_FADD: case IR_FSUB: case IR_FMUL: case IR_FDIV:
+    return fp;
+  case IR_SITOF:
+    return fp;
+  default:
+    return false;
+  }
+}
+
+static void check_vector(IrFunc *f, IrBlock *b, int k, IrInst *in) {
+  IrType lane = in->lane;
+  if (lane != IRT_I32 && lane != IRT_I64 && lane != IRT_F32 && lane != IRT_F64)
+    vfail(b, k, "vector instruction without a valid lane type");
+  switch (in->op) {
+  case IR_VLOAD:
+    if (in->type != IRT_V128 || !in->has_dst)
+      vfail(b, k, "vload must define a v128");
+    break;
+  case IR_VSTORE:
+    check_operand(b, k, &in->a, IRT_V128, false);
+    break;
+  case IR_VSPLAT:
+    if (in->type != IRT_V128)
+      vfail(b, k, "vsplat must define a v128");
+    check_operand(b, k, &in->a, lane, !irt_is_fp(lane));
+    break;
+  case IR_VBIN: {
+    if (in->type != IRT_V128)
+      vfail(b, k, "vbin must define a v128");
+    if (!vec_vop_ok(in->vop, lane))
+      vfail(b, k, "vbin operation not allowed for this lane type");
+    check_operand(b, k, &in->a, IRT_V128, false);
+    if (in->vop == IR_SHL || in->vop == IR_SAR || in->vop == IR_SHR) {
+      if (in->b.kind != IRO_IMM || in->b.imm < 0 || in->b.imm >= irt_size(lane) * 8)
+        vfail(b, k, "vector shift needs an immediate count below the lane width");
+    } else if (in->vop == IR_SITOF) {
+      if (in->b.kind != IRO_NONE)
+        vfail(b, k, "vector int-to-float conversion takes one operand");
+    } else {
+      check_operand(b, k, &in->b, IRT_V128, false);
+    }
+    break;
+  }
+  case IR_VEXTRACT:
+    if (in->type != lane)
+      vfail(b, k, "vextract result must have the lane type");
+    check_operand(b, k, &in->a, IRT_V128, false);
+    if (in->imm < 0 || in->imm >= irt_lanes(lane))
+      vfail(b, k, "vextract lane out of range");
+    break;
+  default:
+    break;
+  }
+  (void)f;
+}
+
+static void verify_defs(IrFunc *f);
+
+void ir_verify(IrFunc *f, const char *when) {
+  verify_f = f;
+  verify_when = when;
+  if (f->nblocks == 0)
+    vfail(NULL, -1, "no blocks");
+  for (int i = 0; i < f->nblocks; i++) {
+    IrBlock *b = f->blocks[i];
+    b->id = i;
+  }
+  for (int i = 0; i < f->nblocks; i++) {
+    IrBlock *b = f->blocks[i];
+    if (b->ninsts == 0 || !ir_is_terminator(b->insts[b->ninsts - 1].op))
+      vfail(b, b->ninsts, "block does not end in a terminator");
+    for (int k = 0; k < b->ninsts; k++) {
+      IrInst *in = &b->insts[k];
+      if (ir_is_terminator(in->op) && k != b->ninsts - 1)
+        vfail(b, k, "terminator in the middle of a block");
+      if (in->op == IR_PARAM && (i != 0))
+        vfail(b, k, "param outside the entry block");
+      if (in->type == IRT_V128 && in->op != IR_MOV && !(in->op >= IR_VLOAD && in->op <= IR_VEXTRACT))
+        vfail(b, k, "v128 type on a scalar instruction");
+      if (in->aggr && in->has_dst)
+        vfail(b, k, "aggregate call/param defines a vreg");
+      if (in->op == IR_PARAM && in->aggr && in->addr.kind != IRA_SLOT)
+        vfail(b, k, "aggregate param must store to a slot");
+      if (in->op == IR_CALL && in->aggr) {
+        if (in->b.kind != IRO_VREG)
+          vfail(b, k, "aggregate call result needs an address vreg in b");
+        else
+          check_operand(b, k, &in->b, IRT_I64, false);
+      }
+      if (in->has_dst) {
+        check_vreg(b, k, in->dst);
+        bool flag_op = in->op == IR_CMP || in->op == IR_ADDO || in->op == IR_SUBO ||
+                       in->op == IR_MULO;
+        IrType want = flag_op ? IRT_I32 : in->type;
+        if (f->vregs[in->dst].type != want)
+          vfail(b, k, "dst type differs from instruction type (cmp: i32)");
+      }
+      for (int t = 0; t < 2; t++) {
+        IrBlock *tg = in->target[t];
+        if (!tg)
+          continue;
+        bool found = false;
+        for (int j = 0; j < f->nblocks; j++)
+          if (f->blocks[j] == tg)
+            found = true;
+        if (!found)
+          vfail(b, k, "branch to a block that is not in the function");
+      }
+      switch (in->op) {
+      case IR_ADD: case IR_SUB: case IR_MUL: case IR_SDIV: case IR_UDIV: case IR_SREM:
+      case IR_UREM: case IR_AND: case IR_OR: case IR_XOR: case IR_SHL: case IR_SAR: case IR_SHR:
+      case IR_SMULH: case IR_UMULH:
+        if (irt_is_fp(in->type))
+          vfail(b, k, "integer op with fp type");
+        check_operand(b, k, &in->a, in->type, false);
+        check_operand(b, k, &in->b, in->type, true);
+        break;
+      case IR_ADDO: case IR_SUBO: case IR_MULO:
+        if (irt_is_fp(in->type))
+          vfail(b, k, "overflow check with fp type");
+        if (!in->has_dst)
+          vfail(b, k, "overflow check without dst");
+        check_operand(b, k, &in->a, in->type, false);
+        check_operand(b, k, &in->b, in->type, true);
+        break;
+      case IR_NEG: case IR_NOT: case IR_CLZ: case IR_CTZ: case IR_POPCNT: case IR_BSWAP:
+        if (irt_is_fp(in->type))
+          vfail(b, k, "integer op with fp type");
+        check_operand(b, k, &in->a, in->type, false);
+        break;
+      case IR_FADD: case IR_FSUB: case IR_FMUL: case IR_FDIV:
+        if (!irt_is_fp(in->type))
+          vfail(b, k, "fp op with integer type");
+        check_operand(b, k, &in->a, in->type, false);
+        check_operand(b, k, &in->b, in->type, false);
+        break;
+      case IR_FNEG:
+        check_operand(b, k, &in->a, in->type, false);
+        break;
+      case IR_MOV:
+        check_operand(b, k, &in->a, in->type, false);
+        break;
+      case IR_CMP:
+      case IR_CBR:
+        check_operand(b, k, &in->a, in->type, false);
+        check_operand(b, k, &in->b, in->type, true);
+        if ((in->cond >= IRC_FEQ) != irt_is_fp(in->type))
+          vfail(b, k, "condition kind does not match operand type");
+        if (in->op == IR_CMP && !in->has_dst)
+          vfail(b, k, "cmp without dst");
+        break;
+      case IR_BR:
+        if (in->a.kind != IRO_VREG)
+          vfail(b, k, "br needs a vreg");
+        check_vreg(b, k, in->a.vreg);
+        if (irt_is_fp(f->vregs[in->a.vreg].type))
+          vfail(b, k, "br needs an integer vreg");
+        break;
+      case IR_VSPLAT: case IR_VBIN: case IR_VEXTRACT:
+        check_vector(f, b, k, in);
+        break;
+      case IR_LOAD: case IR_STORE: case IR_ADDR: case IR_VLOAD: case IR_VSTORE:
+        if (in->op == IR_VLOAD || in->op == IR_VSTORE)
+          check_vector(f, b, k, in);
+        if (in->addr.kind == IRA_VREG) {
+          check_vreg(b, k, in->addr.vreg);
+          if (f->vregs[in->addr.vreg].type != IRT_I64)
+            vfail(b, k, "address vreg must be i64");
+        } else if (in->addr.kind == IRA_SLOT) {
+          if (in->addr.slot < 0 || in->addr.slot >= f->nslots)
+            vfail(b, k, "slot out of range");
+        } else if (!in->addr.sym) {
+          vfail(b, k, "symbol address without symbol");
+        }
+        if (in->addr.has_index) {
+          check_vreg(b, k, in->addr.index);
+          if (f->vregs[in->addr.index].type != IRT_I64)
+            vfail(b, k, "index vreg must be i64");
+          int sc = in->addr.scale;
+          if (sc != 1 && sc != 2 && sc != 4 && sc != 8)
+            vfail(b, k, "index scale must be 1, 2, 4 or 8");
+        }
+        if (in->op == IR_STORE)
+          check_operand(b, k, &in->a, in->type, false);
+        if ((in->op == IR_LOAD || in->op == IR_STORE) && in->mem_size != 1 && in->mem_size != 2 &&
+            in->mem_size != 4 && in->mem_size != 8)
+          vfail(b, k, "bad memory access size");
+        if (in->op == IR_ADDR && in->type != IRT_I64)
+          vfail(b, k, "addr must be i64");
+        break;
+      case IR_COPY: case IR_ZERO:
+        check_operand(b, k, &in->a, IRT_I64, false);
+        if (in->op == IR_COPY)
+          check_operand(b, k, &in->b, IRT_I64, false);
+        break;
+      case IR_CALL:
+        if (!in->callee)
+          check_operand(b, k, &in->a, IRT_I64, false);
+        for (int j = 0; j < in->nargs; j++) {
+          IrOperand *o = &in->args[j];
+          if (o->aggr && (o->kind != IRO_VREG || o->type != IRT_I64))
+            vfail(b, k, "aggregate call argument must be an i64 address vreg");
+          if (o->kind == IRO_VREG) {
+            check_vreg(b, k, o->vreg);
+            if (f->vregs[o->vreg].type != o->type)
+              vfail(b, k, "call argument type mismatch");
+          } else if (o->kind != IRO_IMM || irt_is_fp(o->type)) {
+            vfail(b, k, "bad call argument");
+          }
+        }
+        break;
+      case IR_RET:
+        if (in->aggr != f->ret_aggr)
+          vfail(b, k, "aggregate return differs from the function's");
+        if (in->aggr) {
+          if (!in->has_a)
+            vfail(b, k, "aggregate return without an address");
+          check_operand(b, k, &in->a, IRT_I64, false);
+          break;
+        }
+        if (in->has_a != f->has_ret)
+          vfail(b, k, "return value presence differs from the function's");
+        if (in->has_a)
+          check_operand(b, k, &in->a, f->ret_type, false);
+        break;
+      case IR_JMP:
+        if (!in->target[0])
+          vfail(b, k, "jmp without target");
+        break;
+      default:
+        break;
+      }
+      if ((in->op == IR_BR || in->op == IR_CBR) && (!in->target[0] || !in->target[1]))
+        vfail(b, k, "conditional branch without two targets");
+    }
+  }
+  verify_defs(f);
+}
+
+// Use-before-definition check: forward "possibly defined" dataflow. A use
+// of a vreg that no path from the entry can have defined is a builder bug.
+static void verify_defs(IrFunc *f) {
+  int nv = f->nvregs, w = (nv + 63) / 64;
+  if (nv == 0)
+    return;
+  ir_compute_cfg(f);
+  uint64_t *out = calloc((size_t)f->nblocks * w, 8);
+  uint64_t *cur = calloc(w, 8);
+  bool changed = true;
+  while (changed) {
+    changed = false;
+    for (int i = 0; i < f->nblocks; i++) {
+      IrBlock *b = f->blocks[i];
+      memset(cur, 0, 8 * w);
+      for (int p = 0; p < b->npreds; p++)
+        for (int k = 0; k < w; k++)
+          cur[k] |= out[(size_t)b->preds[p]->id * w + k];
+      for (int k = 0; k < b->ninsts; k++) {
+        int d = ir_inst_def(&b->insts[k]);
+        if (d >= 0)
+          cur[d / 64] |= 1ULL << (d % 64);
+      }
+      for (int k = 0; k < w; k++) {
+        if (cur[k] & ~out[(size_t)i * w + k]) {
+          out[(size_t)i * w + k] |= cur[k];
+          changed = true;
+        }
+      }
+    }
+  }
+  // Blocks that cannot be reached from the entry are skipped: passes may
+  // leave them behind until ir_remove_unreachable runs.
+  bool *reach = calloc(f->nblocks, 1);
+  IrBlock **stack = calloc(f->nblocks, sizeof(IrBlock *));
+  int sp = 0;
+  reach[0] = true;
+  stack[sp++] = f->blocks[0];
+  while (sp) {
+    IrBlock *b = stack[--sp];
+    for (int k = 0; k < b->nsuccs; k++)
+      if (!reach[b->succs[k]->id]) {
+        reach[b->succs[k]->id] = true;
+        stack[sp++] = b->succs[k];
+      }
+  }
+  for (int i = 0; i < f->nblocks; i++) {
+    IrBlock *b = f->blocks[i];
+    if (!reach[i])
+      continue;
+    memset(cur, 0, 8 * w);
+    for (int p = 0; p < b->npreds; p++)
+      for (int k = 0; k < w; k++)
+        cur[k] |= out[(size_t)b->preds[p]->id * w + k];
+    for (int k = 0; k < b->ninsts; k++) {
+      IrInst *in = &b->insts[k];
+      int *uses[64];
+      int n = ir_inst_uses(in, uses, 64);
+      for (int u = 0; u < n && u < 64; u++)
+        if (!(cur[*uses[u] / 64] & (1ULL << (*uses[u] % 64))))
+          vfail(b, k, "vreg used before any definition can reach it");
+      int d = ir_inst_def(in);
+      if (d >= 0)
+        cur[d / 64] |= 1ULL << (d % 64);
+    }
+  }
+  free(out);
+  free(cur);
+  free(reach);
+  free(stack);
+}
+
+// --- Clone ---
+
+IrFunc *ir_clone(IrFunc *src) {
+  IrFunc *f = calloc(1, sizeof(IrFunc));
+  *f = *src;
+  f->blocks = calloc(src->nblocks ? src->nblocks : 1, sizeof(IrBlock *));
+  f->cap_blocks = src->nblocks;
+  for (int i = 0; i < src->nblocks; i++) {
+    src->blocks[i]->id = i;
+    IrBlock *b = calloc(1, sizeof(IrBlock));
+    *b = *src->blocks[i];
+    b->insts = calloc(b->cap ? b->cap : 1, sizeof(IrInst));
+    memcpy(b->insts, src->blocks[i]->insts, sizeof(IrInst) * b->ninsts);
+    b->preds = NULL;
+    b->npreds = 0;
+    f->blocks[i] = b;
+  }
+  for (int i = 0; i < f->nblocks; i++) {
+    IrBlock *b = f->blocks[i];
+    for (int k = 0; k < b->ninsts; k++) {
+      IrInst *in = &b->insts[k];
+      for (int t = 0; t < 2; t++)
+        if (in->target[t])
+          in->target[t] = f->blocks[in->target[t]->id];
+      if (in->nargs) {
+        IrOperand *a = calloc(in->nargs, sizeof(IrOperand));
+        memcpy(a, in->args, sizeof(IrOperand) * in->nargs);
+        in->args = a;
+      }
+    }
+  }
+  f->vregs = calloc(src->nvregs ? src->nvregs : 1, sizeof(IrVreg));
+  memcpy(f->vregs, src->vregs, sizeof(IrVreg) * src->nvregs);
+  f->cap_vregs = src->nvregs;
+  f->slots = calloc(src->nslots ? src->nslots : 1, sizeof(IrSlot));
+  memcpy(f->slots, src->slots, sizeof(IrSlot) * src->nslots);
+  f->cap_slots = src->nslots;
+  if (src->nparams) {
+    f->param_types = calloc(src->nparams, sizeof(IrType));
+    memcpy(f->param_types, src->param_types, sizeof(IrType) * src->nparams);
+    if (src->param_aggr) {
+      f->param_aggr = calloc(src->nparams, sizeof(Type *));
+      memcpy(f->param_aggr, src->param_aggr, sizeof(Type *) * src->nparams);
+    }
+  }
+  ir_compute_cfg(f);
+  return f;
+}
+
+// --- Driver --------------------------------------------------------------
+
+// Per-module state: the IR as built (pristine, for inlining) and the set of
+// functions handled here.
+static HashMap built_ir;     // symbol name -> IrFunc* (as built)
+static HashMap handled;      // symbol name -> (void *)1
+
+static IrFunc *lookup_built(Obj *callee) {
+  if (!callee || !callee->is_function)
+    return NULL;
+  return hashmap_get(&built_ir, callee->name);
+}
+
+bool ir_handled(Obj *fn) {
+  return hashmap_get(&handled, fn->name) != NULL;
+}
+
+static bool emit_ir(IrFunc *f, ObjFile *out) {
+  bool ok = target.arch == ARCH_ARM64 ? ir_emit_arm64(f, out) : ir_emit_x86_64(f, out);
+  if (!ok && opt_dump_ir)
+    fprintf(stderr, "; %s: emitter declined, direct backend\n", f->fn->name);
+  return ok;
+}
+
+static void mark_kept(HashMap *kept, char *name) {
+  hashmap_put(kept, name, (void *)1);
+}
+
+void ir_compile_module(Obj *prog, ObjFile *out) {
+  memset(&built_ir, 0, sizeof(built_ir));
+  memset(&handled, 0, sizeof(handled));
+  int n = 0;
+  for (Obj *fn = prog; fn; fn = fn->next)
+    n++;
+  Obj **fns = calloc(n ? n : 1, sizeof(Obj *));
+  IrFunc **irs = calloc(n ? n : 1, sizeof(IrFunc *));
+  int nf = 0;
+
+  // 1. Build.
+  for (Obj *fn = prog; fn; fn = fn->next) {
+    if (!fn->is_function || !fn->is_definition || !fn->is_live || fn->alias_target)
+      continue;
+    const char *why = NULL;
+    IrFunc *f = ir_build(fn, &why);
+    if (!f) {
+      if (opt_dump_ir)
+        fprintf(stderr, "; %s: direct backend (%s)\n", fn->name, why ? why : "unsupported");
+      continue;
+    }
+    ir_verify(f, "after ir_build");
+    hashmap_put(&built_ir, fn->name, f);
+    fns[nf] = fn;
+    irs[nf] = f;
+    nf++;
+  }
+
+  // 2. Module passes and optimization, on copies (the built IR stays
+  //    pristine for inlining into later functions).
+  for (int i = 0; i < nf; i++) {
+    IrFunc *f = ir_clone(irs[i]);
+    ir_tail_recursion(f, opt_level);
+    ir_verify(f, "after ir_tail_recursion");
+    ir_inline(f, lookup_built, opt_level);
+    ir_verify(f, "after ir_inline");
+    ir_optimize(f, opt_level);
+    ir_verify(f, "after ir_optimize");
+    irs[i] = f;
+  }
+
+  // 3. Which static functions are still referenced? References come from
+  //    every remaining call or symbol address in the optimized IR, from the
+  //    recorded references of functions the old backend compiles, from data
+  //    initializers, and from aliases. Roots (non-static, used, ctor/dtor)
+  //    are always kept.
+  HashMap kept = {0};
+  for (int i = 0; i < nf; i++) {
+    IrFunc *f = irs[i];
+    for (int b = 0; b < f->nblocks; b++)
+      for (int k = 0; k < f->blocks[b]->ninsts; k++) {
+        IrInst *in = &f->blocks[b]->insts[k];
+        if (in->op == IR_CALL && in->callee)
+          mark_kept(&kept, in->callee->name);
+        if (ir_op_has_addr(in->op) &&
+            in->addr.kind == IRA_SYM && in->addr.sym)
+          mark_kept(&kept, in->addr.sym->name);
+      }
+  }
+  for (Obj *o = prog; o; o = o->next) {
+    bool in_ir = o->is_function && hashmap_get(&built_ir, o->name);
+    if (!in_ir)
+      for (int r = 0; r < o->refs.len; r++)
+        mark_kept(&kept, o->refs.data[r]);
+    if (o->alias_target)
+      mark_kept(&kept, o->alias_target);
+  }
+
+  // 4. Emit (or drop).
+  for (int i = 0; i < nf; i++) {
+    Obj *fn = fns[i];
+    bool root = !fn->is_static || fn->is_used_attr || fn->constructor_prio > 0 ||
+                fn->destructor_prio > 0;
+    if (!root && !hashmap_get(&kept, fn->name)) {
+      if (opt_dump_ir)
+        fprintf(stderr, "; %s: dropped (no references left)\n", fn->name);
+      fn->is_live = false;   // so emit_global_data emits no ctor entry etc.
+      hashmap_put(&handled, fn->name, (void *)1);
+      continue;
+    }
+    if (opt_dump_ir)
+      ir_print(irs[i], stderr);
+    if (emit_ir(irs[i], out))
+      hashmap_put(&handled, fn->name, (void *)1);
+  }
+}
+
+// Single function, no module passes (kept for tests and tools).
+bool ir_compile_function(Obj *fn, ObjFile *out) {
+  const char *why = NULL;
+  IrFunc *f = ir_build(fn, &why);
+  if (!f) {
+    if (opt_dump_ir)
+      fprintf(stderr, "; %s: direct backend (%s)\n", fn->name, why ? why : "unsupported");
+    return false;
+  }
+  ir_verify(f, "after ir_build");
+  ir_optimize(f, opt_level);
+  ir_verify(f, "after ir_optimize");
+  if (opt_dump_ir)
+    ir_print(f, stderr);
+  return emit_ir(f, out);
+}

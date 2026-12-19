@@ -1,0 +1,1454 @@
+// main.c - the gcc-compatible driver. One binary, four personalities:
+//   cc, <triple>-cc, andoc          compile and link (gcc-compatible flags)
+//   ld, ld.lld, andoc ld            ELF linker front end (ld-style flags)
+//   ar, andoc ar                    archiver
+//   ranlib, andoc ranlib            archive indexer
+// See docs/components/driver.md.
+
+#include "andoc.h"
+#include <fcntl.h>
+#include <limits.h>
+#include <sys/wait.h>
+
+#ifndef PATH_MAX
+#define PATH_MAX 4096
+#endif
+
+char *base_file;
+char *andoc_resource_dir;
+
+typedef enum { MODE_CC, MODE_LD, MODE_AR, MODE_RANLIB } Mode;
+typedef enum { STAGE_OBJ, STAGE_PP, STAGE_SYNTAX } Stage;
+typedef enum { MO_DEFINE, MO_UNDEF, MO_RAW, MO_IMACROS } MacroOpKind;
+
+// -D / -U / -imacros, applied in command-line order inside each compile.
+typedef struct {
+  MacroOpKind kind;
+  char *name;   // macro name, -U name, or the file for MO_IMACROS
+  char *value;  // replacement text (MO_DEFINE, MO_RAW)
+} MacroOp;
+
+// One translation unit to compile (run in a forked child).
+typedef struct {
+  char *src;        // source path, or "-" for stdin
+  Stage stage;
+  char *out;        // object file, preprocessed output, or NULL (stdout / none)
+  bool dep;         // write a make-style dependency file
+  char *dep_path;   // NULL = stdout
+  char *dep_target; // default make target name
+} Job;
+
+static Mode mode = MODE_CC;
+static char *prog_path = "andoc";
+static pid_t owner_pid;
+
+static char *name_triple;   // triple taken from the program name
+static char *target_opt;    // --target= / -target
+static char *sysroot_opt;   // --sysroot= / -isysroot
+static char *sysroot;       // resolved sysroot, NULL if none
+static bool sysroot_cross;  // Debian cross layout: <sysroot>/include, <sysroot>/lib
+
+static bool opt_c, opt_E, opt_syntax, opt_dry_run, opt_verbose;
+static bool opt_dM, opt_P;  // -dM (macro definitions), -P (no line markers)
+static bool link_static;    // -static seen (only an error for executables)
+static bool warned_linker;  // the "ignoring unsupported linker option" warning is out
+static bool opt_nostdinc, opt_nostdlib, opt_nostartfiles, opt_nodefaultlibs;
+static bool opt_pthread;
+static bool opt_dep_only, opt_dep_md, opt_dep_nosys, opt_dep_phony;
+static char *opt_output;
+static char *opt_dep_file;
+static char *opt_std;       // -std= (or c90 for -ansi)
+static char *opt_lang;      // -x language for following inputs, NULL = by extension
+
+static bool show_help, show_version, dump_version, dump_machine;
+static bool print_search_dirs, print_libgcc;
+static char *print_file_name, *print_prog_name;
+
+static StringArray sources;         // C inputs, "-" = stdin
+static StringArray link_args;       // linker options and inputs in order; "\001N" = object of sources[N]
+static StringArray forced_includes; // -include
+static StringArray opt_isystem, opt_idirafter;
+static StringArray dep_targets;     // -MT / -MQ (already quoted for make)
+static StringArray temp_files;
+static char *temp_dir;
+static bool temp_cleanup_registered;
+
+static MacroOp *macro_ops;
+static int nmacro_ops, cap_macro_ops;
+
+// Print "andoc: error: ..." and exit. Used for every user-facing driver error.
+static noreturn void drv_error(char *fmt, ...) {
+  va_list ap;
+  va_start(ap, fmt);
+  fprintf(stderr, "andoc: error: ");
+  vfprintf(stderr, fmt, ap);
+  fputc('\n', stderr);
+  va_end(ap);
+  exit(1);
+}
+
+//
+// Small path and string helpers
+//
+
+static char *basename_of(char *p) {
+  char *s = strrchr(p, '/');
+  return s ? s + 1 : p;
+}
+
+static char *dirname_of(char *p) {
+  char *s = strrchr(p, '/');
+  if (!s)
+    return ".";
+  if (s == p)
+    return "/";
+  return xstrndup(p, s - p);
+}
+
+// The path without its last extension ("dir/foo.c" -> "dir/foo").
+static char *strip_ext(char *p) {
+  char *b = basename_of(p);
+  char *dot = strrchr(b, '.');
+  if (!dot || dot == b)
+    return xstrndup(p, strlen(p));
+  return xstrndup(p, (dot - p));
+}
+
+static char *path_join(char *dir, char *name) {
+  size_t n = strlen(dir);
+  if (n == 0)
+    return name;
+  if (dir[n - 1] == '/')
+    return format("%s%s", dir, name);
+  return format("%s/%s", dir, name);
+}
+
+static char *arch_name(void) {
+  return target.arch == ARCH_ARM64 ? "aarch64" : "x86_64";
+}
+
+// "aarch64-linux-android" / "x86_64-linux-gnu" (no API level).
+static char *arch_triple(void) {
+  return format("%s-linux-%s", arch_name(), target.os == OS_ANDROID ? "android" : "gnu");
+}
+
+static char *find_in_dirs(StringArray *dirs, char *name) {
+  for (int i = 0; i < dirs->len; i++) {
+    char *p = path_join(dirs->data[i], name);
+    if (file_exists(p))
+      return p;
+  }
+  return NULL;
+}
+
+static bool named(char **names, int n, char *name) {
+  for (int i = 0; i < n; i++)
+    if (!strcmp(names[i], name))
+      return true;
+  return false;
+}
+
+static void add_macro_op(MacroOpKind kind, char *name, char *value) {
+  if (nmacro_ops == cap_macro_ops) {
+    cap_macro_ops = cap_macro_ops ? cap_macro_ops * 2 : 16;
+    macro_ops = realloc(macro_ops, sizeof(MacroOp) * cap_macro_ops);
+    if (!macro_ops)
+      drv_error("out of memory");
+  }
+  macro_ops[nmacro_ops].kind = kind;
+  macro_ops[nmacro_ops].name = name;
+  macro_ops[nmacro_ops].value = value;
+  nmacro_ops++;
+}
+
+//
+// Target, resource directory and sysroot
+//
+
+static char *find_resource_dir(void) {
+  char *env = getenv("ANDOC_RESOURCE_DIR");
+  if (env && *env)
+    return env;
+
+  char exe[PATH_MAX];
+  ssize_t n = readlink("/proc/self/exe", exe, sizeof(exe) - 1);
+  if (n > 0)
+    exe[n] = '\0';
+  else
+    snprintf(exe, sizeof(exe), "%s", prog_path);
+
+  char *dir = dirname_of(exe);
+  if (file_exists(format("%s/include/stddef.h", dir)))
+    return dir;
+  char *lib = format("%s/../lib/andoc", dir);
+  if (file_exists(format("%s/include/stddef.h", lib)))
+    return lib;
+  char *parent = format("%s/..", dir);
+  if (file_exists(format("%s/include/stddef.h", parent)))
+    return parent;
+  return dir;
+}
+
+static void setup_target(void) {
+  if (target_opt) {
+    if (!target_parse(target_opt, &target))
+      drv_error("unknown target '%s'", target_opt);
+  } else if (name_triple) {
+    if (!target_parse(name_triple, &target))
+      drv_error("unknown target '%s'", name_triple);
+  } else {
+    target_set_host_default(&target);
+  }
+  andoc_resource_dir = find_resource_dir();
+}
+
+static void resolve_sysroot(void) {
+  Target host;
+  target_set_host_default(&host);
+  char *env = getenv("ANDOC_SYSROOT");
+  if (sysroot_opt)
+    sysroot = sysroot_opt;
+  else if (env && *env)
+    sysroot = env;
+  else if (target.os == OS_ANDROID)
+    sysroot = format("%s/sysroot/%s-linux-android", andoc_resource_dir, arch_name());
+  else if (host.os == OS_LINUX && host.arch == ARCH_X86_64 && target.arch == ARCH_ARM64) {
+    sysroot = "/usr/aarch64-linux-gnu";
+    sysroot_cross = true;
+  } else {
+    sysroot = "/";
+  }
+}
+
+// Headers below the sysroot (only when there is one).
+static void sysroot_include_dirs(StringArray *out) {
+  if (!sysroot)
+    return;
+  if (sysroot_cross) {
+    strarray_push(out, path_join(sysroot, "include"));
+    return;
+  }
+  strarray_push(out, path_join(sysroot, format("usr/include/%s", arch_triple())));
+  strarray_push(out, path_join(sysroot, "usr/include"));
+}
+
+// Libraries and start files below the sysroot (only when there is one).
+static void sysroot_lib_dirs(StringArray *out) {
+  if (!sysroot)
+    return;
+  if (target.os == OS_ANDROID) {
+    strarray_push(out, path_join(sysroot, format("usr/lib/%s/%d", arch_triple(), target.api_level)));
+    strarray_push(out, path_join(sysroot, format("usr/lib/%s", arch_triple())));
+#ifdef __ANDROID__
+    strarray_push(out, "/system/lib64");
+#endif
+    return;
+  }
+  if (sysroot_cross) {
+    strarray_push(out, path_join(sysroot, "lib"));
+    return;
+  }
+  strarray_push(out, path_join(sysroot, format("usr/lib/%s", arch_triple())));
+  strarray_push(out, path_join(sysroot, format("lib/%s", arch_triple())));
+  strarray_push(out, path_join(sysroot, "usr/lib"));
+  strarray_push(out, path_join(sysroot, "lib"));
+}
+
+static char *default_dynamic_linker(void) {
+  if (target.os == OS_ANDROID)
+    return "/system/bin/linker64";
+  if (target.arch == ARCH_ARM64)
+    return "/lib/ld-linux-aarch64.so.1";
+  return "/lib64/ld-linux-x86-64.so.2";
+}
+
+// Header search lists: -I/-iquote are set during parsing; this adds the
+// -isystem, resource, sysroot and -idirafter directories in order.
+static void setup_include_paths(void) {
+  for (int i = 0; i < opt_isystem.len; i++)
+    strarray_push(&system_include_paths, opt_isystem.data[i]);
+  if (!opt_nostdinc) {
+    strarray_push(&system_include_paths, path_join(andoc_resource_dir, "include"));
+    sysroot_include_dirs(&system_include_paths);
+  }
+  for (int i = 0; i < opt_idirafter.len; i++)
+    strarray_push(&system_include_paths, opt_idirafter.data[i]);
+}
+
+static bool is_system_header(char *path) {
+  for (int i = 0; i < system_include_paths.len; i++) {
+    char *d = system_include_paths.data[i];
+    size_t n = strlen(d);
+    if (n && !strncmp(path, d, n) && path[n] == '/')
+      return true;
+  }
+  return false;
+}
+
+//
+// Response files (@file)
+//
+
+static void read_response(char *path, StringArray *out, int depth) {
+  size_t len = 0;
+  char *s = read_file_contents(path, &len);
+  if (!s)
+    drv_error("cannot open response file '%s'", path);
+
+  char *p = s;
+  while (*p) {
+    while (isspace((unsigned char)*p))
+      p++;
+    if (!*p)
+      break;
+    char *w = xcalloc(strlen(p) + 1, 1);
+    size_t n = 0;
+    char q = 0;
+    while (*p && (q || !isspace((unsigned char)*p))) {
+      if (q) {
+        if (*p == q)
+          q = 0;
+        else if (*p == '\\' && q == '"' && p[1])
+          w[n++] = *++p;
+        else
+          w[n++] = *p;
+      } else if (*p == '\'' || *p == '"') {
+        q = *p;
+      } else if (*p == '\\' && p[1]) {
+        w[n++] = *++p;
+      } else {
+        w[n++] = *p;
+      }
+      p++;
+    }
+    w[n] = '\0';
+    if (w[0] == '@' && w[1] && depth < 16)
+      read_response(w + 1, out, depth + 1);
+    else
+      strarray_push(out, w);
+  }
+}
+
+static void expand_responses(StringArray *in, StringArray *out) {
+  for (int i = 0; i < in->len; i++) {
+    char *a = in->data[i];
+    if (a[0] == '@' && a[1])
+      read_response(a + 1, out, 1);
+    else
+      strarray_push(out, a);
+  }
+}
+
+// Next argument as the value of an option that takes a separate argument.
+static char *next_value(StringArray *args, int *i) {
+  if (*i + 1 >= args->len)
+    drv_error("missing argument to '%s'", args->data[*i]);
+  (*i)++;
+  return args->data[*i];
+}
+
+//
+// Linker option parsing, shared by the cc driver (-Wl, -Xlinker and link
+// flags) and the ld personality.
+//
+
+static char *ld_value(StringArray *args, int *i) {
+  return next_value(args, i);
+}
+
+// Parse linker options into `lo`. `lenient` (the cc driver's -Wl, and
+// -Xlinker) warns once and ignores options andoc does not know; the ld
+// personality rejects them.
+static void ld_parse(LinkOptions *lo, StringArray *args, bool lenient) {
+  for (int i = 0; i < args->len; i++) {
+    char *a = args->data[i];
+
+    if (a[0] != '-' || !a[1]) {
+      if (!strcmp(a, "-"))
+        drv_error("reading linker input from standard input is not supported");
+      strarray_push(&lo->inputs, a);
+      continue;
+    }
+
+    if (!strcmp(a, "-o")) {
+      lo->output = ld_value(args, &i);
+    } else if (!strcmp(a, "-shared") || !strcmp(a, "--shared")) {
+      lo->shared = true;
+    } else if (!strcmp(a, "-pie") || !strcmp(a, "--pie") || !strcmp(a, "-no-pie") ||
+               !strcmp(a, "--no-pie")) {
+      // Executables are always PIE.
+    } else if (!strcmp(a, "-static") || !strcmp(a, "--static")) {
+      // Only prefers static libraries; an executable that is not -shared is
+      // refused after parsing (see check_static).
+      link_static = true;
+    } else if (!strcmp(a, "-L") || !strcmp(a, "--library-path")) {
+      strarray_push(&lo->lib_paths, ld_value(args, &i));
+    } else if (startswith(a, "-L")) {
+      strarray_push(&lo->lib_paths, a + 2);
+    } else if (startswith(a, "--library-path=")) {
+      strarray_push(&lo->lib_paths, a + 15);
+    } else if (!strcmp(a, "-l")) {
+      strarray_push(&lo->inputs, format("-l%s", ld_value(args, &i)));
+    } else if (startswith(a, "-l")) {
+      strarray_push(&lo->inputs, a);
+    } else if (!strcmp(a, "-soname") || !strcmp(a, "--soname") || !strcmp(a, "-h")) {
+      lo->soname = ld_value(args, &i);
+    } else if (startswith(a, "--soname=")) {
+      lo->soname = a + 9;
+    } else if (startswith(a, "-soname=")) {
+      lo->soname = a + 8;
+    } else if (!strcmp(a, "-rpath") || !strcmp(a, "--rpath")) {
+      strarray_push(&lo->rpaths, ld_value(args, &i));
+    } else if (startswith(a, "-rpath=")) {
+      strarray_push(&lo->rpaths, a + 7);
+    } else if (startswith(a, "--rpath=")) {
+      strarray_push(&lo->rpaths, a + 8);
+    } else if (!strcmp(a, "-e") || !strcmp(a, "--entry")) {
+      lo->entry = ld_value(args, &i);
+    } else if (startswith(a, "--entry=")) {
+      lo->entry = a + 8;
+    } else if (!strcmp(a, "-z")) {
+      char *z = ld_value(args, &i);
+      if (!strcmp(z, "defs"))
+        lo->no_undefined = true;
+      else if (!strcmp(z, "nodefs"))
+        lo->no_undefined = false;
+      // now, relro, noexecstack, ... are accepted and ignored
+    } else if (!strcmp(a, "--no-undefined")) {
+      lo->no_undefined = true;
+    } else if (!strcmp(a, "--allow-shlib-undefined") || !strcmp(a, "--no-allow-shlib-undefined")) {
+      // ignored
+    } else if (!strcmp(a, "-Bsymbolic") || !strcmp(a, "--Bsymbolic")) {
+      lo->bsymbolic = true;
+    } else if (!strcmp(a, "--as-needed")) {
+      lo->as_needed = true;
+    } else if (!strcmp(a, "--no-as-needed")) {
+      lo->as_needed = false;
+    } else if (!strcmp(a, "-E") || !strcmp(a, "--export-dynamic")) {
+      lo->export_dynamic = true;
+    } else if (!strcmp(a, "-s") || !strcmp(a, "--strip-all")) {
+      lo->strip_all = true;
+    } else if (!strcmp(a, "-S") || !strcmp(a, "--strip-debug")) {
+      // ignored: debug sections are not emitted anyway
+    } else if (!strcmp(a, "--version-script")) {
+      lo->version_script = ld_value(args, &i);
+    } else if (startswith(a, "--version-script=")) {
+      lo->version_script = a + 17;
+    } else if (!strcmp(a, "-dynamic-linker") || !strcmp(a, "--dynamic-linker")) {
+      lo->dynamic_linker = ld_value(args, &i);
+    } else if (!strcmp(a, "-u") || !strcmp(a, "--undefined") || !strcmp(a, "-y")) {
+      ld_value(args, &i);  // ignored
+    } else if (startswith(a, "-u") || startswith(a, "--undefined=")) {
+      // ignored
+    } else if (!strcmp(a, "-plugin") || !strcmp(a, "--plugin") || !strcmp(a, "-plugin-opt")) {
+      ld_value(args, &i);  // plugins are not used
+    } else if (!strcmp(a, "-m")) {
+      ld_value(args, &i);  // emulation name, e.g. elf_x86_64: ignored
+    } else if (startswith(a, "-m") || startswith(a, "--build-id") || startswith(a, "--hash-style=") ||
+               startswith(a, "--sysroot=") || startswith(a, "-O") || startswith(a, "-plugin") ||
+               startswith(a, "--plugin-") || startswith(a, "--sysroot")) {
+      // ignored (-O1, --build-id=sha1, --sysroot=..., ...)
+    } else if (!strcmp(a, "--sysroot")) {
+      ld_value(args, &i);
+    } else if (!strcmp(a, "--eh-frame-hdr") || !strcmp(a, "--no-eh-frame-hdr") ||
+               !strcmp(a, "--gc-sections") || !strcmp(a, "--no-gc-sections") ||
+               !strcmp(a, "--start-group") || !strcmp(a, "--end-group") ||
+               !strcmp(a, "-Bdynamic") || !strcmp(a, "--no-whole-archive") ||
+               !strcmp(a, "--strip-discarded")) {
+      // ignored
+    } else if (!strcmp(a, "--whole-archive")) {
+      drv_error("--whole-archive is not supported yet");
+    } else if (!strcmp(a, "-r") || !strcmp(a, "--relocatable")) {
+      drv_error("relocatable output (-r) is not supported");
+    } else if (!strcmp(a, "-v") || !strcmp(a, "--version")) {
+      printf("andoc ld (AndoC) %s\n", ANDOC_VERSION);
+      exit(0);
+    }
+    // Accepted GNU ld options with no effect here. The ones that take a
+    // separate value consume it, so "-Wl,--exclude-libs,ALL" does not make
+    // "ALL" an input file.
+    else if (!strcmp(a, "-Map") || !strcmp(a, "--Map") || !strcmp(a, "--exclude-libs") ||
+             !strcmp(a, "-rpath-link") || !strcmp(a, "--rpath-link") ||
+             !strcmp(a, "-export-dynamic-symbol") || !strcmp(a, "--export-dynamic-symbol")) {
+      ld_value(args, &i);  // map file, excluded libraries, link-time search rpath, ...
+    } else if (startswith(a, "-Map=") || startswith(a, "--Map=") || startswith(a, "--exclude-libs=") ||
+               startswith(a, "-rpath-link=") || startswith(a, "--rpath-link=") ||
+               startswith(a, "-export-dynamic-symbol=") || startswith(a, "--export-dynamic-symbol=") ||
+               startswith(a, "--warn-") || startswith(a, "--no-warn-") || startswith(a, "--icf=") ||
+               startswith(a, "--sort-section=")) {
+      // ignored
+    } else if (!strcmp(a, "-Bsymbolic-functions") || !strcmp(a, "--Bsymbolic-functions") ||
+               !strcmp(a, "--enable-new-dtags") || !strcmp(a, "--disable-new-dtags") ||
+               !strcmp(a, "--no-undefined-version") || !strcmp(a, "--undefined-version") ||
+               !strcmp(a, "--copy-dt-needed-entries") || !strcmp(a, "--no-copy-dt-needed-entries") ||
+               !strcmp(a, "--fatal-warnings") || !strcmp(a, "--sort-common") ||
+               !strcmp(a, "--print-gc-sections") || !strcmp(a, "--no-print-gc-sections") ||
+               !strcmp(a, "--no-keep-memory") || !strcmp(a, "-EL") || !strcmp(a, "-EB")) {
+      // ignored
+    } else if (lenient) {
+      if (!warned_linker) {
+        warned_linker = true;
+        fprintf(stderr, "andoc: warning: ignoring unsupported linker option '%s'\n", a);
+      }
+    } else {
+      drv_error("unrecognized linker option '%s'", a);
+    }
+  }
+}
+
+// -static is accepted with -shared; an executable would need static linking,
+// which andoc does not do.
+static void check_static(LinkOptions *lo) {
+  if (link_static && !lo->shared)
+    drv_error("static linking is not supported");
+}
+
+// Link with the cc driver's defaults (crt files, default libraries).
+static int link_cc(StringArray *resolved) {
+  LinkOptions lo;
+  memset(&lo, 0, sizeof(lo));
+  lo.output = opt_output ? opt_output : "a.out";
+  lo.page_size = 0x10000;
+  ld_parse(&lo, resolved, true);
+  check_static(&lo);
+  lo.allow_undefined = lo.shared;
+
+  bool android = target.os == OS_ANDROID;
+  bool exec = !lo.shared;
+  bool std_start = exec && !opt_nostdlib && !opt_nostartfiles;
+  bool std_libs = !opt_nostdlib;
+
+  StringArray sysdirs = {0};
+  sysroot_lib_dirs(&sysdirs);
+  if (std_libs)
+    for (int i = 0; i < sysdirs.len; i++)
+      strarray_push(&lo.lib_paths, sysdirs.data[i]);
+
+  char *rt_dir = path_join(andoc_resource_dir, format("lib/%s", arch_name()));
+  StringArray inputs = {0};
+
+  if (std_start) {
+    if (android) {
+      char *crt = path_join(rt_dir, "crtbegin_dynamic.o");
+      if (!file_exists(crt))
+        drv_error("cannot link executables for Android without crt objects");
+      strarray_push(&inputs, crt);
+    } else {
+      char *crt1 = find_in_dirs(&sysdirs, "Scrt1.o");
+      char *crti = find_in_dirs(&sysdirs, "crti.o");
+      if (!crt1)
+        drv_error("cannot find Scrt1.o");
+      if (!crti)
+        drv_error("cannot find crti.o");
+      strarray_push(&inputs, crt1);
+      strarray_push(&inputs, crti);
+    }
+  }
+
+  for (int i = 0; i < lo.inputs.len; i++)
+    strarray_push(&inputs, lo.inputs.data[i]);
+
+  if (std_libs) {
+    char *rt = path_join(rt_dir, "libandoc_rt.a");
+    if (file_exists(rt))
+      strarray_push(&inputs, rt);
+  }
+
+  if (std_libs && !opt_nodefaultlibs) {
+    if (opt_pthread && !android)
+      strarray_push(&inputs, "-lpthread");
+    strarray_push(&inputs, "-lc");
+    strarray_push(&inputs, "-lm");
+    if (android)
+      strarray_push(&inputs, "-ldl");
+  }
+
+  if (std_start) {
+    if (android) {
+      char *crtend = path_join(rt_dir, "crtend_android.o");
+      if (file_exists(crtend))
+        strarray_push(&inputs, crtend);
+    } else {
+      char *crtn = find_in_dirs(&sysdirs, "crtn.o");
+      if (!crtn)
+        drv_error("cannot find crtn.o");
+      strarray_push(&inputs, crtn);
+    }
+  }
+
+  lo.inputs = inputs;
+  if (exec) {
+    if (!lo.entry)
+      lo.entry = "_start";
+    if (!lo.dynamic_linker)
+      lo.dynamic_linker = default_dynamic_linker();
+  }
+  return link_main(&lo);
+}
+
+//
+// Temporary objects for compile-and-link
+//
+
+static void cleanup_temps(void) {
+  if (getpid() != owner_pid)
+    return;  // only the driver process owns the temporary files
+  for (int i = 0; i < temp_files.len; i++)
+    unlink(temp_files.data[i]);
+  if (temp_dir)
+    rmdir(temp_dir);
+}
+
+static char *make_temp_dir(char *output) {
+  char *base = getenv("TMPDIR");
+  if (!base || !*base)
+    base = "/tmp";
+  if (access(base, W_OK | X_OK) != 0)
+    base = dirname_of(output ? output : "a.out");
+  char *dir = mkdtemp(format("%s/andoc-XXXXXX", base));
+  if (!dir)
+    drv_error("cannot create a temporary directory in '%s'", base);
+  temp_dir = dir;
+  if (!temp_cleanup_registered) {
+    temp_cleanup_registered = true;
+    atexit(cleanup_temps);
+  }
+  return dir;
+}
+
+//
+// Dependency files (-M, -MD)
+//
+
+// Escape a path for a make rule: spaces and '#' get a backslash, '$' is doubled.
+static char *dep_escape(char *s) {
+  ByteBuf b = {0};
+  for (char *p = s; *p; p++) {
+    if (*p == '$') {
+      buf_write(&b, "$$", 2);
+    } else {
+      if (*p == ' ' || *p == '#' || *p == '\t')
+        buf_u8(&b, '\\');
+      buf_u8(&b, (uint8_t)*p);
+    }
+  }
+  buf_u8(&b, 0);
+  return (char *)b.data;
+}
+
+static void write_deps(char *src, char *dep_path, char *default_target) {
+  FILE *fp = stdout;
+  if (dep_path) {
+    fp = fopen(dep_path, "w");
+    if (!fp)
+      drv_error("cannot open dependency file '%s'", dep_path);
+  }
+
+  if (dep_targets.len == 0) {
+    fprintf(fp, "%s:", dep_escape(default_target));
+  } else {
+    for (int i = 0; i < dep_targets.len; i++)
+      fprintf(fp, "%s%s", i ? " " : "", dep_targets.data[i]);
+    fputc(':', fp);
+  }
+  fprintf(fp, " %s", dep_escape(src));
+
+  for (int i = 0; i < included_files.len; i++) {
+    char *f = included_files.data[i];
+    if (!strcmp(f, src))
+      continue;
+    if (opt_dep_nosys && is_system_header(f))
+      continue;
+    fprintf(fp, " \\\n  %s", dep_escape(f));
+  }
+  fputc('\n', fp);
+
+  if (opt_dep_phony) {
+    for (int i = 0; i < included_files.len; i++) {
+      char *f = included_files.data[i];
+      if (!strcmp(f, src) || (opt_dep_nosys && is_system_header(f)))
+        continue;
+      fprintf(fp, "\n%s:\n", dep_escape(f));
+    }
+  }
+
+  if (dep_path)
+    fclose(fp);
+}
+
+//
+// Compilation (runs in a forked child, so global state starts fresh)
+//
+
+// Put the -include files in front of the main token list. Each one becomes
+// `#include "FILE"` tokens; the EOF of the snippet is dropped.
+static Token *join_tokens(Token *first, Token *rest) {
+  if (first->kind == TK_EOF)
+    return rest;
+  Token *t = first;
+  while (t->next->kind != TK_EOF)
+    t = t->next;
+  t->next = rest;
+  return first;
+}
+
+static void apply_std(void) {
+  if (!opt_std)
+    return;
+  static struct {
+    char *name;
+    char *version;  // NULL: __STDC_VERSION__ undefined
+    bool strict;
+  } table[] = {
+    {"c89", NULL, true},          {"c90", NULL, true},          {"iso9899:1990", NULL, true},
+    {"iso9899:199409", NULL, true}, {"gnu89", NULL, false},     {"gnu90", NULL, false},
+    {"c99", "199901L", true},     {"c9x", "199901L", true},     {"iso9899:1999", "199901L", true},
+    {"iso9899:199x", "199901L", true}, {"gnu99", "199901L", false}, {"gnu9x", "199901L", false},
+    {"c11", "201112L", true},     {"c1x", "201112L", true},     {"iso9899:2011", "201112L", true},
+    {"gnu11", "201112L", false},  {"gnu1x", "201112L", false},
+    {"c17", "201710L", true},     {"c18", "201710L", true},     {"iso9899:2017", "201710L", true},
+    {"iso9899:2018", "201710L", true}, {"gnu17", "201710L", false}, {"gnu18", "201710L", false},
+    {"c2x", "202311L", true},     {"c23", "202311L", true},     {"gnu2x", "202311L", false},
+    {"gnu23", "202311L", false},
+  };
+  for (size_t i = 0; i < sizeof(table) / sizeof(table[0]); i++) {
+    if (!strcmp(table[i].name, opt_std)) {
+      if (table[i].version)
+        define_macro("__STDC_VERSION__", table[i].version);
+      else
+        undef_macro("__STDC_VERSION__");
+      if (table[i].strict)
+        define_macro("__STRICT_ANSI__", "1");
+      else
+        undef_macro("__STRICT_ANSI__");
+      return;
+    }
+  }
+  drv_error("unknown C standard '%s'", opt_std);
+}
+
+// Global state, set up in this order inside each compile.
+static void setup_compiler(void) {
+  init_types();
+  init_macros();
+  apply_std();
+  for (int i = 0; i < nmacro_ops; i++) {
+    MacroOp *m = &macro_ops[i];
+    switch (m->kind) {
+    case MO_DEFINE:
+      define_macro(m->name, m->value);
+      break;
+    case MO_UNDEF:
+      undef_macro(m->name);
+      break;
+    case MO_RAW:  // function-like -D: run it as a #define line
+      preprocess(tokenize_buffer("<command-line>", format("#define %s %s\n", m->name, m->value)));
+      break;
+    case MO_IMACROS: {
+      Token *t = tokenize_file(m->name);
+      if (!t)
+        drv_error("%s: No such file or directory", m->name);
+      preprocess(t);  // only its macro definitions are kept
+      break;
+    }
+    }
+  }
+}
+
+static void compile_now(Job *j) {
+  setup_compiler();
+
+  Token *tok;
+  if (!strcmp(j->src, "-")) {
+    size_t len = 0;
+    char *c = read_file_contents("-", &len);
+    if (!c)
+      drv_error("cannot read standard input");
+    base_file = "<stdin>";
+    tok = tokenize_buffer("<stdin>", c);
+  } else {
+    base_file = j->src;
+    tok = tokenize_file(j->src);
+    if (!tok)
+      drv_error("%s: cannot read file", j->src);
+  }
+
+  for (int i = forced_includes.len - 1; i >= 0; i--) {
+    Token *inc = tokenize_buffer("<command-line>", format("#include \"%s\"\n", forced_includes.data[i]));
+    tok = join_tokens(inc, tok);
+  }
+
+  tok = preprocess(tok);
+  if (j->dep)
+    write_deps(j->src, j->dep_path, j->dep_target);
+  if (opt_dep_only)
+    return;
+
+  if (j->stage == STAGE_PP) {
+    FILE *fp = stdout;
+    if (j->out) {
+      fp = fopen(j->out, "w");
+      if (!fp)
+        drv_error("%s: cannot open output file", j->out);
+    }
+    if (opt_dM)
+      dump_macros(fp);
+    else
+      print_tokens_ex(fp, tok, !opt_P);
+    fflush(fp);
+    if (fp != stdout)
+      fclose(fp);
+    return;
+  }
+
+  Obj *prog = parse(tok);
+  if (j->stage == STAGE_SYNTAX)
+    return;
+
+  ObjFile *o = obj_new(target.arch == ARCH_ARM64 ? EM_AARCH64 : EM_X86_64, j->src);
+  codegen(prog, o);
+  elf_write_object(o, j->out);
+}
+
+// Compile one job in a child process; exit(1) if it fails.
+static void compile_job(Job *j) {
+  fflush(NULL);
+  pid_t pid = fork();
+  if (pid < 0)
+    drv_error("fork failed");
+  if (pid == 0) {
+    compile_now(j);
+    fflush(NULL);
+    _exit(0);
+  }
+  int status = 0;
+  while (waitpid(pid, &status, 0) < 0)
+    if (errno != EINTR)
+      drv_error("waitpid failed");
+  if (WIFSIGNALED(status))
+    drv_error("internal error: compilation of '%s' was killed by signal %d", j->src, WTERMSIG(status));
+  if (!WIFEXITED(status) || WEXITSTATUS(status) != 0)
+    exit(1);
+}
+
+//
+// The language standard for -x and input files
+//
+
+static void set_lang(char *lang) {
+  if (!strcmp(lang, "none")) {
+    opt_lang = NULL;
+  } else if (!strcmp(lang, "c")) {
+    opt_lang = "c";
+  } else if (!strcmp(lang, "assembler") || !strcmp(lang, "assembler-with-cpp")) {
+    drv_error("assembly files are not supported yet");
+  } else if (!strcmp(lang, "c-header")) {
+    drv_error("precompiled headers are not supported");
+  } else {
+    drv_error("language '%s' is not supported by andoc", lang);
+  }
+}
+
+static void add_input(char *name) {
+  if (opt_lang || endswith(name, ".c") || endswith(name, ".i") || !strcmp(name, "-")) {
+    strarray_push(&sources, name);
+    strarray_push(&link_args, format("\001%d", sources.len - 1));
+    return;
+  }
+  if (endswith(name, ".h"))
+    drv_error("precompiled headers are not supported (%s)", name);
+  if (endswith(name, ".s") || endswith(name, ".S") || endswith(name, ".asm"))
+    drv_error("assembly files are not supported yet (%s)", name);
+  if (endswith(name, ".cc") || endswith(name, ".cpp") || endswith(name, ".cxx") ||
+      endswith(name, ".C") || endswith(name, ".m") || endswith(name, ".mm"))
+    drv_error("C++/Objective-C is not supported by andoc (%s)", name);
+  strarray_push(&link_args, name);  // .o, .a, .so, .so.N and unknown: linker inputs
+}
+
+static void add_define(char *spec) {
+  char *eq = strchr(spec, '=');
+  char *name = eq ? xstrndup(spec, eq - spec) : spec;
+  char *val = eq ? eq + 1 : "1";
+  if (strchr(name, '('))
+    add_macro_op(MO_RAW, name, val);
+  else
+    add_macro_op(MO_DEFINE, name, val);
+}
+
+// A search directory without trailing slashes ("/usr/include/" -> "/usr/include").
+static char *norm_dir(char *d) {
+  size_t n = strlen(d);
+  while (n > 1 && d[n - 1] == '/')
+    n--;
+  return n == strlen(d) ? d : xstrndup(d, n);
+}
+
+static void cc_parse(StringArray *args);
+
+// -Wp,OPTS: options for the preprocessor. The list is split at commas; -D, -U
+// and -I go through cc_parse, -MD/-MMD/-MF take the next item as the
+// dependency file, anything else is ignored with a warning.
+static void wp_parse(char *list) {
+  StringArray items = {0};
+  char *p = list;
+  for (;;) {
+    char *comma = strchr(p, ',');
+    size_t n = comma ? (size_t)(comma - p) : strlen(p);
+    if (n)
+      strarray_push(&items, xstrndup(p, n));
+    if (!comma)
+      break;
+    p = comma + 1;
+  }
+
+  for (int i = 0; i < items.len; i++) {
+    char *o = items.data[i];
+    bool has_next = i + 1 < items.len;
+    if (!strcmp(o, "-MD") || !strcmp(o, "-MMD") || !strcmp(o, "-MF")) {
+      if (strcmp(o, "-MF")) {
+        opt_dep_md = true;
+        if (!strcmp(o, "-MMD"))
+          opt_dep_nosys = true;
+      }
+      if (has_next)
+        opt_dep_file = items.data[++i];
+    } else if (!strcmp(o, "-MP")) {
+      opt_dep_phony = true;
+    } else if (!strcmp(o, "-D") || !strcmp(o, "-U") || !strcmp(o, "-I")) {
+      if (!has_next)
+        drv_error("missing argument to '%s' in -Wp", o);
+      StringArray pair = {0};
+      strarray_push(&pair, o);
+      strarray_push(&pair, items.data[++i]);
+      cc_parse(&pair);
+    } else if (startswith(o, "-D") || startswith(o, "-U") || startswith(o, "-I")) {
+      StringArray one = {0};
+      strarray_push(&one, o);
+      cc_parse(&one);
+    } else {
+      fprintf(stderr, "andoc: warning: ignoring unsupported option '-Wp,%s'\n", o);
+    }
+  }
+}
+
+// Handle one cc-personality option. Returns when the option is handled.
+static void cc_parse(StringArray *args) {
+  for (int i = 0; i < args->len; i++) {
+    char *a = args->data[i];
+
+    if (a[0] != '-' || !strcmp(a, "-")) {
+      add_input(a);
+      continue;
+    }
+
+    // Immediate actions
+    if (!strcmp(a, "--version")) show_version = true;
+    else if (!strcmp(a, "-dumpversion")) dump_version = true;
+    else if (!strcmp(a, "-dumpmachine")) dump_machine = true;
+    else if (!strcmp(a, "-print-search-dirs")) print_search_dirs = true;
+    else if (startswith(a, "-print-file-name=")) print_file_name = a + 17;
+    else if (startswith(a, "-print-prog-name=")) print_prog_name = a + 17;
+    else if (!strcmp(a, "-print-libgcc-file-name")) print_libgcc = true;
+    else if (!strcmp(a, "--help")) show_help = true;
+
+    // Modes and outputs
+    else if (!strcmp(a, "-c")) opt_c = true;
+    else if (!strcmp(a, "-E")) opt_E = true;
+    else if (!strcmp(a, "-dM")) { opt_dM = true; opt_E = true; }
+    else if (!strcmp(a, "-P")) opt_P = true;
+    else if (!strcmp(a, "-S")) drv_error("-S is not supported: andoc writes machine code directly");
+    else if (!strcmp(a, "-fsyntax-only")) opt_syntax = true;
+    else if (!strcmp(a, "-###")) opt_dry_run = true;
+    else if (!strcmp(a, "-v")) opt_verbose = true;
+    else if (!strcmp(a, "-o")) opt_output = next_value(args, &i);
+    else if (!strcmp(a, "-x")) set_lang(next_value(args, &i));
+    else if (startswith(a, "-x") && a[2]) set_lang(a + 2);
+
+    // Preprocessor and include paths
+    else if (!strcmp(a, "-I")) strarray_push(&include_paths, norm_dir(next_value(args, &i)));
+    else if (startswith(a, "-I")) strarray_push(&include_paths, norm_dir(a + 2));
+    else if (!strcmp(a, "-iquote")) strarray_push(&quote_include_paths, norm_dir(next_value(args, &i)));
+    else if (!strcmp(a, "-isystem")) strarray_push(&opt_isystem, norm_dir(next_value(args, &i)));
+    else if (!strcmp(a, "-idirafter")) strarray_push(&opt_idirafter, norm_dir(next_value(args, &i)));
+    else if (!strcmp(a, "-include")) strarray_push(&forced_includes, next_value(args, &i));
+    else if (!strcmp(a, "-imacros")) add_macro_op(MO_IMACROS, next_value(args, &i), NULL);
+    else if (startswith(a, "-D")) add_define(a[2] ? a + 2 : next_value(args, &i));
+    else if (startswith(a, "-U")) add_macro_op(MO_UNDEF, a[2] ? a + 2 : next_value(args, &i), NULL);
+    else if (!strcmp(a, "-nostdinc")) opt_nostdinc = true;
+    else if (!strcmp(a, "--sysroot") || !strcmp(a, "-isysroot")) sysroot_opt = next_value(args, &i);
+    else if (startswith(a, "--sysroot=")) sysroot_opt = a + 10;
+    else if (startswith(a, "-std=")) opt_std = a + 5;
+    else if (!strcmp(a, "-ansi")) opt_std = "c90";
+    else if (startswith(a, "-pedantic")) ;  // accepted, not enforced
+
+    // Target
+    else if (!strcmp(a, "--target") || !strcmp(a, "-target")) target_opt = next_value(args, &i);
+    else if (startswith(a, "--target=")) target_opt = a + 9;
+
+    // Dependency files
+    else if (!strcmp(a, "-M")) opt_dep_only = true;
+    else if (!strcmp(a, "-MM")) { opt_dep_only = true; opt_dep_nosys = true; }
+    else if (!strcmp(a, "-MD")) opt_dep_md = true;
+    else if (!strcmp(a, "-MMD")) { opt_dep_md = true; opt_dep_nosys = true; }
+    else if (!strcmp(a, "-MP")) opt_dep_phony = true;
+    else if (!strcmp(a, "-MF")) opt_dep_file = next_value(args, &i);
+    else if (!strcmp(a, "-MT")) strarray_push(&dep_targets, next_value(args, &i));
+    else if (!strcmp(a, "-MQ")) strarray_push(&dep_targets, dep_escape(next_value(args, &i)));
+
+    // Driver-level link options
+    else if (!strcmp(a, "-nostdlib")) opt_nostdlib = true;
+    else if (!strcmp(a, "-nostartfiles")) opt_nostartfiles = true;
+    else if (!strcmp(a, "-nodefaultlibs")) opt_nodefaultlibs = true;
+    else if (!strcmp(a, "-pthread")) {
+      opt_pthread = true;
+      add_macro_op(MO_DEFINE, "_REENTRANT", "1");
+    }
+    else if (!strcmp(a, "-rdynamic")) strarray_push(&link_args, "--export-dynamic");
+    else if (!strcmp(a, "-shared") || !strcmp(a, "-pie") || !strcmp(a, "-no-pie") ||
+             !strcmp(a, "-static") || !strcmp(a, "-s") || !strcmp(a, "-Bsymbolic")) {
+      strarray_push(&link_args, a);
+    }
+    else if (!strcmp(a, "-L") || !strcmp(a, "-l") || !strcmp(a, "-u") || !strcmp(a, "-z")) {
+      strarray_push(&link_args, a);
+      strarray_push(&link_args, next_value(args, &i));
+    }
+    else if (startswith(a, "-L") || startswith(a, "-l")) strarray_push(&link_args, a);
+    else if (startswith(a, "-Wp,")) wp_parse(a + 4);
+    else if (startswith(a, "-Wl,")) {
+      char *p = a + 4;
+      while (*p) {
+        char *comma = strchr(p, ',');
+        size_t n = comma ? (size_t)(comma - p) : strlen(p);
+        if (n)
+          strarray_push(&link_args, xstrndup(p, n));
+        if (!comma)
+          break;
+        p = comma + 1;
+      }
+    }
+    else if (!strcmp(a, "-Xlinker")) strarray_push(&link_args, next_value(args, &i));
+
+    // Warnings, optimization, debug and code generation options
+    else if (!strcmp(a, "-w")) opt_quiet_warnings = true;
+    else if (!strcmp(a, "-fcommon")) opt_fcommon = true;
+    else if (!strcmp(a, "-fno-common")) opt_fcommon = false;
+    else if (!strcmp(a, "-fvisibility=hidden")) opt_visibility_hidden = true;
+    else if (!strcmp(a, "-fvisibility=default")) opt_visibility_hidden = false;
+    else if (!strcmp(a, "-fdump-ir")) opt_dump_ir = true;
+    else if (!strcmp(a, "-ffast-math") || !strcmp(a, "-fassociative-math")) opt_fast_math = true;
+    else if (!strcmp(a, "-fno-fast-math") || !strcmp(a, "-fno-associative-math")) opt_fast_math = false;
+    else if (startswith(a, "-O")) {
+      char *l = a + 2;
+      if (!*l) opt_level = 1;
+      else if (!strcmp(l, "s") || !strcmp(l, "z")) opt_level = 2;
+      else if (!strcmp(l, "fast")) opt_level = 3, opt_fast_math = true;
+      else if (!strcmp(l, "g")) opt_level = 1;
+      else if (isdigit((unsigned char)*l)) opt_level = MIN(atoi(l), 3);
+    }
+    else if (!strcmp(a, "-m32")) drv_error("-m32 is not supported: andoc only builds 64-bit code");
+    else if (startswith(a, "-O") || startswith(a, "-g") || startswith(a, "-W") ||
+             startswith(a, "-f") || startswith(a, "-m") || startswith(a, "-pedantic") ||
+             startswith(a, "-d") || startswith(a, "-P") || startswith(a, "-B") ||
+             startswith(a, "-no-")) {
+      // accepted and ignored
+    }
+    else {
+      fprintf(stderr, "andoc: warning: ignoring unrecognized option '%s'\n", a);
+    }
+  }
+}
+
+//
+// Immediate actions (-print-*, -dumpmachine, --version, --help, ...)
+//
+
+static void print_immediate(void) {
+  if (show_help) {
+    fputs("Usage: andoc [options] file...\n"
+          "Options:\n"
+          "  -c                 Compile to an object file, do not link\n"
+          "  -E                 Preprocess only\n"
+          "  -fsyntax-only      Check the syntax only\n"
+          "  -o FILE            Write output to FILE\n"
+          "  -I DIR -D NAME[=VAL] -U NAME -include FILE   Preprocessor options\n"
+          "  -shared -L DIR -l LIB -Wl,OPTS -Xlinker OPT  Link options\n"
+          "  --target=TRIPLE    Target, e.g. aarch64-linux-android24\n"
+          "  -v --version -dumpversion -dumpmachine -print-search-dirs\n",
+          stdout);
+  }
+  if (show_version)
+    printf("andoc (AndoC) %s\n", ANDOC_VERSION);
+  if (dump_version)
+    printf("12.0.0\n");
+  if (dump_machine)
+    printf("%s\n", arch_triple());
+  if (print_search_dirs) {
+    StringArray libs = {0};
+    sysroot_lib_dirs(&libs);
+    printf("install: %s/\n", andoc_resource_dir);
+    printf("programs: =%s/bin\n", andoc_resource_dir);
+    printf("libraries: =");
+    for (int i = 0; i < libs.len; i++)
+      printf("%s%s", i ? ":" : "", libs.data[i]);
+    printf("\n");
+  }
+  if (print_file_name) {
+    StringArray libs = {0};
+    sysroot_lib_dirs(&libs);
+    strarray_push(&libs, path_join(andoc_resource_dir, format("lib/%s", arch_name())));
+    char *p = find_in_dirs(&libs, print_file_name);
+    printf("%s\n", p ? p : print_file_name);
+  }
+  if (print_prog_name) {
+    char *p = path_join(andoc_resource_dir, format("bin/%s", print_prog_name));
+    printf("%s\n", file_exists(p) ? p : print_prog_name);
+  }
+  if (print_libgcc)
+    printf("%s\n", path_join(andoc_resource_dir, format("lib/%s/libandoc_rt.a", arch_name())));
+}
+
+static void print_verbose(void) {
+  fprintf(stderr, "andoc version %s (%s)\n", ANDOC_VERSION, arch_triple());
+  fprintf(stderr, "resource directory: %s\n", andoc_resource_dir);
+  fprintf(stderr, "#include \"...\" search starts here:\n");
+  for (int i = 0; i < quote_include_paths.len; i++)
+    fprintf(stderr, " %s\n", quote_include_paths.data[i]);
+  fprintf(stderr, "#include <...> search starts here:\n");
+  for (int i = 0; i < include_paths.len; i++)
+    fprintf(stderr, " %s\n", include_paths.data[i]);
+  for (int i = 0; i < system_include_paths.len; i++)
+    fprintf(stderr, " %s\n", system_include_paths.data[i]);
+  fprintf(stderr, "End of search list.\n");
+}
+
+//
+// The cc personality
+//
+
+static int cc_main(StringArray *raw) {
+  StringArray args = {0};
+  expand_responses(raw, &args);
+  cc_parse(&args);
+  setup_target();
+  resolve_sysroot();
+
+  if (show_help || show_version || dump_version || dump_machine || print_search_dirs ||
+      print_file_name || print_prog_name || print_libgcc) {
+    print_immediate();
+    return 0;
+  }
+
+  bool compile_only = opt_c || opt_E || opt_syntax || opt_dep_only;
+  bool link = !compile_only;
+
+  if (sources.len == 0 && (!link || link_args.len == 0))
+    drv_error("no input files");
+  if (opt_output && sources.len > 1 && !link)
+    drv_error("cannot specify -o with -c, -S, -E or -M with multiple files");
+  for (int i = 0; i < sources.len; i++) {
+    char *s = sources.data[i];
+    if (strcmp(s, "-") && access(s, R_OK) != 0)
+      drv_error("%s: No such file or directory", s);
+  }
+
+  setup_include_paths();
+  if (opt_verbose)
+    print_verbose();
+
+  char *tmp_dir = NULL;
+  if (link && sources.len > 0 && !opt_dry_run)
+    tmp_dir = make_temp_dir(opt_output);
+
+  char **objs = xcalloc(sources.len + 1, sizeof(char *));
+  for (int i = 0; i < sources.len; i++) {
+    char *src = sources.data[i];
+    char *obj = NULL;
+    if (opt_c)
+      obj = opt_output ? opt_output : format("%s.o", strip_ext(basename_of(strcmp(src, "-") ? src : "a")));
+    else if (link)
+      obj = tmp_dir ? format("%s/%d.o", tmp_dir, i) : format("<tmp>/%d.o", i);  // <tmp>: -### only
+    objs[i] = obj;
+    if (link && !opt_dry_run)
+      strarray_push(&temp_files, obj);
+  }
+
+  for (int i = 0; i < sources.len; i++) {
+    char *src = sources.data[i];
+    Job j = {0};
+    j.src = src;
+    j.stage = opt_E ? STAGE_PP : opt_syntax ? STAGE_SYNTAX : STAGE_OBJ;
+    j.out = opt_E ? opt_output : (opt_c || link) ? objs[i] : NULL;
+    j.dep = opt_dep_only || opt_dep_md;
+    if (j.dep) {
+      if (opt_dep_file)
+        j.dep_path = opt_dep_file;
+      else if (opt_dep_only && opt_output)  // -M -o FILE: the rule goes to FILE
+        j.dep_path = opt_output;
+      else if (opt_dep_md)
+        j.dep_path = format("%s.d", (opt_c && opt_output) ? strip_ext(opt_output)
+                                                          : strip_ext(basename_of(src)));
+    }
+    j.dep_target = opt_c && objs[i] ? objs[i] : format("%s.o", strip_ext(basename_of(src)));
+
+    if (opt_dry_run) {
+      fprintf(stderr, " andoc%s%s%s %s%s%s\n", opt_E ? " -E" : "", opt_c ? " -c" : "",
+              opt_syntax ? " -fsyntax-only" : "", src, j.out ? " -o " : "", j.out ? j.out : "");
+      continue;
+    }
+    compile_job(&j);
+  }
+
+  if (!link)
+    return 0;
+
+  StringArray resolved = {0};
+  for (int i = 0; i < link_args.len; i++) {
+    char *s = link_args.data[i];
+    if (s[0] == '\001')
+      s = objs[atoi(s + 1)];
+    strarray_push(&resolved, s);
+  }
+
+  if (opt_dry_run) {
+    fprintf(stderr, " andoc -o %s", opt_output ? opt_output : "a.out");
+    for (int i = 0; i < resolved.len; i++)
+      fprintf(stderr, " %s", resolved.data[i]);
+    fprintf(stderr, "\n");
+    return 0;
+  }
+
+  int rc = link_cc(&resolved);
+  cleanup_temps();
+  return rc;
+}
+
+//
+// The ld personality
+//
+
+static int ld_main(StringArray *raw) {
+  StringArray args = {0};
+  expand_responses(raw, &args);
+  setup_target();
+
+  LinkOptions lo;
+  memset(&lo, 0, sizeof(lo));
+  lo.output = "a.out";
+  lo.page_size = 0x10000;
+  ld_parse(&lo, &args, false);
+  check_static(&lo);
+  if (lo.inputs.len == 0)
+    drv_error("no input files");
+  lo.allow_undefined = lo.shared;
+  if (!lo.shared && !lo.entry)
+    lo.entry = "_start";
+  return link_main(&lo);
+}
+
+//
+// The ar and ranlib personalities
+//
+
+typedef struct {
+  ArchiveMember *items;
+  int len, cap;
+} MemberList;
+
+static void ml_push(MemberList *l, ArchiveMember m) {
+  if (l->len == l->cap) {
+    l->cap = l->cap ? l->cap * 2 : 16;
+    l->items = realloc(l->items, sizeof(ArchiveMember) * l->cap);
+    if (!l->items)
+      drv_error("out of memory");
+  }
+  l->items[l->len++] = m;
+}
+
+static int ml_find(MemberList *l, char *name) {
+  for (int i = 0; i < l->len; i++)
+    if (!strcmp(l->items[i].name, name))
+      return i;
+  return -1;
+}
+
+static void ml_load(MemberList *l, char *path) {
+  size_t len = 0;
+  char *data = read_file_contents(path, &len);
+  if (!data)
+    drv_error("%s: cannot read archive", path);
+  ArchiveMember *mem = NULL;
+  int n = ar_read((uint8_t *)data, len, &mem);
+  for (int i = 0; i < n; i++)
+    ml_push(l, mem[i]);
+}
+
+static int ar_main(StringArray *args) {
+  if (args->len < 2)
+    drv_error("usage: ar [-]{dqrtpx}[cDSsuv] archive [member...]");
+
+  char *ops = args->data[0];
+  if (*ops == '-')
+    ops++;
+  bool del = false, quick = false, repl = false, table = false;
+  bool extract = false, print = false, verbose = false, index = false;
+  for (char *c = ops; *c; c++) {
+    switch (*c) {
+    case 'd': del = true; break;
+    case 'q': quick = true; break;
+    case 'r': case 'u': repl = true; break;
+    case 't': table = true; break;
+    case 'x': extract = true; break;
+    case 'p': print = true; break;
+    case 's': index = true; break;
+    case 'v': verbose = true; break;
+    case 'c': case 'D': case 'U': case 'S': break;
+    default: drv_error("ar: unsupported operation or modifier '%c'", *c);
+    }
+  }
+
+  char *archive = args->data[1];
+  char **names = args->data + 2;
+  int nnames = args->len - 2;
+
+  MemberList list = {0};
+  if (file_exists(archive))
+    ml_load(&list, archive);
+  else if (!repl && !quick)
+    drv_error("%s: No such file or directory", archive);
+
+  if (table || extract || print) {
+    for (int i = 0; i < list.len; i++) {
+      ArchiveMember *m = &list.items[i];
+      if (nnames && !named(names, nnames, m->name))
+        continue;
+      if (table)
+        printf("%s\n", m->name);
+      if (print)
+        fwrite(m->data, 1, m->len, stdout);
+      if (extract) {
+        FILE *fp = fopen(m->name, "wb");
+        if (!fp)
+          drv_error("%s: cannot create file", m->name);
+        fwrite(m->data, 1, m->len, fp);
+        fclose(fp);
+        if (verbose)
+          printf("x - %s\n", m->name);
+      }
+    }
+  }
+
+  if (del) {
+    for (int i = 0; i < nnames; i++) {
+      int idx = ml_find(&list, names[i]);
+      if (idx < 0) {
+        fprintf(stderr, "ar: no entry %s in archive\n", names[i]);
+        continue;
+      }
+      memmove(&list.items[idx], &list.items[idx + 1], sizeof(ArchiveMember) * (list.len - idx - 1));
+      list.len--;
+      if (verbose)
+        printf("d - %s\n", names[i]);
+    }
+  }
+
+  if (repl || quick) {
+    for (int i = 0; i < nnames; i++) {
+      size_t len = 0;
+      char *data = read_file_contents(names[i], &len);
+      if (!data)
+        drv_error("%s: No such file or directory", names[i]);
+      ArchiveMember m = {basename_of(names[i]), (uint8_t *)data, len};
+      int idx = repl ? ml_find(&list, m.name) : -1;
+      if (idx >= 0)
+        list.items[idx] = m;
+      else
+        ml_push(&list, m);
+      if (verbose)
+        printf("%s - %s\n", idx >= 0 ? "r" : "a", m.name);
+    }
+  }
+
+  if (del || repl || quick || index)
+    ar_write(archive, list.items, list.len);
+  return 0;
+}
+
+static int ranlib_main(StringArray *args) {
+  int nfiles = 0;
+  for (int i = 0; i < args->len; i++) {
+    char *a = args->data[i];
+    if (a[0] == '-')
+      continue;  // options such as -t or -D are accepted and ignored
+    nfiles++;
+    if (!file_exists(a))
+      drv_error("%s: No such file or directory", a);
+    size_t len = 0;
+    char *data = read_file_contents(a, &len);
+    if (!data)
+      drv_error("%s: cannot read archive", a);
+    ArchiveMember *mem = NULL;
+    int n = ar_read((uint8_t *)data, len, &mem);
+    ar_write(a, mem, n < 0 ? 0 : n);
+  }
+  if (nfiles == 0)
+    drv_error("usage: ranlib archive...");
+  return 0;
+}
+
+//
+// Entry point: pick the personality from argv[0] and the first argument.
+//
+
+int main(int argc, char **argv) {
+  owner_pid = getpid();
+  prog_path = argv[0];
+  char *base = basename_of(argv[0]);
+
+  StringArray args = {0};
+  for (int i = 1; i < argc; i++)
+    strarray_push(&args, argv[i]);
+
+  // "<triple>-<tool>": the part before the last '-' is a target when it parses.
+  char *tool = base;
+  char *dash = strrchr(base, '-');
+  if (dash) {
+    Target t;
+    if (dash != base && target_parse(xstrndup(base, dash - base), &t))
+      name_triple = xstrndup(base, dash - base);
+    tool = dash + 1;
+  }
+
+  if (!strcmp(tool, "ld") || !strcmp(tool, "ld.lld"))
+    mode = MODE_LD;
+  else if (!strcmp(tool, "ar"))
+    mode = MODE_AR;
+  else if (!strcmp(tool, "ranlib"))
+    mode = MODE_RANLIB;
+  else if (!strcmp(tool, "andoc") && args.len > 0) {
+    char *sub = args.data[0];
+    Mode m = MODE_CC;
+    if (!strcmp(sub, "ld"))
+      m = MODE_LD;
+    else if (!strcmp(sub, "ar"))
+      m = MODE_AR;
+    else if (!strcmp(sub, "ranlib"))
+      m = MODE_RANLIB;
+    if (m != MODE_CC) {
+      mode = m;
+      memmove(args.data, args.data + 1, sizeof(char *) * (args.len - 1));
+      args.len--;
+    }
+  }
+
+  switch (mode) {
+  case MODE_LD:
+    return ld_main(&args);
+  case MODE_AR:
+    return ar_main(&args);
+  case MODE_RANLIB:
+    return ranlib_main(&args);
+  case MODE_CC:
+    break;
+  }
+  return cc_main(&args);
+}
