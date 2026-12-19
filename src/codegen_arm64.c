@@ -753,17 +753,22 @@ static void normalize_int(int size, bool is_unsigned) {
   }
 }
 
-// Address of a local variable (x29 + offset), rounded up for alignments
-// above 16. Result in rd.
-static void obj_frame_addr(int rd, Obj *v) {
-  int align = v->align > 1 ? v->align : 1;
+// Address of the frame block at x29 + off, rounded up to align. Blocks with
+// alignments above 16 were reserved with extra room by alloc_frame. Every
+// address of such a block must come through here, never FP + off directly.
+static void frame_addr(int rd, int64_t off, int align) {
   if (align <= 16) {
-    mem_addr(rd, FP, v->offset);
+    mem_addr(rd, FP, off);
     return;
   }
-  mem_addr(rd, FP, (int64_t)v->offset + (align - 1));
+  mem_addr(rd, FP, off + (align - 1));
   mov_imm(IP1, -(int64_t)align);
   E(a64_logic_reg(LOG_AND, true, rd, rd, IP1));
+}
+
+// Address of a local variable into rd (see frame_addr).
+static void obj_frame_addr(int rd, Obj *v) {
+  frame_addr(rd, v->offset, v->align > 1 ? v->align : 1);
 }
 
 // Frame offset of a local, assigning one if the parser never did.
@@ -851,6 +856,11 @@ static int hfa_count(Type *ty, int *elt_size) {
     return 0;
   int kind = 0, count = 0;
   if (!hfa_scan(ty, &kind, &count) || count == 0)
+    return 0;
+  // The members must fill the whole type. An aligned() attribute that pads
+  // the type out is not an HFA: gcc passes struct { double d; } aligned(32)
+  // (size 32) by reference, not in d0.
+  if (ty->size != count * kind)
     return 0;
   *elt_size = kind;
   return count;
@@ -2165,13 +2175,15 @@ static void gen_funcall(Node *node) {
   }
 
   bool retagg = is_agg(node->ty) && node->ty->size > 0;
-  int ret_off = 0;
+  int ret_off = 0, ret_align = 16;
   if (retagg) {
     if (node->ret_buffer) {
       ensure_local(node->ret_buffer);
       ret_off = node->ret_buffer->offset;
+      ret_align = MAX(16, node->ret_buffer->align);
     } else {
-      ret_off = alloc_frame(node->ty->size, 16);
+      ret_align = MAX(16, node->ty->align);
+      ret_off = alloc_frame(node->ty->size, ret_align);
     }
   }
 
@@ -2183,11 +2195,14 @@ static void gen_funcall(Node *node) {
     gen_expr(a);
     if (is_agg(t)) {
       if (locs[i].byref) {
-        // Pass a private copy: the callee may modify its argument.
-        int tmp = alloc_frame(t->size, 16);
+        // Pass a private copy: the callee may modify its argument. The copy
+        // has the argument type's alignment.
+        int talign = MAX(16, t->align);
+        int tmp = alloc_frame(t->size, talign);
         E(a64_logic_reg(LOG_ORR, true, 9, XZR, 0));
-        copy_bytes(FP, tmp, 9, 0, t->size);
-        add_imm(0, FP, tmp);
+        frame_addr(10, tmp, talign);
+        copy_bytes(10, 0, 9, 0, t->size);
+        frame_addr(0, tmp, talign);
       }
       push_gp();
     } else if (t->kind == TY_LDOUBLE) {
@@ -2245,7 +2260,7 @@ static void gen_funcall(Node *node) {
   }
 
   if (retagg && ret_indirect(node->ty))
-    add_imm(8, FP, ret_off);
+    frame_addr(8, ret_off, ret_align);
   if (!direct)
     ld_gp(8, false, IP0, FP, callee_slot);
 
@@ -2261,10 +2276,10 @@ static void gen_funcall(Node *node) {
   Type *rt = node->ty;
   if (retagg) {
     if (ret_indirect(rt)) {
-      add_imm(0, FP, ret_off);
+      frame_addr(0, ret_off, ret_align);
     } else {
       int elt = 0;
-      add_imm(9, FP, ret_off);
+      frame_addr(9, ret_off, ret_align);
       if (hfa_count(rt, &elt)) {
         Leaf lv[4];
         int nl = 0;
@@ -2276,7 +2291,7 @@ static void gen_funcall(Node *node) {
         if (rt->size > 8)
           scatter_bytes(1, 9, 8, rt->size - 8);
       }
-      add_imm(0, FP, ret_off);
+      frame_addr(0, ret_off, ret_align);
     }
   } else if (rt->kind == TY_BOOL) {
     E(a64_addsub_imm(true, true, true, XZR, 0, 0, false));
@@ -2301,7 +2316,8 @@ static void store_param(Obj *p, ArgLoc *L) {
       obj_frame_addr(10, p);
       copy_bytes(10, 0, L->reg, 0, size);
     } else {
-      st_gp((int)size, L->reg, FP, p->offset);
+      obj_frame_addr(10, p);
+      st_gp((int)size, L->reg, 10, 0);
     }
     return;
   case LOC_FP:
@@ -2313,7 +2329,8 @@ static void store_param(Obj *p, ArgLoc *L) {
       for (int j = 0; j < nl; j++)
         st_fp(lv[j].size, L->reg + j, 10, lv[j].off);
     } else {
-      st_fp(L->fp_size, L->reg, FP, p->offset);
+      obj_frame_addr(10, p);
+      st_fp(L->fp_size, L->reg, 10, 0);
     }
     return;
   case LOC_STACK:
@@ -2372,10 +2389,12 @@ static void gen_va_arg(Node *node) {
       Leaf lv[4];
       int nl = 0;
       leaves_of(T, 0, lv, &nl);
-      int tmp = alloc_frame(size, 16);
+      int talign = MAX(16, T->align);
+      int tmp = alloc_frame(size, talign);
+      frame_addr(10, tmp, talign);
       for (int j = 0; j < nl; j++)
-        copy_bytes(FP, tmp + lv[j].off, 11, 16 * j, lv[j].size);
-      add_imm(0, FP, tmp);
+        copy_bytes(10, lv[j].off, 11, 16 * j, lv[j].size);
+      frame_addr(0, tmp, talign);
     } else {
       E(a64_logic_reg(LOG_ORR, true, 0, XZR, 11));
     }
