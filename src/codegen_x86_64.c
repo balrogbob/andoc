@@ -1724,6 +1724,9 @@ static void gen_funcall(Node *n) {
       error_tok(n->tok, "internal error: over-aligned call without rsp slot");
     enc_store(code, 8, rm_mem(RBP, n->var->offset), RSP);
     enc_alu_ri(code, ALU_AND, 8, rm_reg(RSP), -realign);
+    // The area is subtracted after the AND, so it must be a multiple of the
+    // alignment too, or the argument area would start at 16 mod 32.
+    area = align_up(stack_used, realign);
   } else {
     realign = 0;
   }
