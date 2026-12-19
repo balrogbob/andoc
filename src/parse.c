@@ -2089,6 +2089,7 @@ static Node *init_assignments(Node *lhs, Initializer *init, Token *tok) {
         continue;
       Node *idx = new_binary(ND_ADD, dup_node(lhs), new_int_node(i, ty_long, tok), tok);
       Node *elem = new_unary_node(ND_DEREF, idx, tok);
+      add_type(elem);
       out = new_comma(out, init_assignments(elem, init->children[i], tok), tok);
     }
     return out;
@@ -4305,6 +4306,17 @@ Obj *parse(Token *tok) {
       continue;
     }
     global_declaration(&tok, tok);
+  }
+
+  // Tentative definitions (C11 6.9.2): with no real definition in the
+  // file, `int x;` defines x zero-initialized.
+  for (Obj *o = globals_head; o; o = o->next) {
+    if (o->is_tentative && !o->is_definition && !o->is_function) {
+      o->is_definition = true;
+      o->is_common = opt_fcommon && !o->is_static && !o->is_tls;
+      if (o->ty->kind == TY_ARRAY && o->ty->size < 0)
+        o->ty = array_of(o->ty->base, 1);  // int a[]; -> one element
+    }
   }
 
   compute_liveness();

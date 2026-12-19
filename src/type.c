@@ -442,6 +442,11 @@ void add_type(Node *node) {
   if (!node || node->ty)
     return;
 
+  if (node->kind == ND_MEMBER && node->member) {
+    node->ty = node->member->ty;
+    return;
+  }
+
   switch (node->kind) {
   case ND_NULL_EXPR:
   case ND_MEMZERO:
