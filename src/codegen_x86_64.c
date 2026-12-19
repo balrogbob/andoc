@@ -900,9 +900,96 @@ static void copy_mem(int dbase, int64_t ddisp, int sbase, int64_t sdisp, int64_t
   enc_rep_movsb(code);
 }
 
+// x87 conversions (long double is the 80-bit format, used when
+// !target.long_double_is_quad). Scratch layout while converting, relative to
+// scratch_off: +0 value / result (16 bytes), +8 saved control word,
+// +10 control word with truncation, +12 a float constant (2^63 or 2^64).
+
+// Store the x87 top of stack (ST(0), popped) as a long double into xmm0. The
+// 6 padding bytes are zeroed so the value is deterministic.
+static void x87_pop_to_xmm0(void) {
+  enc_mov_imm(code, RCX, 0);
+  enc_store(code, 8, rm_mem(RBP, scratch_off + 8), RCX);
+  enc_fstp_m80(code, rm_mem(RBP, scratch_off));
+  enc_movups_load(code, 0, rm_mem(RBP, scratch_off));
+}
+
+// xmm0 (float, double or long double in x87 format) to ST(0) of the x87 stack.
+static void x87_push_from_xmm0(TypeKind kind) {
+  if (kind == TY_LDOUBLE) {
+    enc_movups_store(code, rm_mem(RBP, scratch_off), 0);
+    enc_fld_m80(code, rm_mem(RBP, scratch_off));
+  } else if (kind == TY_FLOAT) {
+    enc_sse(code, PFX_F3, false, 0x11, 0, rm_mem(RBP, scratch_off));
+    enc_fld_m32(code, rm_mem(RBP, scratch_off));
+  } else {
+    enc_sse(code, PFX_F2, false, 0x11, 0, rm_mem(RBP, scratch_off));
+    enc_fld_m64(code, rm_mem(RBP, scratch_off));
+  }
+}
+
+// Long double (x87) in xmm0 -> int64 in rax, truncating toward zero. Unsigned
+// values >= 2^63 are handled by subtracting 2^63 and flipping the top bit.
+static void x87_ldbl_to_int64(bool uns) {
+  x87_push_from_xmm0(TY_LDOUBLE);
+  enc_fnstcw(code, rm_mem(RBP, scratch_off + 8));
+  enc_load(code, 2, RAX, rm_mem(RBP, scratch_off + 8));
+  enc_alu_ri(code, ALU_OR, 4, rm_reg(RAX), 0x0C00); // RC = truncate
+  enc_store(code, 2, rm_mem(RBP, scratch_off + 10), RAX);
+  enc_fldcw(code, rm_mem(RBP, scratch_off + 10));
+  if (uns) {
+    int big = new_label();
+    int done = new_label();
+    enc_mov_imm(code, RAX, 0x5f000000); // float 2^63
+    enc_store(code, 4, rm_mem(RBP, scratch_off + 12), RAX);
+    enc_fld_m32(code, rm_mem(RBP, scratch_off + 12)); // ST0 = 2^63, ST1 = value
+    enc_fucomip(code, 1);                               // compare 2^63 with value, pop
+    emit_jcc(CC_BE, big);                               // 2^63 <= value
+    enc_fistp_m64(code, rm_mem(RBP, scratch_off));
+    enc_load(code, 8, RAX, rm_mem(RBP, scratch_off));
+    emit_jmp(done);
+    define_label(big);
+    enc_fld_m32(code, rm_mem(RBP, scratch_off + 12));
+    enc_fsubp(code);                                    // value - 2^63
+    enc_fistp_m64(code, rm_mem(RBP, scratch_off));
+    enc_load(code, 8, RAX, rm_mem(RBP, scratch_off));
+    enc_mov_imm(code, RCX, (int64_t)0x8000000000000000ULL);
+    enc_alu_rr(code, ALU_XOR, 8, RAX, RCX);
+    define_label(done);
+  } else {
+    enc_fistp_m64(code, rm_mem(RBP, scratch_off));
+    enc_load(code, 8, RAX, rm_mem(RBP, scratch_off));
+  }
+  enc_fldcw(code, rm_mem(RBP, scratch_off + 8)); // restore the control word
+}
+
+// int64 in rax (unsigned if `uns`) -> long double in xmm0 (x87 format).
+static void x87_int64_to_ldbl(bool uns) {
+  enc_store(code, 8, rm_mem(RBP, scratch_off), RAX);
+  enc_fild_m64(code, rm_mem(RBP, scratch_off));
+  if (uns) {
+    // fild reads the value as signed; a set sign bit means the value is
+    // (value - 2^64), so add 2^64 back (exact in the 64-bit significand).
+    int done = new_label();
+    enc_test_rr(code, 8, RAX, RAX);
+    emit_jcc(CC_NS, done);
+    enc_mov_imm(code, RCX, 0x5f800000); // float 2^64
+    enc_store(code, 4, rm_mem(RBP, scratch_off + 12), RCX);
+    enc_fld_m32(code, rm_mem(RBP, scratch_off + 12));
+    enc_faddp(code);
+    define_label(done);
+  }
+  x87_pop_to_xmm0();
+}
+
 // Convert the value in rax / xmm0 from type `from` to type `to`.
 static void convert_fp_to_int(Type *from, Type *to) {
   if (from->kind == TY_LDOUBLE) {
+    if (!target.long_double_is_quad) {
+      x87_ldbl_to_int64(is_unsigned_ty(to) && to->size == 8);
+      normalize(to);
+      return;
+    }
     call_rt(is_unsigned_ty(to) ? "__fixunstfdi" : "__fixtfdi");
     normalize(to);
     return;
@@ -940,6 +1027,10 @@ static void convert_fp_to_int(Type *from, Type *to) {
 static void convert_int_to_fp(Type *from, Type *to) {
   bool uns64 = is_unsigned_ty(from) && from->size == 8;
   if (to->kind == TY_LDOUBLE) {
+    if (!target.long_double_is_quad) {
+      x87_int64_to_ldbl(uns64);
+      return;
+    }
     enc_mov_rr(code, 8, RDI, RAX);
     call_rt(uns64 ? "__floatunditf" : "__floatditf");
     return;
@@ -1027,6 +1118,21 @@ static void convert(Type *from, Type *to) {
   if (ff && tf) {
     if (from->kind == to->kind)
       return;
+    if (!target.long_double_is_quad && (from->kind == TY_LDOUBLE || to->kind == TY_LDOUBLE)) {
+      // x87 long double: load the source onto the x87 stack, store it as the
+      // target format (rounded per the control word), reload into xmm0.
+      x87_push_from_xmm0(from->kind);
+      if (to->kind == TY_LDOUBLE) {
+        x87_pop_to_xmm0();
+      } else if (to->kind == TY_FLOAT) {
+        enc_fstp_m32(code, rm_mem(RBP, scratch_off));
+        enc_sse(code, PFX_F3, false, 0x10, 0, rm_mem(RBP, scratch_off));
+      } else {
+        enc_fstp_m64(code, rm_mem(RBP, scratch_off));
+        enc_sse(code, PFX_F2, false, 0x10, 0, rm_mem(RBP, scratch_off));
+      }
+      return;
+    }
     if (from->kind == TY_FLOAT && to->kind == TY_DOUBLE)
       enc_sse(code, PFX_F3, false, 0x5A, 0, rm_reg(0));
     else if (from->kind == TY_DOUBLE && to->kind == TY_FLOAT)
