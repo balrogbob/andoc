@@ -222,6 +222,16 @@ TLS before API 29). Then:
   `make rt` builds it with andoc for both `aarch64-linux-android24` and
   `x86_64-linux-android24` into `lib/<arch>/libandoc_rt.a`, which the driver
   links.
+* Shared binary128 core: `src/softfp128.h` holds the bit-level arithmetic
+  (`tf_addsub`, `tf_mul`, `tf_div`, rounding). `runtime/softfp_tf.c` wraps it
+  in the libgcc ABI, and the parser uses it to fold constants. On aarch64,
+  static initializers of `float`, `double` and `long double` are folded in
+  binary128 (`eval_quad` in `parse.c`), so `static long double g = 1.0L / 3.0L`
+  carries the 113-bit value gcc emits. Known gaps: decimal literals are still
+  converted by the host `strtold`, and constexpr variables and FP comparisons
+  inside constant expressions still use host precision. On x86_64 the folder
+  is unchanged and still host precision, so its static `long double` values
+  are not gcc-exact for non-dyadic results.
 * Codegen: `ND_CAST` to and from `long double` calls the `__*tf*` helpers,
   `ND_ADD` etc. call `__addtf3` and the other arithmetic helpers, and
   comparisons call `__eqtf2`-style helpers. Values stay in xmm0/xmm1 (x86_64)

@@ -10,6 +10,7 @@ andoc: $(OBJS)
 	$(CC) $(CFLAGS) -o $@ $^ $(LDFLAGS)
 
 $(OBJS): src/andoc.h src/ir.h
+src/parse.o: src/softfp128.h
 
 # Library of all modules except the driver, for unit tests.
 libandoc.a: $(LIB_OBJS)
