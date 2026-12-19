@@ -3911,7 +3911,7 @@ static bool gvn_run(Opt *o) {
           continue;
         for (int e = 0; e < 2 && outcome < 0; e++) {
           IrBlock *s = dt->target[e];
-          if (s->npreds != 1 || !bget(drow, s->id))
+          if (s->id == 0 || s->npreds != 1 || !bget(drow, s->id))
             continue;
           outcome = e == 0 ? im : !im;
         }
