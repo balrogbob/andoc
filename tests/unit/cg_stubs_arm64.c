@@ -18,3 +18,12 @@ void codegen_x86_64(Obj *prog, ObjFile *out) {
   (void)out;
   error("codegen_x86_64 is not linked into the aarch64 encoder test");
 }
+
+// The optimizing backend is not linked into this test: -O0 only.
+int opt_level;
+bool opt_dump_ir;
+bool ir_compile_function(Obj *fn, ObjFile *out) {
+  (void)fn;
+  (void)out;
+  return false;
+}

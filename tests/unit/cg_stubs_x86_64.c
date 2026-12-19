@@ -17,3 +17,12 @@ void codegen_arm64(Obj *prog, ObjFile *out) {
 File **get_input_files(void) {
   return NULL;
 }
+
+// The optimizing backend is not linked into this test: -O0 only.
+int opt_level;
+bool opt_dump_ir;
+bool ir_compile_function(Obj *fn, ObjFile *out) {
+  (void)fn;
+  (void)out;
+  return false;
+}
