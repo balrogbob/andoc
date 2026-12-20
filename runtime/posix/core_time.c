@@ -208,7 +208,7 @@ int settimeofday(const struct timeval *tv, const struct timezone *tz) {
 }
 
 /* Child CPU times accumulated by waitpid (core_proc.c). */
-extern unsigned long long __px_child_utime100, __px_child_stime100;
+unsigned long long __px_child_utime100 = 0, __px_child_stime100 = 0;   /* children reaped by wait */
 
 clock_t times(struct tms *buf) {
   FILETIME a, b, k, u;

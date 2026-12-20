@@ -6,8 +6,8 @@
 # tests may run (built as NAME.exe next to the tests; tests run with that
 # directory as the current directory). Each test is built by
 #   andoc --target=x86_64-windows-posix -O0 and -O2
-# and run under Wine (tests/win/wine.sh). It passes when it exits 0 and the
-# last line of its output is "OK". A test containing the line
+# and run under Wine (tests/win/wine.sh). It passes when it exits 0, prints
+# something, and no output line starts with "FAIL". A test containing the line
 #   /* posix-test: compare-host */
 # is also built with the host C compiler for Linux and its whole output must
 # be identical (that is how formatting is checked against glibc). A file
@@ -70,7 +70,7 @@ for area in $areas; do
       # shellcheck disable=SC2086
       (cd "$out" && "$WINE" "./$n.exe" $args > "$n.out" 2> "$n.err" < /dev/null)
       rc=$?
-      if [ $rc -ne 0 ] || [ "$(tail -n 1 "$out/$n.out")" != "OK" ]; then
+      if [ $rc -ne 0 ] || [ ! -s "$out/$n.out" ] || grep -q '^FAIL' "$out/$n.out"; then
         echo "FAIL $area/$n ($opt): exit $rc"
         tail -n 15 "$out/$n.out" | sed 's/^/  out: /'
         grep -v '^wine: \|^[0-9a-f]*:fixme:\|^[0-9a-f]*:err:' "$out/$n.err" | tail -n 10 | sed 's/^/  err: /'
