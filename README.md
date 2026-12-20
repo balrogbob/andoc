@@ -190,4 +190,6 @@ AndoC is source-available under the AndoC License, version 1.0 (see
 - You may modify AndoC for personal or internal use, but may not distribute
   modifications. To distribute a change, open a pull request.
 - A royalty-free license that removes the credit requirement is available
-  for USD $5. Payment details are to be announced.
+  for USD $5. Payment details are to be announced. One license covers one
+  person or company, including its employees, for all the software it
+  publishes itself, with no limit on the number of products.
