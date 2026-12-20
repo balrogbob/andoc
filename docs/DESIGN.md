@@ -492,15 +492,46 @@ Called by each emitter. Steps:
    call, a value referenced both inside and outside the loop is renamed inside
    it, with copies at the loop's entry and exit (at most 256 per loop). Vregs
    tied to aggregate call results and V128 values are left alone.
-3. **Liveness and ranges.** Bitset liveness, then per vreg a sorted list of
+3. **Copy sinking** (`sink_copies`). A copy `d = mov s` before a two-way
+   branch whose result is live into only one successor moves to the start of
+   that successor when the successor has no other predecessor (the copy of a
+   call result into a variable that only the error path reads, say). The
+   other path no longer runs it, and s and d stop overlapping.
+4. **Rotation sinking** (`sink_rotations`). In `T = mov V; ...; V = mov N`
+   (Cython's `tmp = t; t = r; Py_DECREF(tmp)`), V's old and new values are
+   live together while T is used, so the three need three registers and two
+   copies. The copy `V = mov N` moves past the uses of T: through a region of
+   blocks entered only from its block or the region, that do not read V or
+   write V or N, and into which T is live. It goes to the first join (the only
+   exit where V is live, all of whose predecessors are in the region), or
+   else onto every exit edge where V is live: before the terminator of a block
+   whose successors all leave the region, at the start of a successor with no
+   other predecessor, or in a new block that splits the edge, placed right
+   after its source. Self-loops and back edges into the copy's block are exit
+   edges like the others. All rotations of a function are done in one pass,
+   with the live-in sets of V and N recomputed after each. The soundness
+   argument (multiple definitions per vreg included) is in the comment above
+   `sink_rotations`. Copy coalescing then gives T and V one register.
+5. **Liveness and ranges.** Bitset liveness, then per vreg a sorted list of
    inclusive position ranges. Instruction `k` reads at `2k` and writes at
    `2k+1`, so an operand whose range ends at `2k` may share a register with the
    result of the same instruction. Holes between ranges are free for other
    vregs.
-4. **Calls.** A vreg that is live across a call may only take a callee-saved
+6. **Calls.** A vreg that is live across a call may only take a callee-saved
    register or a spill slot. A V128 that crosses a call is spilled up front,
    because no vector register survives a call in either ABI.
-5. **Linear scan** over vregs by first position, with separate integer and fp
+7. **Copy coalescing.** `d = mov s` whose ranges are disjoint are merged into
+   one interval before the scan, so the copy becomes a same-register move
+   that the emitters elide. Copies are taken hottest first. `split_loops`'
+   copies (`IrInst.split_copy`), vregs tied to aggregate calls, truncation
+   aliasing, V128 and rematerializable vregs are left alone. A merge is
+   skipped when the two values' hottest references differ tenfold in block
+   weight and the merged weight would fall below half the heavier one's (a
+   hot value would be dragged into a cold one's long range). After the scan
+   a merged interval that was spilled is taken apart: each member, with its
+   own ranges, takes a free register if one is left (heaviest first) and is
+   spilled on its own otherwise.
+8. **Linear scan** over vregs by first position, with separate integer and fp
    pools. Preferences (hints): `dst = mov src` and two-operand-like ops prefer
    the source's register. Among the free registers, caller-saved ones are
    chosen first for vregs that do not cross a call. If none is free, the vreg
@@ -514,7 +545,7 @@ Called by each emitter. Steps:
    undefined and the emitters' truncation is a (same-register elided) move,
    so no consumer can tell. If s is later evicted, each vreg sharing its
    register is placed again (a free register, else a spill slot).
-6. **Rematerialization** (`compute_remat`). A vreg with one definition, an
+9. **Rematerialization** (`compute_remat`). A vreg with one definition, an
    `IR_CONST` or an `IR_ADDR` of a symbol or frame slot (no index, no vreg
    base), whose every use the target accepts (`IrTarget.remat_def` and
    `remat_use`) is *rematerializable*. When it ends up without a register its
@@ -525,7 +556,7 @@ Called by each emitter. Steps:
    other vreg (it is the first to lose a register), and `split_loops` does not
    copy it around a loop. The values the loop-invariant code motion hoists
    (symbol addresses, constants) are typical.
-7. **Spill weights.** `num / len`, where `num` sums `10^min(loop_depth, 4)` over
+10. **Spill weights.** `num / len`, where `num` sums `10^min(loop_depth, 4)` over
    the vreg's references and `len` is the number of positions it is live.
    Spill slots (never given to a rematerialized vreg) are first-fit and shared by vregs with disjoint ranges; V128 gets
    a 16-byte slot.
@@ -671,6 +702,9 @@ is out of range.
   `ANDOC_IR_MEMFWD=0` disables redundant-load elimination and store forwarding;
   `ANDOC_IR_GVN=0` disables value numbering and redundant-branch folding;
   `ANDOC_IR_AGGR=0` keeps structs and unions by value on the direct backend.
+  In the register allocator, `ANDOC_RA_SINK=0`, `ANDOC_RA_ROT=0` and
+  `ANDOC_RA_COAL=0` disable copy sinking, rotation sinking and copy
+  coalescing.
   `ANDOC_IR_TEST_NO_RA` skips the allocator and uses the locations already in
   the IR; it is a test hook for the unit tests, not for normal use.
 * **See the IR.** `-fdump-ir` writes to stderr:
@@ -692,6 +726,22 @@ is out of range.
     cbr.slt.i64 %18, %19 -> b2, b3
   ```
 
+* **See the register allocation.** `ANDOC_RA_DUMP=<function>` prints, for
+  the function with that name, the IR after allocation with each vreg's
+  location (`%3{r14}`: register number 14 of the target; `{s2}`: spill slot
+  2; `{=}`: recomputed at its uses), then the first position of each
+  block, then one line per allocated interval:
+
+  ```
+  ; %2: r3 X hint %-1 w 72/30 start 12 : [12,14] [15,17] [18,25] ...
+  ```
+
+  `r3` or `SPILL-1` (no register), `X` when it crosses a call, the vreg it
+  prefers (`hint`), its spill weight as `num/len`, its first position and its
+  ranges (at most 12 shown; positions as in the file comment of
+  `src/ir_regalloc.c`). A vreg merged into another by copy coalescing has no
+  line of its own; its representative's line covers both. The dump goes to
+  stderr.
 * **Verifier failures** are compiler bugs. The message names the function and
   the stage (`after ir_build`, `after ir_inline`, `after ir_optimize`, ...), so
   bisecting by level or by pass usually finds the first pass that broke it.

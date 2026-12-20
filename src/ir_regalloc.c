@@ -37,6 +37,11 @@
 // hint is used when src already has a register and dst's ranges are free in
 // it (which is the usual case when src dies at the instruction).
 //
+// Copies. Before liveness, some copies are moved to where they cost less
+// (sink_copies, sink_rotations). After the ranges are built, a copy whose
+// source and result have disjoint ranges has them merged into one interval
+// (copy coalescing), so the copy needs no move. See those sections.
+//
 // Allocation. Linear scan over the vregs sorted by their first position,
 // with separate integer and fp pools. Each register keeps the sorted list of
 // occupied ranges of the vregs assigned to it. For a vreg, in order: its
@@ -85,6 +90,13 @@ typedef struct {
   int64_t start, end;  // first and last position (ordering only)
   int64_t len;         // positions covered by r
   int64_t num;         // spill weight numerator
+  int64_t peak;        // largest block weight among its references
+  // Copy coalescing: a representative's own ranges, weight and call flag from
+  // before it absorbed others (own == NULL while it has not).
+  Rng *own;
+  int nown;
+  int64_t own_num;
+  bool own_crosses;
 } Iv;
 
 // One occupied range of a register (or spill slot): the vreg that holds it.
@@ -864,6 +876,7 @@ static void split_loops(IrFunc *f, const bool *remat) {
         m.has_dst = true;
         m.dst = map[v];
         m.a = ir_vreg_op(f, v);
+        m.split_copy = true;
         insert_before_term(P, m);
       }
     for (int p = 0; p < npre; p++)
@@ -882,6 +895,7 @@ static void split_loops(IrFunc *f, const bool *remat) {
           m.has_dst = true;
           m.dst = v;
           m.a = ir_vreg_op(f, map[v]);
+          m.split_copy = true;
           insert_before_term(E, m);
           any = true;
         }
@@ -950,6 +964,500 @@ static void drop_unused_params(IrFunc *f) {
   free(used);
 }
 
+// ANDOC_RA_SINK=0, ANDOC_RA_ROT=0 and ANDOC_RA_COAL=0 switch off copy
+// sinking, rotation sinking and copy coalescing (for bisecting).
+static bool ra_pass_on(const char *name) {
+  const char *e = getenv(name);
+  return !(e && *e == '0');
+}
+
+// Live-in bitsets per block (W words per block); caller frees.
+static uint64_t *block_live_in(IrFunc *f, size_t W) {
+  int nb = f->nblocks;
+  uint64_t *use = calloc((size_t)nb * W + 1, sizeof(uint64_t));
+  uint64_t *def = calloc((size_t)nb * W + 1, sizeof(uint64_t));
+  uint64_t *lin = calloc((size_t)nb * W + 1, sizeof(uint64_t));
+  for (int b = 0; b < nb; b++) {
+    IrBlock *bl = f->blocks[b];
+    uint64_t *u = use + (size_t)b * W, *d = def + (size_t)b * W;
+    for (int k = 0; k < bl->ninsts; k++) {
+      IrInst *in = &bl->insts[k];
+      int **ps;
+      int n = inst_uses(in, &ps);
+      for (int i = 0; i < n; i++)
+        if (!bit_get(d, *ps[i]))
+          bit_set(u, *ps[i]);
+      int dv = ir_inst_def(in);
+      if (dv >= 0)
+        bit_set(d, dv);
+    }
+  }
+  bool changed = true;
+  while (changed) {
+    changed = false;
+    for (int b = nb - 1; b >= 0; b--) {
+      IrBlock *bl = f->blocks[b];
+      for (size_t w = 0; w < W; w++) {
+        uint64_t o = 0;
+        for (int q = 0; q < bl->nsuccs; q++)
+          o |= lin[(size_t)bl->succs[q]->id * W + w];
+        uint64_t nw = use[(size_t)b * W + w] | (o & ~def[(size_t)b * W + w]);
+        if (nw != lin[(size_t)b * W + w]) {
+          lin[(size_t)b * W + w] = nw;
+          changed = true;
+        }
+      }
+    }
+  }
+  free(use);
+  free(def);
+  return lin;
+}
+
+// --- Copy sinking ---------------------------------------------------------
+// A copy d = mov s near the end of a block that ends in a two-way branch,
+// whose result is live into only one successor S, moves to the start of S
+// when S has no other predecessor: the other path no longer executes it, and
+// s and d no longer overlap there (so they can be coalesced). Typical: the
+// error-path copy of a call result (`t = r; if (!r) goto error`). Sound when
+// nothing after the copy in its block (the branch included) reads d or writes
+// d or s: S then sees the same s, d is dead on the other edge, and S (not the
+// entry, which is also entered from outside) is reached only over this edge.
+// Copies are taken from the end of the block backwards, and each goes to the
+// start of S, so several keep their order.
+static void sink_copies(IrFunc *f) {
+  if (!ra_pass_on("ANDOC_RA_SINK"))
+    return;
+  ir_compute_cfg(f);
+  int nb = f->nblocks, nv = f->nvregs;
+  if (nb < 2 || nv == 0)
+    return;
+  size_t W = (size_t)(nv + 63) / 64;
+  uint64_t *lin = block_live_in(f, W);
+  for (int b = 0; b < nb; b++) {
+    IrBlock *bl = f->blocks[b];
+    if (bl->ninsts < 2 || bl->nsuccs != 2 || bl->succs[0] == bl->succs[1])
+      continue;
+    IrInst *term = &bl->insts[bl->ninsts - 1];
+    if (term->op != IR_CBR)
+      continue;
+    for (int k = bl->ninsts - 2; k >= 0; k--) {
+      IrInst *in = &bl->insts[k];
+      if (in->op != IR_MOV || !in->has_dst || in->a.kind != IRO_VREG || in->split_copy)
+        continue;
+      int d = in->dst, sv = in->a.vreg;
+      if (d == sv)
+        continue;
+      bool l0 = bit_get(lin + (size_t)bl->succs[0]->id * W, d);
+      bool l1 = bit_get(lin + (size_t)bl->succs[1]->id * W, d);
+      if (l0 == l1)
+        continue;
+      IrBlock *S = l0 ? bl->succs[0] : bl->succs[1];
+      if (S->npreds != 1 || S == bl || S == f->blocks[0])
+        continue;
+      bool ok = true;
+      for (int j = k + 1; j < bl->ninsts && ok; j++) {
+        IrInst *x = &bl->insts[j];
+        int dv = ir_inst_def(x);
+        if (dv == d || dv == sv)
+          ok = false;
+        int **ps;
+        int n = inst_uses(x, &ps);
+        for (int i = 0; i < n; i++)
+          if (*ps[i] == d)
+            ok = false;
+      }
+      if (!ok)
+        continue;
+      IrInst m = *in;
+      memmove(&bl->insts[k], &bl->insts[k + 1], sizeof(IrInst) * (bl->ninsts - k - 1));
+      bl->ninsts--;
+      ir_append(S, IR_MOV);
+      memmove(&S->insts[1], &S->insts[0], sizeof(IrInst) * (S->ninsts - 1));
+      S->insts[0] = m;
+      // s is now live into S (d already was; it is defined there first).
+      bit_set(lin + (size_t)S->id * W, sv);
+    }
+  }
+  free(lin);
+}
+
+// --- Rotation sinking ------------------------------------------------------
+//
+// The loop-carried rotation (Cython's `tmp = t; t = r; Py_DECREF(tmp)` and
+// __Pyx_XDECREF_SET)
+//     T = mov V          V's old value, kept for later
+//     ...
+//     V = mov N          V's new value                 <- point p
+//     ... uses of T ...
+// keeps V's old and new values live together, so T, V and N need three
+// registers and two copies. When `V = mov N` moves past the uses of T, V's
+// old value dies at `T = mov V`, T and V no longer overlap, and the copy
+// coalescing in ir_regalloc merges them: one copy remains, where gcc's
+// out-of-SSA also puts it.
+//
+// Region R (for the copy in block B): blocks other than B and the entry, all
+// of whose predecessors are B or in R, that neither read V nor write V or N,
+// and into which T is live (past T's last use there is nothing to gain). B's
+// instructions after p must not read V or write V or N either. R is entered
+// only over B's terminator (after p) or from R, and it is acyclic: a block
+// joins R only when all its predecessors are in R or are B, so the first
+// block of a cycle that avoids B could never join. Every path from p
+// therefore leaves R+B exactly once, over an exit edge X -> Y (X in R+B, Y
+// not in R; Y may be B itself: a latch edge or a self-loop), or ends at a
+// return inside R.
+//
+// Placement, in this order:
+//  - Join: exactly one exit target Y has V live-in, every predecessor of Y is
+//    B or in R, Y is neither B nor the entry, and Y would not itself join R:
+//    the copy goes to the start of Y. Exit targets where V is dead need none.
+//  - Otherwise, on each exit edge X -> Y with V live into Y: before X's
+//    terminator when all of X's successors are exits and the terminator does
+//    not read T; at the start of Y when X is Y's only predecessor (Y neither B
+//    nor the entry); else in a new block that splits the edge, placed right
+//    after X in the block order.
+// Copies "at the start" go after copies this pass already put there, and
+// those are checked like the region (they run between p and the copy).
+//
+// Soundness for the non-SSA IR (a vreg may have many definitions): a path
+// from p to a placed copy runs only B's tail, blocks of R, and earlier copies
+// at the head of the target, and none of these reads V or writes V or N. So N
+// holds the same value at the copy as at p, nothing sees V's new value early,
+// and nothing writes V where the original's value of V would be overwritten.
+// Every placement is reached only from p: a join's predecessors are B or in
+// R, a block of R is entered only from R or B's terminator, a
+// single-predecessor target only over its edge, and a split block only over
+// its edge. Each exit edge into a block where V is live gets exactly one
+// copy; on an edge where V is dead V's value is never read before it is
+// written again, so missing the copy (or running the one before X's
+// terminator) does not matter.
+//
+// All rotations of a function are done in one pass. Liveness is kept exact
+// while the IR changes: a rotation only changes where V and N are live, so
+// their live-in bits are recomputed after each one, and a split block's
+// live-in row starts as its target's. New blocks are appended (block ids stay
+// stable during the pass) and moved after their source at the end.
+typedef struct {
+  IrFunc *f;
+  size_t W;
+  int cap;            // rows of the per-block arrays
+  uint64_t *lin;      // live-in bits, W words per block
+  int *nhead;         // copies this pass placed at the start of the block
+  int *in_r, *in_x;   // == stamp: in R / a live exit target (current candidate)
+  int *seen, *npin;   // == stamp: npin is the number of predecessors in R+B
+  int *inq;           // == stamp: queued to join R
+  int *work;          // R in the order the blocks joined it
+  IrBlock **src;      // a split block: the block it follows; else NULL
+  char *ue, *df, *lv; // live_one scratch
+  int stamp;
+} Rot;
+
+static bool inst_reads(IrInst *x, int v) {
+  int **ps;
+  int n = inst_uses(x, &ps);
+  for (int i = 0; i < n; i++)
+    if (*ps[i] == v)
+      return true;
+  return false;
+}
+
+// x reads V or writes V or N.
+static bool inst_touches(IrInst *x, int V, int N) {
+  int dv = ir_inst_def(x);
+  return dv == V || dv == N || inst_reads(x, V);
+}
+
+static bool insts_touch(IrBlock *b, int from, int to, int V, int N) {
+  for (int j = from; j < to; j++)
+    if (inst_touches(&b->insts[j], V, N))
+      return true;
+  return false;
+}
+
+static void rot_grow(Rot *R, int n) {
+  if (n <= R->cap)
+    return;
+  int old = R->cap, cap = 2 * n + 8;
+  R->lin = realloc(R->lin, sizeof(uint64_t) * ((size_t)cap * R->W + 1));
+  memset(R->lin + (size_t)old * R->W, 0, sizeof(uint64_t) * (size_t)(cap - old) * R->W);
+#define GROW(p, T)                                         \
+  do {                                                     \
+    (p) = realloc((p), sizeof(T) * cap);                   \
+    memset((p) + old, 0, sizeof(T) * (cap - old));         \
+  } while (0)
+  GROW(R->nhead, int);
+  GROW(R->in_r, int);
+  GROW(R->in_x, int);
+  GROW(R->seen, int);
+  GROW(R->npin, int);
+  GROW(R->inq, int);
+  GROW(R->work, int);
+  GROW(R->src, IrBlock *);
+  GROW(R->ue, char);
+  GROW(R->df, char);
+  GROW(R->lv, char);
+#undef GROW
+  R->cap = cap;
+}
+
+// Recomputes where v is live-in, for every block.
+static void live_one(Rot *R, int v) {
+  IrFunc *f = R->f;
+  int nb = f->nblocks;
+  for (int b = 0; b < nb; b++) {
+    IrBlock *bl = f->blocks[b];
+    char ue = 0, df = 0;
+    for (int k = 0; k < bl->ninsts && !df; k++) {
+      if (inst_reads(&bl->insts[k], v))
+        ue = 1;
+      if (ir_inst_def(&bl->insts[k]) == v)
+        df = 1;
+    }
+    R->ue[b] = ue;
+    R->df[b] = df;
+    R->lv[b] = ue;
+  }
+  for (bool ch = true; ch;) {
+    ch = false;
+    for (int b = nb - 1; b >= 0; b--) {
+      if (R->lv[b] || R->df[b])
+        continue;
+      IrBlock *bl = f->blocks[b];
+      for (int q = 0; q < bl->nsuccs; q++)
+        if (R->lv[bl->succs[q]->id]) {
+          R->lv[b] = 1;
+          ch = true;
+          break;
+        }
+    }
+  }
+  uint64_t m = (uint64_t)1 << (v & 63);
+  for (int b = 0; b < nb; b++) {
+    uint64_t *w = R->lin + (size_t)b * R->W + (v >> 6);
+    *w = R->lv[b] ? (*w | m) : (*w & ~m);
+  }
+}
+
+static void insert_at(IrBlock *b, int at, IrInst in) {
+  ir_append(b, in.op);
+  memmove(&b->insts[at + 1], &b->insts[at], sizeof(IrInst) * (b->ninsts - 1 - at));
+  b->insts[at] = in;
+}
+
+enum { PL_TERM, PL_HEAD, PL_SPLIT };
+
+// Tries the rotation whose `V = mov N` is instruction k of block b. On
+// success the instruction is gone from b; *into_b tells whether a copy was
+// put back before b's terminator.
+static bool rot_try(Rot *R, int b, int k, bool *into_b) {
+  IrFunc *f = R->f;
+  IrBlock *B = f->blocks[b];
+  IrInst *in = &B->insts[k];
+  *into_b = false;
+  if (in->op != IR_MOV || !in->has_dst || in->a.kind != IRO_VREG || in->split_copy)
+    return false;
+  int V = in->dst, N = in->a.vreg;
+  if (V == N)
+    return false;
+  int T = -1;
+  for (int j = 0; j < k; j++) {
+    IrInst *x = &B->insts[j];
+    if (x->op == IR_MOV && x->has_dst && x->a.kind == IRO_VREG && x->a.vreg == V &&
+        x->dst != N && x->dst != V)
+      T = x->dst;
+  }
+  if (T < 0 || insts_touch(B, k + 1, B->ninsts, V, N))
+    return false;
+#define LIVE(y, v) bit_get(R->lin + (size_t)(y) * R->W, (v))
+  // Worth it only when T is still live after p.
+  bool tlive = false;
+  for (int j = k + 1; j < B->ninsts && !tlive; j++)
+    tlive = inst_reads(&B->insts[j], T);
+  for (int q = 0; q < B->nsuccs && !tlive; q++)
+    tlive = LIVE(B->succs[q]->id, T);
+  if (!tlive)
+    return false;
+
+  // Grow R, one block at a time (in the order they become eligible), and
+  // stop at the first join.
+  int st = ++R->stamp;
+  int nlive = 0, xlive = 0;   // live exit targets: how many, xor of their ids
+  int nw = 0, head = 0, join = -1;
+  for (int X = b;;) {
+    IrBlock *XB = f->blocks[X];
+    for (int q = 0; q < XB->nsuccs; q++) {
+      IrBlock *Y = XB->succs[q];
+      int y = Y->id;
+      if (R->seen[y] != st) {
+        R->seen[y] = st;
+        R->npin[y] = 0;
+      }
+      R->npin[y]++;
+      if (LIVE(y, V) && R->in_x[y] != st && R->in_r[y] != st) {
+        R->in_x[y] = st;
+        nlive++;
+        xlive ^= y;
+      }
+      if (y != b && y != 0 && R->npin[y] == Y->npreds && LIVE(y, T) &&
+          !insts_touch(Y, 0, Y->ninsts, V, N)) {
+        R->inq[y] = st;
+        R->work[nw++] = y;
+      }
+    }
+    if (nlive == 1) {
+      int y = xlive;
+      IrBlock *Y = f->blocks[y];
+      if (y != b && y != 0 && R->seen[y] == st && R->npin[y] == Y->npreds && R->inq[y] != st &&
+          !insts_touch(Y, 0, R->nhead[y], V, N)) {
+        join = y;
+        break;
+      }
+    }
+    if (head == nw)
+      break;
+    X = R->work[head++];
+    R->in_r[X] = st;
+    if (R->in_x[X] == st) {
+      R->in_x[X] = 0;
+      nlive--;
+      xlive ^= X;
+    }
+  }
+
+  // Plan the placements (nothing changes until all are known to be valid).
+  int np = 0;
+  int (*plan)[3] = NULL;   // {kind, X, Y}
+  if (join < 0) {
+    plan = malloc(sizeof(int[3]) * (2 * (size_t)head + 2));
+    for (int i = -1; i < head; i++) {
+      int X = i < 0 ? b : R->work[i];
+      IrBlock *XB = f->blocks[X];
+      bool all_exit = true, any = false;
+      for (int q = 0; q < XB->nsuccs; q++) {
+        int y = XB->succs[q]->id;
+        if (R->in_r[y] == st)
+          all_exit = false;
+        else if (LIVE(y, V))
+          any = true;
+      }
+      if (!any)
+        continue;
+      if (all_exit && !inst_reads(&XB->insts[XB->ninsts - 1], T)) {
+        plan[np][0] = PL_TERM, plan[np][1] = X, plan[np][2] = -1, np++;
+        continue;
+      }
+      for (int q = 0; q < XB->nsuccs; q++) {
+        IrBlock *Y = XB->succs[q];
+        int y = Y->id;
+        if (R->in_r[y] == st || !LIVE(y, V))
+          continue;
+        if (Y->npreds == 1 && y != 0 && y != b) {
+          if (insts_touch(Y, 0, R->nhead[y], V, N)) {
+            free(plan);
+            return false;
+          }
+          plan[np][0] = PL_HEAD, plan[np][1] = X, plan[np][2] = y, np++;
+        } else {
+          plan[np][0] = PL_SPLIT, plan[np][1] = X, plan[np][2] = y, np++;
+        }
+      }
+    }
+  }
+#undef LIVE
+
+  // Apply.
+  IrInst m = *in;
+  memmove(&B->insts[k], &B->insts[k + 1], sizeof(IrInst) * (B->ninsts - k - 1));
+  B->ninsts--;
+  bool split = false;
+  if (join >= 0) {
+    insert_at(f->blocks[join], R->nhead[join]++, m);
+  } else {
+    rot_grow(R, f->nblocks + np);
+    for (int i = 0; i < np; i++) {
+      IrBlock *X = f->blocks[plan[i][1]];
+      if (plan[i][0] == PL_TERM) {
+        insert_before_term(X, m);
+        *into_b |= plan[i][1] == b;
+      } else if (plan[i][0] == PL_HEAD) {
+        insert_at(f->blocks[plan[i][2]], R->nhead[plan[i][2]]++, m);
+      } else {
+        IrBlock *Y = f->blocks[plan[i][2]];
+        IrBlock *E = edge_block(f, Y);
+        retarget(&X->insts[X->ninsts - 1], Y, E);
+        insert_before_term(E, m);
+        R->nhead[E->id] = 1;
+        R->src[E->id] = X;
+        memcpy(R->lin + (size_t)E->id * R->W, R->lin + (size_t)Y->id * R->W,
+               sizeof(uint64_t) * R->W);
+        split = true;
+      }
+    }
+  }
+  free(plan);
+  if (split)
+    ir_compute_cfg(f);
+  live_one(R, V);
+  live_one(R, N);
+  return true;
+}
+
+static void emit_after(Rot *R, IrBlock *b, int nb0, int nb, IrBlock **order, int *n) {
+  order[(*n)++] = b;
+  for (int e = nb0; e < nb; e++)
+    if (R->src[e] == b)
+      emit_after(R, R->f->blocks[e], nb0, nb, order, n);
+}
+
+static void sink_rotations(IrFunc *f) {
+  if (!ra_pass_on("ANDOC_RA_ROT"))
+    return;
+  ir_compute_cfg(f);
+  int nb0 = f->nblocks, nv = f->nvregs;
+  if (nb0 < 2 || nv == 0)
+    return;
+  Rot R = {.f = f, .W = (size_t)(nv + 63) / 64};
+  rot_grow(&R, nb0 + 1);
+  uint64_t *lin0 = block_live_in(f, R.W);
+  memcpy(R.lin, lin0, sizeof(uint64_t) * (size_t)nb0 * R.W);
+  free(lin0);
+  for (int b = 0; b < nb0; b++) {
+    IrBlock *B = f->blocks[b];
+    // Copies put back before B's terminator are not candidates again: lim
+    // is the number of B's own instructions before its terminator.
+    int lim = B->ninsts - 1;
+    for (int k = 1; k < lim; k++) {
+      bool into_b;
+      if (rot_try(&R, b, k, &into_b)) {
+        k--;
+        lim--;
+      }
+    }
+  }
+  int nb = f->nblocks;
+  if (nb > nb0) {
+    IrBlock **order = malloc(sizeof(IrBlock *) * nb);
+    int n = 0;
+    for (int b = 0; b < nb0; b++)
+      emit_after(&R, f->blocks[b], nb0, nb, order, &n);
+    memcpy(f->blocks, order, sizeof(IrBlock *) * nb);
+    free(order);
+  }
+  ir_compute_cfg(f);
+  free(R.lin);
+  free(R.nhead);
+  free(R.in_r);
+  free(R.in_x);
+  free(R.seen);
+  free(R.npin);
+  free(R.inq);
+  free(R.work);
+  free(R.src);
+  free(R.ue);
+  free(R.df);
+  free(R.lv);
+}
+
 void ir_regalloc(IrFunc *f, const IrTarget *t) {
   ir_compute_cfg(f);
   build_webs(f);
@@ -958,6 +1466,8 @@ void ir_regalloc(IrFunc *f, const IrTarget *t) {
     split_loops(f, rm0);
     free(rm0);
   }
+  sink_copies(f);
+  sink_rotations(f);
   if (opt_level >= 2)
     ir_layout(f);
   drop_unused_params(f);
@@ -1067,6 +1577,8 @@ void ir_regalloc(IrFunc *f, const IrTarget *t) {
         Iv *x = &iv[dv];
         x->ref = true;
         x->num += pw;
+        if (pw > x->peak)
+          x->peak = pw;
         if (open_end[dv] >= 0) {
           add_range(x, pos + 1, open_end[dv]);
           open_end[dv] = -1;
@@ -1086,6 +1598,8 @@ void ir_regalloc(IrFunc *f, const IrTarget *t) {
         int u = *ps[i];
         iv[u].ref = true;
         iv[u].num += pw;
+        if (pw > iv[u].peak)
+          iv[u].peak = pw;
         if (open_end[u] < 0)
           open_end[u] = pos;
       }
@@ -1197,6 +1711,121 @@ void ir_regalloc(IrFunc *f, const IrTarget *t) {
     free(tied);
   }
 
+  // --- Copy coalescing ---
+  // d = mov s, where the live ranges of s and d are disjoint (s dies at the
+  // copy, d is not live where s is): s and d may share one location, so they
+  // are merged into one interval before the scan and the copy becomes a
+  // same-register move, which the emitters elide. Sharing a location is
+  // what the scan does anyway for vregs with disjoint ranges; merging only
+  // makes it certain. Copies are taken hottest first (block loop depth, cold
+  // blocks last); a merged interval can absorb further copies. Left alone:
+  // split_loops' copies (merging them would undo the split), vregs tied to
+  // aggregate calls, truncation aliasing, V128 values and rematerializable
+  // vregs. A merged interval that is spilled is taken apart after the scan
+  // (below).
+  int *coal = malloc(sizeof(int) * (nv + 1));
+  for (int v = 0; v < nv; v++)
+    coal[v] = v;
+  if (ra_pass_on("ANDOC_RA_COAL")) {
+    bool *skip = calloc(nv + 1, sizeof(bool));
+    for (int v = 0; v < nv; v++)
+      if (iv[v].alias_of >= 0) {
+        skip[v] = true;
+        skip[iv[v].alias_of] = true;
+      }
+    for (int b = 0; b < nb; b++)
+      for (int k = 0; k < f->blocks[b]->ninsts; k++) {
+        IrInst *in = &f->blocks[b]->insts[k];
+        if (in->op == IR_CALL && in->aggr && in->b.kind == IRO_VREG)
+          skip[in->b.vreg] = true;
+      }
+    for (int depth = 4; depth >= 0; depth--)
+      for (int b = 0; b < nb; b++) {
+        IrBlock *bl = f->blocks[b];
+        int bd = bl->cold ? 0 : (bl->loop_depth < 4 ? bl->loop_depth : 4);
+        if (bd != depth)
+          continue;
+        for (int k = 0; k < bl->ninsts; k++) {
+          IrInst *in = &bl->insts[k];
+          if (in->op != IR_MOV || !in->has_dst || in->a.kind != IRO_VREG || in->split_copy)
+            continue;
+          int d = in->dst, s2 = in->a.vreg;
+          while (coal[d] != d)
+            d = coal[d];
+          while (coal[s2] != s2)
+            s2 = coal[s2];
+          if (d == s2 || skip[d] || skip[s2])
+            continue;
+          Iv *x = &iv[d], *y = &iv[s2];
+          if (!x->ref || !y->ref || x->fp != y->fp || x->vec || y->vec || x->remat ||
+              y->remat || x->spilled || y->spilled)
+            continue;
+          // Disjoint?
+          int i = 0, j = 0;
+          bool overlap = false;
+          while (i < x->nr && j < y->nr) {
+            if (x->r[i].e < y->r[j].s)
+              i++;
+            else if (y->r[j].e < x->r[i].s)
+              j++;
+            else {
+              overlap = true;
+              break;
+            }
+          }
+          if (overlap)
+            continue;
+          // Hot into cold: a value referenced only in cold or outer code can
+          // have a long range that drags a hot value's weight down, so the
+          // merged interval loses its register where the hot one alone would
+          // keep it. Skipped when the peaks differ tenfold and the merged
+          // weight falls below half the heavier member's.
+          int64_t plo = x->peak < y->peak ? x->peak : y->peak;
+          int64_t phi = x->peak < y->peak ? y->peak : x->peak;
+          if (phi >= 10 * plo) {
+            const Iv *h = weight_less(x, y) ? y : x;
+            if (2 * h->len * (x->num + y->num) < h->num * (x->len + y->len))
+              continue;
+          }
+          if (!x->own) {
+            x->own = malloc(sizeof(Rng) * x->nr);
+            memcpy(x->own, x->r, sizeof(Rng) * x->nr);
+            x->nown = x->nr;
+            x->own_num = x->num;
+            x->own_crosses = x->crosses;
+          }
+          for (int q = 0; q < y->nr; q++)
+            add_range(x, y->r[q].s, y->r[q].e);
+          finish_ranges(x);
+          x->num += y->num;
+          x->crosses |= y->crosses;
+          if (y->peak > x->peak)
+            x->peak = y->peak;
+          if (x->hint < 0)
+            x->hint = y->hint;
+          // y keeps its own ranges: if the merged interval is spilled, y
+          // may still get a register of its own after the scan.
+          y->ref = false;
+          coal[s2] = d;
+        }
+      }
+    free(skip);
+    // Representatives only; hints point to representatives.
+    int k2 = 0;
+    for (int i = 0; i < nref; i++)
+      if (coal[order[i]] == order[i])
+        order[k2++] = order[i];
+    nref = k2;
+    for (int v = 0; v < nv; v++) {
+      int h = iv[v].hint;
+      if (h < 0)
+        continue;
+      while (coal[h] != h)
+        h = coal[h];
+      iv[v].hint = h == v ? -1 : h;
+    }
+  }
+
   sort_iv = iv;
   qsort(order, nref, sizeof(int), cmp_order);
 
@@ -1304,6 +1933,70 @@ void ir_regalloc(IrFunc *f, const IrTarget *t) {
     }
   }
 
+  // --- Undo coalescing into spilled intervals ---
+  // A merged interval that was spilled is taken apart again: each member
+  // (the representative included, with its own ranges again) takes a free
+  // register if there is one, heaviest first, so a short hot value is not
+  // forced into memory with a long cold one. Members' ranges are disjoint.
+  // The members that find none are spilled on their own (and get slots of
+  // their own below, shared when their ranges allow).
+  for (int v = 0; v < nv; v++) {
+    int h = v;
+    while (coal[h] != h)
+      h = coal[h];
+    coal[v] = h;
+  }
+  {
+    bool *diss = calloc(nv + 1, sizeof(bool));
+    for (int v = 0; v < nv; v++)
+      if (coal[v] != v && iv[coal[v]].spilled)
+        diss[coal[v]] = true;
+    int nd = 0;
+    int *dl = malloc(sizeof(int) * (nv + 1));
+    for (int v = 0; v < nv; v++) {
+      if (!diss[coal[v]])
+        continue;
+      Iv *y = &iv[v];
+      if (y->own) {
+        free(y->r);
+        y->r = y->own;
+        y->nr = y->capr = y->nown;
+        y->own = NULL;
+        y->num = y->own_num;
+        y->crosses = y->own_crosses;
+        finish_ranges(y);
+      }
+      if (coal[v] != v)
+        order[nref++] = v;   // the representative is there already
+      coal[v] = v;
+      y->ref = true;
+      y->spilled = true;
+      y->reg = -1;
+      dl[nd++] = v;
+    }
+    // Heaviest first (insertion sort: groups are small).
+    for (int i = 1; i < nd; i++)
+      for (int j = i; j > 0 && weight_less(&iv[dl[j - 1]], &iv[dl[j]]); j--) {
+        int tmp = dl[j];
+        dl[j] = dl[j - 1];
+        dl[j - 1] = tmp;
+      }
+    for (int i = 0; i < nd; i++) {
+      Iv *y = &iv[dl[i]];
+      int cl = y->fp ? 1 : 0;
+      int q = first_free(t, pool[cl], npool[cl], occ[cl], y);
+      if (q < 0)
+        continue;
+      y->reg = pool[cl][q];
+      y->spilled = false;
+      occ_add(&occ[cl][q], y, dl[i]);
+    }
+    if (nd)
+      qsort(order, nref, sizeof(int), cmp_order);
+    free(diss);
+    free(dl);
+  }
+
   // --- Spill slots: first fit in start order, so vregs with disjoint ranges share ---
   // A slot is 8 or 16 bytes (16-byte slots are 16-aligned). A V128 needs a
   // 16-byte slot. A scalar prefers an 8-byte slot and may use a 16-byte one
@@ -1345,6 +2038,8 @@ void ir_regalloc(IrFunc *f, const IrTarget *t) {
   // --- Results ---
   for (int v = 0; v < nv; v++) {
     IrVreg *r = &f->vregs[v];
+    if (coal[v] != v)
+      continue;
     if (!iv[v].ref)
       continue;
     if (iv[v].spilled && iv[v].remat) {
@@ -1359,7 +2054,35 @@ void ir_regalloc(IrFunc *f, const IrTarget *t) {
   }
 
   for (int v = 0; v < nv; v++)
+    if (coal[v] != v) {
+      int h = v;
+      while (coal[h] != h)
+        h = coal[h];
+      f->vregs[v].loc = f->vregs[h].loc;
+    }
+  free(coal);
+  {
+    const char *dn = getenv("ANDOC_RA_DUMP");
+    if (dn && f->fn && !strcmp(dn, f->fn->name)) {
+      ir_print(f, stderr);
+      for (int b = 0; b < nb; b++)
+        fprintf(stderr, "; b%d first pos %lld\n", b, 2 * (long long)first[b]);
+      for (int v = 0; v < nv; v++) {
+        if (!iv[v].ref)
+          continue;
+        fprintf(stderr, "; %%%d: %s%d%s hint %%%d w %lld/%lld start %lld :", v,
+                iv[v].spilled ? "SPILL" : "r", iv[v].reg, iv[v].crosses ? " X" : "",
+                iv[v].hint, (long long)iv[v].num, (long long)iv[v].len, (long long)iv[v].start);
+        for (int i = 0; i < iv[v].nr && i < 12; i++)
+          fprintf(stderr, " [%lld,%lld]", (long long)iv[v].r[i].s, (long long)iv[v].r[i].e);
+        fprintf(stderr, iv[v].nr > 12 ? " ...\n" : "\n");
+      }
+    }
+  }
+  for (int v = 0; v < nv; v++) {
     free(iv[v].r);
+    free(iv[v].own);
+  }
   free(iv);
   free(order);
   free(first);
