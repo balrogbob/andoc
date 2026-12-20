@@ -164,6 +164,9 @@ static Member *builtin_member(char *name, Type *ty, int offset, int idx) {
 
 // Target-specific __builtin_va_list. See docs/DESIGN.md ("ABI notes").
 Type *va_list_type(void) {
+  // Microsoft x64: va_list is a char * walking the 8-byte argument slots.
+  if (target.ms_abi)
+    return pointer_to(ty_char);
   Type *st = struct_type();
   if (target.arch == ARCH_X86_64) {
     Type *uint_ty = ty_uint;

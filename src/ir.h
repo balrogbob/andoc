@@ -257,6 +257,8 @@ typedef struct IrInst {
   IrOperand *args;
   int nargs, nfixed;
   bool variadic;
+  bool unproto;      // IR_CALL: the callee has no prototype (MS ABI: its
+                     // floating arguments also go in integer registers)
   bool is_noreturn;
   // terminators
   IrBlock *target[2];

@@ -466,6 +466,7 @@ static void live_vla_push(int64_t off);
 static int64_t scratch_off;   // 16-byte scratch slot (struct returns, constants)
 static int64_t hidden_ret_off;// saved hidden result pointer (MEMORY returns)
 static int64_t va_save_off;   // register save area of variadic functions
+static int64_t ms_save_off;   // MS ABI: saved rdi, rsi
 static int va_gp_named, va_fp_named;   // registers used by named parameters
 static int64_t va_stack_named;         // stack bytes used by named parameters
 
@@ -539,16 +540,26 @@ static void reloc(size_t at, int type, char *name, int64_t addend) {
 
 // Call a runtime routine through the PLT (soft-float and TLS helpers).
 static void call_rt(char *name) {
+  if (target.ms_abi)
+    enc_alu_ri(code, ALU_SUB, 8, rm_reg(RSP), 32);   // the callee's home area
   size_t at = enc_call(code);
   reloc(at, R_X86_64_PLT32, name, -4);
+  if (target.ms_abi)
+    enc_alu_ri(code, ALU_ADD, 8, rm_reg(RSP), 32);
 }
 
 // ===========================================================================
 // 3. Type helpers, frame temporaries and ABI classification
 // ===========================================================================
 
+// The kind of a floating type as code generation sees it: long double with
+// the format of double (Windows, target.long_double_is_double) is generated
+// exactly as double (SSE scalar double), so it maps to TY_DOUBLE.
+static TypeKind fpk(Type *t) {
+  return t->kind == TY_LDOUBLE && target.long_double_is_double ? TY_DOUBLE : t->kind;
+}
 static bool is_fp(Type *t) { return t->kind == TY_FLOAT || t->kind == TY_DOUBLE || t->kind == TY_LDOUBLE; }
-static bool is_ldbl(Type *t) { return t->kind == TY_LDOUBLE; }
+static bool is_ldbl(Type *t) { return fpk(t) == TY_LDOUBLE; }
 static bool is_agg(Type *t) { return t->kind == TY_STRUCT || t->kind == TY_UNION; }
 // Pointers and bool count as unsigned.
 static bool is_unsigned_ty(Type *t) {
@@ -719,7 +730,7 @@ static ArgClass classify(Type *t) {
   ArgClass c = {0};
   if (t->kind == TY_VOID)
     return c;
-  if (t->kind == TY_LDOUBLE) {
+  if (fpk(t) == TY_LDOUBLE) {
     c.n = 1;
     c.cls[0] = CL_SSE;
     c.wide = true;
@@ -800,14 +811,14 @@ static bool place_in_regs(ArgClass c, int *gp, int *sse) {
 static int64_t stack_slot_size(Type *t) {
   if (is_agg(t))
     return align_up(t->size, 8);
-  return (t->kind == TY_LDOUBLE || t->kind == TY_INT128) ? 16 : 8;
+  return (fpk(t) == TY_LDOUBLE || t->kind == TY_INT128) ? 16 : 8;
 }
 
 // Alignment of a stack-passed argument: its full type alignment (attributes
 // included, so aligned(32) gives 32), and at least 8. Like GCC, this is not
 // capped at 16 and is measured from the start of the stack argument area.
 static int64_t stack_slot_align(Type *t) {
-  if (t->kind == TY_LDOUBLE)
+  if (fpk(t) == TY_LDOUBLE)
     return 16;
   return MAX(8, t->align);
 }
@@ -817,6 +828,32 @@ static int64_t place_on_stack(Type *t, int64_t *used) {
   int64_t off = (int64_t)align_to((uint64_t)*used, (uint64_t)stack_slot_align(t));
   *used = off + stack_slot_size(t);
   return off;
+}
+
+// Microsoft x64 calling convention (target.ms_abi, Windows). Every argument
+// takes one 8-byte slot by position: slots 0-3 travel in rcx, rdx, r8, r9 (or
+// xmm0-xmm3 for floating values; a variadic or unprototyped call puts a
+// floating value in both), the rest on the stack above the 32-byte home area
+// that the caller always reserves. Scalars other than __int128 and aggregates
+// of 1, 2, 4 or 8 bytes are passed as an integer of that size; anything else
+// is passed as a pointer to a 16-byte aligned copy made by the caller. A
+// result of that kind is written through a hidden pointer passed in slot 0
+// (rcx) and returned in rax; __int128 results come back in xmm0 (as GCC does);
+// small aggregates in rax. rdi, rsi, rbx, rbp, r12-r15 and xmm6-xmm15 are
+// callee-saved. No red zone; frames and alloca touch every new 4 KiB page.
+static const int ms_gp_regs[4] = {RCX, RDX, R8, R9};
+
+static bool ms_by_value(Type *t) {
+  if (is_agg(t))
+    return t->size == 1 || t->size == 2 || t->size == 4 || t->size == 8;
+  return t->kind != TY_INT128;
+}
+
+// Aggregate results that need the hidden result pointer, for either ABI.
+static bool ret_in_mem(Type *t) {
+  if (target.ms_abi)
+    return is_agg(t) && !ms_by_value(t);
+  return classify(t).mem;
 }
 
 // ===========================================================================
@@ -860,7 +897,7 @@ static void load_zext(int sz, int dst, Rm mem) {
 
 // rax holds an address; replace it with the value of type t (rax or xmm0).
 static void load(Type *t) {
-  switch (t->kind) {
+  switch (fpk(t)) {
   case TY_ARRAY: case TY_VLA: case TY_STRUCT: case TY_UNION: case TY_FUNC: case TY_VOID:
     return;
   case TY_FLOAT:
@@ -896,7 +933,7 @@ static void load(Type *t) {
 
 // Store the value in rax / xmm0 to the address in rdi.
 static void store(Type *t) {
-  switch (t->kind) {
+  switch (fpk(t)) {
   case TY_FLOAT:
     enc_sse(code, PFX_F3, false, 0x11, 0, rm_mem(RDI, 0));
     return;
@@ -1035,9 +1072,36 @@ static void x87_int64_to_ldbl(bool uns) {
   x87_pop_to_xmm0();
 }
 
+// MS ABI call of an __int128 runtime helper (libgcc convention on Windows):
+// each __int128 operand is passed by pointer to a copy, a floating operand in
+// xmm0, and an __int128 result comes back in xmm0, moved here to rax:rdx.
+// The operands: npairs = 0 (a float/double in xmm0), 1 (rax:rdx) or 2
+// (rax:rdx and r8:r9).
+static void ms_i128_call(char *name, int npairs, bool ret_i128) {
+  enc_alu_ri(code, ALU_SUB, 8, rm_reg(RSP), 64);   // home area, then the copies
+  if (npairs >= 1) {
+    enc_store(code, 8, rm_mem(RSP, 32), RAX);
+    enc_store(code, 8, rm_mem(RSP, 40), RDX);
+    enc_lea(code, RCX, rm_mem(RSP, 32));
+  }
+  if (npairs >= 2) {
+    enc_store(code, 8, rm_mem(RSP, 48), R8);
+    enc_store(code, 8, rm_mem(RSP, 56), R9);
+    enc_lea(code, RDX, rm_mem(RSP, 48));
+  }
+  size_t at = enc_call(code);
+  reloc(at, R_X86_64_PLT32, name, -4);
+  enc_alu_ri(code, ALU_ADD, 8, rm_reg(RSP), 64);
+  if (ret_i128) {
+    enc_movups_store(code, rm_mem(RBP, scratch_off), 0);
+    enc_load(code, 8, RAX, rm_mem(RBP, scratch_off));
+    enc_load(code, 8, RDX, rm_mem(RBP, scratch_off + 8));
+  }
+}
+
 // Convert the value in rax / xmm0 from type `from` to type `to`.
 static void convert_fp_to_int(Type *from, Type *to) {
-  if (from->kind == TY_LDOUBLE) {
+  if (fpk(from) == TY_LDOUBLE) {
     if (!target.long_double_is_quad) {
       x87_ldbl_to_int64(is_unsigned_ty(to) && to->size == 8);
       normalize(to);
@@ -1047,7 +1111,7 @@ static void convert_fp_to_int(Type *from, Type *to) {
     normalize(to);
     return;
   }
-  bool sd = from->kind == TY_DOUBLE;
+  bool sd = fpk(from) == TY_DOUBLE;
   if (is_unsigned_ty(to) && to->size == 8) {
     // Values >= 2^63 are converted after subtracting 2^63 and flipping the top bit.
     int big = new_label();
@@ -1079,7 +1143,7 @@ static void convert_fp_to_int(Type *from, Type *to) {
 
 static void convert_int_to_fp(Type *from, Type *to) {
   bool uns64 = is_unsigned_ty(from) && from->size == 8;
-  if (to->kind == TY_LDOUBLE) {
+  if (fpk(to) == TY_LDOUBLE) {
     if (!target.long_double_is_quad) {
       x87_int64_to_ldbl(uns64);
       return;
@@ -1088,7 +1152,7 @@ static void convert_int_to_fp(Type *from, Type *to) {
     call_rt(uns64 ? "__floatunditf" : "__floatditf");
     return;
   }
-  bool sd = to->kind == TY_DOUBLE;
+  bool sd = fpk(to) == TY_DOUBLE;
   uint8_t pfx = sd ? PFX_F2 : PFX_F3;
   if (!uns64) {
     enc_sse(code, pfx, true, 0x2A, 0, rm_reg(RAX));
@@ -1115,10 +1179,15 @@ static void convert_int_to_fp(Type *from, Type *to) {
 // is rax alone, extended here to the high half by its own signedness.
 static void convert_i128(Type *from, Type *to) {
   if (to->kind == TY_INT128) {
-    if (from->kind == TY_LDOUBLE)
+    if (fpk(from) == TY_LDOUBLE)
       error("internal error: __int128 from long double is not supported yet");
     if (is_fp(from)) {
-      bool uns = is_unsigned_ty(to), sd = from->kind == TY_DOUBLE;
+      bool uns = is_unsigned_ty(to), sd = fpk(from) == TY_DOUBLE;
+      if (target.ms_abi) {
+        ms_i128_call(sd ? (uns ? "__fixunsdfti" : "__fixdfti") : (uns ? "__fixunssfti" : "__fixsfti"),
+                     0, true);
+        return;
+      }
       if (sd)
         call_rt(uns ? "__fixunsdfti" : "__fixdfti");
       else
@@ -1136,12 +1205,18 @@ static void convert_i128(Type *from, Type *to) {
     return;
   }
   // from is __int128 and to is a floating type.
-  if (to->kind == TY_LDOUBLE)
+  if (fpk(to) == TY_LDOUBLE)
     error("internal error: __int128 to long double is not supported yet");
+  if (target.ms_abi) {
+    bool uns = is_unsigned_ty(from);
+    ms_i128_call(fpk(to) == TY_DOUBLE ? (uns ? "__floatuntidf" : "__floattidf")
+                                      : (uns ? "__floatuntisf" : "__floattisf"), 1, false);
+    return;
+  }
   enc_mov_rr(code, 8, RDI, RAX);
   enc_mov_rr(code, 8, RSI, RDX);
   bool uns = is_unsigned_ty(from);
-  if (to->kind == TY_DOUBLE)
+  if (fpk(to) == TY_DOUBLE)
     call_rt(uns ? "__floatuntidf" : "__floattidf");
   else
     call_rt(uns ? "__floatuntisf" : "__floattisf");
@@ -1169,13 +1244,13 @@ static void convert(Type *from, Type *to) {
   }
   bool ff = is_fp(from), tf = is_fp(to);
   if (ff && tf) {
-    if (from->kind == to->kind)
+    if (fpk(from) == fpk(to))
       return;
-    if (!target.long_double_is_quad && (from->kind == TY_LDOUBLE || to->kind == TY_LDOUBLE)) {
+    if (!target.long_double_is_quad && (fpk(from) == TY_LDOUBLE || fpk(to) == TY_LDOUBLE)) {
       // x87 long double: load the source onto the x87 stack, store it as the
       // target format (rounded per the control word), reload into xmm0.
       x87_push_from_xmm0(from->kind);
-      if (to->kind == TY_LDOUBLE) {
+      if (fpk(to) == TY_LDOUBLE) {
         x87_pop_to_xmm0();
       } else if (to->kind == TY_FLOAT) {
         enc_fstp_m32(code, rm_mem(RBP, scratch_off));
@@ -1186,11 +1261,11 @@ static void convert(Type *from, Type *to) {
       }
       return;
     }
-    if (from->kind == TY_FLOAT && to->kind == TY_DOUBLE)
+    if (from->kind == TY_FLOAT && fpk(to) == TY_DOUBLE)
       enc_sse(code, PFX_F3, false, 0x5A, 0, rm_reg(0));
-    else if (from->kind == TY_DOUBLE && to->kind == TY_FLOAT)
+    else if (fpk(from) == TY_DOUBLE && to->kind == TY_FLOAT)
       enc_sse(code, PFX_F2, false, 0x5A, 0, rm_reg(0));
-    else if (to->kind == TY_LDOUBLE)
+    else if (fpk(to) == TY_LDOUBLE)
       call_rt(from->kind == TY_FLOAT ? "__extendsftf2" : "__extenddftf2");
     else
       call_rt(to->kind == TY_FLOAT ? "__trunctfsf2" : "__trunctfdf2");
@@ -1211,7 +1286,7 @@ static void convert(Type *from, Type *to) {
 
 // rax = (xmm0 != 0) as 0/1 for float, double or long double.
 static void fp_to_bool(Type *t) {
-  if (t->kind == TY_LDOUBLE && !target.long_double_is_quad) {
+  if (fpk(t) == TY_LDOUBLE && !target.long_double_is_quad) {
     // x87: compare x with 0 (NaN is unordered, so it counts as true).
     enc_movups_store(code, rm_mem(RBP, scratch_off), 0);
     enc_fldz(code);                                  // st0 = 0
@@ -1224,7 +1299,7 @@ static void fp_to_bool(Type *t) {
     enc_extend(code, 1, false, false, RAX, rm_reg(RAX));
     return;
   }
-  if (t->kind == TY_LDOUBLE) {
+  if (fpk(t) == TY_LDOUBLE) {
     enc_sse(code, 0, false, 0x57, 1, rm_reg(1)); // xorps xmm1, xmm1
     call_rt("__netf2");
     enc_alu_ri(code, ALU_CMP, 4, rm_reg(RAX), 0);
@@ -1232,7 +1307,7 @@ static void fp_to_bool(Type *t) {
     enc_extend(code, 1, false, false, RAX, rm_reg(RAX));
     return;
   }
-  bool sd = t->kind == TY_DOUBLE;
+  bool sd = fpk(t) == TY_DOUBLE;
   enc_sse(code, 0, false, 0x57, 1, rm_reg(1)); // xorps xmm1, xmm1
   enc_sse(code, sd ? PFX_66 : 0, false, 0x2E, 0, rm_reg(1)); // ucomis xmm0, xmm1
   enc_setcc(code, CC_NE, RAX);
@@ -1258,6 +1333,8 @@ static void gen_va_start(Node *n);
 static bool is_local_binding(Obj *v) {
   if (startswith(obj_symbol_name(v), ".L"))
     return true;
+  if (!target.pic)
+    return true;   // no GOT (Windows: the PE linker resolves every address)
   return v->is_definition && (v->is_static || v->is_hidden || v->is_protected);
 }
 
@@ -1358,13 +1435,13 @@ static void gen_num(Node *n) {
     memcpy(&bits, &f, 4);
     enc_mov_imm(code, RAX, bits);
     enc_movq_xg(code, false, 0, RAX);
-  } else if (t->kind == TY_DOUBLE) {
+  } else if (fpk(t) == TY_DOUBLE) {
     double d = (double)n->fval;
     uint64_t bits;
     memcpy(&bits, &d, 8);
     enc_mov_imm(code, RAX, (int64_t)bits);
     enc_movq_xg(code, true, 0, RAX);
-  } else if (t->kind == TY_LDOUBLE) {
+  } else if (fpk(t) == TY_LDOUBLE) {
     uint64_t lo, hi;
     if (!ldouble_literal_bits(n, &lo, &hi))
       ldbl_bits(n->fval, &lo, &hi);
@@ -1599,6 +1676,11 @@ static void gen_i128_binop(Node *n) {
     return;
   case ND_DIV:
   case ND_MOD:
+    if (target.ms_abi) {
+      ms_i128_call(n->kind == ND_DIV ? (uns ? "__udivti3" : "__divti3")
+                                     : (uns ? "__umodti3" : "__modti3"), 2, true);
+      return;
+    }
     // libgcc helpers: a in rdi:rsi, b in rdx:rcx, result in rax:rdx.
     enc_mov_rr(code, 8, RDI, RAX);
     enc_mov_rr(code, 8, RSI, RDX);
@@ -1717,7 +1799,7 @@ static void gen_fp_binop(Node *n) {
     call_rt(fn);
     return;
   }
-  uint8_t pfx = n->ty->kind == TY_DOUBLE ? PFX_F2 : PFX_F3;
+  uint8_t pfx = fpk(n->ty) == TY_DOUBLE ? PFX_F2 : PFX_F3;
   uint8_t op;
   switch (n->kind) {
   case ND_ADD: op = 0x58; break;
@@ -1735,9 +1817,9 @@ static Type *fp_common(Type *a, Type *b) {
     return a;
   if (is_ldbl(b))
     return b;
-  if (a->kind == TY_DOUBLE)
+  if (fpk(a) == TY_DOUBLE)
     return a;
-  return b->kind == TY_DOUBLE ? b : a;
+  return fpk(b) == TY_DOUBLE ? b : a;
 }
 
 // Set al from the EFLAGS left by an unordered compare of the pair (rhs, lhs)
@@ -1803,7 +1885,7 @@ static void gen_fp_compare(Node *n) {
     enc_extend(code, 1, false, false, RAX, rm_reg(RAX));
     return;
   }
-  uint8_t pfx = ct->kind == TY_DOUBLE ? PFX_66 : 0;
+  uint8_t pfx = fpk(ct) == TY_DOUBLE ? PFX_66 : 0;
   switch (n->kind) {
   case ND_EQ:
   case ND_NE:
@@ -1890,12 +1972,12 @@ static void gen_neg(Node *n) {
     enc_movq_gx(code, false, RAX, 0);
     enc_alu_ri(code, ALU_XOR, 4, rm_reg(RAX), (int64_t)INT32_MIN);
     enc_movq_xg(code, false, 0, RAX);
-  } else if (t->kind == TY_DOUBLE) {
+  } else if (fpk(t) == TY_DOUBLE) {
     enc_movq_gx(code, true, RAX, 0);
     enc_mov_imm(code, RCX, (int64_t)0x8000000000000000ULL);
     enc_alu_rr(code, ALU_XOR, 8, RAX, RCX);
     enc_movq_xg(code, true, 0, RAX);
-  } else if (t->kind == TY_LDOUBLE) {
+  } else if (fpk(t) == TY_LDOUBLE) {
     // Sign bit: bit 127 for binary128, bit 79 (byte 9) for x87 extended.
     enc_movups_store(code, rm_mem(RBP, scratch_off), 0);
     enc_alu_ri(code, ALU_XOR, 1, rm_mem(RBP, scratch_off + (target.long_double_is_quad ? 15 : 9)), 0x80);
@@ -1959,7 +2041,21 @@ static void gen_alloca(Node *n) {
   gen_expr(n->lhs);
   enc_alu_ri(code, ALU_ADD, 8, rm_reg(RAX), 15);
   enc_alu_ri(code, ALU_AND, 8, rm_reg(RAX), -16);
+  if (target.ms_abi) {
+    // Move down a page at a time, touching each page (see ms_probe_stub).
+    int loop = new_label(), done = new_label();
+    define_label(loop);
+    enc_alu_ri(code, ALU_CMP, 8, rm_reg(RAX), 4096);
+    emit_jcc(CC_B, done);
+    enc_alu_ri(code, ALU_SUB, 8, rm_reg(RSP), 4096);
+    enc_alu_ri(code, ALU_OR, 4, rm_mem(RSP, 0), 0);
+    enc_alu_ri(code, ALU_SUB, 8, rm_reg(RAX), 4096);
+    emit_jmp(loop);
+    define_label(done);
+  }
   enc_alu_rr(code, ALU_SUB, 8, RSP, RAX);
+  if (target.ms_abi)
+    enc_alu_ri(code, ALU_OR, 4, rm_mem(RSP, 0), 0);
   if (n->var) {
     // Frame slot kept by scan_expr: rsp after this allocation, used by jumps.
     enc_store(code, 8, rm_mem(RBP, n->var->offset), RSP);
@@ -2090,7 +2186,7 @@ static void gen_expr(Node *n) {
     enc_mov_rr(code, 8, RDI, RAX);
     enc_load(code, 8, R11, rm_mem(RBP, temp_disp(kc)));
     pop_temp(kc);
-    copy_mem(RDI, 0, R11, 0, 24);
+    copy_mem(RDI, 0, R11, 0, target.ms_abi ? 8 : 24);
     return;
   }
   case ND_ALLOCA:
@@ -2171,7 +2267,158 @@ static void place_arg(ArgPlace *p, int *gp, int *sse, int64_t *stack_used) {
   p->stack_off = place_on_stack(p->ty, stack_used);
 }
 
+// A call with the Microsoft x64 convention (see ms_by_value). The outgoing
+// area at rsp: max(4, slots) 8-byte slots (the first four are the callee's
+// home area), then the 16-byte aligned copies of the by-pointer arguments.
+static void gen_funcall_ms(Node *n) {
+  Type *rty = n->ty;
+  bool ret_mem = ret_in_mem(rty);
+  bool direct = n->lhs->kind == ND_VAR && n->lhs->var->ty->kind == TY_FUNC;
+  Type *ft = n->func_ty;
+  // Floating values in the first four slots also go in the integer register
+  // when the callee may read them with va_arg.
+  bool dup = !ft || ft->is_variadic || ft->is_oldstyle;
+  int depth0 = depth;
+
+  int kcallee = -1;
+  if (!direct) {
+    gen_expr(n->lhs);
+    kcallee = push_rax();
+  }
+
+  int nargs = 0;
+  for (Node *a = n->args; a; a = a->next)
+    nargs++;
+  int na = nargs ? nargs : 1;
+  Type **ty = xcalloc(na, sizeof(Type *));
+  int *tmp = xcalloc(na, sizeof(int));
+  int64_t *copy_off = xcalloc(na, sizeof(int64_t));
+
+  int i = 0;
+  for (Node *a = n->args; a; a = a->next, i++) {
+    ty[i] = a->ty;
+    gen_expr(a);
+    if (is_fp(a->ty))
+      tmp[i] = push_xmm0();
+    else if (a->ty->kind == TY_INT128)
+      tmp[i] = push_pair();
+    else
+      tmp[i] = push_rax();   // integers, pointers, and aggregate addresses
+  }
+
+  int first = ret_mem ? 1 : 0;
+  int nslots = MAX(4, nargs + first);
+  int64_t args_area = align_up(8 * (int64_t)nslots, 16);
+  int64_t copies = 0, calign = 16;
+  for (i = 0; i < nargs; i++) {
+    if (ms_by_value(ty[i]))
+      continue;
+    int64_t a = MAX(16, ty[i]->align);
+    copies = align_up(copies, a);
+    copy_off[i] = args_area + copies;
+    copies += align_up(MAX(ty[i]->size, 1), 16);
+    calign = MAX(calign, a);
+  }
+  int64_t area = align_up(args_area + copies, calign);
+  if (calign > 16) {
+    // Copies aligned above 16: align rsp itself (as gen_funcall does).
+    if (!n->var)
+      error_tok(n->tok, "internal error: over-aligned call without rsp slot");
+    enc_store(code, 8, rm_mem(RBP, n->var->offset), RSP);
+    enc_alu_ri(code, ALU_AND, 8, rm_reg(RSP), -calign);
+  }
+  enc_alu_ri(code, ALU_SUB, 8, rm_reg(RSP), area);
+
+  // Copies of the by-pointer arguments.
+  for (i = 0; i < nargs; i++) {
+    if (ms_by_value(ty[i]))
+      continue;
+    if (is_agg(ty[i])) {
+      enc_load(code, 8, R11, rm_mem(RBP, temp_disp(tmp[i])));
+      copy_mem(RSP, copy_off[i], R11, 0, ty[i]->size);
+    } else {
+      copy_mem(RSP, copy_off[i], RBP, temp_disp(tmp[i]), ty[i]->size);
+    }
+  }
+
+  // Each slot's 8-byte value into reg (rcx/rdx/r8/r9 or rax for the stack).
+  for (int pass = 0; pass < 2; pass++) {
+    for (i = 0; i < nargs; i++) {
+      int s = first + i;
+      bool in_reg = s < 4;
+      if (in_reg != (pass == 1))
+        continue;   // stack slots first: they use rax, r11 as scratch
+      int reg = in_reg ? ms_gp_regs[s] : RAX;
+      Rm src = rm_mem(RBP, temp_disp(tmp[i]));
+      if (!ms_by_value(ty[i])) {
+        enc_lea(code, reg, rm_mem(RSP, copy_off[i]));
+      } else if (is_agg(ty[i])) {
+        enc_load(code, 8, R11, src);
+        load_zext(ty[i]->size, reg, rm_mem(R11, 0));
+      } else if (is_fp(ty[i])) {
+        if (in_reg) {
+          enc_sse(code, PFX_F2, false, 0x10, s, src);   // movsd xmm<s>
+          if (!dup)
+            continue;
+        }
+        enc_load(code, 8, reg, src);
+      } else {
+        enc_load(code, 8, reg, src);
+      }
+      if (!in_reg)
+        enc_store(code, 8, rm_mem(RSP, 8 * s), RAX);
+    }
+  }
+  if (ret_mem) {
+    if (!n->ret_buffer)
+      error_tok(n->tok, "internal error: struct call without ret_buffer");
+    local_lea(RCX, n->ret_buffer);
+  }
+
+  if (direct) {
+    size_t at = enc_call(code);
+    reloc(at, R_X86_64_PLT32, obj_symbol_name(n->lhs->var), -4);
+  } else {
+    enc_load(code, 8, R11, rm_mem(RBP, temp_disp(kcallee)));
+    enc_call_r(code, R11);
+  }
+  if (calign > 16)
+    enc_load(code, 8, RSP, rm_mem(RBP, n->var->offset));
+  else
+    enc_alu_ri(code, ALU_ADD, 8, rm_reg(RSP), area);
+  depth = depth0;
+  free(ty);
+  free(tmp);
+  free(copy_off);
+
+  if (rty->kind == TY_VOID)
+    return;
+  if (is_agg(rty)) {
+    if (!n->ret_buffer)
+      error_tok(n->tok, "internal error: struct call without ret_buffer");
+    if (!ret_mem && rty->size > 0) {
+      local_lea(R11, n->ret_buffer);
+      enc_store(code, (int)rty->size, rm_mem(R11, 0), RAX);
+    }
+    local_lea(RAX, n->ret_buffer);
+    return;
+  }
+  if (rty->kind == TY_INT128) {
+    enc_movups_store(code, rm_mem(RBP, scratch_off), 0);
+    enc_load(code, 8, RAX, rm_mem(RBP, scratch_off));
+    enc_load(code, 8, RDX, rm_mem(RBP, scratch_off + 8));
+    return;
+  }
+  if (is_fp(rty))
+    return;
+  normalize(rty);
+}
+
 static void gen_funcall(Node *n) {
+  if (target.ms_abi) {
+    gen_funcall_ms(n);
+    return;
+  }
   Type *rty = n->ty;
   ArgClass rc = classify(rty);
   bool ret_mem = rc.mem;
@@ -2335,7 +2582,7 @@ static void gen_funcall(Node *n) {
     local_lea(RAX, rb);
     return;
   }
-  if (rty->kind == TY_LDOUBLE && !target.long_double_is_quad) {
+  if (fpk(rty) == TY_LDOUBLE && !target.long_double_is_quad) {
     x87_pop_to_xmm0();   // st(0) -> xmm0; this also empties the x87 stack
     return;
   }
@@ -2683,6 +2930,12 @@ static void gen_atomic(Node *n) {
 // va_start: fill the va_list at lhs (its address) for this function.
 static void gen_va_start(Node *n) {
   gen_expr(n->lhs);
+  if (target.ms_abi) {
+    // va_list is a char * to the slot after the named parameters' slots.
+    enc_lea(code, RCX, rm_mem(RBP, 16 + 8 * (int64_t)va_gp_named));
+    enc_store(code, 8, rm_mem(RAX, 0), RCX);
+    return;
+  }
   enc_mov_imm(code, RCX, va_gp_named * 8);
   enc_store(code, 4, rm_mem(RAX, 0), RCX);
   enc_mov_imm(code, RCX, 48 + 16 * va_fp_named);
@@ -2696,6 +2949,17 @@ static void gen_va_start(Node *n) {
 // va_arg (SysV psABI 3.5.7): leaves the argument's address in rax.
 static void gen_va_arg(Node *n) {
   Type *t = n->ty->base;
+  if (target.ms_abi) {
+    // One 8-byte slot per argument; a by-pointer value's slot holds its address.
+    gen_expr(n->lhs);
+    enc_load(code, 8, RDX, rm_mem(RAX, 0));
+    enc_lea(code, RCX, rm_mem(RDX, 8));
+    enc_store(code, 8, rm_mem(RAX, 0), RCX);
+    if (!ms_by_value(t))
+      enc_load(code, 8, RDX, rm_mem(RDX, 0));
+    enc_mov_rr(code, 8, RAX, RDX);
+    return;
+  }
   ArgClass c = classify(t);
   int lover = new_label(), ldone = new_label();
   gen_expr(n->lhs);
@@ -2791,6 +3055,16 @@ static void cmp_imm64(int reg, int64_t v) {
 
 // Return a struct/union value (address in rax) from the function.
 static void gen_agg_return(Type *rt) {
+  if (target.ms_abi) {
+    if (ret_in_mem(rt)) {
+      enc_load(code, 8, RDX, rm_mem(RBP, hidden_ret_off));
+      copy_mem(RDX, 0, RAX, 0, rt->size);
+      enc_mov_rr(code, 8, RAX, RDX);
+    } else {
+      load_zext((int)rt->size, RAX, rm_mem(RAX, 0));
+    }
+    return;
+  }
   ArgClass c = classify(rt);
   if (c.mem) {
     enc_load(code, 8, RDX, rm_mem(RBP, hidden_ret_off));
@@ -3036,7 +3310,11 @@ static void gen_stmt(Node *n) {
       gen_expr(n->lhs);
       if (is_agg(rt))
         gen_agg_return(rt);
-      else if (rt->kind == TY_LDOUBLE && !target.long_double_is_quad)
+      else if (target.ms_abi && rt->kind == TY_INT128) {
+        enc_store(code, 8, rm_mem(RBP, scratch_off), RAX);   // returned in xmm0
+        enc_store(code, 8, rm_mem(RBP, scratch_off + 8), RDX);
+        enc_movups_load(code, 0, rm_mem(RBP, scratch_off));
+      } else if (fpk(rt) == TY_LDOUBLE && !target.long_double_is_quad)
         x87_push_from_xmm0(TY_LDOUBLE);
     }
     emit_jmp(ret_label);
@@ -3198,7 +3476,86 @@ static void set_func_binding(ObjSymbol *sym, Obj *fn) {
   }
 }
 
+// A frame of 4096 bytes or more (MS ABI) touches each page from the top, in
+// order, so that the guard page below the committed stack is hit first. The
+// prologue's `sub rsp, imm32` (7 bytes at frame_imm - 3) becomes a jump to a
+// stub at the end of the function that moves rsp down a page at a time,
+// touching each page, and jumps back. rax and r11 are free at entry.
+static void ms_probe_stub(size_t frame_imm, int64_t frame) {
+  size_t sub_at = frame_imm - 3;
+  size_t stub = code->len;
+  int64_t pages = frame / 4096, rest = frame % 4096;
+  enc_mov_imm(code, RAX, pages);
+  size_t loop = code->len;
+  enc_alu_ri(code, ALU_SUB, 8, rm_reg(RSP), 4096);
+  enc_alu_ri(code, ALU_OR, 4, rm_mem(RSP, 0), 0);
+  enc_alu_ri(code, ALU_SUB, 8, rm_reg(RAX), 1);
+  size_t at = enc_jcc(code, CC_NE);
+  buf_patch_u32(code, at, (uint32_t)(int32_t)((int64_t)loop - (int64_t)(at + 4)));
+  if (rest)
+    enc_alu_ri(code, ALU_SUB, 8, rm_reg(RSP), rest);
+  at = enc_jmp(code);
+  buf_patch_u32(code, at, (uint32_t)(int32_t)((int64_t)(sub_at + 7) - (int64_t)(at + 4)));
+  // jmp stub; nop; nop in place of the sub.
+  code->data[sub_at] = 0xE9;
+  buf_patch_u32(code, sub_at + 1, (uint32_t)(int32_t)((int64_t)stub - (int64_t)(sub_at + 5)));
+  code->data[sub_at + 5] = 0x90;
+  code->data[sub_at + 6] = 0x90;
+}
+
+// MS ABI prologue: the register parameters go to their home slots first
+// (floating ones from xmm, so each slot holds its parameter's value); rdi and
+// rsi, callee-saved on Windows and used as scratch here, are saved; then
+// by-pointer parameters are copied into their locals.
+static void emit_prologue_ms(Obj *fn, ArgPlace *pp, int np, bool ret_mem, size_t *frame_imm) {
+  enc_push(code, RBP);
+  enc_mov_rr(code, 8, RBP, RSP);
+  int nreg = ret_mem ? 1 : 0;
+  for (int i = 0; i < np; i++)
+    if (pp[i].in_regs)
+      nreg++;
+  if (fn->is_variadic_def)
+    nreg = 4;
+  for (int s = 0; s < nreg && s < 4; s++)
+    enc_store(code, 8, rm_mem(RBP, 16 + 8 * s), ms_gp_regs[s]);
+  for (int i = 0; i < np; i++)
+    if (pp[i].in_regs && !pp[i].addr_only && is_fp(pp[i].ty))
+      enc_sse(code, PFX_F2, false, 0x11, (int)(pp[i].stack_off - 16) / 8, rm_mem(RBP, pp[i].stack_off));
+  buf_u8(code, 0x48);          // sub rsp, imm32 (patched with the frame size)
+  buf_u8(code, 0x81);
+  buf_u8(code, 0xEC);
+  *frame_imm = code->len;
+  buf_u32(code, 0);
+  enc_store(code, 8, rm_mem(RBP, ms_save_off), RDI);
+  enc_store(code, 8, rm_mem(RBP, ms_save_off + 8), RSI);
+
+  for (int i = 0; i < nover_aligned; i++) {
+    OverAligned *o = &over_aligned[i];
+    enc_lea(code, RAX, rm_mem(RBP, o->region_off));
+    enc_alu_ri(code, ALU_ADD, 8, rm_reg(RAX), o->align - 1);
+    enc_alu_ri(code, ALU_AND, 8, rm_reg(RAX), -o->align);
+    enc_store(code, 8, rm_mem(RBP, o->var->offset), RAX);
+  }
+
+  Obj *p = fn->params;
+  for (int i = 0; i < np && p; i++, p = p->next) {
+    if (!pp[i].addr_only)
+      continue;
+    enc_load(code, 8, R11, rm_mem(RBP, pp[i].stack_off));
+    if (is_overaligned(p)) {
+      enc_load(code, 8, RDX, rm_mem(RBP, p->offset));
+      copy_mem(RDX, 0, R11, 0, p->ty->size);
+    } else {
+      copy_mem(RBP, p->offset, R11, 0, p->ty->size);
+    }
+  }
+}
+
 static void emit_prologue(Obj *fn, ArgPlace *pp, int np, bool ret_mem, size_t *frame_imm) {
+  if (target.ms_abi) {
+    emit_prologue_ms(fn, pp, np, ret_mem, frame_imm);
+    return;
+  }
   enc_push(code, RBP);
   enc_mov_rr(code, 8, RBP, RSP);
   buf_u8(code, 0x48);          // sub rsp, imm32 (patched with the frame size)
@@ -3265,7 +3622,7 @@ static void gen_function(Obj *fn) {
   memset(&str_labels, 0, sizeof(str_labels));
 
   Type *rt = fn->ty->return_ty;
-  bool ret_mem = classify(rt).mem;
+  bool ret_mem = ret_in_mem(rt);
 
   if (fn->section) {
     text_sec = obj_section(out_obj, fn->section, SEC_PROGBITS, SECF_ALLOC | SECF_EXEC, 16);
@@ -3285,23 +3642,46 @@ static void gen_function(Obj *fn) {
   int gp = ret_mem ? 1 : 0, sse = 0;
   int64_t stack_used = 0;
   int i = 0;
-  for (Obj *p = fn->params; p; p = p->next, i++) {
-    pp[i].ty = p->ty;
-    place_arg(&pp[i], &gp, &sse, &stack_used);
-    if (!pp[i].in_regs && (pp[i].cls.mem || pp[i].cls.n))
-      p->offset = (int)(16 + pp[i].stack_off);
+  if (target.ms_abi) {
+    // Parameter slot s is at rbp+16+8s: the home area (where the prologue
+    // stores the register parameters) or the caller's stack arguments. A
+    // by-value parameter lives in its slot; a by-pointer one is copied to a
+    // local (addr_only, stack_off is the slot holding the pointer).
+    int s = gp;
+    for (Obj *p = fn->params; p; p = p->next, i++, s++) {
+      pp[i].ty = p->ty;
+      pp[i].in_regs = s < 4;
+      pp[i].stack_off = 16 + 8 * (int64_t)s;
+      pp[i].addr_only = !ms_by_value(p->ty);
+      if (!pp[i].addr_only)
+        p->offset = (int)pp[i].stack_off;
+    }
+    va_gp_named = s;
+  } else {
+    for (Obj *p = fn->params; p; p = p->next, i++) {
+      pp[i].ty = p->ty;
+      place_arg(&pp[i], &gp, &sse, &stack_used);
+      if (!pp[i].in_regs && (pp[i].cls.mem || pp[i].cls.n))
+        p->offset = (int)(16 + pp[i].stack_off);
+    }
+    va_gp_named = gp;
+    va_fp_named = sse;
+    va_stack_named = align_up(stack_used, 8);
   }
-  va_gp_named = gp;
-  va_fp_named = sse;
-  va_stack_named = align_up(stack_used, 8);
 
   // Frame: fixed slots first, then parameters, locals and scanned objects.
   nextra = 0;
   scan_expr(fn->body);
-  if (fn->is_variadic_def)
-    va_save_off = alloc_frame(176, 16);
-  if (ret_mem)
-    hidden_ret_off = alloc_frame(8, 8);
+  if (target.ms_abi) {
+    ms_save_off = alloc_frame(16, 8);   // rdi and rsi (callee-saved)
+    if (ret_mem)
+      hidden_ret_off = 16;              // the home slot of rcx
+  } else {
+    if (fn->is_variadic_def)
+      va_save_off = alloc_frame(176, 16);
+    if (ret_mem)
+      hidden_ret_off = alloc_frame(8, 8);
+  }
   scratch_off = alloc_frame(16, 16);
   for (Obj *p = fn->params; p; p = p->next)
     assign_local(p);
@@ -3326,6 +3706,10 @@ static void gen_function(Obj *fn) {
   if (!strcmp(fn->name, "main") && rt->kind == TY_INT)
     enc_mov_imm(code, RAX, 0);
   define_label(ret_label);
+  if (target.ms_abi) {
+    enc_load(code, 8, RDI, rm_mem(RBP, ms_save_off));
+    enc_load(code, 8, RSI, rm_mem(RBP, ms_save_off + 8));
+  }
   enc_leave(code);
   enc_ret(code);
   if (uses_dynamic_stack())
@@ -3333,6 +3717,8 @@ static void gen_function(Obj *fn) {
 
   int64_t frame = align_to((uint64_t)(locals_size + 16 * (int64_t)max_depth), 16);
   buf_patch_u32(code, frame_imm, (uint32_t)frame);
+  if (target.ms_abi && frame >= 4096)
+    ms_probe_stub(frame_imm, frame);
   fn->stack_size = (int)frame;
   resolve_fixups();
 

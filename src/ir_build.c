@@ -66,7 +66,13 @@ static void ptr_put(HashMap *m, const void *p, void *val) {
 
 // --- Types -----------------------------------------------------------------
 
-static bool is_fp_ty(Type *t) { return t->kind == TY_FLOAT || t->kind == TY_DOUBLE; }
+// The kind of a floating type as the IR sees it: long double with the format
+// of double (Windows, target.long_double_is_double) is built exactly as
+// double. Other long doubles are not built (type_problem).
+static TypeKind fpk(Type *t) {
+  return t->kind == TY_LDOUBLE && target.long_double_is_double ? TY_DOUBLE : t->kind;
+}
+static bool is_fp_ty(Type *t) { return t->kind == TY_FLOAT || fpk(t) == TY_DOUBLE; }
 static bool is_agg_ty(Type *t) { return t->kind == TY_STRUCT || t->kind == TY_UNION; }
 
 // Pointers, arrays and bool count as unsigned (as in codegen_x86_64.c).
@@ -155,7 +161,7 @@ static const char *type_problem(Type *t, int depth) {
     return "_Atomic object";
   switch (t->kind) {
   case TY_LDOUBLE:
-    return "long double";
+    return target.long_double_is_double ? NULL : "long double";
   case TY_INT128:
     return "__int128";
   case TY_VLA:
@@ -176,15 +182,16 @@ static const char *type_problem(Type *t, int depth) {
 
 // IR type of a non-void C value. Aggregates and functions are addresses.
 static IrType ir_type(Ctx *c, Type *t) {
-  switch (t->kind) {
+  switch (fpk(t)) {
   case TY_FLOAT:
     return IRT_F32;
   case TY_DOUBLE:
     return IRT_F64;
   case TY_BOOL: case TY_CHAR: case TY_SHORT: case TY_INT: case TY_ENUM:
     return t->size > 4 ? IRT_I64 : IRT_I32;
-  case TY_LONG: case TY_LLONG: case TY_PTR: case TY_FUNC: case TY_ARRAY: case TY_STRUCT:
-  case TY_UNION:
+  case TY_LONG: case TY_LLONG:
+    return t->size > 4 ? IRT_I64 : IRT_I32;   // long is 4 bytes on Windows
+  case TY_PTR: case TY_FUNC: case TY_ARRAY: case TY_STRUCT: case TY_UNION:
     return IRT_I64;
   default:
     bail(c, "unsupported value type");
@@ -530,7 +537,7 @@ static int conv(Ctx *c, int v, Type *from, Type *to) {
   }
   bool ff = is_fp_ty(from), tf = is_fp_ty(to);
   if (ff && tf) {
-    if (from->kind == to->kind)
+    if (fpk(from) == fpk(to))
       return v;
     return emit_cvt(c, from->kind == TY_FLOAT ? IR_FEXT : IR_FTRUNC,
                     to->kind == TY_FLOAT ? IRT_F32 : IRT_F64, v, 0);
@@ -640,7 +647,7 @@ static int fold_const_ptr_load(Ctx *c, IrAddr a, Type *t, bool vol) {
 // Value of an object of type t at address a. Aggregates and functions are
 // their address; arrays decay to it.
 static int load_value(Ctx *c, IrAddr a, Type *t, bool vol) {
-  switch (t->kind) {
+  switch (fpk(t)) {
   case TY_ARRAY: case TY_FUNC: case TY_STRUCT: case TY_UNION:
     return addr_vreg(c, a);
   case TY_FLOAT:
@@ -663,7 +670,7 @@ static int load_value(Ctx *c, IrAddr a, Type *t, bool vol) {
 }
 
 static void store_value(Ctx *c, IrAddr a, Type *t, int v, bool vol) {
-  int size = t->kind == TY_FLOAT ? 4 : t->size;
+  int size = t->kind == TY_FLOAT ? 4 : fpk(t) == TY_DOUBLE ? 8 : t->size;
   emit_store(c, a, v, size, vol);
 }
 
@@ -771,9 +778,9 @@ static int gen_num(Ctx *c, Node *n) {
 }
 
 static Type *fp_common(Type *a, Type *b) {
-  if (a->kind == TY_DOUBLE)
+  if (fpk(a) == TY_DOUBLE)
     return a;
-  if (b->kind == TY_DOUBLE)
+  if (fpk(b) == TY_DOUBLE)
     return b;
   return a;
 }
@@ -794,7 +801,7 @@ static void compare_operands(Ctx *c, Node *n, int *pa, int *pb, bool *fp, bool *
     return;
   }
   bool wide = vtype(c, a) == IRT_I64 || vtype(c, b) == IRT_I64;
-  Type *ct = wide ? ty_long : ty_int;
+  Type *ct = wide ? (ty_long->size == 8 ? ty_long : ty_llong) : ty_int;
   *pa = conv(c, a, l->ty, ct);
   *pb = conv(c, b, r->ty, ct);
   *fp = false;
@@ -1033,6 +1040,7 @@ static int gen_call(Ctx *c, Node *n) {
   in->nargs = nargs;
   in->nfixed = nfixed;
   in->variadic = variadic;
+  in->unproto = ft->is_oldstyle;
   in->is_noreturn = noret;
   if (!direct)
     in->a = vop(c, fp);

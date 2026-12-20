@@ -72,7 +72,10 @@ enum { GRP3_NOT = 2, GRP3_NEG = 3, GRP3_MUL = 4, GRP3_IMUL1 = 5, GRP3_DIV = 6, G
 #define PFX_66 0x66
 #define PFX_F2 0xF2
 #define PFX_F3 0xF3
-#define XMM_SCRATCH 15
+// The fp scratch register: xmm15 (SysV), xmm5 under the MS ABI, where xmm15
+// is callee-saved (see ms_target). Set per function in ir_emit_x86_64.
+static int xmm_scratch = 15;
+#define XMM_SCRATCH xmm_scratch
 
 enum { RM_REG, RM_MEM, RM_RIP, RM_REMAT };
 typedef struct {
@@ -405,6 +408,11 @@ static const int leaf_fp_pool[] = {2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14};
 static const int arg_gp[6] = {RDI, RSI, RDX, RCX, R8, R9};
 
 static bool x86_callee_saved(int reg, bool is_fp) {
+  if (target.ms_abi) {
+    if (is_fp)
+      return reg >= 6;
+    return reg == RBX || reg == RBP || reg == RDI || reg == RSI || reg >= R12;
+  }
   return !is_fp && (reg == RBX || reg == RBP || reg == R12 || reg == R13 || reg == R14 ||
                     reg == R15);
 }
@@ -460,6 +468,30 @@ static const IrTarget x86_leaf_target = {
   .remat_def = x86_remat_def, .remat_use = x86_remat_use,
 };
 
+// Microsoft x64 (target.ms_abi): rdi and rsi are callee-saved, so the integer
+// pool is the same registers with two more to save. xmm6-xmm15 are
+// callee-saved (all 128 bits; see layout_frame), xmm0-xmm5 caller-saved.
+// xmm0-xmm3 are the argument registers and xmm5 is the fp scratch, so a
+// function that calls gets xmm4 (caller-saved) and xmm6-xmm15; a leaf also
+// gets xmm2 and xmm3.
+static const int ms_fp_pool[] = {4, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15};
+static const int ms_leaf_fp_pool[] = {2, 3, 4, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15};
+static const int ms_arg_gp[4] = {RCX, RDX, R8, R9};
+
+static const IrTarget ms_target = {
+  .int_regs = int_pool, .n_int_regs = 11,
+  .fp_regs = ms_fp_pool, .n_fp_regs = 11,
+  .callee_saved = x86_callee_saved,
+  .remat_def = x86_remat_def, .remat_use = x86_remat_use,
+};
+
+static const IrTarget ms_leaf_target = {
+  .int_regs = int_pool, .n_int_regs = 11,
+  .fp_regs = ms_leaf_fp_pool, .n_fp_regs = 13,
+  .callee_saved = x86_callee_saved,
+  .remat_def = x86_remat_def, .remat_use = x86_remat_use,
+};
+
 // The allocation pool of the function being emitted (set before its precheck).
 static const IrTarget *cur_target;
 
@@ -474,6 +506,12 @@ typedef struct {
   int64_t off;    // PK_STACK: offset in the stack argument area
                   // (parameters: offset from the entry rsp, return address included)
   int64_t size;   // aggregates: their size in bytes
+  // MS ABI only:
+  bool ref;       // an aggregate passed as a pointer to a copy: the register
+                  // or stack slot holds the pointer
+  int64_t copy;   // calls, ref: offset of the copy in the outgoing area
+  int dup_gp;     // calls: a floating argument also goes in this GPR (variadic
+                  // or unprototyped callee), else -1
 } PLoc;
 
 // Frame slots the emitter adds itself (see ir_emit_x86_64). -1 when unused.
@@ -496,7 +534,9 @@ static ObjFile *O;              // object receiving the function
 static ObjSection *sec;         // text section receiving the function
 static ByteBuf *code;           // sec->data
 static IrBlock *next_blk;       // block laid out after the current one (or NULL)
-static int saved_regs[6], nsaved;
+static int saved_regs[8], nsaved;
+static int saved_xmm[10], nsaved_xmm;   // MS ABI: xmm6-xmm15 used, saved at xmm_save_off
+static int64_t xmm_save_off;
 static PLoc *ploc;              // one per scalar parameter (F->nparams)
 
 // Frame. There is no frame pointer: every frame address is rsp-relative, and
@@ -558,6 +598,8 @@ static void branch_cc(int cc, IrBlock *t, IrBlock *f) {
 static bool is_local_binding(Obj *v) {
   if (startswith(obj_symbol_name(v), ".L"))
     return true;
+  if (!target.pic)
+    return true;   // no GOT (Windows: the PE linker resolves every address)
   return v->is_definition && (v->is_static || v->is_hidden || v->is_protected);
 }
 
@@ -1823,6 +1865,8 @@ static Cls classify_agg(Type *t) {
 static bool agg_ok(Type *t) {
   if (t->size > (1 << 30))
     return false;
+  if (target.ms_abi)
+    return t->align <= 16;   // a by-pointer copy is at most 16-aligned
   Cls c = classify_agg(t);
   if (c.mem)
     return t->align <= 16;
@@ -1881,7 +1925,13 @@ static void place_arg(PLoc *p, Type *aggr, bool fp, int *gi, int *xi, int64_t *s
 
 // Places the arguments of a call, one PLoc each in pl. Returns the size of the
 // stack argument area (a multiple of 16); *nvec gets the SSE registers used.
+static int64_t ms_place_call(IrInst *in, PLoc *pl);
+
 static int64_t place_call(IrInst *in, PLoc *pl, int *nvec) {
+  if (target.ms_abi) {
+    *nvec = 0;
+    return ms_place_call(in, pl);
+  }
   int gi = (in->aggr && classify_agg(in->aggr).mem) ? 1 : 0;  // rdi: hidden result pointer
   int xi = 0;
   int64_t stk = 0;
@@ -1894,6 +1944,69 @@ static int64_t place_call(IrInst *in, PLoc *pl, int *nvec) {
   }
   *nvec = xi;
   return align_up(stk, 16);
+}
+
+// --- Microsoft x64 placement (target.ms_abi) --------------------------------
+//
+// Every argument takes one 8-byte slot by position: slots 0-3 are rcx, rdx,
+// r8, r9 (or xmm0-xmm3 for a floating value), the others are on the stack
+// above the 32-byte home area the caller always reserves. An aggregate of 1,
+// 2, 4 or 8 bytes is passed as an integer of that size; any other is passed
+// as a pointer to a 16-byte aligned copy that the caller makes in its
+// outgoing area (PLoc.ref). Aggregate results other than 1, 2, 4 or 8 bytes
+// are written through a hidden pointer in slot 0 (rcx), which the callee
+// returns in rax; small ones come back in rax.
+
+static bool ms_by_value(Type *aggr) {
+  return aggr->size == 1 || aggr->size == 2 || aggr->size == 4 || aggr->size == 8;
+}
+
+// Whether an aggregate result goes through the hidden result pointer.
+static bool agg_ret_mem(Type *t) {
+  if (target.ms_abi)
+    return !ms_by_value(t);
+  return classify_agg(t).mem;
+}
+
+// Places slot s. off is the slot's offset in the outgoing area (calls); for
+// parameters compute_param_locs adds the return address.
+static void ms_place(PLoc *p, Type *aggr, bool fp, int s) {
+  memset(p, 0, sizeof *p);
+  p->dup_gp = -1;
+  if (aggr) {
+    p->size = aggr->size;
+    p->ref = !ms_by_value(aggr);
+    fp = false;
+  }
+  p->off = 8 * (int64_t)s;
+  if (s < 4) {
+    p->kind = PK_REGS;
+    p->ncl = 1;
+    p->cls[0] = fp ? EC_SSE : EC_INT;
+    p->reg[0] = fp ? s : ms_arg_gp[s];
+  } else {
+    p->kind = PK_STACK;
+  }
+}
+
+// Places the arguments of a call. Returns the size of the outgoing area: the
+// slots (at least four), then the copies of the by-pointer aggregates.
+static int64_t ms_place_call(IrInst *in, PLoc *pl) {
+  int first = (in->aggr && agg_ret_mem(in->aggr)) ? 1 : 0;
+  int nslots = first + in->nargs < 4 ? 4 : first + in->nargs;
+  int64_t area = align_up(8 * (int64_t)nslots, 16);
+  for (int j = 0; j < in->nargs; j++) {
+    IrOperand *o = &in->args[j];
+    bool fp = !o->aggr && irt_is_fp(o->type);
+    ms_place(&pl[j], o->aggr, fp, first + j);
+    if (pl[j].ref) {
+      pl[j].copy = area;
+      area += align_up(pl[j].size > 0 ? pl[j].size : 1, 16);
+    }
+    if (fp && pl[j].kind == PK_REGS && (in->variadic || in->unproto))
+      pl[j].dup_gp = ms_arg_gp[first + j];
+  }
+  return area;
 }
 
 // Copies n bytes from [sb + sO] to [db + dO], or zeroes them when zero is set.
@@ -2036,10 +2149,17 @@ static void emit_pmoves(PMove *m, int n, bool fp) {
 // aggregates are copied last, as the copy uses rcx.
 static void emit_entry(IrBlock *b) {
   if (sret_slot >= 0)
-    enc_store(code, 8, rm_mem(frame_base, F->slots[sret_slot].offset), RDI);
+    enc_store(code, 8, rm_mem(frame_base, F->slots[sret_slot].offset), target.ms_abi ? RCX : RDI);
+  // MS ABI: the pointer of a by-pointer aggregate that arrives in a register
+  // goes to its home slot (copied last, from there, like a stack-passed one).
   for (int k = 0; k < b->ninsts; k++) {
     IrInst *in = &b->insts[k];
-    if (in->op != IR_PARAM || !in->aggr || ploc[in->imm].kind != PK_REGS)
+    if (in->op == IR_PARAM && in->aggr && ploc[in->imm].ref && ploc[in->imm].kind == PK_REGS)
+      enc_store(code, 8, rm_mem(frame_base, ploc[in->imm].off + entry_adj), ploc[in->imm].reg[0]);
+  }
+  for (int k = 0; k < b->ninsts; k++) {
+    IrInst *in = &b->insts[k];
+    if (in->op != IR_PARAM || !in->aggr || ploc[in->imm].kind != PK_REGS || ploc[in->imm].ref)
       continue;
     PLoc *p = &ploc[in->imm];
     int64_t so = F->slots[in->addr.slot].offset + in->addr.offset;
@@ -2084,11 +2204,16 @@ static void emit_entry(IrBlock *b) {
 
   for (int k = 0; k < b->ninsts; k++) {
     IrInst *in = &b->insts[k];
-    if (in->op != IR_PARAM || !in->aggr || ploc[in->imm].kind != PK_STACK)
+    if (in->op != IR_PARAM || !in->aggr || (ploc[in->imm].kind != PK_STACK && !ploc[in->imm].ref))
       continue;
     PLoc *p = &ploc[in->imm];
     int64_t so = F->slots[in->addr.slot].offset + in->addr.offset;
-    block_move(false, frame_base, so, frame_base, p->off + entry_adj, p->size);
+    if (p->ref) {
+      enc_load(code, 8, R11, rm_mem(frame_base, p->off + entry_adj));
+      block_move(false, frame_base, so, R11, 0, p->size);
+    } else {
+      block_move(false, frame_base, so, frame_base, p->off + entry_adj, p->size);
+    }
   }
 }
 
@@ -2097,7 +2222,11 @@ static void emit_ret_aggr(IrInst *in) {
   Type *t = in->aggr;
   Cls c = classify_agg(t);
   int base = gpr_of(&in->a, R11);
-  if (c.mem) {
+  if (target.ms_abi && !agg_ret_mem(t)) {
+    load_part(RAX, base, 0, t->size, RCX);
+    return;
+  }
+  if (c.mem || target.ms_abi) {
     enc_load(code, 8, RDX, rm_mem(frame_base, F->slots[sret_slot].offset));
     block_move(false, RDX, 0, base, 0, t->size);
     enc_mov_rr(code, 8, RAX, RDX);
@@ -2126,7 +2255,10 @@ static void emit_copy_zero(IrInst *in, bool is_copy) {
 
 // Stores a call argument that is passed on the stack (scratch: rax, rcx, r11).
 static void emit_stack_arg(IrOperand *o, PLoc *p) {
-  if (o->aggr) {
+  if (p->ref) {
+    enc_lea(code, RAX, rm_mem(RSP, p->copy));
+    enc_store(code, 8, rm_mem(RSP, p->off), RAX);
+  } else if (o->aggr) {
     int sb = gpr_of(o, R11);
     block_move(false, RSP, p->off, sb, 0, o->aggr->size);
   } else if (irt_is_fp(o->type)) {
@@ -2160,7 +2292,11 @@ static void emit_stack_arg(IrOperand *o, PLoc *p) {
 // The stash slots (stash_slot) cost nothing unless a cycle occurs, and a
 // function whose calls read no argument register has none.
 
-static bool is_arg_reg(int r) { return r == RDI || r == RSI || r == R8 || r == R9; }
+static bool is_arg_reg(int r) {
+  if (target.ms_abi)
+    return r == R8 || r == R9;   // rcx and rdx are never allocated
+  return r == RDI || r == RSI || r == R8 || r == R9;
+}
 
 // Index of the stash slot of argument register r (0..3); 4 holds an indirect
 // call's target (see emit_call).
@@ -2185,7 +2321,7 @@ static int unit_vreg(IrInst *in, int u) { return u == in->nargs ? in->b.vreg : i
 // General registers a unit writes.
 static int unit_dst_mask(IrInst *in, PLoc *pl, int u) {
   if (u == in->nargs)
-    return 1 << RDI;
+    return 1 << (target.ms_abi ? RCX : RDI);
   int m = 0;
   for (int e = 0; e < pl[u].ncl; e++)
     if (pl[u].cls[e] == EC_INT)
@@ -2194,9 +2330,11 @@ static int unit_dst_mask(IrInst *in, PLoc *pl, int u) {
 }
 
 // The general register a unit reads, or -1 (none, or stashed).
-static int unit_src(IrInst *in, int u) {
+static int unit_src(IrInst *in, PLoc *pl, int u) {
   if (u < in->nargs && (in->args[u].kind == IRO_IMM || (!in->args[u].aggr && irt_is_fp(in->args[u].type))))
     return -1;
+  if (u < in->nargs && pl[u].ref)
+    return -1;   // the address of its copy: reads no register
   Rm m = vrm(unit_vreg(in, u));
   if (m.kind != RM_REG || stashed[m.reg])
     return -1;
@@ -2206,12 +2344,14 @@ static int unit_src(IrInst *in, int u) {
 // Emits unit u: its registers are written from sources that are read first.
 static void emit_setup_unit(IrInst *in, PLoc *pl, int u) {
   if (u == in->nargs) {
-    mov_int(8, rm_reg(RDI), setup_src(in->b.vreg), -1);
+    mov_int(8, rm_reg(target.ms_abi ? RCX : RDI), setup_src(in->b.vreg), -1);
     return;
   }
   IrOperand *o = &in->args[u];
   PLoc *p = &pl[u];
-  if (o->aggr) {
+  if (p->ref) {
+    enc_lea(code, p->reg[0], rm_mem(RSP, p->copy));
+  } else if (o->aggr) {
     Rm m = vrm(o->vreg);
     int base = R11;
     if (m.kind == RM_REG && !stashed[m.reg]) {
@@ -2245,7 +2385,7 @@ static bool unit_ready(IrInst *in, PLoc *pl, const bool *pend, int n, int u) {
   for (int v = 0; v < n; v++) {
     if (v == u || !pend[v])
       continue;
-    int s = unit_src(in, v);
+    int s = unit_src(in, pl, v);
     if (s >= 0 && (dm & (1 << s)))
       return false;
   }
@@ -2283,7 +2423,7 @@ static void emit_call_setup(IrInst *in, PLoc *pl, bool ret_mem) {
     // pending unit writes. Nothing has been written since the last progress.
     int r = -1;
     for (int u = 0; u < n && r < 0; u++) {
-      int s = pend[u] ? unit_src(in, u) : -1;
+      int s = pend[u] ? unit_src(in, pl, u) : -1;
       if (s < 0)
         continue;
       for (int v = 0; v < n; v++)
@@ -2310,7 +2450,7 @@ static bool in_arg_reg(int v) {
 static bool call_needs_stash(IrInst *in) {
   if (!in->callee && in_arg_reg(in->a.vreg))
     return true;
-  if (in->aggr && classify_agg(in->aggr).mem && in_arg_reg(in->b.vreg))
+  if (in->aggr && agg_ret_mem(in->aggr) && in_arg_reg(in->b.vreg))
     return true;
   for (int j = 0; j < in->nargs; j++)
     if (in->args[j].kind == IRO_VREG && in_arg_reg(in->args[j].vreg))
@@ -2323,7 +2463,12 @@ static void emit_call(IrInst *in) {
   PLoc *pl = calloc(nargs ? nargs : 1, sizeof(PLoc));
   int nvec = 0;
   place_call(in, pl, &nvec);
-  bool ret_mem = in->aggr && classify_agg(in->aggr).mem;
+  bool ret_mem = in->aggr && agg_ret_mem(in->aggr);
+
+  // MS ABI: the copies of by-pointer aggregates (through rax and rcx).
+  for (int j = 0; j < nargs; j++)
+    if (pl[j].ref)
+      block_move(false, RSP, pl[j].copy, gpr_of(&in->args[j], R11), 0, pl[j].size);
 
   // Stack arguments first: they only read their sources (through rax, rcx
   // and r11), so no argument register has been written yet.
@@ -2340,6 +2485,12 @@ static void emit_call(IrInst *in) {
       enc_store(code, 8, stash_rm(4), l->reg);
   }
   emit_call_setup(in, pl, ret_mem);
+  // MS ABI, variadic or unprototyped callee: floating register arguments are
+  // also passed in the integer register of their slot. Every unit is done,
+  // so nothing reads those registers any more.
+  for (int j = 0; j < nargs; j++)
+    if (target.ms_abi && pl[j].dup_gp >= 0)
+      enc_movq_gx(code, true, pl[j].dup_gp, pl[j].reg[0]);
 
   // An aggregate result is written after the call, through b. A caller-saved
   // register does not survive the call, so its value goes to a frame slot.
@@ -2353,7 +2504,7 @@ static void emit_call(IrInst *in) {
     }
   }
 
-  if (in->variadic) {
+  if (in->variadic && !target.ms_abi) {
     // al = number of vector registers used
     if (nvec == 0)
       enc_zero(code, RAX);
@@ -2365,22 +2516,22 @@ static void emit_call(IrInst *in) {
   // slot (rsp is fixed across the call). An argument-register target was
   // stashed before the setup and is reloaded into r11, as before. RAX, RCX,
   // RDX and R11 are never allocated, so a target cannot sit in them.
-  Rm target = rm_reg(R11);
+  Rm tgt = rm_reg(R11);
   if (!in->callee) {
     IrLoc *l = &F->vregs[in->a.vreg].loc;
     if (l->kind == IRL_REG && is_arg_reg(l->reg)) {
       enc_load(code, 8, R11, stash_rm(4));
     } else {
-      target = vrm(in->a.vreg);
-      if (target.kind == RM_REG && (target.reg == RAX || target.reg == RCX || target.reg == RDX || target.reg == R11))
-        error("internal error: indirect call target in scratch r%d in %s", target.reg, F->fn->name);
+      tgt = vrm(in->a.vreg);
+      if (tgt.kind == RM_REG && (tgt.reg == RAX || tgt.reg == RCX || tgt.reg == RDX || tgt.reg == R11))
+        error("internal error: indirect call target in scratch r%d in %s", tgt.reg, F->fn->name);
     }
   }
   if (in->callee) {
     size_t at = enc_call(code);
     obj_reloc(sec, at, R_X86_64_PLT32, obj_symbol(O, obj_symbol_name(in->callee)), -4);
   } else {
-    enc_call_rm(code, target);
+    enc_call_rm(code, tgt);
   }
 
   if (in->has_dst && !vdead(in->dst)) {
@@ -2400,6 +2551,11 @@ static void emit_call(IrInst *in) {
       enc_load(code, 8, R11, bm);
       base = R11;
     }
+    if (target.ms_abi) {
+      store_part(base, 0, RAX, in->aggr->size);
+      free(pl);
+      return;
+    }
     Cls c = classify_agg(in->aggr);
     static const int rg[2] = {RAX, RDX};
     int gi = 0, si = 0;
@@ -2417,6 +2573,8 @@ static void emit_call(IrInst *in) {
 // Restores the callee-saved registers and returns: the frame is dropped
 // (add rsp), then the pushes are popped in reverse order.
 static void emit_epilogue(void) {
+  for (int i = 0; i < nsaved_xmm; i++)
+    enc_sse(code, 0, false, 0x10, saved_xmm[i], rm_mem(RSP, xmm_save_off + 16 * i));   // movups
   if (frame_sub)
     enc_alu_ri(code, ALU_ADD, 8, rm_reg(RSP), frame_sub);
   for (int i = nsaved - 1; i >= 0; i--)
@@ -2895,7 +3053,17 @@ static bool precheck(void) {
 // function returns an aggregate in memory, so the parameters start at rsi.
 static void compute_param_locs(void) {
   ploc = F->nparams ? calloc(F->nparams, sizeof(PLoc)) : NULL;
-  int gi = (F->ret_aggr && classify_agg(F->ret_aggr).mem) ? 1 : 0;
+  if (target.ms_abi) {
+    // Slot s is at entry rsp + 8 + 8s (home area or stack argument).
+    int first = (F->ret_aggr && agg_ret_mem(F->ret_aggr)) ? 1 : 0;
+    for (int k = 0; k < F->nparams; k++) {
+      Type *a = F->param_aggr ? F->param_aggr[k] : NULL;
+      ms_place(&ploc[k], a, !a && irt_is_fp(F->param_types[k]), first + k);
+      ploc[k].off += 8;
+    }
+    return;
+  }
+  int gi = (F->ret_aggr && agg_ret_mem(F->ret_aggr)) ? 1 : 0;
   int xi = 0;
   int64_t stk = 0;
   for (int k = 0; k < F->nparams; k++) {
@@ -2929,6 +3097,24 @@ static int64_t layout_frame(void) {
   for (int i = 0; i < 6; i++)
     if (used[cs[i]])
       saved_regs[nsaved++] = cs[i];
+  // MS ABI: rdi and rsi are pushed too; xmm6-xmm15 are saved in the frame.
+  nsaved_xmm = 0;
+  if (target.ms_abi) {
+    if (used[RDI])
+      saved_regs[nsaved++] = RDI;
+    if (used[RSI])
+      saved_regs[nsaved++] = RSI;
+    bool xused[16] = {false};
+    for (int v = 0; v < F->nvregs; v++) {
+      IrLoc *l = &F->vregs[v].loc;
+      if (l->kind == IRL_REG && (irt_is_fp(F->vregs[v].type) || irt_is_vec(F->vregs[v].type)) &&
+          l->reg >= 6)
+        xused[l->reg] = true;
+    }
+    for (int r = 6; r < 16; r++)
+      if (xused[r])
+        saved_xmm[nsaved_xmm++] = r;
+  }
 
   // Slots that something references: spill slots of allocated vregs, slots
   // whose address is taken, and the slots the emitter added. The others get
@@ -2972,7 +3158,19 @@ static int64_t layout_frame(void) {
     if (slot_used[s] && F->slots[s].align > 8)
       need16 = true;
 
-  if (has_call || need16) {
+  // MS ABI: no red zone, so a leaf with slots or saved xmm registers takes
+  // the framed layout too; a call always reserves the 32-byte home area.
+  bool ms_frame = false;
+  if (target.ms_abi) {
+    if (has_call && maxout < 32)
+      maxout = 32;
+    for (int s = 0; s < F->nslots; s++)
+      if (slot_used[s])
+        ms_frame = true;
+    if (nsaved_xmm)
+      ms_frame = true;
+  }
+  if (has_call || need16 || ms_frame) {
     // Framed: the outgoing area at rsp+0, the slots above it.
     int64_t cur = maxout;
     for (int s = 0; s < F->nslots; s++) {
@@ -2983,6 +3181,10 @@ static int64_t layout_frame(void) {
       cur = align_up(cur, a);
       sl->offset = cur;
       cur += sl->size;
+    }
+    if (nsaved_xmm) {
+      xmm_save_off = align_up(cur, 16);
+      cur = xmm_save_off + 16 * nsaved_xmm;
     }
     frame_sub = align_up(cur, 16) + (nsaved % 2 == 0 ? 8 : 0);
   } else {
@@ -3013,8 +3215,24 @@ static int64_t layout_frame(void) {
 static void emit_prologue(void) {
   for (int i = 0; i < nsaved; i++)
     enc_push(code, saved_regs[i]);
-  if (frame_sub)
+  if (target.ms_abi && frame_sub >= 4096) {
+    // Touch each new page from the top, in order (no red zone, guard page
+    // below the committed stack): r11 counts the pages. r11 and rax are
+    // free at entry.
+    int top = new_label();
+    enc_mov_imm(code, R11, frame_sub / 4096);
+    bind_label(top);
+    enc_alu_ri(code, ALU_SUB, 8, rm_reg(RSP), 4096);
+    enc_alu_ri(code, ALU_OR, 4, rm_mem(RSP, 0), 0);
+    enc_alu_ri(code, ALU_SUB, 8, rm_reg(R11), 1);
+    emit_jcc_l(CC_NE, top);
+    if (frame_sub % 4096)
+      enc_alu_ri(code, ALU_SUB, 8, rm_reg(RSP), frame_sub % 4096);
+  } else if (frame_sub) {
     enc_alu_ri(code, ALU_SUB, 8, rm_reg(RSP), frame_sub);
+  }
+  for (int i = 0; i < nsaved_xmm; i++)
+    enc_sse(code, 0, false, 0x11, saved_xmm[i], rm_mem(RSP, xmm_save_off + 16 * i));   // movups
 }
 
 static void set_func_binding(ObjSymbol *sym, Obj *fn) {
@@ -3043,7 +3261,11 @@ bool ir_emit_x86_64(IrFunc *f, ObjFile *out) {
     for (int k = 0; k < f->blocks[i]->ninsts; k++)
       if (f->blocks[i]->insts[k].op == IR_CALL)
         leaf = false;
-  cur_target = leaf ? &x86_leaf_target : &x86_target;
+  if (target.ms_abi)
+    cur_target = leaf ? &ms_leaf_target : &ms_target;
+  else
+    cur_target = leaf ? &x86_leaf_target : &x86_target;
+  xmm_scratch = target.ms_abi ? 5 : 15;
   if (!getenv("ANDOC_IR_TEST_NO_RA"))
     ir_regalloc(f, cur_target);
 
@@ -3074,12 +3296,12 @@ bool ir_emit_x86_64(IrFunc *f, ObjFile *out) {
 
   // Frame slots the emitter needs on its own.
   sret_slot = call_tmp_slot = stash_slot = -1;
-  if (f->ret_aggr && classify_agg(f->ret_aggr).mem)
+  if (f->ret_aggr && agg_ret_mem(f->ret_aggr))
     sret_slot = ir_new_slot(f, 8, 8, NULL);
   for (int i = 0; i < f->nblocks; i++)
     for (int k = 0; k < f->blocks[i]->ninsts; k++) {
       IrInst *in = &f->blocks[i]->insts[k];
-      if (in->op == IR_CALL && in->aggr && !classify_agg(in->aggr).mem && call_tmp_slot < 0)
+      if (in->op == IR_CALL && in->aggr && !agg_ret_mem(in->aggr) && call_tmp_slot < 0)
         call_tmp_slot = ir_new_slot(f, 8, 8, NULL);
     }
 

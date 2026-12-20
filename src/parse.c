@@ -3739,6 +3739,9 @@ static int parse_args(Token **rest, Token *open, Node **argv, int max) {
 // The va_list object address as needed by ND_VA_* (pointer to the list).
 static Node *va_list_addr(Node *ap, Token *tok) {
   add_type(ap);
+  // Microsoft x64: va_list is a char * object; the nodes take its address.
+  if (target.ms_abi)
+    return new_unary_node(ND_ADDR, ap, tok);
   if (ap->ty->kind == TY_ARRAY)
     return new_cast(new_unary_node(ND_ADDR, ap, tok), pointer_to(ap->ty->base));
   if (ap->ty->kind == TY_PTR)
