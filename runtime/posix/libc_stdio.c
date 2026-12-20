@@ -740,7 +740,7 @@ int puts(const char *s) {
   size_t n = strlen(s);
   int ok = __lc_fwrite_u(s, n, stdout) == n && __lc_fputc_u('\n', stdout) != EOF;
   UNLOCK(stdout);
-  return ok ? 1 : EOF;
+  return ok ? (int)(n + 1) : EOF;
 }
 
 size_t fread(void *restrict p, size_t sz, size_t n, FILE *restrict f) {

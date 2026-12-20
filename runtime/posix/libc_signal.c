@@ -236,6 +236,7 @@ static void deliver(int sig) {
 }
 
 int raise(int sig) {
+  if (sig == 0) return 0;
   if (!VALID(sig)) {
     errno = EINVAL;
     return -1;

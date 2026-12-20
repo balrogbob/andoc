@@ -775,7 +775,9 @@ static char *wide_to_utf8(const wchar_t *w, size_t n) {
 }
 
 int vswprintf(wchar_t *restrict ws, size_t n, const wchar_t *restrict wfmt, va_list ap) {
-  char *fmt = wide_to_utf8(wfmt, (size_t)-1 / 8);
+  size_t fl = 0;
+  while (wfmt[fl]) fl++;
+  char *fmt = wide_to_utf8(wfmt, fl);
   if (!fmt) return -1;
   char *out;
   int r = vasprintf(&out, fmt, ap);
