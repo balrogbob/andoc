@@ -30,6 +30,12 @@
 # value that stays live, a multi-def source, negative values, an index,
 # call arguments, and enough pressure to evict the source.
 #
+# Rematerialization (s50..s53): constants and symbol or frame-slot addresses that
+# get no register are recomputed at their uses instead of spilled: compares
+# against many symbol addresses, call arguments (permuted from the incoming
+# registers), store values, address bases, ALU constants and 32-bit constants,
+# under register pressure and across calls, with and without -fPIC.
+#
 # Environment: ANDOC overrides the compiler binary (default: <repo>/andoc).
 set -u
 
@@ -1931,14 +1937,319 @@ int main(void) {
 }
 EOF_OPT
 
-progs="s1 s2 s3 s4 s5 s6 s7 s8 s9 s10 s11 s12 s13 s14 s15 s20 s21 s30 s40 s41 s42"
+# s50, s52: rematerialization (src/ir_regalloc.c compute_remat). s51 and s53 are
+# the same programs compiled with -fPIC. Also checked against gcc and, on x86_64,
+# for the compare against a GOT entry and as a shared object loaded with dlopen.
+cat > "$dir/s50.c" <<'EOF_OPT'
+#include <stdio.h>
+#include <stdint.h>
+#include <string.h>
+
+/* s50: rematerialization. Loop-invariant constants and symbol addresses
+   (extern-binding: through the GOT; static: pc-relative; frame slots) that
+   are live across calls and loops under register pressure, read as compare
+   operands, call arguments (also in a permuted parallel move), store values,
+   address bases and ALU operands. */
+#define NOINL __attribute__((noinline))
+
+long g0, g1, g2, g3, g4, g5, g6, g7, g8, g9, g10, g11;
+long garr[16];
+static long sl0, sl1, sl2, sl3, sl4, sl5;
+static long sarr[16];
+static volatile long vsink;
+
+/* Maps the address of a known symbol to a small id (output must not depend on
+   where the symbols live); other values pass through. */
+NOINL long red(long v) {
+  long *k[] = {&g0, &g1, &g2, &g3, &g4, &g5, &g6, &g7, &g8, &g9, &g10, &g11, &sl0, &sl1, &sl2,
+               &sl3, &sl4, &sl5, &garr[3], &garr[2], &garr[7], &sarr[5], &sarr[1], &sarr[9]};
+  for (int i = 0; i < 24; i++)
+    if (v == (long)k[i]) return -1000 - i;
+  return v;
+}
+NOINL long note(long v) { v = red(v); vsink += v; return v; }
+NOINL long add3(long a, long b, long c) { a = red(a); b = red(b); c = red(c); return a * 3 + b * 5 + c * 7; }
+NOINL long add6(long a, long b, long c, long d, long e, long f) {
+  a = red(a); b = red(b); c = red(c); d = red(d); e = red(e); f = red(f);
+  return a + 2 * b + 3 * c + 5 * d + 7 * e + 11 * f;
+}
+NOINL long add8(long a, long b, long c, long d, long e, long f, long g, long h) {
+  a = red(a); b = red(b); c = red(c); d = red(d); e = red(e); f = red(f); g = red(g); h = red(h);
+  return a + 2 * b + 3 * c + 5 * d + 7 * e + 11 * f + 13 * g + 17 * h;
+}
+NOINL long ptr_val(void *p) { return (long)(p != 0) + (red((long)p) & 1); }
+
+static long *tbl[24];
+
+/* pointer compares against many symbol addresses, with a call in the loop */
+NOINL long match_many(int n) {
+  long s = 0;
+  for (int i = 0; i < n; i++) {
+    long *q = tbl[i % 24];
+    if (q == &g0) s += 1;
+    else if (q == &g1) s += 2;
+    else if (q == &g2) s += 3;
+    else if (q == &g3) s += 4;
+    else if (q == &g4) s += 5;
+    else if (q == &g5) s += 6;
+    else if (q == &sl0) s += 7;
+    else if (q == &sl1) s += 8;
+    else if (q == &sl2) s += 9;
+    else if (q == &g6) s += 10;
+    else if (q == &g7) s += 11;
+    else if (q == &g8) s += 12;
+    else if (q == &sl3) s += 13;
+    else if (q == &g9) s += 14;
+    else if (q == &g10) s += 15;
+    else if (q == &sl4) s += 16;
+    else if (q == &g11) s += 17;
+    else if (q == &sl5) s += 18;
+    else s += 100;
+    s += note(s & 3);
+  }
+  return s;
+}
+
+/* constants and addresses as arguments of calls, some permuted: the
+   incoming arguments sit in argument registers that the setup overwrites */
+NOINL long args_perm(long a, long b, long c, long d, long e, long f, int n) {
+  long s = 0;
+  for (int i = 0; i < n; i++) {
+    s += add6(f, e, d, c, b, a);
+    s += add6((long)&g1, 0x123456789abcdefL, (long)&sl1, a, (long)&g2, b);
+    s += add6(1000003, f, (long)&garr[3], 77, e, (long)&sarr[5]);
+    s += add8(a, (long)&g3, c, 99, e, (long)&sl2, 0x7fffffffffffL, i);
+    s += note(s);
+    a += 3; b ^= i; c -= 2; d += s & 7; e += 1; f ^= 5;
+  }
+  return s;
+}
+
+/* store values and address bases */
+NOINL long store_many(int n) {
+  long s = 0;
+  long loc[8];
+  for (int i = 0; i < n; i++) {
+    tbl[0] = &g0; tbl[1] = &g1; tbl[2] = &g2; tbl[3] = &sl0; tbl[4] = &sl1; tbl[5] = &sl2;
+    tbl[6] = &garr[7]; tbl[7] = &sarr[9]; tbl[8] = (long *)0x1234567890L; tbl[9] = (long *)77;
+    loc[0] = 0x1111111111L; loc[1] = i; loc[2] = (long)&loc[5]; loc[3] = 31337;
+    loc[4] = (long)&g4; loc[5] = (long)&sl3; loc[6] = -5; loc[7] = 0x7fffffff;
+    for (int k = 0; k < 10; k++) s += (long)tbl[k] != 0;
+    for (int k = 0; k < 8; k++)
+      if (k != 2 && k != 4 && k != 5) s ^= loc[k] + k;
+    s += (loc[2] == (long)&loc[5]) + 2 * (loc[4] == (long)&g4) + 4 * (loc[5] == (long)&sl3);
+    s += note(s & 1);
+    garr[i & 15] = 5; sarr[(i + 3) & 15] = 0x99999999999L; g5 = i;
+  }
+  return s + g5 + garr[1] + sarr[2];
+}
+
+/* constants in ALU ops: k - x, x - k, x + k, and/or/xor, big and small */
+NOINL long alu_many(long x0, int n) {
+  uint64_t x = x0, s = 0;
+  for (int i = 0; i < n; i++) {
+    uint64_t y = x + i;
+    s += 1000 - y;
+    s += 0x123456789UL - y;
+    s ^= y + 0x7fffffffUL;
+    s += y & 0xff00ff;
+    s |= (y ^ 0x5555555555UL) & 0xf0f0f;
+    s -= 12345 - (y >> 1);
+    s += note((long)s) & 1;
+    x = x * 3 + 1;
+  }
+  return (long)s;
+}
+
+NOINL int alu32(int x0, int n) {
+  uint32_t x = x0, s = 0;
+  for (int i = 0; i < n; i++) {
+    uint32_t y = x + i;
+    s += 100 - y;
+    s ^= y + 0x12345;
+    s += -7 - ((int)y >> 1);
+    s += (uint32_t)note((int)s) & 1;
+    x = x * 5 + 3;
+  }
+  return (int)s;
+}
+
+/* high pressure: 14 invariants live across the loop and a call */
+NOINL long pressure(long *a, int n) {
+  uint64_t k0 = 0x100000001UL, k1 = 3, k2 = 0x7fffffffffffUL, k3 = -9, k4 = 0x55aa55aa55UL, k5 = 17;
+  long p0 = (long)&g0, p1 = (long)&g1, p2 = (long)&sl0, p3 = (long)&garr[2], p4 = (long)&sarr[1];
+  uint64_t s = 0, t = 1, u = 2;
+  for (int i = 0; i < n; i++) {
+    uint64_t v = (uint64_t)red(a[i]);
+    s += v * k1 + k0 - k3;
+    t ^= (v ^ k4) + k5;
+    u += (uint64_t)(a[i] == p0) + (a[i] == p1) + (a[i] == p2) + (a[i] == p3) + (a[i] == p4);
+    u += k2 & v;
+    s += note((long)(t & 7)) + ptr_val((void *)p3) + ptr_val((void *)p4);
+    if (v > k2) s -= k0;
+  }
+  return (long)(s + t * 3 + u);
+}
+
+/* frame-slot addresses: a local used as the base of several accesses */
+NOINL long frame_addr(int n) {
+  long buf[6];
+  long s = 0;
+  memset(buf, 0, sizeof buf);
+  for (int i = 0; i < n; i++) {
+    long *p = buf;
+    p[0] += i; p[1] += 2 * i; p[2] ^= i; p[5] = p[0] + p[1];
+    s += note(p[5] & 3) + add3((long)p == (long)buf, p[2], p[5]);
+    s += ptr_val(p) + (p[1] > 0);
+  }
+  return s + buf[0] + buf[1] + buf[2] + buf[5];
+}
+
+/* function addresses */
+typedef long (*fn1)(long);
+NOINL long fn_ptrs(int n) {
+  fn1 f = note;
+  long s = 0;
+  for (int i = 0; i < n; i++) {
+    fn1 g = i & 1 ? note : (fn1)ptr_val;
+    s += f(i) + g(i) + (f == note) + (g == (fn1)ptr_val);
+  }
+  return s;
+}
+
+int main(void) {
+  long *all[] = {&g0, &g1, &g2, &g3, &g4, &g5, &sl0, &sl1, &sl2, &g6, &g7, &g8,
+                 &sl3, &g9, &g10, &sl4, &g11, &sl5, 0, 0, 0, 0, 0, 0};
+  for (int i = 0; i < 24; i++) tbl[i] = all[i];
+  printf("%ld\n", match_many(200));
+  printf("%ld\n", args_perm(1, 2, 3, 4, 5, 6, 40));
+  printf("%ld\n", store_many(30));
+  printf("%ld %ld\n", alu_many(3, 50), alu_many(-100000, 60));
+  printf("%d %d\n", alu32(7, 60), alu32(-2000000000, 40));
+  long a[40];
+  for (int i = 0; i < 40; i++) a[i] = (i % 7 == 0) ? (long)&g0 : (i % 5 == 0) ? (long)&sl0 : i * 1234567L - 20;
+  a[3] = 0x7fffffffffffL + 5;
+  a[4] = (long)&garr[2];
+  a[6] = (long)&sarr[1];
+  a[8] = (long)&g1;
+  printf("%d\n", (int)pressure(a, 40));
+  printf("%ld\n", frame_addr(25));
+  printf("%ld\n", fn_ptrs(11));
+  return 0;
+}
+EOF_OPT
+cat > "$dir/s52.c" <<'EOF_OPT'
+#include <stdio.h>
+#include <stdint.h>
+
+/* s52: rematerialized 32-bit and negative constants and address copies:
+   conditional copies, narrow compares, mixed-width call arguments that are
+   permuted from the incoming argument registers, stores of constants. */
+#define NOINL __attribute__((noinline))
+static volatile long vsink;
+long ga[8], gb[8];
+static int sa[8];
+static unsigned char sc[16];
+
+NOINL long note(long v) { vsink += v; return v; }
+NOINL int mix6(int a, long b, int c, long d, int e, long f) {
+  return a * 3 + (int)(b * 5) + c * 7 + (int)(d * 11) + e * 13 + (int)(f * 17);
+}
+NOINL long mix8(long a, int b, long c, int d, long e, int f, long g, int h) {
+  return a + 2L * b + 3 * c + 5L * d + 7 * e + 11L * f + 13 * g + 17L * h;
+}
+NOINL long where(const void *p) {
+  if (p == (void *)&ga[2]) return 1;
+  if (p == (void *)&gb[3]) return 2;
+  if (p == (void *)&sa[1]) return 3;
+  if (p == (void *)&sc[5]) return 4;
+  return 0;
+}
+
+/* the incoming registers are the arguments in another order, plus constants */
+NOINL long permute(int a, long b, int c, long d, int e, long f, int n) {
+  long s = 0;
+  const int K1 = -123456, K2 = 0x7ffffff0, K3 = 41;
+  const long L1 = -0x123456789abL, L2 = 5000000000L;
+  for (int i = 0; i < n; i++) {
+    s += mix6(e, f, a, b, c, d);
+    s += mix6(K1, L1, e, d, K2, b);
+    s += mix6(c, L2, K3, f, a, d);
+    s += mix8(L1, K3, f, e, L2, a, d, K1);
+    s += mix8(b, K2, L2, K1, a, c, L1, i);
+    s += note(s) & 3;
+    a += K3; b -= i; c ^= K2; d += a; e -= 1; f += c;
+  }
+  return s;
+}
+
+/* conditional copies of constants and addresses (multiple definitions) */
+NOINL long cond_copy(int n) {
+  long s = 0;
+  long *p = &ga[0];
+  int k = 7;
+  for (int i = 0; i < n; i++) {
+    if (i % 3 == 0) { p = &gb[1]; k = -9; }
+    else if (i % 3 == 1) { p = &ga[2]; k = 100000; }
+    s += where(p) * k + (p == &ga[2]) + 2 * (p == &gb[1]);
+    s += note(k) & 7;
+  }
+  return s;
+}
+
+/* narrow compares, switch-like chains against many constants */
+NOINL int narrow(int x, int n) {
+  int s = 0;
+  for (int i = 0; i < n; i++) {
+    int y = (x + i) & 0xffff;
+    if (y == 1000) s += 1;
+    else if (y == 40000) s += 2;
+    else if ((short)y == -5) s += 3;
+    else if ((signed char)y == -3) s += 4;
+    else if (y > 0x7000) s += 5;
+    else if (y < 0x10) s += 6;
+    s += (int)note(s) & 1;
+    x = x * 7 + 11;
+  }
+  return s;
+}
+
+/* stores of constants and addresses to arrays and through pointers */
+NOINL long stores(int n) {
+  long s = 0;
+  for (int i = 0; i < n; i++) {
+    sa[i & 7] = -77777; sa[(i + 1) & 7] = 0x12345678;
+    sc[i & 15] = 'x'; sc[(i + 5) & 15] = (char)200;
+    ga[(i + 2) & 7] = 0x1234567890abcL; gb[i & 7] = -1;
+    ga[(i + 3) & 7] = (long)&gb[2]; gb[(i + 4) & 7] = (long)&sa[0];
+    s += sa[i & 7] + sc[(i + 5) & 15] + (ga[(i + 3) & 7] == (long)&gb[2]) + (gb[(i + 4) & 7] == (long)&sa[0]);
+    s += note(s) & 1;
+  }
+  return s + (ga[2] == (long)&gb[2]) + 2 * (gb[0] == -1) + (ga[1] == 0x1234567890abcL);
+}
+
+int main(void) {
+  printf("%ld\n", permute(1, 2, 3, 4, 5, 6, 30));
+  printf("%ld\n", permute(-5, 100000, 7, -3, 99, 1L << 40, 25));
+  printf("%ld\n", cond_copy(60));
+  printf("%d %d\n", narrow(3, 200), narrow(-70000, 150));
+  printf("%ld\n", stores(40));
+  return 0;
+}
+EOF_OPT
+cp "$dir/s50.c" "$dir/s51.c"
+cp "$dir/s52.c" "$dir/s53.c"
+
+progs="s1 s2 s3 s4 s5 s6 s7 s8 s9 s10 s11 s12 s13 s14 s15 s20 s21 s30 s40 s41 s42 s50 s51 s52 s53"
 fail=0
 run_arch() {
     local tag=$1 tgt=$2 cc=$3 run=$4
     for p in $progs; do
         for o in 0 2; do
             local obj="$dir/$p.$tag.O$o.o" exe="$dir/$p.$tag.O$o" out="$dir/$p.$tag.O$o.out"
-            if ! "$ANDOC" $tgt -O$o -c -o "$obj" "$dir/$p.c" 2> "$dir/err"; then
+            local pic=""
+            case $p in s51|s53) pic=-fPIC ;; esac
+            if ! "$ANDOC" $tgt $pic -O$o -c -o "$obj" "$dir/$p.c" 2> "$dir/err"; then
                 echo "FAIL $tag $p: andoc -O$o failed"; cat "$dir/err"; fail=1; continue
             fi
             if ! $cc -o "$exe" "$obj" -lm 2> "$dir/err"; then
@@ -2142,6 +2453,53 @@ if command -v gcc >/dev/null; then
             echo "FAIL $p: output differs from gcc"; fail=1
         fi
     done
+fi
+
+# s50 and s52 against gcc, then the remat asm checks and a -fPIC shared object.
+if [ "$arch" = all ] || [ "$arch" = x86_64 ]; then
+    for p in s50 s52; do
+        if command -v gcc >/dev/null; then
+            if gcc -w -fwrapv -o "$dir/$p.gcc" "$dir/$p.c" -lm && "$dir/$p.gcc" > "$dir/$p.gcc.out" &&
+               cmp -s "$dir/$p.gcc.out" "$dir/$p.x86_64.O2.out" && cmp -s "$dir/$p.gcc.out" "$dir/$p.x86_64.O0.out"; then
+                echo "ok   $p vs gcc"
+            else
+                echo "FAIL $p: output differs from gcc"; fail=1
+            fi
+        fi
+    done
+    if command -v objdump >/dev/null; then
+        # A compare against the address of an extern symbol reads its GOT
+        # entry directly: cmp reg, sym@GOTPCREL(%rip), plain GOTPCREL (the
+        # linker must not relax an ALU form).
+        "$ANDOC" -O2 -c -o "$dir/s50.dis.o" "$dir/s50.c"
+        objdump -dr --no-show-raw-insn "$dir/s50.dis.o" > "$dir/s50.dis"
+        n=$(awk '/<match_many>:/{f=1;next} /^$/{f=0} f' "$dir/s50.dis" | grep -c 'R_X86_64_GOTPCREL[[:space:]]')
+        c=$(awk '/<match_many>:/{f=1;next} /^$/{f=0} f' "$dir/s50.dis" | grep -B1 'R_X86_64_GOTPCREL[[:space:]]' | grep -c 'cmp ')
+        if [ "$n" -ge 4 ] && [ "$c" = "$n" ]; then
+            echo "ok   s50 asm: $n compares read the GOT entry directly"
+        else
+            echo "FAIL s50 asm: expected cmp reg, sym@GOTPCREL in match_many (got $n relocs, $c cmp)"; fail=1
+        fi
+    fi
+    # The -fPIC object, linked by andoc as a shared object and loaded.
+    cat > "$dir/drv.c" <<'EOF_OPT'
+#include <dlfcn.h>
+#include <stdio.h>
+int main(int argc, char **argv) {
+  void *h = dlopen(argv[1], RTLD_NOW);
+  if (!h) { fprintf(stderr, "%s\n", dlerror()); return 2; }
+  int (*f)(void) = (int (*)(void))dlsym(h, "remat_main");
+  return f ? f() : 3;
+}
+EOF_OPT
+    if "$ANDOC" -fPIC -O2 -Dmain=remat_main -c -o "$dir/s50.so.o" "$dir/s50.c" 2> "$dir/err" &&
+       "$ANDOC" -shared -o "$dir/s50.so" "$dir/s50.so.o" 2>> "$dir/err" &&
+       cc -o "$dir/drv" "$dir/drv.c" -ldl 2>> "$dir/err" &&
+       "$dir/drv" "$dir/s50.so" > "$dir/s50.so.out" 2>&1 && cmp -s "$dir/s50.so.out" "$dir/s50.x86_64.O0.out"; then
+        echo "ok   s50 shared object"
+    else
+        echo "FAIL s50 shared object"; cat "$dir/err"; fail=1
+    fi
 fi
 
 if [ $fail -eq 0 ]; then

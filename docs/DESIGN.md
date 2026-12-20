@@ -488,9 +488,20 @@ Called by each emitter. Steps:
    undefined and the emitters' truncation is a (same-register elided) move,
    so no consumer can tell. If s is later evicted, each vreg sharing its
    register is placed again (a free register, else a spill slot).
-6. **Spill weights.** `num / len`, where `num` sums `10^min(loop_depth, 4)` over
+6. **Rematerialization** (`compute_remat`). A vreg with one definition, an
+   `IR_CONST` or an `IR_ADDR` of a symbol or frame slot (no index, no vreg
+   base), whose every use the target accepts (`IrTarget.remat_def` and
+   `remat_use`) is *rematerializable*. When it ends up without a register its
+   location is `IRL_REMAT`: it gets no spill slot, its definition emits
+   nothing, and the emitter recomputes the value at each use (a `mov` of an
+   immediate, a `lea`, or the load of a GOT entry). It costs the same as a
+   reload and saves the store and the slot. Such a vreg weighs less than any
+   other vreg (it is the first to lose a register), and `split_loops` does not
+   copy it around a loop. The values the loop-invariant code motion hoists
+   (symbol addresses, constants) are typical.
+7. **Spill weights.** `num / len`, where `num` sums `10^min(loop_depth, 4)` over
    the vreg's references and `len` is the number of positions it is live.
-   Spill slots are first-fit and shared by vregs with disjoint ranges; V128 gets
+   Spill slots (never given to a rematerialized vreg) are first-fit and shared by vregs with disjoint ranges; V128 gets
    a 16-byte slot.
 
 Invariant: the allocator never assigns a register outside the target's lists,
@@ -539,6 +550,22 @@ only before writing any bytes, which sends the function to the direct backend.
   it use the slot. Entry does the same for the incoming parameters.
 * Scratch: `rax rcx rdx r11 xmm0 xmm1 xmm15`, used for addressing, division and
   block copies. `rcx` and `rdx` are argument registers, but never allocated.
+* Rematerialized vregs (`IRL_REMAT`, `vrm` returns `RM_REMAT`, which no
+  encoder accepts: using one as a memory operand is an internal error, not a
+  miscompile). `x86_remat_use` lists the operands that may be remat: compares
+  and branches, `add sub and or xor`, `mov`, the value and base of stores and
+  loads, `IR_ADDR` bases and scalar call arguments; any other use keeps a
+  normal spill. `remat_into` recomputes into a register without touching the
+  flags (`mov imm`, never `xor`): `lea` of a slot or local symbol, `mov` from
+  the `REX_GOTPCRELX` entry. The readers: `gpr_of` and `mov_int` (the
+  generic fallback: compute into the scratch or the destination register),
+  `addr_mem` (a slot or local-symbol base folds into the operand), call setup
+  (a unit that reads no register, so no cycle), and the folds below. A
+  constant operand of an ALU op or compare is an immediate (`remat_imm`);
+  `k - x` is `mov t, k; sub t, x`. A compare or ALU op against the address of
+  a non-local symbol with offset 0 reads the GOT entry itself, `cmp %reg,
+  sym@GOTPCREL(%rip)`, with plain `R_X86_64_GOTPCREL`, not the relaxable `REX_GOTPCRELX`, so that
+  a linker never rewrites the ALU form. `IR_ADDR` of a non-local symbol is one GOT load.
 * Peepholes: a flag-setting ALU op on the same register is reused for a zero
   test of the next branch; a test or compare with zero of a vreg that the
   previous instruction tested or compared with zero (`flags_cmp`) is skipped,
@@ -558,6 +585,13 @@ only before writing any bytes, which sends the function to the direct backend.
 * Frame shapes: `FM_NONE` (leaf, no frame), `FM_LEAF` (leaf with slots or
   callee-saved registers), `FM_BOTTOM` (non-leaf with a small frame) and
   `FM_TOP` (general non-leaf frame, `x29` as the frame base).
+* Rematerialized vregs (`IRL_REMAT`): every read of an integer vreg goes
+  through `gp_src` / `load_reg`, which compute the value into the scratch (or
+  argument) register the caller gave for a spilled value, with code that uses
+  no other register: `mov_imm` (a constant of at most two instructions),
+  `adrp` + `add` / `ldr`, or `add rd, base, #slot`. So every use is accepted.
+  The definition emits nothing; a rematerialized zero reads as `xzr` where
+  `is_zero_vreg` is used.
 * Peepholes: compares with zero use `cbz`/`cbnz`; remainders are a quotient and
   an `msub`; indexed addresses use the register-offset form with `lsl`; a
   multiply by 2^k+1 is `add d, x, x, lsl #k`, by 2^k-1 `sub d, x, x, lsl #k`

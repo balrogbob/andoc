@@ -72,6 +72,7 @@ typedef struct {
   bool crosses;      // live across an IR_CALL (see the file comment)
   bool vec;          // IRT_V128: 16-byte value, never in a callee-saved register
   bool spilled;
+  bool remat;        // recomputed at its uses when it has no register (compute_remat)
   int reg;           // allocated register, or -1
   int slot;          // spilled: index into IrFunc.slots
   int hint;          // vreg whose register this one prefers, or -1
@@ -158,6 +159,10 @@ static int inst_uses(IrInst *in, int ***ptrs) {
 
 // x has a lower spill weight than y: num_x / len_x < num_y / len_y.
 static bool weight_less(const Iv *x, const Iv *y) {
+  // A rematerializable vreg costs no store and no slot when it has no
+  // register, so it is the first to lose one.
+  if (x->remat != y->remat)
+    return x->remat;
   return x->num * y->len < y->num * x->len;
 }
 
@@ -593,7 +598,50 @@ static void insert_before_term(IrBlock *b, IrInst in) {
   b->insts[b->ninsts - 2] = in;
 }
 
-static void split_loops(IrFunc *f) {
+// --- Rematerialization candidates ---------------------------------------
+//
+// A vreg with one definition, an IR_CONST or an IR_ADDR of a symbol or frame
+// slot (no registers in the address), holds a value the emitter can recompute
+// wherever it is read. Such a vreg needs no spill slot and no store: when it
+// gets no register its location is IRL_REMAT. The target says which
+// definitions it can recompute (remat_def) and at which operands a recomputed
+// value may be read (remat_use); a vreg with any other use is spilled as
+// usual. Returns a flag per vreg (NULL when the target has no rematerialization).
+static bool *compute_remat(IrFunc *f, const IrTarget *t) {
+  if (!t->remat_def || !t->remat_use)
+    return NULL;
+  int nv = f->nvregs;
+  bool *ok = calloc(nv + 1, sizeof(bool));
+  int *ndef = calloc(nv + 1, sizeof(int));
+  for (int b = 0; b < f->nblocks; b++)
+    for (int k = 0; k < f->blocks[b]->ninsts; k++) {
+      IrInst *in = &f->blocks[b]->insts[k];
+      int d = ir_inst_def(in);
+      if (d < 0)
+        continue;
+      ndef[d]++;
+      ok[d] = (in->op == IR_CONST || in->op == IR_ADDR) && t->remat_def(in);
+    }
+  for (int v = 0; v < nv; v++)
+    if (ndef[v] != 1)
+      ok[v] = false;
+  for (int b = 0; b < f->nblocks; b++)
+    for (int k = 0; k < f->blocks[b]->ninsts; k++) {
+      IrInst *in = &f->blocks[b]->insts[k];
+      int **ps;
+      int n = inst_uses(in, &ps);
+      for (int i = 0; i < n; i++)
+        if (ok[*ps[i]] && !t->remat_use(in, ps[i]))
+          ok[*ps[i]] = false;
+      // An aggregate call writes through b after returning: never remat.
+      if (in->op == IR_CALL && in->aggr && in->b.kind == IRO_VREG)
+        ok[in->b.vreg] = false;
+    }
+  free(ndef);
+  return ok;
+}
+
+static void split_loops(IrFunc *f, const bool *remat) {
   ir_compute_cfg(f);
   int nb = f->nblocks, nv = f->nvregs;
   if (nb < 2 || nv == 0)
@@ -753,7 +801,8 @@ static void split_loops(IrFunc *f) {
     int nsplit = 0;
     for (int v = 0; v < nv; v++) {
       map[v] = -1;
-      if (!in_loop_ref[v] || !out_ref[v] || irt_is_vec(f->vregs[v].type) || nsplit >= SPLIT_MAX)
+      if (!in_loop_ref[v] || !out_ref[v] || irt_is_vec(f->vregs[v].type) || nsplit >= SPLIT_MAX ||
+          (remat && remat[v]))   // recomputed anywhere: no copies needed
         continue;
       map[v] = ir_new_vreg(f, f->vregs[v].type, f->vregs[v].name);
       nsplit++;
@@ -904,7 +953,11 @@ static void drop_unused_params(IrFunc *f) {
 void ir_regalloc(IrFunc *f, const IrTarget *t) {
   ir_compute_cfg(f);
   build_webs(f);
-  split_loops(f);
+  {
+    bool *rm0 = compute_remat(f, t);
+    split_loops(f, rm0);
+    free(rm0);
+  }
   if (opt_level >= 2)
     ir_layout(f);
   drop_unused_params(f);
@@ -1075,6 +1128,15 @@ void ir_regalloc(IrFunc *f, const IrTarget *t) {
       iv[v].spilled = true;
   }
   free(calls);
+
+  {
+    bool *rm = compute_remat(f, t);
+    if (rm) {
+      for (int v = 0; v < nv; v++)
+        iv[v].remat = rm[v] && iv[v].ref && !iv[v].fp && !iv[v].vec;
+      free(rm);
+    }
+  }
 
   for (int b = 0; b < nb; b++) {
     IrBlock *bl = f->blocks[b];
@@ -1252,7 +1314,7 @@ void ir_regalloc(IrFunc *f, const IrTarget *t) {
   for (int i = 0; i < nref; i++) {
     int v = order[i];
     Iv *c = &iv[v];
-    if (!c->spilled)
+    if (!c->spilled || c->remat)   // a remat vreg needs no slot
       continue;
     int k = -1;
     for (int pass = 0; pass < 2 && k < 0; pass++)
@@ -1285,7 +1347,9 @@ void ir_regalloc(IrFunc *f, const IrTarget *t) {
     IrVreg *r = &f->vregs[v];
     if (!iv[v].ref)
       continue;
-    if (iv[v].spilled) {
+    if (iv[v].spilled && iv[v].remat) {
+      r->loc = (IrLoc){.kind = IRL_REMAT};
+    } else if (iv[v].spilled) {
       r->loc = (IrLoc){.kind = IRL_SPILL, .slot = iv[v].slot};
     } else {
       if (iv[v].reg < 0)

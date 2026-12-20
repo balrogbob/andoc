@@ -282,6 +282,8 @@ static void print_vreg(IrFunc *f, int v, FILE *out) {
       fprintf(out, "{r%d}", l->reg);
     else if (l->kind == IRL_SPILL)
       fprintf(out, "{s%d}", l->slot);
+    else if (l->kind == IRL_REMAT)
+      fprintf(out, "{=}");
   }
 }
 

@@ -284,7 +284,10 @@ struct IrBlock {
 };
 
 // Physical location of a vreg after register allocation.
-typedef enum { IRL_NONE, IRL_REG, IRL_SPILL } IrLocKind;
+// IRL_REMAT: the vreg has one definition, an IR_CONST or an IR_ADDR of a
+// symbol or frame slot, and no storage; the emitter recomputes the value at
+// each use (and emits nothing for the definition). See ir_regalloc.c.
+typedef enum { IRL_NONE, IRL_REG, IRL_SPILL, IRL_REMAT } IrLocKind;
 
 typedef struct {
   IrLocKind kind;
@@ -414,6 +417,13 @@ typedef struct {
   const int *fp_regs;   int n_fp_regs;
   // For each allocatable register: preserved across calls?
   bool (*callee_saved)(int reg, bool is_fp);
+  // Rematerialization (both NULL: never). remat_def: may the value defined
+  // by this IR_CONST / IR_ADDR be recomputed at its uses? remat_use: may the
+  // vreg operand at `use` (a pointer into `in`, as ir_inst_uses gives it)
+  // be read as a recomputed value? A vreg is rematerializable only when it
+  // has one definition that remat_def accepts and every use is accepted.
+  bool (*remat_def)(const IrInst *def);
+  bool (*remat_use)(const IrInst *in, const int *use);
 } IrTarget;
 
 // ir_regalloc.c. Assigns IrVreg.loc for every vreg that is used. A vreg
