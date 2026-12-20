@@ -4356,6 +4356,103 @@ static void opt_resize(Opt *o) {
   memset(o->uses + old + 1, 0, sizeof(int) * (nv - old));
 }
 
+// --- Truncated and-with-constant (and_trunc_fold) ---------------------------
+// Block-local records, as in DefRec: a record is trusted while the serials it
+// stored still match (wser of each vreg; a definition takes a new serial) and
+// it belongs to the current block (ep).
+//   AndRec[t]:   t = and.i64 src, imm (src and t unchanged since, see ser_*)
+//   TruncRec[u]: u = trunc.i32 t, made while t's AndRec was valid
+typedef struct { int src; int64_t imm; int ser_src, ser_dst, ep; } AndRec;
+typedef struct { int src; int ser_src, ser_dst, ep; } TruncRec;
+
+// t = and.i64 x, c1; u = trunc.i32 t; v = and.i32 u, c2 becomes
+//   w = trunc.i32 x; v = and.i32 w, c1 & c2   (in front of v, w a new vreg)
+// The low 32 bits of x & c1 are low32(x) & low32(c1), so v's value is the
+// same. x and t must be unchanged from t's definition to v (the serials), and
+// u from its trunc to v. The old chain is left for DCE. Returns the number
+// of folds; creates vregs, so the optimizer's arrays must be resized after.
+static int and_trunc_fold(IrFunc *f) {
+  int nv = f->nvregs;
+  int *wser = calloc(nv + 1, sizeof(int));
+  AndRec *ar = calloc(nv + 1, sizeof(AndRec));
+  TruncRec *tr = calloc(nv + 1, sizeof(TruncRec));
+  int tick = 0, ep = 0, folds = 0;
+  for (int bi = 0; bi < f->nblocks; bi++) {
+    IrBlock *b = f->blocks[bi];
+    ep++;
+    int n = b->ninsts;
+    IrInst *ni = calloc(2 * n + 1, sizeof(IrInst));
+    int m = 0;
+    bool changed = false;
+    for (int k = 0; k < n; k++) {
+      IrInst *in = &b->insts[k];
+      IrInst pre;
+      bool has_pre = false;
+      if (in->op == IR_AND && in->type == IRT_I32 && in->has_dst && in->a.kind == IRO_VREG &&
+          in->b.kind == IRO_IMM) {
+        int u = in->a.vreg;
+        TruncRec *t = &tr[u];
+        if (t->ep == ep && wser[u] == t->ser_dst) {
+          AndRec *a = &ar[t->src];
+          if (a->ep == ep && wser[t->src] == t->ser_src && wser[t->src] == a->ser_dst &&
+              wser[a->src] == a->ser_src) {
+            int64_t mk = canon(IRT_I32, uwide(IRT_I32, a->imm) & uwide(IRT_I32, in->b.imm));
+            int w = ir_new_vreg(f, IRT_I32, NULL);
+            memset(&pre, 0, sizeof pre);
+            pre.op = IR_TRUNC;
+            pre.type = IRT_I32;
+            pre.from_type = IRT_I64;
+            pre.has_dst = true;
+            pre.dst = w;
+            pre.a = ir_vreg_op(f, a->src);
+            pre.b = no_operand();
+            has_pre = true;
+            changed = true;
+            in->a = ir_vreg_op(f, w);
+            in->b = ir_imm_op(mk, IRT_I32);
+            folds++;
+          }
+        }
+      }
+      if (has_pre)
+        ni[m++] = pre;
+      if (in->has_dst) {
+        int d = in->dst;
+        bool isand = in->op == IR_AND && in->type == IRT_I64 && in->a.kind == IRO_VREG &&
+                     in->b.kind == IRO_IMM;
+        bool istr = in->op == IR_TRUNC && in->type == IRT_I32 && in->a.kind == IRO_VREG;
+        int sx = isand ? in->a.vreg : -1;
+        int ser_sx = isand ? wser[sx] : 0;
+        int tsrc = istr ? in->a.vreg : -1;
+        bool trec = istr && ar[tsrc].ep == ep && wser[tsrc] == ar[tsrc].ser_dst &&
+                    wser[ar[tsrc].src] == ar[tsrc].ser_src;
+        int ser_t = istr ? wser[tsrc] : 0;
+        wser[d] = ++tick;
+        ar[d].ep = 0;
+        tr[d].ep = 0;
+        if (isand)
+          ar[d] = (AndRec){.src = sx, .imm = in->b.imm, .ser_src = ser_sx, .ser_dst = wser[d], .ep = ep};
+        if (trec) {
+          tr[d] = (TruncRec){.src = tsrc, .ser_src = ser_t, .ser_dst = wser[d], .ep = ep};
+        }
+      }
+      ni[m++] = *in;
+    }
+    if (changed) {
+      free(b->insts);
+      b->insts = ni;
+      b->ninsts = m;
+      b->cap = 2 * n + 1;
+    } else {
+      free(ni);
+    }
+  }
+  free(wser);
+  free(ar);
+  free(tr);
+  return folds;
+}
+
 void ir_optimize(IrFunc *f, int level) {
   if (level < 1 || f->nblocks == 0)
     return;
@@ -4414,6 +4511,8 @@ static void opt_rounds(IrFunc *f) {
     o->changes = 0;
     opt_resize(o);
     ir_remove_unreachable(f);   // also computes predecessors
+    o->changes += and_trunc_fold(f);
+    opt_resize(o);
     count_uses(o);
     forward_defs(o);
     collect_facts(o);

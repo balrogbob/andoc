@@ -2679,7 +2679,97 @@ int main(void) {
 }
 EOF_OPT
 
-progs="s1 s2 s3 s4 s5 s6 s7 s8 s9 s10 s11 s12 s13 s14 s15 s20 s21 s30 s40 s41 s42 s50 s51 s52 s53 s60 s80 s81 s82 s83 s70 s71 s72"
+# s73: and of a 64-bit value, truncation to i32, then a 32-bit and (and_trunc_fold
+# in ir_opt.c): masks with high bits, a zero low mask, a sign-bit mask, multi-def
+# operands and redefinitions between the ands and the trunc (no fold), and a
+# self-redefinition. The asm check below confirms t1 is one test of x's low byte.
+cat > "$dir/s73.c" <<'EOF_OPT'
+#include <stdio.h>
+#include <stdint.h>
+
+/* s73: t = x & c1 (i64), u = (int)t, v = u & c2 (i32), then a branch on v.
+ * Folded to one test of x's low bits. Covers a 64-bit mask with high bits,
+ * a mask whose low 32 bits are zero (the result is constant 0), masks that
+ * keep sign bits, and cases where x or t is redefined between the and and
+ * the trunc or the second and (must not fold), and a self-redefinition. */
+__attribute__((noinline)) static int t1(int64_t x, int y) {
+  int64_t t = x & 0x7ffffff3LL;
+  int u = (int)t;
+  int v = u & 1;
+  return v ? y + 1 : y;
+}
+__attribute__((noinline)) static int t2(int64_t x, int y) {
+  int64_t t = x & 0xf00000000LL;   /* low 32 bits of the mask are 0 */
+  int v = (int)t & 0x7fffffff;
+  return v ? y + 1 : y;
+}
+__attribute__((noinline)) static int t3(int64_t x, int y) {
+  int64_t t = x & -8LL;
+  int v = (int)t & 0x80000006;     /* sign bit in the 32-bit mask */
+  if (v != 0) return y - 1;
+  return y;
+}
+__attribute__((noinline)) static int t4(int64_t x, int y) {
+  int64_t t = x & 0x1ffffffffLL;
+  int u = (int)t;
+  x = x * 3 + 7;                   /* x redefined between t and the trunc use */
+  int v = u & 4;
+  return v ? y + 5 : y + (int)x;
+}
+__attribute__((noinline)) static int t5(int64_t x, int y) {
+  int64_t t = x & 0x6;
+  int u = (int)t;
+  t = t + 9;                       /* t redefined after the trunc */
+  int v = u & 2;
+  return v ? y + (int)t : y;
+}
+__attribute__((noinline)) static int t6(int64_t x, int y) {
+  int64_t t = x & 0x3;
+  int u = (int)t;
+  int v = u & 1;
+  y = y * 2;                       /* unrelated redefinition, must still fold */
+  return v ? y + 1 : y;
+}
+__attribute__((noinline)) static int t7(int64_t x, int n) {
+  int acc = 0;
+  for (int i = 0; i < n; i++) {
+    int64_t t = x & 0x5;           /* multi-def: x changes around the loop */
+    int u = (int)t;
+    int v = u & 1;
+    x = x + 3;
+    if (v) acc += i;
+    else acc -= 1;
+  }
+  return acc;
+}
+__attribute__((noinline)) static int t8(int64_t x) {
+  int64_t t = x & 0xff;
+  t = t & 0x0f;                    /* self-redefinition: no stale record */
+  int u = (int)t;
+  int v = u & 8;
+  return v != 0;
+}
+__attribute__((noinline)) static int t9(int64_t x, int y) {
+  int64_t t = x & 0x10;
+  int u = (int)t;
+  int v = u & 0x10;
+  int w = u & 0x20;                /* u also used elsewhere */
+  return v ? y + w : y;
+}
+
+int main(void) {
+  int64_t xs[] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 0x1000000003LL, -1, -8, 0x1ffffffffLL, 0xf00000000LL,
+                  0x123456789abcdefLL, (int64_t)0x8000000000000000ULL};
+  for (unsigned i = 0; i < sizeof xs / sizeof xs[0]; i++) {
+    int64_t x = xs[i];
+    printf("%d %d %d %d %d %d %d %d %d\n", t1(x, 10), t2(x, 10), t3(x, 10), t4(x, 10), t5(x, 10),
+           t6(x, 10), t7(x, (int)(i % 7)), t8(x), t9(x, 10));
+  }
+  return 0;
+}
+EOF_OPT
+
+progs="s1 s2 s3 s4 s5 s6 s7 s8 s9 s10 s11 s12 s13 s14 s15 s20 s21 s30 s40 s41 s42 s50 s51 s52 s53 s60 s80 s81 s82 s83 s70 s71 s72 s73"
 fail=0
 run_arch() {
     local tag=$1 tgt=$2 cc=$3 run=$4
@@ -2749,7 +2839,7 @@ fi
 # s70..s72 against gcc (the -O0 and -O2 outputs are also compared in run_arch).
 # Then the x86_64 asm check: the and-then-branch functions use test and no and.
 if [ "$arch" = all ] || [ "$arch" = x86_64 ]; then
-    for p in s70 s71 s72; do
+    for p in s70 s71 s72 s73; do
         if command -v gcc >/dev/null; then
             if gcc -w -fwrapv -o "$dir/$p.gcc" "$dir/$p.c" -lm && "$dir/$p.gcc" > "$dir/$p.gcc.out" &&
                cmp -s "$dir/$p.gcc.out" "$dir/$p.x86_64.O2.out" && cmp -s "$dir/$p.gcc.out" "$dir/$p.x86_64.O0.out"; then
@@ -2999,6 +3089,23 @@ EOF_OPT
         echo "ok   s50 shared object"
     else
         echo "FAIL s50 shared object"; cat "$dir/err"; fail=1
+    fi
+fi
+
+# s73 t1 asm: the and of a 64-bit mask, the trunc and the 32-bit and collapse
+# into test $0x1 on x's low byte (no and instruction in the function).
+if [ "$arch" = all ] || [ "$arch" = x86_64 ]; then
+    if command -v objdump >/dev/null; then
+        if ! "$ANDOC" -O2 -c -o "$dir/s73.dis.o" "$dir/s73.c" 2> "$dir/err"; then
+            echo "FAIL x86_64 s73 asm: andoc -O2 failed"; cat "$dir/err"; fail=1
+        else
+            body=$(objdump -d --no-show-raw-insn "$dir/s73.dis.o" | awk '$2=="<t1>:"{f=1;next} /^$/{f=0} f')
+            if echo "$body" | grep -q 'test *\$0x1,%r[0-9a-z]*b' && ! echo "$body" | grep -qw 'and'; then
+                echo "ok   x86_64 s73 asm: t1 is one test of the low byte"
+            else
+                echo "FAIL x86_64 s73 asm: t1"; echo "$body"; fail=1
+            fi
+        fi
     fi
 fi
 
