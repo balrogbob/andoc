@@ -105,7 +105,7 @@ __ANDOC_STDBIT_DEFINE(us, unsigned short, 16, unsigned int,
                       __andoc_stdbit_clz32, __andoc_stdbit_ctz32, __andoc_stdbit_pop32)
 __ANDOC_STDBIT_DEFINE(ui, unsigned int, 32, unsigned int,
                       __andoc_stdbit_clz32, __andoc_stdbit_ctz32, __andoc_stdbit_pop32)
-__ANDOC_STDBIT_DEFINE(ul, unsigned long, 64, unsigned long long,
+__ANDOC_STDBIT_DEFINE(ul, unsigned long, (__SIZEOF_LONG__ * 8), unsigned long long,
                       __andoc_stdbit_clz64, __andoc_stdbit_ctz64, __andoc_stdbit_pop64)
 __ANDOC_STDBIT_DEFINE(ull, unsigned long long, 64, unsigned long long,
                       __andoc_stdbit_clz64, __andoc_stdbit_ctz64, __andoc_stdbit_pop64)
