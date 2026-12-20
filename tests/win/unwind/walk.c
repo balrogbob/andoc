@@ -104,9 +104,15 @@ __attribute__((noinline)) int walker(int x) {
   int n = RtlCaptureStackBackTrace(0, 32, bt, 0);
   CHECK(n >= NEXPECT, "RtlCaptureStackBackTrace: %d frames, expected at least %d", n, NEXPECT);
   // Frame 0 is inside walker (after the call above); the callers' return
-  // addresses must be the ones the manual walk found.
-  for (int i = 1; i < NEXPECT && i < n; i++)
-    CHECK(bt[i] == walk_rips[i], "backtrace frame %d: %p, walk found %p", i, bt[i], walk_rips[i]);
+  // addresses must be the ones the manual walk found. Under x64 emulation on
+  // Windows on Arm, RtlCaptureStackBackTrace reports extra frames first (its
+  // own or a thunk's), so line the two lists up on walker's caller first.
+  int s = 0;
+  while (s < 3 && 1 + s < n && bt[1 + s] != walk_rips[1])
+    s++;
+  CHECK(s < 3, "backtrace: walker's caller %p not among the first frames", walk_rips[1]);
+  for (int i = 1; i < NEXPECT && i + s < n; i++)
+    CHECK(bt[i + s] == walk_rips[i], "backtrace frame %d: %p, walk found %p", i, bt[i + s], walk_rips[i]);
   return x + 1;
 }
 
