@@ -29,6 +29,12 @@
 
 #define _POSIX_C_SOURCE 200809L
 #define _DEFAULT_SOURCE
+#ifdef __APPLE__
+#define _DARWIN_C_SOURCE   // _POSIX_C_SOURCE alone hides parts of the macOS headers
+#endif
+#ifdef _WIN32
+#define __USE_MINGW_ANSI_STDIO 1   // C99 printf formats (%zu, %lld)
+#endif
 #include <assert.h>
 #include <ctype.h>
 #include <errno.h>
@@ -45,6 +51,25 @@
 #include <sys/types.h>
 #include <time.h>
 #include <unistd.h>
+
+// Host portability. The compiler builds on Linux, Android, macOS and Windows
+// (mingw-w64); what differs is kept to this block, util.c and main.c.
+#ifdef _WIN32
+#include <direct.h>
+#include <fcntl.h>
+#include <io.h>
+#define realpath(p, r) _fullpath((r), (p), 4096)
+#endif
+// printf-style checking: mingw's plain `printf` archetype is the Microsoft
+// one, but __USE_MINGW_ANSI_STDIO makes the formats the C99 ones.
+#ifdef __MINGW32__
+#define ANDOC_PRINTF gnu_printf
+#else
+#define ANDOC_PRINTF printf
+#endif
+#ifndef O_BINARY
+#define O_BINARY 0
+#endif
 
 #define ANDOC_VERSION "0.1.0"
 
@@ -75,7 +100,7 @@ typedef struct {
 } StringArray;
 
 void strarray_push(StringArray *arr, char *s);
-char *format(char *fmt, ...) __attribute__((format(printf, 1, 2)));
+char *format(char *fmt, ...) __attribute__((format(ANDOC_PRINTF, 1, 2)));
 char *xstrndup(const char *s, size_t n);
 void *xcalloc(size_t n, size_t size);   // aborts on out-of-memory
 bool startswith(const char *p, const char *q);
@@ -83,6 +108,8 @@ bool endswith(const char *p, const char *q);
 uint64_t align_to(uint64_t n, uint64_t align);   // align must be a power of 2 (or 0/1)
 char *read_file_contents(char *path, size_t *len); // NULL if unreadable; "-" = stdin
 bool file_exists(char *path);
+bool glob_match(const char *pat, const char *s);
+int replace_file(const char *tmp, const char *path);
 
 // Growable byte buffer used for section contents and output files.
 typedef struct {
@@ -127,10 +154,10 @@ bool hashmap_slot_used(HashMap *map, int i);
 
 // Diagnostics. error* print "file:line:col: error: msg", the source line and
 // a caret, then exit(1). warn_tok prints a warning and continues.
-noreturn void error(char *fmt, ...) __attribute__((format(printf, 1, 2)));
-noreturn void error_at(char *loc, char *fmt, ...) __attribute__((format(printf, 2, 3)));
-noreturn void error_tok(Token *tok, char *fmt, ...) __attribute__((format(printf, 2, 3)));
-void warn_tok(Token *tok, char *fmt, ...) __attribute__((format(printf, 2, 3)));
+noreturn void error(char *fmt, ...) __attribute__((format(ANDOC_PRINTF, 1, 2)));
+noreturn void error_at(char *loc, char *fmt, ...) __attribute__((format(ANDOC_PRINTF, 2, 3)));
+noreturn void error_tok(Token *tok, char *fmt, ...) __attribute__((format(ANDOC_PRINTF, 2, 3)));
+void warn_tok(Token *tok, char *fmt, ...) __attribute__((format(ANDOC_PRINTF, 2, 3)));
 extern bool opt_quiet_warnings;   // -w
 
 //

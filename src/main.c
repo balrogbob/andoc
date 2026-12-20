@@ -8,7 +8,18 @@
 #include "andoc.h"
 #include <fcntl.h>
 #include <limits.h>
+#ifdef _WIN32
+#include <process.h>
+// From kernel32 (declared here rather than through <windows.h>, whose macros
+// would collide with the compiler's own names).
+__declspec(dllimport) unsigned long __stdcall GetModuleFileNameA(void *module, char *buf,
+                                                                 unsigned long size);
+#else
 #include <sys/wait.h>
+#endif
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#endif
 
 #ifndef PATH_MAX
 #define PATH_MAX 4096
@@ -91,13 +102,24 @@ static noreturn void drv_error(char *fmt, ...) {
 // Small path and string helpers
 //
 
-static char *basename_of(char *p) {
+// The last path separator in p ('/', and on Windows also '\\'), or NULL.
+static char *last_sep(char *p) {
   char *s = strrchr(p, '/');
+#ifdef _WIN32
+  char *b = strrchr(p, '\\');
+  if (b && (!s || b > s))
+    s = b;
+#endif
+  return s;
+}
+
+static char *basename_of(char *p) {
+  char *s = last_sep(p);
   return s ? s + 1 : p;
 }
 
 static char *dirname_of(char *p) {
-  char *s = strrchr(p, '/');
+  char *s = last_sep(p);
   if (!s)
     return ".";
   if (s == p)
@@ -165,16 +187,36 @@ static void add_macro_op(MacroOpKind kind, char *name, char *value) {
 // Target, resource directory and sysroot
 //
 
+// The running executable's path (resolved), or false if the host cannot say.
+static bool self_exe_path(char *exe, size_t size) {
+#if defined(_WIN32)
+  unsigned long n = GetModuleFileNameA(NULL, exe, (unsigned long)size);
+  return n > 0 && n < size;
+#elif defined(__APPLE__)
+  char raw[PATH_MAX];
+  uint32_t n = sizeof(raw);
+  if (_NSGetExecutablePath(raw, &n) != 0)
+    return false;
+  char *r = realpath(raw, NULL);
+  snprintf(exe, size, "%s", r ? r : raw);
+  free(r);
+  return true;
+#else
+  ssize_t n = readlink("/proc/self/exe", exe, size - 1);
+  if (n <= 0)
+    return false;
+  exe[n] = '\0';
+  return true;
+#endif
+}
+
 static char *find_resource_dir(void) {
   char *env = getenv("ANDOC_RESOURCE_DIR");
   if (env && *env)
     return env;
 
   char exe[PATH_MAX];
-  ssize_t n = readlink("/proc/self/exe", exe, sizeof(exe) - 1);
-  if (n > 0)
-    exe[n] = '\0';
-  else
+  if (!self_exe_path(exe, sizeof(exe)))
     snprintf(exe, sizeof(exe), "%s", prog_path);
 
   char *dir = dirname_of(exe);
@@ -600,12 +642,26 @@ static void cleanup_temps(void) {
 }
 
 static char *make_temp_dir(char *output) {
+#ifdef _WIN32
+  char *base = getenv("TEMP");
+  if (!base || !*base)
+    base = getenv("TMP");
+  if (!base || !*base || access(base, 2) != 0)
+    base = dirname_of(output ? output : "a.out");
+  char *dir = NULL;
+  for (int tries = 0; tries < 100 && !dir; tries++) {
+    char *t = format("%s/andoc-%d-%d-XXXXXX", base, (int)getpid(), tries);
+    if (_mktemp(t) && _mkdir(t) == 0)
+      dir = t;
+  }
+#else
   char *base = getenv("TMPDIR");
   if (!base || !*base)
     base = "/tmp";
   if (access(base, W_OK | X_OK) != 0)
     base = dirname_of(output ? output : "a.out");
   char *dir = mkdtemp(format("%s/andoc-XXXXXX", base));
+#endif
   if (!dir)
     drv_error("cannot create a temporary directory in '%s'", base);
   temp_dir = dir;
@@ -810,8 +866,67 @@ static void compile_now(Job *j) {
   elf_write_object(o, j->out);
 }
 
+#ifdef _WIN32
+// Windows has no fork: the driver runs itself again with the same arguments,
+// and ANDOC_JOB / ANDOC_JOB_OUT tell that child which job to compile and
+// where its output goes (see job_child in the compile loop).
+static int orig_argc;
+static char **orig_argv;
+
+// One argument quoted for the Windows command line (the C runtime's rules:
+// backslashes are literal except before a quote).
+static char *win_quote(char *s) {
+  if (*s && !strpbrk(s, " \t\n\v\""))
+    return s;
+  ByteBuf b = {0};
+  buf_u8(&b, '"');
+  for (char *p = s;; p++) {
+    int nbs = 0;
+    while (*p == '\\') {
+      p++;
+      nbs++;
+    }
+    if (!*p) {
+      for (int i = 0; i < 2 * nbs; i++)
+        buf_u8(&b, '\\');
+      break;
+    }
+    if (*p == '"') {
+      for (int i = 0; i < 2 * nbs + 1; i++)
+        buf_u8(&b, '\\');
+    } else {
+      for (int i = 0; i < nbs; i++)
+        buf_u8(&b, '\\');
+    }
+    buf_u8(&b, (uint8_t)*p);
+  }
+  buf_u8(&b, '"');
+  buf_u8(&b, 0);
+  return (char *)b.data;
+}
+
+static void compile_job(Job *j, int index) {
+  fflush(NULL);
+  char exe[PATH_MAX];
+  if (!self_exe_path(exe, sizeof(exe)))
+    snprintf(exe, sizeof(exe), "%s", prog_path);
+  char **av = xcalloc(orig_argc + 1, sizeof(char *));
+  for (int i = 0; i < orig_argc; i++)
+    av[i] = win_quote(orig_argv[i]);
+  _putenv(format("ANDOC_JOB=%d", index));
+  _putenv(format("ANDOC_JOB_OUT=%s", j->out ? j->out : ""));
+  intptr_t rc = _spawnv(_P_WAIT, exe, (const char *const *)av);
+  _putenv("ANDOC_JOB=");
+  _putenv("ANDOC_JOB_OUT=");
+  if (rc == -1)
+    drv_error("cannot run '%s' to compile '%s': %s", exe, j->src, strerror(errno));
+  if (rc != 0)
+    exit(1);
+}
+#else
 // Compile one job in a child process; exit(1) if it fails.
-static void compile_job(Job *j) {
+static void compile_job(Job *j, int index) {
+  (void)index;
   fflush(NULL);
   pid_t pid = fork();
   if (pid < 0)
@@ -830,6 +945,7 @@ static void compile_job(Job *j) {
   if (!WIFEXITED(status) || WEXITSTATUS(status) != 0)
     exit(1);
 }
+#endif
 
 //
 // The language standard for -x and input files
@@ -1157,8 +1273,12 @@ static int cc_main(StringArray *raw) {
   if (opt_verbose)
     print_verbose();
 
+  // A re-run of the driver that compiles one job (Windows, see compile_job).
+  char *job_env = getenv("ANDOC_JOB");
+  int job_child = job_env && *job_env ? atoi(job_env) : -1;
+
   char *tmp_dir = NULL;
-  if (link && sources.len > 0 && !opt_dry_run)
+  if (link && sources.len > 0 && !opt_dry_run && job_child < 0)
     tmp_dir = make_temp_dir(opt_output);
 
   char **objs = xcalloc(sources.len + 1, sizeof(char *));
@@ -1170,7 +1290,7 @@ static int cc_main(StringArray *raw) {
     else if (link)
       obj = tmp_dir ? format("%s/%d.o", tmp_dir, i) : format("<tmp>/%d.o", i);  // <tmp>: -### only
     objs[i] = obj;
-    if (link && !opt_dry_run)
+    if (link && !opt_dry_run && job_child < 0)
       strarray_push(&temp_files, obj);
   }
 
@@ -1197,7 +1317,16 @@ static int cc_main(StringArray *raw) {
               opt_syntax ? " -fsyntax-only" : "", src, j.out ? " -o " : "", j.out ? j.out : "");
       continue;
     }
-    compile_job(&j);
+    if (job_child >= 0) {
+      if (i != job_child)
+        continue;
+      char *out = getenv("ANDOC_JOB_OUT");
+      j.out = out && *out ? out : NULL;
+      compile_now(&j);
+      fflush(NULL);
+      return 0;
+    }
+    compile_job(&j, i);
   }
 
   if (!link)
@@ -1404,7 +1533,17 @@ static int ranlib_main(StringArray *args) {
 int main(int argc, char **argv) {
   owner_pid = getpid();
   prog_path = argv[0];
+#ifdef _WIN32
+  orig_argc = argc;
+  orig_argv = argv;
+#endif
   char *base = basename_of(argv[0]);
+#ifdef _WIN32
+  // "andoc.exe", "ld.exe": the personality is the name without the suffix.
+  size_t blen = strlen(base);
+  if (blen > 4 && !strcasecmp(base + blen - 4, ".exe"))
+    base = xstrndup(base, blen - 4);
+#endif
 
   StringArray args = {0};
   for (int i = 1; i < argc; i++)

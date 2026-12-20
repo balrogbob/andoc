@@ -169,7 +169,7 @@ static void write_output(ByteBuf *out, char *path) {
     return;
   }
   char *tmp = format("%s.tmp%d", path, (int)getpid());
-  int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+  int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_BINARY, 0666);
   if (fd < 0)
     error("cannot open '%s': %s", tmp, strerror(errno));
   size_t done = 0;
@@ -186,7 +186,7 @@ static void write_output(ByteBuf *out, char *path) {
     unlink(tmp);
     error("cannot write '%s'", tmp);
   }
-  if (rename(tmp, path) != 0) {
+  if (replace_file(tmp, path) != 0) {
     unlink(tmp);
     error("cannot rename '%s' to '%s': %s", tmp, path, strerror(errno));
   }

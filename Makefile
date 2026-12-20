@@ -1,4 +1,5 @@
 CC ?= cc
+AR ?= ar
 CFLAGS ?= -std=c11 -g -O1 -Wall -Wno-switch -fno-common
 CFLAGS += -Isrc
 
@@ -14,7 +15,7 @@ src/parse.o: src/softfp128.h
 
 # Library of all modules except the driver, for unit tests.
 libandoc.a: $(LIB_OBJS)
-	rm -f $@ && ar rcs $@ $^
+	rm -f $@ && $(AR) rcs $@ $^
 
 # Soft-float runtime (binary128 helpers for aarch64 long double), compiled by
 # andoc itself. One archive per arch under lib/, which the driver links.
@@ -29,7 +30,7 @@ rt: andoc
 	    ANDOC_RESOURCE_DIR=$(CURDIR) ./andoc --target=$$triple -O1 -fPIC -c $$f \
 	      -o lib/$$arch/rt-obj/$$(basename $$f .c).o || exit 1; \
 	  done; \
-	  ar rcs lib/$$arch/libandoc_rt.a lib/$$arch/rt-obj/*.o || exit 1; \
+	  $(AR) rcs lib/$$arch/libandoc_rt.a lib/$$arch/rt-obj/*.o || exit 1; \
 	done
 
 test-rt: rt

@@ -1025,7 +1025,7 @@ static Token *expand_dynamic(Macro *m, Token *tok) {
   case DYN_TIMESTAMP: {
     time_t now;
     struct tm *tm;
-    char buf[64];
+    char buf[128];
     // SOURCE_DATE_EPOCH (reproducible builds) overrides the clock; for
     // __TIMESTAMP__ the fallback is the modification time of the file.
     char *epoch = getenv("SOURCE_DATE_EPOCH");
@@ -1038,12 +1038,18 @@ static Token *expand_dynamic(Macro *m, Token *tok) {
       now = time(NULL);
     }
     tm = gmtime(&now);
+    // The day is formatted by hand: not every host's strftime has %e.
+    char wday[16], mon[16], hms[16];
+    strftime(wday, sizeof(wday), "%a", tm);
+    strftime(mon, sizeof(mon), "%b", tm);
+    strftime(hms, sizeof(hms), "%H:%M:%S", tm);
     if (m->dyn == DYN_DATE)
-      strftime(buf, sizeof(buf), "\"%b %e %Y\"", tm);
+      snprintf(buf, sizeof(buf), "\"%s %2d %d\"", mon, tm->tm_mday, tm->tm_year + 1900);
     else if (m->dyn == DYN_TIME)
-      strftime(buf, sizeof(buf), "\"%H:%M:%S\"", tm);
+      snprintf(buf, sizeof(buf), "\"%s\"", hms);
     else
-      strftime(buf, sizeof(buf), "\"%a %b %e %H:%M:%S %Y\"", tm);
+      snprintf(buf, sizeof(buf), "\"%s %s %2d %s %d\"", wday, mon, tm->tm_mday, hms,
+               tm->tm_year + 1900);
     text = format("%s", buf);
     break;
   }

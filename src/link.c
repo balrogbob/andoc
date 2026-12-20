@@ -4,7 +4,6 @@
 // Part 1 of 3: constants, global state, input loading, archives and linker
 // scripts. Symbol resolution, layout and output follow in this file.
 #include "andoc.h"
-#include <fnmatch.h>
 #include <sys/stat.h>
 
 // ---------------------------------------------------------------------------
@@ -786,10 +785,10 @@ static int vs_lookup(char *name) {
     if (!vs_rules[i].wild && !strcmp(vs_rules[i].pat, name))
       return vs_rules[i].global;
   for (int i = 0; i < nvs_rules; i++)
-    if (vs_rules[i].wild && vs_rules[i].global && !fnmatch(vs_rules[i].pat, name, 0))
+    if (vs_rules[i].wild && vs_rules[i].global && glob_match(vs_rules[i].pat, name))
       return 1;
   for (int i = 0; i < nvs_rules; i++)
-    if (vs_rules[i].wild && !vs_rules[i].global && !fnmatch(vs_rules[i].pat, name, 0))
+    if (vs_rules[i].wild && !vs_rules[i].global && glob_match(vs_rules[i].pat, name))
       return 0;
   return -1;
 }
@@ -2629,7 +2628,7 @@ static void write_output(void) {
   }
   fclose(fp);
   chmod(tmp, 0755);
-  if (rename(tmp, opts->output)) {
+  if (replace_file(tmp, opts->output)) {
     unlink(tmp);
     error("cannot rename output to %s", opts->output);
   }
