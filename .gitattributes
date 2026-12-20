@@ -1,0 +1,3 @@
+# Import lists ship in andoc packages and must be byte-identical on every
+# build host, including Windows checkouts with core.autocrlf.
+*.def text eol=lf
