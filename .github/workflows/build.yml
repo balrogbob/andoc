@@ -93,8 +93,9 @@ jobs:
         # itself; windows-11-arm runs them under x64 emulation.
         if: startsWith(matrix.name, 'windows')
         run: |
-          ./andoc --target=x86_64-windows -O2 tests/host/calc.c tests/host/main.c -o smoke/calc.exe
-          ./smoke/calc.exe && echo "calc.exe: ok"
+          mkdir -p tests/out
+          ./andoc --target=x86_64-windows -O2 tests/host/calc.c tests/host/main.c -o tests/out/calc.exe
+          ./tests/out/calc.exe && echo "calc.exe: ok"
           RUN= sh tests/win/native_check.sh
 
       - name: Package
@@ -159,6 +160,15 @@ jobs:
             done
             if ! diff -r art/andoc-linux-x86_64/lib/x86_64-windows $p/lib/x86_64-windows > /dev/null; then
               echo "DIFFERENT Windows runtime: ${p#art/andoc-}"; fail=1
+              diff -rq art/andoc-linux-x86_64/lib/x86_64-windows $p/lib/x86_64-windows || true
+              for lib in art/andoc-linux-x86_64 $p; do
+                echo "  members of $lib:"; ar t $lib/lib/x86_64-windows/libandoc_rt.a | tr '\n' ' '; echo
+              done
+              # Which members differ (extracted into scratch directories).
+              rm -rf xa xb && mkdir xa xb
+              (cd xa && ar x ../art/andoc-linux-x86_64/lib/x86_64-windows/libandoc_rt.a)
+              (cd xb && ar x ../$p/lib/x86_64-windows/libandoc_rt.a)
+              for o in xa/*.o; do cmp -s $o xb/${o#xa/} || echo "  member differs: ${o#xa/}"; done
             fi
           done
           exit $fail

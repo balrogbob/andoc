@@ -40,7 +40,8 @@ rt-windows: andoc
 	    ANDOC_RESOURCE_DIR=$(CURDIR) ./andoc --target=x86_64-windows -O2 -c $$f \
 	      -o $(WIN_RT_DIR)/rt-obj/$$(basename $$f .c).o || exit 1; \
 	  done; \
-	  $(AR) rcs $(WIN_RT_DIR)/libandoc_rt.a $(WIN_RT_DIR)/rt-obj/*.o || exit 1; \
+	  objs=$$(LC_ALL=C; export LC_ALL; for o in $(WIN_RT_DIR)/rt-obj/*.o; do echo $$o; done | LC_ALL=C sort); \
+	  $(AR) rcs $(WIN_RT_DIR)/libandoc_rt.a $$objs || exit 1; \
 	fi
 
 rt: andoc rt-windows
