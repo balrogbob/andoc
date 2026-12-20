@@ -66,6 +66,16 @@ the distribution of modified versions.
 3.4 Nothing in this License restricts the license of the source code you
     compile with AndoC.
 
+3.5 Andopy and Truvoxel exemption. The credit condition in Section 3.2
+    does not apply to Compiled Output produced through Andopy
+    (https://github.com/balrogbob/Andopy) or Truvoxel, or through any
+    derivative work of either. For example, users of Andopy may
+    distribute Python wheels that Andopy built with AndoC without the
+    words "Compiled with AndoC". This License does not otherwise change
+    the terms under which Andopy, Truvoxel, or their derivative works may
+    be used or distributed, including their inclusion of unmodified AndoC
+    under Section 5.
+
 
 4. Royalty-Free License Option
 
