@@ -44,10 +44,17 @@ test-c: andoc
 
 test: test-unit test-c
 
-.PHONY: test test-unit test-c test-rt rt clean
+# Host tools (built with the host compiler, not andoc).
+tools: tools/dllexports
+
+tools/dllexports: tools/dllexports.c
+	$(CC) -O1 -Wall -o $@ $<
+
+test-win: andoc rt
+	./tests/win/link_check.sh
 
 clean:
-	rm -f andoc libandoc.a src/*.o
+	rm -f andoc libandoc.a src/*.o tools/dllexports
 	rm -rf tests/out
 
-.PHONY: test test-unit test-c test-rt rt clean
+.PHONY: test test-unit test-c test-rt test-win rt tools clean

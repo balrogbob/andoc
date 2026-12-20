@@ -7,7 +7,7 @@ W=${W:-/tmp/claude-0/s/278981791589/scratchpad/linktest}
 mkdir -p "$W"
 cd "$ROOT/tests/link"
 cc -std=c11 -Wall -Wno-switch -I"$ROOT/src" -o "$W/ldtest" ldtest.c stubs.c \
-  "$ROOT/src/link.c" "$ROOT/src/elf_read.c" "$ROOT/src/elf_write.c" \
+  "$ROOT/src/link.c" "$ROOT/src/pe_write.c" "$ROOT/src/elf_read.c" "$ROOT/src/elf_write.c" \
   "$ROOT/src/util.c" "$ROOT/src/obj.c" "$ROOT/src/target.c"
 LD="$W/ldtest"
 fail=0

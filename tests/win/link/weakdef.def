@@ -1,0 +1,5 @@
+LIBRARY weakdef.dll
+EXPORTS
+    plain_a
+    renamed_b=plain_b
+    data_var DATA

@@ -149,8 +149,17 @@ static char *arch_name(void) {
   return target.arch == ARCH_ARM64 ? "aarch64" : "x86_64";
 }
 
+// Directory below lib/ that holds the runtime for the target.
+static char *rt_subdir(void) {
+  if (target.os == OS_WINDOWS)
+    return target.posix ? "x86_64-windows-posix" : "x86_64-windows";
+  return arch_name();
+}
+
 // "aarch64-linux-android" / "x86_64-linux-gnu" (no API level).
 static char *arch_triple(void) {
+  if (target.os == OS_WINDOWS)
+    return target.triple;
   return format("%s-linux-%s", arch_name(), target.os == OS_ANDROID ? "android" : "gnu");
 }
 
@@ -248,7 +257,9 @@ static void resolve_sysroot(void) {
   Target host;
   target_set_host_default(&host);
   char *env = getenv("ANDOC_SYSROOT");
-  if (sysroot_opt)
+  if (target.os == OS_WINDOWS)
+    sysroot = NULL;
+  else if (sysroot_opt)
     sysroot = sysroot_opt;
   else if (env && *env)
     sysroot = env;
@@ -311,6 +322,8 @@ static void setup_include_paths(void) {
     strarray_push(&system_include_paths, opt_isystem.data[i]);
   if (!opt_nostdinc) {
     strarray_push(&system_include_paths, path_join(andoc_resource_dir, "include"));
+    if (target.os == OS_WINDOWS)
+      strarray_push(&system_include_paths, path_join(andoc_resource_dir, "include/windows"));
     sysroot_include_dirs(&system_include_paths);
   }
   for (int i = 0; i < opt_idirafter.len; i++)
@@ -396,6 +409,17 @@ static char *next_value(StringArray *args, int *i) {
 
 static char *ld_value(StringArray *args, int *i) {
   return next_value(args, i);
+}
+
+// --subsystem windows|console[:MAJOR.MINOR]
+static void ld_subsystem(LinkOptions *lo, char *v) {
+  size_t n = strcspn(v, ":");
+  if (n == 7 && !strncmp(v, "windows", 7))
+    lo->subsystem = 2;
+  else if (n == 7 && !strncmp(v, "console", 7))
+    lo->subsystem = 3;
+  else
+    drv_error("unsupported subsystem '%s' (use windows or console)", v);
 }
 
 // Parse linker options into `lo`. `lenient` (the cc driver's -Wl, and
@@ -502,6 +526,59 @@ static void ld_parse(LinkOptions *lo, StringArray *args, bool lenient) {
       drv_error("--whole-archive is not supported yet");
     } else if (!strcmp(a, "-r") || !strcmp(a, "--relocatable")) {
       drv_error("relocatable output (-r) is not supported");
+    } else if (!strcmp(a, "--subsystem")) {
+      ld_subsystem(lo, ld_value(args, &i));
+    } else if (startswith(a, "--subsystem=")) {
+      ld_subsystem(lo, a + 12);
+    } else if (!strcmp(a, "--export-all-symbols") || !strcmp(a, "--export-all")) {
+      lo->export_all = true;
+    } else if (!strcmp(a, "--no-export-all-symbols")) {
+      lo->export_all = false;
+    } else if (!strcmp(a, "--out-implib") || !strcmp(a, "--output-def")) {
+      lo->out_def = ld_value(args, &i);
+    } else if (startswith(a, "--out-implib=") || startswith(a, "--output-def=")) {
+      lo->out_def = strchr(a, '=') + 1;
+    } else if (!strcmp(a, "--image-base")) {
+      lo->image_base = strtoull(ld_value(args, &i), NULL, 0);
+    } else if (startswith(a, "--image-base=")) {
+      lo->image_base = strtoull(a + 13, NULL, 0);
+    } else if (!strcmp(a, "--stack") || !strcmp(a, "--heap") || startswith(a, "--stack=") ||
+               startswith(a, "--heap=")) {
+      bool stack = a[2] == 's';
+      char *v = strchr(a, '=') ? strchr(a, '=') + 1 : ld_value(args, &i);
+      uint64_t reserve = strtoull(v, NULL, 0), commit = 0;
+      char *comma = strchr(v, ',');
+      if (comma)
+        commit = strtoull(comma + 1, NULL, 0);
+      else if (i + 1 < args->len && isdigit((unsigned char)args->data[i + 1][0]) &&
+               !file_exists(args->data[i + 1]))
+        commit = strtoull(args->data[++i], NULL, 0);  // from -Wl,--stack,RESERVE,COMMIT
+      if (stack) {
+        lo->stack_reserve = reserve;
+        lo->stack_commit = commit;
+      } else {
+        lo->heap_reserve = reserve;
+        lo->heap_commit = commit;
+      }
+    } else if (!strcmp(a, "--disable-dynamicbase")) {
+      lo->no_dynamic_base = true;
+    } else if (!strcmp(a, "--dynamicbase") || !strcmp(a, "--enable-auto-import") ||
+               !strcmp(a, "--disable-auto-import") || !strcmp(a, "--large-address-aware") ||
+               !strcmp(a, "--high-entropy-va") || !strcmp(a, "--nxcompat") ||
+               !strcmp(a, "--enable-auto-image-base") || !strcmp(a, "--no-seh") ||
+               !strcmp(a, "--tsaware") || !strcmp(a, "--enable-stdcall-fixup") ||
+               !strcmp(a, "--disable-stdcall-fixup") || !strcmp(a, "--kill-at") ||
+               !strcmp(a, "--enable-runtime-pseudo-reloc") ||
+               !strcmp(a, "--disable-runtime-pseudo-reloc") ||
+               !strcmp(a, "--disable-high-entropy-va") || !strcmp(a, "--disable-nxcompat") ||
+               !strcmp(a, "--disable-no-seh") || startswith(a, "--major-") ||
+               startswith(a, "--minor-") || startswith(a, "--file-alignment") ||
+               startswith(a, "--section-alignment")) {
+      // Windows linker options with no effect here
+      if ((startswith(a, "--major-") || startswith(a, "--minor-") ||
+           startswith(a, "--file-alignment") || startswith(a, "--section-alignment")) &&
+          !strchr(a, '='))
+        ld_value(args, &i);
     } else if (!strcmp(a, "-v") || !strcmp(a, "--version")) {
       printf("andoc ld (AndoC) %s\n", ANDOC_VERSION);
       exit(0);
@@ -545,6 +622,52 @@ static void check_static(LinkOptions *lo) {
     drv_error("static linking is not supported");
 }
 
+// "foo" becomes "foo.exe" / "foo.dll" when it has no extension, as with
+// mingw gcc; "foo.bar" is kept.
+static char *windows_output_name(char *out, bool dll) {
+  char *slash = strrchr(out, '/');
+  if (strchr(slash ? slash + 1 : out, '.'))
+    return out;
+  return format("%s%s", out, dll ? ".dll" : ".exe");
+}
+
+// The cc driver's link for the Windows targets: no sysroot; start file
+// (crt0.o), runtime archive and the import lists of ucrtbase and kernel32
+// come from lib/x86_64-windows/.
+static int link_cc_windows(LinkOptions *lo, StringArray *resolved) {
+  (void)resolved;
+  bool std_start = !opt_nostdlib && !opt_nostartfiles;
+  bool std_libs = !opt_nostdlib;
+  if (target.posix && std_libs)
+    drv_error("the POSIX runtime (x86_64-windows-posix) is not built yet; "
+              "use -nostdlib to link without it");
+  lo->output = windows_output_name(opt_output ? opt_output : (lo->shared ? "a.dll" : "a.exe"),
+                                   lo->shared);
+  char *rt_dir = path_join(andoc_resource_dir, format("lib/%s", rt_subdir()));
+  if (std_libs)
+    strarray_push(&lo->lib_paths, rt_dir);
+  StringArray inputs = {0};
+  if (std_start) {
+    char *crt0 = path_join(rt_dir, "crt0.o");
+    if (!file_exists(crt0))
+      drv_error("cannot find %s (run 'make rt' to build the Windows runtime)", crt0);
+    strarray_push(&inputs, crt0);
+  }
+  for (int i = 0; i < lo->inputs.len; i++)
+    strarray_push(&inputs, lo->inputs.data[i]);
+  if (std_libs) {
+    char *rt = path_join(rt_dir, "libandoc_rt.a");
+    if (file_exists(rt))
+      strarray_push(&inputs, rt);
+    if (!opt_nodefaultlibs) {
+      strarray_push(&inputs, "-lucrtbase");
+      strarray_push(&inputs, "-lkernel32");
+    }
+  }
+  lo->inputs = inputs;
+  return link_main(lo);
+}
+
 // Link with the cc driver's defaults (crt files, default libraries).
 static int link_cc(StringArray *resolved) {
   LinkOptions lo;
@@ -552,6 +675,8 @@ static int link_cc(StringArray *resolved) {
   lo.output = opt_output ? opt_output : "a.out";
   lo.page_size = 0x10000;
   ld_parse(&lo, resolved, true);
+  if (target.os == OS_WINDOWS)
+    return link_cc_windows(&lo, resolved);   // -static/-pie are no-ops there
   check_static(&lo);
   lo.allow_undefined = lo.shared;
 
@@ -566,7 +691,7 @@ static int link_cc(StringArray *resolved) {
     for (int i = 0; i < sysdirs.len; i++)
       strarray_push(&lo.lib_paths, sysdirs.data[i]);
 
-  char *rt_dir = path_join(andoc_resource_dir, format("lib/%s", arch_name()));
+  char *rt_dir = path_join(andoc_resource_dir, format("lib/%s", rt_subdir()));
   StringArray inputs = {0};
 
   if (std_start) {
@@ -1120,6 +1245,17 @@ static void cc_parse(StringArray *args) {
       add_macro_op(MO_DEFINE, "_REENTRANT", "1");
     }
     else if (!strcmp(a, "-rdynamic")) strarray_push(&link_args, "--export-dynamic");
+    else if (!strcmp(a, "-mwindows")) {
+      strarray_push(&link_args, "--subsystem");
+      strarray_push(&link_args, "windows");
+    }
+    else if (!strcmp(a, "-mconsole")) {
+      strarray_push(&link_args, "--subsystem");
+      strarray_push(&link_args, "console");
+    }
+    else if (!strcmp(a, "-municode") || !strcmp(a, "-mthreads") || !strcmp(a, "-mdll")) {
+      // accepted and ignored
+    }
     else if (!strcmp(a, "-shared") || !strcmp(a, "-pie") || !strcmp(a, "-no-pie") ||
              !strcmp(a, "-static") || !strcmp(a, "-s") || !strcmp(a, "-Bsymbolic")) {
       strarray_push(&link_args, a);
@@ -1213,7 +1349,7 @@ static void print_immediate(void) {
   if (print_file_name) {
     StringArray libs = {0};
     sysroot_lib_dirs(&libs);
-    strarray_push(&libs, path_join(andoc_resource_dir, format("lib/%s", arch_name())));
+    strarray_push(&libs, path_join(andoc_resource_dir, format("lib/%s", rt_subdir())));
     char *p = find_in_dirs(&libs, print_file_name);
     printf("%s\n", p ? p : print_file_name);
   }
@@ -1222,7 +1358,7 @@ static void print_immediate(void) {
     printf("%s\n", file_exists(p) ? p : print_prog_name);
   }
   if (print_libgcc)
-    printf("%s\n", path_join(andoc_resource_dir, format("lib/%s/libandoc_rt.a", arch_name())));
+    printf("%s\n", path_join(andoc_resource_dir, format("lib/%s/libandoc_rt.a", rt_subdir())));
 }
 
 static void print_verbose(void) {
@@ -1360,18 +1496,27 @@ static int cc_main(StringArray *raw) {
 static int ld_main(StringArray *raw) {
   StringArray args = {0};
   expand_responses(raw, &args);
+  // "andoc ld --target=TRIPLE ...": the target when the program name has none.
+  for (int i = 0; i < args.len; i++)
+    if (startswith(args.data[i], "--target=")) {
+      target_opt = args.data[i] + 9;
+      memmove(args.data + i, args.data + i + 1, sizeof(char *) * (args.len - i - 1));
+      args.len--;
+      i--;
+    }
   setup_target();
 
   LinkOptions lo;
   memset(&lo, 0, sizeof(lo));
-  lo.output = "a.out";
+  lo.output = target.os == OS_WINDOWS ? "a.exe" : "a.out";
   lo.page_size = 0x10000;
   ld_parse(&lo, &args, false);
-  check_static(&lo);
+  if (target.os != OS_WINDOWS)
+    check_static(&lo);
   if (lo.inputs.len == 0)
     drv_error("no input files");
   lo.allow_undefined = lo.shared;
-  if (!lo.shared && !lo.entry)
+  if (!lo.shared && !lo.entry && target.os != OS_WINDOWS)
     lo.entry = "_start";
   return link_main(&lo);
 }
