@@ -79,6 +79,31 @@ make test       # unit tests and the C test suite
 AndoC can compile itself. A copy built by AndoC at -O2 passes the same test suite.
 Building a second time with that copy produces byte-identical object files.
 
+### Prebuilt compilers for Linux, macOS and Windows
+
+The **Build compiler** workflow (`.github/workflows/build.yml`) builds AndoC for
+six hosts: Linux, macOS and Windows, each on x86_64 and arm64. On Windows it
+builds with mingw-w64 through MSYS2. To run it, open the Actions tab, choose
+**Build compiler**, then **Run workflow**. Each build is uploaded as an
+artifact named `andoc-<os>-<arch>`, containing:
+
+- the `andoc` executable;
+- `include/`;
+- the runtime libraries in `lib/`.
+
+Keep these together: AndoC finds `include/` and `lib/` next to its executable.
+
+Each build is smoke-tested on its own runner. A final job then checks on Linux
+that all six builds produce byte-identical objects, and that those objects link
+and run. Pushing a tag `v*` also attaches `.tar.gz` and `.zip` archives to a
+GitHub release.
+
+AndoC cross-compiles on every host: it always produces Linux or Android ELF
+code. Linking against a C library still needs that target's sysroot.
+- For Android, that is the NDK's sysroot. Pass it with `--sysroot`, or place it
+  in `sysroot/<arch>-linux-android` next to the executable.
+- `-c`, `-E`, and links with `-nostdlib`, need no sysroot.
+
 ## Usage
 
 On x86_64 Linux it works as a drop-in `cc`:
