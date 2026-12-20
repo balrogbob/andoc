@@ -2353,7 +2353,160 @@ long xf(long a,long b,long c,long d,long e,long f,long g,long h,long i){return n
 long xv(long n,...){va_list ap;va_start(ap,n);long s=0;for(long i=0;i<n;i++)s=s*5+nz(va_arg(ap,long));va_end(ap);return s;}
 EOF_OPT
 
-progs="s1 s2 s3 s4 s5 s6 s7 s8 s9 s10 s11 s12 s13 s14 s15 s20 s21 s30 s40 s41 s42 s50 s51 s52 s53 s60"
+# s80..s83, d80: jump threading over known constants (src/ir_opt.c jump_thread).
+cat > "$dir/s80.c" <<'EOF_OPT'
+#include <stdio.h>
+/* s80: the CPython slot lookup: f = tp->nb ? tp->nb->add : NULL; if (f) ... */
+struct nb { long (*add)(long, long); long (*sub)(long, long); };
+struct ty { struct nb *nb; long tag; };
+static long add(long a, long b) { return a + b; }
+static long sub(long a, long b) { return a - b; }
+static struct nb full = {add, sub}, noadd = {0, sub};
+static struct ty t_full = {&full, 1}, t_noadd = {&noadd, 2}, t_nonb = {0, 3};
+__attribute__((noinline)) long look(struct ty *tp, long a, long b) {
+  long (*f)(long, long) = tp->nb ? tp->nb->add : 0;
+  if (f) return f(a, b);
+  return -1000 - tp->tag;
+}
+__attribute__((noinline)) long look2(struct ty *tp, struct ty *tq, long a) {
+  long (*f)(long, long) = tp->nb ? tp->nb->add : 0;
+  long (*g)(long, long) = tq->nb ? tq->nb->sub : 0;
+  long r = 0;
+  if (f) r += f(a, 1);
+  if (g) r += g(a, 2) * 10;
+  return r;
+}
+int main(void) {
+  struct ty *ts[3] = {&t_full, &t_noadd, &t_nonb};
+  for (int i = 0; i < 3; i++) {
+    printf("%ld\n", look(ts[i], 10 + i, 3));
+    for (int j = 0; j < 3; j++) printf("%ld\n", look2(ts[i], ts[j], 5));
+  }
+  long s = 0;
+  for (long n = 0; n < 1000; n++) s += look(ts[n % 3], n, 1);
+  printf("%ld\n", s);
+  return 0;
+}
+EOF_OPT
+cat > "$dir/s81.c" <<'EOF_OPT'
+#include <stdio.h>
+/* s81: a join reached from several predecessors that assign different
+   constants (switch-like), and some that do not. */
+__attribute__((noinline)) int sw(int k, int x) {
+  int v;
+  if (k == 0) v = 0;
+  else if (k == 1) v = 1;
+  else if (k == 2) v = 5;
+  else v = x;
+  if (v == 5) return 500;
+  if (v) return 100 + v;
+  return -1;
+}
+__attribute__((noinline)) int sw2(int k, int x) {
+  int v = x;
+  switch (k) { case 0: v = 0; break; case 1: v = 2; break; case 2: v = 3; break; }
+  return v > 2 ? v * 10 : v == 0 ? 7 : 8;
+}
+int main(void) {
+  long s = 0;
+  for (int k = -1; k < 5; k++)
+    for (int x = -2; x < 7; x++) { printf("%d %d\n", sw(k, x), sw2(k, x)); s += sw(k, x) ^ sw2(k, x); }
+  printf("%ld\n", s);
+  return 0;
+}
+EOF_OPT
+cat > "$dir/s82.c" <<'EOF_OPT'
+#include <stdio.h>
+/* s82: the constant is overwritten in P after it was set (must not thread on
+   the constant); J computes a value used after the branch; J redefines the
+   branched-on vreg. */
+volatile int vz = 0;
+__attribute__((noinline)) int redef(int a, int b) {
+  int v = 0;
+  if (a) { v = 0; v = b; }       /* last def of v is not constant */
+  else v = 0;
+  if (v) return 1;
+  return 2;
+}
+__attribute__((noinline)) int after(int a, int b) {
+  int v, w;
+  if (a) v = 0; else v = b;
+  w = b * 3 + 1;                  /* pure computation in the join */
+  if (v) return w + 100;
+  return w * 2 + a;
+}
+__attribute__((noinline)) int pure_use(int a, int b) {
+  int v = b, t;
+  if (a > 3) v = 0;
+  t = b + b;
+  if (v == 0) return t + 1;
+  return t - v;
+}
+__attribute__((noinline)) int self(int a) {
+  int v = 1, n = 0;
+  if (a & 1) v = 0;
+  v = v ? v + 1 : 0;              /* J redefines v, then branches on it */
+  if (v == 1) n = 5;
+  if (v == 2) n = 6;
+  return n + v;
+}
+int main(void) {
+  for (int a = 0; a < 6; a++)
+    for (int b = -2; b < 3; b++)
+      printf("%d %d %d %d\n", redef(a, b), after(a, b), pure_use(a, b), self(a));
+  return 0;
+}
+EOF_OPT
+cat > "$dir/s83.c" <<'EOF_OPT'
+#include <stdio.h>
+/* s83: loops where the join is the loop header, and loops whose latch sets a
+   constant that the header branches on. */
+__attribute__((noinline)) long hdr(long n, int mode) {
+  long s = 0;
+  int go = 1;
+  while (go) {
+    s += n;
+    if (--n <= 0) go = 0;
+    else if (mode && (n & 3) == 0) go = 1;
+  }
+  return s;
+}
+__attribute__((noinline)) long hdr2(long n) {
+  long s = 0;
+  int flag = n > 5 ? 1 : 0;       /* constant on entry, header branches on it */
+  for (;;) {
+    if (!flag) break;
+    s += n;
+    n -= 2;
+    flag = n > 0 ? 1 : 0;
+  }
+  return s + n;
+}
+__attribute__((noinline)) long nested(long n) {
+  long s = 0;
+  for (long i = 0; i < n; i++) {
+    int found = 0;
+    for (long j = 0; j < i; j++) { if ((i * j) % 7 == 3) { found = 1; break; } }
+    if (found) s += i; else s -= 1;
+  }
+  return s;
+}
+int main(void) {
+  for (long n = -1; n < 12; n++) printf("%ld %ld %ld %ld\n", hdr(n, 0), hdr(n, 1), hdr2(n), nested(n * 3));
+  return 0;
+}
+EOF_OPT
+cat > "$dir/d80.c" <<'EOF_OPT'
+struct nb { long (*add)(long, long); };
+struct ty { struct nb *nb; };
+long look(struct ty *tp, long a, long b) {
+  long (*f)(long, long) = tp->nb ? tp->nb->add : 0;
+  if (f) return f(a, b);
+  return -1;
+}
+EOF_OPT
+
+progs="s1 s2 s3 s4 s5 s6 s7 s8 s9 s10 s11 s12 s13 s14 s15 s20 s21 s30 s40 s41 s42 s50 s51 s52 s53 s60 s80 s81 s82 s83"
 fail=0
 run_arch() {
     local tag=$1 tgt=$2 cc=$3 run=$4
@@ -2554,6 +2707,27 @@ if [ "$c1" = 1 ] && [ "$c2" = 2 ]; then
     echo "ok   dump d42 (join of dereferences: $c2 -> $c1 branches)"
 else
     echo "FAIL dump d42: expected 1 (on) / 2 (off), got $c1 / $c2"; fail=1
+fi
+# d80: the null-guarded slot lookup. The NULL arm assigns 0 and joins the
+# block that branches on the loaded pointer; jump threading sends it straight
+# to the failure return, so the join's branch has one (non-constant) input.
+count_jmp() { "$ANDOC" -O2 -fdump-ir -c -o "$dir/dj.o" "$dir/d80.c" 2>&1 | grep -c -E '^ *jmp\b'; }
+n1=$(count_jmp); n2=$(ANDOC_IR_JT=0 count_jmp)
+if [ "$n1" = 0 ] && [ "$n2" = 2 ]; then
+    echo "ok   dump d80 (slot lookup: $n2 -> $n1 jumps)"
+else
+    echo "FAIL dump d80: expected 0 jumps with threading / 2 without, got $n1 / $n2"; fail=1
+fi
+# s80..s83 against gcc as well.
+if command -v gcc >/dev/null; then
+    for p in s80 s81 s82 s83; do
+        if gcc -O2 -w -o "$dir/$p.gcc" "$dir/$p.c" 2>/dev/null && "$dir/$p.gcc" > "$dir/$p.gcc.out" 2>&1 &&
+           { [ "$arch" = aarch64 ] || cmp -s "$dir/$p.gcc.out" "$dir/$p.x86_64.O2.out"; }; then
+            echo "ok   $p vs gcc"
+        else
+            echo "FAIL $p: output differs from gcc"; fail=1
+        fi
+    done
 fi
 # s40/s41/s42 against gcc as well.
 if command -v gcc >/dev/null; then

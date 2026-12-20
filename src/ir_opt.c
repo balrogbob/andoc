@@ -1511,6 +1511,188 @@ static void simplify_cfg(Opt *o) {
     ir_remove_unreachable(f);
 }
 
+// --- Jump threading over known constants -------------------------------------
+//
+// J is a small block that only computes and then branches (`br v` or
+// `cbr v <cond> imm`). A predecessor P that ends in `jmp J` and defines the
+// branch operands as constants last decides the branch: P jumps straight to
+// the decided successor S, after a copy of J's instructions (so everything J
+// defines is still defined on that path). Typical source: the null-guarded
+// slot lookup `f = p ? p->x : NULL; if (f) ...`, where the NULL arm assigns 0
+// and joins J.
+//
+// Soundness (the IR is not SSA): the constants are found by a forward scan of
+// P, so the value of a vreg at the end of P is its last definition in P; J's
+// instructions are then evaluated in order on top of that state (CONST and MOV
+// only; any other definition makes the vreg unknown), so a redefinition inside
+// J is honoured. The copies run at the end of P, which is exactly the state on
+// entry to J from P. J's instructions are limited to non-volatile, effect-free
+// ones, so copying them neither adds nor drops an effect. A block that J
+// dominates a predecessor of (a loop header) is threaded only when every
+// predecessor is, so the header disappears rather than gaining a second entry
+// (which would make the loop irreducible).
+#define JT_MAX_PRE 4
+
+static bool removable(IrInst *in);
+
+static bool jthread_enabled(void) {
+  static int on = -1;
+  if (on < 0) {
+    char *e = getenv("ANDOC_IR_JT");
+    on = !(e && *e == '0');
+  }
+  return on;
+}
+
+static bool jt_dominates_pred(IrFunc *f, IrBlock *j) {
+  bool *seen = calloc(f->nblocks, sizeof(bool));
+  IrBlock **stk = malloc(sizeof(IrBlock *) * f->nblocks);
+  int n = 0;
+  if (f->blocks[0] != j) {
+    seen[0] = true;
+    stk[n++] = f->blocks[0];
+  }
+  while (n > 0) {
+    IrBlock *b = stk[--n];
+    for (int s = 0; s < b->nsuccs; s++) {
+      IrBlock *t = b->succs[s];
+      if (t != j && !seen[t->id]) {
+        seen[t->id] = true;
+        stk[n++] = t;
+      }
+    }
+  }
+  bool hdr = false;
+  for (int i = 0; i < j->npreds && !hdr; i++)
+    if (!seen[j->preds[i]->id])
+      hdr = true;   // a predecessor reachable only through j
+  free(seen);
+  free(stk);
+  return hdr;
+}
+
+typedef struct {
+  int64_t *val;
+  int *stamp;
+  int cur;
+} JtState;
+
+static void jt_set(JtState *s, int v, int64_t x) {
+  s->val[v] = x;
+  s->stamp[v] = s->cur;
+}
+
+static bool jt_get(JtState *s, IrOperand *op, IrType t, int64_t *x) {
+  if (op->kind == IRO_IMM) {
+    *x = canon(t, (uint64_t)op->imm);
+    return true;
+  }
+  if (op->kind != IRO_VREG || s->stamp[op->vreg] != s->cur)
+    return false;
+  *x = s->val[op->vreg];
+  return true;
+}
+
+static void jt_step(JtState *s, IrInst *in) {
+  if (!in->has_dst)
+    return;
+  if (in->op == IR_CONST && !irt_is_fp(in->type))
+    jt_set(s, in->dst, canon(in->type, (uint64_t)in->imm));
+  else if (in->op == IR_MOV && !irt_is_fp(in->type)) {
+    int64_t x;
+    if (jt_get(s, &in->a, in->type, &x))
+      jt_set(s, in->dst, x);
+    else
+      s->stamp[in->dst] = 0;
+  } else
+    s->stamp[in->dst] = 0;
+}
+
+// The successor that P's end state selects at J's branch, or NULL.
+static IrBlock *jt_decide(Opt *o, JtState *s, IrBlock *p, IrBlock *j) {
+  s->cur++;
+  for (int k = 0; k < p->ninsts - 1; k++)
+    jt_step(s, &p->insts[k]);
+  for (int k = 0; k < j->ninsts - 1; k++)
+    jt_step(s, &j->insts[k]);
+  IrInst *t = &j->insts[j->ninsts - 1];
+  int64_t x, y;
+  (void)o;
+  if (t->op == IR_BR) {
+    if (!jt_get(s, &t->a, t->type, &x))
+      return NULL;
+    return x != 0 ? t->target[0] : t->target[1];
+  }
+  if (irt_is_fp(t->type) || !jt_get(s, &t->a, t->type, &x) || !jt_get(s, &t->b, t->type, &y))
+    return NULL;
+  return eval_int_cmp(t->cond, t->type, x, y) ? t->target[0] : t->target[1];
+}
+
+static void jump_thread(Opt *o) {
+  IrFunc *f = o->f;
+  ir_compute_cfg(f);
+  JtState st = {calloc(o->nv + 1, sizeof(int64_t)), calloc(o->nv + 1, sizeof(int)), 0};
+  int nb0 = f->nblocks;
+  for (int ji = 1; ji < nb0; ji++) {
+    IrBlock *j = f->blocks[ji];
+    if (j->ninsts < 1 || j->ninsts - 1 > JT_MAX_PRE || j->npreds < 2)
+      continue;
+    IrInst *t = &j->insts[j->ninsts - 1];
+    if (t->op != IR_BR && t->op != IR_CBR)
+      continue;
+    if (t->target[0] == t->target[1])
+      continue;
+    bool ok = true;
+    for (int k = 0; k < j->ninsts - 1 && ok; k++)
+      ok = removable(&j->insts[k]) && j->insts[k].op != IR_CALL;
+    if (!ok)
+      continue;
+    int np = j->npreds;
+    IrBlock **dec = calloc(np, sizeof(IrBlock *));
+    int nthr = 0;
+    for (int i = 0; i < np; i++) {
+      IrBlock *p = j->preds[i];
+      if (p == j || p->ninsts < 1 || p->insts[p->ninsts - 1].op != IR_JMP)
+        continue;
+      IrBlock *s = jt_decide(o, &st, p, j);
+      if (s && s != j) {
+        dec[i] = s;
+        nthr++;
+      }
+    }
+    if (nthr == 0 || (nthr < np && jt_dominates_pred(f, j))) {
+      free(dec);
+      continue;
+    }
+    // Copy the preds first: the CFG is recomputed lazily (below), j->preds is
+    // not touched here, but keep a private list for clarity.
+    IrBlock **pl = malloc(sizeof(IrBlock *) * np);
+    memcpy(pl, j->preds, sizeof(IrBlock *) * np);
+    for (int i = 0; i < np; i++) {
+      if (!dec[i])
+        continue;
+      IrBlock *p = pl[i];
+      int npre = j->ninsts - 1;
+      IrInst jmp = p->insts[p->ninsts - 1];
+      p->ninsts--;
+      if (p->ninsts + npre + 1 > p->cap) {
+        p->cap = 2 * (p->ninsts + npre + 1);
+        p->insts = realloc(p->insts, sizeof(IrInst) * p->cap);
+      }
+      for (int k = 0; k < npre; k++)
+        p->insts[p->ninsts++] = j->insts[k];
+      jmp.target[0] = dec[i];
+      p->insts[p->ninsts++] = jmp;
+      o->changes++;
+    }
+    free(pl);
+    free(dec);
+    ir_compute_cfg(f);
+  }
+  free(st.val);
+  free(st.stamp);
+}
+
 // Definition forwarding: `t = op ...` immediately followed by `v = mov t`,
 // where t has no other use, becomes `v = op ...`. The operands are read before
 // the result is written, so the old value of v (if an operand) is read as
@@ -4219,6 +4401,8 @@ static void opt_rounds(IrFunc *f) {
     compute_avail(o);
     for (int i = 0; i < f->nblocks; i++)
       walk_block(o, f->blocks[i], i);
+    if (ir_opt_level >= 2 && jthread_enabled())
+      jump_thread(o);
     simplify_cfg(o);
     dce(o);
     if (ir_opt_level >= 2 && gvn_enabled())

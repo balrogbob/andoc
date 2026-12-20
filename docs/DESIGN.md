@@ -243,6 +243,8 @@ one per IV step, see below):
    propagation, folding, algebraic simplification, redundant-extension
    removal, constant-branch folding, compare-and-branch fusion, and indexed
    address formation.
+3b. At level 2 and up: jump threading over known constants (`jump_thread`,
+   below), just before the CFG is simplified.
 4. Simplify the CFG: jump threading through jump-only blocks (bounded hops),
    and merging a block into its only predecessor.
 5. Dead code elimination by global liveness.
@@ -338,6 +340,30 @@ point (nothing is folded if it does not converge). A vreg with a constant
 definition, or a copy of one, never gets a bit from a dereference, so a
 literal-address base cannot prove anything. Skipped for very large functions
 (blocks x vregs bitsets over 64 MB).
+
+#### Jump threading over known constants (`jump_thread`)
+
+Target: the slot lookup `f = p->nb ? p->nb->add : NULL; if (f) ...`. The NULL
+arm assigns the constant 0 and joins a block J that only branches on `f`, so
+the hot path pays a `jmp` and the join. A block J qualifies when it ends in
+`br v` or an integer `cbr`, has at most 4 other instructions, and all of them
+are side-effect-free definitions (no stores, calls, volatile loads) and J has at
+least two predecessors. For each predecessor P that ends in `jmp J`, the
+pass scans P forward, tracking vregs whose value is a constant (`const`, `mov`
+of a constant or immediate; every other definition forgets the vreg), then
+applies J's instructions to that state the same way and evaluates J's branch. If
+it is decided, P gets copies of J's instructions and jumps to the chosen
+successor S instead. Soundness on this non-SSA IR: the scan gives the value at
+the end of P (the last definition wins), J's own redefinitions are honoured
+because J's instructions are stepped before the branch is evaluated, and the
+copies run in exactly the state on entry to J from P, so everything J defines
+is still defined on that path (dead copies are removed by DCE). Not done when
+J == P or S == J. If J dominates one of its own predecessors (a loop header),
+it is threaded only when every predecessor is, so J disappears and the loop
+does not gain a second entry (irreducible flow). The next `simplify_cfg` merges
+J into its only remaining predecessor, so the hot path falls through. Branch
+hints stay on J's `cbr`, which is not copied; P keeps its own terminator
+shape. `ANDOC_IR_JT=0` turns the pass off.
 
 #### Redundant loads and store-to-load forwarding (`mem_opt`)
 
