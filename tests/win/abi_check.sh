@@ -147,6 +147,34 @@ for name in "${names[@]}"; do
     fi
 done
 
+# The runtime's 128-bit helpers (runtime/int128.c, compiled by andoc into
+# lib/x86_64-windows/libandoc_rt.a) must follow libgcc's Win64 convention:
+# tests/c/int128.c built by andoc's own toolchain, and by gcc calling
+# andoc's helpers in place of libgcc's.
+RT_OBJ="$ROOT/lib/x86_64-windows/rt-obj/int128.o"
+if [ $# -eq 0 ] && [ -f "$RT_OBJ" ]; then
+    total=$((total + 1)); ok=1
+    T="$ROOT/tests/c"
+    base="$OUT/rt_int128"
+    for opt in -O0 -O2; do
+        if ! "$ANDOC" --target=x86_64-windows "$opt" -I"$T" "$T/int128.c" "$T/common.c" \
+                "$T/abi_helper.c" -o "$base$opt.exe" > "$base$opt.log" 2>&1; then
+            echo "[rt_int128] andoc $opt BUILD FAILED:"; head -c 800 "$base$opt.log"; ok=0; continue
+        fi
+        r=$(timeout 60 "$WINE" "$base$opt.exe" 2>&1 | tr -d '\r')
+        [ "$r" = OK ] || { echo "[rt_int128] andoc $opt: $r"; ok=0; }
+    done
+    if python3 "$ROOT/tests/win/elf2coff.py" "$RT_OBJ" "$base.rt.obj" > "$base.gcc.log" 2>&1 &&
+       "$CC" -w -O1 -I"$T" "$T/int128.c" "$T/common.c" "$T/abi_helper.c" "$base.rt.obj" \
+            -o "$base.gcc.exe" >> "$base.gcc.log" 2>&1; then
+        r=$(timeout 60 "$WINE" "$base.gcc.exe" 2>&1 | tr -d '\r')
+        [ "$r" = OK ] || { echo "[rt_int128] gcc with andoc helpers: $r"; ok=0; }
+    else
+        echo "[rt_int128] gcc BUILD FAILED:"; head -c 800 "$base.gcc.log"; ok=0
+    fi
+    if [ $ok = 1 ]; then echo "[rt_int128] OK"; else fail=$((fail + 1)); fi
+fi
+
 echo "abi_check: $((total - fail))/$total cases passed"
 if [ $fail -eq 0 ]; then
     echo "abi_check: OK"
