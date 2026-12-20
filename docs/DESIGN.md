@@ -588,8 +588,11 @@ only before writing any bytes, which sends the function to the direct backend.
 * Rematerialized vregs (`IRL_REMAT`): every read of an integer vreg goes
   through `gp_src` / `load_reg`, which compute the value into the scratch (or
   argument) register the caller gave for a spilled value, with code that uses
-  no other register: `mov_imm` (a constant of at most two instructions),
-  `adrp` + `add` / `ldr`, or `add rd, base, #slot`. So every use is accepted.
+  no other register, so every use is accepted. Only values that cost one
+  instruction per use, like the reload they replace, are rematerialized: a
+  constant of one `movz`/`movn`, or a slot address that is one `add rd, base,
+  #slot` (small frames). Symbol addresses (`adrp` + `add` / `ldr`) are spilled
+  as usual.
   The definition emits nothing; a rematerialized zero reads as `xzr` where
   `is_zero_vreg` is used.
 * Peepholes: compares with zero use `cbz`/`cbnz`; remainders are a quotient and

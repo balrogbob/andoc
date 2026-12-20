@@ -404,9 +404,8 @@ static bool callee_saved_reg(int reg, bool is_fp) {
 // wherever it is read. Every read of an integer vreg goes through gp_src /
 // load_reg, which load a spilled value into the caller's scratch register;
 // a remat vreg is computed into that same register, using no other. So any
-// use is fine, and only the cost limits what is rematerialized: a constant of
-// at most two movz/movn/movk, a symbol (adrp + add / ldr) or a slot address
-// whose offset is a plain add immediate.
+// use is fine, and only the cost limits what is rematerialized: one
+// instruction per use (see arm64_remat_def).
 static int mov_imm_count(int64_t value) {
   uint64_t v = (uint64_t)value;
   int cnt0 = 0, cntF = 0;
@@ -420,13 +419,20 @@ static int mov_imm_count(int64_t value) {
 }
 
 static bool arm64_remat_def(const IrInst *d) {
+  // At most one instruction per use, as cheap as the reload of a spilled
+  // value: a constant of one movz/movn, or a slot address that is one add
+  // (the frame is small enough that every slot offset is an add immediate).
+  // Symbol addresses (adrp + add / ldr) keep the normal spill.
   if (d->op == IR_CONST)
-    return (d->type == IRT_I32 || d->type == IRT_I64) && mov_imm_count(d->imm) <= 2;
-  if (d->op != IR_ADDR || d->addr.has_index)
+    return (d->type == IRT_I32 || d->type == IRT_I64) && mov_imm_count(d->imm) <= 1;
+  if (d->op != IR_ADDR || d->addr.has_index || d->addr.kind != IRA_SLOT)
     return false;
-  if (d->addr.kind == IRA_SYM)
-    return d->addr.offset >= -4095 && d->addr.offset <= 4095;
-  return d->addr.kind == IRA_SLOT;
+  if (d->addr.offset < 0 || d->addr.offset > 255)
+    return false;
+  int64_t total = 0;
+  for (int i = 0; i < F->nslots; i++)
+    total += F->slots[i].size + 16;
+  return total <= 2048;
 }
 
 static bool arm64_remat_use(const IrInst *in, const int *use) {
@@ -2280,9 +2286,9 @@ static bool vec_unsupported(IrFunc *f) {
 bool ir_emit_arm64(IrFunc *f, ObjFile *out) {
   if (vec_unsupported(f))
     return false;
+  F = f;   // before the allocator: arm64_remat_def reads the slots
   if (!getenv(ANDOC_IR_NO_RA_ENV))
     ir_regalloc(f, &ARM64_IR_TARGET);
-  F = f;
   OUT = out;
   for (int b = 0; b < f->nblocks; b++)
     f->blocks[b]->id = b;
