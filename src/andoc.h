@@ -873,6 +873,15 @@ typedef struct {
   char *version_script;  // --version-script: only local:/global: lists are honoured
   char *dynamic_linker;  // -dynamic-linker (executables)
   uint64_t page_size;    // max page size; default 0x10000 (64 KiB, safe for 16 KiB-page Android)
+  // Windows (PE) output only:
+  int subsystem;         // IMAGE_SUBSYSTEM_*: 0 = default (console), 2 = GUI, 3 = console
+  bool export_all;       // --export-all-symbols: every global definition of the objects
+  char *out_def;         // --output-def / --out-implib: write a .def for the DLL here
+  uint64_t image_base;   // --image-base, 0 = default (0x140000000 exe, 0x180000000 dll)
+  uint64_t stack_reserve, stack_commit;  // --stack, 0 = 1 MiB / 4 KiB
+  uint64_t heap_reserve, heap_commit;    // --heap, 0 = 1 MiB / 4 KiB
+  bool no_dynamic_base;  // --disable-dynamicbase
+  bool no_startfiles;    // -nostartfiles: do not pull the C runtime startup for the entry
 } LinkOptions;
 
 // Link; returns 0 on success. Diagnostics go to stderr.

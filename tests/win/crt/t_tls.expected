@@ -1,0 +1,5 @@
+init a
+init b
+threads ok 4, bad 0, main ok
+fini b
+fini a

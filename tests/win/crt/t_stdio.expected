@@ -1,0 +1,31 @@
+init a
+init b
+-7 7 -123456789 9000000000 42 -5 -3
+ff FF 10 0xff 0000000000000000
+[   42] [42   ] [00042] [    42] [3.14]
+str q % tru
+1.500000 1.234568e+04 0.0001 1.000000E-10 1E+20
+0x1.0000000000000p+0
+-1 1099511627776 abc
+ok snprintf fits
+ok snprintf truncation returns would-be length
+ok snprintf size query
+ok sprintf
+ok sscanf
+ok sscanf %llx and %n
+ok fopen for write
+ok fclose
+ok fopen for read
+ok fgets
+ok fseek end
+ok ftell
+ok fseek set and fgetc
+ok fread
+ok rename
+ok remove
+ok errno ENOENT
+ok tmpfile
+ok tmpfile round trip
+failures 0
+fini b
+fini a
