@@ -11,7 +11,7 @@
 #include <uchar.h>
 #include "libc_internal.h"
 
-int __px_utf8_decode(const char *s, size_t n, unsigned *cp) {
+int __lc_utf8_decode(const char *s, size_t n, unsigned *cp) {
   const unsigned char *p = (const unsigned char *)s;
   if (n == 0) return -2;
   unsigned c = p[0];
@@ -38,7 +38,7 @@ int __px_utf8_decode(const char *s, size_t n, unsigned *cp) {
   return len;
 }
 
-int __px_utf8_encode(unsigned cp, char *o) {
+int __lc_utf8_encode(unsigned cp, char *o) {
   if (cp < 0x80) {
     o[0] = (char)cp;
     return 1;
@@ -87,7 +87,7 @@ size_t mbrtowc(wchar_t *restrict pwc, const char *restrict s, size_t n, mbstate_
       if (n == 0) {
         return (size_t)-2;
       }
-      l = __px_utf8_decode(s, n, &cp);
+      l = __lc_utf8_decode(s, n, &cp);
       if (l == -2) {
         /* stash the incomplete tail */
         if (n > 3) n = 3;
@@ -108,7 +108,7 @@ size_t mbrtowc(wchar_t *restrict pwc, const char *restrict s, size_t n, mbstate_
     /* continue a stashed sequence: append bytes one at a time */
     if (used == n) return (size_t)-2;
     buf[have++] = (unsigned char)s[used++];
-    l = __px_utf8_decode((const char *)buf, (size_t)have, &cp);
+    l = __lc_utf8_decode((const char *)buf, (size_t)have, &cp);
     if (l == -2) {
       unsigned v = 0;
       for (int i = 0; i < have; i++) v |= (unsigned)buf[i] << (8 * i);
@@ -135,7 +135,7 @@ size_t mbrlen(const char *restrict s, size_t n, mbstate_t *restrict ps) {
 size_t wcrtomb(char *restrict s, wchar_t wc, mbstate_t *restrict ps) {
   (void)ps;
   if (!s) return 1;
-  int n = __px_utf8_encode((unsigned)wc, s);
+  int n = __lc_utf8_encode((unsigned)wc, s);
   if (n < 0) {
     errno = EILSEQ;
     return (size_t)-1;
@@ -149,7 +149,7 @@ size_t mbsnrtowcs(wchar_t *restrict dst, const char **restrict src, size_t nms, 
   size_t count = 0;
   while (nms > 0 && (!dst || count < len)) {
     unsigned cp;
-    int l = __px_utf8_decode(s, nms, &cp);
+    int l = __lc_utf8_decode(s, nms, &cp);
     if (l == -2) {
       /* ran out of input mid-character */
       break;
@@ -191,7 +191,7 @@ size_t wcsnrtombs(char *restrict dst, const wchar_t **restrict src, size_t nwc, 
       }
       return count;
     }
-    int n = __px_utf8_encode((unsigned)*s, b);
+    int n = __lc_utf8_encode((unsigned)*s, b);
     if (n < 0) {
       *src = s;
       errno = EILSEQ;
@@ -509,7 +509,7 @@ size_t wcsftime(wchar_t *restrict ws, size_t n, const wchar_t *restrict wfmt, co
   if (!fmt) return 0;
   size_t k = 0;
   for (size_t i = 0; i < fl; i++) {
-    int m = __px_utf8_encode((unsigned)wfmt[i], fmt + k);
+    int m = __lc_utf8_encode((unsigned)wfmt[i], fmt + k);
     if (m < 0) {
       free(fmt);
       return 0;
@@ -533,7 +533,7 @@ size_t wcsftime(wchar_t *restrict ws, size_t n, const wchar_t *restrict wfmt, co
   size_t left = r;
   while (left) {
     unsigned cp;
-    int l = __px_utf8_decode(p, left, &cp);
+    int l = __lc_utf8_decode(p, left, &cp);
     if (l <= 0 || cnt + 1 >= n) {
       free(out);
       return 0;
@@ -551,7 +551,7 @@ size_t wcsftime(wchar_t *restrict ws, size_t n, const wchar_t *restrict wfmt, co
 
 wint_t fgetwc(FILE *f) {
   flockfile(f);
-  int c = __px_fgetc_u(f);
+  int c = __lc_fgetc_u(f);
   if (c == EOF) {
     funlockfile(f);
     return WEOF;
@@ -560,7 +560,7 @@ wint_t fgetwc(FILE *f) {
   b[0] = (unsigned char)c;
   int need = c < 0x80 ? 1 : c < 0xe0 ? 2 : c < 0xf0 ? 3 : 4;
   for (int i = 1; i < need; i++) {
-    int d = __px_fgetc_u(f);
+    int d = __lc_fgetc_u(f);
     if (d == EOF) {
       funlockfile(f);
       errno = EILSEQ;
@@ -570,7 +570,7 @@ wint_t fgetwc(FILE *f) {
   }
   funlockfile(f);
   unsigned cp;
-  if (__px_utf8_decode((const char *)b, (size_t)need, &cp) < 0) {
+  if (__lc_utf8_decode((const char *)b, (size_t)need, &cp) < 0) {
     errno = EILSEQ;
     return WEOF;
   }
@@ -580,7 +580,7 @@ wint_t getwc(FILE *f) { return fgetwc(f); }
 wint_t getwchar(void) { return fgetwc(stdin); }
 wint_t fputwc(wchar_t wc, FILE *f) {
   char b[8];
-  int n = __px_utf8_encode((unsigned)wc, b);
+  int n = __lc_utf8_encode((unsigned)wc, b);
   if (n < 0) {
     errno = EILSEQ;
     return WEOF;
@@ -592,7 +592,7 @@ wint_t putwchar(wchar_t wc) { return fputwc(wc, stdout); }
 wint_t ungetwc(wint_t wc, FILE *f) {
   if (wc == WEOF) return WEOF;
   char b[8];
-  int n = __px_utf8_encode((unsigned)wc, b);
+  int n = __lc_utf8_encode((unsigned)wc, b);
   if (n < 0) return WEOF;
   for (int i = n - 1; i >= 0; i--)
     if (ungetc((unsigned char)b[i], f) == EOF) return WEOF;
@@ -627,7 +627,7 @@ int vfwprintf(FILE *restrict f, const wchar_t *restrict wfmt, va_list ap) {
   if (!fmt) return -1;
   size_t k = 0;
   for (size_t i = 0; i < fl; i++) {
-    int m = __px_utf8_encode((unsigned)wfmt[i], fmt + k);
+    int m = __lc_utf8_encode((unsigned)wfmt[i], fmt + k);
     if (m < 0) {
       free(fmt);
       errno = EILSEQ;

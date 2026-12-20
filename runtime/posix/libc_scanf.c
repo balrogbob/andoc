@@ -42,7 +42,7 @@ static void rd_finish(rd *r) {
   while (r->nback) r->unget(r, r->back[--r->nback]);
 }
 
-static int file_get(rd *r) { return __px_fgetc_u((FILE *)r->ctx); }
+static int file_get(rd *r) { return __lc_fgetc_u((FILE *)r->ctx); }
 static void file_unget(rd *r, int c) {
   FILE *f = r->ctx;
   if (f->rpos > f->buf - PX_UNGET && (f->flags & F_RSTATE)) {
@@ -103,7 +103,7 @@ static int scan_wchar_in(rd *r, int first, unsigned *cp, int *used) {
     b[i] = (unsigned char)c;
   }
   *used = need;
-  return __px_utf8_decode((const char *)b, (size_t)need, cp) > 0 ? 0 : -1;
+  return __lc_utf8_decode((const char *)b, (size_t)need, cp) > 0 ? 0 : -1;
 }
 
 static int vscan(rd *r, const char *fmt, va_list ap) {
@@ -356,8 +356,8 @@ static int vscan(rd *r, const char *fmt, va_list ap) {
         if (!(flags & SF_SUPPRESS)) {
           void *dst = va_arg(ap, void *);
           int saved = errno;
-          if (len == 0) *(float *)dst = __px_strtof(buf, NULL);
-          else *(double *)dst = __px_strtod(buf, NULL);
+          if (len == 0) *(float *)dst = __lc_strtof(buf, NULL);
+          else *(double *)dst = __lc_strtod(buf, NULL);
           errno = saved;
           assigned++;
         }
@@ -497,7 +497,7 @@ int vfscanf(FILE *restrict f, const char *restrict fmt, va_list ap0) {
   r.unget = file_unget;
   r.ctx = f;
   flockfile(f);
-  if (!(f->flags & F_RSTATE) && __px_setup_read(f)) {
+  if (!(f->flags & F_RSTATE) && __lc_setup_read(f)) {
     funlockfile(f);
     va_end(ap);
     return EOF;
@@ -548,7 +548,7 @@ static char *w2u(const wchar_t *w) {
   if (!s) return NULL;
   size_t k = 0;
   for (size_t i = 0; i < n; i++) {
-    int m = __px_utf8_encode((unsigned)w[i], s + k);
+    int m = __lc_utf8_encode((unsigned)w[i], s + k);
     if (m < 0) {
       free(s);
       return NULL;

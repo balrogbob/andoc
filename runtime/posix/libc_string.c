@@ -12,8 +12,8 @@ void *memcpy(void *restrict d, const void *restrict s, size_t n) {
   const unsigned char *sp = s;
   while (n >= 8) {
     uint64_t v;
-    __builtin_memcpy(&v, sp, 8);
-    __builtin_memcpy(dp, &v, 8);
+    v = *(const volatile uint64_t *)sp;
+    *(volatile uint64_t *)dp = v;
     dp += 8;
     sp += 8;
     n -= 8;
@@ -29,8 +29,8 @@ void *memmove(void *d, const void *s, size_t n) {
   if (dp < sp || dp >= sp + n) {
     while (n >= 8) {
       uint64_t v;
-      __builtin_memcpy(&v, sp, 8);
-      __builtin_memcpy(dp, &v, 8);
+      v = *(const volatile uint64_t *)sp;
+      *(volatile uint64_t *)dp = v;
       dp += 8;
       sp += 8;
       n -= 8;
@@ -52,7 +52,7 @@ void *memset(void *d, int c, size_t n) {
   if (n >= 16) {
     uint64_t v = 0x0101010101010101ull * b;
     while (n >= 8) {
-      __builtin_memcpy(p, &v, 8);
+      *(volatile uint64_t *)p = v;
       p += 8;
       n -= 8;
     }

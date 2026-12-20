@@ -8,7 +8,7 @@
 #include <limits.h>
 #include "libc_internal.h"
 
-int __px_utf8_locale = 1;
+int __lc_utf8_locale = 1;
 
 #define NCAT 13
 static const char *const cat_names[NCAT] = {

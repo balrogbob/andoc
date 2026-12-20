@@ -155,41 +155,41 @@ static const struct px_ops ck_ops = {ck_read, ck_write, ck_seek, ck_close};
 
 /* ---- the stream list and the standard streams ---- */
 
-FILE __px_stdin_file = {.flags = F_READ | F_STATIC | F_PERM_R, .fd = 0, .ops = &fd_ops};
-FILE __px_stdout_file = {.flags = F_WRITE | F_STATIC | F_PERM_W, .fd = 1, .ops = &fd_ops};
-FILE __px_stderr_file = {.flags = F_WRITE | F_STATIC | F_PERM_W | F_NBF | F_BUFSET, .fd = 2, .ops = &fd_ops};
-FILE *stdin = &__px_stdin_file;
-FILE *stdout = &__px_stdout_file;
-FILE *stderr = &__px_stderr_file;
+FILE __lc_stdin_file = {.flags = F_READ | F_STATIC | F_PERM_R, .fd = 0, .ops = &fd_ops};
+FILE __lc_stdout_file = {.flags = F_WRITE | F_STATIC | F_PERM_W, .fd = 1, .ops = &fd_ops};
+FILE __lc_stderr_file = {.flags = F_WRITE | F_STATIC | F_PERM_W | F_NBF | F_BUFSET, .fd = 2, .ops = &fd_ops};
+FILE *stdin = &__lc_stdin_file;
+FILE *stdout = &__lc_stdout_file;
+FILE *stderr = &__lc_stderr_file;
 
 static px_lock list_lock;
 static FILE *file_list;
 
-void __px_file_link(FILE *f) {
-  __px_lock(&list_lock);
+void __lc_file_link(FILE *f) {
+  __lc_lock(&list_lock);
   f->prev = NULL;
   f->next = file_list;
   if (file_list) file_list->prev = f;
   file_list = f;
-  __px_unlock(&list_lock);
+  __lc_unlock(&list_lock);
 }
-void __px_file_unlink(FILE *f) {
-  __px_lock(&list_lock);
+void __lc_file_unlink(FILE *f) {
+  __lc_lock(&list_lock);
   if (f->prev) f->prev->next = f->next;
   else if (file_list == f) file_list = f->next;
   if (f->next) f->next->prev = f->prev;
   f->prev = f->next = NULL;
-  __px_unlock(&list_lock);
+  __lc_unlock(&list_lock);
 }
 
 static int std_linked;
 static void ensure_std_linked(void) {
   if (std_linked) return;
   std_linked = 1;
-  /* the three standard streams are flushed by __px_stdio_flush_all directly */
+  /* the three standard streams are flushed by __lc_stdio_flush_all directly */
 }
 
-FILE *__px_file_new(void) {
+FILE *__lc_file_new(void) {
   FILE *f = calloc(1, sizeof(FILE));
   if (!f) return NULL;
   f->flags = F_FREEF;
@@ -227,7 +227,7 @@ static int ensure_buf(FILE *f) {
 
 /* write out pending data; for a read stream, discard the buffered input and
  * reposition the descriptor (so the descriptor's offset matches the stream's) */
-int __px_flush(FILE *f) {
+int __lc_flush(FILE *f) {
   if ((f->flags & F_WSTATE) && f->wpos > f->wbase) {
     size_t n = (size_t)(f->wpos - f->wbase);
     f->wpos = f->wbase;
@@ -245,7 +245,7 @@ int __px_flush(FILE *f) {
   return 0;
 }
 
-int __px_setup_write(FILE *f) {
+int __lc_setup_write(FILE *f) {
   if (!(f->flags & F_WRITE)) {
     f->flags |= F_ERR;
     errno = EBADF;
@@ -266,14 +266,14 @@ int __px_setup_write(FILE *f) {
   return 0;
 }
 
-int __px_setup_read(FILE *f) {
+int __lc_setup_read(FILE *f) {
   if (!(f->flags & F_READ)) {
     f->flags |= F_ERR;
     errno = EBADF;
     return -1;
   }
   if (f->flags & F_WSTATE) {
-    if (__px_flush(f)) return -1;
+    if (__lc_flush(f)) return -1;
     f->wbase = f->wpos = f->wend = NULL;
     f->flags &= ~F_WSTATE;
   }
@@ -285,12 +285,12 @@ int __px_setup_read(FILE *f) {
   return 0;
 }
 
-int __px_fill(FILE *f) {
+int __lc_fill(FILE *f) {
   if (f->flags & F_EOF) return -1;
-  if (f == &__px_stdin_file && (__px_stdout_file.flags & F_WSTATE) && (__px_stdout_file.flags & F_LBF)) {
-    __px_lock(&__px_stdout_file.lock);
-    __px_flush(&__px_stdout_file);
-    __px_unlock(&__px_stdout_file.lock);
+  if (f == &__lc_stdin_file && (__lc_stdout_file.flags & F_WSTATE) && (__lc_stdout_file.flags & F_LBF)) {
+    __lc_lock(&__lc_stdout_file.lock);
+    __lc_flush(&__lc_stdout_file);
+    __lc_unlock(&__lc_stdout_file.lock);
   }
   if (!f->ops->read) {
     f->flags |= F_EOF;
@@ -307,8 +307,8 @@ int __px_fill(FILE *f) {
   return 0;
 }
 
-int __px_fputc_u(int c, FILE *f) {
-  if (!(f->flags & F_WSTATE) && __px_setup_write(f)) return EOF;
+int __lc_fputc_u(int c, FILE *f) {
+  if (!(f->flags & F_WSTATE) && __lc_setup_write(f)) return EOF;
   unsigned char ch = (unsigned char)c;
   if (f->flags & F_NBF) {
     if (f->ops->write(f, &ch, 1) != 1) {
@@ -317,22 +317,22 @@ int __px_fputc_u(int c, FILE *f) {
     }
     return ch;
   }
-  if (f->wpos == f->wend && __px_flush(f)) return EOF;
+  if (f->wpos == f->wend && __lc_flush(f)) return EOF;
   *f->wpos++ = ch;
-  if (ch == '\n' && (f->flags & F_LBF) && __px_flush(f)) return EOF;
+  if (ch == '\n' && (f->flags & F_LBF) && __lc_flush(f)) return EOF;
   return ch;
 }
 
-int __px_fgetc_u(FILE *f) {
-  if (!(f->flags & F_RSTATE) && __px_setup_read(f)) return EOF;
-  if (f->rpos == f->rend && __px_fill(f)) return EOF;
+int __lc_fgetc_u(FILE *f) {
+  if (!(f->flags & F_RSTATE) && __lc_setup_read(f)) return EOF;
+  if (f->rpos == f->rend && __lc_fill(f)) return EOF;
   return *f->rpos++;
 }
 
-size_t __px_fwrite_u(const void *vp, size_t n, FILE *f) {
+size_t __lc_fwrite_u(const void *vp, size_t n, FILE *f) {
   const unsigned char *p = vp;
   if (!n) return 0;
-  if (!(f->flags & F_WSTATE) && __px_setup_write(f)) return 0;
+  if (!(f->flags & F_WSTATE) && __lc_setup_write(f)) return 0;
   if (f->flags & F_NBF) {
     ssize_t w = f->ops->write(f, p, n);
     if (w != (ssize_t)n) f->flags |= F_ERR;
@@ -343,7 +343,7 @@ size_t __px_fwrite_u(const void *vp, size_t n, FILE *f) {
   while (left) {
     size_t room = (size_t)(f->wend - f->wpos);
     if (room == 0) {
-      if (__px_flush(f)) return n - left;
+      if (__lc_flush(f)) return n - left;
       room = (size_t)(f->wend - f->wpos);
     }
     if (f->wpos == f->wbase && left >= f->bufsize) {
@@ -364,15 +364,15 @@ size_t __px_fwrite_u(const void *vp, size_t n, FILE *f) {
     p += k;
     left -= k;
   }
-  if (has_nl && __px_flush(f)) return n - left;
+  if (has_nl && __lc_flush(f)) return n - left;
   return n;
 }
 
-size_t __px_fread_u(void *vp, size_t n, FILE *f) {
+size_t __lc_fread_u(void *vp, size_t n, FILE *f) {
   unsigned char *p = vp;
   size_t got = 0;
   if (!n) return 0;
-  if (!(f->flags & F_RSTATE) && __px_setup_read(f)) return 0;
+  if (!(f->flags & F_RSTATE) && __lc_setup_read(f)) return 0;
   while (got < n) {
     size_t avail = (size_t)(f->rend - f->rpos);
     if (avail) {
@@ -393,47 +393,47 @@ size_t __px_fread_u(void *vp, size_t n, FILE *f) {
       got += (size_t)r;
       continue;
     }
-    if (__px_fill(f)) break;
+    if (__lc_fill(f)) break;
   }
   return got;
 }
 
 /* ---- flags and locking ---- */
 
-void flockfile(FILE *f) { __px_lock(&f->lock); }
-int ftrylockfile(FILE *f) { return __px_trylock(&f->lock); }
-void funlockfile(FILE *f) { __px_unlock(&f->lock); }
+void flockfile(FILE *f) { __lc_lock(&f->lock); }
+int ftrylockfile(FILE *f) { return __lc_trylock(&f->lock); }
+void funlockfile(FILE *f) { __lc_unlock(&f->lock); }
 
-#define LOCK(f) __px_lock(&(f)->lock)
-#define UNLOCK(f) __px_unlock(&(f)->lock)
+#define LOCK(f) __lc_lock(&(f)->lock)
+#define UNLOCK(f) __lc_unlock(&(f)->lock)
 
 int fflush(FILE *f) {
   if (!f) {
-    __px_stdio_flush_all();
+    __lc_stdio_flush_all();
     return 0;
   }
   LOCK(f);
   int r = 0;
-  if ((f->flags & (F_WSTATE | F_RSTATE))) r = __px_flush(f);
+  if ((f->flags & (F_WSTATE | F_RSTATE))) r = __lc_flush(f);
   UNLOCK(f);
   return r;
 }
 int fflush_unlocked(FILE *f) { return fflush(f); }
 
-void __px_stdio_flush_all(void) {
-  FILE *std[3] = {&__px_stdout_file, &__px_stderr_file, &__px_stdin_file};
+void __lc_stdio_flush_all(void) {
+  FILE *std[3] = {&__lc_stdout_file, &__lc_stderr_file, &__lc_stdin_file};
   for (int i = 0; i < 2; i++) {
     LOCK(std[i]);
-    if (std[i]->flags & F_WSTATE) __px_flush(std[i]);
+    if (std[i]->flags & F_WSTATE) __lc_flush(std[i]);
     UNLOCK(std[i]);
   }
-  __px_lock(&list_lock);
+  __lc_lock(&list_lock);
   for (FILE *f = file_list; f; f = f->next) {
     LOCK(f);
-    if (f->flags & F_WSTATE) __px_flush(f);
+    if (f->flags & F_WSTATE) __lc_flush(f);
     UNLOCK(f);
   }
-  __px_unlock(&list_lock);
+  __lc_unlock(&list_lock);
 }
 
 int feof(FILE *f) {
@@ -467,7 +467,7 @@ int fileno_unlocked(FILE *f) { return fileno(f); }
 
 /* ---- opening and closing ---- */
 
-int __px_parse_mode(const char *mode, int *oflags) {
+int __lc_parse_mode(const char *mode, int *oflags) {
   unsigned fl = 0;
   int of;
   switch (*mode) {
@@ -489,23 +489,23 @@ int __px_parse_mode(const char *mode, int *oflags) {
   return (int)fl;
 }
 
-FILE *__px_fopen_fd(int fd, unsigned flags) {
-  FILE *f = __px_file_new();
+FILE *__lc_fopen_fd(int fd, unsigned flags) {
+  FILE *f = __lc_file_new();
   if (!f) return NULL;
   f->fd = fd;
   f->flags |= flags & (F_READ | F_WRITE | F_APPEND);
   f->ops = &fd_ops;
-  __px_file_link(f);
+  __lc_file_link(f);
   return f;
 }
 
 FILE *fopen(const char *path, const char *mode) {
   int of;
-  int fl = __px_parse_mode(mode, &of);
+  int fl = __lc_parse_mode(mode, &of);
   if (fl < 0) return NULL;
   int fd = open(path, of, 0666);
   if (fd < 0) return NULL;
-  FILE *f = __px_fopen_fd(fd, (unsigned)fl);
+  FILE *f = __lc_fopen_fd(fd, (unsigned)fl);
   if (!f) {
     close(fd);
     return NULL;
@@ -517,13 +517,13 @@ FILE *fopen64(const char *p, const char *m) { return fopen(p, m); }
 
 FILE *fdopen(int fd, const char *mode) {
   int of;
-  int fl = __px_parse_mode(mode, &of);
+  int fl = __lc_parse_mode(mode, &of);
   if (fl < 0) return NULL;
   if (fd < 0) {
     errno = EBADF;
     return NULL;
   }
-  FILE *f = __px_fopen_fd(fd, (unsigned)fl);
+  FILE *f = __lc_fopen_fd(fd, (unsigned)fl);
   if (!f) return NULL;
   if (fl & F_APPEND) lseek(fd, 0, SEEK_END);
   return f;
@@ -533,14 +533,14 @@ int dup2(int, int);
 
 FILE *freopen(const char *path, const char *mode, FILE *f) {
   int of;
-  int fl = __px_parse_mode(mode, &of);
+  int fl = __lc_parse_mode(mode, &of);
   LOCK(f);
   if (fl < 0) {
     UNLOCK(f);
     fclose(f);
     return NULL;
   }
-  __px_flush(f);
+  __lc_flush(f);
   if (!path) {
     /* change mode only: keep the descriptor */
     f->flags = (f->flags & ~(F_READ | F_WRITE | F_APPEND | F_EOF | F_ERR | F_RSTATE | F_WSTATE)) | (unsigned)fl;
@@ -578,7 +578,7 @@ FILE *freopen(const char *path, const char *mode, FILE *f) {
 int fclose(FILE *f) {
   LOCK(f);
   int r = 0;
-  if ((f->flags & (F_WSTATE | F_RSTATE)) && __px_flush(f)) r = EOF;
+  if ((f->flags & (F_WSTATE | F_RSTATE)) && __lc_flush(f)) r = EOF;
   if (f->ops && f->ops->close && !(f->flags & F_NOCLOSE) && f->ops->close(f) < 0) r = EOF;
   if (f->flags & F_STATIC) {
     f->flags &= (F_STATIC | F_PERM_R | F_PERM_W);
@@ -588,7 +588,7 @@ int fclose(FILE *f) {
     UNLOCK(f);
     return r;
   }
-  __px_file_unlink(f);
+  __lc_file_unlink(f);
   if (f->flags & F_OWNBUF) free(f->base);
   if (f->mem_kind == 1 && f->mem_buf && f->ops != &ms_ops) free(f->mem_buf);
   UNLOCK(f);
@@ -597,16 +597,16 @@ int fclose(FILE *f) {
 }
 
 int fcloseall(void) {
-  __px_lock(&list_lock);
+  __lc_lock(&list_lock);
   FILE *f = file_list;
   while (f) {
     FILE *n = f->next;
-    __px_unlock(&list_lock);
+    __lc_unlock(&list_lock);
     fclose(f);
-    __px_lock(&list_lock);
+    __lc_lock(&list_lock);
     f = n;
   }
-  __px_unlock(&list_lock);
+  __lc_unlock(&list_lock);
   return 0;
 }
 
@@ -618,7 +618,7 @@ int setvbuf(FILE *f, char *buf, int mode, size_t size) {
     UNLOCK(f);
     return -1;
   }
-  __px_flush(f);
+  __lc_flush(f);
   if (f->flags & F_OWNBUF) free(f->base);
   f->flags &= ~(F_OWNBUF | F_LBF | F_NBF | F_WSTATE | F_RSTATE);
   f->base = f->buf = NULL;
@@ -653,32 +653,32 @@ void setlinebuf(FILE *f) { setvbuf(f, NULL, _IOLBF, 0); }
 
 int fgetc(FILE *f) {
   LOCK(f);
-  int c = __px_fgetc_u(f);
+  int c = __lc_fgetc_u(f);
   UNLOCK(f);
   return c;
 }
 int getc(FILE *f) { return fgetc(f); }
 int getchar(void) { return fgetc(stdin); }
-int fgetc_unlocked(FILE *f) { return __px_fgetc_u(f); }
-int getc_unlocked(FILE *f) { return __px_fgetc_u(f); }
-int getchar_unlocked(void) { return __px_fgetc_u(stdin); }
+int fgetc_unlocked(FILE *f) { return __lc_fgetc_u(f); }
+int getc_unlocked(FILE *f) { return __lc_fgetc_u(f); }
+int getchar_unlocked(void) { return __lc_fgetc_u(stdin); }
 
 int fputc(int c, FILE *f) {
   LOCK(f);
-  int r = __px_fputc_u(c, f);
+  int r = __lc_fputc_u(c, f);
   UNLOCK(f);
   return r;
 }
 int putc(int c, FILE *f) { return fputc(c, f); }
 int putchar(int c) { return fputc(c, stdout); }
-int fputc_unlocked(int c, FILE *f) { return __px_fputc_u(c, f); }
-int putc_unlocked(int c, FILE *f) { return __px_fputc_u(c, f); }
-int putchar_unlocked(int c) { return __px_fputc_u(c, stdout); }
+int fputc_unlocked(int c, FILE *f) { return __lc_fputc_u(c, f); }
+int putc_unlocked(int c, FILE *f) { return __lc_fputc_u(c, f); }
+int putchar_unlocked(int c) { return __lc_fputc_u(c, stdout); }
 
 int ungetc(int c, FILE *f) {
   if (c == EOF) return EOF;
   LOCK(f);
-  if (!(f->flags & F_RSTATE) && __px_setup_read(f)) {
+  if (!(f->flags & F_RSTATE) && __lc_setup_read(f)) {
     UNLOCK(f);
     return EOF;
   }
@@ -695,13 +695,13 @@ int ungetc(int c, FILE *f) {
 char *fgets(char *restrict s, int n, FILE *restrict f) {
   if (n <= 0) return NULL;
   LOCK(f);
-  if (!(f->flags & F_RSTATE) && __px_setup_read(f)) {
+  if (!(f->flags & F_RSTATE) && __lc_setup_read(f)) {
     UNLOCK(f);
     return NULL;
   }
   int i = 0;
   while (i < n - 1) {
-    if (f->rpos == f->rend && __px_fill(f)) break;
+    if (f->rpos == f->rend && __lc_fill(f)) break;
     size_t avail = (size_t)(f->rend - f->rpos);
     size_t want = (size_t)(n - 1 - i);
     if (avail > want) avail = want;
@@ -730,7 +730,7 @@ char *gets(char *s) {
 int fputs(const char *restrict s, FILE *restrict f) {
   size_t n = strlen(s);
   LOCK(f);
-  size_t w = __px_fwrite_u(s, n, f);
+  size_t w = __lc_fwrite_u(s, n, f);
   UNLOCK(f);
   return w == n ? 1 : EOF;
 }
@@ -738,7 +738,7 @@ int fputs_unlocked(const char *restrict s, FILE *restrict f) { return fputs(s, f
 int puts(const char *s) {
   LOCK(stdout);
   size_t n = strlen(s);
-  int ok = __px_fwrite_u(s, n, stdout) == n && __px_fputc_u('\n', stdout) != EOF;
+  int ok = __lc_fwrite_u(s, n, stdout) == n && __lc_fputc_u('\n', stdout) != EOF;
   UNLOCK(stdout);
   return ok ? 1 : EOF;
 }
@@ -751,7 +751,7 @@ size_t fread(void *restrict p, size_t sz, size_t n, FILE *restrict f) {
     return 0;
   }
   LOCK(f);
-  size_t got = __px_fread_u(p, total, f);
+  size_t got = __lc_fread_u(p, total, f);
   UNLOCK(f);
   return got / sz;
 }
@@ -764,7 +764,7 @@ size_t fwrite(const void *restrict p, size_t sz, size_t n, FILE *restrict f) {
     return 0;
   }
   LOCK(f);
-  size_t w = __px_fwrite_u(p, total, f);
+  size_t w = __lc_fwrite_u(p, total, f);
   UNLOCK(f);
   return w / sz;
 }
@@ -776,7 +776,7 @@ ssize_t getdelim(char **restrict lp, size_t *restrict np, int delim, FILE *restr
     return -1;
   }
   LOCK(f);
-  if (!(f->flags & F_RSTATE) && __px_setup_read(f)) {
+  if (!(f->flags & F_RSTATE) && __lc_setup_read(f)) {
     UNLOCK(f);
     return -1;
   }
@@ -792,7 +792,7 @@ ssize_t getdelim(char **restrict lp, size_t *restrict np, int delim, FILE *restr
   size_t len = 0;
   int done = 0;
   while (!done) {
-    if (f->rpos == f->rend && __px_fill(f)) break;
+    if (f->rpos == f->rend && __lc_fill(f)) break;
     size_t avail = (size_t)(f->rend - f->rpos);
     unsigned char *d = memchr(f->rpos, delim, avail);
     size_t k = d ? (size_t)(d - f->rpos) + 1 : avail;
@@ -852,7 +852,7 @@ int fseeko(FILE *f, off_t off, int whence) {
     return -1;
   }
   if (f->flags & F_WSTATE) {
-    if (__px_flush(f)) {
+    if (__lc_flush(f)) {
       UNLOCK(f);
       return -1;
     }
@@ -910,7 +910,7 @@ void _flushlbf(void) { fflush(NULL); }
 /* ---- printf over FILE ---- */
 
 static int put_file(struct px_out *o, const char *s, size_t n) {
-  return __px_fwrite_u(s, n, (FILE *)o->ctx) == n ? 0 : -1;
+  return __lc_fwrite_u(s, n, (FILE *)o->ctx) == n ? 0 : -1;
 }
 
 int vfprintf(FILE *restrict f, const char *restrict fmt, va_list ap) {
@@ -923,15 +923,15 @@ int vfprintf(FILE *restrict f, const char *restrict fmt, va_list ap) {
     unsigned saved = f->flags;
     unsigned char *sbase = f->base, *sbuf = f->buf;
     size_t sbs = f->bufsize;
-    if (f->flags & F_WSTATE) __px_flush(f);
+    if (f->flags & F_WSTATE) __lc_flush(f);
     f->flags = (f->flags & ~(F_NBF | F_RSTATE)) | F_WSTATE | F_WRITE;
     f->base = tmp;
     f->buf = tmp + PX_UNGET;
     f->bufsize = 1024;
     f->wbase = f->wpos = f->buf;
     f->wend = f->buf + 1024;
-    r = __px_vformat(&o, fmt, ap);
-    if (__px_flush(f)) r = -1;
+    r = __lc_vformat(&o, fmt, ap);
+    if (__lc_flush(f)) r = -1;
     f->flags = saved;
     f->base = sbase;
     f->buf = sbuf;
@@ -939,11 +939,11 @@ int vfprintf(FILE *restrict f, const char *restrict fmt, va_list ap) {
     f->wbase = f->wpos = f->wend = NULL;
     f->flags &= ~F_WSTATE;
   } else {
-    if (!(f->flags & F_WSTATE) && __px_setup_write(f)) {
+    if (!(f->flags & F_WSTATE) && __lc_setup_write(f)) {
       UNLOCK(f);
       return -1;
     }
-    r = __px_vformat(&o, fmt, ap);
+    r = __lc_vformat(&o, fmt, ap);
   }
   UNLOCK(f);
   return r;
@@ -988,7 +988,7 @@ FILE *open_memstream(char **bufp, size_t *sizep) {
     errno = EINVAL;
     return NULL;
   }
-  FILE *f = __px_file_new();
+  FILE *f = __lc_file_new();
   if (!f) return NULL;
   f->flags |= F_WRITE | F_BUFSET;
   f->ops = &ms_ops;
@@ -1003,15 +1003,15 @@ FILE *open_memstream(char **bufp, size_t *sizep) {
   }
   *bufp = (char *)f->mem_buf;
   *sizep = 0;
-  __px_file_link(f);
+  __lc_file_link(f);
   return f;
 }
 
 FILE *fmemopen(void *buf, size_t size, const char *mode) {
   int of;
-  int fl = __px_parse_mode(mode, &of);
+  int fl = __lc_parse_mode(mode, &of);
   if (fl < 0) return NULL;
-  FILE *f = __px_file_new();
+  FILE *f = __lc_file_new();
   if (!f) return NULL;
   f->flags |= (unsigned)fl;
   f->ops = &fm_ops;
@@ -1044,21 +1044,21 @@ FILE *fmemopen(void *buf, size_t size, const char *mode) {
   }
   if (f->mem_kind == 2) f->mem_kind = 2; /* owned buffer */
   f->flags |= F_BUFSET;
-  __px_file_link(f);
+  __lc_file_link(f);
   return f;
 }
 
 FILE *fopencookie(void *cookie, const char *mode, cookie_io_functions_t io) {
   int of;
-  int fl = __px_parse_mode(mode, &of);
+  int fl = __lc_parse_mode(mode, &of);
   if (fl < 0) return NULL;
-  FILE *f = __px_file_new();
+  FILE *f = __lc_file_new();
   if (!f) return NULL;
   f->flags |= (unsigned)fl;
   f->ops = &ck_ops;
   f->cookie = cookie;
   f->ck = io;
-  __px_file_link(f);
+  __lc_file_link(f);
   return f;
 }
 
@@ -1071,7 +1071,7 @@ static void tmp_name(char *tail) {
     struct timespec ts;
     clock_gettime(CLOCK_REALTIME, &ts);
     tmp_state = (unsigned long long)ts.tv_nsec * 6364136223846793005ull ^ (unsigned long long)ts.tv_sec ^
-                (unsigned long long)(uintptr_t)&ts ^ __px_sys_tid();
+                (unsigned long long)(uintptr_t)&ts ^ __lc_sys_tid();
     if (!tmp_state) tmp_state = 88172645463325252ull;
   }
   for (int i = 0; i < 6; i++) {
@@ -1134,7 +1134,7 @@ FILE *tmpfile(void) {
   int fd = mkstemp(name);
   if (fd < 0) return NULL;
   int unlinked = unlink(name) == 0;
-  FILE *f = __px_fopen_fd(fd, F_READ | F_WRITE);
+  FILE *f = __lc_fopen_fd(fd, F_READ | F_WRITE);
   if (!f) {
     close(fd);
     if (!unlinked) unlink(name);

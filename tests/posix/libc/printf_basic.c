@@ -1,3 +1,4 @@
+/* posix-test: compare-host */
 #include <stdio.h>
 #include <stddef.h>
 #include <sys/types.h>
@@ -76,7 +77,7 @@ int main(void) {
   r = asprintf(&as, "%s-%d", "as", 99);
   printf("%d [%s]\n", r, as);
   free(as);
-  printf("%d %d\n", printf("xx"), printf("\n"));
+  { int a = printf("xx"); int b = printf("\n"); printf("%d %d\n", a, b); }
   printf("%'d\n", 1234567);
   printf("%-+8d|%+-8d|\n", 5, 5);
   printf("%.3x|%#.3x|%#10.4x\n", 5, 5, 5);
@@ -91,5 +92,6 @@ int main(void) {
   printf("%.0g %.1g\n", 0.5, 15.0);
   printf("%#g %#.0g\n", 0.5, 15.0);
   printf("%s\n", "end");
+  printf("OK\n");
   return 0;
 }
