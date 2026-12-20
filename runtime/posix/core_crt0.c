@@ -7,8 +7,11 @@
  *     rules (backslashes before a quote, "" inside quotes);
  *   - registers the .fini_array walk with atexit, so it runs after every
  *     handler registered later, then runs .init_array;
+ *   - sets program_invocation_name and program_invocation_short_name;
  *   - exit(main(argc, argv, environ)).
  * The linker defines __init_array_start/_end and __fini_array_start/_end. */
+#include <errno.h>
+extern char *program_invocation_name, *program_invocation_short_name;   /* libc_errno.c */
 #include <stdlib.h>
 #include <string.h>
 #include "px_internal.h"
@@ -122,6 +125,14 @@ static BOOL init_fn(PINIT_ONCE o, PVOID p, PVOID *c) {
   SetConsoleOutputCP(CP_UTF8);
   SetConsoleCP(CP_UTF8);
   __px_argv = split_cmdline(GetCommandLineW(), &__px_argc);
+  if (__px_argc > 0 && __px_argv[0]) {
+    char *name = __px_argv[0], *base = name;
+    for (char *q = name; *q; q++)
+      if (*q == '/' || *q == '\\')
+        base = q + 1;
+    program_invocation_name = name;
+    program_invocation_short_name = base;
+  }
   return TRUE;
 }
 

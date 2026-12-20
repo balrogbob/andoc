@@ -187,10 +187,10 @@ int getpwnam_r(const char *name, struct passwd *pwd, char *buf, size_t len, stru
   id_init();
   *result = NULL;
   uid_t uid;
-  if (!strcmp(name, "root"))
-    uid = 0;
-  else if (!strcmp(name, user_name))
+  if (!strcmp(name, user_name))   /* first: the Windows user may be called root */
     uid = PX_UID;
+  else if (!strcmp(name, "root"))
+    uid = 0;
   else
     return 0;
   int e = fill_pw(uid, pwd, buf, len);
@@ -265,10 +265,10 @@ int getgrnam_r(const char *name, struct group *g, char *buf, size_t len, struct 
   id_init();
   *result = NULL;
   gid_t gid;
-  if (!strcmp(name, "root"))
-    gid = 0;
-  else if (!strcmp(name, user_name))
+  if (!strcmp(name, user_name))
     gid = PX_GID;
+  else if (!strcmp(name, "root"))
+    gid = 0;
   else
     return 0;
   int e = fill_gr(gid, g, buf, len);
