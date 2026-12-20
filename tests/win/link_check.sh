@@ -270,7 +270,11 @@ has "$($OBJDUMP -x con2.exe)" "Subsystem.*(Windows CUI)" "-mconsole after -mwind
 "$ANDOC" --target=x86_64-windows -O1 -nostdlib -Wl,--subsystem,windows -Wl,-e,start -o gui3 drv.c
 has "$($OBJDUMP -x gui3.exe)" "Subsystem.*(Windows GUI)" "-Wl,--subsystem,windows"
 "$ANDOC" --target=x86_64-windows -O1 -nostdlib -static -pie -rdynamic -Wl,-e,start -o np drv.c && echo "PASS -static -pie -rdynamic are accepted" || { echo "FAIL -static/-pie"; fail=1; }
-E=$("$ANDOC" --target=x86_64-windows-posix -O1 -Wl,-e,start -o px drv.c 2>&1); has "$E" "POSIX runtime.*not built yet" "x86_64-windows-posix without -nostdlib is a clear error"
+if [ -f "$ROOT/lib/x86_64-windows-posix/libandoc_posix.a" ]; then
+  "$ANDOC" --target=x86_64-windows-posix -O1 -Wl,-e,start -o px drv.c -lpthread -lm -ldl -lrt -lc && echo "PASS x86_64-windows-posix links with libandoc_posix.a (-lpthread -lm ... accepted)" || { echo "FAIL posix link"; fail=1; }
+else
+  E=$("$ANDOC" --target=x86_64-windows-posix -O1 -Wl,-e,start -o px drv.c 2>&1); has "$E" "POSIX runtime is missing" "x86_64-windows-posix without its runtime is a clear error"
+fi
 "$ANDOC" --target=x86_64-windows-posix -O1 -nostdlib -Wl,-e,start -o px2 drv.c && echo "PASS x86_64-windows-posix with -nostdlib links" || { echo "FAIL posix -nostdlib"; fail=1; }
 if [ -f "$ROOT/lib/x86_64-windows/kernel32.def" ]; then
   "$ANDOC" --target=x86_64-windows -O1 -nostartfiles -Wl,-e,start -o nsf drv.c && echo "PASS default libraries (-lucrtbase -lkernel32 ...) found in lib/x86_64-windows" || { echo "FAIL default libs"; fail=1; }
