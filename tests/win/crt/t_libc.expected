@@ -1,0 +1,64 @@
+init a
+init b
+ok argc
+ok argv quoting
+ok getenv
+ok envp
+ok strlen strcmp
+ok strcat
+ok strchr strrchr
+ok strstr
+ok memcmp
+ok strdup
+ok strcasecmp
+ok strtok_r
+ok strerror
+ok strtol with end
+ok strtoull max
+ok strtod
+ok ERANGE on overflow
+ok qsort bsearch
+ok abs
+ok div
+ok rand range
+ok _aligned_malloc alignment
+ok atoi atol
+ok ctype
+ok toupper tolower
+ok sqrt
+ok pow
+ok sin cos
+ok floor ceil
+ok fmod
+ok hypot
+ok frexp ldexp
+ok float variants
+ok fabsf sqrtf
+ok hypotf
+ok nan inf
+ok round trunc
+ok feclearexcept
+ok feraiseexcept sets a flag
+ok time
+ok gmtime epoch
+ok strftime
+ok gmtime_r
+ok difftime
+ok clock
+ok timespec_get
+ok localtime_r
+ok mktime
+ok setjmp/longjmp value
+ok wcslen wcscmp
+ok swprintf
+ok wcstombs
+ok mbstowcs
+ok iswalpha towupper
+ok wcstol
+ok wcsdup
+ok errno values
+ok _errno
+failures 0
+atexit handler
+fini b
+fini a
