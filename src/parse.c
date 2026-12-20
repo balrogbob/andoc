@@ -73,7 +73,6 @@ struct Initializer {
 // A Member-less "incomplete" marker kept in Type.array_len of tagged types.
 #define INCOMPLETE_TAG (-2)
 
-StringArray dll_exports;
 static Obj *globals_head;
 static Obj *globals_tail;
 static HashMap global_map;          // C name -> Obj, for find_global()
