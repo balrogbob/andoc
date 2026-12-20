@@ -123,6 +123,7 @@ void px_thread_finish(px_thread *t, void *retval) { px_thread_retire(t, retval);
 
 static unsigned px_thread_main(void *arg) {
   px_thread *t = (px_thread *)arg;
+  FlsSetValue(px_fls_index, t);
   void *r = t->start(t->arg);
   px_thread_retire(t, r);
   return 0;

@@ -10,14 +10,14 @@
  * Waits are cancellation points (pthread_testcancel). sem_timedwait uses
  * CLOCK_REALTIME. */
 #include "pthread_internal.h"
+#include <stdarg.h>
+#include <fcntl.h>
 char *strchr(const char *s, int c);
 
 #define PX_SEM_UNNAMED 0u
 #define PX_SEM_NAMED 1u
 #define PX_ERROR_ALREADY_EXISTS 183u
 #define PX_SEMAPHORE_ALL_ACCESS 0x1f0003ul
-#define PX_SEM_O_CREAT 0100
-#define PX_SEM_O_EXCL 0200
 
 PX_DWORD GetLastError(void);
 
@@ -59,7 +59,7 @@ sem_t *sem_open(const char *name, int oflag, ...) {
     return SEM_FAILED;
   }
   unsigned int value = 0;
-  if (oflag & PX_SEM_O_CREAT) {
+  if (oflag & O_CREAT) {
     va_list ap;
     va_start(ap, oflag);
     (void)va_arg(ap, unsigned int);      /* mode: ignored */
@@ -73,9 +73,9 @@ sem_t *sem_open(const char *name, int oflag, ...) {
   unsigned short w[128];
   px_name_to_w(name, w, 128);
   PX_HANDLE h;
-  if (oflag & PX_SEM_O_CREAT) {
+  if (oflag & O_CREAT) {
     h = CreateSemaphoreW(NULL, (long)value, SEM_VALUE_MAX, w);
-    if (h && (oflag & PX_SEM_O_EXCL) && GetLastError() == PX_ERROR_ALREADY_EXISTS) {
+    if (h && (oflag & O_EXCL) && GetLastError() == PX_ERROR_ALREADY_EXISTS) {
       CloseHandle(h);
       PX_SET_ERRNO(EEXIST);
       return SEM_FAILED;

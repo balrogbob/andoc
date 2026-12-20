@@ -11,34 +11,8 @@
 #include <semaphore.h>
 #include <threads.h>
 
-/* errno numbers (Linux values) and the thread-local errno. */
-#ifndef EPERM
-#define EPERM 1
-#define ENOENT 2
-#define ESRCH 3
-#define EINTR 4
-#define EIO 5
-#define ENXIO 6
-#define E2BIG 7
-#define ENOEXEC 8
-#define EBADF 9
-#define ECHILD 10
-#define EAGAIN 11
-#define ENOMEM 12
-#define EACCES 13
-#define EFAULT 14
-#define EBUSY 16
-#define EEXIST 17
-#define EINVAL 22
-#define EDOM 33
-#define EDEADLK 35
-#define ENOSYS 38
-#define ENOTSUP 95
-#define EOPNOTSUPP 95
-#define ETIMEDOUT 110
-#define EOVERFLOW 75
-#define ERANGE 34
-#endif
+/* errno values come from <errno.h> (P-LIBC), as in every other file. */
+#include <errno.h>
 int *__errno_location(void);
 #define PX_SET_ERRNO(e) (*__errno_location() = (e))
 

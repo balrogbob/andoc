@@ -81,7 +81,7 @@ int pthread_rwlock_tryrdlock(pthread_rwlock_t *rw) {
   if (!rw)
     return EINVAL;
   if (px_rw_writer(rw) == px_owner_id(px_self()))
-    return EDEADLK;
+    return EBUSY;
   return TryAcquireSRWLockShared(PX_RW_SRW(rw)) ? 0 : EBUSY;
 }
 
@@ -115,7 +115,7 @@ int pthread_rwlock_trywrlock(pthread_rwlock_t *rw) {
     return EINVAL;
   unsigned long self = px_owner_id(px_self());
   if (px_rw_writer(rw) == self)
-    return EDEADLK;
+    return EBUSY;
   if (!TryAcquireSRWLockExclusive(PX_RW_SRW(rw)))
     return EBUSY;
   __atomic_store_n(&rw->__writer, self, __ATOMIC_RELAXED);
