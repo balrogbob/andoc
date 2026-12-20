@@ -204,6 +204,13 @@ ldw -o adexe.exe -e start adexe.o -L. -lad -L"$DEFS" -lkernel32
 run adexe.exe; check "$RUN_RC" 86 "exe calling an andoc-compiled DLL (functions, data, pointer relocs)"
 fi
 
+# __declspec(dllexport) as emitted by andoc (.andoc.exports) and selectany folding
+printf '__declspec(dllexport) int ex_seven(void) { return 7; }\n' > ex.c
+printf '__declspec(selectany) int dup = 3;\n' > dup.c
+"$ANDOC" --target=x86_64-windows -O1 -c ex.c -o ex.o && "$ANDOC" --target=x86_64-windows -O1 -c dup.c -o dup.o && cp dup.o dup2.o
+ldw -shared -o ex.dll ex.o dup.o dup2.o
+check "$(export_names ex.dll | tr '\n' ' ')" "ex_seven " "dllexport from andoc objects; selectany duplicates fold"
+
 # export list from a .def on the command line, with an alias
 gcc_obj "$HERE/weakdef.c" -o weakdef.o
 ldw -shared -o weakdef.dll weakdef.o "$HERE/weakdef.def"
@@ -268,6 +275,8 @@ if [ -f "$ROOT/lib/x86_64-windows/kernel32.def" ]; then
 fi
 E=$("$ANDOC" --target=x86_64-windows -v -c -o v.o drv.c 2>&1); has "$E" "include/windows" "include/windows is searched after include/"
 hasnt "$E" "usr/include" "no sysroot for Windows"
+printf '#include <stdint.h>\nint x;\n' > inc.c
+E=$("$ANDOC" --target=x86_64-windows -E inc.c 2>&1 | grep '^# *[0-9]* "'); hasnt "$E" '"/usr/' "stdint.h does not come from the host /usr/include"
 
 # ---- 6. mingw's DLL export table through tools/dllexports --------------------
 if [ -x "$ROOT/tools/dllexports" ]; then
