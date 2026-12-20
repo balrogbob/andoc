@@ -2506,7 +2506,180 @@ long look(struct ty *tp, long a, long b) {
 }
 EOF_OPT
 
-progs="s1 s2 s3 s4 s5 s6 s7 s8 s9 s10 s11 s12 s13 s14 s15 s20 s21 s30 s40 s41 s42 s50 s51 s52 s53 s60 s80 s81 s82 s83"
+# Nested and-with-constant (s70..s72, Opt rule fold_and_and and the x86_64
+# test-for-and-branch fast path): s70 nested masks in i32 and i64 with high,
+# negative and empty combined masks; s71 the inner result after its operand is
+# redefined in the same block, around a loop back edge, and read again; s72 the
+# CPython-like (p->tag & 3) & 1 test, a spilled operand under pressure, a
+# 64-bit mask that does not fit an imm32, byte-register tests, and a sign-bit
+# mask. Each is compared against gcc. The asm checks below confirm the
+# and-then-branch uses test and no and.
+cat > "$dir/s70.c" <<'EOF_OPT'
+#include <stdio.h>
+#include <stdint.h>
+
+/* s70: nested and-with-constant (t = x & c1; u = t & c2) in i32 and i64,
+ * masks with high bits, negative masks, a zero combined mask, and results
+ * that also feed other uses. */
+__attribute__((noinline)) static int32_t n32a(int32_t x) { int32_t t = x & 0x6f; int32_t u = t & 0x3c; return u ^ t; }
+__attribute__((noinline)) static int32_t n32b(int32_t x) { int32_t t = x & -2; return (t & 0x7ffffff0) + t; }
+__attribute__((noinline)) static int32_t n32c(int32_t x) { int32_t t = x & 0xf0; return t & 0x0f; }
+__attribute__((noinline)) static int32_t n32d(int32_t x) { int32_t t = x & 0x80000000; return (t & -1) != 0 ? t & 0x7fffffff : 5; }
+__attribute__((noinline)) static int64_t n64a(int64_t x) { int64_t t = x & 0xffff0000ffLL; int64_t u = t & 0x0ff00ff00ffLL; return u | t; }
+__attribute__((noinline)) static int64_t n64b(int64_t x) { int64_t t = x & -16; int64_t u = t & -256; return u + t; }
+__attribute__((noinline)) static int64_t n64c(int64_t x) { int64_t t = x & 0x1ffffffffLL; return (t & 0xfffffff0LL) ^ t; }
+__attribute__((noinline)) static uint64_t n64d(uint64_t x) { uint64_t t = x & 0xff00ff00ff00ff00ULL; return (t & 0x00ff0000ff000000ULL) >> 8; }
+
+int main(void) {
+  int32_t xs32[] = {0, 1, 3, 0x7f, 0x80, -1, -2, -256, 0x7fffffff, (int32_t)0x80000000, 0x12345678, -0x12345678};
+  int64_t xs64[] = {0, 1, 0x1ff, 0x123456789LL, -1, -16, -255, 0x7fffffffffffffffLL, (int64_t)0x8000000000000000ULL, 0xdeadbeefcafeLL};
+  uint64_t us[] = {0, 1, 0xff00ff00ff00ff00ULL, 0xffffffffffffffffULL, 0x0123456789abcdefULL};
+  for (unsigned i = 0; i < sizeof xs32 / sizeof xs32[0]; i++)
+    printf("%d %d %d %d\n", n32a(xs32[i]), n32b(xs32[i]), n32c(xs32[i]), n32d(xs32[i]));
+  for (unsigned i = 0; i < sizeof xs64 / sizeof xs64[0]; i++)
+    printf("%lld %lld %lld\n", (long long)n64a(xs64[i]), (long long)n64b(xs64[i]), (long long)n64c(xs64[i]));
+  for (unsigned i = 0; i < sizeof us / sizeof us[0]; i++)
+    printf("%llu\n", (unsigned long long)n64d(us[i]));
+  return 0;
+}
+EOF_OPT
+
+cat > "$dir/s71.c" <<'EOF_OPT'
+#include <stdio.h>
+
+/* s71: the inner result x & c1 must not be reused after x is redefined. x has
+ * several definitions (a loop counter and a reassigned parameter), and the
+ * redefinition sits between t and u, or in a loop carrying the value around
+ * the back edge. Also the inner result is read elsewhere, so it stays. */
+__attribute__((noinline)) static int f1(int x) {
+  int t = x & 6;
+  x = x * 3 + 1;
+  int u = t & 4;   /* t is still x_old & 6: must not become x_new & 4 */
+  return u * 10 + t;
+}
+__attribute__((noinline)) static int f2(int n) {
+  int acc = 0;
+  int x = 0;
+  for (int i = 0; i < n; i++) {
+    int t = x & 5;
+    x = x + 3;          /* redefines the operand of t, between t and the next use */
+    int u = t & 1;
+    acc += u * 2 + t;
+    x ^= 0x2a;
+  }
+  return acc;
+}
+__attribute__((noinline)) static int f3(int x, int y) {
+  int t = x & 0xf;
+  int u = t & 0x6;    /* same block, x unchanged: folds to x & 6 */
+  if (u == 0) return y;   /* t reused in the branch: still materialized */
+  return u + t + y;
+}
+__attribute__((noinline)) static unsigned f4(unsigned x) {
+  unsigned acc = 0;
+  while (x) {
+    unsigned t = x & 0x3;
+    x >>= 1;
+    unsigned u = t & 0x2;   /* folds with x of this iteration */
+    acc += u ? t : (t | 8);
+  }
+  return acc;
+}
+__attribute__((noinline)) static int f5(int x) {
+  int a = x;
+  int t = a & 0xc;
+  a = a | 1;          /* same block, operand redefined: must not fold */
+  int u = t & 0x4;
+  return u + a;
+}
+
+int main(void) {
+  int s = 0;
+  for (int x = -9; x < 40; x += 7) s += f1(x);
+  printf("%d\n", s);
+  for (int n = 0; n < 12; n++) printf("%d ", f2(n));
+  printf("\n");
+  for (int x = -3; x < 20; x++) printf("%d ", f3(x, x * 2));
+  printf("\n");
+  for (unsigned x = 0; x < 300; x += 17) printf("%u ", f4(x));
+  printf("\n");
+  for (int x = -5; x < 6; x++) printf("%d ", f5(x));
+  printf("\n");
+  return 0;
+}
+EOF_OPT
+
+cat > "$dir/s72.c" <<'EOF_OPT'
+#include <stdio.h>
+#include <stdint.h>
+
+/* s72: the CPython-like tag test (p->tag & 3) & 1 on a loaded value, the
+ * and-then-branch with the and's result used again, a spilled operand (many
+ * live values), an i64 mask that does not fit a 32-bit immediate, a byte
+ * register (sil/dil and ah-style high bytes), and an i32 mask in the
+ * sign-bit position. */
+struct lv { int64_t tag; int64_t val; };
+
+__attribute__((noinline)) static int compact(const struct lv *p) {
+  if ((p->tag & 3) & 1) return 1;
+  return 0;
+}
+__attribute__((noinline)) static int64_t sum_compact(const struct lv *a, int n) {
+  int64_t s = 0;
+  for (int i = 0; i < n; i++)
+    if ((a[i].tag & 3) & 1) s += a[i].val;
+    else s -= a[i].val;
+  return s;
+}
+__attribute__((noinline)) static int used_twice(int x, int y) {
+  int t = x & 4;
+  if (t != 0) return t + y;   /* t is read again below: materialized */
+  return t * 3 + y;
+}
+__attribute__((noinline)) static int64_t wide_mask(int64_t x) {
+  int64_t t = x & 0x100000000LL;   /* does not fit imm32 */
+  if (t == 0) return x;
+  return t + 1;
+}
+__attribute__((noinline)) static int bytes(int x) {
+  int r = 0;
+  if ((x & 0x80) == 0) r += 1;     /* sil/dil/spl/bpl or r8b class */
+  if ((x & 0x100) != 0) r += 2;
+  if ((x & 0x40000000) == 0) r += 4;
+  if (((x & 0x800000) & 0x7f0000) == 0) r += 8;
+  return r;
+}
+__attribute__((noinline)) static int spilled(int a, int b, int c, int d, int e, int f, int g, int h,
+                                             int i, int j, int k, int l) {
+  int v = a + b + c + d + e + f + g + h + i + j + k + l;
+  int t = v & 0x30;           /* v is live across the branch and its uses */
+  int u = t & 0x10;
+  if (u == 0) return v + a * b * c * d * e * f * g * h * i * j * k * l;
+  return v - t + a + b + c + d + e + f + g + h + i + j + k + l;
+}
+__attribute__((noinline)) static int sign_mask(int x) {
+  int t = x & 0x80000000;
+  return (t & 0x80000000) ? 1 : 2;
+}
+
+int main(void) {
+  struct lv v[8];
+  for (int i = 0; i < 8; i++) { v[i].tag = i * 5 + (i & 1); v[i].val = 100 + i; }
+  for (int i = 0; i < 8; i++) printf("%d ", compact(&v[i]));
+  printf("\n%lld\n", (long long)sum_compact(v, 8));
+  for (int x = -4; x < 12; x++) printf("%d ", used_twice(x, x));
+  printf("\n");
+  for (int64_t x = 0; x < 3; x++) printf("%lld ", (long long)wide_mask(x << 32 | x));
+  printf("\n");
+  for (int x = 0; x < 600; x += 37) printf("%d ", bytes(x * 1013));
+  printf("\n");
+  printf("%d\n", spilled(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12));
+  printf("%d %d\n", sign_mask(-1), sign_mask(5));
+  return 0;
+}
+EOF_OPT
+
+progs="s1 s2 s3 s4 s5 s6 s7 s8 s9 s10 s11 s12 s13 s14 s15 s20 s21 s30 s40 s41 s42 s50 s51 s52 s53 s60 s80 s81 s82 s83 s70 s71 s72"
 fail=0
 run_arch() {
     local tag=$1 tgt=$2 cc=$3 run=$4
@@ -2570,6 +2743,46 @@ EOF_OPT
         fi
     else
         echo "skip x86_64 decref asm: objdump not installed"
+    fi
+fi
+
+# s70..s72 against gcc (the -O0 and -O2 outputs are also compared in run_arch).
+# Then the x86_64 asm check: the and-then-branch functions use test and no and.
+if [ "$arch" = all ] || [ "$arch" = x86_64 ]; then
+    for p in s70 s71 s72; do
+        if command -v gcc >/dev/null; then
+            if gcc -w -fwrapv -o "$dir/$p.gcc" "$dir/$p.c" -lm && "$dir/$p.gcc" > "$dir/$p.gcc.out" &&
+               cmp -s "$dir/$p.gcc.out" "$dir/$p.x86_64.O2.out" && cmp -s "$dir/$p.gcc.out" "$dir/$p.x86_64.O0.out"; then
+                echo "ok   $p vs gcc"
+            else
+                echo "FAIL $p: output differs from gcc"; fail=1
+            fi
+        fi
+    done
+    if command -v objdump >/dev/null; then
+        cat > "$dir/andtest.c" <<'EOF_OPT'
+struct lv { long tag; };
+int tagtest(struct lv *p) {
+  if ((p->tag & 3) & 1) return 1;
+  return 0;
+}
+int lowbit(int x) {
+  if (x & 1) return 7;
+  return 3;
+}
+EOF_OPT
+        if ! "$ANDOC" -O2 -c -o "$dir/andtest.o" "$dir/andtest.c" 2> "$dir/err"; then
+            echo "FAIL x86_64 and-test asm: andoc -O2 failed"; cat "$dir/err"; fail=1
+        else
+            for fn in tagtest lowbit; do
+                body=$(objdump -d --no-show-raw-insn "$dir/andtest.o" | awk -v f="<$fn>:" '$2==f{g=1;next} /^$/{g=0} g')
+                if echo "$body" | grep -qw 'test' && ! echo "$body" | grep -qw 'and'; then
+                    echo "ok   x86_64 and-test asm: $fn uses test, no and"
+                else
+                    echo "FAIL x86_64 and-test asm: $fn"; echo "$body"; fail=1
+                fi
+            done
+        fi
     fi
 fi
 

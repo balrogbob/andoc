@@ -261,6 +261,20 @@ static void enc_test_rr(ByteBuf *b, int sz, int a, int c) {
   e_insn(b, 0, sz == 8, false, &opc, 1, c, rm_reg(a));
 }
 
+// test r/m, imm: sz 1 takes an imm8 (F6 /0), sz 4 or 8 an imm32 (F7 /0; for
+// sz 8 it is sign-extended). The caller passes an immediate that fits.
+static void enc_test_ri(ByteBuf *b, int sz, Rm dst, uint32_t imm) {
+  if (sz == 1) {
+    uint8_t opc = 0xF6;
+    e_insn(b, 0, false, dst.kind == RM_REG && is8hi(dst.reg), &opc, 1, 0, dst);
+    buf_u8(b, (uint8_t)imm);
+    return;
+  }
+  uint8_t opc = 0xF7;
+  e_insn(b, 0, sz == 8, false, &opc, 1, 0, dst);
+  buf_u32(b, imm);
+}
+
 // dst = dst * src (sz 4 or 8).
 static void enc_imul_rr(ByteBuf *b, int sz, int dst, Rm src) {
   uint8_t opc[2] = {0x0F, 0xAF};
@@ -565,6 +579,9 @@ static bool vdead(int v) {
 
 // Defining IR_CONST / IR_ADDR of each IRL_REMAT vreg (NULL for the others).
 static IrInst **rdef;
+// Number of reads of each vreg in the function (every operand, call arguments
+// included): emit_and_test needs a vreg read exactly once.
+static int *nuse;
 
 // Location of a live vreg as an Rm (register or rsp-relative slot). A
 // rematerialized vreg is an RM_REMAT whose reg is the vreg: no encoder takes
@@ -1480,6 +1497,42 @@ static void emit_branch(IrInst *in) {
   }
   emit_int_cmp(&in->a, &in->b, size_of(in->type));
   branch_cc(int_cc(in->cond), t, f);
+}
+
+// `t = and x, imm` followed by `cbr eq/ne t, 0`, where that branch is the only
+// read of t: the branch needs only ZF, which `test x, imm` sets as the and
+// would. Emits the test and the branch, and not the and, so t is never
+// written (nothing else reads it). Returns false when the pattern does not
+// hold, and then nothing is emitted. x must be an integer of the and's type
+// with a location (a remat x is not a register or slot). A mask that fits
+// no test immediate is left to the general path.
+static bool emit_and_test(IrBlock *b, int k) {
+  IrInst *in = &b->insts[k];
+  if (k + 1 >= b->ninsts || in->op != IR_AND || !in->has_dst || in->a.kind != IRO_VREG ||
+      in->b.kind != IRO_IMM || irt_is_fp(in->type) || irt_is_vec(in->type))
+    return false;
+  IrInst *c = &b->insts[k + 1];
+  int v = in->dst, x = in->a.vreg;
+  if (c->op != IR_CBR || c->a.kind != IRO_VREG || c->a.vreg != v || nuse[v] != 1 ||
+      (c->cond != IRC_EQ && c->cond != IRC_NE) || c->b.kind != IRO_IMM || imm_of(&c->b) != 0 ||
+      c->type != in->type || F->vregs[x].type != in->type)
+    return false;
+  int sz = size_of(in->type);
+  Rm xm = vrm(x);
+  if (xm.kind == RM_REMAT)
+    return false;
+  int64_t imm = imm_of(&in->b);
+  uint64_t m = sz == 4 ? (uint32_t)imm : (uint64_t)imm;
+  if (m <= 0xff)
+    enc_test_ri(code, 1, xm, (uint32_t)m);
+  else if (sz == 4)
+    enc_test_ri(code, 4, xm, (uint32_t)imm);
+  else if (fits32(imm))
+    enc_test_ri(code, 8, xm, (uint32_t)(int32_t)imm);
+  else
+    return false;
+  branch_cc(int_cc(c->cond), c->target[0], c->target[1]);
+  return true;
 }
 
 // --- Conversions -----------------------------------------------------------
@@ -2996,16 +3049,25 @@ bool ir_emit_x86_64(IrFunc *f, ObjFile *out) {
 
   // The definitions of the rematerialized vregs.
   rdef = calloc(f->nvregs + 1, sizeof(IrInst *));
+  nuse = calloc(f->nvregs + 1, sizeof(int));
   for (int i = 0; i < f->nblocks; i++)
     for (int k = 0; k < f->blocks[i]->ninsts; k++) {
       IrInst *in = &f->blocks[i]->insts[k];
       if (in->has_dst && in->dst >= 0 && f->vregs[in->dst].loc.kind == IRL_REMAT)
         rdef[in->dst] = in;
+      int n = ir_inst_uses(in, NULL, 0);
+      int **ptrs = malloc(sizeof(int *) * (n ? n : 1));
+      ir_inst_uses(in, ptrs, n);
+      for (int u = 0; u < n; u++)
+        nuse[*ptrs[u]]++;
+      free(ptrs);
     }
 
   if (!precheck()) {
     free(rdef);
+    free(nuse);
     rdef = NULL;
+    nuse = NULL;
     F = NULL;
     return false;
   }
@@ -3055,8 +3117,13 @@ bool ir_emit_x86_64(IrFunc *f, ObjFile *out) {
     // block laid out before it (a terminator may have left some).
     flags_v = -1;
     flags_cmp = false;
-    for (int k = 0; k < b->ninsts; k++)
+    for (int k = 0; k < b->ninsts; k++) {
+      if (emit_and_test(b, k)) {
+        k++;   // the branch (a terminator) was emitted with the test
+        continue;
+      }
       emit_inst(&b->insts[k]);
+    }
   }
 
   for (int i = 0; i < nfix; i++) {
@@ -3072,7 +3139,9 @@ bool ir_emit_x86_64(IrFunc *f, ObjFile *out) {
   set_func_binding(sym, f->fn);
   f->fn->stack_size = (int)frame;
   free(rdef);
+  free(nuse);
   rdef = NULL;
+  nuse = NULL;
   F = NULL;
   return true;
 }

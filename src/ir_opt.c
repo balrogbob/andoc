@@ -958,6 +958,27 @@ static void mul_bool(Opt *o, IrInst *in) {
   o->changes++;
 }
 
+// (x & c1) & c2 is x & (c1 & c2), when the inner and is the last definition
+// of its destination in this block and x has not been redefined since (the
+// DefRec of the inner and, see walk_inst): then the value of the operand is
+// x & c1 at this point, whatever the number of definitions of x and of the
+// destination. Both operands have the same type (the mask is computed in
+// that width). The inner instruction stays; dead code elimination removes it
+// once nothing reads it. An empty mask makes the result the constant 0.
+static void fold_and_and(Opt *o, IrInst *in, int64_t c2) {
+  DefRec *r;
+  if (!rec_get(o, in->a.vreg, IR_AND, &r) || r->type != in->type)
+    return;
+  int64_t m = canon(in->type, uwide(in->type, r->imm) & uwide(in->type, c2));
+  if (m == 0) {
+    set_const_int(o, in, 0);
+    return;
+  }
+  in->a.vreg = r->src;
+  in->b = ir_imm_op(m, in->type);
+  o->changes++;
+}
+
 static void simplify_int_bin(Opt *o, IrInst *in) {
   IrType t = in->type;
   int64_t x = 0, y = 0;
@@ -1009,6 +1030,8 @@ static void simplify_int_bin(Opt *o, IrInst *in) {
       set_const_int(o, in, 0);
     else if (uy == ones)
       set_mov(o, in, in->a);
+    else
+      fold_and_and(o, in, y);
     return;
   case IR_UDIV:
     if (uy == 1)
@@ -1321,7 +1344,7 @@ static bool walk_inst(Opt *o, IrBlock *b, int k, IrInst *in, int g) {
     bool b01 = !(o->has_pre && *o->has_pre) && defines_b01(o, in);
     DefRec rec;
     memset(&rec, 0, sizeof rec);
-    if ((in->op == IR_XOR || in->op == IR_CMP) && in->a.kind == IRO_VREG &&
+    if ((in->op == IR_XOR || in->op == IR_CMP || in->op == IR_AND) && in->a.kind == IRO_VREG &&
         in->b.kind == IRO_IMM && !irt_is_fp(in->type)) {
       rec.epoch = o->epoch;
       rec.op = in->op;
