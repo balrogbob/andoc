@@ -1,4 +1,6 @@
 // codegen_x86_64.c - SysV AMD64 code generation straight to machine code.
+// On Windows targets (target.ms_abi) the Microsoft x64 calling convention is
+// used instead; see "Microsoft x64 calling convention" in section 3.
 //
 // Layout of this file:
 //   1. instruction encoder: appends encoded instructions to a ByteBuf

@@ -56,6 +56,7 @@ LD lconst(void);
 int lbool(LD);
 
 int main(void) {
+  printf("sizeof %d %d\n", (int)sizeof(LD), (int)_Alignof(LD));
   printf("lsum %.17g\n", (double)lsum(0.1L, 2, 0.3L, 0.5f, -7.25L, 1e10L));
   printf("lops %.17g %.17g\n", (double)lops(3, 7), (double)lops(2.5L, 2.5L));
   u64 u; float f; double d;

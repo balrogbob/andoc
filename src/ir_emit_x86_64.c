@@ -1,6 +1,12 @@
 // ir_emit_x86_64.c - allocated IR -> x86_64 machine code (see ir.h).
 //
-// Target: SysV AMD64, always position-independent (Linux and Android).
+// Target: SysV AMD64, always position-independent (Linux and Android), or the
+// Microsoft x64 convention without a GOT (Windows, target.ms_abi: see
+// "Microsoft x64 placement", ms_target and layout_frame; differences from the
+// description below: rdi/rsi and xmm6-xmm15 are callee-saved, the fp pool is
+// xmm4 and xmm6-xmm15 (leaf: also xmm2, xmm3), the fp scratch is xmm5, the
+// hidden result pointer is rcx, no red zone, and frames of 4 KiB or more are
+// probed page by page).
 //
 // Register use (see x86_target and x86_leaf_target below):
 //   int pool     r10 r8 r9 rdi rsi (caller-saved), rbx rbp r12 r13 r14 r15

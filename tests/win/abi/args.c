@@ -40,6 +40,15 @@ i64 many(int a, i64 b, double c, float d, char e, unsigned short f, double g, i6
   return a + b + e + f + h + j;
 }
 _Bool fb(_Bool a, int b) { return a && b; }
+// long is 4 bytes (LLP64); the l builtins work on 32 bits.
+long flong(long a, unsigned long b, long c, double d, long e) {
+  printf("flong %ld %lu %ld %.17g %ld %d\n", a, b, c, d, e, (int)sizeof(long));
+  return a + (long)b + c + e;
+}
+int fbits(unsigned long a, unsigned long long b) {
+  return __builtin_clzl(a) * 1000000 + __builtin_ctzl(a) * 10000 + __builtin_popcountl(a) * 100 +
+         __builtin_clzll(b) + __builtin_popcountll(b);
+}
 #else
 int f0(void);
 signed char fc(signed char, unsigned char);
@@ -58,6 +67,8 @@ float mix3(float, i64, float, i64, float, i64, float);
 const char *fp(const char *, int);
 i64 many(int, i64, double, float, char, unsigned short, double, i64, float, int);
 _Bool fb(_Bool, int);
+long flong(long, unsigned long, long, double, long);
+int fbits(unsigned long, unsigned long long);
 
 int main(void) {
   printf("f0 %d\n", f0());
@@ -78,6 +89,8 @@ int main(void) {
   printf("fp %s\n", fp("hello", 2));
   printf("many %lld\n", many(1, -2, 3.5, 4.5f, 'e', 60000, -7.25, 1ll << 40, 9.5f, -10));
   printf("fb %d %d\n", fb(1, 2), fb(0, 3));
+  printf("flong %ld\n", flong(-2000000000l, 4000000000ul, 7, 0.5, -1));
+  printf("fbits %d %d\n", fbits(0x00F0F000ul, 0x0000F00000000001ull), fbits(1ul, ~0ull));
   return 0;
 }
 #endif

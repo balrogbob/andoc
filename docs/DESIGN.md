@@ -681,6 +681,46 @@ is out of range.
   registers, composites <= 16 bytes in general registers, larger ones by
   reference, returns > 16 bytes through `x8`). Both backends implement it.
 
+### Windows x64 (Microsoft calling convention, `target.ms_abi`)
+
+Both x86_64 back ends switch to the Microsoft x64 convention on Windows
+targets; everything is behind `target.ms_abi`, so Linux and Android code is
+unchanged.
+
+* Every argument takes one 8-byte slot by position: slots 0-3 travel in
+  `rcx rdx r8 r9`, or `xmm0`-`xmm3` for floating values (an integer in slot 2
+  uses `r8` even after two doubles); the rest go on the stack above the
+  32-byte home area, which the caller always reserves. A variadic or
+  unprototyped callee gets floating register arguments in both registers.
+* Aggregates of 1, 2, 4 or 8 bytes are passed and returned as an integer of
+  that size (in an integer register even when they hold floats). Every other
+  aggregate, and `__int128`, is passed as a pointer to a 16-byte aligned copy
+  the caller makes in its outgoing area. Other aggregate results use a hidden
+  pointer in slot 0 (`rcx`), returned in `rax`; `__int128` results come back
+  in `xmm0` (as mingw gcc and libgcc's `__divti3` etc. do).
+* Callee-saved: `rbx rbp rdi rsi r12-r15`, `xmm6`-`xmm15` (all 128 bits). The
+  direct backend saves `rdi`/`rsi` (its scratch registers) in every frame.
+  The IR emitter pushes the integer ones it uses and saves the xmm ones with
+  `movups` in its frame; its fp pool is `xmm4` and `xmm6`-`xmm15` (a leaf
+  also gets `xmm2`, `xmm3`), and its fp scratch is `xmm5` instead of `xmm15`.
+* `va_list` is a `char *` walking the slots. A variadic definition (direct
+  backend) spills `rcx rdx r8 r9` to the home area; `va_arg` reads 8 bytes,
+  through the pointer for by-pointer types.
+* No red zone; no GOT (all symbol addresses are `rip`-relative, `R_X86_64_PC32`,
+  and calls `R_X86_64_PLT32`). Frames of 4096 bytes or more touch each page
+  from the top in order (the direct backend patches the prologue's `sub` into
+  a jump to a probe loop at the end of the function; the IR emitter loops in
+  the prologue), and `alloca`/VLAs probe each page as they grow.
+* `long double` has the format of double (`long_double_is_double`): both back
+  ends treat it exactly as `double` (`fpk()` maps the kind), so the IR builds
+  functions that use it. `long` is 4 bytes; the back ends take integer widths
+  from `ty->size`.
+* Tests: `tests/win/abi_check.sh` (andoc against mingw gcc in both directions
+  at `-O0` and `-O2`, under Wine) and `tests/win/c_tests.sh` (`tests/c` for
+  Windows). Until the PE linker exists they convert andoc's ELF objects with
+  `tests/win/elf2coff.py` and link with mingw gcc (`objcopy -O pe-x86-64`
+  mistranslates `R_X86_64_PC32`).
+
 ## Android specifics
 
 * Shared objects must not have text relocations; must have `DT_HASH` or
