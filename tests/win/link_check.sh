@@ -230,6 +230,33 @@ printf 'LIBRARY x.dll\nEXPORTS\n    not_there\n' > nothing.def
 E=$(ldw -shared -o x.dll dll1.o nothing.def 2>&1); has "$E" "cannot export 'not_there'" "export of an undefined symbol is an error"
 E=$(ldw -o x.exe dll1.o 2>&1); has "$E" "entry symbol 'mainCRTStartup' is not defined" "missing entry is an error"
 
+# ---- 5b. the cc driver ------------------------------------------------------
+cat > drv.c <<'EOC'
+int start(void) { return 5; }
+EOC
+"$ANDOC" --target=x86_64-windows -O1 -nostdlib -Wl,-e,start -o drv drv.c || { echo "FAIL driver link"; fail=1; }
+[ -f drv.exe ] && echo "PASS -o drv writes drv.exe" || { echo "FAIL -o drv writes drv.exe"; fail=1; }
+run drv.exe; check "$RUN_RC" 5 "andoc-compiled exe returns from its entry point: exit status"
+"$ANDOC" --target=x86_64-windows -O1 -nostdlib -shared -o drvlib drv.c && [ -f drvlib.dll ] && echo "PASS -shared -o drvlib writes drvlib.dll" || { echo "FAIL -shared names the output .dll"; fail=1; }
+"$ANDOC" --target=x86_64-windows -O1 -nostdlib -Wl,-e,start -o drv.bin drv.c && [ -f drv.bin ] && echo "PASS explicit extension is kept" || { echo "FAIL explicit extension"; fail=1; }
+"$ANDOC" --target=x86_64-windows -O1 -nostdlib -mwindows -Wl,-e,start -o gui2 drv.c
+has "$($OBJDUMP -x gui2.exe)" "Subsystem.*(Windows GUI)" "-mwindows"
+"$ANDOC" --target=x86_64-windows -O1 -nostdlib -mwindows -mconsole -Wl,-e,start -o con2 drv.c
+has "$($OBJDUMP -x con2.exe)" "Subsystem.*(Windows CUI)" "-mconsole after -mwindows"
+"$ANDOC" --target=x86_64-windows -O1 -nostdlib -Wl,--subsystem,windows -Wl,-e,start -o gui3 drv.c
+has "$($OBJDUMP -x gui3.exe)" "Subsystem.*(Windows GUI)" "-Wl,--subsystem,windows"
+"$ANDOC" --target=x86_64-windows -O1 -nostdlib -static -pie -rdynamic -Wl,-e,start -o np drv.c && echo "PASS -static -pie -rdynamic are accepted" || { echo "FAIL -static/-pie"; fail=1; }
+E=$("$ANDOC" --target=x86_64-windows-posix -O1 -Wl,-e,start -o px drv.c 2>&1); has "$E" "POSIX runtime.*not built yet" "x86_64-windows-posix without -nostdlib is a clear error"
+"$ANDOC" --target=x86_64-windows-posix -O1 -nostdlib -Wl,-e,start -o px2 drv.c && echo "PASS x86_64-windows-posix with -nostdlib links" || { echo "FAIL posix -nostdlib"; fail=1; }
+if [ ! -f "$ROOT/lib/x86_64-windows/crt0.o" ]; then
+  E=$("$ANDOC" --target=x86_64-windows -O1 -o nocrt drv.c 2>&1); has "$E" "cannot find .*crt0.o" "missing crt0.o is a clear error"
+fi
+if [ -f "$ROOT/lib/x86_64-windows/kernel32.def" ]; then
+  "$ANDOC" --target=x86_64-windows -O1 -nostartfiles -Wl,-e,start -o nsf drv.c && echo "PASS default libraries (-lucrtbase -lkernel32) found in lib/x86_64-windows" || { echo "FAIL default libs"; fail=1; }
+fi
+E=$("$ANDOC" --target=x86_64-windows -v -c -o v.o drv.c 2>&1); has "$E" "include/windows" "include/windows is searched after include/"
+hasnt "$E" "usr/include" "no sysroot for Windows"
+
 # ---- 6. mingw's DLL export table through tools/dllexports --------------------
 if [ -x "$ROOT/tools/dllexports" ]; then
   cat > mg.c <<'EOC'

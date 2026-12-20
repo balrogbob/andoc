@@ -79,6 +79,13 @@ jobs:
              ../../andoc --target=$t -shared -nostdlib calc.o -o libcalc.so &&
              ls -l)
           done
+          # Windows target: compile and link a DLL (no C library needed)
+          mkdir -p smoke/x86_64-windows
+          (cd smoke/x86_64-windows &&
+           ../../andoc --target=x86_64-windows -O2 -c ../../tests/host/calc.c &&
+           ../../andoc --target=x86_64-windows -O0 -c ../../tests/host/calc.c -o calc0.o &&
+           ../../andoc --target=x86_64-windows -shared -nostdlib -Wl,--export-all-symbols calc.o -o libcalc.dll &&
+           ls -l)
 
       - name: Package
         run: |
@@ -88,6 +95,11 @@ jobs:
           cp -r include $d/
           for a in x86_64 aarch64; do
             mkdir -p $d/lib/$a && cp lib/$a/libandoc_rt.a $d/lib/$a/
+          done
+          # Windows runtime: crt0.o, libandoc_rt.a (when built) and the .def import lists
+          mkdir -p $d/lib/x86_64-windows
+          for f in lib/x86_64-windows/*.def lib/x86_64-windows/crt0.o lib/x86_64-windows/libandoc_rt.a; do
+            if [ -f "$f" ]; then cp "$f" $d/lib/x86_64-windows/; fi
           done
           cp LICENSE* README.md $d/ 2>/dev/null || true
 
@@ -135,6 +147,9 @@ jobs:
                 echo "DIFFERENT runtime library: ${p#art/andoc-} $a"; fail=1
               fi
             done
+            if ! diff -r art/andoc-linux-x86_64/lib/x86_64-windows $p/lib/x86_64-windows > /dev/null; then
+              echo "DIFFERENT Windows runtime: ${p#art/andoc-}"; fail=1
+            fi
           done
           exit $fail
       - name: Link and run the smoke test (x86_64 native, aarch64 under qemu)
