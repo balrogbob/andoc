@@ -52,7 +52,7 @@ int vsprintf(char *s, const char *format, va_list arg) {
 }
 
 int vsnprintf(char *s, size_t n, const char *format, va_list arg) {
-  return __stdio_common_vsnprintf_s(PRINTF_STANDARD_SNPRINTF, s, n, n, format, NULL, arg);
+  return __stdio_common_vsprintf(PRINTF_STANDARD_SNPRINTF, s, n, format, NULL, arg);
 }
 
 int fprintf(FILE *stream, const char *format, ...) {
@@ -82,7 +82,7 @@ int sprintf(char *s, const char *format, ...) {
 int snprintf(char *s, size_t n, const char *format, ...) {
   va_list ap;
   va_start(ap, format);
-  int r = __stdio_common_vsnprintf_s(PRINTF_STANDARD_SNPRINTF, s, n, n, format, NULL, ap);
+  int r = __stdio_common_vsprintf(PRINTF_STANDARD_SNPRINTF, s, n, format, NULL, ap);
   va_end(ap);
   return r;
 }
@@ -135,8 +135,12 @@ int vwprintf(const wchar_t *format, va_list arg) {
   return __stdio_common_vfwprintf(0, stdout, format, NULL, arg);
 }
 
+/* C11 7.29.2.7: unlike snprintf, swprintf returns a negative value when the
+   output (plus the terminator) does not fit in n wide characters. The
+   standard-snprintf mode returns the would-be length and always terminates. */
 int vswprintf(wchar_t *s, size_t n, const wchar_t *format, va_list arg) {
-  return __stdio_common_vsnwprintf_s(PRINTF_STANDARD_SNPRINTF, s, n, n, format, NULL, arg);
+  int r = __stdio_common_vswprintf(PRINTF_STANDARD_SNPRINTF, s, n, format, NULL, arg);
+  return r >= 0 && (size_t)r >= n ? -1 : r;
 }
 
 int fwprintf(FILE *stream, const wchar_t *format, ...) {
@@ -158,7 +162,7 @@ int wprintf(const wchar_t *format, ...) {
 int swprintf(wchar_t *s, size_t n, const wchar_t *format, ...) {
   va_list ap;
   va_start(ap, format);
-  int r = __stdio_common_vsnwprintf_s(PRINTF_STANDARD_SNPRINTF, s, n, n, format, NULL, ap);
+  int r = vswprintf(s, n, format, ap);
   va_end(ap);
   return r;
 }

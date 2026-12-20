@@ -87,6 +87,16 @@ jobs:
            ../../andoc --target=x86_64-windows -shared -nostdlib -Wl,--export-all-symbols calc.o -o libcalc.dll &&
            ls -l)
 
+      - name: Run Windows programs built by andoc (native)
+        # x86_64 Windows executables, built entirely by andoc (front end, MS
+        # x64 code generation, PE linker, ucrt runtime), run on the runner
+        # itself; windows-11-arm runs them under x64 emulation.
+        if: startsWith(matrix.name, 'windows')
+        run: |
+          ./andoc --target=x86_64-windows -O2 tests/host/calc.c tests/host/main.c -o smoke/calc.exe
+          ./smoke/calc.exe && echo "calc.exe: ok"
+          RUN= sh tests/win/native_check.sh
+
       - name: Package
         run: |
           d=andoc-${{ matrix.name }}
