@@ -3,3 +3,4 @@ tests/out/
 /andoc
 /libandoc.a
 lib/
+.claude/worktrees/
