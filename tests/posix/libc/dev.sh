@@ -24,7 +24,7 @@ for f in "$root"/runtime/posix/libc_*.c; do
 done
 if [ $rebuild = 1 ] || [ ! -f "$out/libc_dev.o" ]; then
   ld -r $objs -o "$out/libc_all.o"
-  nm -g --defined-only "$out/libc_all.o" | awk '$2 ~ /^[TDBRVW]$/ {print $3" px_"$3}' | grep -v '^__px_' > "$out/rename.txt" || true
+  nm -g --defined-only "$out/libc_all.o" | awk '$2 ~ /^[TDBRVW]$/ {print $3" px_"$3}' | grep -v '^__lc_' > "$out/rename.txt" || true
   objcopy --redefine-syms="$out/rename.txt" "$out/libc_all.o" "$out/libc_dev.o"
 fi
 src=$1; shift

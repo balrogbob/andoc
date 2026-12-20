@@ -1,7 +1,7 @@
 /* libc_internal.h - shared internals of the C library (libc_*.c).
  *
  * The library is plain C99 plus a few kernel32 calls (heap, thread id, time
- * zone, console events). Those calls are wrapped in the __px_sys_* functions at
+ * zone, console events). Those calls are wrapped in the __lc_sys_* functions at
  * the bottom of libc_sys.c so the rest compiles and runs on a Linux host for
  * testing (tests/posix/libc/dev.sh). */
 #ifndef _ANDOC_LIBC_INTERNAL_H
@@ -21,13 +21,13 @@
 #define PX_HIDDEN
 
 /* ---- platform layer (libc_sys.c) ---- */
-void *__px_sys_alloc(size_t n);
-void *__px_sys_realloc(void *p, size_t n);
-void __px_sys_free(void *p);
-size_t __px_sys_size(void *p);
-unsigned long __px_sys_tid(void);
-void __px_sys_yield(void);
-void __px_sys_exit(int status) __attribute__((noreturn));
+void *__lc_sys_alloc(size_t n);
+void *__lc_sys_realloc(void *p, size_t n);
+void __lc_sys_free(void *p);
+size_t __lc_sys_size(void *p);
+unsigned long __lc_sys_tid(void);
+void __lc_sys_yield(void);
+void __lc_sys_exit(int status) __attribute__((noreturn));
 
 /* Fixed-up POSIX fd calls used by stdio. P-CORE provides them. */
 int open(const char *, int, ...);
@@ -46,9 +46,9 @@ typedef struct {
   volatile unsigned long owner;
   volatile int count;
 } px_lock;
-void __px_lock(px_lock *l);
-int __px_trylock(px_lock *l);
-void __px_unlock(px_lock *l);
+void __lc_lock(px_lock *l);
+int __lc_trylock(px_lock *l);
+void __lc_unlock(px_lock *l);
 
 /* ---- stdio ---- */
 #define F_READ 0x0001u
@@ -108,21 +108,21 @@ struct _IO_FILE {
   cookie_io_functions_t ck;
 };
 
-extern FILE __px_stdin_file, __px_stdout_file, __px_stderr_file;
-FILE *__px_file_new(void);
-void __px_file_link(FILE *f);
-void __px_file_unlink(FILE *f);
-void __px_stdio_flush_all(void);
-int __px_flush(FILE *f);
-int __px_fill(FILE *f);
-int __px_fputc_u(int c, FILE *f);
-int __px_fgetc_u(FILE *f);
-size_t __px_fwrite_u(const void *p, size_t n, FILE *f);
-size_t __px_fread_u(void *p, size_t n, FILE *f);
-int __px_setup_write(FILE *f);
-int __px_setup_read(FILE *f);
-FILE *__px_fopen_fd(int fd, unsigned flags);
-int __px_parse_mode(const char *mode, int *oflags);
+extern FILE __lc_stdin_file, __lc_stdout_file, __lc_stderr_file;
+FILE *__lc_file_new(void);
+void __lc_file_link(FILE *f);
+void __lc_file_unlink(FILE *f);
+void __lc_stdio_flush_all(void);
+int __lc_flush(FILE *f);
+int __lc_fill(FILE *f);
+int __lc_fputc_u(int c, FILE *f);
+int __lc_fgetc_u(FILE *f);
+size_t __lc_fwrite_u(const void *p, size_t n, FILE *f);
+size_t __lc_fread_u(void *p, size_t n, FILE *f);
+int __lc_setup_write(FILE *f);
+int __lc_setup_read(FILE *f);
+FILE *__lc_fopen_fd(int fd, unsigned flags);
+int __lc_parse_mode(const char *mode, int *oflags);
 
 /* ---- formatted output ---- */
 struct px_out {
@@ -131,28 +131,28 @@ struct px_out {
   size_t count;   /* characters produced so far (may exceed buffer) */
   int err;
 };
-int __px_vformat(struct px_out *out, const char *fmt, va_list ap);
-int __px_vwformat(struct px_out *out, const wchar_t *fmt, va_list ap);
+int __lc_vformat(struct px_out *out, const char *fmt, va_list ap);
+int __lc_vwformat(struct px_out *out, const wchar_t *fmt, va_list ap);
 /* exact decimal conversions: see libc_dtoa.c */
-int __px_fmt_double(char *buf, size_t cap, double v, char conv, int prec, int alt);
-int __px_dtoa_digits(double v, int mode, int ndigits, char *digits, int *decpt);
+int __lc_fmt_double(char *buf, size_t cap, double v, char conv, int prec, int alt);
+int __lc_dtoa_digits(double v, int mode, int ndigits, char *digits, int *decpt);
 
 /* ---- number parsing ---- */
-double __px_strtod(const char *s, char **end);
-float __px_strtof(const char *s, char **end);
-unsigned long long __px_strtoull_core(const char *s, char **end, int base, int *neg, int *ovf);
+double __lc_strtod(const char *s, char **end);
+float __lc_strtof(const char *s, char **end);
+unsigned long long __lc_strtoull_core(const char *s, char **end, int base, int *neg, int *ovf);
 
 /* ---- locale / time ---- */
-extern int __px_utf8_locale;
-void __px_tz_init(void);
-long __px_tz_offset_utc(time_t t, int *isdst, const char **name);
+extern int __lc_utf8_locale;
+void __lc_tz_init(void);
+long __lc_tz_offset_utc(time_t t, int *isdst, const char **name);
 
 /* ---- exit ---- */
 extern void (*__libc_fini_hook)(void);
-void __px_run_atexit(void);
+void __lc_run_atexit(void);
 
-int __px_utf8_decode(const char *s, size_t n, unsigned *cp); /* >0 length, 0 NUL, -1 bad, -2 incomplete */
-int __px_utf8_encode(unsigned cp, char *out); /* length or -1 */
+int __lc_utf8_decode(const char *s, size_t n, unsigned *cp); /* >0 length, 0 NUL, -1 bad, -2 incomplete */
+int __lc_utf8_encode(unsigned cp, char *out); /* length or -1 */
 
 /* Linux open(2) flag values (the POSIX layer's <fcntl.h> uses the same) */
 #define PX_O_RDONLY 0

@@ -11,8 +11,8 @@
 #include <wchar.h>
 #include "libc_internal.h"
 
-int __px_dtoa_sig(double v, char *sig, int *dp);
-int __px_round_sig(char *sig, int n, int *dp, int keep);
+int __lc_dtoa_sig(double v, char *sig, int *dp);
+int __lc_round_sig(char *sig, int n, int *dp, int keep);
 
 #define FL_MINUS 1
 #define FL_PLUS 2
@@ -150,7 +150,7 @@ static int arg_type(const spec *sp) {
 
 static int emit_utf8_wc(struct px_out *o, unsigned wc) {
   char b[8];
-  int n = __px_utf8_encode(wc, b);
+  int n = __lc_utf8_encode(wc, b);
   if (n < 0) {
     errno = EILSEQ;
     o->err = 1;
@@ -350,7 +350,7 @@ static int fmt_float(struct px_out *o, const spec *sp, double v) {
   char sig_small[800];
   char *sig = sig_small;
   int dp = 0;
-  int n = __px_dtoa_sig(v, sig, &dp);
+  int n = __lc_dtoa_sig(v, sig, &dp);
   int prec = sp->prec < 0 ? 6 : sp->prec;
   int hash = (sp->flags & FL_HASH) != 0;
   int style; /* 'f' or 'e' */
@@ -358,15 +358,15 @@ static int fmt_float(struct px_out *o, const spec *sp, double v) {
   switch (conv) {
     case 'f': case 'F':
       style = 'f';
-      n = __px_round_sig(sig, n, &dp, dp + prec);
+      n = __lc_round_sig(sig, n, &dp, dp + prec);
       break;
     case 'e': case 'E':
       style = 'e';
-      n = __px_round_sig(sig, n, &dp, prec + 1);
+      n = __lc_round_sig(sig, n, &dp, prec + 1);
       break;
     default: { /* g */
       int P = sp->prec < 0 ? 6 : sp->prec == 0 ? 1 : sp->prec;
-      n = __px_round_sig(sig, n, &dp, P);
+      n = __lc_round_sig(sig, n, &dp, P);
       int X = n ? dp - 1 : 0;
       if (P > X && X >= -4) {
         style = 'f';
@@ -431,7 +431,7 @@ static int fmt_str(struct px_out *o, const spec *sp, const char *s, int wide) {
   size_t k = 0;
   for (; *w; w++) {
     char b[8];
-    int n = __px_utf8_encode((unsigned)*w, b);
+    int n = __lc_utf8_encode((unsigned)*w, b);
     if (n < 0) {
       free(tmp);
       errno = EILSEQ;
@@ -455,7 +455,7 @@ static int fmt_char(struct px_out *o, const spec *sp, unsigned wc, int wide) {
   char b[8];
   int n;
   if (wide) {
-    n = __px_utf8_encode(wc, b);
+    n = __lc_utf8_encode(wc, b);
     if (n < 0) {
       errno = EILSEQ;
       o->err = 1;
@@ -472,7 +472,7 @@ static int fmt_char(struct px_out *o, const spec *sp, unsigned wc, int wide) {
   return 0;
 }
 
-int __px_vformat(struct px_out *o, const char *fmt, va_list ap0) {
+int __lc_vformat(struct px_out *o, const char *fmt, va_list ap0) {
   va_list ap;
   va_copy(ap, ap0);
   pxarg posargs[MAXPOS + 1];
@@ -662,7 +662,7 @@ static int put_str(struct px_out *o, const char *s, size_t n) {
 int vsnprintf(char *restrict s, size_t n, const char *restrict fmt, va_list ap) {
   struct sbuf b = {s, n ? n - 1 : 0, 0};
   struct px_out o = {put_str, &b, 0, 0};
-  int r = __px_vformat(&o, fmt, ap);
+  int r = __lc_vformat(&o, fmt, ap);
   if (n) s[b.pos < b.cap ? b.pos : b.cap] = 0;
   return r;
 }
@@ -710,7 +710,7 @@ static int put_grow(struct px_out *o, const char *s, size_t n) {
 int vasprintf(char **restrict out, const char *restrict fmt, va_list ap) {
   struct gbuf b = {0, 0, 0};
   struct px_out o = {put_grow, &b, 0, 0};
-  int r = __px_vformat(&o, fmt, ap);
+  int r = __lc_vformat(&o, fmt, ap);
   if (r < 0) {
     free(b.buf);
     *out = NULL;
@@ -762,7 +762,7 @@ static char *wide_to_utf8(const wchar_t *w, size_t n) {
   if (!s) return NULL;
   size_t k = 0;
   for (size_t i = 0; i < n && w[i]; i++) {
-    int m = __px_utf8_encode((unsigned)w[i], s + k);
+    int m = __lc_utf8_encode((unsigned)w[i], s + k);
     if (m < 0) {
       free(s);
       errno = EILSEQ;
@@ -775,7 +775,9 @@ static char *wide_to_utf8(const wchar_t *w, size_t n) {
 }
 
 int vswprintf(wchar_t *restrict ws, size_t n, const wchar_t *restrict wfmt, va_list ap) {
-  char *fmt = wide_to_utf8(wfmt, (size_t)-1 / 8);
+  size_t fl = 0;
+  while (wfmt[fl]) fl++;
+  char *fmt = wide_to_utf8(wfmt, fl);
   if (!fmt) return -1;
   char *out;
   int r = vasprintf(&out, fmt, ap);
@@ -786,7 +788,7 @@ int vswprintf(wchar_t *restrict ws, size_t n, const wchar_t *restrict wfmt, va_l
   size_t left = (size_t)r;
   while (left) {
     unsigned cp;
-    int l = __px_utf8_decode(p, left, &cp);
+    int l = __lc_utf8_decode(p, left, &cp);
     if (l <= 0) {
       free(out);
       errno = EILSEQ;

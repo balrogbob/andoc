@@ -23,7 +23,7 @@ void *malloc(size_t n) {
     errno = ENOMEM;
     return NULL;
   }
-  void *b = __px_sys_alloc(n + sizeof(px_hdr));
+  void *b = __lc_sys_alloc(n + sizeof(px_hdr));
   if (!b) {
     errno = ENOMEM;
     return NULL;
@@ -34,7 +34,7 @@ void *malloc(size_t n) {
 void free(void *p) {
   if (!p) return;
   px_hdr *h = (px_hdr *)p - 1;
-  __px_sys_free(h->base);
+  __lc_sys_free(h->base);
 }
 void cfree(void *p) { free(p); }
 
@@ -61,7 +61,7 @@ void *realloc(void *p, size_t n) {
     return NULL;
   }
   if (h->base == (void *)h) {
-    void *b = __px_sys_realloc(h, n + sizeof(px_hdr));
+    void *b = __lc_sys_realloc(h, n + sizeof(px_hdr));
     if (!b) {
       errno = ENOMEM;
       return NULL;
@@ -90,7 +90,7 @@ static void *aligned(size_t align, size_t n) {
     errno = ENOMEM;
     return NULL;
   }
-  char *b = __px_sys_alloc(n + align + sizeof(px_hdr));
+  char *b = __lc_sys_alloc(n + align + sizeof(px_hdr));
   if (!b) {
     errno = ENOMEM;
     return NULL;

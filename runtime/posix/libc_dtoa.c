@@ -1,8 +1,8 @@
 /* libc_dtoa.c - exact binary <-> decimal conversion with a small bignum.
  *
- *  __px_dtoa_sig   a double's exact decimal digits
- *  __px_round_sig  correctly rounded (to nearest, ties to even) decimal digits
- *  __px_strtod / __px_strtof   correctly rounded decimal and hex float parsing
+ *  __lc_dtoa_sig   a double's exact decimal digits
+ *  __lc_round_sig  correctly rounded (to nearest, ties to even) decimal digits
+ *  __lc_strtod / __lc_strtof   correctly rounded decimal and hex float parsing
  *
  * Nothing here approximates: values are held as big integers and rounded once. */
 #include <stdint.h>
@@ -119,7 +119,7 @@ static void b_mul_pow5(big *b, int k) { b_mul_pow(b, 5, 13, 1220703125u, k); }
 
 /* ---- exact digits of a positive finite double ---- */
 
-int __px_dtoa_sig(double v, char *sig, int *dp) {
+int __lc_dtoa_sig(double v, char *sig, int *dp) {
   uint64_t bits;
   memcpy(&bits, &v, 8);
   int e = (int)((bits >> 52) & 0x7ff);
@@ -172,7 +172,7 @@ int __px_dtoa_sig(double v, char *sig, int *dp) {
 /* Round sig[0..n) (value 0.sig * 10^dp) keeping `keep` digits; returns the new
  * digit count. Digits beyond `keep` decide: > half up, < half down, exactly
  * half goes to the even neighbour. */
-int __px_round_sig(char *sig, int n, int *dp, int keep) {
+int __lc_round_sig(char *sig, int n, int *dp, int keep) {
   if (keep >= n) return n;
   if (keep < 0) return 0;
   int up;
@@ -496,20 +496,20 @@ static uint64_t parse_float(const char *s0, char **end, int isfloat) {
   return result | (neg ? signbit : 0);
 }
 
-double __px_strtod(const char *s, char **end) {
+double __lc_strtod(const char *s, char **end) {
   uint64_t b = parse_float(s, end, 0);
   double d;
   memcpy(&d, &b, 8);
   return d;
 }
-float __px_strtof(const char *s, char **end) {
+float __lc_strtof(const char *s, char **end) {
   uint32_t b = (uint32_t)parse_float(s, end, 1);
   float f;
   memcpy(&f, &b, 4);
   return f;
 }
 
-double strtod(const char *restrict s, char **restrict end) { return __px_strtod(s, end); }
-float strtof(const char *restrict s, char **restrict end) { return __px_strtof(s, end); }
-long double strtold(const char *restrict s, char **restrict end) { return __px_strtod(s, end); }
-double atof(const char *s) { return __px_strtod(s, 0); }
+double strtod(const char *restrict s, char **restrict end) { return __lc_strtod(s, end); }
+float strtof(const char *restrict s, char **restrict end) { return __lc_strtof(s, end); }
+long double strtold(const char *restrict s, char **restrict end) { return __lc_strtod(s, end); }
+double atof(const char *s) { return __lc_strtod(s, 0); }

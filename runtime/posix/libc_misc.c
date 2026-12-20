@@ -274,7 +274,7 @@ char *basename(const char *path) {
 
 static unsigned fn_next(const char **s) {
   unsigned cp;
-  int l = __px_utf8_decode(*s, 4, &cp);
+  int l = __lc_utf8_decode(*s, 4, &cp);
   if (l <= 0) {
     cp = (unsigned char)**s;
     l = 1;

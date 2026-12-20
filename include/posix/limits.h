@@ -1,6 +1,10 @@
 /* limits.h (POSIX part; reached through include/limits.h's #include_next). */
 #ifndef _ANDOC_POSIX_LIMITS_H
 #define _ANDOC_POSIX_LIMITS_H
+/* when this directory is searched before include/ (runtime builds), pull in the C11 part first */
+#ifndef _ANDOC_LIMITS_H
+#include_next <limits.h>
+#endif
 #define SSIZE_MAX __LONG_MAX__
 #define PATH_MAX 4096
 #define NAME_MAX 255

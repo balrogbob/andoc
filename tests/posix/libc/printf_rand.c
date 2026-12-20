@@ -1,3 +1,4 @@
+/* posix-test: compare-host */
 /* Random doubles through every float conversion (output must equal glibc's). */
 #include <stdio.h>
 #include <stdlib.h>
@@ -51,5 +52,6 @@ int main(void) {
     double d = ldexp(1.0, e);
     printf("%g %.17g %a\n", d, d, d);
   }
+  printf("OK\n");
   return 0;
 }

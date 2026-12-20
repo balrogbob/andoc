@@ -19,7 +19,7 @@ static int digit_val(int c) {
 }
 
 /* Returns the magnitude; *neg set from the sign; *ovf when it does not fit 64 bits. */
-unsigned long long __px_strtoull_core(const char *s0, char **end, int base, int *neg, int *ovf) {
+unsigned long long __lc_strtoull_core(const char *s0, char **end, int base, int *neg, int *ovf) {
   const char *s = s0;
   *neg = 0;
   *ovf = 0;
@@ -60,7 +60,7 @@ unsigned long long __px_strtoull_core(const char *s0, char **end, int base, int 
 
 unsigned long long strtoull(const char *restrict s, char **restrict end, int base) {
   int neg, ovf;
-  unsigned long long v = __px_strtoull_core(s, end, base, &neg, &ovf);
+  unsigned long long v = __lc_strtoull_core(s, end, base, &neg, &ovf);
   if (ovf) {
     errno = ERANGE;
     return ULLONG_MAX;
@@ -69,7 +69,7 @@ unsigned long long strtoull(const char *restrict s, char **restrict end, int bas
 }
 long long strtoll(const char *restrict s, char **restrict end, int base) {
   int neg, ovf;
-  unsigned long long v = __px_strtoull_core(s, end, base, &neg, &ovf);
+  unsigned long long v = __lc_strtoull_core(s, end, base, &neg, &ovf);
   if (ovf || (!neg && v > (unsigned long long)LLONG_MAX) || (neg && v > (unsigned long long)LLONG_MAX + 1)) {
     errno = ERANGE;
     return neg ? LLONG_MIN : LLONG_MAX;
@@ -256,18 +256,18 @@ static void srandom_u(unsigned seed) {
   }
 }
 void srandom(unsigned seed) {
-  __px_lock(&rnd_lock);
+  __lc_lock(&rnd_lock);
   srandom_u(seed);
-  __px_unlock(&rnd_lock);
+  __lc_unlock(&rnd_lock);
 }
 long random(void) {
-  __px_lock(&rnd_lock);
+  __lc_lock(&rnd_lock);
   if (!rnd_seeded) srandom_u(1);
   uint32_t v = (uint32_t)rnd_state[rnd_f] + (uint32_t)rnd_state[rnd_r];
   rnd_state[rnd_f] = (int32_t)v;
   if (++rnd_f >= 31) rnd_f = 0;
   if (++rnd_r >= 31) rnd_r = 0;
-  __px_unlock(&rnd_lock);
+  __lc_unlock(&rnd_lock);
   return (long)(v >> 1);
 }
 void srand(unsigned seed) { srandom(seed); }
@@ -364,19 +364,19 @@ static px_lock ex_lock;
 void (*__libc_fini_hook)(void);
 
 static int add_fn(struct exit_fn **list, size_t *n, size_t *cap, struct exit_fn e) {
-  __px_lock(&ex_lock);
+  __lc_lock(&ex_lock);
   if (*n == *cap) {
     size_t nc = *cap ? *cap * 2 : 32;
     struct exit_fn *nl = realloc(*list, nc * sizeof(struct exit_fn));
     if (!nl) {
-      __px_unlock(&ex_lock);
+      __lc_unlock(&ex_lock);
       return -1;
     }
     *list = nl;
     *cap = nc;
   }
   (*list)[(*n)++] = e;
-  __px_unlock(&ex_lock);
+  __lc_unlock(&ex_lock);
   return 0;
 }
 int atexit(void (*fn)(void)) {
@@ -393,15 +393,15 @@ int at_quick_exit(void (*fn)(void)) {
 }
 
 static int exit_status;
-void __px_run_atexit(void) {
+void __lc_run_atexit(void) {
   for (;;) {
-    __px_lock(&ex_lock);
+    __lc_lock(&ex_lock);
     if (ex_n == 0) {
-      __px_unlock(&ex_lock);
+      __lc_unlock(&ex_lock);
       return;
     }
     struct exit_fn e = ex_list[--ex_n];
-    __px_unlock(&ex_lock);
+    __lc_unlock(&ex_lock);
     if (e.fn) e.fn();
     else e.fn2(exit_status, e.arg);
   }
@@ -409,25 +409,24 @@ void __px_run_atexit(void) {
 
 void exit(int status) {
   exit_status = status;
-  __px_run_atexit();
+  __lc_run_atexit();
   if (__libc_fini_hook) __libc_fini_hook();
-  __px_stdio_flush_all();
+  __lc_stdio_flush_all();
   _exit(status);
 }
 void quick_exit(int status) {
   for (;;) {
-    __px_lock(&ex_lock);
+    __lc_lock(&ex_lock);
     if (qx_n == 0) {
-      __px_unlock(&ex_lock);
+      __lc_unlock(&ex_lock);
       break;
     }
     struct exit_fn e = qx_list[--qx_n];
-    __px_unlock(&ex_lock);
+    __lc_unlock(&ex_lock);
     e.fn();
   }
   _exit(status);
 }
-void _Exit(int status) { _exit(status); }
 
 void abort(void) {
   raise(SIGABRT);
@@ -460,8 +459,8 @@ int rpmatch(const char *s) {
   return -1;
 }
 
-int __px_dtoa_sig(double v, char *sig, int *dp);
-int __px_round_sig(char *sig, int n, int *dp, int keep);
+int __lc_dtoa_sig(double v, char *sig, int *dp);
+int __lc_round_sig(char *sig, int n, int *dp, int keep);
 
 static char *cvt(double v, int nd, int *decpt, int *sign, int fixed) {
   static _Thread_local char out[1100];
@@ -472,12 +471,12 @@ static char *cvt(double v, int nd, int *decpt, int *sign, int fixed) {
     *sign = 1;
     v = -v;
   }
-  int n = (v == v && v - v == 0) ? __px_dtoa_sig(v, sig, &dp) : 0;
+  int n = (v == v && v - v == 0) ? __lc_dtoa_sig(v, sig, &dp) : 0;
   if (nd < 0) nd = 0;
   if (nd > 1000) nd = 1000;
   int keep = fixed ? dp + nd : nd;
   int cnt = fixed ? keep : nd;
-  if (n) n = __px_round_sig(sig, n, &dp, keep);
+  if (n) n = __lc_round_sig(sig, n, &dp, keep);
   *decpt = n ? dp : (v == 0 ? 1 : dp);
   if (cnt < 0) cnt = 0;
   for (int i = 0; i < cnt; i++) out[i] = i < n ? sig[i] : '0';

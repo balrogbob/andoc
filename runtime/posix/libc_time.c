@@ -411,15 +411,15 @@ done:
 }
 
 void tzset(void) {
-  __px_lock(&tz_lock);
+  __lc_lock(&tz_lock);
   tz_load();
-  __px_unlock(&tz_lock);
+  __lc_unlock(&tz_lock);
 }
 static void tz_ensure(void) {
   if (!tz.init) {
-    __px_lock(&tz_lock);
+    __lc_lock(&tz_lock);
     if (!tz.init) tz_load();
-    __px_unlock(&tz_lock);
+    __lc_unlock(&tz_lock);
   }
 }
 

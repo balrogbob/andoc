@@ -131,13 +131,13 @@ int sigaction(int sig, const struct sigaction *restrict act, struct sigaction *r
     errno = EINVAL;
     return -1;
   }
-  __px_lock(&sig_lock);
+  __lc_lock(&sig_lock);
   if (old) *old = actions[sig];
   if (act) {
     actions[sig] = *act;
     if (act->sa_handler != SIG_DFL && act->sa_handler != SIG_IGN) install_hooks(sig);
   }
-  __px_unlock(&sig_lock);
+  __lc_unlock(&sig_lock);
   return 0;
 }
 
@@ -158,7 +158,7 @@ int siginterrupt(int sig, int flag) {
 }
 
 int sigprocmask(int how, const sigset_t *restrict set, sigset_t *restrict old) {
-  __px_lock(&sig_lock);
+  __lc_lock(&sig_lock);
   if (old) *old = blocked;
   if (set) {
     unsigned long m = set->__bits[0] & ~(BIT(SIGKILL) | BIT(SIGSTOP));
@@ -167,20 +167,20 @@ int sigprocmask(int how, const sigset_t *restrict set, sigset_t *restrict old) {
       case SIG_UNBLOCK: blocked.__bits[0] &= ~m; break;
       case SIG_SETMASK: blocked.__bits[0] = m; break;
       default:
-        __px_unlock(&sig_lock);
+        __lc_unlock(&sig_lock);
         errno = EINVAL;
         return -1;
     }
   }
   unsigned long ready = pending.__bits[0] & ~blocked.__bits[0];
-  __px_unlock(&sig_lock);
+  __lc_unlock(&sig_lock);
   /* newly unblocked pending signals are delivered now */
   while (ready) {
     int sig = __builtin_ctzl(ready) + 1;
     ready &= ready - 1;
-    __px_lock(&sig_lock);
+    __lc_lock(&sig_lock);
     pending.__bits[0] &= ~BIT(sig);
-    __px_unlock(&sig_lock);
+    __lc_unlock(&sig_lock);
     deliver(sig);
   }
   return 0;
@@ -206,14 +206,14 @@ static void default_action(int sig) {
 
 static void deliver(int sig) {
   struct sigaction sa;
-  __px_lock(&sig_lock);
+  __lc_lock(&sig_lock);
   sa = actions[sig];
   if (sa.sa_handler == SIG_IGN) {
-    __px_unlock(&sig_lock);
+    __lc_unlock(&sig_lock);
     return;
   }
   if (sa.sa_handler == SIG_DFL) {
-    __px_unlock(&sig_lock);
+    __lc_unlock(&sig_lock);
     default_action(sig);
     return;
   }
@@ -221,7 +221,7 @@ static void deliver(int sig) {
   sigset_t saved = blocked;
   blocked.__bits[0] |= sa.sa_mask.__bits[0];
   if (!(sa.sa_flags & SA_NODEFER)) blocked.__bits[0] |= BIT(sig);
-  __px_unlock(&sig_lock);
+  __lc_unlock(&sig_lock);
   if (sa.sa_flags & SA_SIGINFO) {
     siginfo_t si;
     memset(&si, 0, sizeof si);
@@ -230,23 +230,24 @@ static void deliver(int sig) {
     sa.sa_sigaction(sig, &si, NULL);
   } else
     sa.sa_handler(sig);
-  __px_lock(&sig_lock);
+  __lc_lock(&sig_lock);
   blocked = saved;
-  __px_unlock(&sig_lock);
+  __lc_unlock(&sig_lock);
 }
 
 int raise(int sig) {
+  if (sig == 0) return 0;
   if (!VALID(sig)) {
     errno = EINVAL;
     return -1;
   }
-  __px_lock(&sig_lock);
+  __lc_lock(&sig_lock);
   if (blocked.__bits[0] & BIT(sig) && sig != SIGKILL && sig != SIGSTOP) {
     pending.__bits[0] |= BIT(sig);
-    __px_unlock(&sig_lock);
+    __lc_unlock(&sig_lock);
     return 0;
   }
-  __px_unlock(&sig_lock);
+  __lc_unlock(&sig_lock);
   if (sig == SIGKILL) _exit(128 + SIGKILL);
   deliver(sig);
   return 0;
@@ -259,17 +260,17 @@ int sigsuspend(const sigset_t *mask) {
 }
 int sigwait(const sigset_t *set, int *sig) {
   for (;;) {
-    __px_lock(&sig_lock);
+    __lc_lock(&sig_lock);
     unsigned long ready = pending.__bits[0] & set->__bits[0];
     if (ready) {
       int s = __builtin_ctzl(ready) + 1;
       pending.__bits[0] &= ~BIT(s);
-      __px_unlock(&sig_lock);
+      __lc_unlock(&sig_lock);
       *sig = s;
       return 0;
     }
-    __px_unlock(&sig_lock);
-    __px_sys_yield();
+    __lc_unlock(&sig_lock);
+    __lc_sys_yield();
   }
 }
 
