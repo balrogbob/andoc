@@ -1,6 +1,6 @@
 /* core_proc.c - processes: posix_spawn(p) and its attributes and file
  * actions, the exec family, system, popen/pclose, wait/waitpid/wait3/wait4/
- * waitid, kill, killpg, getpid, getppid, _exit/_Exit, alarm/pause stubs.
+ * waitid, kill, killpg, getpid, getppid, _exit (_Exit is P-LIBC's), alarm/pause stubs.
  * popen/pclose are in core_popen.c.
  *
  * A child is created with CreateProcessW. Its fd table is the parent's (or
@@ -48,7 +48,7 @@ typedef struct child {
 static child *children;
 static SRWLOCK chlock;
 static volatile LONG next_fake;
-unsigned long long __px_child_utime100, __px_child_stime100;
+extern unsigned long long __px_child_utime100, __px_child_stime100;   /* core_time.c */
 
 void __px_child_add(int pid, HANDLE h) {
   child *c = calloc(1, sizeof *c);
@@ -854,7 +854,7 @@ static int view_grow(px_fdview *v, int fd) {
 
 static void view_set(px_fdview *v, int fd, px_file *f) {
   if (v->files[fd])
-    __px_file_unref(v->files[fd]);
+    __px_fdesc_unref(v->files[fd]);
   v->files[fd] = f;
   v->cloexec[fd] = 0;
 }
@@ -881,14 +881,14 @@ static int apply_actions(px_fdview *v, const posix_spawn_file_actions_t *fa, px_
     }
     case FA_CLOSE:
       if (a->fd < v->n && v->files[a->fd]) {
-        __px_file_unref(v->files[a->fd]);
+        __px_fdesc_unref(v->files[a->fd]);
         v->files[a->fd] = NULL;
       }
       break;
     case FA_CLOSEFROM:
       for (int fd = a->fd; fd < v->n; fd++)
         if (v->files[fd]) {
-          __px_file_unref(v->files[fd]);
+          __px_fdesc_unref(v->files[fd]);
           v->files[fd] = NULL;
         }
       break;
@@ -918,7 +918,7 @@ static int apply_actions(px_fdview *v, const posix_spawn_file_actions_t *fa, px_
       if (!f)
         return EBADF;
       if (view_grow(v, a->fd)) {
-        __px_file_unref(f);
+        __px_fdesc_unref(f);
         return ENOMEM;
       }
       view_set(v, a->fd, f);
@@ -1049,7 +1049,7 @@ static int do_exec(const px_wchar *prog, char *const argv[], char *const envp[])
     px_file *f = __px_fd_get(fd);
     if (!f)
       continue;
-    __px_file_unref(f);
+    __px_fdesc_unref(f);
     close(fd);
   }
   WaitForSingleObject(h, INFINITE);
@@ -1090,12 +1090,12 @@ int fexecve(int fd, char *const argv[], char *const envp[]) {
   if (!f)
     return -1;
   if (!f->wpath) {
-    __px_file_unref(f);
+    __px_fdesc_unref(f);
     errno = EINVAL;
     return -1;
   }
   px_wchar *prog = __px_wdup(f->wpath);
-  __px_file_unref(f);
+  __px_fdesc_unref(f);
   if (!prog)
     return -1;
   int r = do_exec(prog, argv, envp);
@@ -1367,10 +1367,6 @@ _Noreturn void _exit(int status) {
   ExitProcess((UINT)status & 0xff);
   for (;;)
     ;
-}
-
-_Noreturn void _Exit(int status) {
-  _exit(status);
 }
 
 unsigned alarm(unsigned seconds) {

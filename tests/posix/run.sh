@@ -23,6 +23,8 @@ HOSTCC=${HOSTCC:-cc}
 OUT=${OUT_BASE:-$ROOT/tests/out/posix}
 WINE="$ROOT/tests/win/wine.sh"
 export ANDOC_RESOURCE_DIR=${ANDOC_RESOURCE_DIR:-$ROOT}
+# Wine maps non-ASCII file names through the host locale; use UTF-8.
+if locale -a 2>/dev/null | grep -qi "^c\.utf-\?8$"; then export LC_ALL=C.UTF-8; fi
 
 if [ ! -f "$ROOT/lib/x86_64-windows-posix/libandoc_posix.a" ]; then
   echo "posix: lib/x86_64-windows-posix/libandoc_posix.a is missing (make rt)"

@@ -241,7 +241,18 @@ int fstat(int fd, struct stat *st) {
       if (S_ISREG(st->st_mode) && f->wpath && has_exec_ext(f->wpath))
         st->st_mode |= 0111;
     } else {
-      r = __px_fail_win32();
+      /* a handle without FILE_READ_ATTRIBUTES access (a redirected standard
+       * handle, for one): still a regular file */
+      memset(st, 0, sizeof *st);
+      st->st_mode = f->kind == PX_FD_DIR ? S_IFDIR | 0755 : S_IFREG | 0644;
+      st->st_nlink = 1;
+      st->st_uid = PX_UID;
+      st->st_gid = PX_GID;
+      st->st_blksize = 4096;
+      LARGE_INTEGER sz;
+      if (GetFileSizeEx(f->h, &sz))
+        st->st_size = sz.QuadPart;
+      st->st_blocks = (st->st_size + 511) / 512;
     }
   } else {
     memset(st, 0, sizeof *st);
@@ -261,7 +272,7 @@ int fstat(int fd, struct stat *st) {
       st->st_rdev = f->kind == PX_FD_CONSOLE ? 0x8800 : 0x103;
     }
   }
-  __px_file_unref(f);
+  __px_fdesc_unref(f);
   return r;
 }
 
@@ -340,7 +351,7 @@ int fchmod(int fd, mode_t mode) {
   int r = 0;
   if (f->wpath)
     r = chmod_w(f->wpath, mode);
-  __px_file_unref(f);
+  __px_fdesc_unref(f);
   return r;
 }
 
@@ -421,7 +432,7 @@ int futimens(int fd, const struct timespec ts[2]) {
   if (!f)
     return -1;
   int r = set_times_h(f->h, ts);
-  __px_file_unref(f);
+  __px_fdesc_unref(f);
   return r;
 }
 

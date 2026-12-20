@@ -132,19 +132,19 @@ void *mmap(void *addr, size_t len, int prot, int flags, int fd, off_t off) {
   if (!f)
     return MAP_FAILED;
   if (f->kind != PX_FD_FILE) {
-    __px_file_unref(f);
+    __px_fdesc_unref(f);
     errno = ENODEV;
     return MAP_FAILED;
   }
   if ((f->flags & O_ACCMODE) == O_WRONLY || ((prot & PROT_WRITE) && type != MAP_PRIVATE &&
                                              (f->flags & O_ACCMODE) == O_RDONLY)) {
-    __px_file_unref(f);
+    __px_fdesc_unref(f);
     errno = EACCES;
     return MAP_FAILED;
   }
   LARGE_INTEGER fsz;
   if (!GetFileSizeEx(f->h, &fsz)) {
-    __px_file_unref(f);
+    __px_fdesc_unref(f);
     __px_fail_win32();
     return MAP_FAILED;
   }
@@ -155,7 +155,7 @@ void *mmap(void *addr, size_t len, int prot, int flags, int fd, off_t off) {
   long long avail = fsz.QuadPart - aoff;
   size_t vlen = delta + len;
   if (avail <= (long long)delta) {
-    __px_file_unref(f);
+    __px_fdesc_unref(f);
     errno = avail < 0 ? ENXIO : EINVAL;   /* nothing of the file to map */
     if (fsz.QuadPart == 0)
       errno = EINVAL;
@@ -177,7 +177,7 @@ void *mmap(void *addr, size_t len, int prot, int flags, int fd, off_t off) {
     mprot = copy ? PAGE_WRITECOPY : writable_file ? PAGE_READWRITE : PAGE_READONLY;
     m = CreateFileMappingW(f->h, NULL, mprot, 0, 0, NULL);
   }
-  __px_file_unref(f);
+  __px_fdesc_unref(f);
   if (!m) {
     __px_fail_win32();
     return MAP_FAILED;

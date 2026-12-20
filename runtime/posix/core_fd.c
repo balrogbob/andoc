@@ -52,7 +52,7 @@ int __px_handle_kind(HANDLE h, int *console_out) {
   }
 }
 
-px_file *__px_file_new(int kind, HANDLE h, int flags) {
+px_file *__px_fdesc_new(int kind, HANDLE h, int flags) {
   px_file *f = calloc(1, sizeof(px_file));
   if (!f) {
     errno = ENOMEM;
@@ -75,7 +75,7 @@ static void file_free(px_file *f) {
   free(f);
 }
 
-void __px_file_unref(px_file *f) {
+void __px_fdesc_unref(px_file *f) {
   if (f && InterlockedDecrement64((volatile LONG64 *)&f->refs) == 0)
     file_free(f);
 }
@@ -140,7 +140,7 @@ static void add_std(int fd, HANDLE h, int is_std) {
   if (!kind)
     return;
   /* inherited: the access is whatever the handle allows */
-  px_file *f = __px_file_new(kind, h, O_RDWR);
+  px_file *f = __px_fdesc_new(kind, h, O_RDWR);
   if (!f)
     return;
   f->console_out = cout;
@@ -208,7 +208,7 @@ HANDLE __px_fd_handle(int fd) {
   if (!f)
     return INVALID_HANDLE_VALUE;
   HANDLE h = f->h;
-  __px_file_unref(f);
+  __px_fdesc_unref(f);
   return h;
 }
 
@@ -263,7 +263,7 @@ int __px_fdview_take(px_fdview *v) {
 void __px_fdview_release(px_fdview *v) {
   for (int i = 0; i < v->n; i++)
     if (v->files[i])
-      __px_file_unref(v->files[i]);
+      __px_fdesc_unref(v->files[i]);
   free(v->files);
   free(v->cloexec);
   v->files = NULL;
@@ -297,7 +297,7 @@ mode_t umask(mode_t mask) {
 }
 
 /* Opens the Windows path w; returns a new px_file or NULL with errno. */
-static px_file *open_w(px_wchar *w, int flags, mode_t mode) {
+static px_file *open_w(px_wchar *w, int flags, mode_t mode, int tmp) {
   int acc = flags & O_ACCMODE;
   DWORD access = 0;
   if (flags & O_PATH)
@@ -326,7 +326,7 @@ static px_file *open_w(px_wchar *w, int flags, mode_t mode) {
     attrs |= FILE_ATTRIBUTE_READONLY;
   if (flags & O_NOFOLLOW)
     attrs |= FILE_FLAG_OPEN_REPARSE_POINT;
-  if (flags & O_TMPFILE)
+  if (tmp)
     attrs |= FILE_FLAG_DELETE_ON_CLOSE | FILE_ATTRIBUTE_TEMPORARY;
   DWORD share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
   HANDLE h = CreateFileW(w, access, share, NULL, disp, attrs, NULL);
@@ -363,7 +363,7 @@ static px_file *open_w(px_wchar *w, int flags, mode_t mode) {
     errno = EISDIR;
     return NULL;
   }
-  px_file *f = __px_file_new(kind, h, flags & (O_ACCMODE | O_APPEND | O_NONBLOCK | O_PATH));
+  px_file *f = __px_fdesc_new(kind, h, flags & (O_ACCMODE | O_APPEND | O_NONBLOCK | O_PATH));
   if (!f) {
     CloseHandle(h);
     return NULL;
@@ -398,7 +398,7 @@ static int do_open(int dirfd, const char *path, int flags, mode_t mode) {
         return -1;
       int fd = __px_fd_install(f, 0, flags & O_CLOEXEC);
       if (fd < 0)
-        __px_file_unref(f);
+        __px_fdesc_unref(f);
       return fd;
     }
   }
@@ -406,19 +406,55 @@ static int do_open(int dirfd, const char *path, int flags, mode_t mode) {
   px_wchar *w = __px_path_w_at(dirfd, path, acc != O_RDONLY);
   if (!w)
     return -1;
-  px_file *f = open_w(w, flags, mode);
+  px_file *f;
+  if ((flags & O_TMPFILE) == O_TMPFILE) {
+    /* An unnamed file in directory w: a uniquely named delete-on-close file. */
+    static volatile long tmp_seq;
+    size_t n = __px_wlen(w);
+    px_wchar *t = malloc((n + 48) * sizeof(px_wchar));
+    if (!t) {
+      free(w);
+      errno = ENOMEM;
+      return -1;
+    }
+    f = NULL;
+    for (int tries = 0; tries < 100 && !f; tries++) {
+      unsigned long long v = ((unsigned long long)GetCurrentProcessId() << 32) ^
+                             ((unsigned long long)InterlockedIncrement(&tmp_seq) << 16) ^
+                             GetTickCount();
+      memcpy(t, w, n * sizeof(px_wchar));
+      size_t k = n;
+      if (k && t[k - 1] == '\\')
+        k--;
+      static const char pre[] = "\\.px_tmp_";
+      for (const char *c = pre; *c; c++)
+        t[k++] = (px_wchar)*c;
+      for (int d = 0; d < 16; d++, v >>= 4)
+        t[k++] = (px_wchar)"0123456789abcdef"[v & 15];
+      t[k] = 0;
+      int fl = (flags & ~O_TMPFILE) | O_CREAT | O_EXCL;
+      if ((fl & O_ACCMODE) == O_RDONLY)
+        fl |= O_RDWR;
+      f = open_w(t, fl, mode, 1);
+      if (!f && errno != EEXIST)
+        break;
+    }
+    free(t);
+  } else {
+    f = open_w(w, flags, mode, 0);
+  }
   free(w);
   if (!f)
     return -1;
   int fd = __px_fd_install(f, 0, flags & O_CLOEXEC);
   if (fd < 0)
-    __px_file_unref(f);
+    __px_fdesc_unref(f);
   return fd;
 }
 
 int open(const char *path, int flags, ...) {
   mode_t mode = 0;
-  if (flags & (O_CREAT | O_TMPFILE)) {
+  if ((flags & O_CREAT) || (flags & O_TMPFILE) == O_TMPFILE) {
     va_list ap;
     va_start(ap, flags);
     mode = va_arg(ap, unsigned int);
@@ -429,7 +465,7 @@ int open(const char *path, int flags, ...) {
 
 int openat(int dirfd, const char *path, int flags, ...) {
   mode_t mode = 0;
-  if (flags & (O_CREAT | O_TMPFILE)) {
+  if ((flags & O_CREAT) || (flags & O_TMPFILE) == O_TMPFILE) {
     va_list ap;
     va_start(ap, flags);
     mode = va_arg(ap, unsigned int);
@@ -451,13 +487,13 @@ px_wchar *__px_path_w_at(int dirfd, const char *path, int for_write) {
   if (!f)
     return NULL;
   if (f->kind != PX_FD_DIR || !f->wpath) {
-    __px_file_unref(f);
+    __px_fdesc_unref(f);
     errno = ENOTDIR;
     return NULL;
   }
   px_wchar *rel = __px_path_w_mode(path, for_write);
   if (!rel) {
-    __px_file_unref(f);
+    __px_fdesc_unref(f);
     return NULL;
   }
   size_t a = __px_wlen(f->wpath), b = __px_wlen(rel);
@@ -471,7 +507,7 @@ px_wchar *__px_path_w_at(int dirfd, const char *path, int for_write) {
     errno = ENOMEM;
   }
   free(rel);
-  __px_file_unref(f);
+  __px_fdesc_unref(f);
   return out;
 }
 
@@ -489,7 +525,7 @@ int close(int fd) {
   fdtab[fd] = NULL;
   fdcloexec[fd] = 0;
   ReleaseSRWLockExclusive(&fdlock);
-  __px_file_unref(f);
+  __px_fdesc_unref(f);
   return 0;
 }
 
@@ -688,7 +724,7 @@ ssize_t read(int fd, void *buf, size_t n) {
   if (!f)
     return -1;
   long r = file_read(f, buf, n);
-  __px_file_unref(f);
+  __px_fdesc_unref(f);
   return r;
 }
 
@@ -697,7 +733,7 @@ ssize_t write(int fd, const void *buf, size_t n) {
   if (!f)
     return -1;
   long r = file_write(f, buf, n);
-  __px_file_unref(f);
+  __px_fdesc_unref(f);
   return r;
 }
 
@@ -741,7 +777,7 @@ ssize_t pread(int fd, void *buf, size_t n, off_t off) {
     SetFilePointerEx(f->h, cur, NULL, FILE_BEGIN);
     ReleaseSRWLockExclusive(&f->lock);
   }
-  __px_file_unref(f);
+  __px_fdesc_unref(f);
   return r;
 }
 
@@ -771,7 +807,7 @@ ssize_t pwrite(int fd, const void *buf, size_t n, off_t off) {
     SetFilePointerEx(f->h, cur, NULL, FILE_BEGIN);
     ReleaseSRWLockExclusive(&f->lock);
   }
-  __px_file_unref(f);
+  __px_fdesc_unref(f);
   return r;
 }
 
@@ -886,7 +922,7 @@ off_t lseek(int fd, off_t off, int whence) {
     else
       r = np.QuadPart;
   }
-  __px_file_unref(f);
+  __px_fdesc_unref(f);
   return r;
 }
 
@@ -898,7 +934,7 @@ int dup(int fd) {
     return -1;
   int r = __px_fd_install(f, 0, 0);
   if (r < 0)
-    __px_file_unref(f);
+    __px_fdesc_unref(f);
   return r;
 }
 
@@ -917,7 +953,7 @@ int dup3(int oldfd, int newfd, int flags) {
   AcquireSRWLockExclusive(&fdlock);
   if (grow(newfd) < 0) {
     ReleaseSRWLockExclusive(&fdlock);
-    __px_file_unref(f);
+    __px_fdesc_unref(f);
     return -1;
   }
   px_file *old = fdtab[newfd];
@@ -925,7 +961,7 @@ int dup3(int oldfd, int newfd, int flags) {
   fdcloexec[newfd] = (flags & O_CLOEXEC) ? 1 : 0;
   ReleaseSRWLockExclusive(&fdlock);
   if (old)
-    __px_file_unref(old);
+    __px_fdesc_unref(old);
   return newfd;
 }
 
@@ -934,7 +970,7 @@ int dup2(int oldfd, int newfd) {
     px_file *f = __px_fd_get(oldfd);
     if (!f)
       return -1;
-    __px_file_unref(f);
+    __px_fdesc_unref(f);
     return newfd;
   }
   return dup3(oldfd, newfd, 0);
@@ -952,8 +988,8 @@ int pipe2(int fds[2], int flags) {
   if (!CreatePipe(&r, &w, NULL, 65536))
     return __px_fail_win32();
   int nb = flags & O_NONBLOCK;
-  px_file *fr = __px_file_new(PX_FD_PIPE, r, O_RDONLY | nb);
-  px_file *fw = __px_file_new(PX_FD_PIPE, w, O_WRONLY | nb);
+  px_file *fr = __px_fdesc_new(PX_FD_PIPE, r, O_RDONLY | nb);
+  px_file *fw = __px_fdesc_new(PX_FD_PIPE, w, O_WRONLY | nb);
   if (!fr || !fw) {
     free(fr);
     free(fw);
@@ -963,14 +999,14 @@ int pipe2(int fds[2], int flags) {
   }
   int a = __px_fd_install(fr, 0, flags & O_CLOEXEC);
   if (a < 0) {
-    __px_file_unref(fr);
-    __px_file_unref(fw);
+    __px_fdesc_unref(fr);
+    __px_fdesc_unref(fw);
     return -1;
   }
   int b = __px_fd_install(fw, 0, flags & O_CLOEXEC);
   if (b < 0) {
     close(a);
-    __px_file_unref(fw);
+    __px_fdesc_unref(fw);
     return -1;
   }
   fds[0] = a;
@@ -1096,7 +1132,7 @@ int fcntl(int fd, int cmd, ...) {
   default:
     errno = EINVAL;
   }
-  __px_file_unref(f);
+  __px_fdesc_unref(f);
   return r;
 }
 
@@ -1149,7 +1185,7 @@ int isatty(int fd) {
   if (!f)
     return 0;
   int r = f->kind == PX_FD_CONSOLE;
-  __px_file_unref(f);
+  __px_fdesc_unref(f);
   if (!r)
     errno = ENOTTY;
   return r;
@@ -1185,7 +1221,7 @@ int fsync(int fd) {
     if (GetLastError() != 5)   /* read-only handles cannot be flushed: fine */
       r = __px_fail_win32();
   }
-  __px_file_unref(f);
+  __px_fdesc_unref(f);
   return r;
 }
 
@@ -1224,7 +1260,7 @@ int ftruncate(int fd, off_t len) {
     SetFilePointerEx(f->h, cur, NULL, FILE_BEGIN);
     ReleaseSRWLockExclusive(&f->lock);
   }
-  __px_file_unref(f);
+  __px_fdesc_unref(f);
   return r;
 }
 
@@ -1260,6 +1296,6 @@ int posix_fadvise(int fd, off_t off, off_t len, int advice) {
   if (!f)
     return EBADF;
   int r = f->kind == PX_FD_PIPE ? ESPIPE : 0;
-  __px_file_unref(f);
+  __px_fdesc_unref(f);
   return r;
 }

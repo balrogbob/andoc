@@ -123,7 +123,7 @@ DIR *fdopendir(int fd) {
     errno = ENOTDIR;
   else if ((d = dir_open_w(f->wpath)))
     d->fdnum = fd;   /* owned by the DIR from now on (closedir closes it) */
-  __px_file_unref(f);
+  __px_fdesc_unref(f);
   return d;
 }
 
@@ -252,7 +252,7 @@ int dirfd(DIR *d) {
                          FILE_FLAG_BACKUP_SEMANTICS, NULL);
   if (h == INVALID_HANDLE_VALUE)
     return __px_fail_win32();
-  px_file *f = __px_file_new(PX_FD_DIR, h, O_RDONLY);
+  px_file *f = __px_fdesc_new(PX_FD_DIR, h, O_RDONLY);
   if (!f) {
     CloseHandle(h);
     return -1;
@@ -260,7 +260,7 @@ int dirfd(DIR *d) {
   f->wpath = __px_wdup(d->wdir);
   int fd = __px_fd_install(f, 0, 1);
   if (fd < 0) {
-    __px_file_unref(f);
+    __px_fdesc_unref(f);
     return -1;
   }
   d->fdnum = fd;

@@ -436,7 +436,10 @@ void __px_set_errno_win32(unsigned long werr) {
   errno = __px_errno_from_win32(werr);
 }
 
+/* GetLastError is read before errno is touched: errno is thread-local
+ * (emulated TLS), and FlsGetValue resets the last error. */
 int __px_fail_win32(void) {
-  errno = __px_errno_from_win32(GetLastError());
+  DWORD e = GetLastError();
+  errno = __px_errno_from_win32(e);
   return -1;
 }

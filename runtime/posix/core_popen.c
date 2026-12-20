@@ -39,7 +39,7 @@ FILE *popen(const char *cmd, const char *mode) {
   px_file *ce = v.files[childend];
   InterlockedIncrement64((volatile LONG64 *)&ce->refs);
   if (v.files[childfd])
-    __px_file_unref(v.files[childfd]);
+    __px_fdesc_unref(v.files[childfd]);
   v.files[childfd] = ce;
   v.cloexec[childfd] = 0;
   AcquireSRWLockShared(&poplock);

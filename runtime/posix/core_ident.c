@@ -680,12 +680,12 @@ int ioctl(int fd, unsigned long req, ...) {
     break;
   case FIOCLEX:
   case FIONCLEX:
-    __px_file_unref(f);
+    __px_fdesc_unref(f);
     return fcntl(fd, F_SETFD, req == FIOCLEX ? FD_CLOEXEC : 0);
   default:
     errno = ENOTTY;
   }
-  __px_file_unref(f);
+  __px_fdesc_unref(f);
   return r;
 }
 

@@ -46,7 +46,8 @@ rt-windows: andoc
 
 # POSIX layer (x86_64-windows-posix): runtime/posix/*.c plus the shared
 # runtime pieces, archived (C-locale member order) into libandoc_posix.a. The
-# sources may include <windows.h> from include/windows (searched last). The
+# sources may include <windows.h> from include/windows (searched last; the
+# driver searches include/ then include/posix for this target). The
 # .def import lists are found in lib/x86_64-windows by the driver.
 # POSIX_RT_FLAGS adds compiler options (e.g. extra -idirafter for testing).
 POSIX_RT_COMMON := runtime/int128.c runtime/emutls.c runtime/windows/setjmp.c
@@ -64,7 +65,7 @@ rt-posix-build:
 	rm -f $(POSIX_RT_DIR)/rt-obj/*.o $(POSIX_RT_DIR)/libandoc_posix.a
 	for f in $(POSIX_RT_COMMON) $(POSIX_RT_SRCS); do \
 	  ANDOC_RESOURCE_DIR=$(CURDIR) ./andoc --target=x86_64-windows-posix -O2 \
-	    $(POSIX_RT_FLAGS) -isystem include/posix -idirafter include/windows -c $$f \
+	    $(POSIX_RT_FLAGS) -idirafter include/windows -c $$f \
 	    -o $(POSIX_RT_DIR)/rt-obj/$$(basename $$f .c).o || exit 1; \
 	done
 	objs=$$(LC_ALL=C; export LC_ALL; for o in $(POSIX_RT_DIR)/rt-obj/*.o; do echo $$o; done | LC_ALL=C sort); \

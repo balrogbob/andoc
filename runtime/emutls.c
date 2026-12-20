@@ -111,7 +111,7 @@ void *__emutls_get_address(emutls_control *c) {
   return *slot;
 }
 
-#elif defined(_WIN32)
+#elif defined(_WIN32) || defined(__ANDOC_WINDOWS__)
 // Native Windows (x86_64). The same control block and interface as above,
 // with the Windows primitives in place of pthreads: FLS slots hold the
 // per-thread table, and FlsAlloc's callback frees it when the thread exits.

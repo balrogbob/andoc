@@ -111,12 +111,12 @@ typedef struct px_file {
 
 #define PX_OPEN_MAX 4096
 
-/* Looks up fd and takes a reference (release with __px_file_unref); NULL with
+/* Looks up fd and takes a reference (release with __px_fdesc_unref); NULL with
  * errno = EBADF. */
 px_file *__px_fd_get(int fd);
-void __px_file_unref(px_file *f);
+void __px_fdesc_unref(px_file *f);
 /* A new description (refs = 1) for handle h of the given kind. */
-px_file *__px_file_new(int kind, HANDLE h, int flags);
+px_file *__px_fdesc_new(int kind, HANDLE h, int flags);
 /* Installs f at the lowest free fd >= minfd (takes over the caller's
  * reference); returns the fd or -1 (EMFILE). cloexec sets FD_CLOEXEC. */
 int __px_fd_install(px_file *f, int minfd, int cloexec);

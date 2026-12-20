@@ -206,7 +206,7 @@ int fchdir(int fd) {
   } else {
     r = chdir_w(f->wpath);
   }
-  __px_file_unref(f);
+  __px_fdesc_unref(f);
   return r;
 }
 
@@ -346,6 +346,11 @@ int symlinkat(const char *target, int newdirfd, const char *linkpath) {
     r = -1;
   }
 ok:
+  /* Some implementations (Wine) report success without creating anything. */
+  if (r == 0 && GetFileAttributesW(l) == INVALID_FILE_ATTRIBUTES) {
+    errno = EPERM;
+    r = -1;
+  }
   free(l);
   free(t);
   return r;
@@ -460,7 +465,7 @@ ssize_t readlinkat(int dirfd, const char *path, char *buf, size_t size) {
       if (target)
         strcpy(target, f->kind == PX_FD_PIPE ? "pipe:[0]" : "/dev/tty");
     }
-    __px_file_unref(f);
+    __px_fdesc_unref(f);
   } else {
     px_wchar *w = __px_path_w_at(dirfd, path, 0);
     if (!w)
@@ -584,7 +589,7 @@ int fstatvfs(int fd, struct statvfs *sv) {
     GetCurrentDirectoryW(MAX_PATH + 1, cwd);
     r = statvfs_w(cwd, sv);
   }
-  __px_file_unref(f);
+  __px_fdesc_unref(f);
   return r;
 }
 
