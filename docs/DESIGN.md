@@ -246,6 +246,8 @@ one per IV step, see below):
 4. Simplify the CFG: jump threading through jump-only blocks (bounded hops),
    and merging a block into its only predecessor.
 5. Dead code elimination by global liveness.
+5b. At level 2 and up: dominator-scoped value numbering and redundant-branch
+   folding (`gvn_run`, below), before LICM.
 6. Loop-invariant code motion, repeated until nothing moves (level 1 and up).
 7. At level 2 and up: redundant-load elimination (see below) and one induction
    variable step.
@@ -269,8 +271,73 @@ fact is available.
 Invariants: memory is not reordered; a rewrite never changes the value of the
 instruction's own result; volatile accesses are never removed or merged.
 
-Limitations: no common-subexpression elimination or global value numbering.
-Redundant computations are removed only by propagation, folding and LICM.
+Limitations: value numbering (below) covers single-definition vregs only;
+loads are not numbered (`mem_opt` handles them), and multiply-defined promoted
+locals are never merged.
+
+#### Value numbering and redundant branches (`gvn_run`, level 2 and up)
+
+Runs once per round after DCE. It computes dominators (`compute_dominators`)
+and the definition count and site of every vreg, then:
+
+1. Walks the blocks in reverse postorder (dominators first). A pure
+   instruction (integer and FP arithmetic, shifts, compares, conversions,
+   bit operations, `IR_ADDR` on a vreg base; not division, loads, calls,
+   `IR_CONST`, `IR_MOV`, or a frame-slot/symbol `IR_ADDR`, which the emitters
+   rematerialize more cheaply than they could keep a value live) is keyed by
+   (op, type, from_type, bits, signedness, cond, operands, address fields).
+   An operand is a *canonical* vreg: single-definition, its definition
+   dominating the use, looked through single-definition copies, or an
+   immediate. Commutative integer ops and integer compares (mirroring the
+   condition) order their operands. If an earlier entry with an equal key
+   dominates this instruction, the instruction becomes `dst = mov other`; an
+   instruction whose result vreg has exactly one definition is added to the
+   table.
+2. For every block ending in `cbr`/`br`, looks at the strict dominators that
+   end in a conditional branch on the same condition (a `cbr`, or a `br` on a
+   single-definition compare result, are compared in the same compare form;
+   other `br c` compare as the truth of `c`). If one successor `S` of that
+   dominator has the dominator as its only predecessor and dominates the block,
+   the dominator's outcome on that edge is known: the same condition is true or
+   false, and an integer compare with the inverse condition the opposite. The
+   branch becomes a `jmp`; the unreachable arm is removed by the next round.
+
+Soundness: let I1 dominate I2 and let every operand be single-definition with a
+definition dominating I1. After the last execution of an operand's definition
+before I2, I1 must execute again before I2 (any path from the entry to I2
+contains I1), so I1 and I2 see the same operand values and I1's result is the
+value I2 would compute. A result vreg with one definition holds that value
+until I1 runs again. For branches, an edge `D -> S` with `S` having `D` as
+its only predecessor is the last edge taken out of `D` on every path that
+reaches a block dominated by `S`. No webs are assumed: a multiply-defined vreg
+is never used as an operand or as a table entry (only as the destination
+being replaced, which is always correct). `ANDOC_IR_GVN=0` disables the pass.
+
+**Dereferenced pointers are non-null** (step 3 of `gvn_run`). A non-volatile
+scalar `load`/`store` whose address is a vreg base (no index, offset below 4096
+in magnitude) proves, like gcc's `-fdelete-null-pointer-checks`, that the
+base's canonical single-definition vreg (copies looked through, as in value
+numbering) is non-null at every point the access dominates: reaching the
+access with a null base is undefined behaviour. At such points `cbr`/`cmp` of
+an i64 against 0 with `eq`, `ne`, `ugt`, `ule`, `ult`, `uge` is decided (the
+`cbr` becomes a `jmp`, the `cmp` a constant). Dominance makes a dereference in a
+sibling branch or only on one path into a join prove nothing; multi-definition
+pointers are never used (a reassigned pointer is a different value). A base
+defined by a constant is skipped, and the offset cap keeps an integer-derived
+address like `x + 0x1000` (index-free base `x` that is really a number) from
+passing as a pointer, as it does for index forms, which are skipped entirely.
+`-fno-delete-null-pointer-checks` disables it (`-fdelete-null-pointer-checks`
+re-enables, the default).
+
+Multi-definition pointers (a loop that picks its item from one of two arrays
+and copies it into one vreg) are handled by `nonnull_flow`, a forward
+must-analysis over blocks: a dereference of v sets v's bit, `d = mov s` copies
+s's bit, any other definition of d clears it, a block's entry set is the
+intersection of its predecessors' exit sets (entry: empty), iterated to a fixed
+point (nothing is folded if it does not converge). A vreg with a constant
+definition, or a copy of one, never gets a bit from a dereference, so a
+literal-address base cannot prove anything. Skipped for very large functions
+(blocks x vregs bitsets over 64 MB).
 
 #### Redundant loads and store-to-load forwarding (`mem_opt`)
 
@@ -413,9 +480,28 @@ Called by each emitter. Steps:
    chosen first for vregs that do not cross a call. If none is free, the vreg
    takes the register whose conflicts are lightest, spilling those conflicts
    when they are all lighter than it; otherwise the vreg itself is spilled.
-6. **Spill weights.** `num / len`, where `num` sums `10^min(loop_depth, 4)` over
+   **Truncation sharing.** `d = trunc.i32 s` takes s's register, and d is not
+   entered in the occupancy lists, when s and d have one definition each, every
+   range of d lies inside a range of s, and s's definition is not inside a
+   range of d. s then holds the same value wherever d is live and already
+   occupies the register there. The IR leaves the upper half of an I32
+   undefined and the emitters' truncation is a (same-register elided) move,
+   so no consumer can tell. If s is later evicted, each vreg sharing its
+   register is placed again (a free register, else a spill slot).
+6. **Rematerialization** (`compute_remat`). A vreg with one definition, an
+   `IR_CONST` or an `IR_ADDR` of a symbol or frame slot (no index, no vreg
+   base), whose every use the target accepts (`IrTarget.remat_def` and
+   `remat_use`) is *rematerializable*. When it ends up without a register its
+   location is `IRL_REMAT`: it gets no spill slot, its definition emits
+   nothing, and the emitter recomputes the value at each use (a `mov` of an
+   immediate, a `lea`, or the load of a GOT entry). It costs the same as a
+   reload and saves the store and the slot. Such a vreg weighs less than any
+   other vreg (it is the first to lose a register), and `split_loops` does not
+   copy it around a loop. The values the loop-invariant code motion hoists
+   (symbol addresses, constants) are typical.
+7. **Spill weights.** `num / len`, where `num` sums `10^min(loop_depth, 4)` over
    the vreg's references and `len` is the number of positions it is live.
-   Spill slots are first-fit and shared by vregs with disjoint ranges; V128 gets
+   Spill slots (never given to a rematerialized vreg) are first-fit and shared by vregs with disjoint ranges; V128 gets
    a 16-byte slot.
 
 Invariant: the allocator never assigns a register outside the target's lists,
@@ -464,6 +550,22 @@ only before writing any bytes, which sends the function to the direct backend.
   it use the slot. Entry does the same for the incoming parameters.
 * Scratch: `rax rcx rdx r11 xmm0 xmm1 xmm15`, used for addressing, division and
   block copies. `rcx` and `rdx` are argument registers, but never allocated.
+* Rematerialized vregs (`IRL_REMAT`, `vrm` returns `RM_REMAT`, which no
+  encoder accepts: using one as a memory operand is an internal error, not a
+  miscompile). `x86_remat_use` lists the operands that may be remat: compares
+  and branches, `add sub and or xor`, `mov`, the value and base of stores and
+  loads, `IR_ADDR` bases and scalar call arguments; any other use keeps a
+  normal spill. `remat_into` recomputes into a register without touching the
+  flags (`mov imm`, never `xor`): `lea` of a slot or local symbol, `mov` from
+  the `REX_GOTPCRELX` entry. The readers: `gpr_of` and `mov_int` (the
+  generic fallback: compute into the scratch or the destination register),
+  `addr_mem` (a slot or local-symbol base folds into the operand), call setup
+  (a unit that reads no register, so no cycle), and the folds below. A
+  constant operand of an ALU op or compare is an immediate (`remat_imm`);
+  `k - x` is `mov t, k; sub t, x`. A compare or ALU op against the address of
+  a non-local symbol with offset 0 reads the GOT entry itself, `cmp %reg,
+  sym@GOTPCREL(%rip)`, with plain `R_X86_64_GOTPCREL`, not the relaxable `REX_GOTPCRELX`, so that
+  a linker never rewrites the ALU form. `IR_ADDR` of a non-local symbol is one GOT load.
 * Peepholes: a flag-setting ALU op on the same register is reused for a zero
   test of the next branch; a test or compare with zero of a vreg that the
   previous instruction tested or compared with zero (`flags_cmp`) is skipped,
@@ -483,6 +585,16 @@ only before writing any bytes, which sends the function to the direct backend.
 * Frame shapes: `FM_NONE` (leaf, no frame), `FM_LEAF` (leaf with slots or
   callee-saved registers), `FM_BOTTOM` (non-leaf with a small frame) and
   `FM_TOP` (general non-leaf frame, `x29` as the frame base).
+* Rematerialized vregs (`IRL_REMAT`): every read of an integer vreg goes
+  through `gp_src` / `load_reg`, which compute the value into the scratch (or
+  argument) register the caller gave for a spilled value, with code that uses
+  no other register, so every use is accepted. Only values that cost one
+  instruction per use, like the reload they replace, are rematerialized: a
+  constant of one `movz`/`movn`, or a slot address that is one `add rd, base,
+  #slot` (small frames). Symbol addresses (`adrp` + `add` / `ldr`) are spilled
+  as usual.
+  The definition emits nothing; a rematerialized zero reads as `xzr` where
+  `is_zero_vreg` is used.
 * Peepholes: compares with zero use `cbz`/`cbnz`; remainders are a quotient and
   an `msub`; indexed addresses use the register-offset form with `lsl`; a
   multiply by 2^k+1 is `add d, x, x, lsl #k`, by 2^k-1 `sub d, x, x, lsl #k`
@@ -531,6 +643,7 @@ is out of range.
   variable overrides `-O` on the command line.
 * **Switch off one pass.** `ANDOC_IR_VEC=0` disables both vectorizers;
   `ANDOC_IR_MEMFWD=0` disables redundant-load elimination and store forwarding;
+  `ANDOC_IR_GVN=0` disables value numbering and redundant-branch folding;
   `ANDOC_IR_AGGR=0` keeps structs and unions by value on the direct backend.
   `ANDOC_IR_TEST_NO_RA` skips the allocator and uses the locations already in
   the IR; it is a test hook for the unit tests, not for normal use.
@@ -571,8 +684,29 @@ is out of range.
   `tests/ir/vec/`; `argregs_check.sh` checks call setup with arguments in
   argument registers (cycles, struct returns, indirect calls, variadic calls)
   against gcc. All run on x86_64 and, under `qemu-aarch64`, on aarch64.
-* `tests/fuzz/` - `run.sh` generates random programs with `gen.py`, compiles
-  them with andoc and a reference compiler, and compares the outputs.
+* `tests/fuzz/` - `run.sh` generates random programs, compiles them with
+  andoc (x86_64 `-O0/-O1/-O2`, aarch64 `-O1/-O2` under `qemu-aarch64`) and a
+  reference compiler at `-O0`, and compares the outputs. Two kinds of program
+  are generated for every seed (`FUZZ_MODE=plain|stress|both`): `gen.py`, many
+  small functions of random expressions and control flow, and `gen_stress.py`,
+  the **register-allocation / frame-layout stress mode**. A stress program has
+  a few functions that keep 20-40 `long`/`int` values live across calls inside
+  loops (most vregs spill) next to local arrays of a few hundred bytes up to
+  tens of KiB (spill slots and array addresses land at large frame offsets,
+  outside the immediate load/store forms). In the loops it does
+  `p[idx] = v` / `v = p[idx]` with pointer, index and value all live (char,
+  short, int, long, float, double elements; pointers re-pointed between
+  arrays), calls with 10-19 arguments, struct-by-value arguments and results,
+  variadic calls, function-pointer calls, and compares of live values against
+  `0x80000000`, `INT64_MIN` and the addresses of globals and statics. It has
+  no undefined behaviour and no unspecified evaluation order (calls are whole
+  right sides, callees are pure, indexes are reduced modulo the array length;
+  checked with `-fsanitize=undefined,address`). Its reference is gcc `-O0`
+  natively for x86_64 and `aarch64-linux-gnu-gcc` under `qemu-aarch64` for
+  aarch64. It exists because the plain programs never produced the pattern of
+  the arm64 bug where a store whose value and index were both spilled at
+  out-of-range frame offsets had its index in x17 overwritten by the load of
+  the value; stress mode fails on that bug within the first few programs.
 * `tests/c/` - C test programs compiled by andoc (`-c`) and linked/run with
   the host toolchain (x86_64 natively; aarch64 under `qemu-aarch64` with
   `aarch64-linux-gnu-gcc` for linking). This tests codegen independently of

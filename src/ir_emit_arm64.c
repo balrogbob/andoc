@@ -399,12 +399,55 @@ static bool callee_saved_reg(int reg, bool is_fp) {
   return is_fp ? (reg >= 8 && reg <= 15) : (reg >= 19 && reg <= 28);
 }
 
+// Rematerialization (see ir_regalloc.c): a vreg that gets no register and
+// has one IR_CONST or IR_ADDR (symbol or frame slot) definition is recomputed
+// wherever it is read. Every read of an integer vreg goes through gp_src /
+// load_reg, which load a spilled value into the caller's scratch register;
+// a remat vreg is computed into that same register, using no other. So any
+// use is fine, and only the cost limits what is rematerialized: one
+// instruction per use (see arm64_remat_def).
+static int mov_imm_count(int64_t value) {
+  uint64_t v = (uint64_t)value;
+  int cnt0 = 0, cntF = 0;
+  for (int i = 0; i < 4; i++) {
+    uint64_t h = (v >> (16 * i)) & 0xFFFF;
+    cnt0 += h == 0;
+    cntF += h == 0xFFFF;
+  }
+  int n = cntF > cnt0 ? 4 - cntF : 4 - cnt0;
+  return n > 1 ? n : 1;
+}
+
+static bool arm64_remat_def(const IrInst *d) {
+  // At most one instruction per use, as cheap as the reload of a spilled
+  // value: a constant of one movz/movn, or a slot address that is one add
+  // (the frame is small enough that every slot offset is an add immediate).
+  // Symbol addresses (adrp + add / ldr) keep the normal spill.
+  if (d->op == IR_CONST)
+    return (d->type == IRT_I32 || d->type == IRT_I64) && mov_imm_count(d->imm) <= 1;
+  if (d->op != IR_ADDR || d->addr.has_index || d->addr.kind != IRA_SLOT)
+    return false;
+  if (d->addr.offset < 0 || d->addr.offset > 255)
+    return false;
+  int64_t total = 0;
+  for (int i = 0; i < F->nslots; i++)
+    total += F->slots[i].size + 16;
+  return total <= 2048;
+}
+
+static bool arm64_remat_use(const IrInst *in, const int *use) {
+  (void)in;
+  (void)use;
+  return true;
+}
+
 static const IrTarget ARM64_IR_TARGET = {
   .int_regs = INT_POOL,
   .n_int_regs = sizeof(INT_POOL) / sizeof(INT_POOL[0]),
   .fp_regs = FP_POOL,
   .n_fp_regs = sizeof(FP_POOL) / sizeof(FP_POOL[0]),
   .callee_saved = callee_saved_reg,
+  .remat_def = arm64_remat_def, .remat_use = arm64_remat_use,
 };
 
 static void E(A64 w) { buf_u32(TXT, w); }
@@ -557,9 +600,25 @@ static void mem_access(uint32_t op, int size, int rt, int base, int64_t off, int
     mem_imm(op, size, rt, base, off);
 }
 
-// Integer load of `size` bytes from [rn + off] into rt.
+// Integer load of `size` bytes from [rn + off] into rt. An offset outside the
+// immediate forms is formed in rt itself (it is overwritten by the load), not
+// in x17, which may hold a live operand (an index, for example).
 static void ld_gp(int size, bool is_signed, int rt, int rn, int64_t off) {
-  mem_imm(gp_mem_op(size, is_signed, false), size, rt, rn, off);
+  uint32_t op = gp_mem_op(size, is_signed, false);
+  bool fits = (off >= 0 && off % size == 0 && off / size < 4096) || (off >= -256 && off <= 255);
+  if (fits || rt == XZR) {
+    mem_imm(op, size, rt, rn, off);
+    return;
+  }
+  bool neg = off < 0;
+  uint64_t mag = neg ? (uint64_t)(-(off + 1)) + 1 : (uint64_t)off;
+  if (mag <= 4095) {
+    E(a64_addsub_imm(true, neg, false, rt, rn, (uint32_t)mag, false));
+    E(a64_ldst_uimm(op, log2_size(size), rt, rt, 0));
+  } else {
+    mov_imm(rt, off);
+    E(a64_ldst_reg(op, rt, rn, rt, false));
+  }
 }
 
 // Integer store of `size` bytes. rt may be XZR (31) to store zeros.
@@ -619,13 +678,45 @@ static IrLoc *loc_of(int v) {
 
 static int64_t slot_off(int slot) { return F->slots[slot].offset; }
 
-static bool is_zero_vreg(int v) { return ZSTAMP[v] == ZBLK; }
+// Defining IR_CONST / IR_ADDR of each IRL_REMAT vreg (NULL for the others).
+static IrInst **RDEF;
+
+static bool is_zero_vreg(int v) {
+  return ZSTAMP[v] == ZBLK ||
+         (F->vregs[v].loc.kind == IRL_REMAT && RDEF[v]->op == IR_CONST && RDEF[v]->imm == 0);
+}
+
+// rd = the value of remat vreg v (the same code as its definition; uses rd only).
+static void remat_into(int v, int rd) {
+  IrInst *d = RDEF[v];
+  if (d->op == IR_CONST) {
+    mov_imm(rd, d->imm);
+    return;
+  }
+  IrAddr *ad = &d->addr;
+  if (ad->kind == IRA_SLOT) {
+    int64_t off = slot_off(ad->slot) + ad->offset;
+    if (off >= -4095 && off <= 4095) {
+      add_imm(rd, BASE, off);
+    } else {
+      mov_imm(rd, off);   // add_imm would use x17
+      E(a64_addsub_uxtx(true, false, rd, BASE, rd));
+    }
+    return;
+  }
+  sym_addr(rd, ad->sym);
+  add_imm(rd, rd, ad->offset);
+}
 
 // Register holding an integer vreg: its own register, or `scratch` after a load.
 static int gp_src(int v, int scratch) {
   IrLoc *l = loc_of(v);
   if (l->kind == IRL_REG)
     return l->reg;
+  if (l->kind == IRL_REMAT) {
+    remat_into(v, scratch);
+    return scratch;
+  }
   ld_gp(8, false, scratch, BASE, slot_off(l->slot));
   return scratch;
 }
@@ -672,6 +763,8 @@ static void load_reg(int v, bool fp, int dst) {
       mov_fp(dst, l->reg);
     else
       mov_gp(true, dst, l->reg);
+  } else if (l->kind == IRL_REMAT) {
+    remat_into(v, dst);
   } else if (fp) {
     ld_fp(fp_spill_size(v), dst, BASE, slot_off(l->slot));
   } else {
@@ -1329,6 +1422,8 @@ static void emit_fp_binop(IrInst *in) {
 // Writes the bit pattern of a floating constant into the result register.
 static void emit_const(IrInst *in) {
   if (!irt_is_fp(in->type)) {
+    if (loc_of(in->dst)->kind == IRL_REMAT)
+      return;   // recomputed at its uses
     int rd = gp_dst(in->dst);
     mov_imm(rd, in->imm);
     if (in->imm == 0)
@@ -1483,12 +1578,15 @@ static void emit_store(IrInst *in) {
   int base, idx;
   int64_t off;
   bool sh;
-  mem_operand(&in->addr, in->mem_size, &base, &off, &idx, &sh);
+  // The value first: loading a spilled value can need a temporary for a large
+  // frame offset, which must not overwrite the base or index in x16/x17.
   if (irt_is_fp(in->type)) {
     int fv = fp_src(in->a.vreg, V0);
+    mem_operand(&in->addr, in->mem_size, &base, &off, &idx, &sh);
     mem_access(fp_mem_op(in->mem_size, true), in->mem_size, fv, base, off, idx, sh);
   } else {
     int rv = is_zero_vreg(in->a.vreg) ? XZR : gp_src(in->a.vreg, X0);
+    mem_operand(&in->addr, in->mem_size, &base, &off, &idx, &sh);
     mem_access(gp_mem_op(in->mem_size, false, true), in->mem_size, rv, base, off, idx, sh);
   }
 }
@@ -1513,8 +1611,8 @@ static void emit_vstore(IrInst *in) {
   int base, idx;
   int64_t off;
   bool sh;
+  int fv = fp_src(in->a.vreg, V0);   // before the address: see emit_store
   mem_operand(&in->addr, 16, &base, &off, &idx, &sh);
-  int fv = fp_src(in->a.vreg, V0);
   mem_access(fp_mem_op(16, true), 16, fv, base, off, idx, sh);
 }
 
@@ -1616,6 +1714,8 @@ static void emit_vextract(IrInst *in) {
 }
 
 static void emit_addr(IrInst *in) {
+  if (loc_of(in->dst)->kind == IRL_REMAT)
+    return;   // recomputed at its uses
   int rd = gp_dst(in->dst);
   IrAddr *ad = &in->addr;
   int base;
@@ -2205,9 +2305,9 @@ static bool vec_unsupported(IrFunc *f) {
 bool ir_emit_arm64(IrFunc *f, ObjFile *out) {
   if (vec_unsupported(f))
     return false;
+  F = f;   // before the allocator: arm64_remat_def reads the slots
   if (!getenv(ANDOC_IR_NO_RA_ENV))
     ir_regalloc(f, &ARM64_IR_TARGET);
-  F = f;
   OUT = out;
   for (int b = 0; b < f->nblocks; b++)
     f->blocks[b]->id = b;
@@ -2232,11 +2332,22 @@ bool ir_emit_arm64(IrFunc *f, ObjFile *out) {
   BLOCK_POS = xcalloc(f->nblocks ? f->nblocks : 1, sizeof(int64_t));
   ZSTAMP = xcalloc(f->nvregs ? f->nvregs : 1, sizeof(int));
   ZBLK = 0;
+  RDEF = xcalloc(f->nvregs + 1, sizeof(IrInst *));
+  for (int b = 0; b < f->nblocks; b++)
+    for (int k = 0; k < f->blocks[b]->ninsts; k++) {
+      IrInst *in = &f->blocks[b]->insts[k];
+      if (in->has_dst && in->dst >= 0 && f->vregs[in->dst].loc.kind == IRL_REMAT)
+        RDEF[in->dst] = in;
+    }
   if (!emit_body()) {
     TXT->len = entry_len;
     SEC->nrelocs = entry_nrel;
+    free(RDEF);
+    RDEF = NULL;
     return false;
   }
+  free(RDEF);
+  RDEF = NULL;
   obj_define(sym, SEC, start, here() - start, ST_FUNC);
   set_binding(sym, fn);
   fn->stack_size = (int)FRAME_SIZE;

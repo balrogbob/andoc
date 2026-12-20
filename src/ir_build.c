@@ -613,6 +613,30 @@ static void emit_store(Ctx *c, IrAddr a, int v, int mem_size, bool vol) {
   in->is_volatile = vol;
 }
 
+// Address of the target of a `static T *const p = &target;` global, or -1 if
+// the load of p at address a cannot be folded. p is const-qualified at the top
+// level (the pointer itself), so its value never changes after its
+// initializer; a single pointer-sized relocation at offset 0 gives that
+// value, so the load is replaced by the target's address (plus the addend).
+// Pointee const, a non-static or volatile p, and no-initializer (zero) p are
+// left as loads.
+static int fold_const_ptr_load(Ctx *c, IrAddr a, Type *t, bool vol) {
+  if (vol || t->kind != TY_PTR || a.kind != IRA_SYM || a.has_index || a.offset != 0)
+    return -1;
+  Obj *g = a.sym;
+  if (!g || g->is_function || g->is_local || !g->is_definition || !g->is_static ||
+      g->is_weak || g->is_tls || g->is_tentative || !g->ty || g->ty->kind != TY_PTR ||
+      !g->ty->is_const || g->ty->is_volatile || g->ty->size != 8 || !g->rel)
+    return -1;
+  if (g->rel->next || g->rel->offset != 0)
+    return -1;
+  Obj *tg = find_global(*g->rel->label);
+  if (!tg || tg->is_tls)
+    return -1;
+  IrAddr na = {.kind = IRA_SYM, .sym = tg, .offset = g->rel->addend};
+  return addr_vreg(c, na);
+}
+
 // Value of an object of type t at address a. Aggregates and functions are
 // their address; arrays decay to it.
 static int load_value(Ctx *c, IrAddr a, Type *t, bool vol) {
@@ -623,6 +647,12 @@ static int load_value(Ctx *c, IrAddr a, Type *t, bool vol) {
     return emit_load(c, a, IRT_F32, 4, false, vol);
   case TY_DOUBLE:
     return emit_load(c, a, IRT_F64, 8, false, vol);
+  case TY_PTR: {
+    int v = fold_const_ptr_load(c, a, t, vol);
+    if (v >= 0)
+      return v;
+    break;
+  }
   default:
     break;
   }

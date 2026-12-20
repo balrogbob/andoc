@@ -72,9 +72,14 @@ typedef struct {
   bool crosses;      // live across an IR_CALL (see the file comment)
   bool vec;          // IRT_V128: 16-byte value, never in a callee-saved register
   bool spilled;
+  bool remat;        // recomputed at its uses when it has no register (compute_remat)
   int reg;           // allocated register, or -1
   int slot;          // spilled: index into IrFunc.slots
   int hint;          // vreg whose register this one prefers, or -1
+  int alias_of;      // d = trunc.i32 s: s, when d may share s's register, or -1
+  bool aliased;      // d currently shares alias_of's register (not in occupancy)
+  int alias_head;    // s: first vreg aliased to it, or -1
+  int alias_next;    // d: next vreg aliased to the same s, or -1
   Rng *r;            // live ranges: sorted by s, disjoint, merged
   int nr, capr;
   int64_t start, end;  // first and last position (ordering only)
@@ -154,6 +159,10 @@ static int inst_uses(IrInst *in, int ***ptrs) {
 
 // x has a lower spill weight than y: num_x / len_x < num_y / len_y.
 static bool weight_less(const Iv *x, const Iv *y) {
+  // A rematerializable vreg costs no store and no slot when it has no
+  // register, so it is the first to lose one.
+  if (x->remat != y->remat)
+    return x->remat;
   return x->num * y->len < y->num * x->len;
 }
 
@@ -589,7 +598,50 @@ static void insert_before_term(IrBlock *b, IrInst in) {
   b->insts[b->ninsts - 2] = in;
 }
 
-static void split_loops(IrFunc *f) {
+// --- Rematerialization candidates ---------------------------------------
+//
+// A vreg with one definition, an IR_CONST or an IR_ADDR of a symbol or frame
+// slot (no registers in the address), holds a value the emitter can recompute
+// wherever it is read. Such a vreg needs no spill slot and no store: when it
+// gets no register its location is IRL_REMAT. The target says which
+// definitions it can recompute (remat_def) and at which operands a recomputed
+// value may be read (remat_use); a vreg with any other use is spilled as
+// usual. Returns a flag per vreg (NULL when the target has no rematerialization).
+static bool *compute_remat(IrFunc *f, const IrTarget *t) {
+  if (!t->remat_def || !t->remat_use)
+    return NULL;
+  int nv = f->nvregs;
+  bool *ok = calloc(nv + 1, sizeof(bool));
+  int *ndef = calloc(nv + 1, sizeof(int));
+  for (int b = 0; b < f->nblocks; b++)
+    for (int k = 0; k < f->blocks[b]->ninsts; k++) {
+      IrInst *in = &f->blocks[b]->insts[k];
+      int d = ir_inst_def(in);
+      if (d < 0)
+        continue;
+      ndef[d]++;
+      ok[d] = (in->op == IR_CONST || in->op == IR_ADDR) && t->remat_def(in);
+    }
+  for (int v = 0; v < nv; v++)
+    if (ndef[v] != 1)
+      ok[v] = false;
+  for (int b = 0; b < f->nblocks; b++)
+    for (int k = 0; k < f->blocks[b]->ninsts; k++) {
+      IrInst *in = &f->blocks[b]->insts[k];
+      int **ps;
+      int n = inst_uses(in, &ps);
+      for (int i = 0; i < n; i++)
+        if (ok[*ps[i]] && !t->remat_use(in, ps[i]))
+          ok[*ps[i]] = false;
+      // An aggregate call writes through b after returning: never remat.
+      if (in->op == IR_CALL && in->aggr && in->b.kind == IRO_VREG)
+        ok[in->b.vreg] = false;
+    }
+  free(ndef);
+  return ok;
+}
+
+static void split_loops(IrFunc *f, const bool *remat) {
   ir_compute_cfg(f);
   int nb = f->nblocks, nv = f->nvregs;
   if (nb < 2 || nv == 0)
@@ -749,7 +801,8 @@ static void split_loops(IrFunc *f) {
     int nsplit = 0;
     for (int v = 0; v < nv; v++) {
       map[v] = -1;
-      if (!in_loop_ref[v] || !out_ref[v] || irt_is_vec(f->vregs[v].type) || nsplit >= SPLIT_MAX)
+      if (!in_loop_ref[v] || !out_ref[v] || irt_is_vec(f->vregs[v].type) || nsplit >= SPLIT_MAX ||
+          (remat && remat[v]))   // recomputed anywhere: no copies needed
         continue;
       map[v] = ir_new_vreg(f, f->vregs[v].type, f->vregs[v].name);
       nsplit++;
@@ -900,7 +953,11 @@ static void drop_unused_params(IrFunc *f) {
 void ir_regalloc(IrFunc *f, const IrTarget *t) {
   ir_compute_cfg(f);
   build_webs(f);
-  split_loops(f);
+  {
+    bool *rm0 = compute_remat(f, t);
+    split_loops(f, rm0);
+    free(rm0);
+  }
   if (opt_level >= 2)
     ir_layout(f);
   drop_unused_params(f);
@@ -969,6 +1026,8 @@ void ir_regalloc(IrFunc *f, const IrTarget *t) {
     iv[v].vec = irt_is_vec(f->vregs[v].type);
     iv[v].reg = -1;
     iv[v].hint = -1;
+    iv[v].alias_of = -1;
+    iv[v].alias_head = iv[v].alias_next = -1;
     iv[v].slot = -1;
   }
   // Call positions, in increasing order (layout order is position order).
@@ -1070,10 +1129,72 @@ void ir_regalloc(IrFunc *f, const IrTarget *t) {
   }
   free(calls);
 
+  {
+    bool *rm = compute_remat(f, t);
+    if (rm) {
+      for (int v = 0; v < nv; v++)
+        iv[v].remat = rm[v] && iv[v].ref && !iv[v].fp && !iv[v].vec;
+      free(rm);
+    }
+  }
+
   for (int b = 0; b < nb; b++) {
     IrBlock *bl = f->blocks[b];
     for (int k = 0; k < bl->ninsts; k++)
       hint_inst(iv, &bl->insts[k]);
+  }
+
+  // --- Truncation aliasing ---
+  // d = trunc.i32 s may share s's register: the emitter then emits nothing
+  // (the upper half of an I32 is undefined, ir.h; the move it would emit is
+  // a 64-bit one, so d already held s's upper bits). Sound when s and d have
+  // one definition each (so s's value never changes while it is live) and
+  // every range of d lies inside one range of s, with s's definition not
+  // inside d's ranges. Then at each position where d is live, s is live and
+  // holds the value d was defined from, and s's occupancy of the register
+  // already covers d. d is not entered in the occupancy lists.
+  {
+    int *ndef = calloc(nv + 1, sizeof(int));
+    int64_t *defpos = calloc(nv + 1, sizeof(int64_t));
+    bool *tied = calloc(nv + 1, sizeof(bool));
+    for (int b = 0; b < nb; b++)
+      for (int k = 0; k < f->blocks[b]->ninsts; k++) {
+        IrInst *in = &f->blocks[b]->insts[k];
+        int dv = ir_inst_def(in);
+        if (dv >= 0) {
+          ndef[dv]++;
+          defpos[dv] = 2 * (int64_t)(first[b] + k) + 1;
+        }
+        if (in->op == IR_CALL && in->aggr && in->b.kind == IRO_VREG)
+          tied[in->b.vreg] = true;
+      }
+    for (int b = 0; b < nb; b++)
+      for (int k = 0; k < f->blocks[b]->ninsts; k++) {
+        IrInst *in = &f->blocks[b]->insts[k];
+        if (in->op != IR_TRUNC || in->type != IRT_I32 || !in->has_dst || in->a.kind != IRO_VREG)
+          continue;
+        int d = in->dst, s2 = in->a.vreg;
+        if (d == s2 || ndef[d] != 1 || ndef[s2] != 1 || tied[d] || tied[s2])
+          continue;
+        if (iv[d].fp || iv[s2].fp || iv[d].vec || iv[s2].vec || !iv[d].ref || !iv[s2].ref)
+          continue;
+        bool ok = true;
+        for (int i = 0; i < iv[d].nr && ok; i++) {
+          Rng dr = iv[d].r[i];
+          bool in_one = false;
+          for (int j = 0; j < iv[s2].nr; j++)
+            if (iv[s2].r[j].s <= dr.s && dr.e <= iv[s2].r[j].e) {
+              in_one = true;
+              break;
+            }
+          ok = in_one && !(dr.s <= defpos[s2] && defpos[s2] <= dr.e);
+        }
+        if (ok)
+          iv[d].alias_of = s2;
+      }
+    free(ndef);
+    free(defpos);
+    free(tied);
   }
 
   sort_iv = iv;
@@ -1098,6 +1219,18 @@ void ir_regalloc(IrFunc *f, const IrTarget *t) {
     Occs *o = occ[cl];
     int p = -1;
 
+    // d = trunc s: share s's register (see above). s is placed already (it
+    // starts no later than d) and may be spilled or not allocated yet.
+    if (c->alias_of >= 0) {
+      const Iv *a = &iv[c->alias_of];
+      if (a->reg >= 0 && !a->spilled && !a->aliased && may_hold(t, a->reg, c)) {
+        c->reg = a->reg;
+        c->aliased = true;
+        c->alias_next = a->alias_head;
+        iv[c->alias_of].alias_head = v;
+        continue;
+      }
+    }
     // The register of the hinted vreg, when it is allowed and free for c.
     if (c->hint >= 0) {
       const Iv *h = &iv[c->hint];
@@ -1150,6 +1283,22 @@ void ir_regalloc(IrFunc *f, const IrTarget *t) {
       }
       c->reg = pl[best];
       occ_add(&o[best], c, v);
+      // A vreg that shared an evicted register is placed again: its ranges
+      // lie inside the evicted vreg's, so only what was placed since can
+      // conflict with it (c is in the occupancy lists already).
+      for (int j = 0; j < n; j++)
+        for (int w2 = iv[victims[j]].alias_head; w2 >= 0; w2 = iv[w2].alias_next) {
+          Iv *y = &iv[w2];
+          y->aliased = false;
+          y->reg = -1;
+          int q = first_free(t, pl, np, o, y);
+          if (q >= 0) {
+            y->reg = pl[q];
+            occ_add(&o[q], y, w2);
+          } else {
+            y->spilled = true;
+          }
+        }
     } else {
       c->spilled = true;
     }
@@ -1165,7 +1314,7 @@ void ir_regalloc(IrFunc *f, const IrTarget *t) {
   for (int i = 0; i < nref; i++) {
     int v = order[i];
     Iv *c = &iv[v];
-    if (!c->spilled)
+    if (!c->spilled || c->remat)   // a remat vreg needs no slot
       continue;
     int k = -1;
     for (int pass = 0; pass < 2 && k < 0; pass++)
@@ -1198,7 +1347,9 @@ void ir_regalloc(IrFunc *f, const IrTarget *t) {
     IrVreg *r = &f->vregs[v];
     if (!iv[v].ref)
       continue;
-    if (iv[v].spilled) {
+    if (iv[v].spilled && iv[v].remat) {
+      r->loc = (IrLoc){.kind = IRL_REMAT};
+    } else if (iv[v].spilled) {
       r->loc = (IrLoc){.kind = IRL_SPILL, .slot = iv[v].slot};
     } else {
       if (iv[v].reg < 0)

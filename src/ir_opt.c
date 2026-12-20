@@ -3565,6 +3565,566 @@ static int mem_opt(IrFunc *f) {
   return changes;
 }
 
+// --- Dominator-scoped value numbering and redundant-branch folding -----------
+//
+// Single-definition values only (see DESIGN.md, "Value numbering"). A vreg
+// defined exactly once, by a definition that dominates the use, has one value
+// from the moment it is last defined until the next time the definition runs.
+// So two instructions I1 (dominating) and I2 that compute the same pure
+// function of such vregs compute the same value: after the last definition of
+// an operand that precedes I2, I1 must run again before I2 (it dominates I2),
+// with the same operand values.
+
+typedef struct {
+  int kind;          // 0: compare form (cond, a, b); 1: truth of vreg a
+  IrOp op;
+  IrType type, from_type;
+  int bits;
+  bool is_signed;
+  IrCond cond;
+  int ak, bk;        // operand kinds
+  int64_t ai, bi;    // vreg or immediate
+  // IR_ADDR (vreg base)
+  int64_t off;
+  bool has_index;
+  int index, scale;
+} VKey;
+
+typedef struct { VKey key; int blk, k, dst, next; } VEnt;
+
+typedef struct {
+  IrFunc *f;
+  int w;
+  uint64_t *dom;
+  int *ndefs, *defb, *defk;
+} Gvn;
+
+static bool gvn_dominates(Gvn *g, int db, int dk, int blk, int k) {
+  return bget(g->dom + (size_t)blk * g->w, db) && (db != blk || dk < k);
+}
+
+// The canonical single-definition vreg standing for v at (blk, k), looking
+// through copies; -1 when v is not single-definition or its definition does
+// not dominate the position.
+static int gvn_canon(Gvn *g, int v, int blk, int k) {
+  if (g->ndefs[v] != 1 || !gvn_dominates(g, g->defb[v], g->defk[v], blk, k))
+    return -1;
+  for (;;) {
+    int db = g->defb[v], dk = g->defk[v];
+    IrInst *d = &g->f->blocks[db]->insts[dk];
+    if (d->op != IR_MOV || d->a.kind != IRO_VREG)
+      return v;
+    int s = d->a.vreg;
+    if (g->ndefs[s] != 1 || !gvn_dominates(g, g->defb[s], g->defk[s], db, dk))
+      return v;
+    v = s;
+  }
+}
+
+static bool gvn_operand(Gvn *g, IrOperand *op, int blk, int k, int *kind, int64_t *val) {
+  *kind = op->kind;
+  *val = 0;
+  if (op->kind == IRO_IMM)
+    *val = op->imm;
+  else if (op->kind == IRO_VREG) {
+    int c = gvn_canon(g, op->vreg, blk, k);
+    if (c < 0)
+      return false;
+    *val = c;
+  }
+  return true;
+}
+
+static bool gvn_cond_int(IrCond c) { return c <= IRC_UGE; }
+
+// Orders the operands of a commutative operation / compare canonically.
+static void gvn_normalize(VKey *key) {
+  bool swap = false;
+  if (key->op == IR_CMP) {
+    if (!gvn_cond_int(key->cond))
+      return;
+  } else if (key->op == IR_CBR) {
+    if (!gvn_cond_int(key->cond) && key->cond != IRC_FEQ && key->cond != IRC_FNE)
+      return;
+  } else if (!((key->op == IR_ADD || key->op == IR_MUL || key->op == IR_AND ||
+                key->op == IR_OR || key->op == IR_XOR) && !irt_is_fp(key->type))) {
+    return;
+  }
+  if (key->ak == IRO_IMM && key->bk == IRO_VREG)
+    swap = true;
+  else if (key->ak == IRO_VREG && key->bk == IRO_VREG && key->ai > key->bi)
+    swap = true;
+  if (!swap)
+    return;
+  int tk = key->ak; key->ak = key->bk; key->bk = tk;
+  int64_t ti = key->ai; key->ai = key->bi; key->bi = ti;
+  if (key->op == IR_CMP || key->op == IR_CBR)
+    key->cond = mirror_cond(key->cond);
+}
+
+static bool gvn_pure(IrInst *in) {
+  switch (in->op) {
+  case IR_ADD: case IR_SUB: case IR_MUL:
+  case IR_AND: case IR_OR: case IR_XOR: case IR_SHL: case IR_SAR: case IR_SHR:
+  case IR_NEG: case IR_NOT: case IR_ADDO: case IR_SUBO: case IR_MULO:
+  case IR_SMULH: case IR_UMULH: case IR_CLZ: case IR_CTZ: case IR_POPCNT: case IR_BSWAP:
+  case IR_FADD: case IR_FSUB: case IR_FMUL: case IR_FDIV: case IR_FNEG: case IR_CMP:
+  case IR_SEXT: case IR_ZEXT: case IR_TRUNC: case IR_SITOF: case IR_UITOF:
+  case IR_FTOSI: case IR_FTOUI: case IR_FEXT: case IR_FTRUNC: case IR_BITCAST:
+    return !irt_is_vec(in->type);
+  case IR_ADDR:
+    return in->addr.kind == IRA_VREG;
+  default:
+    return false;
+  }
+}
+
+static bool gvn_key(Gvn *g, IrInst *in, int blk, int k, VKey *key) {
+  memset(key, 0, sizeof(*key));
+  key->op = in->op;
+  key->type = in->type;
+  key->from_type = in->from_type;
+  key->bits = in->bits;
+  key->is_signed = in->is_signed;
+  key->cond = in->op == IR_CMP ? in->cond : 0;
+  if (!gvn_operand(g, &in->a, blk, k, &key->ak, &key->ai) ||
+      !gvn_operand(g, &in->b, blk, k, &key->bk, &key->bi))
+    return false;
+  if (in->op == IR_ADDR) {
+    int bv = gvn_canon(g, in->addr.vreg, blk, k);
+    if (bv < 0)
+      return false;
+    key->ak = IRO_VREG;
+    key->ai = bv;
+    key->off = in->addr.offset;
+    if (in->addr.has_index) {
+      int iv = gvn_canon(g, in->addr.index, blk, k);
+      if (iv < 0)
+        return false;
+      key->has_index = true;
+      key->index = iv;
+      key->scale = in->addr.scale;
+    }
+  }
+  gvn_normalize(key);
+  return true;
+}
+
+static bool vkey_eq(const VKey *x, const VKey *y) {
+  return x->kind == y->kind && x->op == y->op && x->type == y->type &&
+         x->from_type == y->from_type && x->bits == y->bits &&
+         x->is_signed == y->is_signed && x->cond == y->cond &&
+         x->ak == y->ak && x->bk == y->bk && x->ai == y->ai && x->bi == y->bi &&
+         x->off == y->off && x->has_index == y->has_index &&
+         x->index == y->index && x->scale == y->scale;
+}
+
+static uint64_t vkey_hash(const VKey *x) {
+  uint64_t h = 1469598103934665603ULL;
+#define MIX(v) h = (h ^ (uint64_t)(v)) * 1099511628211ULL; h ^= h >> 29
+  MIX(x->kind); MIX(x->op); MIX(x->type); MIX(x->from_type); MIX(x->bits);
+  MIX(x->is_signed); MIX(x->cond); MIX(x->ak); MIX(x->bk); MIX(x->ai); MIX(x->bi);
+  MIX(x->off); MIX(x->has_index); MIX(x->index); MIX(x->scale);
+#undef MIX
+  return h;
+}
+
+// The condition of a conditional terminator as a key: `cbr` is a compare;
+// `br c` is the compare that defines c when there is one, else the truth of c.
+static bool gvn_cond_key(Gvn *g, IrInst *t, int blk, int k, VKey *key) {
+  memset(key, 0, sizeof(*key));
+  if (t->op == IR_CBR) {
+    key->kind = 0;
+    key->op = IR_CBR;
+    key->type = t->type;
+    key->cond = t->cond;
+    if (!gvn_operand(g, &t->a, blk, k, &key->ak, &key->ai) ||
+        !gvn_operand(g, &t->b, blk, k, &key->bk, &key->bi))
+      return false;
+    gvn_normalize(key);
+    return true;
+  }
+  if (t->op != IR_BR || t->a.kind != IRO_VREG)
+    return false;
+  int c = gvn_canon(g, t->a.vreg, blk, k);
+  if (c < 0)
+    return false;
+  IrInst *d = &g->f->blocks[g->defb[c]]->insts[g->defk[c]];
+  if (d->op == IR_CMP) {
+    key->kind = 0;
+    key->op = IR_CBR;
+    key->type = d->type;
+    key->cond = d->cond;
+    if (!gvn_operand(g, &d->a, g->defb[c], g->defk[c], &key->ak, &key->ai) ||
+        !gvn_operand(g, &d->b, g->defb[c], g->defk[c], &key->bk, &key->bi))
+      return false;
+    gvn_normalize(key);
+    return true;
+  }
+  key->kind = 1;
+  key->op = IR_BR;
+  key->type = t->a.type;
+  key->ak = IRO_VREG;
+  key->ai = c;
+  return true;
+}
+
+// 1: b's condition is true when a's is true; 0: false; -1: unknown.
+static int gvn_implies(const VKey *a, const VKey *b) {
+  if (a->kind != b->kind || a->op != b->op || a->type != b->type ||
+      a->ak != b->ak || a->bk != b->bk || a->ai != b->ai || a->bi != b->bi)
+    return -1;
+  if (a->kind == 1)
+    return 1;
+  if (a->cond == b->cond)
+    return 1;
+  if (gvn_cond_int(a->cond) && gvn_cond_int(b->cond) && b->cond == inverse_cond(a->cond))
+    return 0;
+  return -1;
+}
+
+// A compare of an i64 vreg with zero whose outcome is known once the vreg is
+// non-null: the vreg in *v and the outcome (0 / 1), or -1 for any other inst.
+static int nn_pattern(IrInst *in, int *v) {
+  if ((in->op != IR_CBR && in->op != IR_CMP) || in->type != IRT_I64 || !gvn_cond_int(in->cond))
+    return -1;
+  IrCond cond = in->cond;
+  IrOperand *pv = &in->a, *z = &in->b;
+  if (pv->kind == IRO_IMM) {
+    pv = &in->b; z = &in->a;
+    cond = mirror_cond(cond);
+  }
+  if (pv->kind != IRO_VREG || z->kind != IRO_IMM || z->imm != 0)
+    return -1;
+  *v = pv->vreg;
+  switch (cond) {
+  case IRC_EQ: case IRC_ULE: case IRC_ULT: return 0;
+  case IRC_NE: case IRC_UGT: case IRC_UGE: return 1;
+  default: return -1;
+  }
+}
+
+static void nn_fold(Opt *o, IrInst *in, int res) {
+  if (in->op == IR_CBR)
+    make_jmp(o, in, in->target[res ? 0 : 1]);
+  else
+    set_const_int(o, in, res);
+}
+
+// An access that proves its base non-null: a non-volatile scalar load/store
+// through a vreg base without index and with a small offset.
+static bool nn_deref_base(IrInst *in, int *base) {
+  if ((in->op != IR_LOAD && in->op != IR_STORE) || in->is_volatile || irt_is_vec(in->type) ||
+      in->addr.kind != IRA_VREG || in->addr.has_index ||
+      in->addr.offset >= 4096 || in->addr.offset <= -4096)
+    return false;
+  *base = in->addr.vreg;
+  return true;
+}
+
+static void nn_transfer(IrInst *in, uint64_t *cur, const bool *cv) {
+  int base;
+  if (nn_deref_base(in, &base) && !cv[base])
+    bset(cur, base);
+  if (in->has_dst) {
+    if (in->op == IR_MOV && in->a.kind == IRO_VREG && bget(cur, in->a.vreg))
+      bset(cur, in->dst);
+    else
+      bclr(cur, in->dst);
+  }
+}
+
+// Forward must-analysis "this vreg is non-null here", for vregs with several
+// definitions (the per-path dereferences of a join, as in a loop that picks an
+// item from one of two arrays). IN of a block is the intersection of its
+// predecessors' OUT (the entry starts empty); a dereference of v sets v;
+// `d = mov s` copies s's bit; any other definition of d clears it. A vreg with
+// a constant definition (or a copy of one) never gets a bit from a dereference:
+// its value may be a literal address. Returns true when it folded something.
+static bool nonnull_flow(Opt *o, const int *rpo, int nr) {
+  IrFunc *f = o->f;
+  int nb = f->nblocks, nv = f->nvregs, wv = (nv + 64) / 64;
+  if ((double)nb * wv * 8 > 64e6)
+    return false;
+  bool *cv = calloc(nv + 1, 1);
+  bool changed = true;
+  for (int pass = 0; changed && pass < 8; pass++) {
+    changed = false;
+    for (int i = 0; i < nb; i++) {
+      IrBlock *b = f->blocks[i];
+      for (int k = 0; k < b->ninsts; k++) {
+        IrInst *in = &b->insts[k];
+        if (!in->has_dst || cv[in->dst])
+          continue;
+        if (in->op == IR_CONST || (in->op == IR_MOV && in->a.kind == IRO_VREG && cv[in->a.vreg])) {
+          cv[in->dst] = true;
+          changed = true;
+        }
+      }
+    }
+  }
+  if (changed) {   // copy chains longer than the passes: give up
+    free(cv);
+    return false;
+  }
+  size_t sz = sizeof(uint64_t) * wv;
+  uint64_t *in_ = malloc(sz * nb), *out = malloc(sz * nb), *cur = malloc(sz);
+  memset(in_, 0xff, sz * nb);
+  memset(out, 0xff, sz * nb);
+  bool did = false, stable = false;
+  for (int round = 0; round < 40 && !stable; round++) {
+    stable = true;
+    for (int r = nr - 1; r >= 0; r--) {
+      int bi = rpo[r];
+      IrBlock *b = f->blocks[bi];
+      uint64_t *bin = in_ + (size_t)bi * wv;
+      if (bi == 0) {
+        memset(bin, 0, sz);
+      } else {
+        memset(bin, 0xff, sz);
+        for (int p = 0; p < b->npreds; p++) {
+          uint64_t *po = out + (size_t)b->preds[p]->id * wv;
+          for (int x = 0; x < wv; x++)
+            bin[x] &= po[x];
+        }
+      }
+      memcpy(cur, bin, sz);
+      for (int k = 0; k < b->ninsts; k++)
+        nn_transfer(&b->insts[k], cur, cv);
+      uint64_t *bo = out + (size_t)bi * wv;
+      if (memcmp(bo, cur, sz)) {
+        memcpy(bo, cur, sz);
+        stable = false;
+      }
+    }
+  }
+  if (stable) {
+    for (int r = 0; r < nr; r++) {
+      int bi = rpo[r];
+      IrBlock *b = f->blocks[bi];
+      memcpy(cur, in_ + (size_t)bi * wv, sz);
+      for (int k = 0; k < b->ninsts; k++) {
+        IrInst *in = &b->insts[k];
+        int v, res = nn_pattern(in, &v);
+        if (res >= 0 && bget(cur, v)) {
+          nn_fold(o, in, res);
+          did = true;
+        }
+        nn_transfer(in, cur, cv);
+      }
+    }
+  }
+  free(cv); free(in_); free(out); free(cur);
+  return did;
+}
+
+static bool gvn_run(Opt *o) {
+  IrFunc *f = o->f;
+  ir_remove_unreachable(f);   // also computes predecessors and successors
+  int nb = f->nblocks, nv = f->nvregs;
+  if (nb == 0)
+    return false;
+  int w = (nb + 63) / 64;
+  Gvn g = {f, w, compute_dominators(f, w), calloc(nv + 1, sizeof(int)),
+           calloc(nv + 1, sizeof(int)), calloc(nv + 1, sizeof(int))};
+  int ninst = 0;
+  for (int i = 0; i < nb; i++) {
+    IrBlock *b = f->blocks[i];
+    ninst += b->ninsts;
+    for (int k = 0; k < b->ninsts; k++) {
+      if (!b->insts[k].has_dst)
+        continue;
+      int d = b->insts[k].dst;
+      g.ndefs[d]++;
+      g.defb[d] = i;
+      g.defk[d] = k;
+    }
+  }
+  bool did = false;
+
+  // Reverse postorder: dominators come before the blocks they dominate.
+  int *rpo = malloc(sizeof(int) * nb), nr = 0;
+  int *stk = malloc(sizeof(int) * nb), *si = calloc(nb, sizeof(int));
+  bool *seen = calloc(nb, 1);
+  int sp = 0;
+  stk[sp++] = 0;
+  seen[0] = true;
+  while (sp) {
+    int bi = stk[sp - 1];
+    IrBlock *b = f->blocks[bi];
+    if (si[bi] < b->nsuccs) {
+      int s = b->succs[si[bi]++]->id;
+      if (!seen[s]) {
+        seen[s] = true;
+        stk[sp++] = s;
+      }
+    } else {
+      rpo[nr++] = bi;
+      sp--;
+    }
+  }
+
+  // 1. Value numbering.
+  int nbuck = 64;
+  while (nbuck < 2 * ninst)
+    nbuck <<= 1;
+  int *buck = malloc(sizeof(int) * nbuck);
+  memset(buck, 0xff, sizeof(int) * nbuck);
+  VEnt *ents = malloc(sizeof(VEnt) * (ninst + 1));
+  int nent = 0;
+  for (int r = nr - 1; r >= 0; r--) {
+    int bi = rpo[r];
+    IrBlock *b = f->blocks[bi];
+    for (int k = 0; k < b->ninsts; k++) {
+      IrInst *in = &b->insts[k];
+      if (!in->has_dst || !gvn_pure(in))
+        continue;
+      VKey key;
+      if (!gvn_key(&g, in, bi, k, &key))
+        continue;
+      int h = (int)(vkey_hash(&key) & (uint64_t)(nbuck - 1));
+      int hit = -1;
+      for (int e = buck[h]; e >= 0; e = ents[e].next)
+        if (vkey_eq(&ents[e].key, &key) &&
+            gvn_dominates(&g, ents[e].blk, ents[e].k, bi, k) &&
+            f->vregs[ents[e].dst].type == f->vregs[in->dst].type) {
+          hit = e;
+          break;
+        }
+      if (hit >= 0) {
+        int src = ents[hit].dst;
+        in->op = IR_MOV;
+        in->type = f->vregs[in->dst].type;
+        in->a = ir_vreg_op(f, src);
+        in->b = no_operand();
+        in->cond = 0;
+        in->bits = 0;
+        in->is_signed = false;
+        memset(&in->addr, 0, sizeof(in->addr));
+        o->changes++;
+        did = true;
+      } else if (g.ndefs[in->dst] == 1 && nent < ninst) {
+        ents[nent] = (VEnt){key, bi, k, in->dst, buck[h]};
+        buck[h] = nent++;
+      }
+    }
+  }
+
+  // 2. Branches decided by a dominating branch on the same condition.
+  VKey *tk = calloc(nb, sizeof(VKey));
+  bool *hk = calloc(nb, 1);
+  for (int i = 0; i < nb; i++) {
+    IrBlock *b = f->blocks[i];
+    if (b->ninsts == 0)
+      continue;
+    IrInst *t = &b->insts[b->ninsts - 1];
+    if ((t->op == IR_CBR || t->op == IR_BR) && t->target[0] != t->target[1])
+      hk[i] = gvn_cond_key(&g, t, i, b->ninsts - 1, &tk[i]);
+  }
+  for (int i = 0; i < nb; i++) {
+    if (!hk[i])
+      continue;
+    IrBlock *b = f->blocks[i];
+    IrInst *t = &b->insts[b->ninsts - 1];
+    if (t->op != IR_CBR && t->op != IR_BR)
+      continue;
+    uint64_t *drow = g.dom + (size_t)i * w;
+    int outcome = -1;
+    for (int wi = 0; wi < w && outcome < 0; wi++) {
+      uint64_t bits = drow[wi];
+      while (bits && outcome < 0) {
+        int d = wi * 64 + __builtin_ctzll(bits);
+        bits &= bits - 1;
+        if (d == i || d >= nb || !hk[d])
+          continue;
+        IrBlock *db = f->blocks[d];
+        IrInst *dt = &db->insts[db->ninsts - 1];
+        if (dt->op != IR_CBR && dt->op != IR_BR)
+          continue;
+        int im = gvn_implies(&tk[d], &tk[i]);
+        if (im < 0)
+          continue;
+        for (int e = 0; e < 2 && outcome < 0; e++) {
+          IrBlock *s = dt->target[e];
+          if (s->id == 0 || s->npreds != 1 || !bget(drow, s->id))
+            continue;
+          outcome = e == 0 ? im : !im;
+        }
+      }
+    }
+    if (outcome >= 0) {
+      make_jmp(o, t, t->target[outcome ? 0 : 1]);
+      did = true;
+    }
+  }
+
+  // 3. A pointer that has been dereferenced is not null at any point the
+  // dereference dominates (the access would otherwise have been undefined
+  // behaviour, as gcc's -fdelete-null-pointer-checks assumes), so a compare of
+  // it with zero there is decided.
+  if (opt_delete_null_checks) {
+    typedef struct { int blk, k, next; } Dref;
+    Dref *drs = malloc(sizeof(Dref) * (ninst + 1));
+    int ndr = 0;
+    int *dhead = malloc(sizeof(int) * (nv + 1));
+    memset(dhead, 0xff, sizeof(int) * (nv + 1));
+    for (int i = 0; i < nb; i++) {
+      IrBlock *b = f->blocks[i];
+      for (int k = 0; k < b->ninsts; k++) {
+        IrInst *in = &b->insts[k];
+        if ((in->op != IR_LOAD && in->op != IR_STORE) || in->is_volatile || irt_is_vec(in->type) ||
+            in->addr.kind != IRA_VREG || in->addr.has_index ||
+            in->addr.offset >= 4096 || in->addr.offset <= -4096)
+          continue;
+        int c = gvn_canon(&g, in->addr.vreg, i, k);
+        if (c < 0 || f->blocks[g.defb[c]]->insts[g.defk[c]].op == IR_CONST)
+          continue;
+        drs[ndr] = (Dref){i, k, dhead[c]};
+        dhead[c] = ndr++;
+      }
+    }
+    if (ndr) {
+      for (int i = 0; i < nb; i++) {
+        IrBlock *b = f->blocks[i];
+        for (int k = 0; k < b->ninsts; k++) {
+          IrInst *in = &b->insts[k];
+          int pvreg, res = nn_pattern(in, &pvreg);
+          if (res < 0)
+            continue;
+          int c = gvn_canon(&g, pvreg, i, k);
+          if (c < 0)
+            continue;
+          bool nn = false;
+          for (int e = dhead[c]; e >= 0 && !nn; e = drs[e].next)
+            nn = gvn_dominates(&g, drs[e].blk, drs[e].k, i, k);
+          if (!nn)
+            continue;
+          nn_fold(o, in, res);
+          did = true;
+        }
+      }
+    }
+    free(drs); free(dhead);
+    if (nonnull_flow(o, rpo, nr))
+      did = true;
+  }
+
+  free(tk); free(hk);
+  free(buck); free(ents);
+  free(rpo); free(stk); free(si); free(seen);
+  free(g.dom); free(g.ndefs); free(g.defb); free(g.defk);
+  return did;
+}
+
+static bool gvn_enabled(void) {
+  static int on = -1;
+  if (on < 0) {
+    char *e = getenv("ANDOC_IR_GVN");
+    on = !(e && *e == '0');
+  }
+  return on;
+}
+
 static void opt_rounds(IrFunc *f);
 
 // The induction-variable pass creates vregs between rounds: grow the per-vreg
@@ -3661,6 +4221,8 @@ static void opt_rounds(IrFunc *f) {
       walk_block(o, f->blocks[i], i);
     simplify_cfg(o);
     dce(o);
+    if (ir_opt_level >= 2 && gvn_enabled())
+      gvn_run(o);
     while (licm_step(f))
       o->changes++;
     if (ir_opt_level >= 2 && mem_fwd_enabled() && mem_opt(f) > 0)

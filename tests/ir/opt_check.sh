@@ -18,6 +18,23 @@
 # both signs, (x != 0) & (x < 0), b * c for a 0/1 value b, extensions of 0/1
 # values, wide constants in loops, repeated compares with zero, and products
 # by 3, 5, 7, 9, 15 (lea forms) for negative and extreme inputs.
+# Flags across stores (s14): a decrement stored to memory, then a branch on it,
+# reuses the sub's flags (x86_64 asm check on the Py_DECREF shape).
+# Folded static const pointers (s15): loads of `static T *const p = &target`
+# become the target's address (fold in src/ir_build.c load_value), including a
+# struct target, an addend into an array and a function pointer; negative
+# cases (mutable pointer to const, external, zero-initialised, volatile) keep
+# their loads. Output is also compared against gcc, and an objdump check
+# confirms the folded accesses reference the target, not the pointer.
+# The truncation aliasing in the register allocator (s20): (int) of a 64-bit
+# value that stays live, a multi-def source, negative values, an index,
+# call arguments, and enough pressure to evict the source.
+#
+# Rematerialization (s50..s53): constants and symbol or frame-slot addresses that
+# get no register are recomputed at their uses instead of spilled: compares
+# against many symbol addresses, call arguments (permuted from the incoming
+# registers), store values, address bases, ALU constants and 32-bit constants,
+# under register pressure and across calls, with and without -fPIC.
 #
 # Environment: ANDOC overrides the compiler binary (default: <repo>/andoc).
 set -u
@@ -1225,14 +1242,1127 @@ int main(int argc, char **argv) {
 }
 EOF_OPT
 
-progs="s1 s2 s3 s4 s5 s6 s7 s8 s9 s10 s11 s12 s13"
+# s14: a flag-setting decrement whose result is stored to memory before the
+# branch on it. The store is a mov and keeps the flags record, so the branch
+# reuses the flags of the decrement: the stored value is the compared vreg
+# itself, another value is stored, an immediate 0 is stored, the conditions
+# are ==, != and < 0 (which the ALU flags may not serve), and it runs in a loop.
+cat > "$dir/s14.c" <<'EOF_OPT'
+#include <stdio.h>
+#include <limits.h>
+static long dec_self(long *p) {
+  long n = *p - 1;
+  *p = n;                       /* the compared vreg itself is stored */
+  if (n == 0) return 100;
+  return n;
+}
+static long dec_other(long *p, long *q) {
+  long n = *p - 1;
+  *q = n + 7;                   /* a different value is stored */
+  if (n == 0) return 1;
+  if (n != 0) return 2;
+  return 3;
+}
+static long dec_imm0(long *p) {
+  long n = *p - 1;
+  *p = 0;                       /* an immediate 0 is stored */
+  if (n == 0) return 4;
+  return n * 2;
+}
+static int dec_lt(long *p) {
+  long n = *p - 1;
+  *p = n;
+  if (n < 0) return -1;         /* a condition other than ==/!= */
+  if (n >= 0) return 1;
+  return 0;
+}
+static int dec_i32(int *p) {
+  int m = *p - 1;
+  *p = m;
+  if (m == 0) return 7;
+  if (m < 0) return 8;
+  return 9;
+}
+static long loop_dec(long *p, int k) {
+  long hits = 0;
+  for (int i = 0; i < k; i++) {
+    long n = *p - 1;
+    *p = n;
+    if (n == 0) hits += 1;
+    if (n < 0) hits += 10;
+    if (n != 0) hits += 100;
+    *p = n + 1;                 /* restore so the loop keeps counting down */
+  }
+  return hits;
+}
+int main(void) {
+  /* each call is sequenced before the reads of the value it changes */
+  long a = 3, b = 1, c = 0, d = LONG_MIN + 1, q = 0, z = 0, r;
+  r = dec_self(&a);   printf("%ld %ld\n", r, a);
+  r = dec_self(&b);   printf("%ld %ld\n", r, b);
+  r = dec_self(&c);   printf("%ld %ld\n", r, c);
+  r = dec_self(&d);   printf("%ld %ld\n", r, d);
+  r = dec_other(&a, &q); printf("%ld %ld %ld\n", r, a, q);
+  r = dec_other(&c, &q); printf("%ld %ld %ld\n", r, c, q);
+  r = dec_imm0(&a);   printf("%ld %ld\n", r, a);
+  r = dec_imm0(&b);   printf("%ld %ld\n", r, b);
+  a = 3; c = 0; d = LONG_MIN + 1;
+  printf("%d ", dec_lt(&a)); printf("%d ", dec_lt(&c)); printf("%d\n", dec_lt(&d));
+  printf("%ld\n", z);
+  int i1 = 2, i2 = 1, i3 = 0;
+  printf("%d %d ", dec_i32(&i1), dec_i32(&i2)); printf("%d\n", dec_i32(&i3));
+  long counter = 5;
+  r = loop_dec(&counter, 9); printf("%ld %ld\n", r, counter);
+  long lc = 0;
+  r = loop_dec(&lc, 4); printf("%ld %ld\n", r, lc);
+  return 0;
+}
+EOF_OPT
+
+# s15: loads of static const pointers fold to their target's address.
+cat > "$dir/s15.c" <<'EOF_OPT'
+#include <stdio.h>
+#include <stddef.h>
+
+/* Folded: static T *const p = &target; the load of p becomes &target. */
+struct S { int a; long b; int c[3]; };
+static struct S st = {1, 2, {3, 4, 5}};
+static struct S *const ps = &st;
+
+static int arr[10] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9};
+static int *const pa = &arr[3];          /* addend 12 */
+
+static int f(int v) { return v * 3 + 1; }
+static int (*const fp)(int) = f;         /* function target */
+
+static long sum_fields(int n) {
+  long s = 0;
+  for (int i = 0; i < n; i++) {
+    ps->a += i;
+    ps->b ^= (long)i << 3;
+    ps->c[i % 3] += ps->a;
+    s += ps->a + ps->b + ps->c[(i + 1) % 3];
+  }
+  return s;
+}
+
+/* Not folded: pointee const, pointer mutable and reassigned at run time. */
+static int x = 5, y = 9;
+static const int *q = &x;
+static void set_q(int which) { q = which ? &y : &x; }
+
+/* Not folded: external (non-static) const pointer. */
+int *const ext = &x;
+
+/* Not folded: no initializer (zero), only compared with NULL. */
+static int *const z;
+
+/* Not folded: volatile const pointer. */
+static int *const volatile vp = &x;
+
+int main(void) {
+  printf("sum %ld\n", sum_fields(7));
+  printf("st %d %ld %d %d %d\n", st.a, st.b, st.c[0], st.c[1], st.c[2]);
+
+  /* modify st directly: the folded access must see it */
+  st.a = 100;
+  st.c[2] = -4;
+  printf("after direct %d %d\n", ps->a, ps->c[2]);
+  ps->b = 77;
+  printf("via direct %ld\n", st.b);
+
+  /* addend != 0 and pointer arithmetic through the folded pointer */
+  int total = 0;
+  for (int i = -3; i < 4; i++) total += pa[i] * (i + 10);
+  printf("pa %d %d %d\n", *pa, pa[-3], (int)(pa + 6 - pa));
+  printf("total %d\n", total);
+  pa[1] = 40;
+  printf("arr %d %d\n", arr[4], pa[1]);
+
+  printf("fp %d %d\n", fp(5), fp(-2));
+
+  printf("q %d\n", *q);
+  set_q(1);
+  printf("q %d\n", *q);
+  set_q(0);
+  printf("q %d\n", *q);
+
+  printf("ext %d\n", *ext);
+  printf("z %d\n", z == NULL);
+  printf("vp %d\n", *vp);
+  return 0;
+}
+EOF_OPT
+
+cat > "$dir/s20.c" <<'EOF_OPT'
+#include <stdio.h>
+#include <stdint.h>
+#include <stdlib.h>
+
+/* s20: (int) truncation of a 64-bit value whose register the result may share. */
+#define NOINL __attribute__((noinline))
+static int64_t sink64;
+static int sink32;
+static int arr[16] = {10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25};
+
+NOINL static int take(int x, int y) { return x * 3 + y; }
+NOINL static void dealloc(int64_t *o) { sink64 += *o; *o = 1000; }
+
+typedef struct { int64_t refcnt; int64_t pad; } Obj;
+
+/* Py_DECREF-like: immortal check, then decrement */
+NOINL static int decref(Obj *o) {
+  if ((int32_t)o->refcnt < 0) return -1;
+  else if (--o->refcnt == 0) { dealloc(&o->pad); return 1; }
+  return 0;
+}
+
+/* s used after d in 64-bit form */
+NOINL static int64_t both(int64_t x) {
+  int d = (int)x;
+  int64_t r = x >> 3;
+  return r + d + (d < 0) + (int64_t)(unsigned)d;
+}
+
+/* index: the sign extension must come from the 32-bit value */
+NOINL static int idx(int64_t x) {
+  int i = (int)x;
+  return arr[(i & 7) + 4] + (i < 0 ? 100 : 0) + (int)((int64_t)i >> 33 == -1);
+}
+
+NOINL static int64_t sext_use(int64_t x) {
+  int i = (int)x;
+  return (int64_t)i * 2 + (int64_t)(unsigned)i;
+}
+
+/* s redefined each iteration while d (from an earlier iteration) lives on */
+NOINL static int64_t redef(int64_t a, int n) {
+  int64_t s = a;
+  int d = 0;
+  int64_t acc = 0;
+  for (int i = 0; i < n; i++) {
+    if (i % 3 == 0) d = (int)s;     /* d set only on some iterations */
+    s = s * 6364136223846793005LL + 1442695040888963407LL;
+    acc += d ^ (int)(s >> 40);
+  }
+  return acc + d;
+}
+
+/* multi-def source */
+NOINL static int multi(int64_t x, int c) {
+  int64_t s = x;
+  int d = (int)s;
+  if (c) s += 0x100000001LL;
+  int e = (int)s;
+  return d * 7 + e + (int)(s >> 32);
+}
+
+NOINL static int cmps(int64_t x) {
+  int a = (int)x;
+  unsigned u = (unsigned)x;
+  int r = 0;
+  if (a < 0) r |= 1;
+  if (u > 0x7fffffffu) r |= 2;
+  if (a == (int)0x80000000u) r |= 4;
+  if ((int64_t)a == x) r |= 8;
+  if (u < 5u) r |= 16;
+  return r;
+}
+
+NOINL static int callarg(int64_t x) {
+  int a = (int)x;
+  return take(a, a >> 1) + take((int)(x >> 32), a);
+}
+
+NOINL static int retval(int64_t x) { return (int)(x * 5); }
+
+NOINL static void stor(int *p, int64_t x) { p[0] = (int)x; p[1] = (int)(x >> 16); }
+
+/* register pressure: many live 64-bit values, truncs of them live across calls */
+NOINL static int64_t pressure(int64_t *v, int n) {
+  int64_t a = v[0], b = v[1], c = v[2], d = v[3], e = v[4], f = v[5], g = v[6], h = v[7];
+  int64_t i = v[8], j = v[9], k = v[10], l = v[11], m = v[12], o = v[13];
+  int64_t t = 0;
+  for (int q = 0; q < n; q++) {
+    int ta = (int)a, tb = (int)b, tc = (int)c, td = (int)d, te = (int)e, tf = (int)f;
+    a += b ^ q; b += c; c += d; d += e; e += f; f += g; g += h; h += i; i += j; j += k;
+    k += l; l += m; m += o; o += a;
+    t += ta + tb + tc + td + te + tf + (a >> 7) + (b >> 9) + (c >> 5) + (d >> 3) + (e >> 2) + (f >> 4)
+       + (g >> 1) + (h >> 6) + (i >> 8) + (j >> 10) + (k >> 11) + (l >> 12) + (m >> 13) + (o >> 14);
+    t += take(ta, tf);
+  }
+  return t + a + b + c + d + e + f + g + h + i + j + k + l + m + o;
+}
+
+int main(void) {
+  int64_t xs[] = {0, 1, -1, 0x7fffffffLL, 0x80000000LL, 0xFFFFFFFF80000000LL, 0x1234567800000001LL,
+                  (int64_t)0xFFFFFFFF80000000LL, 0x00000001FFFFFFFFLL, (int64_t)0x8000000000000000ULL,
+                  0x123456789abcdef0LL, -12345678901234LL};
+  int nx = sizeof xs / sizeof xs[0];
+  printf("%d %d\n", (int)0xFFFFFFFF80000000L, (int)0x1234567800000001L);
+  for (int i = 0; i < nx; i++) {
+    int64_t x = xs[i];
+    int st[2] = {0, 0};
+    stor(st, x);
+    printf("%d: %lld %d %lld %lld %d %d %d %d %d %d\n", i, (long long)both(x), idx(x),
+           (long long)sext_use(x), (long long)redef(x, 20), multi(x, i & 1), cmps(x), callarg(x),
+           retval(x), st[0], st[1]);
+  }
+  int64_t v[14];
+  for (int i = 0; i < 14; i++) v[i] = xs[i % nx] + i * 0x100000001LL;
+  printf("%lld\n", (long long)pressure(v, 7));
+  Obj o1 = {1, 5}, o2 = {2, 0}, o3 = {0x80000000LL, 0}, o4 = {0x180000000LL, 0};
+  int r1 = decref(&o1), r2 = decref(&o2), r3 = decref(&o3), r4 = decref(&o4);
+  printf("%d %d %d %d %d %d %d\n", r1, r2, r3, r4, (int)o1.refcnt, (int)o2.refcnt, (int)sink64);
+  return 0;
+}
+EOF_OPT
+
+# s21: the aliased source is evicted by heavier values; every alias must be placed again.
+cat > "$dir/s21.c" <<'EOF_OPT'
+#include <stdio.h>
+#include <stdint.h>
+volatile int64_t in[64]; __attribute__((noinline)) int tk(int x){return x*3+1;}
+
+__attribute__((noinline)) int64_t ev(int n) {
+  int64_t s0 = in[0] * 3;
+  int64_t s1 = in[1] * 4;
+  int64_t s2 = in[2] * 5;
+  int64_t s3 = in[3] * 6;
+  int64_t s4 = in[4] * 7;
+  int64_t s5 = in[5] * 8;
+  int64_t s6 = in[6] * 9;
+  int64_t s7 = in[7] * 10;
+  int64_t s8 = in[8] * 11;
+  int64_t s9 = in[9] * 12;
+  int64_t s10 = in[10] * 13;
+  int64_t s11 = in[11] * 14;
+  int64_t s12 = in[12] * 15;
+  int64_t s13 = in[13] * 16;
+  int d0 = (int)s0;
+  int d1 = (int)s1;
+  int d2 = (int)s2;
+  int d3 = (int)s3;
+  int d4 = (int)s4;
+  int d5 = (int)s5;
+  int d6 = (int)s6;
+  int d7 = (int)s7;
+  int d8 = (int)s8;
+  int d9 = (int)s9;
+  int d10 = (int)s10;
+  int d11 = (int)s11;
+  int d12 = (int)s12;
+  int d13 = (int)s13;
+  int64_t h[12]; for (int i = 0; i < 12; i++) h[i] = in[20 + i];
+  int64_t t = 0;
+  for (int q = 0; q < n; q++) {
+    h[0] += h[1] ^ q; h[1] += h[2] ^ q; h[2] += h[3] ^ q; h[3] += h[4] ^ q; h[4] += h[5] ^ q; h[5] += h[6] ^ q; h[6] += h[7] ^ q; h[7] += h[8] ^ q; h[8] += h[9] ^ q; h[9] += h[10] ^ q; h[10] += h[11] ^ q; h[11] += h[0] ^ q;
+    t += (h[0] >> 1) + (h[1] >> 2) + (h[2] >> 3) + (h[3] >> 4) + (h[4] >> 5) + (h[5] >> 6) + (h[6] >> 7) + (h[7] >> 1) + (h[8] >> 2) + (h[9] >> 3) + (h[10] >> 4) + (h[11] >> 5);
+  }
+  int64_t r = t;
+  r += (d0 < 0) + tk(d0) * 1;
+  r += (d1 < 0) + tk(d1) * 2;
+  r += (d2 < 0) + tk(d2) * 3;
+  r += (d3 < 0) + tk(d3) * 4;
+  r += (d4 < 0) + tk(d4) * 5;
+  r += (d5 < 0) + tk(d5) * 6;
+  r += (d6 < 0) + tk(d6) * 7;
+  r += (d7 < 0) + tk(d7) * 8;
+  r += (d8 < 0) + tk(d8) * 9;
+  r += (d9 < 0) + tk(d9) * 10;
+  r += (d10 < 0) + tk(d10) * 11;
+  r += (d11 < 0) + tk(d11) * 12;
+  r += (d12 < 0) + tk(d12) * 13;
+  r += (d13 < 0) + tk(d13) * 14;
+  r += (s0 >> 1);
+  r += (s1 >> 2);
+  r += (s2 >> 3);
+  r += (s3 >> 4);
+  r += (s4 >> 5);
+  r += (s5 >> 1);
+  r += (s6 >> 2);
+  r += (s7 >> 3);
+  r += (s8 >> 4);
+  r += (s9 >> 5);
+  r += (s10 >> 1);
+  r += (s11 >> 2);
+  r += (s12 >> 3);
+  r += (s13 >> 4);
+  return r;
+}
+int main(void){ for (int i=0;i<64;i++) in[i] = (i*0x9E3779B97F4A7C15ULL) ^ (i&1 ? 0xFFFFFFFF00000000ULL:0x12345678ULL);
+ printf("%lld %lld\n",(long long)ev(5),(long long)ev(0)); return 0; }
+EOF_OPT
+
+cat > "$dir/s30.c" <<'EOF_OPT'
+#include <stdio.h>
+#include <stdlib.h>
+
+/* Dominator-scoped value numbering and redundant-branch folding (s30). */
+typedef struct { void *type; long size; } Obj;
+static int T1, T2;
+static void *TP1 = &T1, *TP2 = &T2;
+
+/* duplicate pure expressions: straight line, dominated block, siblings */
+__attribute__((noinline)) static long dup_straight(long a, long b) {
+  long x = a * b + 3, y = b * a + 3, z = (a ^ b) + (b ^ a);
+  return x * 1000 + y * 10 + z;
+}
+__attribute__((noinline)) static long dup_dominated(long a, long b, int c) {
+  long t = a * 7 + b;
+  long r = 0;
+  if (c) {
+    long u = a * 7 + b;      /* dominated duplicate */
+    r = u + t;
+    if (c > 5) { long v = (a * 7 + b) ^ 0x55; r += v; }
+  }
+  return r + t;
+}
+__attribute__((noinline)) static long siblings(long a, long b, int c) {
+  long r;
+  if (c) r = (a - b) * 3; else r = (a - b) * 5;   /* never merged across */
+  return r + (a - b);
+}
+/* locals reassigned between the two computations */
+__attribute__((noinline)) static long reassigned(long a, long b, int c) {
+  long x = a;
+  long p = x * b + 1;
+  if (c) x = a + 100;
+  long q = x * b + 1;      /* x differs when c: must not be merged with p */
+  return p * 7 + q;
+}
+__attribute__((noinline)) static long reassigned2(long a, long b) {
+  long s = 0, i = a;
+  long first = i + b;
+  i = i * 2;
+  long second = i + b;
+  s = first * 3 + second;
+  i = i - 5;
+  return s + (i + b);
+}
+/* a variable redefined each iteration, expression computed twice per iteration */
+__attribute__((noinline)) static long loop_redef(long n, long k) {
+  long s = 0, x = k;
+  for (long i = 0; i < n; i++) {
+    x = x * 3 + i;
+    long a = x * 5 + k;
+    s += a;
+    long b = x * 5 + k;      /* same iteration, same x: equal to a */
+    s ^= b;
+    x ^= 0x1234;
+    long c = x * 5 + k;      /* x changed: not equal to a */
+    s += c;
+  }
+  return s;
+}
+__attribute__((noinline)) static long loop_invariant(long n, long a, long b) {
+  long s = 0;
+  for (long i = 0; i < n; i++) {
+    long u = a * b + i, v = a * b + i;
+    s += u ^ v;
+    s += (u << 1) - v;
+  }
+  return s;
+}
+/* repeated type checks */
+__attribute__((noinline)) static long then_check(Obj *x, int c) {
+  long r = 0;
+  if (x->type == TP1) {
+    r += 1;
+    if (x->type == TP1) r += 10;      /* folds */
+    else r += 1000;
+    if (c) { if (x->type != TP1) r += 100000; else r += 100; }
+  } else {
+    if (x->type == TP1) r += 7777;    /* dead: folds the other way */
+    else r += 5;
+  }
+  return r;
+}
+__attribute__((noinline)) static long join_check(Obj *x, int c) {
+  long r = 0;
+  if (c) r += 1; else r += 2;
+  if (x->type == TP1) r += 10;
+  if (c > 3) { r *= 3; }
+  if (x->type == TP1) r += 100;       /* join: not a dominated edge */
+  return r;
+}
+__attribute__((noinline)) static long diamond_check(long a, long b, int c) {
+  long r = 0;
+  if (a < b) {
+    r += 1;
+    if (c) r += 2; else r += 4;
+  } else {
+    r += 8;
+  }
+  if (a < b) r += 16;                 /* join after both arms: stays */
+  else r += 32;
+  return r;
+}
+/* a check whose operand is reassigned between the two branches */
+__attribute__((noinline)) static long reassigned_check(long a, long b, int c) {
+  long x = a, r = 0;
+  if (x < b) {
+    r += 1;
+    if (c) x = b + 10;
+    if (x < b) r += 2; else r += 4;   /* x changed when c: must stay */
+  }
+  return r;
+}
+__attribute__((noinline)) static long loop_check(long n, long lim) {
+  long r = 0, x = 0;
+  for (long i = 0; i < n; i++) {
+    if (x < lim) {
+      x += 3;
+      if (x < lim) r += 1; else r += 100;   /* x was redefined: must stay */
+    } else {
+      if (x < lim) r += 10000; else r += 2;
+    }
+  }
+  return r;
+}
+/* x*x on a Python-like object: type pointer + size field, compact-int check */
+__attribute__((noinline)) static long pymul(Obj *a, Obj *b) {
+  if (a->type != TP1 || b->type != TP1) return -1;
+  long sa = a->size, sb = b->size;
+  if ((unsigned long)(sa + 4) > 8 || (unsigned long)(sb + 4) > 8) return -2;
+  if (sa == 0 || sb == 0) return 0;
+  long sign = (sa < 0) != (sb < 0);
+  long ua = sa < 0 ? -sa : sa, ub = sb < 0 ? -sb : sb;
+  long p = ua * ub;
+  return sign ? -p : p;
+}
+__attribute__((noinline)) static long unsigned_signed(unsigned a, int b) {
+  unsigned u = a * 3u; int s = (int)(a * 3u);
+  return (long)(u / 7u) + s + (a < 5u) + ((int)a < 5) + (a * 3u < 100u);
+}
+
+int main(void) {
+  Obj a = {&T1, 5}, b = {&T1, -3}, c = {&T2, 9}, z = {&T1, 0}, big = {&T1, 100};
+  Obj *objs[5] = {&a, &b, &c, &z, &big};
+  long h = 0;
+  for (long i = -3; i < 4; i++)
+    for (long j = -2; j < 5; j++) {
+      printf("%ld %ld %ld %ld %ld %ld\n", dup_straight(i, j), dup_dominated(i, j, (int)(i + j)),
+             siblings(i, j, (int)i), reassigned(i, j, (int)j), reassigned2(i, j), loop_redef(i + 4, j));
+      printf("%ld %ld %ld %ld\n", loop_invariant(i + 4, i, j), diamond_check(i, j, (int)i),
+             reassigned_check(i, j, (int)(i & 1)), loop_check(i + 5, j));
+    }
+  for (int i = 0; i < 5; i++) {
+    printf("%ld %ld %ld %ld\n", then_check(objs[i], i & 1), join_check(objs[i], i), join_check(objs[i], 0),
+           then_check(objs[i], 1));
+    for (int j = 0; j < 5; j++) printf("%ld ", pymul(objs[i], objs[j]));
+    printf("%ld\n", pymul(objs[i], objs[i]));
+  }
+  for (unsigned i = 0; i < 20; i += 3)
+    printf("%ld ", unsigned_signed(i * 0x30000000u, (int)i - 4));
+  printf("\n");
+  return 0;
+}
+EOF_OPT
+
+# s40..s45: a dereferenced pointer is non-null (IR-level null-check elimination).
+cat > "$dir/s40.c" <<'EOF_OPT'
+#include <stdio.h>
+#include <stdlib.h>
+struct o { long rc; long tag; struct o *next; };
+typedef struct o *(*getter)(struct o **, long);
+__attribute__((noinline)) static struct o *get(struct o **a, long i) { return a[i]; }
+static struct o *(*volatile gp)(struct o **, long) = get;
+
+/* deref then check, same block and dominated block */
+__attribute__((noinline)) long same_block(struct o *p, long x) {
+  p->rc++;
+  if (p == 0) return -1;      /* folded: p was dereferenced */
+  return p->rc + x;
+}
+__attribute__((noinline)) long dominated(struct o *p, long x) {
+  long r = p->tag;
+  if (x > 3) { if (!p) return -2; r += 100; }
+  else { if (p != 0) r += 7; else r = -3; }
+  return r + x;
+}
+/* deref in one branch only: the check after the join must stay */
+__attribute__((noinline)) long join_check(struct o *p, int c) {
+  long r = 0;
+  if (c) r += p->rc;
+  if (!p) return -1;
+  return r + 1;
+}
+/* deref in a sibling branch proves nothing for the other */
+__attribute__((noinline)) long sibling(struct o *p, int c) {
+  if (c) return p->tag;
+  if (p == 0) return -5;
+  return 9;
+}
+/* p reassigned between deref and check */
+__attribute__((noinline)) long reassigned(struct o *p, struct o *q) {
+  long r = p->rc;
+  p = q;
+  if (!p) return r - 1000;
+  return r + p->rc;
+}
+/* NULL set at the end of an iteration, checked at the top */
+__attribute__((noinline)) long walk(struct o *p) {
+  long s = 0;
+  for (int i = 0; i < 10; i++) {
+    if (!p) { s += 1000; break; }
+    s += p->rc;
+    p = p->next;                 /* may be NULL: the check at the top stays */
+  }
+  return s;
+}
+__attribute__((noinline)) long walk2(struct o *p) {
+  long s = 0;
+  while (p) { s += p->rc; p->tag++; if (p == 0) s += 77777; p = p->next; }
+  return s;
+}
+/* volatile access is not a proof */
+__attribute__((noinline)) long vol(struct o *p) {
+  long r = *(volatile long *)p;
+  if (p == 0) return -1;
+  return r;
+}
+/* copies of the pointer */
+__attribute__((noinline)) long copy_chk(struct o *p) {
+  struct o *q = p;
+  q->rc += 2;
+  if (p == 0) return -7;
+  if (q == 0) return -8;
+  return p->rc;
+}
+/* Py_INCREF/Py_DECREF style */
+#define INCREF(x) ((x)->rc++)
+#define DECREF(x) do { if (--(x)->rc == 0) { dealloc_count++; } } while (0)
+static long dealloc_count;
+__attribute__((noinline)) long listloop(struct o **items, long n) {
+  long s = 0;
+  for (long i = 0; i < n; i++) {
+    struct o *it = gp(items, i);
+    INCREF(it);
+    if (it == NULL) { s -= 5000; continue; }
+    s += it->tag;
+    DECREF(it);
+  }
+  return s;
+}
+int main(void) {
+  struct o a = {1, 10, 0}, b = {2, 20, &a}, c = {3, 30, &b};
+  struct o *arr[4] = {&a, &b, &c, &a};
+  for (long x = 0; x < 6; x++) {
+    long r1 = same_block(&a, x), r2 = dominated(&b, x), r3 = join_check(&c, (int)x & 1);
+    printf("%ld %ld %ld\n", r1, r2, r3);
+    r1 = join_check(0, 0); r2 = sibling(0, 0); r3 = sibling(&a, (int)x & 1);
+    printf("%ld %ld %ld\n", r1, r2, r3);
+    r1 = reassigned(&a, 0); r2 = reassigned(&b, &c); r3 = walk(&c);
+    printf("%ld %ld %ld\n", r1, r2, r3);
+    r1 = walk(0); r2 = walk2(&c); r3 = vol(&b); long r4 = copy_chk(&c);
+    printf("%ld %ld %ld %ld\n", r1, r2, r3, r4);
+  }
+  long ll = listloop(arr, 4);
+  printf("%ld %ld %ld\n", ll, a.rc, dealloc_count);
+  return 0;
+}
+EOF_OPT
+
+# s41: a base that is constant zero is never taken as a proof of non-null.
+cat > "$dir/s41.c" <<'EOF_OPT'
+#include <stdio.h>
+__attribute__((noinline)) long const_base(long off) {
+  long base = 0;
+  long r = 0;
+  if (off < 0) {                       /* never taken: avoids a real access */
+    r = *(volatile char *)(base + off);
+    if (base == 0) r += 5;             /* base is the constant 0 */
+  }
+  if (base == 0) r += 11;
+  return r;
+}
+__attribute__((noinline)) long int_base(long x, long off) {
+  long r = 0;
+  if (off < 0) r = *(volatile char *)(x + off);
+  if (x == 0) r += 13;
+  return r;
+}
+int main(void) {
+  printf("%ld %ld %ld\n", const_base(3), const_base(100), int_base(0, 4));
+  printf("%ld\n", int_base(8, 1));
+  return 0;
+}
+EOF_OPT
+
+# s42: non-null through a join of per-path dereferences (a multi-definition
+# pointer picked from one of two arrays), and the paths where it must not fold.
+cat > "$dir/s42.c" <<'EOF_OPT'
+#include <stdio.h>
+struct o { long rc; long tag; };
+__attribute__((noinline)) long pick(struct o **a, struct o **b, long i, int w) {
+  struct o *it;
+  if (w) { it = a[i]; it->rc++; } else { it = b[i]; it->rc += 2; }
+  if (it == 0) return -1;            /* folded: both paths dereferenced it */
+  return it->tag;
+}
+/* one path does not dereference: the check stays and must see the NULL */
+__attribute__((noinline)) long pick1(struct o **a, struct o **b, long i, int w) {
+  struct o *it;
+  if (w) { it = a[i]; it->rc++; } else { it = b[i]; }
+  if (it == 0) return -1;
+  return it->tag;
+}
+/* loop-carried: the pointer is advanced after the check */
+__attribute__((noinline)) long chain(struct o **a, long n) {
+  long s = 0;
+  struct o *it = a[0];
+  for (long i = 0; i < n; i++) {
+    if (it == 0) { s += 1000; it = a[i]; continue; }
+    s += it->tag;
+    it = a[i + 1];
+  }
+  return s;
+}
+int main(void) {
+  struct o x = {1, 10}, y = {2, 20};
+  struct o *A[4] = {&x, &y, 0, &x}, *B[4] = {&y, 0, &x, &y};
+  long r;
+  for (int w = 0; w < 2; w++)
+    for (long i = 0; i < 4; i++) {
+      struct o *e = (w ? A : B)[i];
+      r = e ? pick(A, B, i, w) : -99;      /* pick dereferences on both paths */
+      printf("%ld ", r);
+      r = (w && !e) ? -98 : pick1(A, B, i, w);   /* pick1 may see a NULL on the w == 0 path */
+      printf("%ld\n", r);
+    }
+  r = chain(A, 3);
+  printf("%ld %ld %ld\n", r, x.rc, y.rc);
+  return 0;
+}
+EOF_OPT
+
+# s50, s52: rematerialization (src/ir_regalloc.c compute_remat). s51 and s53 are
+# the same programs compiled with -fPIC. Also checked against gcc and, on x86_64,
+# for the compare against a GOT entry and as a shared object loaded with dlopen.
+cat > "$dir/s50.c" <<'EOF_OPT'
+#include <stdio.h>
+#include <stdint.h>
+#include <string.h>
+
+/* s50: rematerialization. Loop-invariant constants and symbol addresses
+   (extern-binding: through the GOT; static: pc-relative; frame slots) that
+   are live across calls and loops under register pressure, read as compare
+   operands, call arguments (also in a permuted parallel move), store values,
+   address bases and ALU operands. */
+#define NOINL __attribute__((noinline))
+
+long g0, g1, g2, g3, g4, g5, g6, g7, g8, g9, g10, g11;
+long garr[16];
+static long sl0, sl1, sl2, sl3, sl4, sl5;
+static long sarr[16];
+static volatile long vsink;
+
+/* Maps the address of a known symbol to a small id (output must not depend on
+   where the symbols live); other values pass through. */
+NOINL long red(long v) {
+  long *k[] = {&g0, &g1, &g2, &g3, &g4, &g5, &g6, &g7, &g8, &g9, &g10, &g11, &sl0, &sl1, &sl2,
+               &sl3, &sl4, &sl5, &garr[3], &garr[2], &garr[7], &sarr[5], &sarr[1], &sarr[9]};
+  for (int i = 0; i < 24; i++)
+    if (v == (long)k[i]) return -1000 - i;
+  return v;
+}
+NOINL long note(long v) { v = red(v); vsink += v; return v; }
+NOINL long add3(long a, long b, long c) { a = red(a); b = red(b); c = red(c); return a * 3 + b * 5 + c * 7; }
+NOINL long add6(long a, long b, long c, long d, long e, long f) {
+  a = red(a); b = red(b); c = red(c); d = red(d); e = red(e); f = red(f);
+  return a + 2 * b + 3 * c + 5 * d + 7 * e + 11 * f;
+}
+NOINL long add8(long a, long b, long c, long d, long e, long f, long g, long h) {
+  a = red(a); b = red(b); c = red(c); d = red(d); e = red(e); f = red(f); g = red(g); h = red(h);
+  return a + 2 * b + 3 * c + 5 * d + 7 * e + 11 * f + 13 * g + 17 * h;
+}
+NOINL long ptr_val(void *p) { return (long)(p != 0) + (red((long)p) & 1); }
+
+static long *tbl[24];
+
+/* pointer compares against many symbol addresses, with a call in the loop */
+NOINL long match_many(int n) {
+  long s = 0;
+  for (int i = 0; i < n; i++) {
+    long *q = tbl[i % 24];
+    if (q == &g0) s += 1;
+    else if (q == &g1) s += 2;
+    else if (q == &g2) s += 3;
+    else if (q == &g3) s += 4;
+    else if (q == &g4) s += 5;
+    else if (q == &g5) s += 6;
+    else if (q == &sl0) s += 7;
+    else if (q == &sl1) s += 8;
+    else if (q == &sl2) s += 9;
+    else if (q == &g6) s += 10;
+    else if (q == &g7) s += 11;
+    else if (q == &g8) s += 12;
+    else if (q == &sl3) s += 13;
+    else if (q == &g9) s += 14;
+    else if (q == &g10) s += 15;
+    else if (q == &sl4) s += 16;
+    else if (q == &g11) s += 17;
+    else if (q == &sl5) s += 18;
+    else s += 100;
+    s += note(s & 3);
+  }
+  return s;
+}
+
+/* constants and addresses as arguments of calls, some permuted: the
+   incoming arguments sit in argument registers that the setup overwrites */
+NOINL long args_perm(long a, long b, long c, long d, long e, long f, int n) {
+  long s = 0;
+  for (int i = 0; i < n; i++) {
+    s += add6(f, e, d, c, b, a);
+    s += add6((long)&g1, 0x123456789abcdefL, (long)&sl1, a, (long)&g2, b);
+    s += add6(1000003, f, (long)&garr[3], 77, e, (long)&sarr[5]);
+    s += add8(a, (long)&g3, c, 99, e, (long)&sl2, 0x7fffffffffffL, i);
+    s += note(s);
+    a += 3; b ^= i; c -= 2; d += s & 7; e += 1; f ^= 5;
+  }
+  return s;
+}
+
+/* store values and address bases */
+NOINL long store_many(int n) {
+  long s = 0;
+  long loc[8];
+  for (int i = 0; i < n; i++) {
+    tbl[0] = &g0; tbl[1] = &g1; tbl[2] = &g2; tbl[3] = &sl0; tbl[4] = &sl1; tbl[5] = &sl2;
+    tbl[6] = &garr[7]; tbl[7] = &sarr[9]; tbl[8] = (long *)0x1234567890L; tbl[9] = (long *)77;
+    loc[0] = 0x1111111111L; loc[1] = i; loc[2] = (long)&loc[5]; loc[3] = 31337;
+    loc[4] = (long)&g4; loc[5] = (long)&sl3; loc[6] = -5; loc[7] = 0x7fffffff;
+    for (int k = 0; k < 10; k++) s += (long)tbl[k] != 0;
+    for (int k = 0; k < 8; k++)
+      if (k != 2 && k != 4 && k != 5) s ^= loc[k] + k;
+    s += (loc[2] == (long)&loc[5]) + 2 * (loc[4] == (long)&g4) + 4 * (loc[5] == (long)&sl3);
+    s += note(s & 1);
+    garr[i & 15] = 5; sarr[(i + 3) & 15] = 0x99999999999L; g5 = i;
+  }
+  return s + g5 + garr[1] + sarr[2];
+}
+
+/* constants in ALU ops: k - x, x - k, x + k, and/or/xor, big and small */
+NOINL long alu_many(long x0, int n) {
+  uint64_t x = x0, s = 0;
+  for (int i = 0; i < n; i++) {
+    uint64_t y = x + i;
+    s += 1000 - y;
+    s += 0x123456789UL - y;
+    s ^= y + 0x7fffffffUL;
+    s += y & 0xff00ff;
+    s |= (y ^ 0x5555555555UL) & 0xf0f0f;
+    s -= 12345 - (y >> 1);
+    s += note((long)s) & 1;
+    x = x * 3 + 1;
+  }
+  return (long)s;
+}
+
+NOINL int alu32(int x0, int n) {
+  uint32_t x = x0, s = 0;
+  for (int i = 0; i < n; i++) {
+    uint32_t y = x + i;
+    s += 100 - y;
+    s ^= y + 0x12345;
+    s += -7 - ((int)y >> 1);
+    s += (uint32_t)note((int)s) & 1;
+    x = x * 5 + 3;
+  }
+  return (int)s;
+}
+
+/* high pressure: 14 invariants live across the loop and a call */
+NOINL long pressure(long *a, int n) {
+  uint64_t k0 = 0x100000001UL, k1 = 3, k2 = 0x7fffffffffffUL, k3 = -9, k4 = 0x55aa55aa55UL, k5 = 17;
+  long p0 = (long)&g0, p1 = (long)&g1, p2 = (long)&sl0, p3 = (long)&garr[2], p4 = (long)&sarr[1];
+  uint64_t s = 0, t = 1, u = 2;
+  for (int i = 0; i < n; i++) {
+    uint64_t v = (uint64_t)red(a[i]);
+    s += v * k1 + k0 - k3;
+    t ^= (v ^ k4) + k5;
+    u += (uint64_t)(a[i] == p0) + (a[i] == p1) + (a[i] == p2) + (a[i] == p3) + (a[i] == p4);
+    u += k2 & v;
+    s += note((long)(t & 7)) + ptr_val((void *)p3) + ptr_val((void *)p4);
+    if (v > k2) s -= k0;
+  }
+  return (long)(s + t * 3 + u);
+}
+
+/* frame-slot addresses: a local used as the base of several accesses */
+NOINL long frame_addr(int n) {
+  long buf[6];
+  long s = 0;
+  memset(buf, 0, sizeof buf);
+  for (int i = 0; i < n; i++) {
+    long *p = buf;
+    p[0] += i; p[1] += 2 * i; p[2] ^= i; p[5] = p[0] + p[1];
+    s += note(p[5] & 3) + add3((long)p == (long)buf, p[2], p[5]);
+    s += ptr_val(p) + (p[1] > 0);
+  }
+  return s + buf[0] + buf[1] + buf[2] + buf[5];
+}
+
+/* function addresses */
+typedef long (*fn1)(long);
+NOINL long fn_ptrs(int n) {
+  fn1 f = note;
+  long s = 0;
+  for (int i = 0; i < n; i++) {
+    fn1 g = i & 1 ? note : (fn1)ptr_val;
+    s += f(i) + g(i) + (f == note) + (g == (fn1)ptr_val);
+  }
+  return s;
+}
+
+int main(void) {
+  long *all[] = {&g0, &g1, &g2, &g3, &g4, &g5, &sl0, &sl1, &sl2, &g6, &g7, &g8,
+                 &sl3, &g9, &g10, &sl4, &g11, &sl5, 0, 0, 0, 0, 0, 0};
+  for (int i = 0; i < 24; i++) tbl[i] = all[i];
+  printf("%ld\n", match_many(200));
+  printf("%ld\n", args_perm(1, 2, 3, 4, 5, 6, 40));
+  printf("%ld\n", store_many(30));
+  printf("%ld %ld\n", alu_many(3, 50), alu_many(-100000, 60));
+  printf("%d %d\n", alu32(7, 60), alu32(-2000000000, 40));
+  long a[40];
+  for (int i = 0; i < 40; i++) a[i] = (i % 7 == 0) ? (long)&g0 : (i % 5 == 0) ? (long)&sl0 : i * 1234567L - 20;
+  a[3] = 0x7fffffffffffL + 5;
+  a[4] = (long)&garr[2];
+  a[6] = (long)&sarr[1];
+  a[8] = (long)&g1;
+  printf("%d\n", (int)pressure(a, 40));
+  printf("%ld\n", frame_addr(25));
+  printf("%ld\n", fn_ptrs(11));
+  return 0;
+}
+EOF_OPT
+cat > "$dir/s52.c" <<'EOF_OPT'
+#include <stdio.h>
+#include <stdint.h>
+
+/* s52: rematerialized 32-bit and negative constants and address copies:
+   conditional copies, narrow compares, mixed-width call arguments that are
+   permuted from the incoming argument registers, stores of constants. */
+#define NOINL __attribute__((noinline))
+static volatile long vsink;
+long ga[8], gb[8];
+static int sa[8];
+static unsigned char sc[16];
+
+NOINL long note(long v) { vsink += v; return v; }
+NOINL int mix6(int a, long b, int c, long d, int e, long f) {
+  return a * 3 + (int)(b * 5) + c * 7 + (int)(d * 11) + e * 13 + (int)(f * 17);
+}
+NOINL long mix8(long a, int b, long c, int d, long e, int f, long g, int h) {
+  return a + 2L * b + 3 * c + 5L * d + 7 * e + 11L * f + 13 * g + 17L * h;
+}
+NOINL long where(const void *p) {
+  if (p == (void *)&ga[2]) return 1;
+  if (p == (void *)&gb[3]) return 2;
+  if (p == (void *)&sa[1]) return 3;
+  if (p == (void *)&sc[5]) return 4;
+  return 0;
+}
+
+/* the incoming registers are the arguments in another order, plus constants */
+NOINL long permute(int a, long b, int c, long d, int e, long f, int n) {
+  long s = 0;
+  const int K1 = -123456, K2 = 0x7ffffff0, K3 = 41;
+  const long L1 = -0x123456789abL, L2 = 5000000000L;
+  for (int i = 0; i < n; i++) {
+    s += mix6(e, f, a, b, c, d);
+    s += mix6(K1, L1, e, d, K2, b);
+    s += mix6(c, L2, K3, f, a, d);
+    s += mix8(L1, K3, f, e, L2, a, d, K1);
+    s += mix8(b, K2, L2, K1, a, c, L1, i);
+    s += note(s) & 3;
+    a += K3; b -= i; c ^= K2; d += a; e -= 1; f += c;
+  }
+  return s;
+}
+
+/* conditional copies of constants and addresses (multiple definitions) */
+NOINL long cond_copy(int n) {
+  long s = 0;
+  long *p = &ga[0];
+  int k = 7;
+  for (int i = 0; i < n; i++) {
+    if (i % 3 == 0) { p = &gb[1]; k = -9; }
+    else if (i % 3 == 1) { p = &ga[2]; k = 100000; }
+    s += where(p) * k + (p == &ga[2]) + 2 * (p == &gb[1]);
+    s += note(k) & 7;
+  }
+  return s;
+}
+
+/* narrow compares, switch-like chains against many constants */
+NOINL int narrow(int x, int n) {
+  int s = 0;
+  for (int i = 0; i < n; i++) {
+    int y = (x + i) & 0xffff;
+    if (y == 1000) s += 1;
+    else if (y == 40000) s += 2;
+    else if ((short)y == -5) s += 3;
+    else if ((signed char)y == -3) s += 4;
+    else if (y > 0x7000) s += 5;
+    else if (y < 0x10) s += 6;
+    s += (int)note(s) & 1;
+    x = x * 7 + 11;
+  }
+  return s;
+}
+
+/* stores of constants and addresses to arrays and through pointers */
+NOINL long stores(int n) {
+  long s = 0;
+  for (int i = 0; i < n; i++) {
+    sa[i & 7] = -77777; sa[(i + 1) & 7] = 0x12345678;
+    sc[i & 15] = 'x'; sc[(i + 5) & 15] = (char)200;
+    ga[(i + 2) & 7] = 0x1234567890abcL; gb[i & 7] = -1;
+    ga[(i + 3) & 7] = (long)&gb[2]; gb[(i + 4) & 7] = (long)&sa[0];
+    s += sa[i & 7] + sc[(i + 5) & 15] + (ga[(i + 3) & 7] == (long)&gb[2]) + (gb[(i + 4) & 7] == (long)&sa[0]);
+    s += note(s) & 1;
+  }
+  return s + (ga[2] == (long)&gb[2]) + 2 * (gb[0] == -1) + (ga[1] == 0x1234567890abcL);
+}
+
+int main(void) {
+  printf("%ld\n", permute(1, 2, 3, 4, 5, 6, 30));
+  printf("%ld\n", permute(-5, 100000, 7, -3, 99, 1L << 40, 25));
+  printf("%ld\n", cond_copy(60));
+  printf("%d %d\n", narrow(3, 200), narrow(-70000, 150));
+  printf("%ld\n", stores(40));
+  return 0;
+}
+EOF_OPT
+cp "$dir/s50.c" "$dir/s51.c"
+cp "$dir/s52.c" "$dir/s53.c"
+
+# s60: a store whose value and index are both spilled in a large frame (arm64:
+# a load at a frame offset outside the immediate forms used x17 as its address
+# temporary while x17 held the store's index). Generated by a random program
+# generator; it crashed at -O1 and -O2 on aarch64 before the fix.
+cat > "$dir/s60.c" <<'EOF_OPT'
+#include <stdio.h>
+#include <stdarg.h>
+#include <string.h>
+#define NI __attribute__((noinline))
+long pq[8]; long ga[16]; long gb[16]; int gi[16]; signed char gc[64]; long sl[16]; static int sia[16];
+extern long xa[16]; extern int xi[16]; extern long xf(long,long,long,long,long,long,long,long,long);
+extern long xv(long,...);
+long __attribute__((weak)) wk[4]; long __attribute__((weak)) wku; extern long __attribute__((weak)) wkn;
+long __attribute__((visibility("hidden"))) hid[8]; __thread long tl[4];
+typedef struct {long a,b,c;} S3; typedef struct {long a,b;} S2; typedef struct{double d; long l;} SD;
+long *locp; long f9(long,long,long,long,long,long,long,long,long);
+long nz(long x){ long *t[]={ga,gb,sl,xa,hid,wk,locp}; for(int k=0;k<7;k++){ long d=x-(long)t[k]; if(d>=0&&d<128) return 1000000L*(k+1)+d;} if(x==(long)gi) return 9000000; if(x==(long)&wku) return 9100000; if(x==(long)&wkn) return 9200000; if(x==(long)f9) return 9300000; if(x==(long)&gc[0]) return 9400000; if(x>=(long)gi&&x<(long)gi+64) return 9500000+x-(long)gi; if(x==(long)&xf) return 9600000; return x; }
+NI long note(long x){ static long st; st=st*31+x; return st; }
+NI long f9(long a,long b,long c,long d,long e,long f,long g,long h,long i){a=nz(a);b=nz(b);c=nz(c);d=nz(d);e=nz(e);f=nz(f);g=nz(g);h=nz(h);i=nz(i);return a+b*3+c*5+d*7+e*11+f*13+g*17+h*19+i*23;}
+NI long fs3(S3 s,long a,long b,long c,long d,long e,long f,long g){return nz(s.a)*3+nz(s.b)*5+nz(s.c)*7+nz(a)+nz(b)+nz(c)+nz(d)+nz(e)+nz(f)+nz(g);}
+NI long fs2(long a,S2 s,long b,long c,long d,long e,long f){return nz(s.a)*3+nz(s.b)*5+nz(a)+nz(b)+nz(c)+nz(d)+nz(e)+nz(f);}
+NI long fv(long n,...){va_list ap;va_start(ap,n);long s=0;for(long i=0;i<n;i++)s=s*7+nz(va_arg(ap,long));va_end(ap);return s;}
+NI long fp1(long *p,long k,long *q){return (long)(p!=0)*5+nz(k)+(q?q[0]:9);}
+NI long ffp(double d,long a,long b){return (long)(d*3)+nz(a)+nz(b);}
+NI long cmpp(long *p, long *q){return p==q;}
+long (*fpp)(long,long,long,long,long,long,long,long,long)=f9;
+NI long h(long n){
+ long a0=note(0)+-2147483649L;
+ long a1=note(1)+9223372036854775807L;
+ long a2=note(2)+(-9223372036854775807L-1);
+ long a3=note(3)+-2147483649L;
+ long a4=note(4)+1L;
+ long a5=note(5)+4294967295L;
+ long a6=note(6)+65536L;
+ long a7=note(7)+-92942073852L;
+ long a8=note(8)+-493377795619L;
+ long a9=note(9)+4294967295L;
+ long a10=note(10)+-100000L;
+ long a11=note(11)+(-9223372036854775807L-1);
+ long a12=note(12)+1L;
+ long a13=note(13)+603067498947L;
+ long r=0; S3 s3; S2 s2; SD sd; long loc[8]; int li[8]; memset(loc,0,sizeof loc); memset(li,0,sizeof li); memset(&s3,0,sizeof s3); memset(&s2,0,sizeof s2); locp=loc; long *p0=&wku,*p1=&hid[1],*p2=&xa[2],*p3=&xa[2];
+ s2.a=(long)&sl[11];s2.b=(long)&hid[3]; a13 += fs2(a1,s2,-872190662616L,a6,(long)&xa[8],4294967296L,a2);
+ a8 += note((-337792978874L - -677307205079L));
+ gc[a1 & 31] = 69;
+ a4 ^= xf(-100000L,a9,1041397554610L,(long)&gi[5],a8,(long)&ga[5],(long)&ga[14],(long)&ga[13],a13);
+ a9 = 81985529216486895L;
+ a11 = f9(a9,(long)&wk[2],(long)&hid[2],81985529216486895L,(long)&ga[1],(long)&xf,(long)&gb[0],a6,a7);
+ a10 += fv(7,(long)f9,4294967295L,-2147483648L,100000L,-941301770704L,a8,(long)&gb[1]);
+ xa[2] = (4294967296L - 305419896L);
+ a9 = (a0) % (1000003);
+ a3 = (a8) / (-3);
+ a3 += note(4294967296L);
+ for(long i0=0;i0<5;i0++){
+  if (p3 != &wkn) a8 += (2147483647L - a13); else a11 -= ((long)(p3 == &xa[2]));
+  a7 += ffp(-3.5,(long)&xa[11],(long)&xa[15]);
+  a4 = (255L - 2147483647L);
+  ga[1] = (long)((int)a0 ^ (-2147483647-1));
+  pq[a1 & 7] = (long)&gb[3]; a10 += (((long*)pq[a13&7])==p3);
+  a12 = ((((long)(p0 == p2)) | 0) & ((long)(p0 == p2))) - (((long)(p0 == p2)) & (((long)(p0 == p2)) | 0));
+  if (p0 == &ga[0]) a13 += (4294967296L - a6); else a9 -= ((long)(p3 != p3));
+  a5 += ((long)&wk[0] != 0) + ((long)&wkn != 0) + ((long)&wku != 0);
+  if ((i0 & 1) == 0) {
+   a11 += ((long)&wk[2] != 0) + ((long)&wkn != 0) + ((long)&wku != 0);
+   a2 = (a1) % (-3);
+  }
+  if ((int)a7 > 2147483647) a2 += ((int)a7 - 697436972);
+  if ((i0 & 1) == 1) {
+   a2 += ((long)&wk[1] != 0) + ((long)&wkn != 0) + ((long)&wku != 0);
+  }
+  if ((int)a5 < 7) a2 += (201893667701L - 27349174949L);
+  a5 += loc[a12&7] + (long)gi[a7&15];
+  a11 = f9(398293554673L,2L,-5L,a10,2147483647L,a10,a10,(long)&gi[1],2L);
+  a6 = ((int)a9 - 65535);
+ }
+ a1 += xv(6,(long)&xa[4],(long)&loc[2],(long)&loc[2],(long)&sl[9],a10,(long)&gb[13]);
+ a9 = fpp(-950923999906L,(long)&gi[12],(long)&gi[4],a11,a2,65535L,(long)&ga[0],(long)&ga[14],(long)&xa[3]);
+ a2 += fv(9,a3,a9,(long)&wk[3],a13,a12,a12,65536L,a0,(long)&hid[0]);
+ xa[2] = (((long)(p1 == &gb[0])) + 65535L);
+ a3 = (a12 & -100000L);
+ a6 = fpp(-1L,-1L,(long)&sl[10],(long)&loc[3],a5,a8,(long)&wk[1],a5,a10);
+ a8 = (long)(132145270 - (int)a4);
+ loc[6] = (long)(100000 - (int)a3);
+ if (p0 != &sl[1]) a7 += ((long)(p1 != p0)); else a11 -= ((long)((unsigned long)a8 < 380271209378L));
+ a3 = f9((long)&sl[6],(long)&gb[7],366692103626L,256L,a8,a3,(long)&xa[15],255L,a3);
+ r=0;
+ r=r*1000003+a0;
+ r=r*1000003+a1;
+ r=r*1000003+a2;
+ r=r*1000003+a3;
+ r=r*1000003+a4;
+ r=r*1000003+a5;
+ r=r*1000003+a6;
+ r=r*1000003+a7;
+ r=r*1000003+a8;
+ r=r*1000003+a9;
+ r=r*1000003+a10;
+ r=r*1000003+a11;
+ r=r*1000003+a12;
+ r=r*1000003+a13;
+ for(int i=0;i<8;i++) r=r*31+loc[i]+li[i]+gi[i]+sia[i];
+ return r; }
+int main(void){ for(int i=0;i<16;i++){ga[i]=i*3;gb[i]=-i;gi[i]=i*5;xa[i]=i*7;xi[i]=i;sl[i]=i;sia[i]=i;} long x=0;
+ for(int k=0;k<3;k++){ x=x*131+h(k); }
+ printf("%ld\n",x); long s=0; for(int i=0;i<16;i++)s=s*3+ga[i]+gb[i]+gi[i]+xa[i]+sl[i]+sia[i]+xi[i]; for(int i=0;i<64;i++)s=s*3+gc[i]; printf("%ld %ld\n",s,note(0)); return 0; }
+
+
+long xa[16]; int xi[16];
+extern long nz(long);
+long xf(long a,long b,long c,long d,long e,long f,long g,long h,long i){return nz(a)*3+nz(b)*5+(nz(c)^nz(d))+nz(e)*7-nz(f)+nz(g)*2+nz(h)+nz(i);}
+long xv(long n,...){va_list ap;va_start(ap,n);long s=0;for(long i=0;i<n;i++)s=s*5+nz(va_arg(ap,long));va_end(ap);return s;}
+EOF_OPT
+
+progs="s1 s2 s3 s4 s5 s6 s7 s8 s9 s10 s11 s12 s13 s14 s15 s20 s21 s30 s40 s41 s42 s50 s51 s52 s53 s60"
 fail=0
 run_arch() {
     local tag=$1 tgt=$2 cc=$3 run=$4
     for p in $progs; do
         for o in 0 2; do
             local obj="$dir/$p.$tag.O$o.o" exe="$dir/$p.$tag.O$o" out="$dir/$p.$tag.O$o.out"
-            if ! "$ANDOC" $tgt -O$o -c -o "$obj" "$dir/$p.c" 2> "$dir/err"; then
+            local pic=""
+            case $p in s51|s53) pic=-fPIC ;; esac
+            if ! "$ANDOC" $tgt $pic -O$o -c -o "$obj" "$dir/$p.c" 2> "$dir/err"; then
                 echo "FAIL $tag $p: andoc -O$o failed"; cat "$dir/err"; fail=1; continue
             fi
             if ! $cc -o "$exe" "$obj" -lm 2> "$dir/err"; then
@@ -1258,6 +2388,230 @@ if [ "$arch" = all ] || [ "$arch" = aarch64 ]; then
         run_arch aarch64 "--target=aarch64-linux-gnu" aarch64-linux-gnu-gcc "qemu-aarch64 -L /usr/aarch64-linux-gnu"
     else
         echo "skip aarch64: aarch64-linux-gnu-gcc or qemu-aarch64 not installed"
+    fi
+fi
+
+# s14 asm check (x86_64): the Py_DECREF shape. The branch on the decremented
+# refcount must reuse the flags of the sub across the store, so the function
+# has no test instruction (a redundant test would show up here).
+if [ "$arch" = all ] || [ "$arch" = x86_64 ]; then
+    if command -v objdump >/dev/null; then
+        cat > "$dir/decref.c" <<'EOF_OPT'
+struct obj { long refcnt; };
+void dealloc(struct obj *o);
+void decref(struct obj *o) {
+  if (--o->refcnt == 0) dealloc(o);
+}
+EOF_OPT
+        if ! "$ANDOC" -O2 -c -o "$dir/decref.o" "$dir/decref.c" 2> "$dir/err"; then
+            echo "FAIL x86_64 decref asm: andoc -O2 failed"; cat "$dir/err"; fail=1
+        else
+            body=$(objdump -d --no-show-raw-insn "$dir/decref.o" | awk '/<decref>:/{f=1;next} /^$/{f=0} f')
+            if echo "$body" | grep -q 'sub' && echo "$body" | grep -q 'jne' &&
+               ! echo "$body" | grep -qw 'test'; then
+                echo "ok   x86_64 decref asm (no redundant test)"
+            else
+                echo "FAIL x86_64 decref asm: redundant test before the branch"
+                echo "$body"; fail=1
+            fi
+        fi
+    else
+        echo "skip x86_64 decref asm: objdump not installed"
+    fi
+fi
+
+# s15 against gcc (the reference for the program's output), then the asm check.
+if command -v gcc >/dev/null; then
+    if gcc -w -o "$dir/s15.gcc" "$dir/s15.c" -lm && "$dir/s15.gcc" > "$dir/s15.gcc.out" &&
+       "$ANDOC" -O2 -c -o "$dir/s15.ref.o" "$dir/s15.c" && cc -o "$dir/s15.ref" "$dir/s15.ref.o" -lm &&
+       "$dir/s15.ref" > "$dir/s15.ref.out" && cmp -s "$dir/s15.gcc.out" "$dir/s15.ref.out"; then
+        echo "ok   s15 vs gcc"
+    else
+        echo "FAIL s15: -O2 output differs from gcc"; fail=1
+    fi
+fi
+
+# A load of a folded pointer must not reference the pointer's symbol in the
+# disassembled code; a plain mutable pointer must still be loaded from memory.
+cat > "$dir/s15a.c" <<'EOF_OPT'
+struct S { int a; int b; };
+static struct S st = {1, 2};
+static struct S *const ps = &st;
+static struct S *mp = &st;
+int get_folded(void) { return ps->b; }
+int get_mutable(void) { return mp->b; }
+EOF_OPT
+if "$ANDOC" -O2 -c -o "$dir/s15a.o" "$dir/s15a.c" && objdump -dr "$dir/s15a.o" > "$dir/s15a.dis"; then
+    # objdump shows a PC32 reloc to st+4 with the -4 bias as "st", so match
+    # the symbol names alone.
+    if grep -Eq 'R_X86_64_PC32[[:space:]]+ps([+-]|$)' "$dir/s15a.dis"; then
+        echo "FAIL s15 asm: folded pointer ps still referenced"; fail=1
+    elif grep -Eq 'R_X86_64_PC32[[:space:]]+st([+-]|$)' "$dir/s15a.dis" &&
+         grep -Eq 'R_X86_64_PC32[[:space:]]+mp([+-]|$)' "$dir/s15a.dis"; then
+        echo "ok   s15 asm: folded load references st, mutable pointer still loaded"
+    else
+        echo "FAIL s15 asm: expected st and mp references not found"; fail=1
+    fi
+else
+    echo "FAIL s15 asm: andoc or objdump failed"; fail=1
+fi
+
+# s30 IR-dump check: in the simple dominated case the second compare/branch
+# is gone at -O2 (one cbr in the function), and stays at -O1 / with the pass off.
+cat > "$dir/d30.c" <<'EOF_OPT'
+extern long g1(void), g2(void), g3(void);
+long dom_branch(long a, long b) {
+  if (a < b) {
+    long r = g1();
+    if (a < b) return r + g2();      /* implied by the dominating branch */
+    return g3();
+  }
+  return 0;
+}
+EOF_OPT
+count_cbr() { "$ANDOC" $1 -fdump-ir -c -o "$dir/d30.o" "$dir/d30.c" 2>&1 | grep -c -E '^ *(cbr|br)\b'; }
+n2=$(count_cbr -O2)
+n0=$(ANDOC_IR_GVN=0 count_cbr -O2)
+if [ "$n2" = 1 ] && [ "$n0" = 2 ]; then
+    echo "ok   dump d30 ($n0 -> $n2 branches)"
+else
+    echo "FAIL dump d30: expected 2 -> 1 branches with the pass off/on, got $n0 -> $n2"
+    fail=1
+fi
+
+# d40/d41: deref-implies-non-null folds the check at -O2 (no cbr left), is kept
+# at -O1 / with -fno-delete-null-pointer-checks, and is kept when only one
+# branch dereferences, when the pointer is volatile-accessed or has a const base.
+cat > "$dir/d40.c" <<'EOF_OPT'
+struct o { long rc; long tag; };
+long same_block(struct o *p, long x) {
+  p->rc++;
+  if (p == 0) return -1;
+  return p->rc + x;
+}
+long dominated(struct o *p, long x) {
+  long r = p->tag;
+  if (x > 3) { if (!p) return -2; r += 100; }
+  return r;
+}
+EOF_OPT
+cat > "$dir/d41.c" <<'EOF_OPT'
+struct o { long rc; long tag; };
+long join_check(struct o *p, int c) {
+  long r = 0;
+  if (c) r += p->rc;
+  if (!p) return -1;
+  return r + 1;
+}
+long vol(struct o *p) {
+  long r = *(volatile long *)p;
+  if (p == 0) return -1;
+  return r;
+}
+long reassigned(struct o *p, struct o *q) {
+  long r = p->rc;
+  p = q;
+  if (!p) return r - 1000;
+  return r;
+}
+long const_base(long off) {
+  long base = 0;
+  long r = *(volatile char *)(base + off);
+  if (base == 0) r += 5;
+  return r;
+}
+EOF_OPT
+count_br() { "$ANDOC" $1 $2 -fdump-ir -c -o "$dir/dn.o" "$dir/$3.c" 2>&1 | grep -c -E '^ *(cbr|br)\b'; }
+a1=$(count_br -O2 "" d40); a2=$(count_br -O2 -fno-delete-null-pointer-checks d40)
+a3=$(count_br -O1 "" d40)
+b1=$(count_br -O2 "" d41)
+# d40: same_block 1 check + dominated 2 compares (x>3 and !p) = 3 branches without the fold, 1 with it.
+if [ "$a1" = 1 ] && [ "$a2" = 3 ] && [ "$a3" = 3 ]; then
+    echo "ok   dump d40 (null checks $a2 -> $a1 branches)"
+else
+    echo "FAIL dump d40: expected 1 (on) / 3 (-fno-delete-null-pointer-checks) / 3 (-O1), got $a1 / $a2 / $a3"
+    fail=1
+fi
+# d41: join_check 2, vol 1, reassigned 1 = 4 branches, all kept (const_base folds
+# its own check on the constant base and keeps no branch).
+if [ "$b1" = 4 ]; then
+    echo "ok   dump d41 (all $b1 checks kept)"
+else
+    echo "FAIL dump d41: expected 4 branches, got $b1"
+    fail=1
+fi
+cat > "$dir/d42.c" <<'EOF_OPT'
+struct o { long rc; long tag; };
+long pick(struct o **a, struct o **b, long i, int w) {
+  struct o *it;
+  if (w) { it = a[i]; it->rc++; } else { it = b[i]; it->rc += 2; }
+  if (it == 0) return -1;
+  return it->tag;
+}
+EOF_OPT
+c1=$(count_br -O2 "" d42); c2=$(count_br -O2 -fno-delete-null-pointer-checks d42)
+if [ "$c1" = 1 ] && [ "$c2" = 2 ]; then
+    echo "ok   dump d42 (join of dereferences: $c2 -> $c1 branches)"
+else
+    echo "FAIL dump d42: expected 1 (on) / 2 (off), got $c1 / $c2"; fail=1
+fi
+# s40/s41/s42 against gcc as well.
+if command -v gcc >/dev/null; then
+    for p in s40 s41 s42; do
+        gcc -O2 -w -o "$dir/$p.gcc" "$dir/$p.c" 2>/dev/null && "$dir/$p.gcc" > "$dir/$p.gcc.out" 2>&1
+        "$ANDOC" -O2 -fno-delete-null-pointer-checks -o "$dir/$p.nn" "$dir/$p.c" 2>/dev/null && "$dir/$p.nn" > "$dir/$p.nn.out" 2>&1
+        if cmp -s "$dir/$p.gcc.out" "$dir/$p.x86_64.O2.out" && cmp -s "$dir/$p.gcc.out" "$dir/$p.nn.out"; then
+            echo "ok   $p matches gcc (also -fno-delete-null-pointer-checks)"
+        else
+            echo "FAIL $p: output differs from gcc"; fail=1
+        fi
+    done
+fi
+
+# s50 and s52 against gcc, then the remat asm checks and a -fPIC shared object.
+if [ "$arch" = all ] || [ "$arch" = x86_64 ]; then
+    for p in s50 s52; do
+        if command -v gcc >/dev/null; then
+            if gcc -w -fwrapv -o "$dir/$p.gcc" "$dir/$p.c" -lm && "$dir/$p.gcc" > "$dir/$p.gcc.out" &&
+               cmp -s "$dir/$p.gcc.out" "$dir/$p.x86_64.O2.out" && cmp -s "$dir/$p.gcc.out" "$dir/$p.x86_64.O0.out"; then
+                echo "ok   $p vs gcc"
+            else
+                echo "FAIL $p: output differs from gcc"; fail=1
+            fi
+        fi
+    done
+    if command -v objdump >/dev/null; then
+        # A compare against the address of an extern symbol reads its GOT
+        # entry directly: cmp reg, sym@GOTPCREL(%rip), plain GOTPCREL (the
+        # linker must not relax an ALU form).
+        "$ANDOC" -O2 -c -o "$dir/s50.dis.o" "$dir/s50.c"
+        objdump -dr --no-show-raw-insn "$dir/s50.dis.o" > "$dir/s50.dis"
+        n=$(awk '/<match_many>:/{f=1;next} /^$/{f=0} f' "$dir/s50.dis" | grep -c 'R_X86_64_GOTPCREL[[:space:]]')
+        c=$(awk '/<match_many>:/{f=1;next} /^$/{f=0} f' "$dir/s50.dis" | grep -B1 'R_X86_64_GOTPCREL[[:space:]]' | grep -c 'cmp ')
+        if [ "$n" -ge 4 ] && [ "$c" = "$n" ]; then
+            echo "ok   s50 asm: $n compares read the GOT entry directly"
+        else
+            echo "FAIL s50 asm: expected cmp reg, sym@GOTPCREL in match_many (got $n relocs, $c cmp)"; fail=1
+        fi
+    fi
+    # The -fPIC object, linked by andoc as a shared object and loaded.
+    cat > "$dir/drv.c" <<'EOF_OPT'
+#include <dlfcn.h>
+#include <stdio.h>
+int main(int argc, char **argv) {
+  void *h = dlopen(argv[1], RTLD_NOW);
+  if (!h) { fprintf(stderr, "%s\n", dlerror()); return 2; }
+  int (*f)(void) = (int (*)(void))dlsym(h, "remat_main");
+  return f ? f() : 3;
+}
+EOF_OPT
+    if "$ANDOC" -fPIC -O2 -Dmain=remat_main -c -o "$dir/s50.so.o" "$dir/s50.c" 2> "$dir/err" &&
+       "$ANDOC" -shared -o "$dir/s50.so" "$dir/s50.so.o" 2>> "$dir/err" &&
+       cc -o "$dir/drv" "$dir/drv.c" -ldl 2>> "$dir/err" &&
+       "$dir/drv" "$dir/s50.so" > "$dir/s50.so.out" 2>&1 && cmp -s "$dir/s50.so.out" "$dir/s50.x86_64.O0.out"; then
+        echo "ok   s50 shared object"
+    else
+        echo "FAIL s50 shared object"; cat "$dir/err"; fail=1
     fi
 fi
 

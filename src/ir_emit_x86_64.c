@@ -74,9 +74,10 @@ enum { GRP3_NOT = 2, GRP3_NEG = 3, GRP3_MUL = 4, GRP3_IMUL1 = 5, GRP3_DIV = 6, G
 #define PFX_F3 0xF3
 #define XMM_SCRATCH 15
 
-enum { RM_REG, RM_MEM, RM_RIP };
+enum { RM_REG, RM_MEM, RM_RIP, RM_REMAT };
 typedef struct {
-  int kind;      // RM_REG: register; RM_MEM: base register; RM_RIP: unused
+  int kind;      // RM_REG: register; RM_MEM: base register; RM_RIP: unused;
+                 // RM_REMAT: the vreg (IRL_REMAT; never encoded, see remat_into)
   int reg;
   int32_t disp;  // RM_MEM only
   int index;     // RM_MEM: index register, or -1 for none (no SIB index)
@@ -146,6 +147,8 @@ static size_t e_modrm(ByteBuf *b, int reg, Rm rm) {
 // [prefix] [REX] opcode ModRM...; reg is ModRM.reg (register or extension).
 static size_t e_insn(ByteBuf *b, int pfx, bool w, bool force_rex, const uint8_t *opc, int nopc,
                       int reg, Rm rm) {
+  if (rm.kind == RM_REMAT)
+    error("internal error: rematerialized vreg used as a memory operand");
   uint8_t rex = (uint8_t)(0x40 | (w ? 8 : 0) | (((reg >> 3) & 1) << 2));
   if (rm.kind != RM_RIP && rm.reg >= 0)   // reg < 0: no base (see e_modrm)
     rex |= (uint8_t)((rm.reg >> 3) & 1);
@@ -234,10 +237,10 @@ static void enc_alu_mr(ByteBuf *b, int op, int sz, Rm dst, int src) {
 }
 
 // dst op= [r/m] (register-destination form: add reg, r/m). sz 1/4/8.
-static void enc_alu_rm(ByteBuf *b, int op, int sz, int dst, Rm src) {
+static size_t enc_alu_rm(ByteBuf *b, int op, int sz, int dst, Rm src) {
   uint8_t opc = (uint8_t)(op * 8 + (sz == 1 ? 2 : 3));
   bool force = sz == 1 && (is8hi(dst) || (src.kind == RM_REG && is8hi(src.reg)));
-  e_insn(b, 0, sz == 8, force, &opc, 1, dst, src);
+  return e_insn(b, 0, sz == 8, force, &opc, 1, dst, src);
 }
 
 // dst op= imm (80/81/83 forms). imm must fit the operand size.
@@ -334,9 +337,11 @@ static size_t enc_call(ByteBuf *b) {
   return pos;
 }
 
-static void enc_call_r(ByteBuf *b, int reg) {
+// call r/m64 (FF /2). rm is a register or an rsp-relative slot; a RIP-relative
+// operand would need a relocation, which no caller passes (vrm never yields one).
+static void enc_call_rm(ByteBuf *b, Rm rm) {
   uint8_t opc = 0xFF;
-  e_insn(b, 0, false, false, &opc, 1, 2, rm_reg(reg));
+  e_insn(b, 0, false, false, &opc, 1, 2, rm);
 }
 
 static void enc_ret(ByteBuf *b) { buf_u8(b, 0xC3); }
@@ -390,16 +395,55 @@ static bool x86_callee_saved(int reg, bool is_fp) {
                     reg == R15);
 }
 
+// Rematerialization (see ir_regalloc.c). A constant or a symbol / frame slot
+// address with no register is recomputed where it is read: mov imm, lea, or
+// a load of the GOT entry. Only the operands below read a recomputed value;
+// a vreg with any other use is spilled normally. The recomputing code
+// touches no flags.
+static bool x86_remat_def(const IrInst *d) {
+  if (d->op == IR_CONST)
+    return d->type == IRT_I32 || d->type == IRT_I64;
+  if (d->op != IR_ADDR || d->addr.has_index)
+    return false;
+  return (d->addr.kind == IRA_SLOT || d->addr.kind == IRA_SYM) && fits32(d->addr.offset);
+}
+
+static bool x86_remat_use(const IrInst *in, const int *use) {
+  switch (in->op) {
+  case IR_CMP: case IR_CBR:
+    return !irt_is_fp(in->type) && (use == &in->a.vreg || use == &in->b.vreg);
+  case IR_ADD: case IR_SUB: case IR_AND: case IR_OR: case IR_XOR:
+    return use == &in->a.vreg || use == &in->b.vreg;
+  case IR_MOV:
+    return use == &in->a.vreg && !irt_is_fp(in->type) && !irt_is_vec(in->type);
+  case IR_STORE:
+    if (use == &in->a.vreg)
+      return !irt_is_fp(in->type);
+    return in->addr.kind == IRA_VREG && use == &in->addr.vreg;
+  case IR_LOAD: case IR_ADDR:
+    return in->addr.kind == IRA_VREG && use == &in->addr.vreg;
+  case IR_CALL:
+    for (int i = 0; i < in->nargs; i++)
+      if (use == &in->args[i].vreg)
+        return !in->args[i].aggr && !irt_is_fp(in->args[i].type);
+    return false;
+  default:
+    return false;
+  }
+}
+
 static const IrTarget x86_target = {
   .int_regs = int_pool, .n_int_regs = 11,
   .fp_regs = fp_pool, .n_fp_regs = 7,
   .callee_saved = x86_callee_saved,
+  .remat_def = x86_remat_def, .remat_use = x86_remat_use,
 };
 
 static const IrTarget x86_leaf_target = {
   .int_regs = int_pool, .n_int_regs = 11,
   .fp_regs = leaf_fp_pool, .n_fp_regs = 13,
   .callee_saved = x86_callee_saved,
+  .remat_def = x86_remat_def, .remat_use = x86_remat_use,
 };
 
 // The allocation pool of the function being emitted (set before its precheck).
@@ -512,14 +556,96 @@ static void add_reloc(size_t at, int type, Obj *sym, int64_t addend) {
 // 3. Operand access
 // ===========================================================================
 
-static bool vdead(int v) { return F->vregs[v].loc.kind == IRL_NONE; }
+// No result to write: unreferenced, or rematerialized (its IR_CONST / IR_ADDR
+// definition emits nothing; the value is recomputed at each use).
+static bool vdead(int v) {
+  IrLocKind k = F->vregs[v].loc.kind;
+  return k == IRL_NONE || k == IRL_REMAT;
+}
 
-// Location of a live vreg as an Rm (register or rsp-relative slot).
+// Defining IR_CONST / IR_ADDR of each IRL_REMAT vreg (NULL for the others).
+static IrInst **rdef;
+
+// Location of a live vreg as an Rm (register or rsp-relative slot). A
+// rematerialized vreg is an RM_REMAT whose reg is the vreg: no encoder takes
+// it. Every reader handles it: remat_into, gpr_of, mov_int, addr_mem and the
+// operand sites that fold it (x86_remat_use lists the operands that may see one).
 static Rm vrm(int v) {
   IrLoc *l = &F->vregs[v].loc;
   if (l->kind == IRL_REG)
     return rm_reg(l->reg);
+  if (l->kind == IRL_REMAT)
+    return (Rm){RM_REMAT, v, 0, -1, 1};
   return rm_mem(frame_base, F->slots[l->slot].offset);
+}
+
+// Is rematerialized vreg v a constant? (Its value then reads as an immediate.)
+static bool remat_const(int v, int64_t *k) {
+  if (F->vregs[v].loc.kind != IRL_REMAT || rdef[v]->op != IR_CONST)
+    return false;
+  *k = rdef[v]->type == IRT_I32 ? (int64_t)(int32_t)rdef[v]->imm : rdef[v]->imm;
+  return true;
+}
+
+// A remat constant operand as an immediate operand.
+static void remat_imm(IrOperand *o) {
+  int64_t k;
+  if (o->kind == IRO_VREG && remat_const(o->vreg, &k)) {
+    o->kind = IRO_IMM;
+    o->imm = k;
+    o->type = IRT_I64;
+  }
+}
+
+// Remat vreg v is the address of a symbol that is reached through the GOT
+// (not a local binding), with offset 0: the GOT entry itself holds the value,
+// so `op reg, [rip + sym@GOTPCREL]` reads it with no register.
+static bool remat_got(int v, Obj **sym) {
+  if (F->vregs[v].loc.kind != IRL_REMAT || rdef[v]->op != IR_ADDR)
+    return false;
+  IrAddr *ad = &rdef[v]->addr;
+  if (ad->kind != IRA_SYM || ad->offset != 0 || is_local_binding(ad->sym))
+    return false;
+  *sym = ad->sym;
+  return true;
+}
+
+// Recomputes remat vreg v into register r (mov, lea, or a GOT load). No flags.
+static void remat_into(int v, int r) {
+  IrInst *d = rdef[v];
+  if (d->op == IR_CONST) {
+    int64_t k;
+    remat_const(v, &k);
+    enc_mov_imm(code, r, k);   // never xor: the flags may be live
+    return;
+  }
+  IrAddr *ad = &d->addr;
+  if (ad->kind == IRA_SLOT) {
+    enc_lea(code, r, rm_mem(frame_base, F->slots[ad->slot].offset + ad->offset));
+  } else if (is_local_binding(ad->sym)) {
+    size_t at = enc_lea(code, r, rm_rip());
+    add_reloc(at, R_X86_64_PC32, ad->sym, ad->offset - 4);
+  } else {
+    size_t at = enc_load(code, 8, r, rm_rip());
+    add_reloc(at, R_X86_64_REX_GOTPCRELX, ad->sym, -4);
+    if (ad->offset)
+      enc_lea(code, r, rm_mem(r, ad->offset));
+  }
+}
+
+// dst = dst op remat vreg v (a 64-bit op: compare, add, ...). A GOT symbol is
+// read straight from its GOT entry; plain GOTPCREL, not the relaxable
+// REX_GOTPCRELX, since the linker could turn an ALU form into an immediate
+// or lea one. Else the value goes through rcx.
+static void alu_remat(int op, int sz, int dst, int v) {
+  Obj *sym;
+  if (sz == 8 && remat_got(v, &sym)) {
+    size_t at = enc_alu_rm(code, op, sz, dst, rm_rip());
+    add_reloc(at, R_X86_64_GOTPCREL, sym, -4);
+  } else {
+    remat_into(v, RCX);
+    enc_alu_rr(code, op, sz, dst, RCX);
+  }
 }
 
 static int64_t imm_of(IrOperand *o) {
@@ -538,6 +664,10 @@ static int gpr_of(IrOperand *o, int scratch) {
   Rm m = vrm(o->vreg);
   if (m.kind == RM_REG)
     return m.reg;
+  if (m.kind == RM_REMAT) {
+    remat_into(m.reg, scratch);
+    return scratch;
+  }
   enc_load(code, 8, scratch, m);
   return scratch;
 }
@@ -545,6 +675,15 @@ static int gpr_of(IrOperand *o, int scratch) {
 // Move between two integer locations (8 bytes; spill slots are 8 bytes).
 // `scratch` is used only for memory-to-memory moves.
 static void mov_int(int sz, Rm d, Rm s, int scratch) {
+  if (s.kind == RM_REMAT) {
+    int r = d.kind == RM_REG ? d.reg : scratch;
+    if (r < 0)
+      error("internal error: no scratch for a rematerialized vreg in %s", F->fn->name);
+    remat_into(s.reg, r);
+    if (d.kind != RM_REG)
+      enc_store(code, sz, d, r);
+    return;
+  }
   if (d.kind == RM_REG && s.kind == RM_REG) {
     if (d.reg != s.reg)
       enc_mov_rr(code, sz, d.reg, s.reg);
@@ -651,8 +790,26 @@ static Mem addr_mem(IrAddr *ad) {
   switch (ad->kind) {
   case IRA_VREG: {
     Rm p = vrm(ad->vreg);
+    if (p.kind == RM_REMAT) {
+      // The address of a slot or a local symbol folds into the operand.
+      IrInst *d = rdef[p.reg];
+      if (d->op == IR_ADDR && d->addr.kind == IRA_SLOT &&
+          fits32(F->slots[d->addr.slot].offset + d->addr.offset + ad->offset)) {
+        m.rm = rm_sib(frame_base, idx, scale, F->slots[d->addr.slot].offset + d->addr.offset + ad->offset);
+        break;
+      }
+      if (d->op == IR_ADDR && d->addr.kind == IRA_SYM && idx < 0 && is_local_binding(d->addr.sym) &&
+          fits32(d->addr.offset + ad->offset)) {
+        m.rm = rm_rip();
+        m.sym = d->addr.sym;
+        m.addend = d->addr.offset + ad->offset;
+        break;
+      }
+    }
     int base = p.kind == RM_REG ? p.reg : RCX;
-    if (p.kind != RM_REG)
+    if (p.kind == RM_REMAT)
+      remat_into(p.reg, RCX);
+    else if (p.kind != RM_REG)
       enc_load(code, 8, RCX, p);
     int64_t disp = ad->offset;
     if (!fits32(disp)) {
@@ -714,6 +871,45 @@ static void emit_alu(IrInst *in, int op) {
   int sz = size_of(in->type);
   IrOperand a = in->a, b = in->b;
   Rm d = vrm(v);
+  // A remat constant is an immediate, as the second operand.
+  {
+    int64_t k;
+    bool ac = a.kind == IRO_VREG && remat_const(a.vreg, &k);
+    bool bc = b.kind == IRO_VREG && remat_const(b.vreg, &k);
+    if (ac && !bc && b.kind == IRO_VREG &&
+        (op == ALU_ADD || op == ALU_AND || op == ALU_OR || op == ALU_XOR)) {
+      IrOperand t = a;
+      a = b;
+      b = t;
+    }
+    remat_imm(&b);
+  }
+  // k - b with a remat constant k: mov t, k; sub t, b (or neg, add k in b's register).
+  {
+    int64_t k;
+    if (op == ALU_SUB && a.kind == IRO_VREG && b.kind == IRO_VREG && remat_const(a.vreg, &k) &&
+        (sz == 4 || fits32(k))) {
+      int t = d.kind == RM_REG ? d.reg : RAX;
+      Rm bm = vrm(b.vreg);
+      if (bm.kind == RM_REG && bm.reg == t) {
+        enc_grp3_rm(code, sz, GRP3_NEG, rm_reg(t));
+        if (k != 0)
+          enc_alu_ri(code, ALU_ADD, sz, rm_reg(t), k);
+      } else {
+        enc_mov_imm(code, t, k);
+        if (bm.kind == RM_REG)
+          enc_alu_rr(code, ALU_SUB, sz, t, bm.reg);
+        else if (bm.kind == RM_REMAT)
+          alu_remat(ALU_SUB, sz, t, b.vreg);
+        else
+          enc_alu_rm(code, ALU_SUB, sz, t, bm);
+      }
+      put_gpr(v, t);
+      flags_v = v;
+      flags_sz = sz;
+      return;
+    }
+  }
   // A commutative op whose b already sits in dst's register is done in place
   // with the operands swapped.
   bool comm = op == ALU_ADD || op == ALU_AND || op == ALU_OR || op == ALU_XOR;
@@ -750,6 +946,8 @@ static void emit_alu(IrInst *in, int op) {
       enc_grp3_rm(code, sz, GRP3_NEG, d);
       if (am.kind == RM_REG)
         enc_alu_rr(code, ALU_ADD, sz, d.reg, am.reg);
+      else if (am.kind == RM_REMAT)
+        alu_remat(ALU_ADD, sz, d.reg, am.reg);
       else
         enc_alu_rm(code, ALU_ADD, sz, d.reg, am);
       flags_v = v;
@@ -770,6 +968,8 @@ static void emit_alu(IrInst *in, int op) {
     Rm bm = vrm(b.vreg);
     if (bm.kind == RM_REG)
       enc_alu_rr(code, op, sz, t, bm.reg);
+    else if (bm.kind == RM_REMAT)
+      alu_remat(op, sz, t, b.vreg);
     else
       enc_alu_rm(code, op, sz, t, bm); // op reg, [slot]: no load into a scratch
   }
@@ -1151,8 +1351,9 @@ static int int_cc(IrCond c) {
 }
 
 // cmp a, b for integer operands of size sz.
-static void emit_int_cmp(IrOperand *a, IrOperand *b, int sz) {
-  Rm am = vrm(a->vreg);
+static void emit_int_cmp(IrOperand *a, IrOperand *b0, int sz) {
+  IrOperand bcopy = *b0, *b = &bcopy;
+  remat_imm(b);
   bool zero = a->kind == IRO_VREG && b->kind == IRO_IMM && imm_of(b) == 0;
   // The previous instruction left the flags of a compare or ALU result of
   // this vreg with 0 (flags_v): they still hold, so the test is skipped.
@@ -1162,6 +1363,11 @@ static void emit_int_cmp(IrOperand *a, IrOperand *b, int sz) {
     flags_sz = sz;
     flags_cmp = true;
     return;
+  }
+  Rm am = vrm(a->vreg);
+  if (am.kind == RM_REMAT) {
+    remat_into(am.reg, RAX);
+    am = rm_reg(RAX);
   }
   if (b->kind == IRO_IMM && (sz == 4 || fits32(imm_of(b)))) {
     // cmp r, 0 sets the same flags for every condition as test r, r.
@@ -1179,6 +1385,8 @@ static void emit_int_cmp(IrOperand *a, IrOperand *b, int sz) {
       Rm bm = vrm(b->vreg);
       if (bm.kind == RM_REG)
         enc_alu_rr(code, ALU_CMP, sz, am.reg, bm.reg);
+      else if (bm.kind == RM_REMAT)
+        alu_remat(ALU_CMP, sz, am.reg, b->vreg);   // cmp reg, sym@GOTPCREL(%rip)
       else
         enc_alu_rm(code, ALU_CMP, sz, am.reg, bm);
     } else {
@@ -1473,6 +1681,16 @@ static void emit_addr(IrInst *in) {
   if (vdead(v))
     return;
   int t = pick_gpr(v, NULL);
+  IrAddr *ad = &in->addr;
+  if (ad->kind == IRA_SYM && !ad->has_index && !is_local_binding(ad->sym) && fits32(ad->offset)) {
+    // The GOT entry holds the address: load it into the result directly.
+    size_t at = enc_load(code, 8, t, rm_rip());
+    add_reloc(at, R_X86_64_REX_GOTPCRELX, ad->sym, -4);
+    if (ad->offset)
+      enc_lea(code, t, rm_mem(t, ad->offset));
+    put_gpr(v, t);
+    return;
+  }
   Mem m = addr_mem(&in->addr);
   size_t at = enc_lea(code, t, m.rm);
   mem_fix(&m, at);
@@ -2089,18 +2307,27 @@ static void emit_call(IrInst *in) {
     else
       enc_mov_imm(code, RAX, nvec);
   }
+  // An indirect target is called through its own location: a register that
+  // no setup or variadic write touches (R10, RBX, RBP, R12-R15), or its frame
+  // slot (rsp is fixed across the call). An argument-register target was
+  // stashed before the setup and is reloaded into r11, as before. RAX, RCX,
+  // RDX and R11 are never allocated, so a target cannot sit in them.
+  Rm target = rm_reg(R11);
   if (!in->callee) {
     IrLoc *l = &F->vregs[in->a.vreg].loc;
-    if (l->kind == IRL_REG && is_arg_reg(l->reg))
+    if (l->kind == IRL_REG && is_arg_reg(l->reg)) {
       enc_load(code, 8, R11, stash_rm(4));
-    else
-      mov_int(8, rm_reg(R11), vrm(in->a.vreg), -1);
+    } else {
+      target = vrm(in->a.vreg);
+      if (target.kind == RM_REG && (target.reg == RAX || target.reg == RCX || target.reg == RDX || target.reg == R11))
+        error("internal error: indirect call target in scratch r%d in %s", target.reg, F->fn->name);
+    }
   }
   if (in->callee) {
     size_t at = enc_call(code);
     obj_reloc(sec, at, R_X86_64_PLT32, obj_symbol(O, obj_symbol_name(in->callee)), -4);
   } else {
-    enc_call_r(code, R11);
+    enc_call_rm(code, target);
   }
 
   if (in->has_dst && !vdead(in->dst)) {
@@ -2402,6 +2629,20 @@ static void emit_vstore(IrInst *in) {
   mem_fix(&m, at);
 }
 
+// True when every machine instruction emit_store emits for `in` leaves the
+// flags alone. The value must be a vreg: an immediate may be materialized
+// with xor (enc_zero), and gpr_of's enc_mov_imm is a mov, but the restriction
+// is kept regardless. A large IRA_VREG offset is folded into the base with an
+// add (addr_mem), which writes the flags. Everything else in emit_store and
+// addr_mem is a mov, lea or sse move; spilled operands are loaded with movs.
+static bool store_keeps_flags(IrInst *in) {
+  if (in->a.kind != IRO_VREG)
+    return false;
+  if (in->addr.kind == IRA_VREG && !fits32(in->addr.offset))
+    return false;
+  return true;
+}
+
 static void emit_inst(IrInst *in) {
   prev_flags_v = flags_v;
   prev_flags_sz = flags_sz;
@@ -2461,7 +2702,14 @@ static void emit_inst(IrInst *in) {
     emit_conv(in);
     break;
   case IR_LOAD: emit_load(in); break;
-  case IR_STORE: emit_store(in); break;
+  case IR_STORE:
+    emit_store(in);
+    if (store_keeps_flags(in)) {
+      flags_v = prev_flags_v;
+      flags_sz = prev_flags_sz;
+      flags_cmp = prev_flags_cmp;
+    }
+    break;
   case IR_ADDR: emit_addr(in); break;
   case IR_VLOAD: emit_vload(in); break;
   case IR_VSTORE: emit_vstore(in); break;
@@ -2518,6 +2766,8 @@ static bool valid_loc(int v) {
               : in_list(l->reg, cur_target->int_regs, cur_target->n_int_regs);
   if (l->kind == IRL_SPILL)
     return l->slot >= 0 && l->slot < F->nslots;
+  if (l->kind == IRL_REMAT)
+    return !fp && rdef[v] != NULL && x86_remat_def(rdef[v]);
   return false;
 }
 
@@ -2744,7 +2994,18 @@ bool ir_emit_x86_64(IrFunc *f, ObjFile *out) {
   if (!getenv("ANDOC_IR_TEST_NO_RA"))
     ir_regalloc(f, cur_target);
 
+  // The definitions of the rematerialized vregs.
+  rdef = calloc(f->nvregs + 1, sizeof(IrInst *));
+  for (int i = 0; i < f->nblocks; i++)
+    for (int k = 0; k < f->blocks[i]->ninsts; k++) {
+      IrInst *in = &f->blocks[i]->insts[k];
+      if (in->has_dst && in->dst >= 0 && f->vregs[in->dst].loc.kind == IRL_REMAT)
+        rdef[in->dst] = in;
+    }
+
   if (!precheck()) {
+    free(rdef);
+    rdef = NULL;
     F = NULL;
     return false;
   }
@@ -2810,6 +3071,8 @@ bool ir_emit_x86_64(IrFunc *f, ObjFile *out) {
   obj_define(sym, sec, start, code->len - start, ST_FUNC);
   set_func_binding(sym, f->fn);
   f->fn->stack_size = (int)frame;
+  free(rdef);
+  rdef = NULL;
   F = NULL;
   return true;
 }

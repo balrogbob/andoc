@@ -194,12 +194,61 @@ __attribute__((noinline)) long dp_leaf(long p0, long p1, long p2, long p3, long 
   return t2 + p5;
 }
 
+/* Indirect calls (the target is called through its own location, no r11 copy). */
+long sub2(long a, long b) { return a - b; }
+long (*gtab[4])(long, long);
+
+/* (a) The target is a parameter, live across calls with many values alive. */
+NI long ind_press(long (*f)(long, long), long a, long b, long c, long d) {
+  long x1 = a * 3, x2 = b * 5, x3 = c * 7, x4 = d * 9, x5 = a + b, x6 = c + d;
+  long x7 = a ^ c, x8 = b ^ d;
+  long r = f(x1, x2);
+  r += f(x3 + x4 * 0, x5);
+  return r + x6 + x7 + x8 + x1 + x2 + x3 + x4;
+}
+
+/* (b) The target is loaded from a global function-pointer table. */
+NI long ind_table(long i, long a, long b) { return gtab[i & 3](a, b); }
+
+/* (c) The target is spilled: more than 11 longs are live across the call. */
+NI long ind_spill(long (*f)(long, long, long), long a, long b, long c, long d, long e,
+                  long g, long h, long i, long j, long k, long l, long m) {
+  long s0 = a * 2, s1 = b * 3, s2 = c * 5, s3 = d * 7, s4 = e * 11, s5 = g * 13;
+  long s6 = h * 17, s7 = i * 19, s8 = j * 23, s9 = k * 29, s10 = l * 31, s11 = m * 37;
+  long r = f(s0 + s11, s1, s2 + s10);
+  return r + s0 + s1 + s2 + s3 + s4 + s5 + s6 + s7 + s8 + s9 + s10 + s11 + f(s3, s4, s5);
+}
+
+/* (d) A variadic indirect call: the target is held in a local. */
+NI long ind_var(long a, long b, long c, long d, long e, long g) {
+  int (*vf)(int, ...) = vsum;
+  return vf(6, a, b, c, d, e, g) + vf(2, c, a);
+}
+
+/* (e) An indirect call with stack arguments (7 integer arguments). */
+NI long ind_stack(long (*f)(long, long, long, long, long, long, long), long a, long b) {
+  return f(a, b, a + b, a - b, a * 2, b * 3, a ^ b) + f(b, a, 1, 2, 3, 4, 5);
+}
+
+/* (f) An indirect call returning a struct in registers (16 bytes) and in memory (24 bytes). */
+typedef struct S2 (*f2t)(long, long);
+typedef struct B3 (*f3t)(long, long, long);
+NI long ind_struct(f2t p2, f3t p3, long a, long b) {
+  struct S2 s = p2(a, b);
+  struct B3 t = p3(b, a, s.x);
+  return s.x + s.y * 3 + t.a * 5 + t.b * 7 + t.c * 11;
+}
+
 int main(void) {
   long v[12];
   for (int i = 0; i < 12; i++)
     v[i] = 3 * i * i - 7 * i + 1;
   long acc = 0;
   gfp5 = h5;
+  gtab[0] = h2;
+  gtab[1] = sub2;
+  gtab[2] = sub2;
+  gtab[3] = h2;
   for (int i = 0; i < 12; i++) {
     long a = v[i], b = v[(i + 5) % 12], c = v[(i + 7) % 12], d = v[(i + 3) % 12];
     long e = v[(i + 9) % 12], f = v[(i + 1) % 12], g = v[(i + 11) % 12];
@@ -220,8 +269,18 @@ int main(void) {
     acc = acc * 31 + ind_glob1(a, b) + ind_glob2(c);
     acc = acc * 31 + swapagg(a, b) + chain(a, b, c, d);
     acc = acc * 31 + (long)mixr(a * 0.5, (struct R){b, c}, d);
+    acc = acc * 31 + ind_press(h2, a, b, c, d) + ind_press(sub2, b, c, d, a);
+    acc = acc * 31 + ind_table(i, a, b) + ind_table(i + 1, c, d);
+    acc = acc * 31 + ind_spill(h3, a, b, c, d, e, f, g, v[i], v[(i + 2) % 12], v[(i + 4) % 12],
+                               v[(i + 6) % 12], v[(i + 8) % 12]);
+    acc = acc * 31 + ind_var(a, b, c, d, e, g);
+    acc = acc * 31 + ind_stack(h7, a, b) + ind_stack(h7, c, d);
+    acc = acc * 31 + ind_struct(mk2, mk3, a, b) + ind_struct(mk2, mk3, c, d);
   }
   printf("%ld\n", acc);
+  printf("%ld %ld %ld %ld\n", ind_press(h2, 3, 4, 5, 6), ind_table(1, 9, 2), ind_var(1, 2, 3, 4, 5, 6),
+         ind_struct(mk2, mk3, 7, 8));
+  printf("%ld %ld\n", ind_spill(h3, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12), ind_stack(h7, 4, 9));
   printf("%ld %ld %ld\n", h7(1, 2, 3, 4, 5, 6, 7), sumr((struct R){2.5, 9}, 4), sumq((struct Q3){{1, 2, 3}}, 1));
   pv(1, 2, 3, 4, 5, 6, 7);
   pmix(1.5, 42, -2.25, 7);
