@@ -28,8 +28,10 @@ for opt in -O0 -O2; do
     tr -d '\r' <"$out/$t$opt.out" >"$out/$t$opt.txt"
     if [ $status -ne 0 ]; then
       echo "native_check: $t $opt: exit status $status"; cat "$out/$t$opt.txt"; fail=1
-    elif ! tr -d '\r' <"$here/crt/$t.expected" | diff -u - "$out/$t$opt.txt" >"$out/$t$opt.diff"; then
-      echo "native_check: $t $opt: output differs"; cat "$out/$t$opt.diff"; fail=1
+    elif [ "$(tr -d '\r' <"$here/crt/$t.expected")" != "$(cat "$out/$t$opt.txt")" ]; then
+      # (plain comparison: Windows runners have no diff)
+      echo "native_check: $t $opt: output differs; expected:"
+      tr -d '\r' <"$here/crt/$t.expected"; echo "--- got:"; cat "$out/$t$opt.txt"; fail=1
     else
       echo "native_check: $t $opt ok"
     fi
