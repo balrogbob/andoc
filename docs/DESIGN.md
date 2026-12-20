@@ -684,8 +684,29 @@ is out of range.
   `tests/ir/vec/`; `argregs_check.sh` checks call setup with arguments in
   argument registers (cycles, struct returns, indirect calls, variadic calls)
   against gcc. All run on x86_64 and, under `qemu-aarch64`, on aarch64.
-* `tests/fuzz/` - `run.sh` generates random programs with `gen.py`, compiles
-  them with andoc and a reference compiler, and compares the outputs.
+* `tests/fuzz/` - `run.sh` generates random programs, compiles them with
+  andoc (x86_64 `-O0/-O1/-O2`, aarch64 `-O1/-O2` under `qemu-aarch64`) and a
+  reference compiler at `-O0`, and compares the outputs. Two kinds of program
+  are generated for every seed (`FUZZ_MODE=plain|stress|both`): `gen.py`, many
+  small functions of random expressions and control flow, and `gen_stress.py`,
+  the **register-allocation / frame-layout stress mode**. A stress program has
+  a few functions that keep 20-40 `long`/`int` values live across calls inside
+  loops (most vregs spill) next to local arrays of a few hundred bytes up to
+  tens of KiB (spill slots and array addresses land at large frame offsets,
+  outside the immediate load/store forms). In the loops it does
+  `p[idx] = v` / `v = p[idx]` with pointer, index and value all live (char,
+  short, int, long, float, double elements; pointers re-pointed between
+  arrays), calls with 10-19 arguments, struct-by-value arguments and results,
+  variadic calls, function-pointer calls, and compares of live values against
+  `0x80000000`, `INT64_MIN` and the addresses of globals and statics. It has
+  no undefined behaviour and no unspecified evaluation order (calls are whole
+  right sides, callees are pure, indexes are reduced modulo the array length;
+  checked with `-fsanitize=undefined,address`). Its reference is gcc `-O0`
+  natively for x86_64 and `aarch64-linux-gnu-gcc` under `qemu-aarch64` for
+  aarch64. It exists because the plain programs never produced the pattern of
+  the arm64 bug where a store whose value and index were both spilled at
+  out-of-range frame offsets had its index in x17 overwritten by the load of
+  the value; stress mode fails on that bug within the first few programs.
 * `tests/c/` - C test programs compiled by andoc (`-c`) and linked/run with
   the host toolchain (x86_64 natively; aarch64 under `qemu-aarch64` with
   `aarch64-linux-gnu-gcc` for linking). This tests codegen independently of
