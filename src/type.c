@@ -18,6 +18,8 @@ Type *ty_ushort;
 Type *ty_uint;
 Type *ty_ulong;
 Type *ty_ullong;
+Type *ty_intptr;     // pointer-sized signed/unsigned integers (long long when long is 4 bytes)
+Type *ty_uintptr;
 
 Type *ty_float;
 Type *ty_double;
@@ -48,18 +50,21 @@ void init_types(void) {
   ty_schar = new_type(TY_CHAR, 1, 1);
   ty_short = new_type(TY_SHORT, 2, 2);
   ty_int = new_type(TY_INT, 4, 4);
-  ty_long = new_type(TY_LONG, 8, 8);
+  ty_long = new_type(TY_LONG, target.long_size, target.long_size);
   ty_llong = new_type(TY_LLONG, 8, 8);
 
   ty_uchar = new_unsigned(TY_CHAR, 1);
   ty_ushort = new_unsigned(TY_SHORT, 2);
   ty_uint = new_unsigned(TY_INT, 4);
-  ty_ulong = new_unsigned(TY_LONG, 8);
+  ty_ulong = new_unsigned(TY_LONG, target.long_size);
   ty_ullong = new_unsigned(TY_LLONG, 8);
+
+  ty_intptr = target.long_size == 8 ? ty_long : ty_llong;
+  ty_uintptr = target.long_size == 8 ? ty_ulong : ty_ullong;
 
   ty_float = new_type(TY_FLOAT, 4, 4);
   ty_double = new_type(TY_DOUBLE, 8, 8);
-  ty_ldouble = new_type(TY_LDOUBLE, 16, 16);
+  ty_ldouble = new_type(TY_LDOUBLE, target.long_double_size, target.long_double_size);
   ty_int128 = new_type(TY_INT128, 16, 16);
   ty_uint128 = new_unsigned(TY_INT128, 16);
 }
@@ -164,9 +169,8 @@ static Member *builtin_member(char *name, Type *ty, int offset, int idx) {
 
 // Target-specific __builtin_va_list. See docs/DESIGN.md ("ABI notes").
 Type *va_list_type(void) {
-  // Microsoft x64: va_list is a char * walking the 8-byte argument slots.
   if (target.ms_abi)
-    return pointer_to(ty_char);
+    return pointer_to(ty_char);   // Microsoft x64: va_list is char *
   Type *st = struct_type();
   if (target.arch == ARCH_X86_64) {
     Type *uint_ty = ty_uint;
@@ -288,7 +292,7 @@ bool is_compatible(Type *t1, Type *t2) {
 static Type *int_promote(Type *ty) {
   if (ty->kind == TY_ENUM) {
     if (ty->size > 4)
-      return ty->is_unsigned ? ty_ulong : ty_long;
+      return ty->is_unsigned ? ty_uintptr : ty_intptr;
     return ty->is_unsigned ? ty_uint : ty_int;
   }
   if (!is_integer(ty))
@@ -369,7 +373,7 @@ static Node *new_binop(NodeKind kind, Node *lhs, Node *rhs, Type *ty) {
 }
 
 static Node *new_long_num(Node *from, int64_t val) {
-  Node *n = new_node_like(ND_NUM, from, ty_long);
+  Node *n = new_node_like(ND_NUM, from, ty_intptr);
   n->val = val;
   return n;
 }
@@ -395,11 +399,11 @@ static Node *cast_to(Node *expr, Type *ty) {
 // Pointer arithmetic: scale the integer operand by the element size, so the
 // backends only ever see integer ADD/SUB on 64-bit values.
 static Node *scale_index(Node *idx, Node *from, Type *base) {
-  Node *i = cast_to(idx, ty_long);
+  Node *i = cast_to(idx, ty_intptr);
   Node *sz = elem_size_node(from, base);
   if (sz->kind == ND_NUM && sz->val == 1)
     return i;
-  Node *m = new_binop(ND_MUL, i, sz, ty_long);
+  Node *m = new_binop(ND_MUL, i, sz, ty_intptr);
   m->tok = from->tok;
   return m;
 }
@@ -649,14 +653,14 @@ void add_type(Node *node) {
     }
     if (is_ptr_like(a) && is_ptr_like(b)) {
       // (p - q) / sizeof(*p)
-      Node *diff = new_binop(ND_SUB, cast_to(node->lhs, ty_long),
-                             cast_to(node->rhs, ty_long), ty_long);
+      Node *diff = new_binop(ND_SUB, cast_to(node->lhs, ty_intptr),
+                             cast_to(node->rhs, ty_intptr), ty_intptr);
       diff->tok = node->tok;
       Node *sz = elem_size_node(node, ptr_base(decayed(a)));
       node->kind = ND_DIV;
       node->lhs = diff;
       node->rhs = sz;
-      node->ty = ty_long;
+      node->ty = ty_intptr;
       return;
     }
     error_tok(node->tok, "invalid operands");
