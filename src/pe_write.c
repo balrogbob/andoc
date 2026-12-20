@@ -525,6 +525,38 @@ static void mark_referenced(void) {
 
 static bool has_def(Sym *y) { return y->def || y->common; }
 
+// The startup object (crt0.o) calls main, wmain, WinMain, wWinMain and DllMain
+// from the startup function for each kind of program; only one of those
+// functions exists in any program. A reference to one of them that comes only
+// from crt0.o is therefore treated as weak (the value is 0).
+static bool crt0_weak_ref(Sym *y) {
+  static const char *names[] = {"main", "wmain", "WinMain", "wWinMain", "DllMain", NULL};
+  bool listed = false;
+  for (int i = 0; names[i]; i++)
+    if (!strcmp(y->name, names[i]))
+      listed = true;
+  if (!listed)
+    return false;
+  bool any = false;
+  for (int i = 0; i < nisecs; i++) {
+    ISec *is = isecs[i];
+    if (!is->alive)
+      continue;
+    ObjSection *s = is->sec;
+    for (int k = 0; k < s->nrelocs; k++) {
+      ObjReloc *r = &s->relocs[k];
+      if (!r->sym || r->sym->link_data != y)
+        continue;
+      char *f = is->file ? is->file->name : "";
+      size_t n = strlen(f);
+      if (n < 6 || strcmp(f + n - 6, "crt0.o") || (n > 6 && f[n - 7] != '/'))
+        return false;
+      any = true;
+    }
+  }
+  return any;
+}
+
 // Gives linker-defined and imported symbols their kind; reports undefined
 // references.
 static void resolve_special(void) {
@@ -581,7 +613,7 @@ static void resolve_special(void) {
         im->thunk = true;
       continue;
     }
-    if (y->strong_undef)
+    if (y->strong_undef && !crt0_weak_ref(y))
       error("%s: undefined reference to '%s'", y->ref_file ? y->ref_file->name : "<unknown>", n);
     // weak and unresolved: its value is 0
   }

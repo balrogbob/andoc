@@ -26,7 +26,12 @@ ldw() { "$ANDOC" ld --target=x86_64-windows "$@"; }
 # run EXE: stdout in $RUN_OUT, exit status in $RUN_RC
 # export_names DLL: the export names in table order, one per line
 export_names() { $OBJDUMP -p "$1" | awk '/Ordinal\/Name Pointer/{f=1;next} f&&/^$/{exit} f{print $NF}'; }
-run() { RUN_OUT=$("$WINE" "$@" 2>/dev/null); RUN_RC=$?; }
+# (Wine occasionally runs a process that prints nothing and exits 0 when a
+# previous wineserver is shutting down: such a run is repeated once.)
+run() {
+  RUN_OUT=$("$WINE" "$@" 2>/dev/null); RUN_RC=$?
+  if [ -z "$RUN_OUT" ] && [ "$RUN_RC" = 0 ]; then RUN_OUT=$("$WINE" "$@" 2>/dev/null); RUN_RC=$?; fi
+}
 
 gcc_obj "$HERE/exe1.c" -o exe1.o && gcc_obj "$HERE/ctor_a.c" -o ctor_a.o && gcc_obj "$HERE/ctor_b.c" -o ctor_b.o || exit 1
 
@@ -96,6 +101,13 @@ ldw -o wm.exe winmain.o -L"$DEFS" -lkernel32
 run wm.exe; check "$RUN_OUT/$RUN_RC" "gui entry/2" "WinMain defined: WinMainCRTStartup is the entry"
 ldw -o wm2.exe -e mainCRTStartup winmain.o -L"$DEFS" -lkernel32
 run wm2.exe; check "$RUN_OUT/$RUN_RC" "console entry/1" "-e overrides the entry"
+
+# A startup object that references both main and WinMain: the one the program
+# lacks is not an error (it is referenced only from crt0.o)
+mkdir -p crt; gcc_obj "$HERE/crt0.c" -o crt/crt0.o; gcc_obj "$HERE/prog_main.c" -o prog_main.o
+ldw -o pm.exe crt/crt0.o prog_main.o -L"$DEFS" -lkernel32 -lm -lpthread
+run pm.exe; check "$RUN_RC" 21 "crt0.o: references to main/WinMain from the startup object are weak; -lm is accepted"
+E=$(ldw -o pm2.exe crt/crt0.o prog_main.o -L"$DEFS" -lkernel32 -lnosuchlib 2>&1); has "$E" "cannot find -lnosuchlib" "a missing -l library is an error"
 
 # ---- 3. DLLs: exports, DllMain, rebasing, generated .def ------------------
 gcc_obj -DTAG=1 "$HERE/dll1.c" -o dll1.o; gcc_obj -DTAG=2 "$HERE/dll1.c" -o dll2.o

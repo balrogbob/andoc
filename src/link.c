@@ -517,6 +517,13 @@ static char *find_lib(char *name) {
       if (file_exists(p))
         return p;
     }
+    // The C and math libraries are ucrtbase.dll, and there is no separate
+    // pthread or compiler-support library: such -l options are accepted.
+    static const char *builtin[] = {"m", "c", "pthread", "gcc", "gcc_s", "gcc_eh", "mingw32",
+                                    "mingwex", "moldname", NULL};
+    for (int i = 0; builtin[i]; i++)
+      if (!strcmp(name, builtin[i]))
+        return NULL;
     error("cannot find -l%s", name);
   }
   for (int i = 0; i < opts->lib_paths.len; i++) {
@@ -547,8 +554,11 @@ static char *resolve_script_word(char *word, int depth) {
 
 static void add_input_arg(char *arg, int depth, bool as_needed) {
   if (startswith(arg, "-l")) {
+    char *path = find_lib(arg + 2);
+    if (!path)
+      return;
     cur_from_lib = true;
-    add_file(find_lib(arg + 2), depth, as_needed);
+    add_file(path, depth, as_needed);
     cur_from_lib = false;
     return;
   }
