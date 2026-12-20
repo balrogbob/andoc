@@ -323,7 +323,8 @@ static void setup_include_paths(void) {
   if (!opt_nostdinc) {
     strarray_push(&system_include_paths, path_join(andoc_resource_dir, "include"));
     if (target.os == OS_WINDOWS)
-      strarray_push(&system_include_paths, path_join(andoc_resource_dir, "include/windows"));
+      strarray_push(&system_include_paths,
+                    path_join(andoc_resource_dir, target.posix ? "include/posix" : "include/windows"));
     sysroot_include_dirs(&system_include_paths);
   }
   for (int i = 0; i < opt_idirafter.len; i++)
@@ -637,19 +638,43 @@ static int link_cc_windows(LinkOptions *lo, StringArray *resolved) {
   (void)resolved;
   bool std_start = !opt_nostdlib && !opt_nostartfiles;
   bool std_libs = !opt_nostdlib;
-  if (target.posix && std_libs)
-    drv_error("the POSIX runtime (x86_64-windows-posix) is not built yet; "
-              "use -nostdlib to link without it");
   lo->output = windows_output_name(opt_output ? opt_output : (lo->shared ? "a.dll" : "a.exe"),
                                    lo->shared);
   char *rt_dir = path_join(andoc_resource_dir, format("lib/%s", rt_subdir()));
-  if (std_libs)
+  // The import lists (.def) live in lib/x86_64-windows for both flavours.
+  char *def_dir = path_join(andoc_resource_dir, "lib/x86_64-windows");
+  if (std_libs) {
     strarray_push(&lo->lib_paths, rt_dir);
+    if (target.posix)
+      strarray_push(&lo->lib_paths, def_dir);
+  }
   StringArray inputs = {0};
   lo->no_startfiles = !std_start;
-  for (int i = 0; i < lo->inputs.len; i++)
-    strarray_push(&inputs, lo->inputs.data[i]);
-  if (std_libs) {
+  for (int i = 0; i < lo->inputs.len; i++) {
+    char *in = lo->inputs.data[i];
+    // The POSIX layer is one library: libpthread, libm, libdl, librt and
+    // libc are all in libandoc_posix.a.
+    if (target.posix && (!strcmp(in, "-lpthread") || !strcmp(in, "-lm") || !strcmp(in, "-ldl") ||
+                         !strcmp(in, "-lrt") || !strcmp(in, "-lc")))
+      continue;
+    strarray_push(&inputs, in);
+  }
+  if (std_libs && target.posix) {
+    // libandoc_posix.a holds the C library, the POSIX calls and the startup
+    // (mainCRTStartup); its own _setjmp/longjmp members come from
+    // runtime/windows/setjmp.c. Then the system DLLs it imports from.
+    char *rt = path_join(rt_dir, "libandoc_posix.a");
+    if (!file_exists(rt))
+      drv_error("the POSIX runtime is missing (%s); run 'make rt'", rt);
+    strarray_push(&inputs, rt);
+    if (!opt_nodefaultlibs) {
+      strarray_push(&inputs, "-lucrtbase");
+      strarray_push(&inputs, "-lkernel32");
+      strarray_push(&inputs, "-ladvapi32");
+      if (file_exists(path_join(def_dir, "user32.def")))
+        strarray_push(&inputs, "-luser32");
+    }
+  } else if (std_libs) {
     // The runtime archive holds the startup functions as separate members;
     // the linker pulls the one the entry point needs. andoc_setjmp.def comes
     // before ucrtbase.def so _setjmp/longjmp bind to msvcrt.dll.

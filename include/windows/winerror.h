@@ -40,13 +40,13 @@
 #define ERROR_INVALID_WINDOW_HANDLE 1400L
 #define ERROR_CANNOT_FIND_WND_CLASS 1407L
 
-#define S_OK ((long)0x00000000L)
-#define S_FALSE ((long)0x00000001L)
-#define E_FAIL ((long)0x80004005L)
-#define E_INVALIDARG ((long)0x80070057L)
-#define E_OUTOFMEMORY ((long)0x8007000EL)
-#define E_NOTIMPL ((long)0x80004001L)
+#define S_OK ((int)0x00000000L)
+#define S_FALSE ((int)0x00000001L)
+#define E_FAIL ((int)0x80004005L)
+#define E_INVALIDARG ((int)0x80070057L)
+#define E_OUTOFMEMORY ((int)0x8007000EL)
+#define E_NOTIMPL ((int)0x80004001L)
 
-#define HRESULT_FROM_WIN32(x) ((long)(x) <= 0 ? (long)(x) : (long)(((x) & 0x0000FFFFL) | (7L << 16) | 0x80000000L))
+#define HRESULT_FROM_WIN32(x) ((int)(x) <= 0 ? (int)(x) : (int)(((x) & 0x0000FFFFL) | (7L << 16) | 0x80000000L))
 
 #endif
