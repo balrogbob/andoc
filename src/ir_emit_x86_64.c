@@ -3217,28 +3217,42 @@ static int64_t layout_frame(void) {
   return entry_adj;
 }
 
-// Pushes the callee-saved registers, then the rest of the frame.
+// Pushes the callee-saved registers, then the rest of the frame. On Windows
+// the prologue is exactly what the unwind info (ms_unw) describes: the pushes,
+// one `sub rsp`, then the movups saves of xmm6-xmm15. A frame of 4096 bytes
+// or more first touches each new page from the top, in order (no red zone,
+// guard page below the committed stack), through r11 below rsp without
+// moving it, as __chkstk does; rax counts the pages. r11 and rax are free at
+// entry and the loop changes neither rsp nor a nonvolatile register.
+static WinUnwind ms_unw;
+static size_t fn_start;
+
+static int pro_off(void) { return (int)(code->len - fn_start); }
+
 static void emit_prologue(void) {
-  for (int i = 0; i < nsaved; i++)
+  memset(&ms_unw, 0, sizeof(ms_unw));
+  for (int i = 0; i < nsaved; i++) {
     enc_push(code, saved_regs[i]);
-  if (target.ms_abi && frame_sub >= 4096) {
-    // Touch each new page from the top, in order (no red zone, guard page
-    // below the committed stack): r11 counts the pages. r11 and rax are
-    // free at entry.
-    int top = new_label();
-    enc_mov_imm(code, R11, frame_sub / 4096);
-    bind_label(top);
-    enc_alu_ri(code, ALU_SUB, 8, rm_reg(RSP), 4096);
-    enc_alu_ri(code, ALU_OR, 4, rm_mem(RSP, 0), 0);
-    enc_alu_ri(code, ALU_SUB, 8, rm_reg(R11), 1);
-    emit_jcc_l(CC_NE, top);
-    if (frame_sub % 4096)
-      enc_alu_ri(code, ALU_SUB, 8, rm_reg(RSP), frame_sub % 4096);
-  } else if (frame_sub) {
-    enc_alu_ri(code, ALU_SUB, 8, rm_reg(RSP), frame_sub);
+    win_unwind_op(&ms_unw, WU_PUSH, pro_off(), saved_regs[i], 0);
   }
-  for (int i = 0; i < nsaved_xmm; i++)
+  if (target.ms_abi && frame_sub >= 4096) {
+    int top = new_label();
+    enc_mov_rr(code, 8, R11, RSP);
+    enc_mov_imm(code, RAX, frame_sub / 4096);
+    bind_label(top);
+    enc_alu_ri(code, ALU_SUB, 8, rm_reg(R11), 4096);
+    enc_alu_ri(code, ALU_OR, 4, rm_mem(R11, 0), 0);
+    enc_alu_ri(code, ALU_SUB, 4, rm_reg(RAX), 1);
+    emit_jcc_l(CC_NE, top);
+  }
+  if (frame_sub) {
+    enc_alu_ri(code, ALU_SUB, 8, rm_reg(RSP), frame_sub);
+    win_unwind_op(&ms_unw, WU_ALLOC, pro_off(), 0, (uint32_t)frame_sub);
+  }
+  for (int i = 0; i < nsaved_xmm; i++) {
     enc_sse(code, 0, false, 0x11, saved_xmm[i], rm_mem(RSP, xmm_save_off + 16 * i));   // movups
+    win_unwind_op(&ms_unw, WU_SAVE_XMM, pro_off(), saved_xmm[i], (uint32_t)(xmm_save_off + 16 * i));
+  }
 }
 
 static void set_func_binding(ObjSymbol *sym, Obj *fn) {
@@ -3330,6 +3344,7 @@ bool ir_emit_x86_64(IrFunc *f, ObjFile *out) {
   code = &sec->data;
   buf_align(code, 16);
   size_t start = code->len;
+  fn_start = start;
 
   nlab = nfix = 0;
   for (int i = 0; i < f->nblocks; i++)
@@ -3365,6 +3380,8 @@ bool ir_emit_x86_64(IrFunc *f, ObjFile *out) {
   ObjSymbol *sym = obj_symbol(out, obj_symbol_name(f->fn));
   obj_define(sym, sec, start, code->len - start, ST_FUNC);
   set_func_binding(sym, f->fn);
+  if (target.ms_abi)
+    win_unwind_emit(out, sec, start, code->len, &ms_unw);
   f->fn->stack_size = (int)frame;
   free(rdef);
   free(nuse);

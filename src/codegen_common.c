@@ -174,3 +174,135 @@ void emit_global_data(Obj *prog, ObjFile *out) {
     set_binding(sym, var);
   }
 }
+
+// ---------------------------------------------------------------------------
+// Windows x64 unwind information (target.ms_abi)
+//
+// UNWIND_INFO (in .xdata, 4-byte aligned): version 1 and flags 0 (no handler,
+// not chained), SizeOfProlog, CountOfCodes, FrameRegister | FrameOffset/16 << 4,
+// then the unwind codes in reverse prologue order, padded to an even count.
+// RUNTIME_FUNCTION (in .pdata): begin, end and unwind-info RVAs, each an
+// R_X86_64_32 relocation that the PE linker resolves image-relative.
+// ---------------------------------------------------------------------------
+
+enum {
+  UWOP_PUSH_NONVOL = 0, UWOP_ALLOC_LARGE = 1, UWOP_ALLOC_SMALL = 2, UWOP_SET_FPREG = 3,
+  UWOP_SAVE_NONVOL = 4, UWOP_SAVE_NONVOL_FAR = 5, UWOP_SAVE_XMM128 = 8, UWOP_SAVE_XMM128_FAR = 9,
+};
+
+void win_unwind_op(WinUnwind *u, int op, int end, int reg, uint32_t val) {
+  if (u->nops == (int)(sizeof(u->ops) / sizeof(u->ops[0])))
+    error("internal error: too many unwind operations");
+  u->ops[u->nops++] = (WinUnwOp){op, end, reg, val};
+}
+
+// Section symbols used as relocation targets: one per section of the
+// current object (a section's own symbol, so a weak or interposed function
+// symbol never redirects its unwind entry).
+static ObjFile *uw_obj;
+static ObjSection **uw_secs;
+static ObjSymbol **uw_syms;
+static int uw_n, uw_cap;
+
+static ObjSymbol *uw_sec_sym(ObjFile *o, ObjSection *sec) {
+  if (o != uw_obj) {
+    uw_obj = o;
+    uw_n = 0;
+  }
+  for (int i = 0; i < uw_n; i++)
+    if (uw_secs[i] == sec)
+      return uw_syms[i];
+  if (uw_n == uw_cap) {
+    uw_cap = uw_cap ? uw_cap * 2 : 8;
+    uw_secs = realloc(uw_secs, sizeof(*uw_secs) * uw_cap);
+    uw_syms = realloc(uw_syms, sizeof(*uw_syms) * uw_cap);
+  }
+  ObjSymbol *s = obj_local_symbol(o, sec->name, sec, 0);
+  s->type = ST_SECTION;
+  uw_secs[uw_n] = sec;
+  uw_syms[uw_n++] = s;
+  return s;
+}
+
+static void uw_slot(uint16_t *codes, int *n, int off, int op, int info) {
+  codes[(*n)++] = (uint16_t)((off & 0xFF) | (op << 8) | (info << 12));
+}
+
+void win_unwind_emit(ObjFile *o, ObjSection *text, uint64_t begin, uint64_t end, WinUnwind *u) {
+  if (u->nops == 0)
+    return;   // leaf: rsp and the nonvolatile registers stay untouched
+  uint16_t codes[3 * 40];
+  int n = 0;
+  int prolog = u->ops[u->nops - 1].end;
+  if (prolog > 255)
+    error("internal error: prologue of %d bytes is too long for unwind info", prolog);
+  for (int i = u->nops - 1; i >= 0; i--) {
+    WinUnwOp *op = &u->ops[i];
+    if (i > 0 && op->end < u->ops[i - 1].end)
+      error("internal error: unwind operations out of order");
+    switch (op->op) {
+    case WU_PUSH:
+      uw_slot(codes, &n, op->end, UWOP_PUSH_NONVOL, op->reg);
+      break;
+    case WU_ALLOC:
+      if (op->val == 0 || op->val % 8)
+        error("internal error: unwind allocation of %u bytes", op->val);
+      if (op->val <= 128) {
+        uw_slot(codes, &n, op->end, UWOP_ALLOC_SMALL, (int)(op->val / 8 - 1));
+      } else if (op->val <= 512 * 1024 - 8) {
+        uw_slot(codes, &n, op->end, UWOP_ALLOC_LARGE, 0);
+        codes[n++] = (uint16_t)(op->val / 8);
+      } else {
+        uw_slot(codes, &n, op->end, UWOP_ALLOC_LARGE, 1);
+        codes[n++] = (uint16_t)(op->val & 0xFFFF);
+        codes[n++] = (uint16_t)(op->val >> 16);
+      }
+      break;
+    case WU_SET_FPREG:
+      uw_slot(codes, &n, op->end, UWOP_SET_FPREG, 0);
+      break;
+    case WU_SAVE:
+    case WU_SAVE_XMM: {
+      bool x = op->op == WU_SAVE_XMM;
+      uint32_t scale = x ? 16 : 8;
+      if (op->val % scale)
+        error("internal error: misaligned unwind save offset %u", op->val);
+      if (op->val / scale <= 0xFFFF) {
+        uw_slot(codes, &n, op->end, x ? UWOP_SAVE_XMM128 : UWOP_SAVE_NONVOL, op->reg);
+        codes[n++] = (uint16_t)(op->val / scale);
+      } else {
+        uw_slot(codes, &n, op->end, x ? UWOP_SAVE_XMM128_FAR : UWOP_SAVE_NONVOL_FAR, op->reg);
+        codes[n++] = (uint16_t)(op->val & 0xFFFF);
+        codes[n++] = (uint16_t)(op->val >> 16);
+      }
+      break;
+    }
+    }
+  }
+  if (u->frame_reg && (u->frame_off % 16 || u->frame_off < 0 || u->frame_off > 240))
+    error("internal error: frame register offset %d", u->frame_off);
+
+  ObjSection *xdata = obj_section(o, ".xdata", SEC_PROGBITS, SECF_ALLOC, 4);
+  ObjSection *pdata = obj_section(o, ".pdata", SEC_PROGBITS, SECF_ALLOC, 4);
+  ByteBuf *x = &xdata->data;
+  buf_align(x, 4);
+  size_t info = x->len;
+  buf_u8(x, 1);                       // version 1, no flags
+  buf_u8(x, (uint8_t)prolog);
+  buf_u8(x, (uint8_t)n);
+  buf_u8(x, (uint8_t)(u->frame_reg ? (u->frame_reg | (u->frame_off / 16) << 4) : 0));
+  for (int i = 0; i < n; i++)
+    buf_u16(x, codes[i]);
+  if (n % 2)
+    buf_u16(x, 0);
+
+  ByteBuf *p = &pdata->data;
+  size_t at = p->len;
+  buf_u32(p, 0);
+  buf_u32(p, 0);
+  buf_u32(p, 0);
+  ObjSymbol *ts = uw_sec_sym(o, text);
+  obj_reloc(pdata, at, R_X86_64_32, ts, (int64_t)begin);
+  obj_reloc(pdata, at + 4, R_X86_64_32, ts, (int64_t)end);
+  obj_reloc(pdata, at + 8, R_X86_64_32, uw_sec_sym(o, xdata), (int64_t)info);
+}

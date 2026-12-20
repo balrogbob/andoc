@@ -176,7 +176,7 @@ static void enc_push(ByteBuf *b, int reg) {
   buf_u8(b, (uint8_t)(0x50 + (reg & 7)));
 }
 
-static __attribute__((unused)) void enc_pop(ByteBuf *b, int reg) {
+static void enc_pop(ByteBuf *b, int reg) {
   if (reg >= 8)
     buf_u8(b, 0x41);
   buf_u8(b, (uint8_t)(0x58 + (reg & 7)));
@@ -468,7 +468,10 @@ static void live_vla_push(int64_t off);
 static int64_t scratch_off;   // 16-byte scratch slot (struct returns, constants)
 static int64_t hidden_ret_off;// saved hidden result pointer (MEMORY returns)
 static int64_t va_save_off;   // register save area of variadic functions
-static int64_t ms_save_off;   // MS ABI: saved rdi, rsi
+// MS ABI: rdi, rsi and rbp are pushed in that order and rbp points at the
+// saved rbp, so the return address is at rbp+24 and parameter slot s (home
+// area or stack argument) at rbp+32+8s.
+#define MS_PARAM_BASE 32
 static int va_gp_named, va_fp_named;   // registers used by named parameters
 static int64_t va_stack_named;         // stack bytes used by named parameters
 
@@ -2797,7 +2800,8 @@ static void gen_builtin(Node *n) {
     enc_mov_rr(code, 8, RAX, RBP);
     return;
   case BI_RETURN_ADDRESS:
-    enc_load(code, 8, RAX, rm_mem(RBP, 8));
+    // MS ABI: rdi and rsi are pushed before rbp (see emit_prologue_ms).
+    enc_load(code, 8, RAX, rm_mem(RBP, target.ms_abi ? MS_PARAM_BASE - 8 : 8));
     return;
   case BI_ADD_OVERFLOW:
   case BI_SUB_OVERFLOW:
@@ -2934,7 +2938,7 @@ static void gen_va_start(Node *n) {
   gen_expr(n->lhs);
   if (target.ms_abi) {
     // va_list is a char * to the slot after the named parameters' slots.
-    enc_lea(code, RCX, rm_mem(RBP, 16 + 8 * (int64_t)va_gp_named));
+    enc_lea(code, RCX, rm_mem(RBP, MS_PARAM_BASE + 8 * (int64_t)va_gp_named));
     enc_store(code, 8, rm_mem(RAX, 0), RCX);
     return;
   }
@@ -3480,56 +3484,79 @@ static void set_func_binding(ObjSymbol *sym, Obj *fn) {
 
 // A frame of 4096 bytes or more (MS ABI) touches each page from the top, in
 // order, so that the guard page below the committed stack is hit first. The
-// prologue's `sub rsp, imm32` (7 bytes at frame_imm - 3) becomes a jump to a
-// stub at the end of the function that moves rsp down a page at a time,
-// touching each page, and jumps back. rax and r11 are free at entry.
-static void ms_probe_stub(size_t frame_imm, int64_t frame) {
-  size_t sub_at = frame_imm - 3;
+// prologue reserves a 5-byte nop (at probe_at) before its `sub rsp, imm32`;
+// for a large frame it becomes a jump to a stub at the end of the function
+// that touches the pages below rsp through r11, without moving rsp (as
+// __chkstk does), and jumps back to the sub. The unwind info then still
+// describes the prologue exactly: rsp changes only in the single sub. rax
+// and r11 are free at that point.
+static void ms_probe_stub(size_t probe_at, int64_t alloc) {
   size_t stub = code->len;
-  int64_t pages = frame / 4096, rest = frame % 4096;
-  enc_mov_imm(code, RAX, pages);
+  enc_mov_rr(code, 8, R11, RSP);
+  enc_mov_imm(code, RAX, alloc / 4096);
   size_t loop = code->len;
-  enc_alu_ri(code, ALU_SUB, 8, rm_reg(RSP), 4096);
-  enc_alu_ri(code, ALU_OR, 4, rm_mem(RSP, 0), 0);
-  enc_alu_ri(code, ALU_SUB, 8, rm_reg(RAX), 1);
+  enc_alu_ri(code, ALU_SUB, 8, rm_reg(R11), 4096);
+  enc_alu_ri(code, ALU_OR, 4, rm_mem(R11, 0), 0);
+  enc_alu_ri(code, ALU_SUB, 4, rm_reg(RAX), 1);
   size_t at = enc_jcc(code, CC_NE);
   buf_patch_u32(code, at, (uint32_t)(int32_t)((int64_t)loop - (int64_t)(at + 4)));
-  if (rest)
-    enc_alu_ri(code, ALU_SUB, 8, rm_reg(RSP), rest);
   at = enc_jmp(code);
-  buf_patch_u32(code, at, (uint32_t)(int32_t)((int64_t)(sub_at + 7) - (int64_t)(at + 4)));
-  // jmp stub; nop; nop in place of the sub.
-  code->data[sub_at] = 0xE9;
-  buf_patch_u32(code, sub_at + 1, (uint32_t)(int32_t)((int64_t)stub - (int64_t)(sub_at + 5)));
-  code->data[sub_at + 5] = 0x90;
-  code->data[sub_at + 6] = 0x90;
+  buf_patch_u32(code, at, (uint32_t)(int32_t)((int64_t)(probe_at + 5) - (int64_t)(at + 4)));
+  code->data[probe_at] = 0xE9;
+  buf_patch_u32(code, probe_at + 1, (uint32_t)(int32_t)((int64_t)stub - (int64_t)(probe_at + 5)));
 }
 
-// MS ABI prologue: the register parameters go to their home slots first
-// (floating ones from xmm, so each slot holds its parameter's value); rdi and
-// rsi, callee-saved on Windows and used as scratch here, are saved; then
-// by-pointer parameters are copied into their locals.
+// MS ABI prologue, in the shape the Windows unwind info describes (see
+// win_unwind_emit): the register parameters go to their home slots first,
+// addressed from rsp (floating ones from xmm, so each slot holds its
+// parameter's value; these stores do not move rsp, so they may precede the
+// described part); then
+//   push rdi; push rsi; push rbp       (rdi and rsi: callee-saved on Windows,
+//                                       scratch here)
+//   mov rbp, rsp                       (UWOP_SET_FPREG, frame offset 0)
+//   nop5                               (jmp to the page probe, ms_probe_stub)
+//   sub rsp, imm32                     (the frame)
+// The frame offset is 0 so that the establisher frame Windows computes is
+// rbp, the value of __builtin_frame_address(0): msvcrt's _setjmp(buf, frame)
+// and longjmp unwind to exactly that frame. By-pointer parameters are copied
+// into their locals after the prologue.
+static WinUnwind ms_unw;
+static size_t ms_fn_start, ms_probe_at;
+
 static void emit_prologue_ms(Obj *fn, ArgPlace *pp, int np, bool ret_mem, size_t *frame_imm) {
-  enc_push(code, RBP);
-  enc_mov_rr(code, 8, RBP, RSP);
   int nreg = ret_mem ? 1 : 0;
   for (int i = 0; i < np; i++)
     if (pp[i].in_regs)
       nreg++;
   if (fn->is_variadic_def)
     nreg = 4;
+  // At entry, slot s is at rsp+8+8s (rbp+32+8s once the three pushes are done).
   for (int s = 0; s < nreg && s < 4; s++)
-    enc_store(code, 8, rm_mem(RBP, 16 + 8 * s), ms_gp_regs[s]);
+    enc_store(code, 8, rm_mem(RSP, 8 + 8 * s), ms_gp_regs[s]);
   for (int i = 0; i < np; i++)
     if (pp[i].in_regs && !pp[i].addr_only && is_fp(pp[i].ty))
-      enc_sse(code, PFX_F2, false, 0x11, (int)(pp[i].stack_off - 16) / 8, rm_mem(RBP, pp[i].stack_off));
+      enc_sse(code, PFX_F2, false, 0x11, (int)(pp[i].stack_off - MS_PARAM_BASE) / 8,
+              rm_mem(RSP, pp[i].stack_off - MS_PARAM_BASE + 8));
+  memset(&ms_unw, 0, sizeof(ms_unw));
+  static const int pushed[3] = {RDI, RSI, RBP};
+  for (int i = 0; i < 3; i++) {
+    enc_push(code, pushed[i]);
+    win_unwind_op(&ms_unw, WU_PUSH, (int)(code->len - ms_fn_start), pushed[i], 0);
+  }
+  enc_mov_rr(code, 8, RBP, RSP);
+  ms_unw.frame_reg = RBP;
+  ms_unw.frame_off = 0;
+  win_unwind_op(&ms_unw, WU_SET_FPREG, (int)(code->len - ms_fn_start), RBP, 0);
+  ms_probe_at = code->len;
+  static const uint8_t nop5[5] = {0x0F, 0x1F, 0x44, 0x00, 0x00};
+  for (int i = 0; i < 5; i++)
+    buf_u8(code, nop5[i]);
   buf_u8(code, 0x48);          // sub rsp, imm32 (patched with the frame size)
   buf_u8(code, 0x81);
   buf_u8(code, 0xEC);
   *frame_imm = code->len;
   buf_u32(code, 0);
-  enc_store(code, 8, rm_mem(RBP, ms_save_off), RDI);
-  enc_store(code, 8, rm_mem(RBP, ms_save_off + 8), RSI);
+  win_unwind_op(&ms_unw, WU_ALLOC, (int)(code->len - ms_fn_start), 0, 0);   // size set in gen_function
 
   for (int i = 0; i < nover_aligned; i++) {
     OverAligned *o = &over_aligned[i];
@@ -3634,6 +3661,7 @@ static void gen_function(Obj *fn) {
   code = &text_sec->data;
   buf_align(code, 16);
   size_t start = code->len;
+  ms_fn_start = start;
   ret_label = new_label();
 
   // Parameter places (stack-passed ones get positive frame offsets).
@@ -3645,15 +3673,15 @@ static void gen_function(Obj *fn) {
   int64_t stack_used = 0;
   int i = 0;
   if (target.ms_abi) {
-    // Parameter slot s is at rbp+16+8s: the home area (where the prologue
-    // stores the register parameters) or the caller's stack arguments. A
-    // by-value parameter lives in its slot; a by-pointer one is copied to a
-    // local (addr_only, stack_off is the slot holding the pointer).
+    // Parameter slot s is at rbp+32+8s (MS_PARAM_BASE): the home area (where
+    // the prologue stores the register parameters) or the caller's stack
+    // arguments. A by-value parameter lives in its slot; a by-pointer one is
+    // copied to a local (addr_only, stack_off is the slot holding the pointer).
     int s = gp;
     for (Obj *p = fn->params; p; p = p->next, i++, s++) {
       pp[i].ty = p->ty;
       pp[i].in_regs = s < 4;
-      pp[i].stack_off = 16 + 8 * (int64_t)s;
+      pp[i].stack_off = MS_PARAM_BASE + 8 * (int64_t)s;
       pp[i].addr_only = !ms_by_value(p->ty);
       if (!pp[i].addr_only)
         p->offset = (int)pp[i].stack_off;
@@ -3675,9 +3703,8 @@ static void gen_function(Obj *fn) {
   nextra = 0;
   scan_expr(fn->body);
   if (target.ms_abi) {
-    ms_save_off = alloc_frame(16, 8);   // rdi and rsi (callee-saved)
     if (ret_mem)
-      hidden_ret_off = 16;              // the home slot of rcx
+      hidden_ret_off = MS_PARAM_BASE;   // the home slot of rcx
   } else {
     if (fn->is_variadic_def)
       va_save_off = alloc_frame(176, 16);
@@ -3709,24 +3736,34 @@ static void gen_function(Obj *fn) {
     enc_mov_imm(code, RAX, 0);
   define_label(ret_label);
   if (target.ms_abi) {
-    enc_load(code, 8, RDI, rm_mem(RBP, ms_save_off));
-    enc_load(code, 8, RSI, rm_mem(RBP, ms_save_off + 8));
+    // The canonical x64 epilogue: lea rsp, [rbp+0]; pops; ret (`leave` and
+    // `mov rsp, rbp` are not forms the unwinder recognises).
+    enc_lea(code, RSP, rm_mem(RBP, 0));
+    enc_pop(code, RBP);
+    enc_pop(code, RSI);
+    enc_pop(code, RDI);
+  } else {
+    enc_leave(code);
   }
-  enc_leave(code);
   enc_ret(code);
   if (uses_dynamic_stack())
     emit_label_stubs();
 
   int64_t frame = align_to((uint64_t)(locals_size + 16 * (int64_t)max_depth), 16);
   buf_patch_u32(code, frame_imm, (uint32_t)frame);
-  if (target.ms_abi && frame >= 4096)
-    ms_probe_stub(frame_imm, frame);
+  if (target.ms_abi) {
+    ms_unw.ops[ms_unw.nops - 1].val = (uint32_t)frame;   // the sub (>= 16: the scratch slot)
+    if (frame >= 4096)
+      ms_probe_stub(ms_probe_at, frame);
+  }
   fn->stack_size = (int)frame;
   resolve_fixups();
 
   ObjSymbol *sym = obj_symbol(out_obj, obj_symbol_name(fn));
   obj_define(sym, text_sec, start, code->len - start, ST_FUNC);
   set_func_binding(sym, fn);
+  if (target.ms_abi)
+    win_unwind_emit(out_obj, text_sec, start, code->len, &ms_unw);
 }
 
 void codegen_x86_64(Obj *prog, ObjFile *out) {

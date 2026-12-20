@@ -6,6 +6,7 @@
 //
 //   .text    code (and the import thunks)
 //   .rdata   read-only data, then .preinit_array/.init_array/.fini_array
+//   .pdata   RUNTIME_FUNCTION table (exception directory), sorted by address
 //   .data    initialised writable data
 //   .bss     uninitialised data (virtual size only)
 //   .idata   import directory, lookup tables and the IAT (read/write)
@@ -310,7 +311,7 @@ static void list_push(ISecList *l, ISec *is) {
   l->v[l->n++] = is;
 }
 
-static ISecList L_text, L_ro, L_preinit, L_init, L_fini, L_data, L_bss;
+static ISecList L_text, L_ro, L_preinit, L_init, L_fini, L_data, L_bss, L_pdata;
 
 static void classify(void) {
   for (int i = 0; i < nisecs; i++) {
@@ -333,6 +334,9 @@ static void classify(void) {
       list_push(&L_fini, is);
     else if (name_is(s->name, ".preinit_array"))
       list_push(&L_preinit, is);
+    else if (name_is(s->name, ".pdata") && !(s->flags & (SECF_EXEC | SECF_WRITE)) &&
+             s->kind == SEC_PROGBITS)
+      list_push(&L_pdata, is);
     else if (s->flags & SECF_EXEC)
       list_push(&L_text, is);
     else if (s->kind == SEC_NOBITS)
@@ -466,7 +470,7 @@ typedef struct {
   uint8_t *data;   // rawsize bytes (NULL for .bss)
 } PSec;
 
-static PSec psecs[8];
+static PSec psecs[10];
 static int npsecs;
 
 static PSec *new_psec(char *name, uint32_t chars) {
@@ -477,7 +481,7 @@ static PSec *new_psec(char *name, uint32_t chars) {
 }
 
 static uint64_t image_base;
-static OSec *os_text, *os_rdata, *os_data, *os_bss;
+static OSec *os_text, *os_rdata, *os_data, *os_bss, *os_pdata;
 static uint64_t text_end, rdata_ro_end, preinit_s, preinit_e, init_s, init_e, fini_s, fini_e;
 static uint64_t data_end_off, bss_size;
 
@@ -682,6 +686,20 @@ static const char *reloc_name(int t) {
   return NULL;
 }
 
+// Sections whose R_X86_64_32 relocations are image-relative
+// (IMAGE_REL_AMD64_ADDR32NB): the Windows unwind tables that the compiler
+// emits as ELF (see win_unwind_emit and docs/DESIGN.md).
+static bool is_unwind_sec(ObjSection *s) {
+  return name_is(s->name, ".pdata") || name_is(s->name, ".xdata");
+}
+
+static int cmp_pdata(const void *a, const void *b) {
+  const uint8_t *x = a, *y = b;
+  uint32_t u = x[0] | x[1] << 8 | x[2] << 16 | (uint32_t)x[3] << 24;
+  uint32_t v = y[0] | y[1] << 8 | y[2] << 16 | (uint32_t)y[3] << 24;
+  return u < v ? -1 : u > v;
+}
+
 static void apply_relocs(ISec *is, uint8_t *img, uint64_t file_of_sec) {
   ObjSection *s = is->sec;
   char *file = is->file ? is->file->name : "<linker>";
@@ -718,6 +736,22 @@ static void apply_relocs(ISec *is, uint8_t *img, uint64_t file_of_sec) {
       wr64(loc, S + A - P);
       break;
     case R_X86_64_32:
+      if (is_unwind_sec(s)) {
+        // .pdata/.xdata: R_X86_64_32 means IMAGE_REL_AMD64_ADDR32NB, an
+        // image-relative address (RVA); no base relocation. A reference to
+        // a discarded section writes 0 (pe_link drops such .pdata entries).
+        ISec *ts = y->def && y->def->sec ? y->def->sec->link_data : NULL;
+        if (!y->def || y->def->is_abs || !ts || !ts->out || !ts->alive) {
+          wr32(loc, 0);
+          break;
+        }
+        uint64_t rva = S + A - image_base;
+        if (rva > 0xffffffffu)
+          error("%s: image-relative relocation against '%s' is out of range", file, y->name);
+        wr32(loc, (uint32_t)rva);
+        break;
+      }
+      // fallthrough
     case R_X86_64_32S: {
       int64_t val = (int64_t)(S + A);
       bool ok = r->type == R_X86_64_32 ? (uint64_t)val <= 0xffffffffu : val == (int32_t)val;
@@ -918,6 +952,10 @@ int pe_link(LinkOptions *o) {
   fini_e = ro;
   uint64_t rdata_sz = ro ? ro : 8;   // never empty: __init_array_start etc. point into it
 
+  // .pdata: RUNTIME_FUNCTION entries (12 bytes, 4-byte aligned).
+  os_pdata = zalloc(sizeof(OSec));
+  uint64_t pdata_sz = place(&L_pdata, os_pdata, 0);
+
   os_data = zalloc(sizeof(OSec));
   uint64_t data_sz = place(&L_data, os_data, 0);
   data_end_off = data_sz;
@@ -957,11 +995,13 @@ int pe_link(LinkOptions *o) {
 
   // Section table
   PSec *s_text = NULL, *s_rdata = NULL, *s_data = NULL, *s_bss = NULL, *s_idata = NULL,
-       *s_edata = NULL, *s_reloc;
+       *s_edata = NULL, *s_reloc, *s_pdata = NULL;
   if (text_sz)
     s_text = new_psec(".text", IMAGE_SCN_CNT_CODE | IMAGE_SCN_MEM_EXECUTE | IMAGE_SCN_MEM_READ);
   if (rdata_sz)
     s_rdata = new_psec(".rdata", IMAGE_SCN_CNT_INIT | IMAGE_SCN_MEM_READ);
+  if (pdata_sz)
+    s_pdata = new_psec(".pdata", IMAGE_SCN_CNT_INIT | IMAGE_SCN_MEM_READ);
   if (data_sz)
     s_data = new_psec(".data", IMAGE_SCN_CNT_INIT | IMAGE_SCN_MEM_READ | IMAGE_SCN_MEM_WRITE);
   if (bss_size)
@@ -975,7 +1015,8 @@ int pe_link(LinkOptions *o) {
   uint64_t hdr_size = align_to(PE_DOS_SIZE + 4 + 20 + PE_OPT_SIZE + 40 * npsecs, PE_FILE_ALIGN);
   uint32_t rva = PE_SEC_ALIGN, raw = (uint32_t)hdr_size;
   struct { PSec *s; uint64_t size; bool nobits; } lay[] = {
-      {s_text, text_sz, false}, {s_rdata, rdata_sz, false}, {s_data, data_sz, false},
+      {s_text, text_sz, false}, {s_rdata, rdata_sz, false}, {s_pdata, pdata_sz, false},
+      {s_data, data_sz, false},
       {s_bss, bss_size, true},  {s_idata, idata_sz, false}, {s_edata, edata_sz, false},
   };
   for (unsigned i = 0; i < sizeof(lay) / sizeof(lay[0]); i++) {
@@ -1000,6 +1041,7 @@ int pe_link(LinkOptions *o) {
   }
   if (s_rdata) { os_rdata->addr = image_base + s_rdata->rva; os_rdata->off = s_rdata->rawoff; os_rdata->size = rdata_sz; }
   if (s_data) { os_data->addr = image_base + s_data->rva; os_data->off = s_data->rawoff; }
+  if (s_pdata) { os_pdata->addr = image_base + s_pdata->rva; os_pdata->off = s_pdata->rawoff; }
   if (s_bss) os_bss->addr = image_base + s_bss->rva;
 
   // Import symbol addresses
@@ -1027,8 +1069,9 @@ int pe_link(LinkOptions *o) {
       {os_text, s_text, {&L_text}},
       {os_rdata, s_rdata, {&L_ro, &L_preinit, &L_init, &L_fini}},
       {os_data, s_data, {&L_data}},
+      {os_pdata, s_pdata, {&L_pdata}},
   };
-  for (unsigned g = 0; g < 3; g++) {
+  for (unsigned g = 0; g < 4; g++) {
     if (!groups[g].ps)
       continue;
     for (int li = 0; li < 5 && groups[g].lists[li]; li++) {
@@ -1061,7 +1104,7 @@ int pe_link(LinkOptions *o) {
     s_text->data[t] = 0xcc;
 
   // Relocations
-  for (unsigned g = 0; g < 3; g++) {
+  for (unsigned g = 0; g < 4; g++) {
     if (!groups[g].ps)
       continue;
     for (int li = 0; li < 5 && groups[g].lists[li]; li++) {
@@ -1072,6 +1115,42 @@ int pe_link(LinkOptions *o) {
         apply_relocs(is, groups[g].ps->data, 0);
       }
     }
+  }
+
+  // ---- .pdata ----
+  // Entries of discarded functions (begin and end 0) are dropped; the rest
+  // are sorted by begin RVA, as the exception directory requires, and must
+  // not overlap.
+  uint32_t pdata_used = 0;
+  if (s_pdata) {
+    uint8_t *b = s_pdata->data;
+    uint64_t n = 0;
+    for (int i = 0; i < L_pdata.n; i++) {
+      ISec *is = L_pdata.v[i];
+      uint64_t sz = obj_sec_size(is->sec);
+      if (sz % 12 || is->off % 4)
+        error("%s: section .pdata is not a table of 12-byte entries",
+              is->file ? is->file->name : "<linker>");
+      for (uint64_t k = 0; k < sz; k += 12) {
+        uint8_t *e = b + is->off + k;
+        uint32_t beg = e[0] | e[1] << 8 | e[2] << 16 | (uint32_t)e[3] << 24;
+        uint32_t end = e[4] | e[5] << 8 | e[6] << 16 | (uint32_t)e[7] << 24;
+        if (!beg && !end)
+          continue;
+        memmove(b + 12 * n, e, 12);
+        n++;
+      }
+    }
+    qsort(b, n, 12, cmp_pdata);
+    for (uint64_t k = 1; k < n; k++) {
+      uint8_t *e = b + 12 * (k - 1);
+      uint32_t end = e[4] | e[5] << 8 | e[6] << 16 | (uint32_t)e[7] << 24;
+      uint32_t beg = e[12] | e[13] << 8 | e[14] << 16 | (uint32_t)e[15] << 24;
+      if (end > beg)
+        error("overlapping .pdata entries at RVA 0x%x", beg);
+    }
+    memset(b + 12 * n, 0, s_pdata->rawsize - 12 * n);
+    pdata_used = (uint32_t)(12 * n);
   }
 
   // ---- .idata ----
@@ -1253,6 +1332,10 @@ int pe_link(LinkOptions *o) {
     wr32(dd + 12, (uint32_t)idata_ilt);
     wr32(dd + 12 * 8, s_idata->rva + (uint32_t)idata_iat);
     wr32(dd + 12 * 8 + 4, (uint32_t)nslots * 8);
+  }
+  if (s_pdata && pdata_used) {   // IMAGE_DIRECTORY_ENTRY_EXCEPTION
+    wr32(dd + 3 * 8, s_pdata->rva);
+    wr32(dd + 3 * 8 + 4, pdata_used);
   }
   wr32(dd + 5 * 8, s_reloc->rva);
   wr32(dd + 5 * 8 + 4, s_reloc->vsize);

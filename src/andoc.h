@@ -824,6 +824,28 @@ char *obj_symbol_name(Obj *var);              // asm_name or name
 void emit_global_data(Obj *prog, ObjFile *out); // .data/.bss/.rodata/.tdata + data relocs
 int data_reloc_type(void);                     // R_X86_64_64 or R_AARCH64_ABS64
 
+// Windows x64 unwind information (target.ms_abi; codegen_common.c). A back end
+// records the prologue's operations in order, each with the offset just past
+// its instruction, then win_unwind_emit writes the UNWIND_INFO to .xdata and
+// a RUNTIME_FUNCTION to .pdata. Those image-relative fields are R_X86_64_32
+// relocations, which the PE linker treats as IMAGE_REL_AMD64_ADDR32NB in
+// .pdata and .xdata (see docs/DESIGN.md).
+enum { WU_PUSH, WU_ALLOC, WU_SET_FPREG, WU_SAVE, WU_SAVE_XMM };
+typedef struct {
+  int op;            // WU_*
+  int end;           // offset from the function start just past the instruction
+  int reg;           // pushed/saved register (x86 number), xmm number for WU_SAVE_XMM
+  uint32_t val;      // WU_ALLOC: bytes; WU_SAVE*: offset from the frame base
+} WinUnwOp;
+typedef struct {
+  WinUnwOp ops[40];
+  int nops;
+  int frame_reg;     // 0 = none, else the frame register (WU_SET_FPREG)
+  int frame_off;     // frame register = rsp + frame_off at WU_SET_FPREG (multiple of 16, <= 240)
+} WinUnwind;
+void win_unwind_op(WinUnwind *u, int op, int end, int reg, uint32_t val);
+void win_unwind_emit(ObjFile *o, ObjSection *text, uint64_t begin, uint64_t end, WinUnwind *u);
+
 //
 // elf_write.c / elf_read.c
 //

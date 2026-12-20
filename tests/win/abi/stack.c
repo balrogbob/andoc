@@ -3,10 +3,11 @@
 // only grown by touching it), so a big frame that writes its lowest address
 // first crashes without probes. Also alloca and VLAs of every size, and deep
 // recursion with mid-size frames. Wine commits stack pages without the
-// probes, so their presence is checked in the disassembly.
-// expect-asm: frame8k orl +\$0x0,\(%rsp\)
-// expect-asm: frame100k orl +\$0x0,\(%rsp\)
-// expect-asm: frame600k orl +\$0x0,\(%rsp\)
+// probes, so their presence is checked in the disassembly (fixed frames probe
+// below rsp through r11 before one `sub rsp`, which the unwind info describes).
+// expect-asm: frame8k orl +\$0x0,\(%r11\)
+// expect-asm: frame100k orl +\$0x0,\(%r11\)
+// expect-asm: frame600k orl +\$0x0,\(%r11\)
 // expect-asm: vla orl +\$0x0,\(%rsp\)
 // expect-asm: with_alloca orl +\$0x0,\(%rsp\)
 #include "common.h"

@@ -1,7 +1,10 @@
 #!/bin/sh
 # Builds the C runtime test programs (tests/win/crt) entirely with andoc for
 # x86_64-windows, at -O0 and -O2, runs them and compares their output with the
-# .expected files. On Windows the programs run directly; elsewhere under Wine
+# .expected files, and tests/win/unwind/walk.c (stack walks with
+# RtlVirtualUnwind/RtlCaptureStackBackTrace through the unwind tables andoc
+# emits, and msvcrt's _setjmp(buf, frame)/longjmp, which unwinds through
+# them). On Windows the programs run directly; elsewhere under Wine
 # (tests/win/wine.sh). Prints "native_check: OK" on success.
 #
 # Environment: ANDOC (default <repo>/andoc), RUN (command prefix to run an
@@ -43,6 +46,20 @@ for opt in -O0 -O2; do
       echo "native_check: $t $opt ok"
     fi
   done
+done
+for opt in -O0 -O2; do
+  exe="$out/walk$opt.exe"
+  if ! "$andoc" --target=x86_64-windows $opt "$here/unwind/walk.c" -o "$exe" 2>"$out/walk$opt.build"; then
+    echo "native_check: walk $opt: build failed"; cat "$out/walk$opt.build"; fail=1; continue
+  fi
+  $run "$exe" >"$out/walk$opt.out" 2>&1
+  status=$?
+  if [ $status -ne 0 ] || [ "$(tr -d '\r' <"$out/walk$opt.out" | tail -1)" != "walk: OK" ]; then
+    echo "native_check: walk $opt: exit status $status; output:"; tr -d '\r' <"$out/walk$opt.out"
+    fail=1
+  else
+    echo "native_check: walk $opt ok"
+  fi
 done
 [ $fail -eq 0 ] && echo "native_check: OK"
 exit $fail

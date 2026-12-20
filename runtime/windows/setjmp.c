@@ -1,11 +1,14 @@
 /* setjmp.c - andoc's own _setjmp and longjmp for x86_64 Windows.
  *
- * msvcrt's longjmp unwinds the stack through the function tables (.pdata),
- * which andoc does not emit yet; real x64 Windows skips that when setjmp was
- * given a null frame, but x64 emulation on Windows on Arm does not, and the
- * program dies with STATUS_BAD_FUNCTION_TABLE. These versions just save and
- * restore the Microsoft x64 callee-saved state, like a C longjmp on Linux.
- * They do not run __finally blocks or C++ destructors (andoc has neither).
+ * msvcrt's longjmp unwinds the stack through the function tables (.pdata).
+ * Before andoc emitted them, that failed with STATUS_BAD_FUNCTION_TABLE under
+ * x64 emulation on Windows on Arm (real x64 Windows skips the unwind when
+ * setjmp was given a null frame). andoc now emits .pdata for every function
+ * and msvcrt's versions work too (tests/win/unwind/walk.c), but these stay:
+ * they just save and restore the Microsoft x64 callee-saved state, like a C
+ * longjmp on Linux, which is all andoc code needs (it has no __finally blocks
+ * or C++ destructors to run). Both are leaf code (no rsp change in _setjmp;
+ * longjmp jumps away), so they need no unwind entry.
  *
  * andoc has no assembler, so the code is machine code placed in .text. Being
  * an archive member, it takes precedence over the msvcrt import of the same

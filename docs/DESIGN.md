@@ -699,7 +699,7 @@ unchanged.
   pointer in slot 0 (`rcx`), returned in `rax`; `__int128` results come back
   in `xmm0` (as mingw gcc and libgcc's `__divti3` etc. do).
 * Callee-saved: `rbx rbp rdi rsi r12-r15`, `xmm6`-`xmm15` (all 128 bits). The
-  direct backend saves `rdi`/`rsi` (its scratch registers) in every frame.
+  direct backend pushes `rdi`/`rsi` (its scratch registers) in every frame.
   The IR emitter pushes the integer ones it uses and saves the xmm ones with
   `movups` in its frame; its fp pool is `xmm4` and `xmm6`-`xmm15` (a leaf
   also gets `xmm2`, `xmm3`), and its fp scratch is `xmm5` instead of `xmm15`.
@@ -710,14 +710,65 @@ unchanged.
   and calls `R_X86_64_PLT32`). Frames of 4096 bytes or more touch each page
   from the top in order (the direct backend patches the prologue's `sub` into
   a jump to a probe loop at the end of the function; the IR emitter loops in
-  the prologue), and `alloca`/VLAs probe each page as they grow.
+  the prologue; both probe below rsp without moving it, see unwind
+  information below), and `alloca`/VLAs probe each page as they grow.
+* Unwind information. Every function that pushes, allocates stack or sets a
+  frame pointer gets an UNWIND_INFO (version 1, no handler, not chained) in
+  `.xdata` and a RUNTIME_FUNCTION in `.pdata`; a true leaf (no rsp change, no
+  nonvolatile register touched) gets none. Each back end records its prologue
+  operations as it emits them (`win_unwind_op`, offset just past each
+  instruction) and `win_unwind_emit` (codegen_common.c) encodes them in
+  reverse order, choosing the SMALL/LARGE and FAR forms. The prologue holds
+  only the described instructions, except stores that move neither rsp nor
+  a nonvolatile register (home-slot spills before the pushes, the page probe,
+  the probe jump), and its size stays under 255 bytes. Prologue shapes:
+  * Direct backend: home-slot spills from rsp; `push rdi; push rsi; push rbp`
+    (PUSH_NONVOL x3); `mov rbp, rsp` (SET_FPREG, frame register rbp, offset
+    0); a 5-byte nop; `sub rsp, N` (ALLOC). So rbp points at the saved rbp,
+    the return address is at rbp+24 and parameter slot s at rbp+32+8s
+    (`MS_PARAM_BASE`). The frame offset is 0 so that the establisher frame
+    Windows computes equals `__builtin_frame_address(0)`, which msvcrt's
+    `_setjmp(buf, frame)` stores and its `longjmp` unwinds to. A frame of 4
+    KiB or more patches the nop into a jump to a stub after the function
+    that touches each page below rsp through r11 (rsp unchanged) and jumps
+    back to the single `sub`. Epilogue: `lea rsp, [rbp+0]; pop rbp; pop rsi;
+    pop rdi; ret` (`leave` is not a form the unwinder recognises).
+  * IR emitter: the pushes of the used callee-saved registers (PUSH_NONVOL),
+    for 4 KiB or more a probe loop through r11/rax below rsp, `sub rsp, N`
+    (ALLOC), then `movups [rsp+off], xmmN` for xmm6-xmm15 (SAVE_XMM128, offset
+    from the final rsp). No frame register (it compiles no alloca or VLA).
+    Epilogue: the `movups` restores, `add rsp, N`, the pops in reverse, `ret`.
+  Neither back end emits tail calls, so every epilogue ends in `ret`; body
+  code that adjusts rsp (`sub/add rsp` around calls in the direct backend,
+  VLA growth) runs only with the frame pointer set, and is never followed by
+  pops and `ret`.
+* Image-relative relocations. RUNTIME_FUNCTION fields and the RVA fields of
+  UNWIND_INFO are image-relative, which ELF cannot express. The convention:
+  an `R_X86_64_32` relocation inside a section named `.pdata` or `.xdata`
+  means IMAGE_REL_AMD64_ADDR32NB, S + A - ImageBase, with no base
+  relocation. The compiler makes them against section symbols (never the
+  function's own symbol, which a weak or interposed definition could
+  redirect). `tests/win/elf2coff.py` converts them to ADDR32NB for mingw's
+  linker. One `.pdata`/`.xdata` pair per object: the linker does no section
+  garbage collection, and a `.pdata` entry whose function's section was
+  discarded (a COMDAT copy) gets begin = end = 0 and is dropped.
+* PE linker: `.xdata` goes into `.rdata`; `.pdata` sections are merged into
+  their own `.pdata` output section (4-byte aligned) after `.rdata`, the
+  entries sorted by begin RVA and checked for overlaps, and the exception
+  directory (data directory 3) points at them.
 * `long double` has the format of double (`long_double_is_double`): both back
   ends treat it exactly as `double` (`fpk()` maps the kind), so the IR builds
   functions that use it. `long` is 4 bytes; the back ends take integer widths
   from `ty->size`.
 * Tests: `tests/win/abi_check.sh` (andoc against mingw gcc in both directions
-  at `-O0` and `-O2`, under Wine) and `tests/win/c_tests.sh` (`tests/c` for
-  Windows). Until the PE linker exists they convert andoc's ELF objects with
+  at `-O0` and `-O2`, under Wine), `tests/win/c_tests.sh` (`tests/c` for
+  Windows) and `tests/win/unwind_check.sh` (stack walks with
+  `RtlVirtualUnwind`/`RtlCaptureStackBackTrace`, msvcrt `_setjmp`/`longjmp`
+  through andoc frames, C++ exceptions from mingw g++ through andoc frames
+  with every callee-saved register checked, and `check_unwind.py`, which
+  compares objdump's decoding of every function's unwind codes with its
+  prologue and epilogue instructions). `FUZZ_UNWIND=1 tests/win/fuzz.sh`
+  also walks the stack of every fuzz program from random instructions. Until the PE linker exists they convert andoc's ELF objects with
   `tests/win/elf2coff.py` and link with mingw gcc (`objcopy -O pe-x86-64`
   mistranslates `R_X86_64_PC32`).
 

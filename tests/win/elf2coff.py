@@ -11,6 +11,8 @@ the translation itself:
     R_X86_64_PC32 / PLT32  -> IMAGE_REL_AMD64_REL32, in-place addend A + 4
     R_X86_64_64            -> IMAGE_REL_AMD64_ADDR64, in-place addend A
     R_X86_64_32 / 32S      -> IMAGE_REL_AMD64_ADDR32, in-place addend A
+    R_X86_64_32 in .pdata / .xdata -> IMAGE_REL_AMD64_ADDR32NB (image-relative:
+                              andoc's convention for the Windows unwind tables)
 
 Sections: .text* (code), .rodata* (-> .rdata*), .data*, .bss* (and other
 NOBITS), .init_array / .fini_array (-> .ctors / .dtors, which mingw's startup
@@ -154,6 +156,9 @@ def main():
             elif rtype == R_64:
                 struct.pack_into("<q", d, off, addend)
                 ctype = 1
+            elif rtype == R_32 and names[sh[7]] in (".pdata", ".xdata"):
+                struct.pack_into("<i", d, off, addend)
+                ctype = 3
             elif rtype in (R_32, R_32S):
                 struct.pack_into("<i", d, off, addend)
                 ctype = 2
