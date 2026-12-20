@@ -218,6 +218,19 @@ int main(void) {
     CHECK(wait(&st) < 0 && errno == ECHILD, "wait with no children: ECHILD");
   }
 
+  /* abort and a raised SIGTERM: the parent sees WIFSIGNALED */
+  {
+    char *a1[] = {"pxchild", "abort", NULL};
+    char *a2[] = {"pxchild", "raise", "15", NULL};
+    pid_t pid;
+    posix_spawn(&pid, "./pxchild.exe", NULL, NULL, a1, environ);
+    CHECK(waitpid(pid, &st, 0) == pid && WIFSIGNALED(st) && WTERMSIG(st) == SIGABRT,
+          "abort: WTERMSIG SIGABRT");
+    posix_spawn(&pid, "./pxchild.exe", NULL, NULL, a2, environ);
+    CHECK(waitpid(pid, &st, 0) == pid && WIFSIGNALED(st) && WTERMSIG(st) == SIGTERM,
+          "raise(SIGTERM): WTERMSIG SIGTERM");
+  }
+
   /* spawn errors */
   {
     char *a[] = {"nope", NULL};

@@ -7,8 +7,11 @@
  *   pxchild upperto FILE  copy stdin to FILE in upper case, exit 0
  *   pxchild cwd           print the current directory's last component
  *   pxchild fds           print "fd N open" for fds 3..9 that are open
- *   pxchild args ...      print each argument in brackets */
+ *   pxchild args ...      print each argument in brackets
+ *   pxchild abort         call abort()
+ *   pxchild raise N       raise signal N with its default action */
 #include <errno.h>
+#include <signal.h>
 #include <fcntl.h>
 #include <stdlib.h>
 #include <string.h>
@@ -76,6 +79,12 @@ int main(int argc, char **argv) {
       }
     }
     return 0;
+  }
+  if (!strcmp(m, "abort"))
+    abort();
+  if (!strcmp(m, "raise")) {
+    raise(atoi(argv[2]));
+    return 104;
   }
   if (!strcmp(m, "args")) {
     for (int i = 2; i < argc; i++) {

@@ -158,6 +158,11 @@ int __px_child_add_exited(int status);
 int __px_in_vfork_child(void);
 void __px_vfork_return(int pid);   /* does not return */
 void __px_vfork_exit(int code);    /* does not return */
+void __px_vfork_exit_status(int wstatus);   /* the same with a raw wait status */
+/* Ends the process as if killed by signal sig (waitpid in the parent sees
+ * WIFSIGNALED); in a vfork-style child, returns to the parent instead.
+ * The libc layer calls it for a signal's default action. */
+_Noreturn void __px_exit_signal(int sig);
 
 /* The program's command-line quoting (MS rules) of argv into a malloc'd
  * UTF-16 command line. */

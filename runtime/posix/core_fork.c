@@ -90,9 +90,13 @@ void __px_vfork_return(int pid) {
     ;
 }
 
-void __px_vfork_exit(int code) {
-  int pid = __px_child_add_exited((code & 0xff) << 8);
+void __px_vfork_exit_status(int wstatus) {
+  int pid = __px_child_add_exited(wstatus);
   __px_vfork_return(pid);
+}
+
+void __px_vfork_exit(int code) {
+  __px_vfork_exit_status((code & 0xff) << 8);
 }
 
 /* pid_t __px_fork_setjmp(void *jb [rcx]): -1 for NULL, else _setjmp(jb). */

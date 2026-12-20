@@ -6,6 +6,7 @@
  * untouched by the child's dup2/close/setenv. */
 #include <errno.h>
 #include <fcntl.h>
+#include <signal.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -104,6 +105,15 @@ int main(void) {
   check(WIFEXITED(status) && WEXITSTATUS(status) == 7, "_exit(7) status");
   check(waitpid(pid, &status, WNOHANG) < 0 && errno == ECHILD, "reaped: ECHILD");
   (void)x;
+
+  /* a fork child that dies of a signal's default action */
+  pid = fork();
+  if (pid == 0) {
+    raise(SIGTERM);
+    _exit(99);
+  }
+  check(waitpid(pid, &status, 0) == pid && WIFSIGNALED(status) && WTERMSIG(status) == SIGTERM,
+        "fork child killed by raise(SIGTERM)");
 
   /* several in a row, and wait() for any */
   for (int i = 0; i < 3; i++) {

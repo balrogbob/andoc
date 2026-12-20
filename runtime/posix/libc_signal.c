@@ -11,6 +11,9 @@
 #include <errno.h>
 #include "libc_internal.h"
 
+/* core_proc.c: terminate as killed by sig (the parent sees WIFSIGNALED). */
+_Noreturn void __px_exit_signal(int sig);
+
 static struct sigaction actions[NSIG];
 static sigset_t blocked, pending;
 static px_lock sig_lock;
@@ -201,7 +204,7 @@ static void default_action(int sig) {
     case SIGTTIN: case SIGTTOU:
       return;
   }
-  _exit(128 + sig);
+  __px_exit_signal(sig);
 }
 
 static void deliver(int sig) {
@@ -248,7 +251,7 @@ int raise(int sig) {
     return 0;
   }
   __lc_unlock(&sig_lock);
-  if (sig == SIGKILL) _exit(128 + SIGKILL);
+  if (sig == SIGKILL) __px_exit_signal(SIGKILL);
   deliver(sig);
   return 0;
 }

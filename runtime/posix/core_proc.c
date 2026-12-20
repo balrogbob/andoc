@@ -1369,6 +1369,14 @@ _Noreturn void _exit(int status) {
     ;
 }
 
+_Noreturn void __px_exit_signal(int sig) {
+  if (__px_in_vfork_child())
+    __px_vfork_exit_status(sig & 0x7f);
+  ExitProcess(PX_SIGNAL_EXIT_CODE(sig));
+  for (;;)
+    ;
+}
+
 unsigned alarm(unsigned seconds) {
   (void)seconds;
   return 0;   /* SIGALRM needs timer signals: a later layer */
