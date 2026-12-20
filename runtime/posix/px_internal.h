@@ -167,6 +167,11 @@ px_wchar *__px_build_cmdline(char *const *argv);
  * when search != 0. Returns malloc'd Windows path or NULL (errno ENOENT). */
 px_wchar *__px_find_program(const char *file, int search);
 
+/* Starts cmd in the shell (sh from PATH, else cmd.exe) with the fds of view
+ * v; returns 0 with the pid and process handle (not registered as a child),
+ * or an errno value. */
+int __px_shell_spawn(const char *cmd, px_fdview *v, int *pid, HANDLE *h);
+
 /* ---- startup (core_crt0.c) ---- */
 void __px_init(void);          /* fd table, environment, console; idempotent */
 extern int __px_argc;
