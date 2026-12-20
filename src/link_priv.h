@@ -108,6 +108,8 @@ extern int nallsyms;
 extern HashMap symtab;
 extern int out_machine;
 
+Sym *get_sym(char *name);
+bool link_archive_has(char *name);
 void pull_archives(void);
 void alloc_commons(void);
 void define_dso_handle(void);
@@ -115,6 +117,7 @@ void link_sort_init_isecs(ISec **a, int n);
 
 // pe_write.c
 bool pe_add_def(char *path, char *text, bool as_library);
+void pe_prepare_entry(LinkOptions *o);
 int pe_link(LinkOptions *o);
 
 #endif

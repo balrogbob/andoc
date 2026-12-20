@@ -24,10 +24,10 @@ RT_SRCS := $(wildcard runtime/*.c)
 
 # Windows runtime (x86_64-windows): the runtime sources that make sense there
 # plus runtime/windows/*.c (the C library pieces) archived into libandoc_rt.a,
-# the startup object crt0.o, and the import lists (.def) of the system DLLs.
+# (startup functions included, one member each), and the import lists (.def) of the system DLLs.
 # While runtime/windows/crt0.c does not exist only the .def files are copied.
 WIN_RT_COMMON := runtime/int128.c runtime/emutls.c
-WIN_RT_SRCS := $(filter-out runtime/windows/crt0.c,$(wildcard runtime/windows/*.c))
+WIN_RT_SRCS := $(wildcard runtime/windows/*.c)
 WIN_RT_DIR := lib/x86_64-windows
 
 rt-windows: andoc
@@ -41,8 +41,6 @@ rt-windows: andoc
 	      -o $(WIN_RT_DIR)/rt-obj/$$(basename $$f .c).o || exit 1; \
 	  done; \
 	  $(AR) rcs $(WIN_RT_DIR)/libandoc_rt.a $(WIN_RT_DIR)/rt-obj/*.o || exit 1; \
-	  ANDOC_RESOURCE_DIR=$(CURDIR) ./andoc --target=x86_64-windows -O2 -c runtime/windows/crt0.c \
-	    -o $(WIN_RT_DIR)/crt0.o || exit 1; \
 	fi
 
 rt: andoc rt-windows

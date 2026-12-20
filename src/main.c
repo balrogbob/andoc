@@ -631,9 +631,8 @@ static char *windows_output_name(char *out, bool dll) {
   return format("%s%s", out, dll ? ".dll" : ".exe");
 }
 
-// The cc driver's link for the Windows targets: no sysroot; start file
-// (crt0.o), runtime archive and the import lists of ucrtbase and kernel32
-// come from lib/x86_64-windows/.
+// The cc driver's link for the Windows targets: no sysroot; the runtime
+// archive and the import lists of the system DLLs come from lib/x86_64-windows/.
 static int link_cc_windows(LinkOptions *lo, StringArray *resolved) {
   (void)resolved;
   bool std_start = !opt_nostdlib && !opt_nostartfiles;
@@ -647,21 +646,25 @@ static int link_cc_windows(LinkOptions *lo, StringArray *resolved) {
   if (std_libs)
     strarray_push(&lo->lib_paths, rt_dir);
   StringArray inputs = {0};
-  if (std_start) {
-    char *crt0 = path_join(rt_dir, "crt0.o");
-    if (!file_exists(crt0))
-      drv_error("cannot find %s (run 'make rt' to build the Windows runtime)", crt0);
-    strarray_push(&inputs, crt0);
-  }
+  lo->no_startfiles = !std_start;
   for (int i = 0; i < lo->inputs.len; i++)
     strarray_push(&inputs, lo->inputs.data[i]);
   if (std_libs) {
+    // The runtime archive holds the startup functions as separate members;
+    // the linker pulls the one the entry point needs. andoc_setjmp.def comes
+    // before ucrtbase.def so _setjmp/longjmp bind to msvcrt.dll.
     char *rt = path_join(rt_dir, "libandoc_rt.a");
     if (file_exists(rt))
       strarray_push(&inputs, rt);
     if (!opt_nodefaultlibs) {
+      strarray_push(&inputs, "-landoc_setjmp");
       strarray_push(&inputs, "-lucrtbase");
       strarray_push(&inputs, "-lkernel32");
+      // user32 and gdi32 as mingw does; only referenced names are imported
+      if (file_exists(path_join(rt_dir, "user32.def")))
+        strarray_push(&inputs, "-luser32");
+      if (file_exists(path_join(rt_dir, "gdi32.def")))
+        strarray_push(&inputs, "-lgdi32");
     }
   }
   lo->inputs = inputs;

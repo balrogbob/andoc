@@ -881,6 +881,7 @@ typedef struct {
   uint64_t stack_reserve, stack_commit;  // --stack, 0 = 1 MiB / 4 KiB
   uint64_t heap_reserve, heap_commit;    // --heap, 0 = 1 MiB / 4 KiB
   bool no_dynamic_base;  // --disable-dynamicbase
+  bool no_startfiles;    // -nostartfiles: do not pull the C runtime startup for the entry
 } LinkOptions;
 
 // Link; returns 0 on success. Diagnostics go to stderr.

@@ -98,7 +98,7 @@ jobs:
           done
           # Windows runtime: crt0.o, libandoc_rt.a (when built) and the .def import lists
           mkdir -p $d/lib/x86_64-windows
-          for f in lib/x86_64-windows/*.def lib/x86_64-windows/crt0.o lib/x86_64-windows/libandoc_rt.a; do
+          for f in lib/x86_64-windows/*.def lib/x86_64-windows/libandoc_rt.a; do
             if [ -f "$f" ]; then cp "$f" $d/lib/x86_64-windows/; fi
           done
           cp LICENSE* README.md $d/ 2>/dev/null || true

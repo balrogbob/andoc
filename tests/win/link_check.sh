@@ -239,8 +239,8 @@ gcc_obj "$HERE/bad_undef.c" -o bad_undef.o
 E=$(ldw -o x.exe -e start bad_undef.o -L"$DEFS" -lkernel32 2>&1); has "$E" "undefined reference to 'nosuchfn'" "undefined reference is an error"
 gcc_obj "$HERE/bad_data.c" -o bad_data.o
 E=$(ldw -o x.exe -e start bad_data.o -L"$DEFS" -lucrtbase 2>&1); has "$E" "refer to it through __imp__wctype" "direct reference to imported data is an error"
-gcc -c -O1 -fPIC -fno-stack-protector "$HERE/bad_got.c" -o bad_got.o
-E=$(ldw -o x.exe -e start bad_got.o 2>&1); has "$E" "GOT and TLS relocations are not supported on Windows" "GOT relocation is an error"
+gcc -c -O1 -fPIC -mcmodel=large -fno-stack-protector "$HERE/bad_got.c" -o bad_got.o
+E=$(ldw -o x.exe -e start bad_got.o 2>&1); has "$E" "GOT and TLS relocations are not supported on Windows\|_GLOBAL_OFFSET_TABLE_" "GOT64 (large model PIC) is an error"
 gcc -c -O1 -fPIE -fno-stack-protector "$HERE/bad_tls.c" -o bad_tls.o
 E=$(ldw -o x.exe -e start bad_tls.o 2>&1); has "$E" "thread-local storage" "TLS section is an error"
 gcc -c -O1 -fno-pie -fno-stack-protector "$HERE/bad_abs32.c" -o bad_abs32.o
@@ -248,6 +248,11 @@ E=$(ldw -o x.exe -e start bad_abs32.o 2>&1); has "$E" "needs a 32-bit absolute a
 printf 'LIBRARY x.dll\nEXPORTS\n    not_there\n' > nothing.def
 E=$(ldw -shared -o x.dll dll1.o nothing.def 2>&1); has "$E" "cannot export 'not_there'" "export of an undefined symbol is an error"
 E=$(ldw -o x.exe dll1.o 2>&1); has "$E" "entry symbol 'mainCRTStartup' is not defined" "missing entry is an error"
+
+# GOTPCRELX loads are relaxed to lea (what a -fPIC object needs)
+gcc -c -O1 -fPIC -fno-stack-protector -ffreestanding -fno-builtin -I"$HERE" -DGOT "$HERE/got_ok.c" -o got_ok.o
+ldw -o got_ok.exe -e start got_ok.o -L"$DEFS" -lkernel32
+run got_ok.exe; check "$RUN_RC" 13 "GOTPCRELX relaxation (mov -> lea, call *GOT -> call)"
 
 # ---- 5b. the cc driver ------------------------------------------------------
 cat > drv.c <<'EOC'
@@ -267,11 +272,8 @@ has "$($OBJDUMP -x gui3.exe)" "Subsystem.*(Windows GUI)" "-Wl,--subsystem,window
 "$ANDOC" --target=x86_64-windows -O1 -nostdlib -static -pie -rdynamic -Wl,-e,start -o np drv.c && echo "PASS -static -pie -rdynamic are accepted" || { echo "FAIL -static/-pie"; fail=1; }
 E=$("$ANDOC" --target=x86_64-windows-posix -O1 -Wl,-e,start -o px drv.c 2>&1); has "$E" "POSIX runtime.*not built yet" "x86_64-windows-posix without -nostdlib is a clear error"
 "$ANDOC" --target=x86_64-windows-posix -O1 -nostdlib -Wl,-e,start -o px2 drv.c && echo "PASS x86_64-windows-posix with -nostdlib links" || { echo "FAIL posix -nostdlib"; fail=1; }
-if [ ! -f "$ROOT/lib/x86_64-windows/crt0.o" ]; then
-  E=$("$ANDOC" --target=x86_64-windows -O1 -o nocrt drv.c 2>&1); has "$E" "cannot find .*crt0.o" "missing crt0.o is a clear error"
-fi
 if [ -f "$ROOT/lib/x86_64-windows/kernel32.def" ]; then
-  "$ANDOC" --target=x86_64-windows -O1 -nostartfiles -Wl,-e,start -o nsf drv.c && echo "PASS default libraries (-lucrtbase -lkernel32) found in lib/x86_64-windows" || { echo "FAIL default libs"; fail=1; }
+  "$ANDOC" --target=x86_64-windows -O1 -nostartfiles -Wl,-e,start -o nsf drv.c && echo "PASS default libraries (-lucrtbase -lkernel32 ...) found in lib/x86_64-windows" || { echo "FAIL default libs"; fail=1; }
 fi
 E=$("$ANDOC" --target=x86_64-windows -v -c -o v.o drv.c 2>&1); has "$E" "include/windows" "include/windows is searched after include/"
 hasnt "$E" "usr/include" "no sysroot for Windows"

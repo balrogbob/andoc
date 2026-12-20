@@ -666,6 +666,11 @@ static const char *reloc_name(int t) {
   case R_X86_64_REX_GOTPCRELX: return "R_X86_64_REX_GOTPCRELX";
   case R_X86_64_GOTPC32: return "R_X86_64_GOTPC32";
   case R_X86_64_GOTOFF64: return "R_X86_64_GOTOFF64";
+  case 27: return "R_X86_64_GOT64";
+  case 28: return "R_X86_64_GOTPCREL64";
+  case 29: return "R_X86_64_GOTPC64";
+  case 30: return "R_X86_64_GOTPLT64";
+  case 31: return "R_X86_64_PLTOFF64";
   case R_X86_64_TLSGD: return "R_X86_64_TLSGD";
   case R_X86_64_TLSLD: return "R_X86_64_TLSLD";
   case R_X86_64_DTPOFF32: return "R_X86_64_DTPOFF32";
@@ -727,6 +732,30 @@ static void apply_relocs(ISec *is, uint8_t *img, uint64_t file_of_sec) {
         add_base_reloc(P, IMAGE_REL_BASED_HIGHLOW);
       break;
     }
+    case R_X86_64_GOTPCREL:
+    case R_X86_64_GOTPCRELX:
+    case R_X86_64_REX_GOTPCRELX:
+      // There is no GOT on Windows. The usual linker relaxation applies: a
+      // load of the GOT slot (mov foo@GOTPCREL(%rip),%reg) becomes the
+      // address itself (lea foo(%rip),%reg), and a call through it a direct
+      // call. Code generated without -fPIC (target.pic is false) has none of
+      // these; anything else is an error.
+      if (loc - 2 >= img && loc[-2] == 0x8b && !unresolved) {
+        loc[-2] = 0x8d;
+      } else if (loc - 2 >= img && loc[-2] == 0xff && loc[-1] == 0x15 && !unresolved &&
+                 r->type != R_X86_64_GOTPCREL) {
+        loc[-2] = 0x67;
+        loc[-1] = 0xe8;
+      } else {
+        error("%s: relocation %s against '%s': GOT and TLS relocations are not "
+              "supported on Windows (compile without -fPIC)", file,
+              reloc_name(r->type), y->name);
+      }
+      v = (int64_t)(S + A - P);
+      if (v != (int32_t)v)
+        error("%s: relocation against '%s' is out of range", file, y->name);
+      wr32(loc, (uint32_t)v);
+      break;
     case R_X86_64_SIZE32:
       wr32(loc, (uint32_t)((y->def ? y->def->size : 0) + A));
       break;
@@ -818,6 +847,34 @@ static char *pick_entry(LinkOptions *o, bool dll) {
   return "mainCRTStartup";
 }
 
+// Makes the entry symbol an undefined reference before archives are pulled, so
+// the startup function (mainCRTStartup, WinMainCRTStartup, _DllMainCRTStartup)
+// brings in its own archive member of the runtime.
+void pe_prepare_entry(LinkOptions *o) {
+  char *name = NULL;
+  if (o->entry)
+    name = o->entry;
+  else if (o->shared) {
+    if (link_archive_has("_DllMainCRTStartup"))
+      name = "_DllMainCRTStartup";
+  } else if (!o->no_startfiles) {
+    name = "mainCRTStartup";
+    if (defined_sym("WinMain"))
+      name = "WinMainCRTStartup";
+    else if (defined_sym("wWinMain"))
+      name = "wWinMainCRTStartup";
+    else if (defined_sym("wmain"))
+      name = "wmainCRTStartup";
+  }
+  if (!name)
+    return;
+  Sym *y = get_sym(name);
+  if (!y->def && !y->common) {
+    y->undef = true;
+    y->strong_undef = true;
+  }
+}
+
 int pe_link(LinkOptions *o) {
   if (out_machine != EM_X86_64)
     error("Windows output supports x86_64 objects only");
@@ -859,7 +916,7 @@ int pe_link(LinkOptions *o) {
   fini_s = ro;
   ro = place(&L_fini, os_rdata, ro);
   fini_e = ro;
-  uint64_t rdata_sz = ro;
+  uint64_t rdata_sz = ro ? ro : 8;   // never empty: __init_array_start etc. point into it
 
   os_data = zalloc(sizeof(OSec));
   uint64_t data_sz = place(&L_data, os_data, 0);

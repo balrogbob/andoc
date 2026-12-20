@@ -232,7 +232,7 @@ static Sym *new_sym(char *name) {
   return y;
 }
 
-static Sym *get_sym(char *name) {
+Sym *get_sym(char *name) {
   Sym *y = hashmap_get(&symtab, name);
   if (!y) {
     y = new_sym(name);
@@ -426,6 +426,21 @@ static bool member_defines_undef(ObjFile *o) {
     if (y && y->strong_undef && !y->def && !y->so_def && !y->common)
       return true;
   }
+  return false;
+}
+
+// True if some archive has a member that defines `name`.
+bool link_archive_has(char *name) {
+  for (int a = 0; a < narchives; a++)
+    for (int i = 0; i < archives[a]->n; i++) {
+      ObjFile *o = archive_member(archives[a], i);
+      for (int k = 0; k < o->nsyms; k++) {
+        ObjSymbol *y = o->syms[k];
+        if (y->bind != SB_LOCAL && y->name && !strcmp(y->name, name) && (y->sec || y->is_abs) &&
+            !y->is_common)
+          return true;
+      }
+    }
   return false;
 }
 
@@ -2598,6 +2613,7 @@ int link_main(LinkOptions *o) {
     error("no input files");
   is_arm = out_machine == EM_AARCH64;
   if (target.os == OS_WINDOWS) {
+    pe_prepare_entry(o);
     pull_archives();
     alloc_commons();
     define_dso_handle();
