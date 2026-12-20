@@ -1,0 +1,160 @@
+AndoC License, version 1.0
+
+Copyright (c) 2026 Joshua Richards (GitHub: balrogbob). All rights not
+expressly granted in this License are reserved.
+
+Project: https://github.com/balrogbob/andoc
+
+This is a source-available license. It is not an open source license in
+the sense of the Open Source Definition, and it is not a free software
+license in the sense of the Free Software Definition, because it restricts
+the distribution of modified versions.
+
+
+1. Definitions
+
+1.1 "AndoC" or "the Software" means the AndoC compiler, including its
+    source code, its linker, its runtime library (libandoc_rt.a), its
+    bundled headers (include/), its documentation, and any other files
+    distributed by the copyright holder under this License.
+
+1.2 "Runtime Components" means the runtime library (libandoc_rt.a) and the
+    bundled headers (include/) that are part of the Software.
+
+1.3 "Compiled Output" means any program, library, or other file produced by
+    running AndoC on source code, including any part of the Runtime
+    Components that AndoC places into that output.
+
+1.4 "Modification" means any change to the Software's source code, build
+    files, or other files, and any work based on the Software that changes
+    its behavior or contents.
+
+1.5 "You" means the individual or entity exercising rights under this
+    License.
+
+
+2. Using AndoC
+
+2.1 You may use the Software for any purpose, personal or commercial,
+    without fee and without any requirement to notify the copyright holder.
+
+2.2 You may run, build, and test the Software, and you may use it to
+    produce Compiled Output.
+
+
+3. Compiled Output
+
+3.1 You may distribute Compiled Output under any terms you choose,
+    including commercial terms and including proprietary terms. The
+    license of the Compiled Output is not affected by this License,
+    except as stated in Section 3.2.
+
+3.2 Credit condition. Any distribution of Compiled Output requires that
+    the documentation or license file distributed with that Compiled
+    Output include the words "Compiled with AndoC". A link to
+    https://github.com/balrogbob/andoc may be included, but is not
+    required. This is the only condition on the distribution of Compiled
+    Output.
+
+3.3 Runtime Components. The Runtime Components that AndoC places into
+    Compiled Output are covered by this License, and the credit condition
+    in Section 3.2 applies to them. They impose no other terms on the
+    Compiled Output. In particular, linking the runtime library or
+    including the bundled headers into a program does not make that
+    program subject to any term of this License other than Section 3.2.
+
+3.4 Nothing in this License restricts the license of the source code you
+    compile with AndoC.
+
+
+4. Royalty-Free License Option
+
+4.1 You may obtain a royalty-free license for the Software for a one-time
+    fee of USD $5 (five United States dollars). The royalty-free license
+    removes the credit requirement in Section 3.2 for the software of the
+    licensee, and only for that licensee's software.
+
+4.2 Payment details: [Payment details to be announced. Contact the
+    copyright holder via https://github.com/balrogbob/andoc.]
+
+4.3 A royalty-free license obtained under this Section is granted in
+    writing by the copyright holder. Until the payment process is
+    announced, no royalty-free license is in effect, and the credit
+    requirement in Section 3.2 applies.
+
+
+5. Redistributing AndoC
+
+5.1 You may redistribute unmodified compiled AndoC binaries, including the
+    compiler, its linker, its Runtime Components, and its headers. You may
+    do this alone or as part of other software, with other software, in an
+    installer, or in a collection or pack of free or paid software, including
+    commercially.
+
+5.2 Any redistribution under Section 5.1 must:
+    (a) be unmodified; and
+    (b) include a copy of this LICENSE file with the binaries.
+
+5.3 You may redistribute the unmodified source code of AndoC, including
+    for the purpose of mirroring it or forking it to prepare contributions
+    under Section 6. Any such redistribution must include this LICENSE file.
+
+
+6. Modifications and Contributions
+
+6.1 Personal and internal use. You may make Modifications to the Software
+    for your own personal use or for use within your own organization.
+
+6.2 No distribution of Modifications. You may not distribute a Modified
+    version of the Software, in source or binary form, to anyone outside
+    your own personal use or organization. This restriction applies to
+    Modifications of the compiler, linker, Runtime Components, and
+    headers.
+
+6.3 Contributing Modifications. If you want to distribute a Modification,
+    contribute it to the official AndoC repository as a pull request. Once
+    the copyright holder accepts the contribution, it is distributed as part
+    of AndoC under this License.
+
+6.4 Contribution license. By submitting a contribution to the official
+    AndoC repository, you grant the copyright holder a perpetual,
+    worldwide, non-exclusive, royalty-free, irrevocable license to use,
+    reproduce, modify, sublicense, and distribute your contribution as part
+    of AndoC, under this License. You keep the copyright in your
+    contribution. This is a license grant, not an assignment of copyright.
+    You confirm that you have the right to make the contribution.
+
+
+7. Termination
+
+7.1 Violating the terms of this License ends the rights granted to the
+    violator under this License. If the violation is cured within 30 days
+    after the copyright holder notifies the violator in writing, the rights
+    are restored.
+
+
+8. No Other Rights
+
+8.1 Except as expressly stated in this License, no license or other right
+    is granted, by implication, estoppel, or otherwise. Patent rights,
+    trademark rights, and the rights to the name "AndoC" are not granted
+    except as needed to exercise the rights stated above.
+
+
+9. Disclaimer of Warranty
+
+THE SOFTWARE IS PROVIDED "AS IS" AND WITHOUT WARRANTY OF ANY KIND, EXPRESS,
+IMPLIED, OR STATUTORY, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE, TITLE, AND
+NON-INFRINGEMENT. THE COPYRIGHT HOLDER DOES NOT WARRANT THAT THE SOFTWARE
+WILL MEET YOUR REQUIREMENTS, THAT IT WILL BE ERROR-FREE, OR THAT COMPILED
+OUTPUT WILL BEHAVE AS INTENDED.
+
+
+10. Limitation of Liability
+
+IN NO EVENT SHALL THE COPYRIGHT HOLDER OR ANY CONTRIBUTOR BE LIABLE FOR ANY
+CLAIM, DAMAGES, OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT,
+OR OTHERWISE, ARISING FROM, OUT OF, OR IN CONNECTION WITH THE SOFTWARE, THE
+COMPILED OUTPUT, OR THE USE OR OTHER DEALINGS IN THE SOFTWARE, EVEN IF
+ADVISED OF THE POSSIBILITY OF SUCH DAMAGES.

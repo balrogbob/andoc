@@ -173,3 +173,19 @@ The `ANDOC_IR_*` switches are for bisecting optimizer problems.
 - `docs/DESIGN.md`: the architecture, from the front end and the IR pipeline
   to the emitters and the linker.
 - `docs/components/`: specifications for each component.
+
+## License
+
+AndoC is source-available under the AndoC License, version 1.0 (see
+[LICENSE](LICENSE)). Copyright (c) 2026 Joshua Richards.
+
+- Using AndoC is free, for any purpose, personal or commercial.
+- Software you compile with AndoC can be distributed on any terms. Its
+  documentation or license file must say "Compiled with AndoC".
+- The runtime library and headers that end up in your program are covered
+  by the same credit condition and add no other terms.
+- Unmodified AndoC binaries can be redistributed freely, with LICENSE.
+- You may modify AndoC for personal or internal use, but may not distribute
+  modifications. To distribute a change, open a pull request.
+- A royalty-free license that removes the credit requirement is available
+  for USD $5. Payment details are to be announced.
