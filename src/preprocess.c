@@ -2028,6 +2028,125 @@ Token *preprocess(Token *tok) {
   return out;
 }
 
+// Windows targets. Native (LLP64): long and wchar_t are 4 and 2 bytes, long
+// double is double. The -posix flavour keeps LP64 types, a 4-byte wchar_t and
+// a double long double, and presents as a unix-like system on top of Windows.
+// Called from init_macros, after the Linux-style defaults, so it overrides them.
+static void define_windows_macros(void) {
+  bool native = !target.posix;
+  define_macro("__ANDOC_WINDOWS__", "1");
+  if (native) {
+    define_macro("_WIN32", "1");
+    define_macro("_WIN64", "1");
+    define_macro("__WIN32__", "1");
+    define_macro("__WIN64__", "1");
+    define_macro("WIN32", "1");
+    define_macro("WIN64", "1");
+    define_macro("__WINNT__", "1");
+    define_macro("_X86_", "1");
+    define_macro("_AMD64_", "1");
+    define_macro("_M_X64", "100");
+    define_macro("_M_AMD64", "100");
+  } else {
+    define_macro("__ANDOC_POSIX__", "1");
+    define_macro("__unix", "1");
+    define_macro("__unix__", "1");
+  }
+
+  // Microsoft keywords, as macros so that they work in every declarator
+  // position. Calling conventions are meaningless on x64; __declspec(x)
+  // becomes __attribute__((x)) (dllimport, dllexport, align(n), thread,
+  // selectany and noreturn are acted on, the rest are ignored).
+  define_text("__declspec(x) __attribute__((x))");
+  define_macro("__cdecl", "");
+  define_macro("__stdcall", "");
+  define_macro("__fastcall", "");
+  define_macro("__vectorcall", "");
+  define_macro("__thiscall", "");
+  define_macro("__clrcall", "");
+  define_macro("__unaligned", "");
+  define_macro("__ptr64", "");
+  define_macro("__ptr32", "");
+  define_macro("__w64", "");
+  define_macro("__forceinline", "__inline__ __attribute__((__always_inline__))");
+  define_macro("__int8", "char");
+  define_macro("__int16", "short");
+  define_macro("__int32", "int");
+  define_macro("__int64", "long long");
+
+  // Floating point: long double is a binary64.
+  define_macro("__SIZEOF_LONG_DOUBLE__", "8");
+  define_macro("__LDBL_MANT_DIG__", "53");
+  define_macro("__LDBL_DIG__", "15");
+  define_macro("__LDBL_DECIMAL_DIG__", "17");
+  define_macro("__LDBL_EPSILON__", "2.2204460492503131e-16L");
+  define_macro("__LDBL_MAX__", "1.7976931348623157e+308L");
+  define_macro("__LDBL_MIN__", "2.2250738585072014e-308L");
+  define_macro("__LDBL_DENORM_MIN__", "4.9406564584124654e-324L");
+  define_macro("__LDBL_MAX_EXP__", "1024");
+  define_macro("__LDBL_MIN_EXP__", "(-1021)");
+  define_macro("__LDBL_MAX_10_EXP__", "308");
+  define_macro("__LDBL_MIN_10_EXP__", "(-307)");
+  define_macro("__DECIMAL_DIG__", "17");
+
+  if (!native)
+    return;     // LP64: the Linux integer-type macros already match
+
+  // LLP64 integer types (as x86_64-w64-mingw32).
+  define_macro("__SIZEOF_LONG__", "4");
+  define_macro("__SIZEOF_WCHAR_T__", "2");
+  define_macro("__SIZEOF_WINT_T__", "2");
+  define_macro("__SIZE_TYPE__", "long long unsigned int");
+  define_macro("__PTRDIFF_TYPE__", "long long int");
+  define_macro("__INTPTR_TYPE__", "long long int");
+  define_macro("__UINTPTR_TYPE__", "long long unsigned int");
+  define_macro("__INTMAX_TYPE__", "long long int");
+  define_macro("__UINTMAX_TYPE__", "long long unsigned int");
+  define_macro("__WCHAR_TYPE__", "short unsigned int");
+  define_macro("__WINT_TYPE__", "short unsigned int");
+  define_macro("__WCHAR_MAX__", "65535");
+  define_macro("__WCHAR_MIN__", "0");
+  define_macro("__WCHAR_WIDTH__", "16");
+  define_macro("__WINT_MAX__", "65535");
+  define_macro("__WINT_MIN__", "0");
+  define_macro("__WINT_WIDTH__", "16");
+  define_macro("__INT64_TYPE__", "long long int");
+  define_macro("__UINT64_TYPE__", "long long unsigned int");
+  define_macro("__INT_LEAST64_TYPE__", "long long int");
+  define_macro("__UINT_LEAST64_TYPE__", "long long unsigned int");
+  define_macro("__INT_FAST8_TYPE__", "signed char");
+  define_macro("__INT_FAST16_TYPE__", "short int");
+  define_macro("__INT_FAST32_TYPE__", "int");
+  define_macro("__INT_FAST64_TYPE__", "long long int");
+  define_macro("__UINT_FAST8_TYPE__", "unsigned char");
+  define_macro("__UINT_FAST16_TYPE__", "short unsigned int");
+  define_macro("__UINT_FAST32_TYPE__", "unsigned int");
+  define_macro("__UINT_FAST64_TYPE__", "long long unsigned int");
+  define_macro("__CHAR16_TYPE__", "short unsigned int");
+  define_macro("__LONG_MAX__", "2147483647L");
+  define_macro("__LONG_WIDTH__", "32");
+  define_macro("__SIZE_MAX__", "18446744073709551615ULL");
+  define_macro("__PTRDIFF_MAX__", "9223372036854775807LL");
+  define_macro("__INTMAX_MAX__", "9223372036854775807LL");
+  define_macro("__UINTMAX_MAX__", "18446744073709551615ULL");
+  define_macro("__INTPTR_MAX__", "9223372036854775807LL");
+  define_macro("__UINTPTR_MAX__", "18446744073709551615ULL");
+  define_macro("__INT64_MAX__", "9223372036854775807LL");
+  define_macro("__UINT64_MAX__", "18446744073709551615ULL");
+  define_macro("__INT_LEAST64_MAX__", "9223372036854775807LL");
+  define_macro("__UINT_LEAST64_MAX__", "18446744073709551615ULL");
+  define_macro("__INT_FAST16_MAX__", "32767");
+  define_macro("__INT_FAST32_MAX__", "2147483647");
+  define_macro("__INT_FAST64_MAX__", "9223372036854775807LL");
+  define_macro("__UINT_FAST16_MAX__", "65535");
+  define_macro("__UINT_FAST32_MAX__", "4294967295U");
+  define_macro("__UINT_FAST64_MAX__", "18446744073709551615ULL");
+  define_text("__INT64_C(c) c ## LL");
+  define_text("__UINT64_C(c) c ## ULL");
+  define_text("__INTMAX_C(c) c ## LL");
+  define_text("__UINTMAX_C(c) c ## ULL");
+}
+
 void init_macros(void) {
   define_macro("__STDC__", "1");
   define_macro("__STDC_VERSION__", "201112L");
@@ -2043,13 +2162,17 @@ void init_macros(void) {
   define_macro("__GNUC_PATCHLEVEL__", "1");
   define_macro("__GNUC_STDC_INLINE__", "1");
   define_macro("__NO_INLINE__", "1");
-  define_macro("__ELF__", "1");
-  define_macro("__unix", "1");
-  define_macro("__unix__", "1");
-  define_macro("__linux", "1");
-  define_macro("__linux__", "1");
-  define_macro("__LP64__", "1");
-  define_macro("_LP64", "1");
+  if (target.os != OS_WINDOWS) {
+    define_macro("__ELF__", "1");
+    define_macro("__unix", "1");
+    define_macro("__unix__", "1");
+    define_macro("__linux", "1");
+    define_macro("__linux__", "1");
+  }
+  if (target.long_size == 8) {
+    define_macro("__LP64__", "1");
+    define_macro("_LP64", "1");
+  }
   define_macro("__CHAR_BIT__", "8");
   define_macro("__SIZEOF_SHORT__", "2");
   define_macro("__SIZEOF_INT__", "4");
@@ -2227,8 +2350,10 @@ void init_macros(void) {
   define_macro("__BIGGEST_ALIGNMENT__", "16");
   define_macro("__USER_LABEL_PREFIX__", "");
   define_macro("__REGISTER_PREFIX__", "");
-  define_macro("__PIC__", "2");
-  define_macro("__pic__", "2");
+  if (target.pic) {
+    define_macro("__PIC__", "2");
+    define_macro("__pic__", "2");
+  }
   define_macro("__FINITE_MATH_ONLY__", "0");
   define_macro("__ATOMIC_RELAXED", "0");
   define_macro("__ATOMIC_CONSUME", "1");
@@ -2263,6 +2388,8 @@ void init_macros(void) {
     define_macro("__clang_minor__", "0");
     define_macro("__clang_patchlevel__", "0");
     define_macro("__clang_version__", "\"17.0.0 (AndoC)\"");
+  } else if (target.os == OS_WINDOWS) {
+    define_windows_macros();
   } else {
     define_macro("__gnu_linux__", "1");
   }

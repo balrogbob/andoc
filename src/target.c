@@ -143,6 +143,12 @@ void ldouble_target_bytes(long double v, uint8_t out[16]) {
   }
 
   memset(out, 0, 16);
+  if (target.long_double_is_double) {
+    // Windows: long double is an IEEE binary64 (8 bytes, no padding).
+    double d = (double)v;
+    memcpy(out, &d, 8);
+    return;
+  }
   if (target.long_double_is_quad) {
     uint64_t hi = (sign << 63) | (bexp << 48) | fhi;
     memcpy(out, &flo, 8);

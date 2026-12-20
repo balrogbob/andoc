@@ -100,6 +100,7 @@ typedef struct {
 } StringArray;
 
 void strarray_push(StringArray *arr, char *s);
+extern StringArray dll_exports;   // names of the __declspec(dllexport) definitions of the last parse()
 char *format(char *fmt, ...) __attribute__((format(ANDOC_PRINTF, 1, 2)));
 char *xstrndup(const char *s, size_t n);
 void *xcalloc(size_t n, size_t size);   // aborts on out-of-memory
@@ -296,6 +297,8 @@ struct Obj {
   bool is_static;
   bool is_extern;
   bool is_weak;        // __attribute__((weak)) or #pragma weak
+  bool is_dllexport;   // __declspec(dllexport): listed in the object's .andoc.exports
+  bool is_dllimport;   // __declspec(dllimport) data: used as *__imp_<name>
   bool is_hidden;      // visibility("hidden"/"internal") or -fvisibility=hidden default
   bool is_protected;   // visibility("protected")
   char *section;       // __attribute__((section("name"))), or NULL
@@ -623,6 +626,8 @@ extern Type *ty_ushort;
 extern Type *ty_uint;
 extern Type *ty_ulong;
 extern Type *ty_ullong;
+extern Type *ty_intptr;    // pointer-sized integers: long on LP64, long long on native Windows
+extern Type *ty_uintptr;
 
 extern Type *ty_float;
 extern Type *ty_double;
