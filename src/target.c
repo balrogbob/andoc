@@ -11,7 +11,20 @@ static void fill(Target *t) {
   // does too. x86_64 Linux uses the x87 80-bit format padded to 16 bytes.
   t->long_double_is_quad = !(t->arch == ARCH_X86_64 && t->os == OS_LINUX);
   t->pic = true;
+  t->long_size = 8;
   char *arch = t->arch == ARCH_ARM64 ? "aarch64" : "x86_64";
+  if (t->os == OS_WINDOWS) {
+    // Windows: MS x64 ABI, long double is double, no GOT (the PE linker
+    // writes base relocations instead), signed char.
+    t->ms_abi = true;
+    t->long_double_size = 8;
+    t->long_double_is_quad = false;
+    t->long_double_is_double = true;
+    t->pic = false;
+    t->long_size = t->posix ? 8 : 4;
+    t->triple = format("%s-windows%s", arch, t->posix ? "-posix" : "");
+    return;
+  }
   if (t->os == OS_ANDROID)
     t->triple = format("%s-linux-android%d", arch, t->api_level);
   else
@@ -28,7 +41,14 @@ bool target_parse(char *triple, Target *out) {
     return false;
 
   char *android = strstr(triple, "android");
-  if (android) {
+  if (strstr(triple, "windows") || strstr(triple, "mingw") || strstr(triple, "cygwin")) {
+    // x86_64-windows, x86_64-pc-windows-msvc, x86_64-w64-mingw32: native.
+    // x86_64-windows-posix, x86_64-pc-cygwin: the POSIX-layer flavour.
+    if (t.arch != ARCH_X86_64)
+      return false;
+    t.os = OS_WINDOWS;
+    t.posix = strstr(triple, "posix") || strstr(triple, "cygwin");
+  } else if (android) {
     t.os = OS_ANDROID;
     char *num = android + strlen("android");
     t.api_level = isdigit((unsigned char)*num) ? atoi(num) : 24;

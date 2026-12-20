@@ -165,7 +165,7 @@ extern bool opt_quiet_warnings;   // -w
 //
 
 typedef enum { ARCH_X86_64, ARCH_ARM64 } Arch;
-typedef enum { OS_ANDROID, OS_LINUX } TargetOS;
+typedef enum { OS_ANDROID, OS_LINUX, OS_WINDOWS } TargetOS;
 
 typedef struct {
   Arch arch;
@@ -176,6 +176,14 @@ typedef struct {
   int long_double_size;     // 16 everywhere we support
   bool long_double_is_quad; // IEEE binary128 (Android, aarch64 Linux); false = x87 80-bit (x86_64 Linux)
   bool pic;                 // generate position-independent code (always true for Android)
+  // Windows (x86_64 only). Two flavours share the PE linker and the MS x64
+  // calling convention:
+  //   x86_64-windows        native: LLP64 (long is 4 bytes), ucrtbase.dll
+  //   x86_64-windows-posix  POSIX layer: LP64 (long is 8 bytes), andoc-posix.dll
+  bool posix;               // the -posix flavour (meaningful only on OS_WINDOWS)
+  bool ms_abi;              // Microsoft x64 calling convention (OS_WINDOWS)
+  int long_size;            // sizeof(long): 8, or 4 on native Windows
+  bool long_double_is_double; // long double has the format and size of double (Windows)
 } Target;
 
 extern Target target;   // the single global target, set by the driver before anything else
