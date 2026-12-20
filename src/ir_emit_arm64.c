@@ -600,9 +600,25 @@ static void mem_access(uint32_t op, int size, int rt, int base, int64_t off, int
     mem_imm(op, size, rt, base, off);
 }
 
-// Integer load of `size` bytes from [rn + off] into rt.
+// Integer load of `size` bytes from [rn + off] into rt. An offset outside the
+// immediate forms is formed in rt itself (it is overwritten by the load), not
+// in x17, which may hold a live operand (an index, for example).
 static void ld_gp(int size, bool is_signed, int rt, int rn, int64_t off) {
-  mem_imm(gp_mem_op(size, is_signed, false), size, rt, rn, off);
+  uint32_t op = gp_mem_op(size, is_signed, false);
+  bool fits = (off >= 0 && off % size == 0 && off / size < 4096) || (off >= -256 && off <= 255);
+  if (fits || rt == XZR) {
+    mem_imm(op, size, rt, rn, off);
+    return;
+  }
+  bool neg = off < 0;
+  uint64_t mag = neg ? (uint64_t)(-(off + 1)) + 1 : (uint64_t)off;
+  if (mag <= 4095) {
+    E(a64_addsub_imm(true, neg, false, rt, rn, (uint32_t)mag, false));
+    E(a64_ldst_uimm(op, log2_size(size), rt, rt, 0));
+  } else {
+    mov_imm(rt, off);
+    E(a64_ldst_reg(op, rt, rn, rt, false));
+  }
 }
 
 // Integer store of `size` bytes. rt may be XZR (31) to store zeros.
@@ -1562,12 +1578,15 @@ static void emit_store(IrInst *in) {
   int base, idx;
   int64_t off;
   bool sh;
-  mem_operand(&in->addr, in->mem_size, &base, &off, &idx, &sh);
+  // The value first: loading a spilled value can need a temporary for a large
+  // frame offset, which must not overwrite the base or index in x16/x17.
   if (irt_is_fp(in->type)) {
     int fv = fp_src(in->a.vreg, V0);
+    mem_operand(&in->addr, in->mem_size, &base, &off, &idx, &sh);
     mem_access(fp_mem_op(in->mem_size, true), in->mem_size, fv, base, off, idx, sh);
   } else {
     int rv = is_zero_vreg(in->a.vreg) ? XZR : gp_src(in->a.vreg, X0);
+    mem_operand(&in->addr, in->mem_size, &base, &off, &idx, &sh);
     mem_access(gp_mem_op(in->mem_size, false, true), in->mem_size, rv, base, off, idx, sh);
   }
 }
@@ -1592,8 +1611,8 @@ static void emit_vstore(IrInst *in) {
   int base, idx;
   int64_t off;
   bool sh;
+  int fv = fp_src(in->a.vreg, V0);   // before the address: see emit_store
   mem_operand(&in->addr, 16, &base, &off, &idx, &sh);
-  int fv = fp_src(in->a.vreg, V0);
   mem_access(fp_mem_op(16, true), 16, fv, base, off, idx, sh);
 }
 
