@@ -31,7 +31,12 @@ typedef int LONG, INT, BOOL, *PLONG, *LPLONG, *PINT, *LPINT, *PBOOL, *LPBOOL;
 typedef short SHORT;
 typedef char CHAR, *PCHAR;
 typedef float FLOAT, *PFLOAT;
+#ifdef __ANDOC_POSIX__
+/* The POSIX flavour has a 4-byte wchar_t; Win32 wide strings stay UTF-16. */
+typedef unsigned short WCHAR, *PWCHAR;
+#else
 typedef wchar_t WCHAR, *PWCHAR;
+#endif
 typedef long long LONGLONG, *PLONGLONG;
 typedef unsigned long long ULONGLONG, *PULONGLONG;
 typedef unsigned long long ULONG64, UINT64, DWORD64;
@@ -59,7 +64,11 @@ typedef const WCHAR *LPCWSTR, *PCWSTR;
 #ifdef UNICODE
 typedef WCHAR TCHAR, *PTCHAR, *LPTSTR, *PTSTR;
 typedef const WCHAR *LPCTSTR, *PCTSTR;
+#ifdef __ANDOC_POSIX__
+#define TEXT(q) u##q
+#else
 #define TEXT(q) L##q
+#endif
 #else
 typedef CHAR TCHAR, *PTCHAR, *LPTSTR, *PTSTR;
 typedef const CHAR *LPCTSTR, *PCTSTR;
