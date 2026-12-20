@@ -491,6 +491,7 @@ extern bool opt_visibility_hidden;// -fvisibility=hidden
 // The environment variable ANDOC_OPT_LEVEL overrides the command line.
 extern int opt_level;
 extern bool opt_fast_math;        // -ffast-math / -Ofast: fp reassociation allowed
+extern bool opt_delete_null_checks; // -fdelete-null-pointer-checks (default): a dereferenced pointer is non-null
 extern bool opt_dump_ir;          // -fdump-ir: print the IR (or why a function fell back) to stderr
 
 //

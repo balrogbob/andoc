@@ -1034,6 +1034,8 @@ static void cc_parse(StringArray *args) {
     else if (!strcmp(a, "-fno-common")) opt_fcommon = false;
     else if (!strcmp(a, "-fvisibility=hidden")) opt_visibility_hidden = true;
     else if (!strcmp(a, "-fvisibility=default")) opt_visibility_hidden = false;
+    else if (!strcmp(a, "-fdelete-null-pointer-checks")) opt_delete_null_checks = true;
+    else if (!strcmp(a, "-fno-delete-null-pointer-checks")) opt_delete_null_checks = false;
     else if (!strcmp(a, "-fdump-ir")) opt_dump_ir = true;
     else if (!strcmp(a, "-ffast-math") || !strcmp(a, "-fassociative-math")) opt_fast_math = true;
     else if (!strcmp(a, "-fno-fast-math") || !strcmp(a, "-fno-associative-math")) opt_fast_math = false;

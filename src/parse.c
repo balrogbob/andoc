@@ -103,6 +103,7 @@ bool opt_fcommon;
 bool opt_visibility_hidden;
 int opt_level;
 bool opt_dump_ir;
+bool opt_delete_null_checks = true;
 bool opt_fast_math;
 
 //

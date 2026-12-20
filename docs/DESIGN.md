@@ -313,6 +313,32 @@ reaches a block dominated by `S`. No webs are assumed: a multiply-defined vreg
 is never used as an operand or as a table entry (only as the destination
 being replaced, which is always correct). `ANDOC_IR_GVN=0` disables the pass.
 
+**Dereferenced pointers are non-null** (step 3 of `gvn_run`). A non-volatile
+scalar `load`/`store` whose address is a vreg base (no index, offset below 4096
+in magnitude) proves, like gcc's `-fdelete-null-pointer-checks`, that the
+base's canonical single-definition vreg (copies looked through, as in value
+numbering) is non-null at every point the access dominates: reaching the
+access with a null base is undefined behaviour. At such points `cbr`/`cmp` of
+an i64 against 0 with `eq`, `ne`, `ugt`, `ule`, `ult`, `uge` is decided (the
+`cbr` becomes a `jmp`, the `cmp` a constant). Dominance makes a dereference in a
+sibling branch or only on one path into a join prove nothing; multi-definition
+pointers are never used (a reassigned pointer is a different value). A base
+defined by a constant is skipped, and the offset cap keeps an integer-derived
+address like `x + 0x1000` (index-free base `x` that is really a number) from
+passing as a pointer, as it does for index forms, which are skipped entirely.
+`-fno-delete-null-pointer-checks` disables it (`-fdelete-null-pointer-checks`
+re-enables, the default).
+
+Multi-definition pointers (a loop that picks its item from one of two arrays
+and copies it into one vreg) are handled by `nonnull_flow`, a forward
+must-analysis over blocks: a dereference of v sets v's bit, `d = mov s` copies
+s's bit, any other definition of d clears it, a block's entry set is the
+intersection of its predecessors' exit sets (entry: empty), iterated to a fixed
+point (nothing is folded if it does not converge). A vreg with a constant
+definition, or a copy of one, never gets a bit from a dereference, so a
+literal-address base cannot prove anything. Skipped for very large functions
+(blocks x vregs bitsets over 64 MB).
+
 #### Redundant loads and store-to-load forwarding (`mem_opt`)
 
 A second availability problem over memory facts: each non-volatile scalar load

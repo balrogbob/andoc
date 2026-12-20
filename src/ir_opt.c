@@ -3783,6 +3783,141 @@ static int gvn_implies(const VKey *a, const VKey *b) {
   return -1;
 }
 
+// A compare of an i64 vreg with zero whose outcome is known once the vreg is
+// non-null: the vreg in *v and the outcome (0 / 1), or -1 for any other inst.
+static int nn_pattern(IrInst *in, int *v) {
+  if ((in->op != IR_CBR && in->op != IR_CMP) || in->type != IRT_I64 || !gvn_cond_int(in->cond))
+    return -1;
+  IrCond cond = in->cond;
+  IrOperand *pv = &in->a, *z = &in->b;
+  if (pv->kind == IRO_IMM) {
+    pv = &in->b; z = &in->a;
+    cond = mirror_cond(cond);
+  }
+  if (pv->kind != IRO_VREG || z->kind != IRO_IMM || z->imm != 0)
+    return -1;
+  *v = pv->vreg;
+  switch (cond) {
+  case IRC_EQ: case IRC_ULE: case IRC_ULT: return 0;
+  case IRC_NE: case IRC_UGT: case IRC_UGE: return 1;
+  default: return -1;
+  }
+}
+
+static void nn_fold(Opt *o, IrInst *in, int res) {
+  if (in->op == IR_CBR)
+    make_jmp(o, in, in->target[res ? 0 : 1]);
+  else
+    set_const_int(o, in, res);
+}
+
+// An access that proves its base non-null: a non-volatile scalar load/store
+// through a vreg base without index and with a small offset.
+static bool nn_deref_base(IrInst *in, int *base) {
+  if ((in->op != IR_LOAD && in->op != IR_STORE) || in->is_volatile || irt_is_vec(in->type) ||
+      in->addr.kind != IRA_VREG || in->addr.has_index ||
+      in->addr.offset >= 4096 || in->addr.offset <= -4096)
+    return false;
+  *base = in->addr.vreg;
+  return true;
+}
+
+static void nn_transfer(IrInst *in, uint64_t *cur, const bool *cv) {
+  int base;
+  if (nn_deref_base(in, &base) && !cv[base])
+    bset(cur, base);
+  if (in->has_dst) {
+    if (in->op == IR_MOV && in->a.kind == IRO_VREG && bget(cur, in->a.vreg))
+      bset(cur, in->dst);
+    else
+      bclr(cur, in->dst);
+  }
+}
+
+// Forward must-analysis "this vreg is non-null here", for vregs with several
+// definitions (the per-path dereferences of a join, as in a loop that picks an
+// item from one of two arrays). IN of a block is the intersection of its
+// predecessors' OUT (the entry starts empty); a dereference of v sets v;
+// `d = mov s` copies s's bit; any other definition of d clears it. A vreg with
+// a constant definition (or a copy of one) never gets a bit from a dereference:
+// its value may be a literal address. Returns true when it folded something.
+static bool nonnull_flow(Opt *o, const int *rpo, int nr) {
+  IrFunc *f = o->f;
+  int nb = f->nblocks, nv = f->nvregs, wv = (nv + 64) / 64;
+  if ((double)nb * wv * 8 > 64e6)
+    return false;
+  bool *cv = calloc(nv + 1, 1);
+  bool changed = true;
+  for (int pass = 0; changed && pass < 8; pass++) {
+    changed = false;
+    for (int i = 0; i < nb; i++) {
+      IrBlock *b = f->blocks[i];
+      for (int k = 0; k < b->ninsts; k++) {
+        IrInst *in = &b->insts[k];
+        if (!in->has_dst || cv[in->dst])
+          continue;
+        if (in->op == IR_CONST || (in->op == IR_MOV && in->a.kind == IRO_VREG && cv[in->a.vreg])) {
+          cv[in->dst] = true;
+          changed = true;
+        }
+      }
+    }
+  }
+  if (changed) {   // copy chains longer than the passes: give up
+    free(cv);
+    return false;
+  }
+  size_t sz = sizeof(uint64_t) * wv;
+  uint64_t *in_ = malloc(sz * nb), *out = malloc(sz * nb), *cur = malloc(sz);
+  memset(in_, 0xff, sz * nb);
+  memset(out, 0xff, sz * nb);
+  bool did = false, stable = false;
+  for (int round = 0; round < 40 && !stable; round++) {
+    stable = true;
+    for (int r = nr - 1; r >= 0; r--) {
+      int bi = rpo[r];
+      IrBlock *b = f->blocks[bi];
+      uint64_t *bin = in_ + (size_t)bi * wv;
+      if (bi == 0) {
+        memset(bin, 0, sz);
+      } else {
+        memset(bin, 0xff, sz);
+        for (int p = 0; p < b->npreds; p++) {
+          uint64_t *po = out + (size_t)b->preds[p]->id * wv;
+          for (int x = 0; x < wv; x++)
+            bin[x] &= po[x];
+        }
+      }
+      memcpy(cur, bin, sz);
+      for (int k = 0; k < b->ninsts; k++)
+        nn_transfer(&b->insts[k], cur, cv);
+      uint64_t *bo = out + (size_t)bi * wv;
+      if (memcmp(bo, cur, sz)) {
+        memcpy(bo, cur, sz);
+        stable = false;
+      }
+    }
+  }
+  if (stable) {
+    for (int r = 0; r < nr; r++) {
+      int bi = rpo[r];
+      IrBlock *b = f->blocks[bi];
+      memcpy(cur, in_ + (size_t)bi * wv, sz);
+      for (int k = 0; k < b->ninsts; k++) {
+        IrInst *in = &b->insts[k];
+        int v, res = nn_pattern(in, &v);
+        if (res >= 0 && bget(cur, v)) {
+          nn_fold(o, in, res);
+          did = true;
+        }
+        nn_transfer(in, cur, cv);
+      }
+    }
+  }
+  free(cv); free(in_); free(out); free(cur);
+  return did;
+}
+
 static bool gvn_run(Opt *o) {
   IrFunc *f = o->f;
   ir_remove_unreachable(f);   // also computes predecessors and successors
@@ -3921,6 +4056,57 @@ static bool gvn_run(Opt *o) {
       make_jmp(o, t, t->target[outcome ? 0 : 1]);
       did = true;
     }
+  }
+
+  // 3. A pointer that has been dereferenced is not null at any point the
+  // dereference dominates (the access would otherwise have been undefined
+  // behaviour, as gcc's -fdelete-null-pointer-checks assumes), so a compare of
+  // it with zero there is decided.
+  if (opt_delete_null_checks) {
+    typedef struct { int blk, k, next; } Dref;
+    Dref *drs = malloc(sizeof(Dref) * (ninst + 1));
+    int ndr = 0;
+    int *dhead = malloc(sizeof(int) * (nv + 1));
+    memset(dhead, 0xff, sizeof(int) * (nv + 1));
+    for (int i = 0; i < nb; i++) {
+      IrBlock *b = f->blocks[i];
+      for (int k = 0; k < b->ninsts; k++) {
+        IrInst *in = &b->insts[k];
+        if ((in->op != IR_LOAD && in->op != IR_STORE) || in->is_volatile || irt_is_vec(in->type) ||
+            in->addr.kind != IRA_VREG || in->addr.has_index ||
+            in->addr.offset >= 4096 || in->addr.offset <= -4096)
+          continue;
+        int c = gvn_canon(&g, in->addr.vreg, i, k);
+        if (c < 0 || f->blocks[g.defb[c]]->insts[g.defk[c]].op == IR_CONST)
+          continue;
+        drs[ndr] = (Dref){i, k, dhead[c]};
+        dhead[c] = ndr++;
+      }
+    }
+    if (ndr) {
+      for (int i = 0; i < nb; i++) {
+        IrBlock *b = f->blocks[i];
+        for (int k = 0; k < b->ninsts; k++) {
+          IrInst *in = &b->insts[k];
+          int pvreg, res = nn_pattern(in, &pvreg);
+          if (res < 0)
+            continue;
+          int c = gvn_canon(&g, pvreg, i, k);
+          if (c < 0)
+            continue;
+          bool nn = false;
+          for (int e = dhead[c]; e >= 0 && !nn; e = drs[e].next)
+            nn = gvn_dominates(&g, drs[e].blk, drs[e].k, i, k);
+          if (!nn)
+            continue;
+          nn_fold(o, in, res);
+          did = true;
+        }
+      }
+    }
+    free(drs); free(dhead);
+    if (nonnull_flow(o, rpo, nr))
+      did = true;
   }
 
   free(tk); free(hk);

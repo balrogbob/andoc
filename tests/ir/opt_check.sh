@@ -1754,7 +1754,184 @@ int main(void) {
 }
 EOF_OPT
 
-progs="s1 s2 s3 s4 s5 s6 s7 s8 s9 s10 s11 s12 s13 s14 s15 s20 s21 s30"
+# s40..s45: a dereferenced pointer is non-null (IR-level null-check elimination).
+cat > "$dir/s40.c" <<'EOF_OPT'
+#include <stdio.h>
+#include <stdlib.h>
+struct o { long rc; long tag; struct o *next; };
+typedef struct o *(*getter)(struct o **, long);
+__attribute__((noinline)) static struct o *get(struct o **a, long i) { return a[i]; }
+static struct o *(*volatile gp)(struct o **, long) = get;
+
+/* deref then check, same block and dominated block */
+__attribute__((noinline)) long same_block(struct o *p, long x) {
+  p->rc++;
+  if (p == 0) return -1;      /* folded: p was dereferenced */
+  return p->rc + x;
+}
+__attribute__((noinline)) long dominated(struct o *p, long x) {
+  long r = p->tag;
+  if (x > 3) { if (!p) return -2; r += 100; }
+  else { if (p != 0) r += 7; else r = -3; }
+  return r + x;
+}
+/* deref in one branch only: the check after the join must stay */
+__attribute__((noinline)) long join_check(struct o *p, int c) {
+  long r = 0;
+  if (c) r += p->rc;
+  if (!p) return -1;
+  return r + 1;
+}
+/* deref in a sibling branch proves nothing for the other */
+__attribute__((noinline)) long sibling(struct o *p, int c) {
+  if (c) return p->tag;
+  if (p == 0) return -5;
+  return 9;
+}
+/* p reassigned between deref and check */
+__attribute__((noinline)) long reassigned(struct o *p, struct o *q) {
+  long r = p->rc;
+  p = q;
+  if (!p) return r - 1000;
+  return r + p->rc;
+}
+/* NULL set at the end of an iteration, checked at the top */
+__attribute__((noinline)) long walk(struct o *p) {
+  long s = 0;
+  for (int i = 0; i < 10; i++) {
+    if (!p) { s += 1000; break; }
+    s += p->rc;
+    p = p->next;                 /* may be NULL: the check at the top stays */
+  }
+  return s;
+}
+__attribute__((noinline)) long walk2(struct o *p) {
+  long s = 0;
+  while (p) { s += p->rc; p->tag++; if (p == 0) s += 77777; p = p->next; }
+  return s;
+}
+/* volatile access is not a proof */
+__attribute__((noinline)) long vol(struct o *p) {
+  long r = *(volatile long *)p;
+  if (p == 0) return -1;
+  return r;
+}
+/* copies of the pointer */
+__attribute__((noinline)) long copy_chk(struct o *p) {
+  struct o *q = p;
+  q->rc += 2;
+  if (p == 0) return -7;
+  if (q == 0) return -8;
+  return p->rc;
+}
+/* Py_INCREF/Py_DECREF style */
+#define INCREF(x) ((x)->rc++)
+#define DECREF(x) do { if (--(x)->rc == 0) { dealloc_count++; } } while (0)
+static long dealloc_count;
+__attribute__((noinline)) long listloop(struct o **items, long n) {
+  long s = 0;
+  for (long i = 0; i < n; i++) {
+    struct o *it = gp(items, i);
+    INCREF(it);
+    if (it == NULL) { s -= 5000; continue; }
+    s += it->tag;
+    DECREF(it);
+  }
+  return s;
+}
+int main(void) {
+  struct o a = {1, 10, 0}, b = {2, 20, &a}, c = {3, 30, &b};
+  struct o *arr[4] = {&a, &b, &c, &a};
+  for (long x = 0; x < 6; x++) {
+    long r1 = same_block(&a, x), r2 = dominated(&b, x), r3 = join_check(&c, (int)x & 1);
+    printf("%ld %ld %ld\n", r1, r2, r3);
+    r1 = join_check(0, 0); r2 = sibling(0, 0); r3 = sibling(&a, (int)x & 1);
+    printf("%ld %ld %ld\n", r1, r2, r3);
+    r1 = reassigned(&a, 0); r2 = reassigned(&b, &c); r3 = walk(&c);
+    printf("%ld %ld %ld\n", r1, r2, r3);
+    r1 = walk(0); r2 = walk2(&c); r3 = vol(&b); long r4 = copy_chk(&c);
+    printf("%ld %ld %ld %ld\n", r1, r2, r3, r4);
+  }
+  long ll = listloop(arr, 4);
+  printf("%ld %ld %ld\n", ll, a.rc, dealloc_count);
+  return 0;
+}
+EOF_OPT
+
+# s41: a base that is constant zero is never taken as a proof of non-null.
+cat > "$dir/s41.c" <<'EOF_OPT'
+#include <stdio.h>
+__attribute__((noinline)) long const_base(long off) {
+  long base = 0;
+  long r = 0;
+  if (off < 0) {                       /* never taken: avoids a real access */
+    r = *(volatile char *)(base + off);
+    if (base == 0) r += 5;             /* base is the constant 0 */
+  }
+  if (base == 0) r += 11;
+  return r;
+}
+__attribute__((noinline)) long int_base(long x, long off) {
+  long r = 0;
+  if (off < 0) r = *(volatile char *)(x + off);
+  if (x == 0) r += 13;
+  return r;
+}
+int main(void) {
+  printf("%ld %ld %ld\n", const_base(3), const_base(100), int_base(0, 4));
+  printf("%ld\n", int_base(8, 1));
+  return 0;
+}
+EOF_OPT
+
+# s42: non-null through a join of per-path dereferences (a multi-definition
+# pointer picked from one of two arrays), and the paths where it must not fold.
+cat > "$dir/s42.c" <<'EOF_OPT'
+#include <stdio.h>
+struct o { long rc; long tag; };
+__attribute__((noinline)) long pick(struct o **a, struct o **b, long i, int w) {
+  struct o *it;
+  if (w) { it = a[i]; it->rc++; } else { it = b[i]; it->rc += 2; }
+  if (it == 0) return -1;            /* folded: both paths dereferenced it */
+  return it->tag;
+}
+/* one path does not dereference: the check stays and must see the NULL */
+__attribute__((noinline)) long pick1(struct o **a, struct o **b, long i, int w) {
+  struct o *it;
+  if (w) { it = a[i]; it->rc++; } else { it = b[i]; }
+  if (it == 0) return -1;
+  return it->tag;
+}
+/* loop-carried: the pointer is advanced after the check */
+__attribute__((noinline)) long chain(struct o **a, long n) {
+  long s = 0;
+  struct o *it = a[0];
+  for (long i = 0; i < n; i++) {
+    if (it == 0) { s += 1000; it = a[i]; continue; }
+    s += it->tag;
+    it = a[i + 1];
+  }
+  return s;
+}
+int main(void) {
+  struct o x = {1, 10}, y = {2, 20};
+  struct o *A[4] = {&x, &y, 0, &x}, *B[4] = {&y, 0, &x, &y};
+  long r;
+  for (int w = 0; w < 2; w++)
+    for (long i = 0; i < 4; i++) {
+      struct o *e = (w ? A : B)[i];
+      r = e ? pick(A, B, i, w) : -99;      /* pick dereferences on both paths */
+      printf("%ld ", r);
+      r = (w && !e) ? -98 : pick1(A, B, i, w);   /* pick1 may see a NULL on the w == 0 path */
+      printf("%ld\n", r);
+    }
+  r = chain(A, 3);
+  printf("%ld %ld %ld\n", r, x.rc, y.rc);
+  return 0;
+}
+EOF_OPT
+
+progs="s1 s2 s3 s4 s5 s6 s7 s8 s9 s10 s11 s12 s13 s14 s15 s20 s21 s30 s40 s41 s42"
 fail=0
 run_arch() {
     local tag=$1 tgt=$2 cc=$3 run=$4
@@ -1876,6 +2053,95 @@ if [ "$n2" = 1 ] && [ "$n0" = 2 ]; then
 else
     echo "FAIL dump d30: expected 2 -> 1 branches with the pass off/on, got $n0 -> $n2"
     fail=1
+fi
+
+# d40/d41: deref-implies-non-null folds the check at -O2 (no cbr left), is kept
+# at -O1 / with -fno-delete-null-pointer-checks, and is kept when only one
+# branch dereferences, when the pointer is volatile-accessed or has a const base.
+cat > "$dir/d40.c" <<'EOF_OPT'
+struct o { long rc; long tag; };
+long same_block(struct o *p, long x) {
+  p->rc++;
+  if (p == 0) return -1;
+  return p->rc + x;
+}
+long dominated(struct o *p, long x) {
+  long r = p->tag;
+  if (x > 3) { if (!p) return -2; r += 100; }
+  return r;
+}
+EOF_OPT
+cat > "$dir/d41.c" <<'EOF_OPT'
+struct o { long rc; long tag; };
+long join_check(struct o *p, int c) {
+  long r = 0;
+  if (c) r += p->rc;
+  if (!p) return -1;
+  return r + 1;
+}
+long vol(struct o *p) {
+  long r = *(volatile long *)p;
+  if (p == 0) return -1;
+  return r;
+}
+long reassigned(struct o *p, struct o *q) {
+  long r = p->rc;
+  p = q;
+  if (!p) return r - 1000;
+  return r;
+}
+long const_base(long off) {
+  long base = 0;
+  long r = *(volatile char *)(base + off);
+  if (base == 0) r += 5;
+  return r;
+}
+EOF_OPT
+count_br() { "$ANDOC" $1 $2 -fdump-ir -c -o "$dir/dn.o" "$dir/$3.c" 2>&1 | grep -c -E '^ *(cbr|br)\b'; }
+a1=$(count_br -O2 "" d40); a2=$(count_br -O2 -fno-delete-null-pointer-checks d40)
+a3=$(count_br -O1 "" d40)
+b1=$(count_br -O2 "" d41)
+# d40: same_block 1 check + dominated 2 compares (x>3 and !p) = 3 branches without the fold, 1 with it.
+if [ "$a1" = 1 ] && [ "$a2" = 3 ] && [ "$a3" = 3 ]; then
+    echo "ok   dump d40 (null checks $a2 -> $a1 branches)"
+else
+    echo "FAIL dump d40: expected 1 (on) / 3 (-fno-delete-null-pointer-checks) / 3 (-O1), got $a1 / $a2 / $a3"
+    fail=1
+fi
+# d41: join_check 2, vol 1, reassigned 1 = 4 branches, all kept (const_base folds
+# its own check on the constant base and keeps no branch).
+if [ "$b1" = 4 ]; then
+    echo "ok   dump d41 (all $b1 checks kept)"
+else
+    echo "FAIL dump d41: expected 4 branches, got $b1"
+    fail=1
+fi
+cat > "$dir/d42.c" <<'EOF_OPT'
+struct o { long rc; long tag; };
+long pick(struct o **a, struct o **b, long i, int w) {
+  struct o *it;
+  if (w) { it = a[i]; it->rc++; } else { it = b[i]; it->rc += 2; }
+  if (it == 0) return -1;
+  return it->tag;
+}
+EOF_OPT
+c1=$(count_br -O2 "" d42); c2=$(count_br -O2 -fno-delete-null-pointer-checks d42)
+if [ "$c1" = 1 ] && [ "$c2" = 2 ]; then
+    echo "ok   dump d42 (join of dereferences: $c2 -> $c1 branches)"
+else
+    echo "FAIL dump d42: expected 1 (on) / 2 (off), got $c1 / $c2"; fail=1
+fi
+# s40/s41/s42 against gcc as well.
+if command -v gcc >/dev/null; then
+    for p in s40 s41 s42; do
+        gcc -O2 -w -o "$dir/$p.gcc" "$dir/$p.c" 2>/dev/null && "$dir/$p.gcc" > "$dir/$p.gcc.out" 2>&1
+        "$ANDOC" -O2 -fno-delete-null-pointer-checks -o "$dir/$p.nn" "$dir/$p.c" 2>/dev/null && "$dir/$p.nn" > "$dir/$p.nn.out" 2>&1
+        if cmp -s "$dir/$p.gcc.out" "$dir/$p.x86_64.O2.out" && cmp -s "$dir/$p.gcc.out" "$dir/$p.nn.out"; then
+            echo "ok   $p matches gcc (also -fno-delete-null-pointer-checks)"
+        else
+            echo "FAIL $p: output differs from gcc"; fail=1
+        fi
+    done
 fi
 
 if [ $fail -eq 0 ]; then
