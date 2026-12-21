@@ -398,6 +398,9 @@ Emulated on every Windows (and under Wine) with loopback TCP:
   built-in X server): an fd >= 0 returned by `h(path, abstract)` replaces the
   connecting socket's description (and `connect` returns 0); `-1` with
   `ENOENT` means "not mine" and the normal path goes on.
+- BX, the built-in X11 server, uses that hook: connections to
+  `/tmp/.X11-unix/X<n>` go to an X server inside the program that shows its
+  windows as Win32 windows (see [BX.md](BX.md)).
 
 ### poll, select, eventfd
 

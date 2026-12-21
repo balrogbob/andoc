@@ -192,12 +192,16 @@ The `ANDOC_IR_*` switches are for bisecting optimizer problems.
 | `bash tests/fuzz/run.sh N SEED` | Differential fuzzing against GCC. |
 | `tests/pypi/run.sh` | Real PyPI packages. |
 | `tests/android/` | Android cross builds, run under an emulator when one is available. |
+| `tests/bx/run.sh` | BX, the built-in X server, under Wine against Xvfb. |
 
 ## Documentation
 
 - `docs/DESIGN.md`: the architecture, from the front end and the IR pipeline
   to the emitters and the linker.
 - `docs/components/`: specifications for each component.
+- `docs/POSIX.md`: the POSIX layer (`--target=x86_64-windows-posix`).
+- `docs/BX.md`: BX, the X11 server built into the POSIX layer, which shows X
+  programs' windows as Win32 windows.
 
 ## License
 
