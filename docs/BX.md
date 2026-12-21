@@ -174,7 +174,7 @@ The X `CLIPBOARD` selection and the Windows clipboard are one:
 ## Performance
 
 `tests/bx/perf.c` uploads full 1280x800 frames with PutImage (48-row bands)
-and waits for each frame: 1200-1770 MB/s, 290-430 frames per second under
+and waits for each frame: 1200-2000 MB/s, 290-490 frames per second under
 Wine (Xvfb with a native client on the same machine: 4306 MB/s, 1051 fps).
 Each frame is also blitted to the screen by Windows.
 
