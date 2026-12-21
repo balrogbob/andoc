@@ -222,8 +222,35 @@ int __px_is_unix_socket_file(const px_wchar *wpath);
  * here", and the generic ioctl code goes on. */
 
 /* ---- W2b tty ---- (tty_*.c) */
-/* Descriptions of pty slaves use these ops; priv holds the HPCON. */
+/* Descriptions of pty slaves: kind PX_FD_OTHER, ops = this, priv = a pty
+ * object whose first member is the HPCON (tty_pty.c). */
 extern const px_fdops __px_pty_slave_ops;
+/* Puts the console modes back as they were at startup (idempotent). Called
+ * from an atexit handler; the signal layer's default-action exit calls it too. */
+void __px_tty_restore(void);
+/* A console description was created (fd table): installs the input ops and
+ * switches the output to VT processing. */
+void __px_tty_console_new(px_file *f);
+/* 0: not a terminal; 1: console; 2: pty master; 3: pty slave. */
+int __px_tty_kind(px_file *f);
+/* Terminal name of f ("/dev/tty", "/dev/pts/N", "/dev/ptmx"); 0 or an errno. */
+int __px_tty_name(px_file *f, char *buf, size_t len);
+/* Console read (canonical or raw, per the termios state). */
+long __px_tty_console_read(px_file *f, void *buf, size_t n);
+/* Terminal ioctls (TC*, TIOC*, FIONREAD on terminals). -2: not a terminal
+ * request (caller goes on); else the ioctl's result (errno set when -1). */
+int __px_tty_ioctl(px_file *f, unsigned long req, void *arg);
+/* Spawn support: if fd 0, 1 or 2 of v is a pty slave, returns 1 and sets
+ * *hpc_out to its HPCON (the child gets it as PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE
+ * and no standard handles); else 0. */
+int __px_pty_attach(px_fdview *v, void **hpc_out);
+/* The child started with __px_pty_attach has process handle hproc (the pty
+ * keeps a duplicate to detect hang-up). */
+void __px_pty_child_started(px_fdview *v, HANDLE hproc);
+/* open("/dev/ptmx") and open("/dev/pts/N"): a new fd, -1 with errno, or -2
+ * when path is not a pty path. */
+int __px_pty_open(const char *path, int flags);
+#define PX_PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE 0x00020016
 
 /* ---- misc ---- */
 /* Lock for spawning (handles made inheritable for a moment). */

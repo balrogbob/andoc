@@ -598,21 +598,38 @@ static int spawn_core(const px_wchar *prog0, char *const argv[], const px_wchar 
   PX_STARTUPINFOEXW si;
   memset(&si, 0, sizeof si);
   si.StartupInfo.cb = sizeof si;
-  si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
-  si.StartupInfo.hStdInput = dups[0];
-  si.StartupInfo.hStdOutput = dups[1];
-  si.StartupInfo.hStdError = dups[2];
+  /* fd 0, 1 or 2 is a pty slave: the child gets the pseudoconsole (and so a
+   * console of its own) instead of standard handles; other fds still reach a
+   * layer-aware child through lpReserved2 */
+  void *hpc = NULL;
+  int pty = __px_pty_attach(v, &hpc);
+  if (!pty) {
+    si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+    si.StartupInfo.hStdInput = dups[0];
+    si.StartupInfo.hStdOutput = dups[1];
+    si.StartupInfo.hStdError = dups[2];
+  }
   si.StartupInfo.cbReserved2 = (WORD)rsz;
   si.StartupInfo.lpReserved2 = res;
   void *attrs = NULL;
   SIZE_T asz = 0;
   DWORD flags = CREATE_UNICODE_ENVIRONMENT | extra_flags;
-  if (nlist > 0) {
-    InitializeProcThreadAttributeList(NULL, 1, 0, &asz);
+  if (nlist > 0 || pty) {
+    DWORD nattr = (nlist > 0) + (pty ? 1 : 0);
+    InitializeProcThreadAttributeList(NULL, nattr, 0, &asz);
     attrs = asz ? malloc(asz) : NULL;
-    if (attrs && InitializeProcThreadAttributeList(attrs, 1, 0, &asz)) {
-      if (UpdateProcThreadAttribute(attrs, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, list,
-                                    (SIZE_T)nlist * sizeof(HANDLE), NULL, NULL)) {
+    int good = 0;
+    if (attrs && InitializeProcThreadAttributeList(attrs, nattr, 0, &asz)) {
+      good = 1;
+      if (nlist > 0 &&
+          !UpdateProcThreadAttribute(attrs, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, list,
+                                     (SIZE_T)nlist * sizeof(HANDLE), NULL, NULL))
+        good = 0;
+      if (good && pty &&
+          !UpdateProcThreadAttribute(attrs, 0, PX_PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, hpc,
+                                     sizeof(void *), NULL, NULL))
+        good = 0;
+      if (good) {
         si.lpAttributeList = attrs;
         flags |= EXTENDED_STARTUPINFO_PRESENT;
         si.StartupInfo.cb = sizeof si;
@@ -632,7 +649,7 @@ static int spawn_core(const px_wchar *prog0, char *const argv[], const px_wchar 
   memset(&pi, 0, sizeof pi);
   BOOL ok = CreateProcessW(prog, cl, NULL, NULL, TRUE, flags, env, cwd, (STARTUPINFOW *)&si, &pi);
   DWORD err = ok ? 0 : GetLastError();
-  if (!ok && attrs) {
+  if (!ok && attrs && !pty) {
     /* retry without the handle list (older systems / emulators) */
     si.StartupInfo.cb = sizeof(STARTUPINFOW);
     ok = CreateProcessW(prog, cl, NULL, NULL, TRUE, flags & ~EXTENDED_STARTUPINFO_PRESENT, env, cwd,
@@ -655,6 +672,8 @@ static int spawn_core(const px_wchar *prog0, char *const argv[], const px_wchar 
   if (!ok)
     return err == 193 || err == 216 ? ENOEXEC : __px_errno_from_win32(err);
   CloseHandle(pi.hThread);
+  if (pty)
+    __px_pty_child_started(v, pi.hProcess);
   *pid_out = (int)pi.dwProcessId;
   *h_out = pi.hProcess;
   return 0;

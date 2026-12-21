@@ -31,6 +31,3 @@ int __px_sig_post(int pid, int sig) {
     return sig ? raise(sig) : 0;
   return kill(pid, sig);
 }
-
-/* Placeholder owned by the tty part; it moves to tty_*.c when that exists. */
-const px_fdops __px_pty_slave_ops;
