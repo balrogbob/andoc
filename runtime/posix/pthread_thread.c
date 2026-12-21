@@ -68,6 +68,7 @@ px_thread *px_self(void) {
     if (!t)
       abort();
     t->detached = 1;
+    t->tid = GetCurrentThreadId();
     FlsSetValue(px_fls_index, t);
   }
   return t;
@@ -124,6 +125,7 @@ void px_thread_finish(px_thread *t, void *retval) { px_thread_retire(t, retval);
 static unsigned px_thread_main(void *arg) {
   px_thread *t = (px_thread *)arg;
   FlsSetValue(px_fls_index, t);
+  __px_sig_attach();
   void *r = t->start(t->arg);
   px_thread_retire(t, r);
   return 0;
@@ -164,6 +166,8 @@ int pthread_create(pthread_t *thread, const pthread_attr_t *attr,
     return EAGAIN;
   }
   t->handle = (PX_HANDLE)h;
+  t->tid = tid;
+  __px_sig_thread_prep(tid);
   *thread = (pthread_t)(uintptr_t)t;
   ResumeThread((PX_HANDLE)h);   /* last use of h by this function */
   return 0;
@@ -222,19 +226,11 @@ _Noreturn void pthread_exit(void *retval) {
 }
 
 int pthread_kill(pthread_t thread, int sig) {
-  if (thread == pthread_self()) {
-    if (sig == 0)
-      return 0;
-    return raise(sig) == 0 ? 0 : ENOSYS;
-  }
-  /* Signals are delivered only to the calling thread in this layer. */
-  return sig == 0 ? 0 : ENOSYS;
+  return __px_sig_thread_kill(px_from_pthread(thread)->tid, sig, -6 /* SI_TKILL */, NULL);
 }
 
-int pthread_sigmask(int how, const sigset_t *set, sigset_t *oldset) {
-  if (sigprocmask(how, set, oldset) == 0)
-    return 0;
-  return *__errno_location();
+int pthread_sigqueue(pthread_t thread, int sig, const union sigval value) {
+  return __px_sig_thread_kill(px_from_pthread(thread)->tid, sig, -1 /* SI_QUEUE */, &value);
 }
 
 int pthread_cancel(pthread_t thread) {

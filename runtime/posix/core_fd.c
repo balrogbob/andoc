@@ -663,6 +663,13 @@ static long file_read(px_file *f, void *buf, size_t n) {
     }
     if (n > avail)
       n = avail;
+  } else if (f->kind == PX_FD_PIPE && __px_sig_handlers_installed()) {
+    /* W2b sig: a blocking pipe read that signal handlers can interrupt */
+    long r = __px_sig_pipe_wait(f->h);
+    if (r <= 0)
+      return r;
+    if (n > (size_t)r)
+      n = (size_t)r;
   }
   DWORD rd = 0;
   if (n > 0x7ffff000)
@@ -710,7 +717,8 @@ static long file_write(px_file *f, const void *buf, size_t n) {
   if (!ok) {
     DWORD e = GetLastError();
     if (e == 109 || e == 232 || e == 233) {
-      errno = EPIPE;   /* SIGPIPE is not raised (see docs/POSIX.md) */
+      __px_sigpipe();   /* W2b sig: default action ends the process */
+      errno = EPIPE;
       return -1;
     }
     __px_set_errno_win32(e);

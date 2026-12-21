@@ -208,6 +208,30 @@ int __px_sig_check(void);
 void __px_sigpipe(void);
 /* The engine of kill(pid, sig); 0 or -1 with errno. */
 int __px_sig_post(int pid, int sig);
+/* Asynchronous delivery (a handler run on a thread interrupted in user code)
+ * never interrupts a thread whose counter is nonzero. Layer code that holds a
+ * lock a handler might need, or is in the middle of the signal code, keeps
+ * it raised; every SRW lock taken through the macros below does. A blocking
+ * wait loop (wait on __px_sig_event(), then __px_sig_check()) raises it for
+ * its whole duration too, so the signal is run by its __px_sig_check (and
+ * the call can fail with EINTR) instead of asynchronously in between. */
+extern _Thread_local volatile int __px_sig_nointr;
+#define AcquireSRWLockExclusive(l) (__px_sig_nointr++, (AcquireSRWLockExclusive)(l))
+#define AcquireSRWLockShared(l) (__px_sig_nointr++, (AcquireSRWLockShared)(l))
+#define ReleaseSRWLockExclusive(l) ((ReleaseSRWLockExclusive)(l), __px_sig_nointr--)
+#define ReleaseSRWLockShared(l) ((ReleaseSRWLockShared)(l), __px_sig_nointr--)
+/* Startup (core_crt0.c): this thread's record, the mailbox, console events. */
+void __px_sig_init(void);
+/* spawn_core: the child was created suspended; prepares its signal state
+ * (process group, inherited mask and ignored signals; attr is the
+ * posix_spawnattr_t or NULL). The caller resumes it afterwards. */
+void __px_sig_spawned(int pid, HANDLE hproc, const void *attr);
+DWORD ResumeThread(HANDLE);
+/* Nonzero once a signal handler (not SIG_DFL/SIG_IGN) has been installed. */
+int __px_sig_handlers_installed(void);
+/* Waits until pipe h has data (returns the number of bytes available), is
+ * broken (0), or a handler without SA_RESTART ran (-1, errno EINTR). */
+long __px_sig_pipe_wait(HANDLE h);
 
 /* ---- W2b net ---- (net_*.c) */
 /* AF_UNIX connect hook (for the built-in X server): called first by

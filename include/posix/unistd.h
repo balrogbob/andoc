@@ -122,6 +122,7 @@ int faccessat(int dirfd, const char *path, int mode, int flags);
 int euidaccess(const char *path, int mode);
 int eaccess(const char *path, int mode);
 unsigned alarm(unsigned seconds);
+useconds_t ualarm(useconds_t value, useconds_t interval);
 int chdir(const char *path);
 int fchdir(int fd);
 int chown(const char *path, uid_t owner, gid_t group);

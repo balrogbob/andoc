@@ -1,6 +1,7 @@
 /* core_proc.c - processes: posix_spawn(p) and its attributes and file
  * actions, the exec family, system, popen/pclose, wait/waitpid/wait3/wait4/
- * waitid, kill, killpg, getpid, getppid, _exit (_Exit is P-LIBC's), alarm/pause stubs.
+ * waitid, kill, killpg (the engine is sig_proc.c), getpid, getppid, _exit
+ * (_Exit is P-LIBC's).
  * popen/pclose are in core_popen.c.
  *
  * A child is created with CreateProcessW. Its fd table is the parent's (or
@@ -43,6 +44,7 @@ typedef struct child {
   int exited;
   int status;       /* wait status when exited */
   int killsig;      /* signal sent by kill(), or 0 */
+  int notified;     /* SIGCHLD posted (sig_proc.c) */
 } child;
 
 static child *children;
@@ -114,8 +116,23 @@ static void add_cpu_times(HANDLE h) {
   }
 }
 
-/* Reaps child c (exited) unless nowait; returns its pid and status. */
+/* Reaps child c (exited) unless nowait; returns its pid and status, or -2
+ * when another thread reaped it first. */
 static int reap(child *c, int *status, int nowait, struct rusage *ru) {
+  if (!nowait) {
+    int found = 0;
+    AcquireSRWLockExclusive(&chlock);
+    for (child **pp = &children; *pp; pp = &(*pp)->next) {
+      if (*pp == c) {
+        *pp = c->next;
+        found = 1;
+        break;
+      }
+    }
+    ReleaseSRWLockExclusive(&chlock);
+    if (!found)
+      return -2;
+  }
   int st;
   if (c->h) {
     DWORD code = 0;
@@ -142,14 +159,6 @@ static int reap(child *c, int *status, int nowait, struct rusage *ru) {
   if (status)
     *status = st;
   if (!nowait) {
-    AcquireSRWLockExclusive(&chlock);
-    for (child **pp = &children; *pp; pp = &(*pp)->next) {
-      if (*pp == c) {
-        *pp = c->next;
-        break;
-      }
-    }
-    ReleaseSRWLockExclusive(&chlock);
     if (c->h) {
       add_cpu_times(c->h);
       CloseHandle(c->h);
@@ -159,7 +168,77 @@ static int reap(child *c, int *status, int nowait, struct rusage *ru) {
   return pid;
 }
 
+/* ---- for the signal code (sig_proc.c) ---- */
+
+/* 0: pid is not a child; 1: a live (or unreaped) child; 2: an exited fake
+ * child (fork + _exit). */
+int __px_child_kind(int pid) {
+  int k = 0;
+  AcquireSRWLockShared(&chlock);
+  for (child *c = children; c; c = c->next)
+    if (c->pid == pid)
+      k = c->h ? 1 : 2;
+  ReleaseSRWLockShared(&chlock);
+  return k;
+}
+
+void __px_child_mark_killed(int pid, int sig) {
+  AcquireSRWLockExclusive(&chlock);
+  for (child *c = children; c; c = c->next)
+    if (c->pid == pid && c->h)
+      c->killsig = sig;
+  ReleaseSRWLockExclusive(&chlock);
+}
+
+/* Process handles of children whose exit has not been reported yet. */
+int __px_child_watch_list(HANDLE *hs, int max) {
+  int n = 0;
+  AcquireSRWLockShared(&chlock);
+  for (child *c = children; c && n < max; c = c->next)
+    if (c->h && !c->notified)
+      hs[n++] = c->h;
+  ReleaseSRWLockShared(&chlock);
+  return n;
+}
+
+/* The child with process handle h has exited: marks it reported and returns
+ * 1 with its pid and wait status (reaping it when reap is set), or 0. */
+int __px_child_exited(HANDLE h, int *pid, int *status, int reap_it) {
+  child *found = NULL;
+  AcquireSRWLockExclusive(&chlock);
+  for (child **pp = &children; *pp; pp = &(*pp)->next) {
+    child *c = *pp;
+    if (c->h == h && !c->notified && WaitForSingleObject(h, 0) == WAIT_OBJECT_0) {
+      DWORD code = 0;
+      GetExitCodeProcess(h, &code);
+      c->notified = 1;
+      *pid = c->pid;
+      *status = status_from_code(code, c->killsig);
+      found = c;
+      if (reap_it)
+        *pp = c->next;
+      break;
+    }
+  }
+  ReleaseSRWLockExclusive(&chlock);
+  if (found && reap_it) {
+    add_cpu_times(found->h);
+    CloseHandle(found->h);
+    free(found);
+  }
+  return found != NULL;
+}
+
+static pid_t wait4_loop(pid_t pid, int *status, int options, struct rusage *ru);
+
 pid_t wait4(pid_t pid, int *status, int options, struct rusage *ru) {
+  __px_sig_nointr++;   /* signals are run by the wait loop (EINTR) */
+  pid_t r = wait4_loop(pid, status, options, ru);
+  __px_sig_nointr--;
+  return r;
+}
+
+static pid_t wait4_loop(pid_t pid, int *status, int options, struct rusage *ru) {
   int nowait = options & WNOWAIT;
   for (;;) {
     HANDLE hs[64];
@@ -175,7 +254,7 @@ pid_t wait4(pid_t pid, int *status, int options, struct rusage *ru) {
         ready = c;
         break;
       }
-      if (n < 64) {
+      if (n < 63) {
         hs[n] = c->h;
         cs[n] = c;
         n++;
@@ -186,18 +265,36 @@ pid_t wait4(pid_t pid, int *status, int options, struct rusage *ru) {
       errno = ECHILD;
       return -1;
     }
-    if (ready)
-      return reap(ready, status, nowait, ru);
-    DWORD r = WaitForMultipleObjects((DWORD)n, hs, FALSE, (options & WNOHANG) ? 0 : 200);
-    if (r < WAIT_OBJECT_0 + (DWORD)n)
-      return reap(cs[r - WAIT_OBJECT_0], status, nowait, ru);
+    if (ready) {
+      int r = reap(ready, status, nowait, ru);
+      if (r == -2)
+        continue;
+      return r;
+    }
+    int nw = n;
+    if (!(options & WNOHANG))
+      hs[nw++] = __px_sig_event();   /* signals interrupt the wait */
+    DWORD r = WaitForMultipleObjects((DWORD)nw, hs, FALSE, (options & WNOHANG) ? 0 : 200);
+    if (r < WAIT_OBJECT_0 + (DWORD)n) {
+      int k = reap(cs[r - WAIT_OBJECT_0], status, nowait, ru);
+      if (k == -2)
+        continue;
+      return k;
+    }
+    if (r == WAIT_OBJECT_0 + (DWORD)n && nw > n) {
+      if (__px_sig_check() == 2) {
+        errno = EINTR;
+        return -1;
+      }
+      continue;
+    }
     if (r == WAIT_FAILED) {
       __px_fail_win32();
       return -1;
     }
     if (options & WNOHANG)
       return 0;
-    /* timeout: look again (children added by other threads, >64 children) */
+    /* timeout: look again (children added by other threads, >63 children) */
   }
 }
 
@@ -225,16 +322,13 @@ int waitid(idtype_t type, id_t id, siginfo_t *info, int options) {
       info->si_signo = SIGCHLD;
       info->si_pid = r;
       info->si_uid = getuid();
-      /* si_status is at offset 24 in Linux's siginfo_t (SIGCHLD fields) */
-      int sv;
       if (WIFEXITED(st)) {
-        info->si_code = 1; /* CLD_EXITED */
-        sv = WEXITSTATUS(st);
+        info->si_code = CLD_EXITED;
+        info->si_status = WEXITSTATUS(st);
       } else {
-        info->si_code = 2; /* CLD_KILLED */
-        sv = WTERMSIG(st);
+        info->si_code = CLD_KILLED;
+        info->si_status = WTERMSIG(st);
       }
-      memcpy((char *)info + 24, &sv, sizeof sv);
     }
   }
   return 0;
@@ -517,6 +611,9 @@ static char **shebang(px_wchar **prog, char *const *argv, char **owned) {
  * cmdline: a ready command line, or NULL to build it from argv. cwd: the
  * child's directory or NULL. On success returns 0 and the child's pid and
  * process handle (which the caller owns); else an errno value. */
+/* posix_spawn's attributes for the next spawn_core on this thread (W2b sig) */
+static _Thread_local const posix_spawnattr_t *spawn_attr;
+
 static int spawn_core(const px_wchar *prog0, char *const argv[], const px_wchar *cmdline,
                       char *const envp[], px_fdview *v, const px_wchar *cwd, DWORD extra_flags,
                       int *pid_out, HANDLE *h_out) {
@@ -606,7 +703,7 @@ static int spawn_core(const px_wchar *prog0, char *const argv[], const px_wchar 
   si.StartupInfo.lpReserved2 = res;
   void *attrs = NULL;
   SIZE_T asz = 0;
-  DWORD flags = CREATE_UNICODE_ENVIRONMENT | extra_flags;
+  DWORD flags = CREATE_UNICODE_ENVIRONMENT | CREATE_SUSPENDED | extra_flags;
   if (nlist > 0) {
     InitializeProcThreadAttributeList(NULL, 1, 0, &asz);
     attrs = asz ? malloc(asz) : NULL;
@@ -654,6 +751,10 @@ static int spawn_core(const px_wchar *prog0, char *const argv[], const px_wchar 
   free(env);
   if (!ok)
     return err == 193 || err == 216 ? ENOEXEC : __px_errno_from_win32(err);
+  /* W2b sig: signal state of the child (process group, mask, ignored set) */
+  __px_sig_spawned((int)pi.dwProcessId, pi.hProcess, spawn_attr);
+  spawn_attr = NULL;
+  ResumeThread(pi.hThread);
   CloseHandle(pi.hThread);
   *pid_out = (int)pi.dwProcessId;
   *h_out = pi.hProcess;
@@ -997,7 +1098,9 @@ static int do_posix_spawn(pid_t *pid, const char *file, int search, const posix_
     if (attr && ((attr->__flags & POSIX_SPAWN_SETSID) ||
                  ((attr->__flags & POSIX_SPAWN_SETPGROUP) && attr->__pgrp == 0)))
       extra |= CREATE_NEW_PROCESS_GROUP;
+    spawn_attr = attr;
     e = spawn_core(prog, argv, NULL, envp ? envp : environ, &v, cwd, extra, &cpid, &h);
+    spawn_attr = NULL;
   }
   __px_fdview_release(&v);
   free(cwd);
@@ -1246,80 +1349,7 @@ int system(const char *cmd) {
 /* ---- signals to processes ---- */
 
 int kill(pid_t pid, int sig) {
-  if (sig < 0 || sig > 64) {
-    errno = EINVAL;
-    return -1;
-  }
-  if (pid == 0 || pid == getpid() || pid == -getpid())
-    return sig ? raise(sig) : 0;
-  if (pid == -1) {
-    /* every child */
-    AcquireSRWLockShared(&chlock);
-    int pids[256], n = 0;
-    for (child *c = children; c && n < 256; c = c->next)
-      pids[n++] = c->pid;
-    ReleaseSRWLockShared(&chlock);
-    for (int i = 0; i < n; i++)
-      kill(pids[i], sig);
-    return 0;
-  }
-  if (pid < 0)
-    pid = -pid;
-  /* our fake (already exited) children are zombies: signals are ignored */
-  AcquireSRWLockShared(&chlock);
-  child *mine = NULL;
-  for (child *c = children; c; c = c->next)
-    if (c->pid == pid)
-      mine = c;
-  int fake = mine && !mine->h;
-  ReleaseSRWLockShared(&chlock);
-  if (fake)
-    return 0;
-  HANDLE h = OpenProcess(PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE,
-                         (DWORD)pid);
-  if (!h) {
-    DWORD e = GetLastError();
-    errno = e == 5 ? EPERM : ESRCH;
-    return -1;
-  }
-  DWORD code = 0;
-  if (GetExitCodeProcess(h, &code) && code != STILL_ACTIVE) {
-    CloseHandle(h);
-    if (mine)
-      return 0;   /* exited, not yet waited for */
-    errno = ESRCH;
-    return -1;
-  }
-  int r = 0;
-  switch (sig) {
-  case 0:
-  case SIGCHLD:
-  case SIGCONT:
-  case SIGURG:
-  case SIGWINCH:
-    break;   /* ignored by default: nothing to do */
-  case SIGSTOP:
-  case SIGTSTP:
-  case SIGTTIN:
-  case SIGTTOU:
-    errno = ENOSYS;   /* job control: not supported */
-    r = -1;
-    break;
-  default:
-    if (mine) {
-      AcquireSRWLockExclusive(&chlock);
-      for (child *c = children; c; c = c->next)
-        if (c == mine)
-          c->killsig = sig;
-      ReleaseSRWLockExclusive(&chlock);
-    }
-    if (!TerminateProcess(h, PX_SIGNAL_EXIT_CODE(sig)))
-      r = __px_fail_win32();
-    else
-      WaitForSingleObject(h, 5000);
-  }
-  CloseHandle(h);
-  return r;
+  return __px_sig_post(pid, sig);
 }
 
 int killpg(pid_t pgrp, int sig) {
@@ -1327,7 +1357,7 @@ int killpg(pid_t pgrp, int sig) {
     errno = EINVAL;
     return -1;
   }
-  return kill(pgrp ? -pgrp : 0, sig);
+  return __px_sig_post(pgrp ? -pgrp : 0, sig);
 }
 
 /* ---- this process ---- */
@@ -1375,16 +1405,6 @@ _Noreturn void __px_exit_signal(int sig) {
   ExitProcess(PX_SIGNAL_EXIT_CODE(sig));
   for (;;)
     ;
-}
-
-unsigned alarm(unsigned seconds) {
-  (void)seconds;
-  return 0;   /* SIGALRM needs timer signals: a later layer */
-}
-
-int pause(void) {
-  for (;;)
-    Sleep(INFINITE);
 }
 
 int daemon(int nochdir, int noclose) {

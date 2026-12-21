@@ -124,6 +124,7 @@ static BOOL init_fn(PINIT_ONCE o, PVOID p, PVOID *c) {
   __px_env_init();
   SetConsoleOutputCP(CP_UTF8);
   SetConsoleCP(CP_UTF8);
+  __px_sig_init();   /* W2b sig: main thread record, mailbox, console events */
   __px_argv = split_cmdline(GetCommandLineW(), &__px_argc);
   if (__px_argc > 0 && __px_argv[0]) {
     char *name = __px_argv[0], *base = name;

@@ -1,9 +1,7 @@
-/* libc_signal.c - in-process signals: signal/sigaction/raise, sigset functions,
- * a blocked mask, console control events (SIGINT, SIGQUIT, SIGHUP, SIGTERM) and
- * hardware exceptions (SIGSEGV, SIGFPE, SIGILL, SIGBUS, SIGTRAP) on Windows.
- * Signals from other processes are not delivered (kill() to another pid is
- * P-CORE's TerminateProcess emulation). */
-#include <setjmp.h>
+/* libc_signal.c - the library side of signals: sigset_t operations, signal()
+ * and the older interfaces built on sigaction (bsd_signal, sysv_signal,
+ * sigset, sighold, sigrelse, sigignore), psignal/psiginfo, sig2str/str2sig.
+ * Delivery, masks and sigaction are in sig_core.c. */
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -11,95 +9,18 @@
 #include <errno.h>
 #include "libc_internal.h"
 
-/* core_proc.c: terminate as killed by sig (the parent sees WIFSIGNALED). */
-_Noreturn void __px_exit_signal(int sig);
-
-static struct sigaction actions[NSIG];
-static sigset_t blocked, pending;
-static px_lock sig_lock;
-static int sys_hooks_installed_ctrl, sys_hooks_installed_veh;
-static stack_t alt_stack;
-
-#ifdef __ANDOC_WINDOWS__
-typedef int (*ctrl_fn)(unsigned int);
-int SetConsoleCtrlHandler(ctrl_fn, int);
-typedef struct {
-  unsigned int code, flags;
-  void *record;
-  void *address;
-  unsigned int nparams;
-  unsigned long long info[15];
-} px_exc_record;
-typedef struct {
-  px_exc_record *rec;
-  void *ctx;
-} px_exc_ptrs;
-void *AddVectoredExceptionHandler(unsigned int first, int (*h)(px_exc_ptrs *));
-
-static int ctrl_handler(unsigned int ev) {
-  int sig;
-  switch (ev) {
-    case 0: sig = SIGINT; break;
-    case 1: sig = SIGQUIT; break;
-    case 2: sig = SIGHUP; break;
-    case 5: case 6: sig = SIGTERM; break;
-    default: return 0;
-  }
-  if (actions[sig].sa_handler == SIG_DFL) return 0; /* default: let the system terminate us */
-  raise(sig);
-  return 1;
-}
-
-static int veh(px_exc_ptrs *p) {
-  int sig = 0;
-  switch (p->rec->code) {
-    case 0xC0000005: case 0xC0000006: case 0xC00000FD: sig = SIGSEGV; break;
-    case 0xC000001D: case 0xC0000096: sig = SIGILL; break;
-    case 0xC0000094: case 0xC0000095: case 0xC000008D: case 0xC000008E: case 0xC000008F:
-    case 0xC0000090: case 0xC0000091: case 0xC0000092: case 0xC0000093: sig = SIGFPE; break;
-    case 0x80000002: sig = SIGBUS; break;
-    case 0x80000003: case 0x80000004: sig = SIGTRAP; break;
-    default: return 0;
-  }
-  if (actions[sig].sa_handler == SIG_DFL || actions[sig].sa_handler == SIG_IGN) return 0;
-  /* run the handler; if it returns, resume (which re-executes the faulting instruction) */
-  blocked.__bits[0] &= ~(1ul << (sig - 1));
-  raise(sig);
-  return -1;
-}
-static void install_ctrl(void) {
-  if (!sys_hooks_installed_ctrl) {
-    sys_hooks_installed_ctrl = 1;
-    SetConsoleCtrlHandler(ctrl_handler, 1);
-  }
-}
-static void install_veh(void) {
-  if (!sys_hooks_installed_veh) {
-    sys_hooks_installed_veh = 1;
-    AddVectoredExceptionHandler(1, veh);
-  }
-}
-#else
-static void install_ctrl(void) {}
-static void install_veh(void) {}
-#endif
-
-static void install_hooks(int sig) {
-  switch (sig) {
-    case SIGINT: case SIGQUIT: case SIGHUP: case SIGTERM: install_ctrl(); break;
-    case SIGSEGV: case SIGFPE: case SIGILL: case SIGBUS: case SIGTRAP: install_veh(); break;
-  }
-}
-
-#define BIT(sig) (1ul << ((sig) - 1))
+#define WORD(sig) (((sig) - 1) / (8 * (int)sizeof(unsigned long)))
+#define BIT(sig) (1ul << (((sig) - 1) % (8 * (int)sizeof(unsigned long))))
 #define VALID(sig) ((sig) >= 1 && (sig) < NSIG)
+#define NWORDS ((int)(sizeof(sigset_t) / sizeof(unsigned long)))
 
 int sigemptyset(sigset_t *s) {
-  s->__bits[0] = 0;
+  memset(s, 0, sizeof *s);
   return 0;
 }
 int sigfillset(sigset_t *s) {
-  s->__bits[0] = ~0ul;
+  memset(s, 0, sizeof *s);
+  s->__val[0] = ~0ul;   /* signals 1-64 */
   return 0;
 }
 int sigaddset(sigset_t *s, int sig) {
@@ -107,7 +28,7 @@ int sigaddset(sigset_t *s, int sig) {
     errno = EINVAL;
     return -1;
   }
-  s->__bits[0] |= BIT(sig);
+  s->__val[WORD(sig)] |= BIT(sig);
   return 0;
 }
 int sigdelset(sigset_t *s, int sig) {
@@ -115,7 +36,7 @@ int sigdelset(sigset_t *s, int sig) {
     errno = EINVAL;
     return -1;
   }
-  s->__bits[0] &= ~BIT(sig);
+  s->__val[WORD(sig)] &= ~BIT(sig);
   return 0;
 }
 int sigismember(const sigset_t *s, int sig) {
@@ -123,164 +44,172 @@ int sigismember(const sigset_t *s, int sig) {
     errno = EINVAL;
     return -1;
   }
-  return (s->__bits[0] & BIT(sig)) != 0;
+  return (s->__val[WORD(sig)] & BIT(sig)) != 0;
 }
-int sigisemptyset(const sigset_t *s) { return s->__bits[0] == 0; }
-
-static void deliver(int sig);
-
-int sigaction(int sig, const struct sigaction *restrict act, struct sigaction *restrict old) {
-  if (!VALID(sig) || (act && (sig == SIGKILL || sig == SIGSTOP))) {
-    errno = EINVAL;
-    return -1;
-  }
-  __lc_lock(&sig_lock);
-  if (old) *old = actions[sig];
-  if (act) {
-    actions[sig] = *act;
-    if (act->sa_handler != SIG_DFL && act->sa_handler != SIG_IGN) install_hooks(sig);
-  }
-  __lc_unlock(&sig_lock);
+int sigisemptyset(const sigset_t *s) {
+  for (int i = 0; i < NWORDS; i++)
+    if (s->__val[i])
+      return 0;
+  return 1;
+}
+int sigandset(sigset_t *d, const sigset_t *a, const sigset_t *b) {
+  for (int i = 0; i < NWORDS; i++)
+    d->__val[i] = a->__val[i] & b->__val[i];
+  return 0;
+}
+int sigorset(sigset_t *d, const sigset_t *a, const sigset_t *b) {
+  for (int i = 0; i < NWORDS; i++)
+    d->__val[i] = a->__val[i] | b->__val[i];
   return 0;
 }
 
-__sighandler_t signal(int sig, __sighandler_t h) {
+int __libc_current_sigrtmin(void) { return SIGRTMIN; }
+int __libc_current_sigrtmax(void) { return SIGRTMAX; }
+
+static __sighandler_t set_handler(int sig, __sighandler_t h, int flags) {
   struct sigaction sa, old;
   memset(&sa, 0, sizeof sa);
   sa.sa_handler = h;
-  sa.sa_flags = SA_RESTART;
-  if (sigaction(sig, &sa, &old) < 0) return SIG_ERR;
+  sa.sa_flags = flags;
+  if (sigaction(sig, &sa, &old) < 0)
+    return SIG_ERR;
   return old.sa_handler;
 }
-__sighandler_t sysv_signal(int sig, __sighandler_t h) { return signal(sig, h); }
-__sighandler_t bsd_signal(int sig, __sighandler_t h) { return signal(sig, h); }
-int siginterrupt(int sig, int flag) {
-  (void)sig;
-  (void)flag;
-  return 0;
+
+/* glibc semantics: BSD-style (handler stays installed, SA_RESTART) */
+__sighandler_t signal(int sig, __sighandler_t h) { return set_handler(sig, h, SA_RESTART); }
+__sighandler_t bsd_signal(int sig, __sighandler_t h) { return set_handler(sig, h, SA_RESTART); }
+/* System V: one-shot, no restart, the signal is not blocked in its handler */
+__sighandler_t sysv_signal(int sig, __sighandler_t h) {
+  return set_handler(sig, h, (int)(SA_RESETHAND | SA_NODEFER));
 }
 
-int sigprocmask(int how, const sigset_t *restrict set, sigset_t *restrict old) {
-  __lc_lock(&sig_lock);
-  if (old) *old = blocked;
-  if (set) {
-    unsigned long m = set->__bits[0] & ~(BIT(SIGKILL) | BIT(SIGSTOP));
-    switch (how) {
-      case SIG_BLOCK: blocked.__bits[0] |= m; break;
-      case SIG_UNBLOCK: blocked.__bits[0] &= ~m; break;
-      case SIG_SETMASK: blocked.__bits[0] = m; break;
-      default:
-        __lc_unlock(&sig_lock);
-        errno = EINVAL;
-        return -1;
-    }
+__sighandler_t sigset(int sig, __sighandler_t h) {
+  sigset_t s, old;
+  sigemptyset(&s);
+  if (sigaddset(&s, sig) < 0)
+    return SIG_ERR;
+  if (h == SIG_HOLD) {
+    struct sigaction cur;
+    if (sigaction(sig, NULL, &cur) < 0)
+      return SIG_ERR;
+    sigprocmask(SIG_BLOCK, &s, &old);
+    return sigismember(&old, sig) ? SIG_HOLD : cur.sa_handler;
   }
-  unsigned long ready = pending.__bits[0] & ~blocked.__bits[0];
-  __lc_unlock(&sig_lock);
-  /* newly unblocked pending signals are delivered now */
-  while (ready) {
-    int sig = __builtin_ctzl(ready) + 1;
-    ready &= ready - 1;
-    __lc_lock(&sig_lock);
-    pending.__bits[0] &= ~BIT(sig);
-    __lc_unlock(&sig_lock);
-    deliver(sig);
-  }
-  return 0;
-}
-int sigpending(sigset_t *s) {
-  *s = pending;
-  return 0;
-}
-int sigaltstack(const stack_t *ss, stack_t *old) {
-  if (old) *old = alt_stack;
-  if (ss) alt_stack = *ss;
-  return 0;
+  __sighandler_t prev = set_handler(sig, h, 0);
+  if (prev == SIG_ERR)
+    return SIG_ERR;
+  sigprocmask(SIG_UNBLOCK, &s, &old);
+  return sigismember(&old, sig) ? SIG_HOLD : prev;
 }
 
-static void default_action(int sig) {
-  switch (sig) {
-    case SIGCHLD: case SIGURG: case SIGWINCH: case SIGCONT: case SIGSTOP: case SIGTSTP:
-    case SIGTTIN: case SIGTTOU:
-      return;
-  }
-  __px_exit_signal(sig);
-}
-
-static void deliver(int sig) {
-  struct sigaction sa;
-  __lc_lock(&sig_lock);
-  sa = actions[sig];
-  if (sa.sa_handler == SIG_IGN) {
-    __lc_unlock(&sig_lock);
-    return;
-  }
-  if (sa.sa_handler == SIG_DFL) {
-    __lc_unlock(&sig_lock);
-    default_action(sig);
-    return;
-  }
-  if (sa.sa_flags & SA_RESETHAND) memset(&actions[sig], 0, sizeof actions[sig]);
-  sigset_t saved = blocked;
-  blocked.__bits[0] |= sa.sa_mask.__bits[0];
-  if (!(sa.sa_flags & SA_NODEFER)) blocked.__bits[0] |= BIT(sig);
-  __lc_unlock(&sig_lock);
-  if (sa.sa_flags & SA_SIGINFO) {
-    siginfo_t si;
-    memset(&si, 0, sizeof si);
-    si.si_signo = sig;
-    si.si_code = SI_TKILL;
-    sa.sa_sigaction(sig, &si, NULL);
-  } else
-    sa.sa_handler(sig);
-  __lc_lock(&sig_lock);
-  blocked = saved;
-  __lc_unlock(&sig_lock);
-}
-
-int raise(int sig) {
-  if (sig == 0) return 0;
-  if (!VALID(sig)) {
-    errno = EINVAL;
+static int mask_one(int how, int sig) {
+  sigset_t s;
+  sigemptyset(&s);
+  if (sigaddset(&s, sig) < 0)
     return -1;
-  }
-  __lc_lock(&sig_lock);
-  if (blocked.__bits[0] & BIT(sig) && sig != SIGKILL && sig != SIGSTOP) {
-    pending.__bits[0] |= BIT(sig);
-    __lc_unlock(&sig_lock);
-    return 0;
-  }
-  __lc_unlock(&sig_lock);
-  if (sig == SIGKILL) __px_exit_signal(SIGKILL);
-  deliver(sig);
-  return 0;
+  return sigprocmask(how, &s, NULL);
 }
-
-int sigsuspend(const sigset_t *mask) {
-  (void)mask;
-  errno = EINTR;
-  return -1;
-}
-int sigwait(const sigset_t *set, int *sig) {
-  for (;;) {
-    __lc_lock(&sig_lock);
-    unsigned long ready = pending.__bits[0] & set->__bits[0];
-    if (ready) {
-      int s = __builtin_ctzl(ready) + 1;
-      pending.__bits[0] &= ~BIT(s);
-      __lc_unlock(&sig_lock);
-      *sig = s;
-      return 0;
-    }
-    __lc_unlock(&sig_lock);
-    __lc_sys_yield();
-  }
-}
+int sighold(int sig) { return mask_one(SIG_BLOCK, sig); }
+int sigrelse(int sig) { return mask_one(SIG_UNBLOCK, sig); }
+int sigignore(int sig) { return set_handler(sig, SIG_IGN, 0) == SIG_ERR ? -1 : 0; }
 
 void psignal(int sig, const char *s) {
-  if (s && *s) fprintf(stderr, "%s: %s\n", s, strsignal(sig));
-  else fprintf(stderr, "%s\n", strsignal(sig));
+  if (s && *s)
+    fprintf(stderr, "%s: %s\n", s, strsignal(sig));
+  else
+    fprintf(stderr, "%s\n", strsignal(sig));
 }
-void psiginfo(const siginfo_t *si, const char *s) { psignal(si->si_signo, s); }
 
-void siglongjmp(sigjmp_buf env, int val) { longjmp(env, val); }
+void psiginfo(const siginfo_t *si, const char *s) {
+  if (s && *s)
+    fprintf(stderr, "%s: ", s);
+  fprintf(stderr, "%s", strsignal(si->si_signo));
+  if (si->si_code == SI_USER || si->si_code == SI_QUEUE || si->si_code == SI_TKILL)
+    fprintf(stderr, " (Signal sent by %s() %d %u)", si->si_code == SI_QUEUE ? "sigqueue" :
+            si->si_code == SI_TKILL ? "tkill" : "kill", (int)si->si_pid, (unsigned)si->si_uid);
+  else if (si->si_signo == SIGSEGV || si->si_signo == SIGBUS || si->si_signo == SIGILL ||
+           si->si_signo == SIGFPE)
+    fprintf(stderr, " (%p)", si->si_addr);
+  fputc('\n', stderr);
+}
+
+static const char *const abbrev[32] = {
+  NULL, "HUP", "INT", "QUIT", "ILL", "TRAP", "ABRT", "BUS", "FPE", "KILL", "USR1", "SEGV", "USR2",
+  "PIPE", "ALRM", "TERM", "STKFLT", "CHLD", "CONT", "STOP", "TSTP", "TTIN", "TTOU", "URG", "XCPU",
+  "XFSZ", "VTALRM", "PROF", "WINCH", "POLL", "PWR", "SYS",
+};
+
+int sig2str(int sig, char *str) {
+  if (sig >= 1 && sig < 32) {
+    strcpy(str, abbrev[sig]);
+    return 0;
+  }
+  if (sig == SIGRTMIN) {
+    strcpy(str, "RTMIN");
+    return 0;
+  }
+  if (sig == SIGRTMAX) {
+    strcpy(str, "RTMAX");
+    return 0;
+  }
+  if (sig > SIGRTMIN && sig < SIGRTMAX) {
+    int mid = (SIGRTMIN + SIGRTMAX) / 2;
+    if (sig <= mid)
+      sprintf(str, "RTMIN+%d", sig - SIGRTMIN);
+    else
+      sprintf(str, "RTMAX-%d", SIGRTMAX - sig);
+    return 0;
+  }
+  return -1;
+}
+
+int str2sig(const char *restrict str, int *restrict sig) {
+  for (int i = 1; i < 32; i++) {
+    if (!strcmp(str, abbrev[i])) {
+      *sig = i;
+      return 0;
+    }
+  }
+  if (!strcmp(str, "IO")) {
+    *sig = SIGIO;
+    return 0;
+  }
+  if (!strcmp(str, "IOT")) {
+    *sig = SIGABRT;
+    return 0;
+  }
+  if (!strcmp(str, "CLD")) {
+    *sig = SIGCHLD;
+    return 0;
+  }
+  if (!strncmp(str, "RTMIN", 5) || !strncmp(str, "RTMAX", 5)) {
+    int base = str[4] == 'N' ? SIGRTMIN : SIGRTMAX;
+    const char *p = str + 5;
+    int off = 0;
+    if (*p == '+' || *p == '-') {
+      int neg = *p == '-';
+      p++;
+      if (!*p)
+        return -1;
+      while (*p >= '0' && *p <= '9')
+        off = off * 10 + (*p++ - '0');
+      if (neg)
+        off = -off;
+    }
+    if (*p)
+      return -1;
+    int s = base + off;
+    if (s < SIGRTMIN || s > SIGRTMAX)
+      return -1;
+    *sig = s;
+    return 0;
+  }
+  char *end;
+  long n = strtol(str, &end, 10);
+  if (*str && !*end && n >= 0 && n < NSIG) {
+    *sig = (int)n;
+    return 0;
+  }
+  return -1;
+}

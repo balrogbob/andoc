@@ -82,6 +82,11 @@ void *memcpy(void *d, const void *s, size_t n);
 void *memset(void *d, int c, size_t n);
 size_t strlen(const char *s);
 void abort(void);
+/* Signals (sig_core.c): a record for a new thread before it runs (it
+ * inherits the creator's mask), attaching at thread start, pthread_kill. */
+void __px_sig_thread_prep(unsigned int tid);
+void __px_sig_attach(void);
+int __px_sig_thread_kill(unsigned int tid, int sig, int code, const union sigval *val);
 
 /* CLOCK ids as on Linux. */
 #define PX_CLOCK_REALTIME 0
@@ -110,6 +115,7 @@ struct px_thread {
   struct __pthread_cleanup_frame *cleanup;
   struct px_keyval *keyvals;          /* PTHREAD_KEYS_MAX entries, allocated on first setspecific */
   char name[16];
+  unsigned int tid;                   /* Windows thread id (signals) */
 };
 typedef struct px_thread px_thread;
 

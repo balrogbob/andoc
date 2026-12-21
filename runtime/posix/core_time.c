@@ -1,13 +1,14 @@
 /* core_time.c - clocks and sleeping: clock_gettime, clock_getres,
  * clock_settime (EPERM), clock_nanosleep, nanosleep, sleep, usleep, time,
- * gettimeofday, settimeofday (EPERM), times, getitimer/setitimer (ENOSYS),
- * timespec_get is P-LIBC's.
+ * gettimeofday, settimeofday (EPERM), times. getitimer/setitimer are in
+ * sig_timer.c; timespec_get is P-LIBC's.
  *
  * CLOCK_REALTIME: GetSystemTimePreciseAsFileTime. CLOCK_MONOTONIC (also
  * _RAW, _COARSE, BOOTTIME): QueryPerformanceCounter. CPU-time clocks:
  * GetProcessTimes / GetThreadTimes (user + kernel). Sleeps last at least the
  * requested time: Sleep() is repeated until the monotonic clock has passed
- * the deadline. Sleeps are not interrupted by signals (no EINTR). */
+ * the deadline. A signal handler that runs during a sleep ends it with EINTR
+ * (and the remaining time), as on Linux (W2b sig). */
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
@@ -108,18 +109,27 @@ int clock_settime(clockid_t id, const struct timespec *ts) {
   return -1;
 }
 
-/* Sleeps until the monotonic clock reaches deadline (ns). */
-static void sleep_until_mono(long long deadline) {
+/* Sleeps until the monotonic clock reaches deadline (ns); EINTR when a
+ * signal handler ran (W2b sig). */
+static int sleep_until_mono(long long deadline) {
+  HANDLE ev = __px_sig_event();
+  int r = 0;
+  __px_sig_nointr++;
   for (;;) {
     long long now = mono_ns();
     if (now >= deadline)
-      return;
+      break;
     long long left = deadline - now;
     DWORD ms = (DWORD)((left + 999999) / 1000000);
     if (left > 4000000000000ll)
       ms = 4000000000u;
-    Sleep(ms ? ms : 1);
+    if (WaitForSingleObject(ev, ms ? ms : 1) == WAIT_OBJECT_0 && __px_sig_check()) {
+      r = EINTR;
+      break;
+    }
   }
+  __px_sig_nointr--;
+  return r;
 }
 
 int clock_nanosleep(clockid_t id, int flags, const struct timespec *req, struct timespec *rem) {
@@ -134,7 +144,8 @@ int clock_nanosleep(clockid_t id, int flags, const struct timespec *req, struct 
     if (id == CLOCK_REALTIME || id == CLOCK_REALTIME_COARSE) {
       /* wait in steps, re-reading the real-time clock */
       while (now_ns < req_ns) {
-        sleep_until_mono(mono_ns() + (req_ns - now_ns));
+        if (sleep_until_mono(mono_ns() + (req_ns - now_ns)))
+          return EINTR;
         clock_gettime(id, &now);
         now_ns = now.tv_sec * 1000000000ll + now.tv_nsec;
       }
@@ -142,19 +153,22 @@ int clock_nanosleep(clockid_t id, int flags, const struct timespec *req, struct 
     }
     if (id == CLOCK_PROCESS_CPUTIME_ID || id == CLOCK_THREAD_CPUTIME_ID)
       return ENOTSUP;
-    sleep_until_mono(req_ns);
-    return 0;
+    return sleep_until_mono(req_ns);
   }
   if (id == CLOCK_PROCESS_CPUTIME_ID || id == CLOCK_THREAD_CPUTIME_ID)
     return ENOTSUP;
   if (id < 0 || id > CLOCK_BOOTTIME)
     return EINVAL;
-  sleep_until_mono(mono_ns() + req_ns);
+  long long deadline = mono_ns() + req_ns;
+  int e = sleep_until_mono(deadline);
   if (rem) {
-    rem->tv_sec = 0;
-    rem->tv_nsec = 0;
+    long long left = e ? deadline - mono_ns() : 0;
+    if (left < 0)
+      left = 0;
+    rem->tv_sec = (time_t)(left / 1000000000ll);
+    rem->tv_nsec = (long)(left % 1000000000ll);
   }
-  return 0;
+  return e;
 }
 
 int nanosleep(const struct timespec *req, struct timespec *rem) {
@@ -167,8 +181,9 @@ int nanosleep(const struct timespec *req, struct timespec *rem) {
 }
 
 unsigned sleep(unsigned s) {
-  struct timespec ts = {(time_t)s, 0};
-  nanosleep(&ts, NULL);
+  struct timespec ts = {(time_t)s, 0}, rem = {0, 0};
+  if (nanosleep(&ts, &rem) < 0)
+    return (unsigned)rem.tv_sec + (rem.tv_nsec >= 500000000l);
   return 0;
 }
 
@@ -224,20 +239,3 @@ clock_t times(struct tms *buf) {
   return (clock_t)(mono_ns() / 10000000ll);
 }
 
-int getitimer(int which, struct itimerval *v) {
-  (void)which;
-  if (v)
-    memset(v, 0, sizeof *v);
-  return 0;
-}
-
-int setitimer(int which, const struct itimerval *v, struct itimerval *old) {
-  (void)which;
-  if (old)
-    memset(old, 0, sizeof *old);
-  if (v && (v->it_value.tv_sec || v->it_value.tv_usec)) {
-    errno = ENOSYS;   /* needs signals delivered by a timer thread: later layer */
-    return -1;
-  }
-  return 0;
-}

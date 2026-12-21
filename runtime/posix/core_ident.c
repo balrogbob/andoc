@@ -67,16 +67,7 @@ int getgroups(int size, gid_t list[]) {
   return 1;
 }
 
-pid_t getpgrp(void) { return getpid(); }
-pid_t getpgid(pid_t pid) { return pid ? pid : getpid(); }
-pid_t getsid(pid_t pid) { return pid ? pid : getpid(); }
-int setpgid(pid_t pid, pid_t pgid) {
-  (void)pid;
-  (void)pgid;
-  return 0;
-}
-pid_t setpgrp(void) { return getpid(); }
-pid_t setsid(void) { return getpid(); }
+/* getpgrp, getpgid, setpgid, setpgrp, getsid, setsid: sig_proc.c */
 pid_t tcgetpgrp(int fd) {
   if (!isatty(fd))
     return -1;
