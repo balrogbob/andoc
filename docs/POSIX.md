@@ -28,6 +28,7 @@ The sources are in `runtime/posix/`:
 | `core_*` | core | startup, fds, files, processes and the rest of the OS interface |
 | `libc_*` | libc | the C library |
 | `pthread_*`, `thrd_*` | threads | threads |
+| `tty_*` | terminals | termios, console input modes, ptys |
 
 Tests are in `tests/posix/<area>/`. Run them with `tests/posix/run.sh`.
 
@@ -55,8 +56,7 @@ directory, pipe, console, `NUL`, or another layer's type such as a socket.
 - Handles are created non-inheritable. `FD_CLOEXEC` only decides which fds a
   spawned child receives.
 - Console output is written as UTF-16 with `WriteConsoleW`, so UTF-8 text
-  appears correctly. Console input is read with `ReadConsoleW` and returned
-  as UTF-8.
+  appears correctly. Console input is returned as UTF-8 (see Terminals).
 - Pipes are anonymous pipes with a 64 KiB buffer.
   - `O_NONBLOCK` reads use `PeekNamedPipe` and fail with `EAGAIN` when there
     is no data.
@@ -223,6 +223,95 @@ process.
   - `sysconf`, `getrlimit` and `getrusage` report real values where Windows
     has them.
 
+## Terminals
+
+`termios.h`, `sys/termios.h`, `sys/ttydefaults.h`, `pty.h` and the terminal
+requests of `sys/ioctl.h` use Linux x86_64 (glibc) values and layouts: `struct
+termios` is 60 bytes, `NCCS` is 32, the `TCGETS`/`TCSETS` requests use the
+kernel's 36-byte prefix. Sources: `runtime/posix/tty_core.c` (termios, console,
+ioctl, `getpass`) and `tty_pty.c` (ptys).
+
+**The console.** A process has one console, so one termios state describes it
+whatever fd it is reached through (stdin, stdout, `/dev/tty`). It starts as a
+Linux terminal's default (`ICRNL|IXON`, `OPOST|ONLCR`, `ISIG|ICANON|ECHO...`,
+`VINTR`=^C, `VEOF`=^D, `VMIN`=1) and follows the real console mode:
+`tcgetattr` reads `ISIG`, `ICANON` and `ECHO` back from it. `tcsetattr` maps:
+
+| termios | console mode |
+| --- | --- |
+| `ISIG` | `ENABLE_PROCESSED_INPUT` (Ctrl-C then arrives as the control event, which the signal layer turns into `SIGINT`) |
+| `ICANON` | `ENABLE_LINE_INPUT`; with `ECHO` also `ENABLE_ECHO_INPUT` |
+| not `ICANON` | `ENABLE_VIRTUAL_TERMINAL_INPUT`: keys arrive as the escape sequences of a Linux terminal (arrows as `ESC [ A`, Alt+key as `ESC key`); `ECHO` is then done by the layer |
+| not `OPOST` or not `ONLCR` | `DISABLE_NEWLINE_AUTO_RETURN` on the output |
+
+The output always has `ENABLE_VIRTUAL_TERMINAL_PROCESSING`. The modes found at
+startup are restored by an `atexit` handler; `__px_tty_restore()` does the
+same for the signal layer's exit path. `TCSAFLUSH` discards pending input.
+
+Reading the console:
+
+- **Canonical mode** reads lines with `ReadConsoleW` (Windows' own line
+  editor, history and all) and returns UTF-8. Before it the read waits for a
+  key together with the signal event, so a signal interrupts it with `EINTR`
+  (unless `SA_RESTART`); once the user has started typing the line, only
+  Ctrl-C ends the read early. Ctrl-Z at the start of a line is end of file
+  (not `VEOF`). `O_NONBLOCK` fails with `EAGAIN` until a whole line is typed.
+- **Raw mode** reads input records (`ReadConsoleInputW`) and converts keys to
+  UTF-8. `VMIN`/`VTIME` follow POSIX: `VMIN`>0 waits for that many bytes (or
+  `n`), `VTIME` adds an inter-byte timer that starts after the first byte;
+  `VMIN`=0 with `VTIME`>0 is a total timer; both 0 never waits. `O_NONBLOCK`
+  returns `EAGAIN` when nothing is queued. The `c_iflag` bits `ICRNL`,
+  `INLCR`, `IGNCR` and `ISTRIP` are applied; with `ISIG`, `VINTR`, `VQUIT` and
+  `VSUSP` characters post `SIGINT`, `SIGQUIT` and `SIGTSTP`.
+- A window-size change raises `SIGWINCH` (when the visible size changed). It
+  is noticed while the program reads or polls the console, not while it only
+  computes.
+- `poll` readiness (`f->ops->poll`) is "a whole line is queued" in canonical
+  mode and "at least `VMIN` (or 1) bytes" in raw mode.
+- `ioctl`: `TCGETS`, `TCSETS[WF]`, `TCFLSH`, `TCXONC`, `TCSBRK`,
+  `TIOCGWINSZ` (the console window), `TIOCSWINSZ` (`EINVAL`: the window
+  belongs to the user), `FIONREAD`, `TIOCSCTTY`, `TIOCNOTTY`, `TIOCGPGRP`,
+  `TIOCSPGRP` (recorded), `TIOCGSID`, `TIOCOUTQ` (0). `tcdrain`, `tcflow` and
+  `tcsendbreak` only check that the fd is a terminal; `tcgetattr` and friends
+  on anything else fail with `ENOTTY`.
+- `isatty` is true for consoles and for both ends of a pty. `ttyname` of the
+  console is `/dev/tty`; `ctermid` gives `/dev/tty`. `getpass` reads from
+  `/dev/tty` (else stdin) with echo off and prompts on stderr.
+
+**Ptys (ConPTY).** `posix_openpt`, `getpt`, `grantpt`, `unlockpt`, `ptsname`,
+`ptsname_r`, `openpty`, `login_tty` and `forkpty`. A pty is a pseudoconsole
+(`CreatePseudoConsole`, found with `GetProcAddress`; where it is missing
+`posix_openpt` fails with `ENOSYS`) and two pipes.
+
+- The **master** fd reads the pseudoconsole's output (Windows adds its own
+  VT sequences, such as the initial screen clear) and writes its input. It is
+  a character device (`fstat`), `isatty` is true, `ttyname` is `/dev/ptmx`.
+  `poll` reports `POLLIN` when data is waiting, `POLLOUT` always.
+- The **slave** is `"/dev/pts/N"` and can be opened with `open()` after
+  `unlockpt` (before, `EIO`); `stat` and `access` of that path are not
+  supported. Reading or writing the slave inside this process fails with
+  `EIO`: it exists to be handed to a child.
+- **Spawning** with the slave as fd 0, 1 or 2 (`posix_spawn` file actions,
+  fork-then-exec, `popen`) starts the child with
+  `PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE` and no standard handles, so the child
+  has a console of its own whose input and output are the master. Other fds of
+  the child still travel in the usual way. `forkpty` is a macro in `<pty.h>`
+  (fork must run in the caller's frame, see **fork**); called through a pointer
+  it fails with `ENOSYS`.
+- **Hang-up.** A master read fails with `EIO` (and poll reports `POLLHUP`)
+  once a slave has been opened, no slave fd is left in this process and every
+  program started on it has exited, after 150 ms for the last output to
+  arrive. Closing the master closes the pseudoconsole, which ends the
+  programs on it.
+- `TIOCGWINSZ`/`TIOCSWINSZ` (the latter resizes the pseudoconsole; the
+  default is 80x24), `TIOCGPTN`, `TIOCSPTLCK`, `TIOCGPTPEER` work on a pty.
+  Its termios state (`tcgetattr`/`tcsetattr` on either end) is only recorded:
+  the program on the slave sees a console and sets its own modes (a POSIX
+  program through this same layer). Echo and line editing on a pty are the
+  child console's.
+- Wine 9 accepts `CreatePseudoConsole` but starts the child without it, so
+  `pty_roundtrip` is skipped there; it has not been run on real Windows yet.
+
 ## Known gaps
 
 - No `SIGPIPE`. `alarm`, `setitimer` and `pause` are stubs. Signals are
@@ -232,4 +321,13 @@ process.
 - `mkfifo` fails with `ENOSYS`. Unix permissions are not stored.
 - Whether symbolic links work depends on Windows Developer Mode. Under Wine
   they currently fail with `EPERM`.
-- `poll`, `select`, sockets and terminals belong to the next layer.
+- `poll`, `select` and sockets belong to the next layer.
+- Terminals: the control characters other than `VINTR`, `VQUIT` and `VSUSP`
+  (`VERASE`, `VKILL`, `VEOF`, ...) are not interpreted (in canonical mode
+  Windows' editor decides, and end of file is Ctrl-Z); `ICRNL` cannot be
+  turned off in canonical mode; XON/XOFF, parity and baud rates are only
+  recorded; `SIGWINCH` is raised only while the program reads or polls the
+  console; no controlling-terminal or job-control semantics (`SIGTTIN`,
+  `SIGTTOU`, `setsid` and `TIOCSCTTY` are accepted and do nothing). The
+  console and ConPTY paths have been verified only by unit tests of their
+  logic and under Wine (which has no console here), not on a real console.
