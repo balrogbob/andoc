@@ -98,6 +98,11 @@ typedef struct px_fdops {
   /* fcntl(F_SETFL) is about to set f->flags to newflags (O_NONBLOCK ...);
    * nonzero fails the call (errno set). */
   int (*setfl)(struct px_file *f, int newflags);
+  /* Socket-like kinds that are not Winsock sockets (kind PX_FD_SOCKET with
+   * other ops, e.g. BX's in-process connections): send/recv with flags
+   * (MSG_PEEK, MSG_DONTWAIT, MSG_WAITALL, MSG_NOSIGNAL). */
+  long (*send)(struct px_file *f, const void *buf, size_t n, int flags);
+  long (*recv)(struct px_file *f, void *buf, size_t n, int flags);
 } px_fdops;
 
 /* An open file description, shared by dup'ed fds and reference-counted. */

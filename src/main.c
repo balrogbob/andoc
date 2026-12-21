@@ -673,6 +673,10 @@ static int link_cc_windows(LinkOptions *lo, StringArray *resolved) {
       strarray_push(&inputs, "-ladvapi32");
       if (file_exists(path_join(def_dir, "user32.def")))
         strarray_push(&inputs, "-luser32");
+      // gdi32 for BX, the built-in X server (bx_host.c, linked into
+      // programs that use sockets); only the names referenced are imported
+      if (file_exists(path_join(def_dir, "gdi32.def")))
+        strarray_push(&inputs, "-lgdi32");
       // sockets and name resolution of the POSIX layer (net_*.c); only the
       // names it references are imported
       if (file_exists(path_join(def_dir, "ws2_32.def")))

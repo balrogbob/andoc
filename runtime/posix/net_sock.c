@@ -283,6 +283,55 @@ static nsock *get_sock(int fd, px_file **fp) {
   return f->priv;
 }
 
+/* A socket-like description that is not a Winsock socket (BX connections):
+ * kind PX_FD_SOCKET with its own ops supplying send/recv. Reference held. */
+static px_file *get_osock(int fd) {
+  px_file *f = __px_fd_get(fd);
+  if (!f)
+    return NULL;
+  if (f->kind == PX_FD_SOCKET && f->ops != &__px_sock_ops && f->ops && f->ops->send && f->ops->recv)
+    return f;
+  __px_fdesc_unref(f);
+  return NULL;
+}
+
+/* sendmsg/recvmsg on such a description, through one buffer */
+static long osock_msg(px_file *f, const struct msghdr *msg, int flags, int out) {
+  size_t total = 0;
+  for (size_t i = 0; i < msg->msg_iovlen; i++)
+    total += msg->msg_iov[i].iov_len;
+  char *tmp = malloc(total ? total : 1);
+  if (!tmp) {
+    errno = ENOMEM;
+    return -1;
+  }
+  long r;
+  size_t o = 0;
+  if (out) {
+    for (size_t i = 0; i < msg->msg_iovlen; i++) {
+      memcpy(tmp + o, msg->msg_iov[i].iov_base, msg->msg_iov[i].iov_len);
+      o += msg->msg_iov[i].iov_len;
+    }
+    r = f->ops->send(f, tmp, total, flags);
+  } else {
+    r = f->ops->recv(f, tmp, total, flags);
+    for (size_t i = 0; r > 0 && i < msg->msg_iovlen && o < (size_t)r; i++) {
+      size_t k = msg->msg_iov[i].iov_len;
+      if (k > (size_t)r - o)
+        k = (size_t)r - o;
+      memcpy(msg->msg_iov[i].iov_base, tmp + o, k);
+      o += k;
+    }
+  }
+  free(tmp);
+  return r;
+}
+
+/* The built-in X server (bx_chan.c) registers the AF_UNIX connect hook from
+ * a constructor; this reference links it into programs that use sockets. */
+extern char __bx_link_anchor;
+char *const __px_bx_anchor_ref = &__bx_link_anchor;
+
 /* Waits for the socket's event, a signal, or the deadline (absolute ms, 0 =
  * none). Returns 0: try again; -1: errno set (EINTR); 1: the deadline passed. */
 static int ns_wait(nsock *ns, unsigned long long deadline) {
@@ -1334,6 +1383,12 @@ static long sock_write(px_file *f, const void *buf, size_t n) {
 }
 
 ssize_t send(int fd, const void *buf, size_t n, int flags) {
+  px_file *of = get_osock(fd);
+  if (of) {
+    long r = of->ops->send(of, buf, n, flags);
+    __px_fdesc_unref(of);
+    return r;
+  }
   px_file *f;
   nsock *ns = get_sock(fd, &f);
   if (!ns)
@@ -1344,6 +1399,12 @@ ssize_t send(int fd, const void *buf, size_t n, int flags) {
 }
 
 ssize_t recv(int fd, void *buf, size_t n, int flags) {
+  px_file *of = get_osock(fd);
+  if (of) {
+    long r = of->ops->recv(of, buf, n, flags);
+    __px_fdesc_unref(of);
+    return r;
+  }
   px_file *f;
   nsock *ns = get_sock(fd, &f);
   if (!ns)
@@ -1354,6 +1415,12 @@ ssize_t recv(int fd, void *buf, size_t n, int flags) {
 }
 
 ssize_t sendto(int fd, const void *buf, size_t n, int flags, const struct sockaddr *addr, socklen_t alen) {
+  px_file *of = get_osock(fd);
+  if (of) {
+    long r = addr ? (errno = EISCONN, -1) : of->ops->send(of, buf, n, flags);
+    __px_fdesc_unref(of);
+    return r;
+  }
   px_file *f;
   nsock *ns = get_sock(fd, &f);
   if (!ns)
@@ -1365,6 +1432,14 @@ ssize_t sendto(int fd, const void *buf, size_t n, int flags, const struct sockad
 
 ssize_t recvfrom(int fd, void *restrict buf, size_t n, int flags, struct sockaddr *restrict addr,
                  socklen_t *restrict alen) {
+  px_file *of = get_osock(fd);
+  if (of) {
+    long r = of->ops->recv(of, buf, n, flags);
+    if (r >= 0 && addr && alen)
+      *alen = 0;
+    __px_fdesc_unref(of);
+    return r;
+  }
   px_file *f;
   nsock *ns = get_sock(fd, &f);
   if (!ns)
@@ -1375,6 +1450,12 @@ ssize_t recvfrom(int fd, void *restrict buf, size_t n, int flags, struct sockadd
 }
 
 ssize_t sendmsg(int fd, const struct msghdr *msg, int flags) {
+  px_file *of = get_osock(fd);
+  if (of) {
+    long r = msg->msg_controllen > 0 && msg->msg_control ? (errno = ENOTSUP, -1) : osock_msg(of, msg, flags, 1);
+    __px_fdesc_unref(of);
+    return r;
+  }
   px_file *f;
   nsock *ns = get_sock(fd, &f);
   if (!ns)
@@ -1410,6 +1491,17 @@ out:
 }
 
 ssize_t recvmsg(int fd, struct msghdr *msg, int flags) {
+  px_file *of = get_osock(fd);
+  if (of) {
+    long r = osock_msg(of, msg, flags, 0);
+    if (r >= 0) {
+      msg->msg_flags = 0;
+      msg->msg_controllen = 0;
+      msg->msg_namelen = 0;
+    }
+    __px_fdesc_unref(of);
+    return r;
+  }
   px_file *f;
   nsock *ns = get_sock(fd, &f);
   if (!ns)
@@ -1479,6 +1571,15 @@ int recvmmsg(int fd, struct mmsghdr *vec, unsigned vlen, int flags, struct times
 }
 
 int shutdown(int fd, int how) {
+  px_file *of = get_osock(fd);
+  if (of) {
+    __px_fdesc_unref(of);
+    if (how < 0 || how > 2) {
+      errno = EINVAL;
+      return -1;
+    }
+    return 0;
+  }
   px_file *f;
   nsock *ns = get_sock(fd, &f);
   if (!ns)
@@ -1538,6 +1639,20 @@ int isfdtype(int fd, int fdtype) {
 /* ---- names ---- */
 
 int getsockname(int fd, struct sockaddr *restrict addr, socklen_t *restrict len) {
+  px_file *of = get_osock(fd);
+  if (of) {
+    __px_fdesc_unref(of);
+    if (!addr || !len) {
+      errno = EFAULT;
+      return -1;
+    }
+    struct sockaddr_un un;
+    memset(&un, 0, sizeof un);
+    un.sun_family = AF_UNIX;
+    memcpy(addr, &un, *len < 2 ? *len : 2);
+    *len = 2;
+    return 0;
+  }
   px_file *f;
   nsock *ns = get_sock(fd, &f);
   if (!ns)
@@ -1576,6 +1691,20 @@ out:
 }
 
 int getpeername(int fd, struct sockaddr *restrict addr, socklen_t *restrict len) {
+  px_file *of = get_osock(fd);
+  if (of) {
+    __px_fdesc_unref(of);
+    if (!addr || !len) {
+      errno = EFAULT;
+      return -1;
+    }
+    struct sockaddr_un un;
+    memset(&un, 0, sizeof un);
+    un.sun_family = AF_UNIX;
+    memcpy(addr, &un, *len < 2 ? *len : 2);
+    *len = 2;
+    return 0;
+  }
   px_file *f;
   nsock *ns = get_sock(fd, &f);
   if (!ns)
@@ -1689,6 +1818,30 @@ static void put_int(void *optval, socklen_t *optlen, int v) {
 }
 
 int getsockopt(int fd, int level, int opt, void *restrict optval, socklen_t *restrict optlen) {
+  px_file *of = get_osock(fd);
+  if (of) {
+    __px_fdesc_unref(of);
+    if (!optval || !optlen) {
+      errno = EFAULT;
+      return -1;
+    }
+    int v;
+    if (level != SOL_SOCKET) {
+      errno = ENOPROTOOPT;
+      return -1;
+    }
+    switch (opt) {
+    case SO_ERROR: v = 0; break;
+    case SO_TYPE: v = SOCK_STREAM; break;
+    case SO_DOMAIN: v = AF_UNIX; break;
+    case SO_PROTOCOL: v = 0; break;
+    case SO_ACCEPTCONN: v = 0; break;
+    case SO_RCVBUF: case SO_SNDBUF: v = 4 << 20; break;
+    default: errno = ENOPROTOOPT; return -1;
+    }
+    put_int(optval, optlen, v);
+    return 0;
+  }
   px_file *f;
   nsock *ns = get_sock(fd, &f);
   if (!ns)
@@ -1843,6 +1996,11 @@ static int get_int_opt(const void *optval, socklen_t optlen, int *v) {
 }
 
 int setsockopt(int fd, int level, int opt, const void *optval, socklen_t optlen) {
+  px_file *of = get_osock(fd);
+  if (of) {
+    __px_fdesc_unref(of);
+    return 0;   /* accepted and ignored */
+  }
   px_file *f;
   nsock *ns = get_sock(fd, &f);
   if (!ns)
