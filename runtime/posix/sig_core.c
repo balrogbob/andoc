@@ -277,9 +277,12 @@ void __px_sig_attach(void) { (void)__px_sig_self(); }
 /* ---- pending sets ---- */
 
 /* lock held */
+void __px_sig_sfd_update(px_sigbits pp, px_sigbits tp);   /* sig_fd.c */
+
 void __px_sig_update_events(void) {
-  px_sigbits pp = proc_pending;
+  px_sigbits pp = proc_pending, tp = 0;
   for (px_sigthr *t = __px_sig_threads; t; t = t->next) {
+    tp |= t->pending;
     if (!t->attached || t->dead)
       continue;
     px_sigbits want = (t->pending | pp) & (~t->mask | t->waitset);
@@ -292,6 +295,7 @@ void __px_sig_update_events(void) {
         ResetEvent(t->ev);
     }
   }
+  __px_sig_sfd_update(pp, tp);
 }
 
 /* lock held: removes the pending instances of sig in one set */
@@ -342,6 +346,8 @@ static int take(px_sigthr *t, px_sigbits among, siginfo_t *si) {
   __px_sig_update_events();
   return sig;
 }
+
+int __px_sig_take(px_sigthr *t, px_sigbits among, siginfo_t *si) { return take(t, among, si); }
 
 int __px_sig_post_local(px_sigthr *t, const siginfo_t *si) {
   int sig = si->si_signo;
