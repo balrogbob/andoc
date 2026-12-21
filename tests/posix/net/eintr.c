@@ -13,7 +13,7 @@
 #include <sys/socket.h>
 #include <time.h>
 #include <unistd.h>
-#include "../px_check.h"
+#include "px_check.h"
 
 static volatile int hits;
 static void handler(int sig) {
