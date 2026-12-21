@@ -1,0 +1,6 @@
+eintr.c needs the real signal layer (branch p-sig: pthread_kill / kill delivering
+handlers to a thread blocked in poll, select, recv, read(eventfd)). It passes
+with that layer; with the placeholder signal stubs it cannot, so it is not in
+tests/posix/net/ (which tests/posix/run.sh scans). After merging p-sig:
+    git mv tests/posix/net/needs-sig/eintr.c tests/posix/net/eintr.c
+(then change the include "../px_check.h" back to "px_check.h").

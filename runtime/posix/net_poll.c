@@ -242,10 +242,18 @@ static int mask_enter(const sigset_t *mask, sigset_t *old, int *applied) {
   *applied = 0;
   if (!mask)
     return 0;
+  /* signals that are pending now and that the new mask lets through run their
+   * handlers while the mask is installed: the call then fails with EINTR */
+  sigset_t pend;
+  int unblocked = 0;
+  if (sigpending(&pend) == 0)
+    for (int sig = 1; sig < 65 && !unblocked; sig++)
+      if (sigismember(&pend, sig) == 1 && sigismember(mask, sig) != 1)
+        unblocked = 1;
   if (pthread_sigmask(SIG_SETMASK, mask, old) != 0)
     return 0;
   *applied = 1;
-  if (__px_sig_check()) {
+  if (__px_sig_check() || unblocked) {
     pthread_sigmask(SIG_SETMASK, old, NULL);
     *applied = 0;
     errno = EINTR;
