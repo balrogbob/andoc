@@ -765,6 +765,7 @@ static const struct {
     {"lightblue", 173, 216, 230},
     {"lightcoral", 240, 128, 128},
     {"lightcyan", 224, 255, 255},
+    {"lightgoldenrod", 238, 221, 130},
     {"lightgoldenrodyellow", 250, 250, 210},
     {"lightgray", 211, 211, 211},
     {"lightgreen", 144, 238, 144},
@@ -773,6 +774,7 @@ static const struct {
     {"lightsalmon", 255, 160, 122},
     {"lightseagreen", 32, 178, 170},
     {"lightskyblue", 135, 206, 250},
+    {"lightslateblue", 132, 112, 255},
     {"lightslategray", 119, 136, 153},
     {"lightslategrey", 119, 136, 153},
     {"lightsteelblue", 176, 196, 222},
@@ -797,6 +799,7 @@ static const struct {
     {"moccasin", 255, 228, 181},
     {"navajowhite", 255, 222, 173},
     {"navy", 0, 0, 128},
+    {"navyblue", 0, 0, 128},
     {"oldlace", 253, 245, 230},
     {"olive", 128, 128, 0},
     {"olivedrab", 107, 142, 35},
@@ -838,6 +841,7 @@ static const struct {
     {"tomato", 255, 99, 71},
     {"turquoise", 64, 224, 208},
     {"violet", 238, 130, 238},
+    {"violetred", 208, 32, 144},
     {"wheat", 245, 222, 179},
     {"white", 255, 255, 255},
     {"whitesmoke", 245, 245, 245},
@@ -862,37 +866,12 @@ static int norm_name(const char *s, int n, char *out, int cap) {
   return k;
 }
 
-static int hexval(char c) {
-  if (c >= '0' && c <= '9')
-    return c - '0';
-  if (c >= 'a' && c <= 'f')
-    return c - 'a' + 10;
-  return -1;
-}
-
 int __bx_named_color(const char *name, int len, uint16_t rgb[3]) {
   char n[64];
   int k = norm_name(name, len, n, sizeof n);
   if (k <= 0)
     return 0;
-  if (n[0] == '#') {
-    /* #rgb, #rrggbb, #rrrgggbbb, #rrrrggggbbbb */
-    int digits = k - 1;
-    if (digits % 3 || digits < 3 || digits > 12)
-      return 0;
-    int per = digits / 3;
-    for (int c = 0; c < 3; c++) {
-      uint32_t v = 0;
-      for (int i = 0; i < per; i++) {
-        int h = hexval(n[1 + c * per + i]);
-        if (h < 0)
-          return 0;
-        v = v << 4 | (uint32_t)h;
-      }
-      rgb[c] = (uint16_t)(v << (16 - 4 * per));
-    }
-    return 1;
-  }
+  /* "#rrggbb" forms are parsed by the client library, not the server */
   if (!strncmp(n, "gray", 4) || !strncmp(n, "grey", 4)) {
     const char *d = n + 4;
     if (*d >= '0' && *d <= '9') {

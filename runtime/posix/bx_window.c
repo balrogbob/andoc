@@ -469,6 +469,208 @@ static void send_expose(bx_window *w, const bx_region *g) {
   }
 }
 
+/* ---- exposure by before/after snapshots ----
+ *
+ * A change to the tree (map, unmap, configure, restack, circulate) is
+ * bracketed by snap_begin/snap_end over the subtree it can affect. Before,
+ * every InputOutput window's visible region (inferiors excluded) is recorded
+ * in backing-store coordinates; after, a window keeps the part of its old
+ * region that is still visible (moved along with the window, its contents
+ * copied in the backing store, and shifted by bit gravity for the resized
+ * window); the rest of its new visible region is painted with the
+ * background and reported in Expose events. Windows are visited parent
+ * first, children from the top of the stack down. Borders are repainted. */
+
+typedef struct snapent {
+  bx_window *w;
+  bx_region old;
+  int ox, oy;
+} snapent;
+
+typedef struct snap {
+  snapent *e;
+  int n, cap;
+  bx_window *top;
+} snap;
+
+static snap *active_snap;
+static void gravity_offset(int g, int dw, int dh, int *dx, int *dy);
+
+static void snap_collect(snap *s, bx_window *w) {
+  if (w->cls != 1)
+    return;
+  if (s->n == s->cap) {
+    int nc = s->cap ? s->cap * 2 : 16;
+    snapent *ne = realloc(s->e, sizeof *ne * (size_t)nc);
+    if (!ne)
+      return;
+    s->e = ne;
+    s->cap = nc;
+  }
+  snapent *e = &s->e[s->n++];
+  e->w = w;
+  __bx_host_offset(w, &e->ox, &e->oy);
+  if (__bx_visible_region(w, 0, &e->old) < 0)
+    __bx_region_init(&e->old);
+  __bx_region_translate(&e->old, e->ox, e->oy);
+  for (bx_window *c = w->last; c; c = c->prev)
+    snap_collect(s, c);
+}
+
+/* sub: the subtree the change can affect (a top-level or a window inside
+ * one). NULL when nothing is to be done or a snapshot is already open (the
+ * open one covers the nested change). */
+static snap *snap_begin(bx_window *sub) {
+  if (!sub || sub == root || active_snap)
+    return NULL;
+  snap *s = calloc(1, sizeof *s);
+  if (!s)
+    return NULL;
+  s->top = __bx_toplevel(sub);
+  snap_collect(s, sub);
+  active_snap = s;
+  return s;
+}
+
+/* a window in an open snapshot is going away */
+static void snap_forget(bx_window *w) {
+  if (!active_snap)
+    return;
+  for (int i = 0; i < active_snap->n; i++)
+    if (active_snap->e[i].w == w)
+      active_snap->e[i].w = NULL;
+}
+
+static void region_subtract_region(bx_region *g, const bx_region *h) {
+  for (int i = 0; i < h->n && g->n; i++)
+    __bx_region_subtract(g, &h->r[i]);
+}
+
+/* resized: the window whose size changed (or NULL), with its old size */
+static void snap_end(snap *s, bx_window *resized, int oldw, int oldh) {
+  if (!s)
+    return;
+  active_snap = NULL;
+  bx_host *h = s->top && !s->top->destroyed ? s->top->host : NULL;
+  bx_region *exposed = calloc((size_t)(s->n ? s->n : 1), sizeof *exposed);
+  bx_region *keep = calloc((size_t)(s->n ? s->n : 1), sizeof *keep);
+  int *ddx = calloc((size_t)(s->n ? s->n : 1), sizeof *ddx), *ddy = calloc((size_t)(s->n ? s->n : 1), sizeof *ddy);
+  int ncopy = 0;
+  if (!exposed || !keep || !ddx || !ddy) {
+    free(exposed);
+    free(keep);
+    free(ddx);
+    free(ddy);
+    for (int i = 0; i < s->n; i++)
+      __bx_region_free(&s->e[i].old);
+    free(s->e);
+    free(s);
+    return;
+  }
+  for (int i = 0; i < s->n; i++) {
+    snapent *e = &s->e[i];
+    __bx_region_init(&exposed[i]);
+    __bx_region_init(&keep[i]);
+    bx_window *w = e->w;
+    if (!w || w->destroyed)
+      continue;
+    int nx, ny;
+    __bx_host_offset(w, &nx, &ny);
+    bx_region nw;
+    if (__bx_visible_region(w, 0, &nw) < 0)
+      continue;
+    __bx_region_translate(&nw, nx, ny);
+    int dx = nx - e->ox, dy = ny - e->oy, forget = 0;
+    if (w == resized) {
+      int gx = 0, gy = 0;
+      if (w->bit_gravity == 0)
+        forget = 1;
+      else if (w->bit_gravity == 10) {
+        gx = e->ox - nx;   /* Static: the contents stay where they are */
+        gy = e->oy - ny;
+      } else {
+        gravity_offset(w->bit_gravity, w->d.width - oldw, w->d.height - oldh, &gx, &gy);
+      }
+      dx += gx;
+      dy += gy;
+    }
+    if (!forget && e->old.n) {
+      for (int k = 0; k < e->old.n; k++)
+        __bx_region_add(&keep[i], &e->old.r[k]);
+      __bx_region_translate(&keep[i], dx, dy);
+      __bx_region_intersect_region(&keep[i], &nw);
+    }
+    ddx[i] = dx;
+    ddy[i] = dy;
+    if (keep[i].n && (dx || dy))
+      ncopy++;
+    exposed[i] = nw;
+    region_subtract_region(&exposed[i], &keep[i]);
+    __bx_region_canon(&exposed[i]);
+  }
+  /* move the kept contents of moved windows, all reading the old pixels */
+  if (ncopy && h && h->px) {
+    size_t npx = (size_t)h->pw * h->ph;
+    uint32_t *old = malloc(npx * 4);
+    if (old) {
+      memcpy(old, h->px, npx * 4);
+      for (int i = 0; i < s->n; i++) {
+        if (!keep[i].n || !(ddx[i] || ddy[i]))
+          continue;
+        for (int k = 0; k < keep[i].n; k++) {
+          bx_rect r = keep[i].r[k];
+          if (r.x1 < 0) r.x1 = 0;
+          if (r.y1 < 0) r.y1 = 0;
+          if (r.x2 > h->pw) r.x2 = h->pw;
+          if (r.y2 > h->ph) r.y2 = h->ph;
+          for (int y = r.y1; y < r.y2; y++) {
+            int sy = y - ddy[i], sx = r.x1 - ddx[i];
+            int x1 = r.x1, x2 = r.x2;
+            if (sy < 0 || sy >= h->ph)
+              continue;
+            if (sx < 0) {
+              x1 -= sx;
+              sx = 0;
+            }
+            if (sx + (x2 - x1) > h->pw)
+              x2 = x1 + (h->pw - sx);
+            if (x2 > x1)
+              memcpy(h->px + (size_t)y * h->pw + x1, old + (size_t)sy * h->pw + sx, (size_t)(x2 - x1) * 4);
+          }
+          __bx_host_damage(h, r.x1, r.y1, r.x2, r.y2);
+        }
+      }
+      free(old);
+    }
+  }
+  /* backgrounds and Expose events, parent first */
+  for (int i = 0; i < s->n; i++) {
+    bx_window *w = s->e[i].w;
+    if (w && !w->destroyed && exposed[i].n) {
+      int nx, ny;
+      __bx_host_offset(w, &nx, &ny);
+      __bx_region_translate(&exposed[i], -nx, -ny);
+      for (int k = 0; k < exposed[i].n; k++)
+        __bx_paint_background(w, &exposed[i].r[k]);
+      send_expose(w, &exposed[i]);
+    }
+  }
+  for (int i = 0; i < s->n; i++)
+    if (s->e[i].w && !s->e[i].w->destroyed)
+      paint_border(s->e[i].w);
+  for (int i = 0; i < s->n; i++) {
+    __bx_region_free(&exposed[i]);
+    __bx_region_free(&keep[i]);
+    __bx_region_free(&s->e[i].old);
+  }
+  free(exposed);
+  free(keep);
+  free(ddx);
+  free(ddy);
+  free(s->e);
+  free(s);
+}
+
 /* Exposes area `a` (in w's coordinates, NULL = all) of w: background and
  * Expose for w's visible part, then recursively for viewable children. */
 static void expose_tree(bx_window *w, const bx_rect *a) {
@@ -508,14 +710,6 @@ void __bx_expose(bx_window *w, const bx_rect *r, int n) {
   }
   for (int i = 0; i < n; i++)
     expose_tree(w, &r[i]);
-}
-
-/* the area a window occupied (parent coordinates) is uncovered: expose the
- * parent and any windows below that show through */
-static void expose_uncovered(bx_window *parent, bx_rect a) {
-  if (!parent || parent == root || !__bx_viewable(parent))
-    return;
-  expose_tree(parent, &a);
 }
 
 /* ---- pointer state helpers ---- */
@@ -1059,6 +1253,7 @@ static void destroy_rec(bx_window *w, int send_events) {
       p->last = w->prev;
   }
   w->destroyed = 1;
+  snap_forget(w);
   __bx_selection_window_gone(w);
   focus_window_gone(w);
   grabs_window_gone(w);
@@ -1085,14 +1280,9 @@ static void destroy_rec(bx_window *w, int send_events) {
 void __bx_window_destroy(bx_window *w, int send_events) {
   if (!w || w == root)
     return;
-  bx_window *p = w->parent;
-  bx_rect o = outer_rect(w);
-  int was_viewable = w->mapped && __bx_viewable(w);
   if (w->mapped)
-    unmap_window(w, 0, send_events);
+    unmap_window(w, 0, send_events);   /* the exposures happen here */
   destroy_rec(w, send_events);
-  if (was_viewable && p != root)
-    expose_uncovered(p, o);
 }
 
 int __bx_DestroyWindow(bx_req *r, uint32_t *bad) {
@@ -1145,6 +1335,7 @@ int __bx_ChangeSaveSet(bx_req *r, uint32_t *bad) {
 static void map_window(bx_window *w) {
   if (w->mapped)
     return;
+  snap *sn = __bx_viewable(w->parent) ? snap_begin(w->parent == root ? w : w->parent) : NULL;
   w->mapped = 1;
   unsigned char ev[32];
   memset(ev, 0, sizeof ev);
@@ -1152,21 +1343,16 @@ static void map_window(bx_window *w) {
   bx_put32le(ev + 8, w->d.r.id);
   ev[12] = w->override_redirect;
   __bx_structure_event(w, ev);
-  if (!__bx_viewable(w))
-    return;
-  if (w->parent == root) {
-    if (w->host)
-      __bx_host_map(w, 1);
-    expose_tree(w, NULL);
-  } else {
-    expose_tree(w, NULL);
-  }
+  if (w->parent == root && w->host && __bx_viewable(w))
+    __bx_host_map(w, 1);
+  snap_end(sn, NULL, 0, 0);
 }
 
 static void unmap_window(bx_window *w, int from_configure, int send) {
   if (!w->mapped)
     return;
   int was_viewable = __bx_viewable(w);
+  snap *sn = was_viewable && w->parent != root ? snap_begin(w->parent) : NULL;
   w->mapped = 0;
   if (send) {
     unsigned char ev[32];
@@ -1176,14 +1362,11 @@ static void unmap_window(bx_window *w, int from_configure, int send) {
     ev[12] = (unsigned char)from_configure;
     __bx_structure_event(w, ev);
   }
+  snap_end(sn, NULL, 0, 0);
   if (!was_viewable)
     return;
-  if (w->parent == root) {
-    if (w->host)
-      __bx_host_map(w, 0);
-  } else {
-    expose_uncovered(w->parent, outer_rect(w));
-  }
+  if (w->parent == root && w->host)
+    __bx_host_map(w, 0);
   if (__bx.pointer_win && (__bx.pointer_win == w || is_inferior(__bx.pointer_win, w)))
     __bx.pointer_win = w->parent;
   /* a focus window that became unviewable reverts */
@@ -1239,6 +1422,7 @@ int __bx_MapSubwindows(bx_req *r, uint32_t *bad) {
   n = 0;
   for (bx_window *c = w->last; c; c = c->prev)
     list[n++] = c;
+  snap *sn = w != root && __bx_viewable(w) ? snap_begin(w) : NULL;
   for (int i = 0; i < n; i++) {
     bx_window *c = list[i];
     if (c->mapped)
@@ -1255,6 +1439,7 @@ int __bx_MapSubwindows(bx_req *r, uint32_t *bad) {
       map_window(c);
     }
   }
+  snap_end(sn, NULL, 0, 0);
   free(list);
   return 0;
 }
@@ -1282,8 +1467,10 @@ int __bx_UnmapSubwindows(bx_req *r, uint32_t *bad) {
     *bad = wid;
     return BX_BadWindow;
   }
+  snap *sn = w != root && __bx_viewable(w) ? snap_begin(w) : NULL;
   for (bx_window *c = w->first; c; c = c->next)
     unmap_window(c, 0, 1);
+  snap_end(sn, NULL, 0, 0);
   return 0;
 }
 
@@ -1437,11 +1624,18 @@ static void children_gravity(bx_window *w, int dw, int dh) {
 }
 
 /* moves/resizes w (all values final); from_host: Windows did it */
-static void do_configure(bx_window *w, int x, int y, int ww, int hh, int bw, int restacked, int from_host) {
+static snap *configure_snap(bx_window *w) {
+  if (!__bx_viewable(w))
+    return NULL;
+  return snap_begin(w->parent == root ? w : w->parent);
+}
+
+static void do_configure(bx_window *w, int x, int y, int ww, int hh, int bw, int restacked, int from_host, snap *sn) {
   int moved = x != w->x || y != w->y || bw != w->bw;
   int resized = ww != w->d.width || hh != w->d.height;
-  bx_rect old_outer = outer_rect(w);
   int oldw = w->d.width, oldh = w->d.height;
+  if (!sn && (moved || resized))
+    sn = configure_snap(w);
   w->x = x;
   w->y = y;
   w->bw = bw;
@@ -1458,37 +1652,8 @@ static void do_configure(bx_window *w, int x, int y, int ww, int hh, int bw, int
       __bx_host_configure(w);
     if (restacked && w->host && view)
       __bx_host_raise(w, w->next == NULL);
-    if (view && resized) {
-      if (w->bit_gravity == 0) {
-        expose_tree(w, NULL);
-      } else {
-        /* the backing store kept the north-west content (other gravities
-         * are treated as NorthWest in BX-1): expose the new strips */
-        bx_rect a[2];
-        int n = 0;
-        if (ww > oldw)
-          a[n++] = (bx_rect){oldw, 0, ww, hh};
-        if (hh > oldh)
-          a[n++] = (bx_rect){0, oldh, ww < oldw ? ww : oldw, hh};
-        bx_region g;
-        __bx_region_init(&g);
-        for (int i = 0; i < n; i++)
-          __bx_region_add(&g, &a[i]);
-        __bx_region_canon(&g);
-        for (int i = 0; i < g.n; i++)
-          expose_tree(w, &g.r[i]);
-        __bx_region_free(&g);
-      }
-    }
-    return;
   }
-  if (!view)
-    return;
-  if (moved || resized || restacked) {
-    /* tier 1: the old area is exposed in the parent, the window is redrawn */
-    expose_uncovered(w->parent, old_outer);
-    expose_tree(w, NULL);
-  }
+  snap_end(sn, resized ? w : NULL, oldw, oldh);
 }
 
 int __bx_ConfigureWindow(bx_req *r, uint32_t *bad) {
@@ -1597,10 +1762,9 @@ int __bx_ConfigureWindow(bx_req *r, uint32_t *bad) {
       hh = w->d.height;
     }
   }
+  snap *sn = configure_snap(w);
   int restacked = mode >= 0 ? restack(w, sib, mode) : 0;
-  if (mode >= 0 && w->parent == root && w->host && w->mapped)
-    __bx_host_raise(w, mode == 0 || mode == 2 || (mode == 4 && w->next == NULL));
-  do_configure(w, x, y, ww, hh, bw, restacked, 0);
+  do_configure(w, x, y, ww, hh, bw, restacked, 0, sn);
   return 0;
 }
 
@@ -1649,14 +1813,16 @@ int __bx_CirculateWindow(bx_req *r, uint32_t *bad) {
     __bx_event(rd, ev);
     return 0;
   }
+  snap *sn = __bx_viewable(w) && w != root ? snap_begin(w) : NULL;
   unlink_sibling(c);
   link_above(c, dir == 0 ? w->last : NULL);
+  if (w == root && c->host && c->mapped)
+    __bx_host_raise(c, dir == 0);
   ev[0] = BX_CirculateNotify;
   bx_put32le(ev + 8, c->d.r.id);
   ev[16] = (unsigned char)dir;
   __bx_structure_event(c, ev);
-  if (__bx_viewable(c))
-    expose_uncovered(w, outer_rect(c));
+  snap_end(sn, NULL, 0, 0);
   return 0;
 }
 
@@ -2884,7 +3050,7 @@ void __bx_host_moved(bx_window *top, int x, int y, int w, int h) {
     h = 1;
   if (x == top->x && y == top->y && w == top->d.width && h == top->d.height)
     return;
-  do_configure(top, x, y, w, h, top->bw, 0, 1);
+  do_configure(top, x, y, w, h, top->bw, 0, 1, NULL);
 }
 
 void __bx_host_close(bx_window *top) {
@@ -2948,12 +3114,9 @@ void __bx_window_client_gone(bx_client *c) {
       pp = &g->next;
     }
   }
-  /* event selections on every window */
-  bx_window *stack[512];
-  int n = 0;
-  stack[n++] = root;
-  while (n > 0) {
-    bx_window *w = stack[--n];
+  /* event selections on every window: preorder walk by parent links */
+  bx_window *w = root;
+  while (w) {
     for (bx_evsel **pp = &w->sel; *pp;) {
       if ((*pp)->c == c) {
         bx_evsel *s = *pp;
@@ -2963,9 +3126,12 @@ void __bx_window_client_gone(bx_client *c) {
         pp = &(*pp)->next;
       }
     }
-    for (bx_window *k = w->first; k; k = k->next) {
-      if (n < 512)
-        stack[n++] = k;
+    if (w->first) {
+      w = w->first;
+      continue;
     }
+    while (w && w != root && !w->next)
+      w = w->parent;
+    w = (w && w != root) ? w->next : NULL;
   }
 }

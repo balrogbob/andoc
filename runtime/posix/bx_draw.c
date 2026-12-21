@@ -7,7 +7,8 @@
  * own buffer. Rasterizers produce horizontal spans; spans are clipped by
  * the target's region (window visibility, GC clip) and written with the
  * GC's function, plane mask and fill style. Filled shapes sample pixel
- * centres, as the protocol specifies. */
+ * centres, which are at integer coordinates, with the protocol's rules for
+ * centres on an edge. */
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
@@ -845,9 +846,8 @@ static void plot(target *t, int x, int y, dashwalk *dw) {
 }
 
 /* Bresenham from (x1,y1) to (x2,y2); the last point only when `last`. Ties
- * (an error of exactly one half) round towards the start point on the minor
- * axis, the sample server's default bias for every octant BX was checked
- * against. */
+ * (the line passing exactly between two pixels) step on the minor axis, in
+ * every octant: the choice the reference server makes (tests/bx). */
 static void thin_line(target *t, int x1, int y1, int x2, int y2, int last, dashwalk *dw) {
   int dx = x2 - x1, dy = y2 - y1;
   int sx = dx < 0 ? -1 : 1, sy = dy < 0 ? -1 : 1;
@@ -855,14 +855,12 @@ static void thin_line(target *t, int x1, int y1, int x2, int y2, int last, dashw
   if (adx >= ady) {
     int e = -adx;   /* doubled error relative to the half */
     int y = y1;
-    int bias = (sy > 0) == (sx > 0) ? 1 : 0;
-    (void)bias;
     for (int i = 0; i <= adx; i++) {
       if (i == adx && !last)
         break;
       plot(t, x1 + i * sx, y, dw);
       e += 2 * ady;
-      if (e > 0 || (e == 0 && sx < 0)) {
+      if (e >= 0) {
         y += sy;
         e -= 2 * adx;
       }
@@ -875,7 +873,7 @@ static void thin_line(target *t, int x1, int y1, int x2, int y2, int last, dashw
         break;
       plot(t, x, y1 + i * sy, dw);
       e += 2 * adx;
-      if (e > 0 || (e == 0 && sy < 0)) {
+      if (e >= 0) {
         x += sx;
         e -= 2 * ady;
       }
@@ -919,7 +917,7 @@ static void poly_fill(const pt *p, const int *cstart, int ncont, int rule, span_
     if (p[i].y > maxy)
       maxy = p[i].y;
   }
-  int y0 = (int)floor(miny - 0.5), y1 = (int)ceil(maxy + 0.5);
+  int y0 = (int)floor(miny), y1 = (int)ceil(maxy);
   if (y0 < -32768)
     y0 = -32768;
   if (y1 > 98304)
@@ -928,7 +926,7 @@ static void poly_fill(const pt *p, const int *cstart, int ncont, int rule, span_
   if (!xs)
     return;
   for (int y = y0; y <= y1; y++) {
-    double yc = y + 0.5;
+    double yc = y;
     int m = 0;
     for (int c = 0; c < ncont; c++) {
       int s = cstart[c], e = cstart[c + 1];
@@ -950,7 +948,7 @@ static void poly_fill(const pt *p, const int *cstart, int ncont, int rule, span_
     qsort(xs, (size_t)m, sizeof *xs, cmp_xing);
     if (rule == 0) {
       for (int i = 0; i + 1 < m; i += 2) {
-        int xa = (int)ceil(xs[i].x - 0.5), xb = (int)ceil(xs[i + 1].x - 0.5);
+        int xa = (int)ceil(xs[i].x), xb = (int)ceil(xs[i + 1].x);
         if (xa < xb)
           emit(ctx, y, xa, xb);
       }
@@ -959,7 +957,7 @@ static void poly_fill(const pt *p, const int *cstart, int ncont, int rule, span_
       for (int i = 0; i + 1 < m; i++) {
         wind += xs[i].dir;
         if (wind != 0) {
-          int xa = (int)ceil(xs[i].x - 0.5), xb = (int)ceil(xs[i + 1].x - 0.5);
+          int xa = (int)ceil(xs[i].x), xb = (int)ceil(xs[i + 1].x);
           if (xa < xb)
             emit(ctx, y, xa, xb);
         }
@@ -1046,12 +1044,14 @@ static void fill_quad(mask *k, pt a, pt b, pt c, pt d) {
 static void fill_circle(mask *k, double cx, double cy, double rad) {
   int y0 = (int)floor(cy - rad - 1), y1 = (int)ceil(cy + rad + 1);
   for (int y = y0; y <= y1; y++) {
-    double dy = y + 0.5 - cy;
+    double dy = y - cy;
     double h = rad * rad - dy * dy;
     if (h < 0)
       continue;
     double s = sqrt(h);
-    int xa = (int)ceil(cx - s - 0.5), xb = (int)ceil(cx + s - 0.5);
+    int xa = (int)ceil(cx - s), xb = (int)ceil(cx + s);
+    if (xa == xb && s == 0 && dy < 0 && xa == cx)
+      xb = xa + 1;
     if (xa < xb)
       emit_mask(k, y, xa, xb);
   }
@@ -1119,6 +1119,56 @@ static void wide_join(mask *k, pt p0, pt p1, pt p2, double hw, int join) {
   fill_quad(k, tri[0], tri[1], tri[2], tri[3]);
 }
 
+/* dashes of wide lines, measured along the line */
+typedef struct wdash {
+  const bx_gc *g;
+  int idx;
+  double left;
+} wdash;
+
+static void wdash_init(wdash *d, const bx_gc *g) {
+  dashwalk w;
+  dash_init(&w, g);
+  d->g = g;
+  d->idx = w.idx;
+  d->left = w.left;
+}
+
+static void wide_dashed(mask *k, mask *kb, double x1, double y1, double x2, double y2, double hw, int cap, wdash *d) {
+  double len = sqrt((x2 - x1) * (x2 - x1) + (y2 - y1) * (y2 - y1));
+  int nd = d->g->ndashes ? d->g->ndashes : 1;
+  for (double s = 0; s < len;) {
+    double run = d->left;
+    if (run <= 0)
+      run = 1;
+    if (s + run > len)
+      run = len - s;
+    int on = (d->idx & 1) == 0;
+    if (on || kb->m) {
+      double a = s / len, b = (s + run) / len;
+      wide_segment(on ? k : kb, x1 + (x2 - x1) * a, y1 + (y2 - y1) * a, x1 + (x2 - x1) * b, y1 + (y2 - y1) * b, hw,
+                   cap, cap);
+    }
+    s += run;
+    d->left -= run;
+    if (d->left <= 1e-9) {
+      d->idx++;
+      d->left = d->g->dashes ? d->g->dashes[d->idx % nd] : 4;
+    }
+  }
+}
+
+/* DoubleDash: the odd dashes in the background colour, under the even ones */
+static void mask_draw_dd(target *t, mask *k, mask *kb) {
+  if (kb->m) {
+    uint32_t fg = t->gc->fg;
+    t->gc->fg = t->gc->bg;
+    mask_draw(t, kb);
+    t->gc->fg = fg;
+  }
+  mask_draw(t, k);
+}
+
 /* draws a polyline of n points (closed when first == last) with the GC's
  * width, caps, joins, and dashes */
 static void draw_polyline(target *t, const int *xy, int n, int segments_only) {
@@ -1165,42 +1215,33 @@ static void draw_polyline(target *t, const int *xy, int n, int segments_only) {
   if (mask_init(&k, minx - pad, miny - pad, maxx + pad + 1, maxy + pad + 1) < 0 || !k.m)
     return;
   int cap = g->cap_style == 0 ? 1 : g->cap_style;
+  mask kb = {0, 0, 0, 0, NULL};   /* the odd dashes of DoubleDash */
+  if (g->line_style == 2 && mask_init(&kb, minx - pad, miny - pad, maxx + pad + 1, maxy + pad + 1) < 0) {
+    free(k.m);
+    return;
+  }
   if (segments_only) {
-    for (int i = 0; i + 1 < n; i += 2)
-      wide_segment(&k, xy[2 * i], xy[2 * i + 1], xy[2 * i + 2], xy[2 * i + 3], hw, cap, cap);
-    mask_draw(t, &k);
+    for (int i = 0; i + 1 < n; i += 2) {
+      if (g->line_style != 0) {
+        wdash d;
+        wdash_init(&d, g);
+        wide_dashed(&k, &kb, xy[2 * i], xy[2 * i + 1], xy[2 * i + 2], xy[2 * i + 3], hw, cap, &d);
+      } else {
+        wide_segment(&k, xy[2 * i], xy[2 * i + 1], xy[2 * i + 2], xy[2 * i + 3], hw, cap, cap);
+      }
+    }
+    mask_draw_dd(t, &k, &kb);
     return;
   }
   int closed = n > 2 && xy[0] == xy[2 * n - 2] && xy[1] == xy[2 * n - 1];
   if (n == 1) {
     wide_segment(&k, xy[0], xy[1], xy[0], xy[1], hw, cap, cap);
   } else if (g->line_style != 0) {
-    /* dashed wide lines: each "on" piece is a butt-capped segment */
-    dashwalk dw;
-    dash_init(&dw, g);
-    for (int i = 0; i + 1 < n; i++) {
-      double x1 = xy[2 * i], y1 = xy[2 * i + 1], x2 = xy[2 * i + 2], y2 = xy[2 * i + 3];
-      double len = sqrt((x2 - x1) * (x2 - x1) + (y2 - y1) * (y2 - y1));
-      for (double s = 0; s < len;) {
-        double run = dw.left;
-        if (s + run > len)
-          run = len - s;
-        int on = (dw.idx & 1) == 0;
-        if (on) {
-          double a = s / len, b = (s + run) / len;
-          wide_segment(&k, x1 + (x2 - x1) * a, y1 + (y2 - y1) * a, x1 + (x2 - x1) * b, y1 + (y2 - y1) * b, hw, 1, 1);
-        }
-        s += run;
-        dw.left -= (int)run;
-        if (dw.left <= 0) {
-          dw.idx++;
-          int nd = g->ndashes ? g->ndashes : 1;
-          dw.left = g->dashes ? g->dashes[dw.idx % nd] : 4;
-        }
-        if (run <= 0)
-          break;
-      }
-    }
+    /* the dash pattern runs on across the joints; every dash gets the caps */
+    wdash d;
+    wdash_init(&d, g);
+    for (int i = 0; i + 1 < n; i++)
+      wide_dashed(&k, &kb, xy[2 * i], xy[2 * i + 1], xy[2 * i + 2], xy[2 * i + 3], hw, cap, &d);
   } else {
     for (int i = 0; i + 1 < n; i++) {
       int c1 = i == 0 && !closed ? cap : 1, c2 = i + 2 == n && !closed ? cap : 1;
@@ -1215,7 +1256,7 @@ static void draw_polyline(target *t, const int *xy, int n, int segments_only) {
       wide_join(&k, a, b, c, hw, g->join_style);
     }
   }
-  mask_draw(t, &k);
+  mask_draw_dd(t, &k, &kb);
 }
 
 /* reads n points (relative when mode 1) */
@@ -1304,6 +1345,8 @@ int __bx_PolyRectangle(bx_req *r, uint32_t *bad) {
   for (size_t o = 12; o + 8 <= r->len; o += 8) {
     int x = (int16_t)R16(r, o), y = (int16_t)R16(r, o + 2), w = R16(r, o + 4), h = R16(r, o + 6);
     if (t.gc->line_width == 0 && t.gc->line_style == 0) {
+      if (w == 0 && h == 0)
+        continue;   /* a closed path of no length: nothing, as the reference server */
       /* each pixel of the outline once */
       span(&t, y, x, x + w + 1, 0);
       if (h > 0)
@@ -1391,25 +1434,27 @@ static void arc_fill(mask *k, int x, int y, int w, int h, int a1, int a2, int mo
     c2y = cy - ry * sin(t2);
   }
   int full = a2 >= 360 * 64 || a2 <= -360 * 64;
-  for (int yy = y; yy < y + h; yy++) {
-    double py = yy + 0.5 - cy;
+  for (int yy = y; yy <= y + h; yy++) {
+    double py = yy - cy;
     double f = 1 - (py * py) / (ry * ry);
     if (f < 0)
       continue;
     double sx = rx * sqrt(f);
-    int xa = (int)ceil(cx - sx - 0.5), xb = (int)ceil(cx + sx - 0.5);
+    int xa = (int)ceil(cx - sx), xb = (int)ceil(cx + sx);
+    if (xa == xb && sx == 0 && py < 0 && xa == cx)
+      xb = xa + 1;   /* the top point: on a horizontal tangent with the inside below */
     if (full) {
       emit_mask(k, yy, xa, xb);
       continue;
     }
     for (int xx = xa; xx < xb; xx++) {
-      double px = xx + 0.5 - cx;
+      double px = xx - cx;
       int inside;
       if (mode == 1) {
         inside = in_angle(px, py, rx, ry, a1, a2);
       } else {
         /* chord: on the arc's side of the line through the endpoints */
-        double side = (c2x - c1x) * (yy + 0.5 - c1y) - (c2y - c1y) * (xx + 0.5 - c1x);
+        double side = (c2x - c1x) * (yy - c1y) - (c2y - c1y) * (xx - c1x);
         double mid = (a1 + a2 / 2.0) / 64.0 * PI / 180.0;
         double mx = cx + rx * cos(mid), my = cy - ry * sin(mid);
         double ref = (c2x - c1x) * (my - c1y) - (c2y - c1y) * (mx - c1x);
@@ -1421,33 +1466,76 @@ static void arc_fill(mask *k, int x, int y, int w, int h, int a1, int a2, int mo
   }
 }
 
+/* the nearest value of the form base + n (n an integer) to v, the smaller
+ * one (nearer the centre) on a tie */
+static double grid_nearest(double v, double base) { return base + ceil(v - base - 0.5); }
+
+/* A thin (zero-width) arc: per quadrant, one pixel per column while the
+ * curve is flatter than 45 degrees, then one pixel per row down to the
+ * horizontal axis, mirrored about the centre. */
+static void arc_thin(mask *k, int x, int y, int w, int h, int a1, int a2) {
+  double cx = x + w / 2.0, cy = y + h / 2.0, rx = w / 2.0, ry = h / 2.0;
+  if (w == 0 || h == 0) {
+    for (int yy = y; yy <= y + h; yy++)
+      for (int xx = x; xx <= x + w; xx++)
+        if (in_angle(xx - cx, yy - cy, rx, ry, a1, a2))
+          emit_mask(k, yy, xx, xx + 1);
+    return;
+  }
+  double fx = (w & 1) ? 0.5 : 0, fy = (h & 1) ? 0.5 : 0;
+  int cap = w + h + 8, n = 0;
+  double *qx = malloc(sizeof(double) * (size_t)cap * 2);
+  if (!qx)
+    return;
+  double *qy = qx + cap;
+  double last = -1;
+  for (double dx = fx; dx <= rx + 1e-9 && n < cap; dx += 1) {
+    double t = 1 - dx * dx / (rx * rx);
+    double yi = ry * sqrt(t > 0 ? t : 0);
+    if (ry * ry * dx >= rx * rx * yi)
+      break;
+    qx[n] = dx;
+    qy[n++] = last = grid_nearest(yi, fy);
+  }
+  double start = last >= 0 ? last : grid_nearest(ry, fy);
+  for (double dy = start; dy >= fy - 1e-9 && n < cap; dy -= 1) {
+    double t = 1 - dy * dy / (ry * ry);
+    double xi = rx * sqrt(t > 0 ? t : 0);
+    double gx = grid_nearest(xi, fx);
+    int dup = 0;
+    for (int i = 0; i < n; i++)
+      if (qx[i] == gx && qy[i] == dy)
+        dup = 1;
+    if (!dup) {
+      qx[n] = gx;
+      qy[n++] = dy;
+    }
+  }
+  for (int i = 0; i < n; i++)
+    for (int m = 0; m < 4; m++) {
+      double ddx = m & 1 ? -qx[i] : qx[i], ddy = m & 2 ? -qy[i] : qy[i];
+      if ((m & 1 && qx[i] == 0) || (m & 2 && qy[i] == 0))
+        continue;
+      if (!in_angle(ddx, ddy, rx, ry, a1, a2))
+        continue;
+      int px = (int)lround(cx + ddx), py = (int)lround(cy + ddy);
+      emit_mask(k, py, px, px + 1);
+    }
+  free(qx);
+}
+
 static void arc_outline(mask *k, int x, int y, int w, int h, int a1, int a2, int lw) {
   double cx = x + w / 2.0, cy = y + h / 2.0, rx = w / 2.0, ry = h / 2.0;
   if (lw <= 1) {
-    /* thin: walk the ellipse finely and plot the pixels it passes */
-    double t1 = a1 / 64.0 * PI / 180.0, t2 = (a1 + a2) / 64.0 * PI / 180.0;
-    if (a2 >= 360 * 64 || a2 <= -360 * 64) {
-      t1 = 0;
-      t2 = 2 * PI;
-    }
-    double steps = (rx + ry) * 8 + 16;
-    for (int i = 0; i <= (int)steps; i++) {
-      double tt = t1 + (t2 - t1) * i / steps;
-      int px = (int)floor(cx + rx * cos(tt)), py = (int)floor(cy - ry * sin(tt));
-      if (px >= x + w && w > 0)
-        px = x + w;
-      if (py >= y + h && h > 0)
-        py = y + h;
-      emit_mask(k, py, px, px + 1);
-    }
+    arc_thin(k, x, y, w, h, a1, a2);
     return;
   }
   double hw = lw / 2.0;
   double ox = rx + hw, oy = ry + hw, ix = rx - hw, iy = ry - hw;
   for (int yy = (int)floor(cy - oy) - 1; yy <= (int)ceil(cy + oy) + 1; yy++) {
-    double py = yy + 0.5 - cy;
+    double py = yy - cy;
     for (int xx = (int)floor(cx - ox) - 1; xx <= (int)ceil(cx + ox) + 1; xx++) {
-      double px = xx + 0.5 - cx;
+      double px = xx - cx;
       double o = (px * px) / (ox * ox) + (py * py) / (oy * oy);
       if (o > 1)
         continue;
