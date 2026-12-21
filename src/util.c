@@ -97,6 +97,82 @@ char *read_file_contents(char *path, size_t *lenp) {
   return buf;
 }
 
+// Shell-style wildcard match (as fnmatch with no flags, which not every host
+// has): `*` any run, `?` one character, `[...]` a set with ranges and a
+// leading `!` or `^` for negation, `\\` quotes the next character.
+bool glob_match(const char *p, const char *s) {
+  const char *star_p = NULL, *star_s = NULL;
+  for (;;) {
+    if (*p == '*') {
+      while (*p == '*')
+        p++;
+      if (!*p)
+        return true;
+      star_p = p;
+      star_s = s;
+      continue;
+    }
+    if (!*s)
+      return !*p;
+    bool ok = false;
+    const char *next = p + 1;
+    if (*p == '?') {
+      ok = true;
+    } else if (*p == '[') {
+      const char *q = p + 1;
+      bool neg = *q == '!' || *q == '^';
+      if (neg)
+        q++;
+      bool hit = false, closed = false;
+      for (bool first = true; *q; first = false) {
+        if (*q == ']' && !first) {
+          closed = true;
+          break;
+        }
+        unsigned char lo = (unsigned char)*q, hi = lo;
+        if (q[1] == '-' && q[2] && q[2] != ']') {
+          hi = (unsigned char)q[2];
+          q += 3;
+        } else {
+          q++;
+        }
+        if ((unsigned char)*s >= lo && (unsigned char)*s <= hi)
+          hit = true;
+      }
+      if (closed) {
+        ok = hit != neg;
+        next = q + 1;
+      } else {
+        ok = *s == '[';   // no closing bracket: a literal '['
+      }
+    } else {
+      const char *c = p;
+      if (*c == '\\' && c[1])
+        c++;
+      ok = *c == *s;
+      next = c + 1;
+    }
+    if (ok && *p) {
+      p = next;
+      s++;
+      continue;
+    }
+    if (!star_p)
+      return false;
+    p = star_p;
+    s = ++star_s;
+  }
+}
+
+// rename(tmp, path) that replaces an existing path on every host (Windows'
+// rename fails when the target exists). 0 on success.
+int replace_file(const char *tmp, const char *path) {
+#ifdef _WIN32
+  remove(path);
+#endif
+  return rename(tmp, path);
+}
+
 bool file_exists(char *path) {
   struct stat st;
   return !stat(path, &st) && S_ISREG(st.st_mode);

@@ -1137,6 +1137,349 @@ static void case_v128_move_hint(void) {
         "v128_move_hint: m = mov a did not share a register with a");
 }
 
+// --- Rotation and copy sinking: run the function before and after ---------
+//
+// The rotation `t = mov v; v = mov n; ...uses of t...` (sink_rotations) and
+// the copy sinking move copies across blocks, and copy coalescing merges
+// intervals. These cases run each function on a few inputs with a small
+// interpreter (integer PARAM, CONST, MOV, ADD, SUB, MUL, AND, CBR, JMP, RET):
+// first on vregs before allocation, then after allocation reading and writing
+// the allocated registers and spill slots, which checks the moved copies and
+// the shared locations together. The results must match. Each case also
+// checks where the copy went.
+
+static int64_t opval(IrFunc *f, IrOperand *o, bool by_loc, int64_t *vals, int64_t *regs,
+                     int64_t *slots) {
+  if (o->kind == IRO_IMM)
+    return o->imm;
+  if (!by_loc)
+    return vals[o->vreg];
+  IrLoc *l = &f->vregs[o->vreg].loc;
+  return l->kind == IRL_REG ? regs[l->reg] : slots[l->slot];
+}
+
+static void setval(IrFunc *f, int v, int64_t x, bool by_loc, int64_t *vals, int64_t *regs,
+                   int64_t *slots) {
+  if (!by_loc) {
+    vals[v] = x;
+    return;
+  }
+  IrLoc *l = &f->vregs[v].loc;
+  if (l->kind == IRL_REG)
+    regs[l->reg] = x;
+  else
+    slots[l->slot] = x;
+}
+
+static int64_t interp(IrFunc *f, int64_t arg, bool by_loc) {
+  int64_t *vals = calloc(f->nvregs + 1, sizeof(int64_t));
+  int64_t regs[32] = {0};
+  int64_t *slots = calloc(f->nslots + 1, sizeof(int64_t));
+  IrBlock *b = f->blocks[0];
+  int64_t r = -999999;
+  for (long steps = 0; b && steps < 100000; steps++) {
+    IrBlock *next = NULL;
+    for (int k = 0; k < b->ninsts && !next; k++) {
+      IrInst *in = &b->insts[k];
+      int64_t x = opval(f, &in->a, by_loc, vals, regs, slots);
+      int64_t y = opval(f, &in->b, by_loc, vals, regs, slots);
+      int64_t res = 0;
+      switch (in->op) {
+      case IR_PARAM: res = arg; break;
+      case IR_CONST: res = in->imm; break;
+      case IR_MOV: res = x; break;
+      case IR_ADD: res = x + y; break;
+      case IR_SUB: res = x - y; break;
+      case IR_MUL: res = x * y; break;
+      case IR_AND: res = x & y; break;
+      case IR_JMP: next = in->target[0]; break;
+      case IR_CBR: {
+        bool c = in->cond == IRC_EQ ? x == y : in->cond == IRC_NE ? x != y
+               : in->cond == IRC_SLT ? x < y : x > y;   // the cases use EQ, NE, SLT, SGT
+        next = in->target[c ? 0 : 1];
+        break;
+      }
+      case IR_RET: r = x; break;
+      default: CHECK(0, "interp: unexpected op %d", in->op); break;
+      }
+      if (in->has_dst)
+        setval(f, in->dst, res, by_loc, vals, regs, slots);
+      if (in->op == IR_RET) {
+        free(vals);
+        free(slots);
+        return r;
+      }
+    }
+    b = next;
+  }
+  CHECK(0, "interp: no return");
+  free(vals);
+  free(slots);
+  return r;
+}
+
+static IrInst *param(IrBlock *b, int dst) {
+  IrInst *in = put(b, IR_PARAM, IRT_I64, dst);
+  in->imm = 0;
+  return in;
+}
+
+static void mov(IrFunc *f, IrBlock *b, int dst, int src) {
+  put(b, IR_MOV, f->vregs[dst].type, dst)->a = ir_vreg_op(f, src);
+}
+
+// Copies (IR_MOV) in the block that holds the instruction marked by op with
+// immediate b == imm (each case marks its rotation block that way).
+static int movs_in_marked(IrFunc *f, IrOp op, int64_t imm) {
+  for (int i = 0; i < f->nblocks; i++) {
+    IrBlock *b = f->blocks[i];
+    bool marked = false;
+    int n = 0;
+    for (int k = 0; k < b->ninsts; k++) {
+      marked |= b->insts[k].op == op && b->insts[k].b.kind == IRO_IMM && b->insts[k].b.imm == imm;
+      n += b->insts[k].op == IR_MOV;
+    }
+    if (marked)
+      return n;
+  }
+  return -1;
+}
+
+static void run_rot_case(IrFunc *f, const char *name) {
+  int64_t before[6];
+  int saved = opt_level;
+  opt_level = 2;
+  for (int a = 0; a < 6; a++)
+    before[a] = interp(f, a * 3 - 1, false);
+  ir_regalloc(f, &TARGET);
+  check_allocation(f, name);
+  for (int a = 0; a < 6; a++) {
+    int64_t after = interp(f, a * 3 - 1, true);
+    CHECK(after == before[a], "%s(%d): %lld after allocation, %lld before", name, a * 3 - 1,
+          (long long)after, (long long)before[a]);
+  }
+  opt_level = saved;
+  n_cases++;
+}
+
+// The common head: b0 sets up p (loop bound), v, i, s; b1 is the rotation
+// block: n = i * 7 (marked by MUL 7), t = mov v, v = mov n, c = t & 1,
+// cbr c != 0. The variants differ in what b2 does.
+enum { ROT_JOIN, ROT_READS_V, ROT_WRITES_N, ROT_WRITES_V };
+
+static IrFunc *rot_diamond(int variant) {
+  IrFunc *f = new_fn(IRT_I64, true);
+  int p = vr(f, IRT_I64), v = vr(f, IRT_I64), i = vr(f, IRT_I64), s = vr(f, IRT_I64);
+  int n = vr(f, IRT_I64), t = vr(f, IRT_I64), c = vr(f, IRT_I64), r = vr(f, IRT_I64);
+  IrBlock *b0 = ir_new_block(f), *b1 = ir_new_block(f), *b2 = ir_new_block(f);
+  IrBlock *b3 = ir_new_block(f), *b4 = ir_new_block(f);
+  param(b0, p);
+  cnst(f, b0, v, 100);
+  cnst(f, b0, i, 0);
+  cnst(f, b0, s, 0);
+  jmp(b0, b1);
+  binimm(f, b1, IR_MUL, n, i, 7);
+  mov(f, b1, t, v);
+  mov(f, b1, v, n);
+  binimm(f, b1, IR_AND, c, t, 1);
+  cbr_imm(f, b1, c, IRC_NE, 0, b2, b3);
+  // b2: t is used (so b2 joins the region unless it touches v or n).
+  bin(f, b2, IR_ADD, s, s, t);
+  if (variant == ROT_READS_V)
+    bin(f, b2, IR_ADD, s, s, v);          // must see v's new value
+  if (variant == ROT_WRITES_N)
+    binimm(f, b2, IR_ADD, n, n, 1000);    // n changes after the copy
+  if (variant == ROT_WRITES_V)
+    cnst(f, b2, v, 5);                    // overrides the copy
+  jmp(b2, b3);
+  bin(f, b3, IR_ADD, s, s, v);
+  bin(f, b3, IR_SUB, s, s, n);
+  binimm(f, b3, IR_ADD, i, i, 1);
+  cbr_vv(f, b3, i, IRC_SLT, p, b1, b4);
+  bin(f, b4, IR_ADD, r, s, v);
+  ret(f, b4, r);
+  return f;
+}
+
+static void case_rot_join(void) {
+  IrFunc *f = rot_diamond(ROT_JOIN);
+  run_rot_case(f, "rot_join");
+  // v = mov n went to the join; t = mov v is elided by coalescing but stays.
+  CHECK(movs_in_marked(f, IR_MUL, 7) == 1, "rot_join: the copy is still in the rotation block");
+}
+
+static void case_rot_region_cut(void) {
+  static const char *names[] = {"rot_join", "rot_reads_v", "rot_writes_n", "rot_writes_v"};
+  for (int var = ROT_READS_V; var <= ROT_WRITES_V; var++) {
+    IrFunc *f = rot_diamond(var);
+    run_rot_case(f, names[var]);
+  }
+}
+
+// Self-loop: b1 -> b1. With the branch on i, the copy goes before the
+// terminator; with the branch on t, onto the split back edge (a new block)
+// and the start of the exit block.
+static void case_rot_self_loop(void) {
+  for (int on_t = 0; on_t < 2; on_t++) {
+    IrFunc *f = new_fn(IRT_I64, true);
+    int p = vr(f, IRT_I64), v = vr(f, IRT_I64), i = vr(f, IRT_I64), s = vr(f, IRT_I64);
+    int n = vr(f, IRT_I64), t = vr(f, IRT_I64), r = vr(f, IRT_I64);
+    IrBlock *b0 = ir_new_block(f), *b1 = ir_new_block(f), *b2 = ir_new_block(f);
+    param(b0, p);
+    cnst(f, b0, v, 3);
+    cnst(f, b0, i, 0);
+    cnst(f, b0, s, 0);
+    jmp(b0, b1);
+    binimm(f, b1, IR_MUL, n, i, 7);
+    mov(f, b1, t, v);
+    mov(f, b1, v, n);
+    bin(f, b1, IR_ADD, s, s, t);
+    binimm(f, b1, IR_ADD, i, i, 1);
+    if (on_t)
+      cbr_vv(f, b1, t, IRC_SLT, p, b1, b2);
+    else
+      cbr_vv(f, b1, i, IRC_SLT, p, b1, b2);
+    bin(f, b2, IR_ADD, r, s, v);
+    ret(f, b2, r);
+    int nb = f->nblocks;
+    run_rot_case(f, on_t ? "rot_self_split" : "rot_self_term");
+    if (on_t)
+      CHECK(f->nblocks == nb + 1, "rot_self_split: back edge not split (%d blocks)", f->nblocks);
+    else
+      CHECK(f->nblocks == nb, "rot_self_term: %d blocks", f->nblocks);
+  }
+}
+
+// No join: b2 (in the region) branches on t to b3 and b4, which b5 (outside
+// the region: t is dead there) also reaches. The copies go on the split edges
+// b2->b3 and b2->b4 and at the start of b5.
+static void case_rot_split(void) {
+  IrFunc *f = new_fn(IRT_I64, true);
+  int p = vr(f, IRT_I64), v = vr(f, IRT_I64), i = vr(f, IRT_I64), s = vr(f, IRT_I64);
+  int n = vr(f, IRT_I64), t = vr(f, IRT_I64), c = vr(f, IRT_I64), r = vr(f, IRT_I64);
+  IrBlock *b0 = ir_new_block(f), *b1 = ir_new_block(f), *b2 = ir_new_block(f);
+  IrBlock *b3 = ir_new_block(f), *b4 = ir_new_block(f), *b5 = ir_new_block(f);
+  IrBlock *b6 = ir_new_block(f), *b7 = ir_new_block(f);
+  param(b0, p);
+  cnst(f, b0, v, 9);
+  cnst(f, b0, i, 0);
+  cnst(f, b0, s, 0);
+  jmp(b0, b1);
+  binimm(f, b1, IR_MUL, n, i, 7);
+  mov(f, b1, t, v);
+  mov(f, b1, v, n);
+  binimm(f, b1, IR_AND, c, i, 1);
+  cbr_imm(f, b1, c, IRC_NE, 0, b2, b5);
+  bin(f, b2, IR_ADD, s, s, t);
+  cbr_imm(f, b2, t, IRC_SGT, 20, b3, b4);
+  bin(f, b3, IR_ADD, s, s, v);
+  jmp(b3, b6);
+  bin(f, b4, IR_SUB, s, s, v);
+  jmp(b4, b6);
+  binimm(f, b5, IR_AND, c, i, 2);
+  cbr_imm(f, b5, c, IRC_NE, 0, b3, b4);
+  binimm(f, b6, IR_ADD, i, i, 1);
+  cbr_vv(f, b6, i, IRC_SLT, p, b1, b7);
+  bin(f, b7, IR_ADD, r, s, v);
+  ret(f, b7, r);
+  int nb = f->nblocks;
+  run_rot_case(f, "rot_split");
+  CHECK(f->nblocks == nb + 2, "rot_split: expected 2 split edges, %d new blocks", f->nblocks - nb);
+  CHECK(movs_in_marked(f, IR_MUL, 7) == 1, "rot_split: the copy is still in the rotation block");
+}
+
+// The region contains the latch: b1 header (branches on i), b2 rotation,
+// b3/b4 use t, b4 is the latch. The copy goes before the latch's jump.
+static void case_rot_latch(void) {
+  IrFunc *f = new_fn(IRT_I64, true);
+  int p = vr(f, IRT_I64), v = vr(f, IRT_I64), i = vr(f, IRT_I64), s = vr(f, IRT_I64);
+  int n = vr(f, IRT_I64), t = vr(f, IRT_I64), c = vr(f, IRT_I64), r = vr(f, IRT_I64);
+  IrBlock *b0 = ir_new_block(f), *b1 = ir_new_block(f), *b2 = ir_new_block(f);
+  IrBlock *b3 = ir_new_block(f), *b4 = ir_new_block(f), *b5 = ir_new_block(f);
+  param(b0, p);
+  cnst(f, b0, v, 1);
+  cnst(f, b0, i, 0);
+  cnst(f, b0, s, 0);
+  jmp(b0, b1);
+  cbr_vv(f, b1, i, IRC_SLT, p, b2, b5);
+  binimm(f, b2, IR_MUL, n, i, 7);
+  mov(f, b2, t, v);
+  mov(f, b2, v, n);
+  binimm(f, b2, IR_AND, c, t, 1);
+  cbr_imm(f, b2, c, IRC_NE, 0, b3, b4);
+  binimm(f, b3, IR_MUL, s, s, 3);
+  bin(f, b3, IR_ADD, s, s, t);
+  jmp(b3, b4);
+  bin(f, b4, IR_SUB, s, s, t);
+  binimm(f, b4, IR_ADD, i, i, 1);
+  jmp(b4, b1);
+  bin(f, b5, IR_ADD, r, s, v);
+  ret(f, b5, r);
+  run_rot_case(f, "rot_latch");
+  int in_latch = 0;
+  for (int k = 0; k < b4->ninsts; k++)
+    in_latch += b4->insts[k].op == IR_MOV;
+  CHECK(in_latch == 1, "rot_latch: %d copies in the latch", in_latch);
+}
+
+// Five rotations in one block, with t's used in the next block, on a target
+// with four integer registers: everything is done in one pass and most
+// merged intervals are spilled and taken apart again.
+static void case_rot_many(void) {
+  IrFunc *f = new_fn(IRT_I64, true);
+  enum { K = 5 };
+  int p = vr(f, IRT_I64), i = vr(f, IRT_I64), s = vr(f, IRT_I64), r = vr(f, IRT_I64);
+  int v[K], n[K], t[K];
+  for (int k = 0; k < K; k++)
+    v[k] = vr(f, IRT_I64), n[k] = vr(f, IRT_I64), t[k] = vr(f, IRT_I64);
+  IrBlock *b0 = ir_new_block(f), *b1 = ir_new_block(f), *b2 = ir_new_block(f);
+  IrBlock *b3 = ir_new_block(f);
+  param(b0, p);
+  for (int k = 0; k < K; k++)
+    cnst(f, b0, v[k], 10 * k + 1);
+  cnst(f, b0, i, 0);
+  cnst(f, b0, s, 0);
+  jmp(b0, b1);
+  for (int k = 0; k < K; k++)
+    binimm(f, b1, IR_MUL, n[k], i, 3 + k);
+  for (int k = 0; k < K; k++) {
+    mov(f, b1, t[k], v[k]);
+    mov(f, b1, v[k], n[k]);
+  }
+  jmp(b1, b2);
+  for (int k = 0; k < K; k++) {
+    binimm(f, b2, IR_MUL, s, s, 2);
+    bin(f, b2, IR_SUB, s, s, t[k]);
+  }
+  binimm(f, b2, IR_ADD, i, i, 1);
+  cbr_vv(f, b2, i, IRC_SLT, p, b1, b3);
+  bin(f, b3, IR_ADD, r, s, v[0]);
+  for (int k = 1; k < K; k++)
+    bin(f, b3, IR_ADD, r, r, v[k]);
+  ret(f, b3, r);
+  run_rot_case(f, "rot_many");
+  CHECK(movs_in_marked(f, IR_MUL, 3) == K, "rot_many: %d copies left in the rotation block",
+        movs_in_marked(f, IR_MUL, 3));
+}
+
+// Copy sinking: d = mov s before a branch, d live only into one successor
+// (which has no other predecessor): the copy moves there.
+static void case_sink_copy(void) {
+  IrFunc *f = new_fn(IRT_I64, true);
+  int p = vr(f, IRT_I64), x = vr(f, IRT_I64), d = vr(f, IRT_I64), r = vr(f, IRT_I64);
+  IrBlock *b0 = ir_new_block(f), *b1 = ir_new_block(f), *b2 = ir_new_block(f);
+  param(b0, p);
+  binimm(f, b0, IR_MUL, x, p, 5);
+  mov(f, b0, d, x);
+  cbr_imm(f, b0, x, IRC_SGT, 4, b1, b2);
+  binimm(f, b1, IR_ADD, r, d, 1);
+  ret(f, b1, r);
+  binimm(f, b2, IR_ADD, r, x, 2);
+  ret(f, b2, r);
+  run_rot_case(f, "sink_copy");
+  CHECK(movs_in_marked(f, IR_MUL, 5) == 0, "sink_copy: the copy was not sunk");
+}
+
 int main(void) {
   case_straight_line();
   case_aggr_call_operand();
@@ -1164,6 +1507,13 @@ int main(void) {
   case_v128_never_callee_saved();
   case_v128_vbin_hint();
   case_v128_move_hint();
+  case_rot_join();
+  case_rot_region_cut();
+  case_rot_self_loop();
+  case_rot_split();
+  case_rot_latch();
+  case_rot_many();
+  case_sink_copy();
   if (n_failed) {
     fprintf(stderr, "ir_regalloc: %d of %d checks failed\n", n_failed, n_checks);
     return 1;

@@ -29,6 +29,8 @@ typedef struct {
   bool is_always_inline;
   bool is_gnu_inline;
   bool is_packed;
+  bool is_dllimport;  // __declspec(dllimport)
+  bool is_dllexport;  // __declspec(dllexport)
   bool is_constexpr;  // C23 constexpr object (see check_constexpr_decl)
   bool is_auto;       // C23 `auto` storage class (type may be inferred)
   int align;          // 0: not specified
@@ -258,7 +260,7 @@ static Node *new_int_node(int64_t val, Type *ty, Token *tok) {
 }
 
 static Node *new_ulong_node(uint64_t val, Token *tok) {
-  return new_int_node((int64_t)val, ty_ulong, tok);
+  return new_int_node((int64_t)val, ty_uintptr, tok);
 }
 
 static Node *new_float_node(long double val, Type *ty, Token *tok) {
@@ -274,12 +276,16 @@ static Node *emutls_ref(Obj *var, Token *tok);
 // thread-local variables become control blocks "__emutls_v.<name>" and each
 // access calls __emutls_get_address, as clang does (compiler-rt's ABI).
 static bool use_emutls(void) {
-  return target.os == OS_ANDROID && target.api_level < 29;
+  return (target.os == OS_ANDROID && target.api_level < 29) || target.os == OS_WINDOWS;
 }
+
+static Node *imp_ref(Obj *var, Token *tok);
 
 static Node *new_var_node(Obj *var, Token *tok) {
   if (var->is_tls && use_emutls())
     return emutls_ref(var, tok);
+  if (var->is_dllimport && !var->is_local)
+    return imp_ref(var, tok);
   Node *n = new_node(ND_VAR, tok);
   n->var = var;
   n->ty = var->ty;
@@ -411,6 +417,7 @@ static Node *primary(Token **rest, Token *tok);
 static Node *compound_stmt(Token **rest, Token *tok);
 static Node *stmt(Token **rest, Token *tok);
 static Token *skip_attr_specs(Token *tok);
+static Token *static_assert_message(Token *t, char **msg);
 static Node *builtin_expr(Token **rest, Token *tok);
 static Node *lvar_init_expr(Obj *var, Token **rest, Token *tok);
 static Initializer *new_initializer(Type *ty, Token *tok);
@@ -448,7 +455,7 @@ static char *string_value(Token *tok) {
 static void apply_attr(Attr *attr, Token *name, Token *open) {
   Token *arg = open ? open->next : NULL;
 
-  if (attr_is(name, "aligned")) {
+  if (attr_is(name, "aligned") || attr_is(name, "align")) {
     if (arg) {
       Token *t = arg;
       int64_t n = const_expr(&t, arg);
@@ -470,6 +477,21 @@ static void apply_attr(Attr *attr, Token *name, Token *open) {
     attr->is_always_inline = true;
   } else if (attr_is(name, "noreturn")) {
     attr->is_noreturn = true;
+  } else if (attr_is(name, "dllimport")) {
+    attr->is_dllimport = true;
+  } else if (attr_is(name, "dllexport")) {
+    attr->is_dllexport = true;
+  } else if (attr_is(name, "selectany")) {
+    // __declspec(selectany): duplicate definitions are folded by the linker,
+    // which a weak definition gives us.
+    attr->is_weak = true;
+  } else if (attr_is(name, "thread")) {
+    attr->is_tls = true;        // __declspec(thread)
+  } else if (attr_is(name, "sysv_abi")) {
+    if (target.ms_abi)
+      error_tok(name, "the sysv_abi calling convention is not supported on Windows");
+  } else if (attr_is(name, "ms_abi")) {
+    // the only convention on Windows; accepted elsewhere (and ignored)
   } else if (attr_is(name, "gnu_inline")) {
     attr->is_gnu_inline = true;
   } else if (attr_is(name, "alias") && arg) {
@@ -879,7 +901,7 @@ static Type *declspec(Token **rest, Token *tok, Attr *attr) {
     case 1: mapped = idx ? ty_uchar : ty_schar; break;
     case 2: mapped = idx ? ty_ushort : ty_short; break;
     case 4: mapped = idx ? ty_uint : ty_int; break;
-    case 8: mapped = idx ? ty_ulong : ty_long; break;
+    case 8: mapped = idx ? ty_uintptr : ty_intptr; break;
     }
     (void)by_size;
     if (mapped)
@@ -1023,14 +1045,12 @@ static Type *struct_decl(Token **rest, Token *tok, bool is_union) {
     if (equal(tok, "_Static_assert") || equal(tok, "static_assert")) {
       Token *t = skip(tok->next, "(");
       int64_t v = const_expr(&t, t);
-      if (equal(t, ",")) {
-        t = t->next;
-        t = t->next;  // skip the message string
-      }
+      char *msg = NULL;
+      t = static_assert_message(t, &msg);
       t = skip(t, ")");
       t = skip(t, ";");
       if (!v)
-        error_tok(tok, "static assertion failed");
+        error_tok(tok, "static assertion failed%s%s", msg ? ": " : "", msg ? msg : "");
       tok = t;
       continue;
     }
@@ -1329,10 +1349,10 @@ static Type *array_suffix(Token **rest, Token *tok, Type *ty, Attr *attr) {
 
   // Variable length array: sizes are computed when the declaration runs.
   Type *vla = vla_of(inner, len);
-  Obj *sz = new_lvar("", ty_ulong, open);
+  Obj *sz = new_lvar("", ty_uintptr, open);
   vla->vla_size = sz;
   Node *elem = size_expr_of(inner, open);
-  Node *bytes = new_binary(ND_MUL, new_cast(len, ty_ulong), elem, open);
+  Node *bytes = new_binary(ND_MUL, new_cast(len, ty_uintptr), elem, open);
   Node *assign_size = new_binary(ND_ASSIGN, new_var_node(sz, open), bytes, open);
   vla_pending = new_comma(vla_pending, assign_size, open);
   return vla;
@@ -1429,6 +1449,7 @@ static Type *func_params(Token **rest, Token *tok, Type *ret, Attr *attr) {
 // Declarator: pointers, then a name or a nested declarator, then suffixes.
 // `name` receives the identifier token (NULL for abstract declarators).
 static Type *declarator(Token **rest, Token *tok, Type *ty, Token **name, Attr *attr) {
+  parse_attributes(&tok, tok, attr);   // int (__attribute__((ms_abi)) *fp)(int)
   while (equal(tok, "*")) {
     ty = pointer_to(ty);
     tok = tok->next;
@@ -1456,7 +1477,9 @@ static Type *declarator(Token **rest, Token *tok, Type *ty, Token **name, Attr *
 
   // A parenthesised declarator: "(" followed by something other than ")"
   // or a type name is a nested declarator, not a parameter list.
-  if (equal(tok, "(") && !equal(tok->next, ")") && !is_typename(tok->next)) {
+  bool attr_first = (equal(tok->next, "__attribute__") || equal(tok->next, "__attribute")) &&
+                    (equal(skip_attr_specs(tok->next), "*") || equal(skip_attr_specs(tok->next), "("));
+  if (equal(tok, "(") && !equal(tok->next, ")") && (!is_typename(tok->next) || attr_first)) {
     Token *inner = tok->next;
     Token *after = skip_parens(tok);
     Token *end;
@@ -1578,7 +1601,7 @@ static int64_t truncate_int(int64_t v, Type *ty) {
 static long double round_fp(long double x, Type *ty) {
   if (ty->kind == TY_FLOAT)
     return (float)x;
-  if (ty->kind == TY_DOUBLE)
+  if (ty->kind == TY_DOUBLE || (ty->kind == TY_LDOUBLE && target.long_double_is_double))
     return (double)x;
   return x;
 }
@@ -1874,7 +1897,7 @@ static void check_constexpr_init(Node *e, Type *ty, Token *tok) {
     if (v != v)   // NaN: nothing to check
       return;
     long double r = ty->kind == TY_FLOAT ? (long double)(float)v
-                    : ty->kind == TY_DOUBLE ? (long double)(double)v : v;
+                    : (ty->kind == TY_DOUBLE || (ty->kind == TY_LDOUBLE && target.long_double_is_double)) ? (long double)(double)v : v;
     if (r != v)
       error_tok(tok, "constexpr value is not exactly representable in the object's type");
     return;
@@ -1994,8 +2017,34 @@ static bool is_aggregate(Type *ty) {
   return ty->kind == TY_ARRAY || ty->kind == TY_VLA || is_struct_or_union(ty);
 }
 
+// The optional ", message" of _Static_assert; the message may be several
+// adjacent string literals. Returns the token after it.
+static Token *static_assert_message(Token *t, char **msg) {
+  if (!equal(t, ","))
+    return t;
+  t = t->next;
+  while (t->kind == TK_STR) {
+    if (!*msg && t->ty->base->size == 1)
+      *msg = t->str;
+    t = t->next;
+  }
+  return t;
+}
+
 static bool is_char_array(Type *ty) {
   return ty->kind == TY_ARRAY && ty->base->kind == TY_CHAR;
+}
+
+// An array that a string literal token initializes: a char array, or an array
+// of 16/32-bit integers (wchar_t, char16_t, char32_t, int, ...) for a literal
+// with the matching element size (L"", u"", U"").
+static bool is_string_target(Type *ty, Token *str) {
+  if (is_char_array(ty))
+    return true;
+  return ty->kind == TY_ARRAY && str->kind == TK_STR && is_integer(ty->base) &&
+         ty->base->kind != TY_BOOL && ty->base->kind != TY_ENUM &&
+         ty->base->size > 1 && ty->base->size <= 4 &&
+         str->ty->base->size == ty->base->size;
 }
 
 static bool is_designator_start(Token *tok) {
@@ -2207,11 +2256,11 @@ static void string_init(Token **rest, Token *tok, Initializer *init) {
 static void initializer(Token **rest, Token *tok, Initializer *init, bool elided) {
   Type *ty = init->ty;
 
-  if (is_char_array(ty) && tok->kind == TK_STR) {
+  if (tok->kind == TK_STR && is_string_target(ty, tok)) {
     string_init(rest, tok, init);
     return;
   }
-  if (is_char_array(ty) && equal(tok, "{") && tok->next->kind == TK_STR) {
+  if (equal(tok, "{") && tok->next->kind == TK_STR && is_string_target(ty, tok->next)) {
     Token *t;
     string_init(&t, tok->next, init);
     *rest = skip(t, "}");
@@ -2742,7 +2791,7 @@ static void write_scalar(Node *expr, Type *ty, int64_t off) {
       // long double: IEEE binary128 (Android, aarch64) or x87 80-bit (x86_64 Linux)
       uint8_t bytes[16] = {0};
       ldouble_target_bytes(v, bytes);
-      memcpy(gbuf + off, bytes, 16);
+      memcpy(gbuf + off, bytes, ty->size);
     }
     return;
   }
@@ -2855,7 +2904,7 @@ static Node *init_assignments(Node *lhs, Initializer *init, Token *tok) {
     for (int i = 0; i < init->nchildren; i++) {
       if (!init->children[i])
         continue;
-      Node *idx = new_binary(ND_ADD, dup_node(lhs), new_int_node(i, ty_long, tok), tok);
+      Node *idx = new_binary(ND_ADD, dup_node(lhs), new_int_node(i, ty_intptr, tok), tok);
       Node *elem = new_unary_node(ND_DEREF, idx, tok);
       add_type(elem);
       out = new_comma(out, init_assignments(elem, init->children[i], tok), tok);
@@ -2946,6 +2995,12 @@ static Obj *declare_global(Token *name_tok, Type *ty, Attr *attr, bool is_def) {
       o->is_noreturn = true;
     if (attr->is_tls)
       o->is_tls = true;
+    if (attr->is_dllexport) {
+      o->is_dllexport = true;
+      o->is_used_attr = true;     // an export is always emitted
+    }
+    if (attr->is_dllimport && ty->kind != TY_FUNC)
+      o->is_dllimport = true;     // data: accessed through __imp_<name>
     if (attr->is_weak)
       o->is_weak = true;
     if (attr->is_used)
@@ -3703,7 +3758,7 @@ static Node *primary(Token **rest, Token *tok) {
     }
     *rest = tok->next;
     if (vs->is_enum) {
-      Type *ty = (vs->enum_val >= INT32_MIN && vs->enum_val <= INT32_MAX) ? ty_int : ty_long;
+      Type *ty = (vs->enum_val >= INT32_MIN && vs->enum_val <= INT32_MAX) ? ty_int : ty_intptr;
       return new_int_node(vs->enum_val, ty, tok);
     }
     if (vs->var) {
@@ -3741,9 +3796,9 @@ static Node *va_list_addr(Node *ap, Token *tok) {
   add_type(ap);
   if (ap->ty->kind == TY_ARRAY)
     return new_cast(new_unary_node(ND_ADDR, ap, tok), pointer_to(ap->ty->base));
-  if (ap->ty->kind == TY_PTR)
+  if (ap->ty->kind == TY_PTR && !target.ms_abi)
     return ap;
-  return new_unary_node(ND_ADDR, ap, tok);
+  return new_unary_node(ND_ADDR, ap, tok);   // ms_abi: va_list is char *, pass its address
 }
 
 static Type *mk_fn(Type *ret, Type **ps, int n, bool variadic) {
@@ -3781,7 +3836,7 @@ static Type *lib_type(char *name) {
   Type *vp = pointer_to(ty_void);
   Type *cvp = pointer_to(cvoid);
   Type *cp = pointer_to(cchar);
-  Type *sz = ty_ulong;
+  Type *sz = ty_uintptr;
   Type *ps[3];
   if (!strcmp(name, "fabs") || !strcmp(name, "sqrt"))
     { ps[0] = ty_double; return mk_fn(ty_double, ps, 1, false); }
@@ -3882,8 +3937,8 @@ static Node *fp_signbit(Node *v, Token *tok) {
   if (v->ty->kind == TY_FLOAT) {
     Node *p = new_cast(addr, pointer_to(ty_uint));
     res = new_binary(ND_SHR, new_unary_node(ND_DEREF, p, tok), new_int_node(31, ty_int, tok), tok);
-  } else if (v->ty->kind == TY_DOUBLE) {
-    Node *p = new_cast(addr, pointer_to(ty_ulong));
+  } else if (v->ty->kind == TY_DOUBLE || (v->ty->kind == TY_LDOUBLE && target.long_double_is_double)) {
+    Node *p = new_cast(addr, pointer_to(ty_uintptr));
     res = new_binary(ND_SHR, new_unary_node(ND_DEREF, p, tok), new_int_node(63, ty_int, tok), tok);
   } else {
     int byte = target.long_double_is_quad ? 15 : 9;
@@ -4084,6 +4139,25 @@ static Node *emutls_ref(Obj *var, Token *tok) {
   return new_unary_node(ND_DEREF, new_cast(call, pointer_to(var->ty)), tok);
 }
 
+// A __declspec(dllimport) variable x lives behind the import address table:
+// every use is *__imp_x, where `T *__imp_x` is an extern the linker resolves
+// to x's IAT slot.
+static Node *imp_ref(Obj *var, Token *tok) {
+  char *nm = format("__imp_%s", var->asm_name ? var->asm_name : var->name);
+  Obj *imp = find_global_obj(nm);
+  if (!imp) {
+    imp = new_obj(nm, pointer_to(var->ty), tok);
+    imp->is_extern = true;
+    imp->is_static = false;
+    add_global(imp);
+  }
+  add_ref(imp);
+  Node *v = new_node(ND_VAR, tok);
+  v->var = imp;
+  v->ty = imp->ty;
+  return new_unary_node(ND_DEREF, v, tok);
+}
+
 // Builtins that take a type argument or are otherwise special-cased.
 static Node *builtin_expr(Token **rest, Token *tok) {
   char *nm = tok_name(tok);
@@ -4238,7 +4312,7 @@ static Node *builtin_expr(Token **rest, Token *tok) {
   }
   if (!strcmp(nm, "__builtin_alloca")) {
     Node *al = new_node(ND_ALLOCA, tok);
-    al->lhs = new_cast(a[0], ty_ulong);
+    al->lhs = new_cast(a[0], ty_uintptr);
     al->ty = pointer_to(ty_void);
     need_alloca_bottom(tok);
     return al;
@@ -4360,7 +4434,7 @@ static Node *builtin_expr(Token **rest, Token *tok) {
   if (!strcmp(nm, "__builtin_bswap16") || !strcmp(nm, "__builtin_bswap32") ||
       !strcmp(nm, "__builtin_bswap64")) {
     r = new_node(ND_BUILTIN, tok);
-    Type *t = nm[15] == '1' ? ty_ushort : nm[15] == '3' ? ty_uint : ty_ulong;
+    Type *t = nm[15] == '1' ? ty_ushort : nm[15] == '3' ? ty_uint : ty_uintptr;
     r->builtin = t == ty_ushort ? BI_BSWAP16 : t == ty_uint ? BI_BSWAP32 : BI_BSWAP64;
     r->lhs = new_cast(a[0], t);
     r->ty = t;
@@ -4418,7 +4492,8 @@ static Node *builtin_expr(Token **rest, Token *tok) {
       !strcmp(nm, "__builtin_clrsb") || !strcmp(nm, "__builtin_clrsbl") || !strcmp(nm, "__builtin_clrsbll")) {
     bool wide = nm[strlen(nm) - 1] == 'l' || (strlen(nm) > 2 && nm[strlen(nm) - 2] == 'l' && nm[strlen(nm) - 1] == 'l');
     bool clrsb = strstr(nm, "clrsb") != NULL;
-    Type *t = wide ? (clrsb ? ty_long : ty_ulong) : (clrsb ? ty_int : ty_uint);
+    bool ll = strlen(nm) > 2 && nm[strlen(nm) - 2] == 'l' && nm[strlen(nm) - 1] == 'l';
+    Type *t = wide ? (clrsb ? (ll ? ty_intptr : ty_long) : (ll ? ty_uintptr : ty_ulong)) : (clrsb ? ty_int : ty_uint);
     BuiltinKind k = strstr(nm, "clz") ? BI_CLZ : strstr(nm, "ctz") ? BI_CTZ :
                     strstr(nm, "popcount") ? BI_POPCOUNT : strstr(nm, "ffs") ? BI_FFS :
                     strstr(nm, "parity") ? BI_PARITY : BI_CLRSB;
@@ -4574,7 +4649,7 @@ static Node *declaration(Token **rest, Token *tok) {
       if (ty->kind == TY_VLA) {
         need_alloca_bottom(name);
         Node *al = new_node(ND_ALLOCA, name);
-        al->lhs = new_cast(new_var_node(ty->vla_size, name), ty_ulong);
+        al->lhs = new_cast(new_var_node(ty->vla_size, name), ty_uintptr);
         al->ty = pointer_to(ty_void);
         Node *asg = assign_to(var_ref(o, name), al, name);
         cur = cur->next = expr_stmt(asg, name);
@@ -4747,8 +4822,8 @@ static Node *stmt(Token **rest, Token *tok) {
       hi = const_expr(&t, t->next);
     }
     Type *ct = cur_switch->cond->ty;
-    c->begin = (long)truncate_int(lo, ct);
-    c->end = (long)truncate_int(hi, ct);
+    c->begin = (int64_t)truncate_int(lo, ct);
+    c->end = (int64_t)truncate_int(hi, ct);
     if (c->begin > c->end)
       error_tok(tok, "empty range in case");
     c->unique_label = new_label();
@@ -4994,12 +5069,13 @@ static Node *compound_stmt(Token **rest, Token *tok) {
     if (equal(tok, "_Static_assert") || equal(tok, "static_assert")) {
       Token *t = skip(tok->next, "(");
       int64_t v = const_expr(&t, t);
-      if (equal(t, ","))
-        t = t->next->next;
+      char *msg = NULL;
+      t = static_assert_message(t, &msg);
       t = skip(t, ")");
+      Token *at = tok;
       tok = skip(t, ";");
       if (!v)
-        error_tok(tok, "static assertion failed");
+        error_tok(at, "static assertion failed%s%s", msg ? ": " : "", msg ? msg : "");
       continue;
     }
     if (attr_starts_stmt(tok)) {
@@ -5268,7 +5344,7 @@ static void lower_emutls(void) {
 
     o->asm_name = NULL;
     o->name = format("__emutls_v.%s", sym);
-    o->ty = array_of(ty_long, 4);
+    o->ty = array_of(ty_intptr, 4);
     o->align = 8;
     o->rel = NULL;
     if (o->is_definition) {
@@ -5303,12 +5379,13 @@ Obj *parse(Token *tok) {
     if (equal(tok, "_Static_assert") || equal(tok, "static_assert")) {
       Token *t = skip(tok->next, "(");
       int64_t v = const_expr(&t, t);
-      if (equal(t, ","))
-        t = t->next->next;
+      char *msg = NULL;
+      t = static_assert_message(t, &msg);
       t = skip(t, ")");
+      Token *at = tok;
       tok = skip(t, ";");
       if (!v)
-        error_tok(tok, "static assertion failed");
+        error_tok(at, "static assertion failed%s%s", msg ? ": " : "", msg ? msg : "");
       continue;
     }
     if (equal(tok, "__andoc_pragma_pack")) {
@@ -5346,5 +5423,12 @@ Obj *parse(Token *tok) {
   compute_liveness();
   if (use_emutls())
     lower_emutls();
+
+  // __declspec(dllexport) definitions: elf_write.c turns this list into the
+  // object's .andoc.exports section for the PE linker.
+  dll_exports = (StringArray){0};
+  for (Obj *o = globals_head; o; o = o->next)
+    if (o->is_dllexport && o->is_definition && !o->is_local)
+      strarray_push(&dll_exports, o->asm_name ? o->asm_name : o->name);
   return globals_head;
 }

@@ -410,6 +410,8 @@ static void convert_number(Token *tok) {
       ty = ty_float;
     } else if (rest == 1 && (end[0] == 'l' || end[0] == 'L')) {
       ty = ty_ldouble;
+      if (target.long_double_is_double)
+        v = (double)v;
     } else {
       error_tok(tok, "invalid suffix on floating constant");
     }
@@ -490,7 +492,51 @@ static void convert_number(Token *tok) {
 
   Type *ty;
   bool fits_signed_long = v <= INT64_MAX;
-  if (longs == 2) {
+  if (target.long_size == 4) {
+    // LLP64 (C11 6.4.4.1): the candidate lists, first type that can hold v.
+    Type *cand[6];
+    int n = 0;
+    if (longs == 2) {
+      cand[n++] = uns ? ty_ullong : ty_llong;
+      if (!uns)
+        cand[n++] = ty_ullong;
+    } else if (longs == 1) {
+      if (uns) {
+        cand[n++] = ty_ulong;
+        cand[n++] = ty_ullong;
+      } else {
+        cand[n++] = ty_long;
+        if (base != 10)
+          cand[n++] = ty_ulong;
+        cand[n++] = ty_llong;
+        cand[n++] = ty_ullong;
+      }
+    } else if (uns) {
+      cand[n++] = ty_uint;
+      cand[n++] = ty_ulong;
+      cand[n++] = ty_ullong;
+    } else {
+      cand[n++] = ty_int;
+      if (base != 10)
+        cand[n++] = ty_uint;
+      cand[n++] = ty_long;
+      if (base != 10)
+        cand[n++] = ty_ulong;
+      cand[n++] = ty_llong;
+      if (base != 10)
+        cand[n++] = ty_ullong;
+    }
+    ty = NULL;
+    for (int i = 0; i < n && !ty; i++) {
+      Type *c = cand[i];
+      uint64_t max = c->size == 4 ? (c->is_unsigned ? UINT32_MAX : INT32_MAX)
+                                  : (c->is_unsigned ? UINT64_MAX : INT64_MAX);
+      if (v <= max)
+        ty = c;
+    }
+    if (!ty)
+      error_tok(tok, "integer constant is too large");
+  } else if (longs == 2) {
     ty = (uns || !fits_signed_long) ? ty_ullong : ty_llong;
   } else if (longs == 1) {
     ty = (uns || !fits_signed_long) ? ty_ulong : ty_long;
@@ -543,6 +589,8 @@ static char *encode_units(Units *u, int elemsize, int *nbytes) {
 }
 
 static Type *wchar_type(void) {
+  if (target.os == OS_WINDOWS && !target.posix)
+    return ty_ushort;   // native Windows: wchar_t is 16-bit unsigned (UTF-16)
   return target.arch == ARCH_ARM64 ? ty_uint : ty_int;
 }
 

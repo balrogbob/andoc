@@ -29,6 +29,12 @@
 
 #define _POSIX_C_SOURCE 200809L
 #define _DEFAULT_SOURCE
+#ifdef __APPLE__
+#define _DARWIN_C_SOURCE   // _POSIX_C_SOURCE alone hides parts of the macOS headers
+#endif
+#ifdef _WIN32
+#define __USE_MINGW_ANSI_STDIO 1   // C99 printf formats (%zu, %lld)
+#endif
 #include <assert.h>
 #include <ctype.h>
 #include <errno.h>
@@ -45,6 +51,25 @@
 #include <sys/types.h>
 #include <time.h>
 #include <unistd.h>
+
+// Host portability. The compiler builds on Linux, Android, macOS and Windows
+// (mingw-w64); what differs is kept to this block, util.c and main.c.
+#ifdef _WIN32
+#include <direct.h>
+#include <fcntl.h>
+#include <io.h>
+#define realpath(p, r) _fullpath((r), (p), 4096)
+#endif
+// printf-style checking: mingw's plain `printf` archetype is the Microsoft
+// one, but __USE_MINGW_ANSI_STDIO makes the formats the C99 ones.
+#ifdef __MINGW32__
+#define ANDOC_PRINTF gnu_printf
+#else
+#define ANDOC_PRINTF printf
+#endif
+#ifndef O_BINARY
+#define O_BINARY 0
+#endif
 
 #define ANDOC_VERSION "0.1.0"
 
@@ -75,7 +100,8 @@ typedef struct {
 } StringArray;
 
 void strarray_push(StringArray *arr, char *s);
-char *format(char *fmt, ...) __attribute__((format(printf, 1, 2)));
+extern StringArray dll_exports;   // names of the __declspec(dllexport) definitions of the last parse()
+char *format(char *fmt, ...) __attribute__((format(ANDOC_PRINTF, 1, 2)));
 char *xstrndup(const char *s, size_t n);
 void *xcalloc(size_t n, size_t size);   // aborts on out-of-memory
 bool startswith(const char *p, const char *q);
@@ -83,6 +109,8 @@ bool endswith(const char *p, const char *q);
 uint64_t align_to(uint64_t n, uint64_t align);   // align must be a power of 2 (or 0/1)
 char *read_file_contents(char *path, size_t *len); // NULL if unreadable; "-" = stdin
 bool file_exists(char *path);
+bool glob_match(const char *pat, const char *s);
+int replace_file(const char *tmp, const char *path);
 
 // Growable byte buffer used for section contents and output files.
 typedef struct {
@@ -127,10 +155,10 @@ bool hashmap_slot_used(HashMap *map, int i);
 
 // Diagnostics. error* print "file:line:col: error: msg", the source line and
 // a caret, then exit(1). warn_tok prints a warning and continues.
-noreturn void error(char *fmt, ...) __attribute__((format(printf, 1, 2)));
-noreturn void error_at(char *loc, char *fmt, ...) __attribute__((format(printf, 2, 3)));
-noreturn void error_tok(Token *tok, char *fmt, ...) __attribute__((format(printf, 2, 3)));
-void warn_tok(Token *tok, char *fmt, ...) __attribute__((format(printf, 2, 3)));
+noreturn void error(char *fmt, ...) __attribute__((format(ANDOC_PRINTF, 1, 2)));
+noreturn void error_at(char *loc, char *fmt, ...) __attribute__((format(ANDOC_PRINTF, 2, 3)));
+noreturn void error_tok(Token *tok, char *fmt, ...) __attribute__((format(ANDOC_PRINTF, 2, 3)));
+void warn_tok(Token *tok, char *fmt, ...) __attribute__((format(ANDOC_PRINTF, 2, 3)));
 extern bool opt_quiet_warnings;   // -w
 
 //
@@ -138,7 +166,7 @@ extern bool opt_quiet_warnings;   // -w
 //
 
 typedef enum { ARCH_X86_64, ARCH_ARM64 } Arch;
-typedef enum { OS_ANDROID, OS_LINUX } TargetOS;
+typedef enum { OS_ANDROID, OS_LINUX, OS_WINDOWS } TargetOS;
 
 typedef struct {
   Arch arch;
@@ -149,6 +177,14 @@ typedef struct {
   int long_double_size;     // 16 everywhere we support
   bool long_double_is_quad; // IEEE binary128 (Android, aarch64 Linux); false = x87 80-bit (x86_64 Linux)
   bool pic;                 // generate position-independent code (always true for Android)
+  // Windows (x86_64 only). Two flavours share the PE linker and the MS x64
+  // calling convention:
+  //   x86_64-windows        native: LLP64 (long is 4 bytes), ucrtbase.dll
+  //   x86_64-windows-posix  POSIX layer: LP64 (long is 8 bytes), andoc-posix.dll
+  bool posix;               // the -posix flavour (meaningful only on OS_WINDOWS)
+  bool ms_abi;              // Microsoft x64 calling convention (OS_WINDOWS)
+  int long_size;            // sizeof(long): 8, or 4 on native Windows
+  bool long_double_is_double; // long double has the format and size of double (Windows)
 } Target;
 
 extern Target target;   // the single global target, set by the driver before anything else
@@ -261,6 +297,8 @@ struct Obj {
   bool is_static;
   bool is_extern;
   bool is_weak;        // __attribute__((weak)) or #pragma weak
+  bool is_dllexport;   // __declspec(dllexport): listed in the object's .andoc.exports
+  bool is_dllimport;   // __declspec(dllimport) data: used as *__imp_<name>
   bool is_hidden;      // visibility("hidden"/"internal") or -fvisibility=hidden default
   bool is_protected;   // visibility("protected")
   char *section;       // __attribute__((section("name"))), or NULL
@@ -302,7 +340,7 @@ struct Relocation {
   Relocation *next;
   int offset;      // byte offset inside init_data
   char **label;    // points at the target Obj's name (resolve with asm_name rules)
-  long addend;
+  int64_t addend;
 };
 
 typedef enum {
@@ -447,8 +485,8 @@ struct Node {
   Node *default_case;
 
   // Case
-  long begin;
-  long end;   // case ranges (GNU "case 1 ... 5"); begin == end for plain cases
+  int64_t begin;
+  int64_t end;  // case ranges (GNU "case 1 ... 5"); begin == end for plain cases
 
   // "asm" statement. Only operand-free asm and the forms below are supported:
   // asm_str is the template; outputs/inputs are kept for backends that grow
@@ -588,6 +626,8 @@ extern Type *ty_ushort;
 extern Type *ty_uint;
 extern Type *ty_ulong;
 extern Type *ty_ullong;
+extern Type *ty_intptr;    // pointer-sized integers: long on LP64, long long on native Windows
+extern Type *ty_uintptr;
 
 extern Type *ty_float;
 extern Type *ty_double;
@@ -784,6 +824,28 @@ char *obj_symbol_name(Obj *var);              // asm_name or name
 void emit_global_data(Obj *prog, ObjFile *out); // .data/.bss/.rodata/.tdata + data relocs
 int data_reloc_type(void);                     // R_X86_64_64 or R_AARCH64_ABS64
 
+// Windows x64 unwind information (target.ms_abi; codegen_common.c). A back end
+// records the prologue's operations in order, each with the offset just past
+// its instruction, then win_unwind_emit writes the UNWIND_INFO to .xdata and
+// a RUNTIME_FUNCTION to .pdata. Those image-relative fields are R_X86_64_32
+// relocations, which the PE linker treats as IMAGE_REL_AMD64_ADDR32NB in
+// .pdata and .xdata (see docs/DESIGN.md).
+enum { WU_PUSH, WU_ALLOC, WU_SET_FPREG, WU_SAVE, WU_SAVE_XMM };
+typedef struct {
+  int op;            // WU_*
+  int end;           // offset from the function start just past the instruction
+  int reg;           // pushed/saved register (x86 number), xmm number for WU_SAVE_XMM
+  uint32_t val;      // WU_ALLOC: bytes; WU_SAVE*: offset from the frame base
+} WinUnwOp;
+typedef struct {
+  WinUnwOp ops[40];
+  int nops;
+  int frame_reg;     // 0 = none, else the frame register (WU_SET_FPREG)
+  int frame_off;     // frame register = rsp + frame_off at WU_SET_FPREG (multiple of 16, <= 240)
+} WinUnwind;
+void win_unwind_op(WinUnwind *u, int op, int end, int reg, uint32_t val);
+void win_unwind_emit(ObjFile *o, ObjSection *text, uint64_t begin, uint64_t end, WinUnwind *u);
+
 //
 // elf_write.c / elf_read.c
 //
@@ -833,6 +895,15 @@ typedef struct {
   char *version_script;  // --version-script: only local:/global: lists are honoured
   char *dynamic_linker;  // -dynamic-linker (executables)
   uint64_t page_size;    // max page size; default 0x10000 (64 KiB, safe for 16 KiB-page Android)
+  // Windows (PE) output only:
+  int subsystem;         // IMAGE_SUBSYSTEM_*: 0 = default (console), 2 = GUI, 3 = console
+  bool export_all;       // --export-all-symbols: every global definition of the objects
+  char *out_def;         // --output-def / --out-implib: write a .def for the DLL here
+  uint64_t image_base;   // --image-base, 0 = default (0x140000000 exe, 0x180000000 dll)
+  uint64_t stack_reserve, stack_commit;  // --stack, 0 = 1 MiB / 4 KiB
+  uint64_t heap_reserve, heap_commit;    // --heap, 0 = 1 MiB / 4 KiB
+  bool no_dynamic_base;  // --disable-dynamicbase
+  bool no_startfiles;    // -nostartfiles: do not pull the C runtime startup for the entry
 } LinkOptions;
 
 // Link; returns 0 on success. Diagnostics go to stderr.

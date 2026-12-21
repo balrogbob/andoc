@@ -2,4 +2,6 @@ tests/out/
 *.o
 /andoc
 /libandoc.a
-lib/
+/lib/
+.claude/worktrees/
+/tools/dllexports

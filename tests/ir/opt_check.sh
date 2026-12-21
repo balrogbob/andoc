@@ -2353,7 +2353,919 @@ long xf(long a,long b,long c,long d,long e,long f,long g,long h,long i){return n
 long xv(long n,...){va_list ap;va_start(ap,n);long s=0;for(long i=0;i<n;i++)s=s*5+nz(va_arg(ap,long));va_end(ap);return s;}
 EOF_OPT
 
-progs="s1 s2 s3 s4 s5 s6 s7 s8 s9 s10 s11 s12 s13 s14 s15 s20 s21 s30 s40 s41 s42 s50 s51 s52 s53 s60"
+# s80..s83, d80: jump threading over known constants (src/ir_opt.c jump_thread).
+cat > "$dir/s80.c" <<'EOF_OPT'
+#include <stdio.h>
+/* s80: the CPython slot lookup: f = tp->nb ? tp->nb->add : NULL; if (f) ... */
+struct nb { long (*add)(long, long); long (*sub)(long, long); };
+struct ty { struct nb *nb; long tag; };
+static long add(long a, long b) { return a + b; }
+static long sub(long a, long b) { return a - b; }
+static struct nb full = {add, sub}, noadd = {0, sub};
+static struct ty t_full = {&full, 1}, t_noadd = {&noadd, 2}, t_nonb = {0, 3};
+__attribute__((noinline)) long look(struct ty *tp, long a, long b) {
+  long (*f)(long, long) = tp->nb ? tp->nb->add : 0;
+  if (f) return f(a, b);
+  return -1000 - tp->tag;
+}
+__attribute__((noinline)) long look2(struct ty *tp, struct ty *tq, long a) {
+  long (*f)(long, long) = tp->nb ? tp->nb->add : 0;
+  long (*g)(long, long) = tq->nb ? tq->nb->sub : 0;
+  long r = 0;
+  if (f) r += f(a, 1);
+  if (g) r += g(a, 2) * 10;
+  return r;
+}
+int main(void) {
+  struct ty *ts[3] = {&t_full, &t_noadd, &t_nonb};
+  for (int i = 0; i < 3; i++) {
+    printf("%ld\n", look(ts[i], 10 + i, 3));
+    for (int j = 0; j < 3; j++) printf("%ld\n", look2(ts[i], ts[j], 5));
+  }
+  long s = 0;
+  for (long n = 0; n < 1000; n++) s += look(ts[n % 3], n, 1);
+  printf("%ld\n", s);
+  return 0;
+}
+EOF_OPT
+cat > "$dir/s81.c" <<'EOF_OPT'
+#include <stdio.h>
+/* s81: a join reached from several predecessors that assign different
+   constants (switch-like), and some that do not. */
+__attribute__((noinline)) int sw(int k, int x) {
+  int v;
+  if (k == 0) v = 0;
+  else if (k == 1) v = 1;
+  else if (k == 2) v = 5;
+  else v = x;
+  if (v == 5) return 500;
+  if (v) return 100 + v;
+  return -1;
+}
+__attribute__((noinline)) int sw2(int k, int x) {
+  int v = x;
+  switch (k) { case 0: v = 0; break; case 1: v = 2; break; case 2: v = 3; break; }
+  return v > 2 ? v * 10 : v == 0 ? 7 : 8;
+}
+int main(void) {
+  long s = 0;
+  for (int k = -1; k < 5; k++)
+    for (int x = -2; x < 7; x++) { printf("%d %d\n", sw(k, x), sw2(k, x)); s += sw(k, x) ^ sw2(k, x); }
+  printf("%ld\n", s);
+  return 0;
+}
+EOF_OPT
+cat > "$dir/s82.c" <<'EOF_OPT'
+#include <stdio.h>
+/* s82: the constant is overwritten in P after it was set (must not thread on
+   the constant); J computes a value used after the branch; J redefines the
+   branched-on vreg. */
+volatile int vz = 0;
+__attribute__((noinline)) int redef(int a, int b) {
+  int v = 0;
+  if (a) { v = 0; v = b; }       /* last def of v is not constant */
+  else v = 0;
+  if (v) return 1;
+  return 2;
+}
+__attribute__((noinline)) int after(int a, int b) {
+  int v, w;
+  if (a) v = 0; else v = b;
+  w = b * 3 + 1;                  /* pure computation in the join */
+  if (v) return w + 100;
+  return w * 2 + a;
+}
+__attribute__((noinline)) int pure_use(int a, int b) {
+  int v = b, t;
+  if (a > 3) v = 0;
+  t = b + b;
+  if (v == 0) return t + 1;
+  return t - v;
+}
+__attribute__((noinline)) int self(int a) {
+  int v = 1, n = 0;
+  if (a & 1) v = 0;
+  v = v ? v + 1 : 0;              /* J redefines v, then branches on it */
+  if (v == 1) n = 5;
+  if (v == 2) n = 6;
+  return n + v;
+}
+int main(void) {
+  for (int a = 0; a < 6; a++)
+    for (int b = -2; b < 3; b++)
+      printf("%d %d %d %d\n", redef(a, b), after(a, b), pure_use(a, b), self(a));
+  return 0;
+}
+EOF_OPT
+cat > "$dir/s83.c" <<'EOF_OPT'
+#include <stdio.h>
+/* s83: loops where the join is the loop header, and loops whose latch sets a
+   constant that the header branches on. */
+__attribute__((noinline)) long hdr(long n, int mode) {
+  long s = 0;
+  int go = 1;
+  while (go) {
+    s += n;
+    if (--n <= 0) go = 0;
+    else if (mode && (n & 3) == 0) go = 1;
+  }
+  return s;
+}
+__attribute__((noinline)) long hdr2(long n) {
+  long s = 0;
+  int flag = n > 5 ? 1 : 0;       /* constant on entry, header branches on it */
+  for (;;) {
+    if (!flag) break;
+    s += n;
+    n -= 2;
+    flag = n > 0 ? 1 : 0;
+  }
+  return s + n;
+}
+__attribute__((noinline)) long nested(long n) {
+  long s = 0;
+  for (long i = 0; i < n; i++) {
+    int found = 0;
+    for (long j = 0; j < i; j++) { if ((i * j) % 7 == 3) { found = 1; break; } }
+    if (found) s += i; else s -= 1;
+  }
+  return s;
+}
+int main(void) {
+  for (long n = -1; n < 12; n++) printf("%ld %ld %ld %ld\n", hdr(n, 0), hdr(n, 1), hdr2(n), nested(n * 3));
+  return 0;
+}
+EOF_OPT
+cat > "$dir/d80.c" <<'EOF_OPT'
+struct nb { long (*add)(long, long); };
+struct ty { struct nb *nb; };
+long look(struct ty *tp, long a, long b) {
+  long (*f)(long, long) = tp->nb ? tp->nb->add : 0;
+  if (f) return f(a, b);
+  return -1;
+}
+EOF_OPT
+
+# Nested and-with-constant (s70..s72, Opt rule fold_and_and and the x86_64
+# test-for-and-branch fast path): s70 nested masks in i32 and i64 with high,
+# negative and empty combined masks; s71 the inner result after its operand is
+# redefined in the same block, around a loop back edge, and read again; s72 the
+# CPython-like (p->tag & 3) & 1 test, a spilled operand under pressure, a
+# 64-bit mask that does not fit an imm32, byte-register tests, and a sign-bit
+# mask. Each is compared against gcc. The asm checks below confirm the
+# and-then-branch uses test and no and.
+cat > "$dir/s70.c" <<'EOF_OPT'
+#include <stdio.h>
+#include <stdint.h>
+
+/* s70: nested and-with-constant (t = x & c1; u = t & c2) in i32 and i64,
+ * masks with high bits, negative masks, a zero combined mask, and results
+ * that also feed other uses. */
+__attribute__((noinline)) static int32_t n32a(int32_t x) { int32_t t = x & 0x6f; int32_t u = t & 0x3c; return u ^ t; }
+__attribute__((noinline)) static int32_t n32b(int32_t x) { int32_t t = x & -2; return (t & 0x7ffffff0) + t; }
+__attribute__((noinline)) static int32_t n32c(int32_t x) { int32_t t = x & 0xf0; return t & 0x0f; }
+__attribute__((noinline)) static int32_t n32d(int32_t x) { int32_t t = x & 0x80000000; return (t & -1) != 0 ? t & 0x7fffffff : 5; }
+__attribute__((noinline)) static int64_t n64a(int64_t x) { int64_t t = x & 0xffff0000ffLL; int64_t u = t & 0x0ff00ff00ffLL; return u | t; }
+__attribute__((noinline)) static int64_t n64b(int64_t x) { int64_t t = x & -16; int64_t u = t & -256; return u + t; }
+__attribute__((noinline)) static int64_t n64c(int64_t x) { int64_t t = x & 0x1ffffffffLL; return (t & 0xfffffff0LL) ^ t; }
+__attribute__((noinline)) static uint64_t n64d(uint64_t x) { uint64_t t = x & 0xff00ff00ff00ff00ULL; return (t & 0x00ff0000ff000000ULL) >> 8; }
+
+int main(void) {
+  int32_t xs32[] = {0, 1, 3, 0x7f, 0x80, -1, -2, -256, 0x7fffffff, (int32_t)0x80000000, 0x12345678, -0x12345678};
+  int64_t xs64[] = {0, 1, 0x1ff, 0x123456789LL, -1, -16, -255, 0x7fffffffffffffffLL, (int64_t)0x8000000000000000ULL, 0xdeadbeefcafeLL};
+  uint64_t us[] = {0, 1, 0xff00ff00ff00ff00ULL, 0xffffffffffffffffULL, 0x0123456789abcdefULL};
+  for (unsigned i = 0; i < sizeof xs32 / sizeof xs32[0]; i++)
+    printf("%d %d %d %d\n", n32a(xs32[i]), n32b(xs32[i]), n32c(xs32[i]), n32d(xs32[i]));
+  for (unsigned i = 0; i < sizeof xs64 / sizeof xs64[0]; i++)
+    printf("%lld %lld %lld\n", (long long)n64a(xs64[i]), (long long)n64b(xs64[i]), (long long)n64c(xs64[i]));
+  for (unsigned i = 0; i < sizeof us / sizeof us[0]; i++)
+    printf("%llu\n", (unsigned long long)n64d(us[i]));
+  return 0;
+}
+EOF_OPT
+
+cat > "$dir/s71.c" <<'EOF_OPT'
+#include <stdio.h>
+
+/* s71: the inner result x & c1 must not be reused after x is redefined. x has
+ * several definitions (a loop counter and a reassigned parameter), and the
+ * redefinition sits between t and u, or in a loop carrying the value around
+ * the back edge. Also the inner result is read elsewhere, so it stays. */
+__attribute__((noinline)) static int f1(int x) {
+  int t = x & 6;
+  x = x * 3 + 1;
+  int u = t & 4;   /* t is still x_old & 6: must not become x_new & 4 */
+  return u * 10 + t;
+}
+__attribute__((noinline)) static int f2(int n) {
+  int acc = 0;
+  int x = 0;
+  for (int i = 0; i < n; i++) {
+    int t = x & 5;
+    x = x + 3;          /* redefines the operand of t, between t and the next use */
+    int u = t & 1;
+    acc += u * 2 + t;
+    x ^= 0x2a;
+  }
+  return acc;
+}
+__attribute__((noinline)) static int f3(int x, int y) {
+  int t = x & 0xf;
+  int u = t & 0x6;    /* same block, x unchanged: folds to x & 6 */
+  if (u == 0) return y;   /* t reused in the branch: still materialized */
+  return u + t + y;
+}
+__attribute__((noinline)) static unsigned f4(unsigned x) {
+  unsigned acc = 0;
+  while (x) {
+    unsigned t = x & 0x3;
+    x >>= 1;
+    unsigned u = t & 0x2;   /* folds with x of this iteration */
+    acc += u ? t : (t | 8);
+  }
+  return acc;
+}
+__attribute__((noinline)) static int f5(int x) {
+  int a = x;
+  int t = a & 0xc;
+  a = a | 1;          /* same block, operand redefined: must not fold */
+  int u = t & 0x4;
+  return u + a;
+}
+
+int main(void) {
+  int s = 0;
+  for (int x = -9; x < 40; x += 7) s += f1(x);
+  printf("%d\n", s);
+  for (int n = 0; n < 12; n++) printf("%d ", f2(n));
+  printf("\n");
+  for (int x = -3; x < 20; x++) printf("%d ", f3(x, x * 2));
+  printf("\n");
+  for (unsigned x = 0; x < 300; x += 17) printf("%u ", f4(x));
+  printf("\n");
+  for (int x = -5; x < 6; x++) printf("%d ", f5(x));
+  printf("\n");
+  return 0;
+}
+EOF_OPT
+
+cat > "$dir/s72.c" <<'EOF_OPT'
+#include <stdio.h>
+#include <stdint.h>
+
+/* s72: the CPython-like tag test (p->tag & 3) & 1 on a loaded value, the
+ * and-then-branch with the and's result used again, a spilled operand (many
+ * live values), an i64 mask that does not fit a 32-bit immediate, a byte
+ * register (sil/dil and ah-style high bytes), and an i32 mask in the
+ * sign-bit position. */
+struct lv { int64_t tag; int64_t val; };
+
+__attribute__((noinline)) static int compact(const struct lv *p) {
+  if ((p->tag & 3) & 1) return 1;
+  return 0;
+}
+__attribute__((noinline)) static int64_t sum_compact(const struct lv *a, int n) {
+  int64_t s = 0;
+  for (int i = 0; i < n; i++)
+    if ((a[i].tag & 3) & 1) s += a[i].val;
+    else s -= a[i].val;
+  return s;
+}
+__attribute__((noinline)) static int used_twice(int x, int y) {
+  int t = x & 4;
+  if (t != 0) return t + y;   /* t is read again below: materialized */
+  return t * 3 + y;
+}
+__attribute__((noinline)) static int64_t wide_mask(int64_t x) {
+  int64_t t = x & 0x100000000LL;   /* does not fit imm32 */
+  if (t == 0) return x;
+  return t + 1;
+}
+__attribute__((noinline)) static int bytes(int x) {
+  int r = 0;
+  if ((x & 0x80) == 0) r += 1;     /* sil/dil/spl/bpl or r8b class */
+  if ((x & 0x100) != 0) r += 2;
+  if ((x & 0x40000000) == 0) r += 4;
+  if (((x & 0x800000) & 0x7f0000) == 0) r += 8;
+  return r;
+}
+__attribute__((noinline)) static int spilled(int a, int b, int c, int d, int e, int f, int g, int h,
+                                             int i, int j, int k, int l) {
+  int v = a + b + c + d + e + f + g + h + i + j + k + l;
+  int t = v & 0x30;           /* v is live across the branch and its uses */
+  int u = t & 0x10;
+  if (u == 0) return v + a * b * c * d * e * f * g * h * i * j * k * l;
+  return v - t + a + b + c + d + e + f + g + h + i + j + k + l;
+}
+__attribute__((noinline)) static int sign_mask(int x) {
+  int t = x & 0x80000000;
+  return (t & 0x80000000) ? 1 : 2;
+}
+
+int main(void) {
+  struct lv v[8];
+  for (int i = 0; i < 8; i++) { v[i].tag = i * 5 + (i & 1); v[i].val = 100 + i; }
+  for (int i = 0; i < 8; i++) printf("%d ", compact(&v[i]));
+  printf("\n%lld\n", (long long)sum_compact(v, 8));
+  for (int x = -4; x < 12; x++) printf("%d ", used_twice(x, x));
+  printf("\n");
+  for (int64_t x = 0; x < 3; x++) printf("%lld ", (long long)wide_mask(x << 32 | x));
+  printf("\n");
+  for (int x = 0; x < 600; x += 37) printf("%d ", bytes(x * 1013));
+  printf("\n");
+  printf("%d\n", spilled(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12));
+  printf("%d %d\n", sign_mask(-1), sign_mask(5));
+  return 0;
+}
+EOF_OPT
+
+# s73: and of a 64-bit value, truncation to i32, then a 32-bit and (and_trunc_fold
+# in ir_opt.c): masks with high bits, a zero low mask, a sign-bit mask, multi-def
+# operands and redefinitions between the ands and the trunc (no fold), and a
+# self-redefinition. The asm check below confirms t1 is one test of x's low byte.
+cat > "$dir/s73.c" <<'EOF_OPT'
+#include <stdio.h>
+#include <stdint.h>
+
+/* s73: t = x & c1 (i64), u = (int)t, v = u & c2 (i32), then a branch on v.
+ * Folded to one test of x's low bits. Covers a 64-bit mask with high bits,
+ * a mask whose low 32 bits are zero (the result is constant 0), masks that
+ * keep sign bits, and cases where x or t is redefined between the and and
+ * the trunc or the second and (must not fold), and a self-redefinition. */
+__attribute__((noinline)) static int t1(int64_t x, int y) {
+  int64_t t = x & 0x7ffffff3LL;
+  int u = (int)t;
+  int v = u & 1;
+  return v ? y + 1 : y;
+}
+__attribute__((noinline)) static int t2(int64_t x, int y) {
+  int64_t t = x & 0xf00000000LL;   /* low 32 bits of the mask are 0 */
+  int v = (int)t & 0x7fffffff;
+  return v ? y + 1 : y;
+}
+__attribute__((noinline)) static int t3(int64_t x, int y) {
+  int64_t t = x & -8LL;
+  int v = (int)t & 0x80000006;     /* sign bit in the 32-bit mask */
+  if (v != 0) return y - 1;
+  return y;
+}
+__attribute__((noinline)) static int t4(int64_t x, int y) {
+  int64_t t = x & 0x1ffffffffLL;
+  int u = (int)t;
+  x = x * 3 + 7;                   /* x redefined between t and the trunc use */
+  int v = u & 4;
+  return v ? y + 5 : y + (int)x;
+}
+__attribute__((noinline)) static int t5(int64_t x, int y) {
+  int64_t t = x & 0x6;
+  int u = (int)t;
+  t = t + 9;                       /* t redefined after the trunc */
+  int v = u & 2;
+  return v ? y + (int)t : y;
+}
+__attribute__((noinline)) static int t6(int64_t x, int y) {
+  int64_t t = x & 0x3;
+  int u = (int)t;
+  int v = u & 1;
+  y = y * 2;                       /* unrelated redefinition, must still fold */
+  return v ? y + 1 : y;
+}
+__attribute__((noinline)) static int t7(int64_t x, int n) {
+  int acc = 0;
+  for (int i = 0; i < n; i++) {
+    int64_t t = x & 0x5;           /* multi-def: x changes around the loop */
+    int u = (int)t;
+    int v = u & 1;
+    x = x + 3;
+    if (v) acc += i;
+    else acc -= 1;
+  }
+  return acc;
+}
+__attribute__((noinline)) static int t8(int64_t x) {
+  int64_t t = x & 0xff;
+  t = t & 0x0f;                    /* self-redefinition: no stale record */
+  int u = (int)t;
+  int v = u & 8;
+  return v != 0;
+}
+__attribute__((noinline)) static int t9(int64_t x, int y) {
+  int64_t t = x & 0x10;
+  int u = (int)t;
+  int v = u & 0x10;
+  int w = u & 0x20;                /* u also used elsewhere */
+  return v ? y + w : y;
+}
+
+int main(void) {
+  int64_t xs[] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 0x1000000003LL, -1, -8, 0x1ffffffffLL, 0xf00000000LL,
+                  0x123456789abcdefLL, (int64_t)0x8000000000000000ULL};
+  for (unsigned i = 0; i < sizeof xs / sizeof xs[0]; i++) {
+    int64_t x = xs[i];
+    printf("%d %d %d %d %d %d %d %d %d\n", t1(x, 10), t2(x, 10), t3(x, 10), t4(x, 10), t5(x, 10),
+           t6(x, 10), t7(x, (int)(i % 7)), t8(x), t9(x, 10));
+  }
+  return 0;
+}
+EOF_OPT
+
+# Register allocator copy placement (src/ir_regalloc.c sink_rotations,
+# sink_copies, copy coalescing). The Cython rotation tmp = t; t = r;
+# Py_DECREF(tmp): s90 the copy moved to the join after the DECREF, XDECREF_SET
+# and two rotations through one join; s91 no join (copies before terminators,
+# at the start of single-predecessor successors, on split edges), regions that
+# contain the latch, and a goto into the loop; s92 regions cut short by a write
+# of the new value, a read or a write of the rotated variable, and chained
+# rotations; s93 single-block loops (copy before the terminator, or on the
+# split back edge when the branch reads the old value), integer, double and
+# pointer; s94 six object and eight scalar rotations in one function (one
+# pass); s95 rotations and coalesced copies under register pressure (merged
+# intervals spilled and taken apart), with a cold path reading the old value.
+# Each is compared against gcc too. d90/d91 count register moves in the loop
+# with rotation sinking on and off (ANDOC_RA_ROT=0).
+cat > "$dir/s90.c" <<'EOF_OPT'
+/* s90: rotation sinking to the join. tmp = t; t = r; Py_DECREF(tmp): the copy
+ * t = r moves to the block after the DECREF, and tmp and t share a register.
+ * Also XDECREF_SET (tmp may be NULL), two rotations through the same join, an
+ * old value used on both arms, and t read after the loop. */
+#include <stdio.h>
+struct o { long rc; long val; };
+static long freed, freedsum;
+static struct o pool[64];
+__attribute__((noinline)) static void dealloc(struct o *p) { freed++; freedsum += p->val; }
+__attribute__((noinline)) static struct o *mk(long i) {
+  struct o *p = &pool[i & 63];
+  p->rc = 1 + (i % 3 == 0);
+  p->val = i * 7 - 3;
+  return p;
+}
+__attribute__((noinline)) static long decref_loop(long n) {
+  struct o *t = mk(1000);
+  long s = 0;
+  for (long i = 0; i < n; i++) {
+    struct o *r = mk(i);
+    struct o *tmp = t;
+    t = r;
+    if (--tmp->rc == 0) dealloc(tmp);
+    s += t->val;
+  }
+  return s + t->val;
+}
+__attribute__((noinline)) static long xdecref_loop(long n) {
+  struct o *t = 0;
+  long s = 0;
+  for (long i = 0; i < n; i++) {
+    struct o *r = (i % 5 == 4) ? 0 : mk(i);
+    struct o *tmp = t;
+    t = r;
+    if (tmp) { if (--tmp->rc == 0) dealloc(tmp); }
+    if (t) s += t->val; else s -= 1;
+  }
+  return s + (t ? t->val : -100);
+}
+__attribute__((noinline)) static long two_rot(long n) {
+  struct o *a = mk(2000), *b = mk(2001);
+  long s = 0;
+  for (long i = 0; i < n; i++) {
+    struct o *ra = mk(i), *rb = mk(i + 1);
+    struct o *ta = a, *tb = b;
+    a = ra;
+    b = rb;
+    if (ta->val & 1) { s += ta->val; if (--ta->rc == 0) dealloc(ta); } else { s -= ta->val; }
+    if (--tb->rc == 0) dealloc(tb);
+    s += a->val * 3 + b->val;
+  }
+  return s + a->val - b->val;
+}
+int main(void) {
+  for (long n = 0; n < 40; n += 7)
+  {
+    long x1 = decref_loop(n), x2 = xdecref_loop(n), x3 = two_rot(n);
+    printf("%ld %ld %ld\n", x1, x2, x3);
+  }
+  printf("%ld %ld\n", freed, freedsum);
+  return 0;
+}
+EOF_OPT
+cat > "$dir/s91.c" <<'EOF_OPT'
+/* s91: rotations without a join. The region's exits lead to blocks with other
+ * predecessors (the copy goes onto split edges, each new block right after its
+ * source); a region that contains the latch (the copy goes on the back edge,
+ * the loop header reads the rotated value); and a goto into the middle. */
+#include <stdio.h>
+struct o { long rc; long val; };
+static long freed, freedsum;
+static struct o pool[64];
+__attribute__((noinline)) static void dealloc(struct o *p) { freed++; freedsum += p->val; }
+__attribute__((noinline)) static struct o *mk(long i) {
+  struct o *p = &pool[i & 63];
+  p->rc = 1 + (i % 3 == 0);
+  p->val = i * 7 - 3;
+  return p;
+}
+__attribute__((noinline)) static long split_exits(long n, long k) {
+  struct o *t = mk(3000);
+  long s = 0, u = 0;
+  for (long i = 0; i < n; i++) {
+    struct o *r = mk(i);
+    if (i % k == 1) { s += 1000; goto side; }
+    struct o *tmp = t;
+    t = r;
+    if (tmp->val & 2) {
+      s += tmp->val;
+      if (--tmp->rc == 0) dealloc(tmp);
+      if (tmp->val & 4) goto side;
+      goto tail;
+    }
+    s -= tmp->val;
+    u += tmp->rc;
+    continue;
+  side:
+    s += t->val * 2;
+    continue;
+  tail:
+    u += t->val;
+  }
+  return s * 3 + u + t->val;
+}
+__attribute__((noinline)) static long latch_region(struct o **v, long n) {
+  struct o *t = v[0];
+  long s = 0, i = 1;
+  while (i < n && t->val != -1) {
+    struct o *r = v[i];
+    struct o *tmp = t;
+    t = r;
+    s += tmp->val;
+    if (--tmp->rc == 0) dealloc(tmp);
+    i++;
+  }
+  return s + t->val;
+}
+__attribute__((noinline)) static long latch_tail(struct o **v, long n) {
+  struct o *t = v[0];
+  long s = 0, i = 1;
+  while (i < n && t->val != -1) {
+    struct o *r = v[i];
+    struct o *tmp = t;
+    t = r;
+    if (--tmp->rc == 0) dealloc(tmp);
+    s += tmp->val * 2;
+    i++;
+  }
+  return s + t->val;
+}
+__attribute__((noinline)) static long latch_cbr(struct o **v, long n) {
+  struct o *t = v[0], *tmp;
+  long s = 0, i = 1;
+  do {
+    struct o *r = v[i];
+    tmp = t;
+    t = r;
+    if (--tmp->rc == 0) dealloc(tmp);
+    s += tmp->val * 2;
+    i++;
+  } while (i < n && tmp->val != 17);
+  return s + t->val;
+}
+__attribute__((noinline)) static long cbr_exits(long n) {
+  struct o *t = mk(3100);
+  long s = 0;
+  for (long i = 0; i < n; i++) {
+    struct o *r = mk(i * 3);
+    struct o *tmp = t;
+    t = r;
+    if (tmp->rc > 1) { tmp->rc--; s += tmp->val; continue; }
+    if (tmp->val > 40) { s -= tmp->val; dealloc(tmp); if (s & 1) break; continue; }
+    s ^= tmp->val;
+  }
+  return s + t->val;
+}
+int main(void) {
+  struct o *v[20];
+  for (long n = 0; n < 30; n += 4) {
+    for (int j = 0; j < 20; j++) { v[j] = mk(j * 5 + n); v[j]->rc = 1 + (j & 1); }
+    if (n == 12) v[9]->val = -1;
+    long x1 = split_exits(n, 3), x2 = split_exits(n, 4);
+    long x3 = latch_region(v, n < 20 ? n : 20), x4 = cbr_exits(n);
+    for (int j = 0; j < 20; j++) { v[j] = mk(j * 5 + n); v[j]->rc = 1 + (j & 1); }
+    long x5 = latch_tail(v, n < 20 ? n : 20);
+    for (int j = 0; j < 20; j++) { v[j] = mk(j * 5 + n); v[j]->rc = 1 + (j & 1); }
+    long x6 = latch_cbr(v, n < 2 ? 2 : n < 20 ? n : 20);
+    printf("%ld %ld %ld %ld %ld %ld\n", x1, x2, x3, x4, x5, x6);
+  }
+  printf("%ld %ld\n", freed, freedsum);
+  return 0;
+}
+EOF_OPT
+cat > "$dir/s92.c" <<'EOF_OPT'
+/* s92: rotations whose region is cut short. N (the new value) is written on
+ * one arm while t's old value is still used there; t itself is read on one arm
+ * (the copy must happen before it); t is written on one arm; and the rotated
+ * value is the source of a later copy in the same block. */
+#include <stdio.h>
+struct o { long rc; long val; };
+static long freed, freedsum;
+static struct o pool[64];
+__attribute__((noinline)) static void dealloc(struct o *p) { freed++; freedsum += p->val; }
+__attribute__((noinline)) static struct o *mk(long i) {
+  struct o *p = &pool[i & 63];
+  p->rc = 1 + (i % 3 == 0);
+  p->val = i * 7 - 3;
+  return p;
+}
+__attribute__((noinline)) static long writes_n(long n) {
+  struct o *t = mk(4000);
+  long s = 0;
+  for (long i = 0; i < n; i++) {
+    struct o *r = mk(i);
+    struct o *tmp = t;
+    t = r;
+    if (tmp->val & 1) { r = mk(i + 50); s += tmp->val; } else s -= tmp->rc;
+    if (--tmp->rc == 0) dealloc(tmp);
+    s += r->val + t->val;
+  }
+  return s + t->val;
+}
+__attribute__((noinline)) static long reads_v(long n) {
+  struct o *t = mk(4100);
+  long s = 0;
+  for (long i = 0; i < n; i++) {
+    struct o *r = mk(i);
+    struct o *tmp = t;
+    t = r;
+    if (tmp->val & 1) { s += t->val * 5; s += tmp->val; }
+    if (--tmp->rc == 0) dealloc(tmp);
+    s += t->val;
+  }
+  return s + t->val;
+}
+__attribute__((noinline)) static long writes_v(long n) {
+  struct o *t = mk(4200);
+  long s = 0;
+  for (long i = 0; i < n; i++) {
+    struct o *r = mk(i);
+    struct o *tmp = t;
+    t = r;
+    if (tmp->val & 2) { s += tmp->val; t = mk(i + 9); }
+    if (--tmp->rc == 0) dealloc(tmp);
+    s += t->val;
+  }
+  return s + t->val;
+}
+__attribute__((noinline)) static long chained(long n) {
+  long a = 1, b = 2, c = 3, s = 0;
+  for (long i = 0; i < n; i++) {
+    long r = (i * 31) % 17;
+    long tmp = a;
+    a = b;
+    b = c;
+    c = r;
+    if (tmp & 1) s += tmp * 3; else s -= tmp;
+    s += a + 2 * b + 4 * c;
+  }
+  return s + a + b + c;
+}
+int main(void) {
+  for (long n = 0; n < 40; n += 6)
+  {
+    long x1 = writes_n(n), x2 = reads_v(n), x3 = writes_v(n), x4 = chained(n);
+    printf("%ld %ld %ld %ld\n", x1, x2, x3, x4);
+  }
+  printf("%ld %ld\n", freed, freedsum);
+  return 0;
+}
+EOF_OPT
+cat > "$dir/s93.c" <<'EOF_OPT'
+/* s93: rotations in single-block loops (self-loops). The copy goes before the
+ * terminator, or onto the split back edge when the branch reads the old value;
+ * integer and double rotations, and a loop that exits through the rotated
+ * value. */
+#include <stdio.h>
+struct o { long rc; long val; };
+static long freed, freedsum;
+static struct o pool[64];
+__attribute__((noinline)) static void dealloc(struct o *p) { freed++; freedsum += p->val; }
+__attribute__((noinline)) static struct o *mk(long i) {
+  struct o *p = &pool[i & 63];
+  p->rc = 1 + (i % 3 == 0);
+  p->val = i * 7 - 3;
+  return p;
+}
+__attribute__((noinline)) static long self_term(long n, long m) {
+  long x = 5, s = 0;
+  for (long i = 0; i < n; i++) {
+    long r = (i * 37) % m;
+    long tmp = x;
+    x = r;
+    s += tmp * 3 + (tmp ^ i);
+  }
+  return s + x;
+}
+__attribute__((noinline)) static long self_split(long m) {
+  long x = 1, s = 0, i = 0;
+  for (;;) {
+    long r = (i * 13 + 7) % m;
+    long tmp = x;
+    x = r;
+    s += tmp;
+    i++;
+    if (tmp > m - 3) break;
+  }
+  return s * 100 + x + i;
+}
+__attribute__((noinline)) static double self_fp(long n) {
+  double x = 0.5, s = 0;
+  for (long i = 0; i < n; i++) {
+    double r = (double)(i % 7) * 0.25;
+    double tmp = x;
+    x = r;
+    s += tmp * 1.5 + tmp;
+  }
+  return s + x;
+}
+__attribute__((noinline)) static long self_obj(long n) {
+  struct o *t = mk(5000);
+  long s = 0;
+  for (long i = 0; i < n; i++) {
+    struct o *r = mk(i);
+    struct o *tmp = t;
+    t = r;
+    tmp->rc--;
+    s += tmp->val + tmp->rc;
+  }
+  return s + t->val;
+}
+int main(void) {
+  for (long n = 0; n < 30; n += 5)
+  {
+    long x1 = self_term(n, 11), x2 = self_split(n + 5);
+    double x3 = self_fp(n);
+    long x4 = self_obj(n);
+    printf("%ld %ld %.4f %ld\n", x1, x2, x3, x4);
+  }
+  printf("%ld %ld\n", freed, freedsum);
+  return 0;
+}
+EOF_OPT
+cat > "$dir/s94.c" <<'EOF_OPT'
+/* s94: many rotations in one function (more than four, all done in one pass):
+ * six object rotations with DECREFs in one loop, and eight scalar rotations
+ * in another, some of them through the same join. */
+#include <stdio.h>
+struct o { long rc; long val; };
+static long freed, freedsum;
+static struct o pool[64];
+__attribute__((noinline)) static void dealloc(struct o *p) { freed++; freedsum += p->val; }
+__attribute__((noinline)) static struct o *mk(long i) {
+  struct o *p = &pool[i & 63];
+  p->rc = 1 + (i % 3 == 0);
+  p->val = i * 7 - 3;
+  return p;
+}
+__attribute__((noinline)) static long six_obj(long n) {
+  struct o *a = mk(100), *b = mk(101), *c = mk(102), *d = mk(103), *e = mk(104), *f = mk(105);
+  long s = 0;
+  for (long i = 0; i < n; i++) {
+    struct o *r1 = mk(i), *r2 = mk(i + 1), *r3 = mk(i + 2), *r4 = mk(i + 3), *r5 = mk(i + 4), *r6 = mk(i + 5);
+    struct o *t;
+    t = a; a = r1; if (--t->rc == 0) dealloc(t);
+    t = b; b = r2; if (--t->rc == 0) dealloc(t);
+    t = c; c = r3; if (--t->rc == 0) dealloc(t);
+    t = d; d = r4; if (--t->rc == 0) dealloc(t);
+    t = e; e = r5; if (--t->rc == 0) dealloc(t);
+    t = f; f = r6; if (--t->rc == 0) dealloc(t);
+    s += a->val + b->val - c->val + d->val - e->val + f->val;
+  }
+  return s + a->val + b->val + c->val + d->val + e->val + f->val;
+}
+__attribute__((noinline)) static long g(long x) { return x * 3 - (x >> 2); }
+__attribute__((noinline)) static long eight_scalar(long n) {
+  long a = 1, b = 2, c = 3, d = 4, e = 5, f = 6, g0 = 7, h = 8, s = 0;
+  for (long i = 0; i < n; i++) {
+    long n1 = g(i), n2 = g(i * 2), n3 = g(i * 3), n4 = g(i ^ 5), n5 = g(i + 9), n6 = g(i * i), n7 = g(i - 4), n8 = g(i | 3);
+    long ta = a, tb = b, tc = c, td = d, te = e, tf = f, tg = g0, th = h;
+    a = n1; b = n2; c = n3; d = n4; e = n5; f = n6; g0 = n7; h = n8;
+    if ((i & 3) == 1) s += ta * tb - tc;
+    else s -= td + te;
+    s += tf * 3 + tg - th;
+  }
+  return s + a + b + c + d + e + f + g0 + h;
+}
+int main(void) {
+  for (long n = 0; n < 50; n += 7)
+  {
+    long x1 = six_obj(n), x2 = eight_scalar(n);
+    printf("%ld %ld\n", x1, x2);
+  }
+  printf("%ld %ld\n", freed, freedsum);
+  return 0;
+}
+EOF_OPT
+cat > "$dir/s95.c" <<'EOF_OPT'
+/* s95: rotations and coalesced copies under high register pressure: more
+ * values live across the loop's calls than there are callee-saved registers
+ * on either target, so merged intervals are spilled and taken apart again;
+ * also a cold error path that reads the rotated values. */
+#include <stdio.h>
+struct o { long rc; long val; };
+static long freed, freedsum;
+static struct o pool[64];
+__attribute__((noinline)) static void dealloc(struct o *p) { freed++; freedsum += p->val; }
+__attribute__((noinline)) static struct o *mk(long i) {
+  struct o *p = &pool[i & 63];
+  p->rc = 1 + (i % 3 == 0);
+  p->val = i * 7 - 3;
+  return p;
+}
+__attribute__((noinline)) static long err(long x) { return x * 2 + 1; }
+__attribute__((noinline)) static long pressure(long n) {
+  long a0 = 1, a1 = 2, a2 = 3, a3 = 4, a4 = 5, a5 = 6, a6 = 7, a7 = 8, a8 = 9, a9 = 10;
+  long b0 = 11, b1 = 12, b2 = 13, b3 = 14, b4 = 15, b5 = 16, b6 = 17, b7 = 18, b8 = 19, b9 = 20;
+  struct o *t = mk(600), *u = mk(601);
+  long s = 0;
+  for (long i = 0; i < n; i++) {
+    struct o *r = mk(i);
+    struct o *tmp = t;
+    t = r;
+    if (--tmp->rc == 0) dealloc(tmp);
+    if (__builtin_expect(t->val == 999999, 0)) { s += err(a0 + b9 + tmp->val + u->val); break; }
+    struct o *tu = u;
+    u = mk(i + 7);
+    if (--tu->rc == 0) dealloc(tu);
+    a0 += i; a1 ^= a0; a2 += a1 * 3; a3 -= a2; a4 += a3 >> 1; a5 ^= a4; a6 += a5; a7 -= a6;
+    a8 += a7 & 255; a9 ^= a8;
+    b0 += a9; b1 -= b0; b2 ^= b1 + 1; b3 += b2 & 127; b4 -= b3; b5 += b4 >> 2; b6 ^= b5;
+    b7 += b6; b8 -= b7 & 63; b9 += b8;
+    s += t->val + u->val;
+  }
+  return s + a0 + a1 + a2 + a3 + a4 + a5 + a6 + a7 + a8 + a9 + b0 + b1 + b2 + b3 + b4 + b5 + b6 +
+         b7 + b8 + b9 + t->val - u->val;
+}
+__attribute__((noinline)) static double fp_pressure(long n) {
+  double x0 = 1, x1 = 2, x2 = 3, x3 = 4, x4 = 5, x5 = 6, x6 = 7, x7 = 8, x8 = 9, x9 = 10, x10 = 11, x11 = 12;
+  double v = 0.5, s = 0;
+  for (long i = 0; i < n; i++) {
+    double r = (double)(mk(i)->val % 9);
+    double tmp = v;
+    v = r;
+    if (tmp > 2) s += err((long)tmp); else s -= tmp;
+    x0 += tmp; x1 += x0 * 0.5; x2 -= x1; x3 += x2 * 0.25; x4 -= x3; x5 += x4 * 0.125;
+    x6 -= x5; x7 += x6 * 0.5; x8 -= x7; x9 += x8 * 0.25; x10 -= x9; x11 += x10 * 0.125;
+    s += v;
+  }
+  return s + x0 + x1 + x2 + x3 + x4 + x5 + x6 + x7 + x8 + x9 + x10 + x11 + v;
+}
+int main(void) {
+  for (long n = 0; n < 60; n += 9)
+  {
+    long x1 = pressure(n);
+    double x2 = fp_pressure(n);
+    printf("%ld %.6g\n", x1, x2);
+  }
+  printf("%ld %ld\n", freed, freedsum);
+  return 0;
+}
+EOF_OPT
+cat > "$dir/d90.c" <<'EOF_OPT'
+struct o { long rc; long val; };
+void dealloc(struct o *);
+struct o *next(long);
+long rot(long n) {
+  struct o *t = next(-1);
+  long s = 0;
+  for (long i = 0; i < n; i++) {
+    struct o *r = next(i);
+    struct o *tmp = t;
+    t = r;
+    if (--tmp->rc == 0) dealloc(tmp);
+    s += t->val;
+  }
+  return s + t->val;
+}
+EOF_OPT
+cat > "$dir/d91.c" <<'EOF_OPT'
+struct o { long rc; long val; };
+void dealloc(struct o *);
+struct o *next(long);
+long rot6(long n) {
+  struct o *a = next(0), *b = next(1), *c = next(2), *d = next(3), *e = next(4), *f = next(5);
+  long s = 0;
+  for (long i = 0; i < n; i++) {
+    struct o *r1 = next(i), *r2 = next(i + 1), *r3 = next(i + 2), *r4 = next(i + 3), *r5 = next(i + 4), *r6 = next(i + 5);
+    struct o *t;
+    t = a; a = r1; if (--t->rc == 0) dealloc(t);
+    t = b; b = r2; if (--t->rc == 0) dealloc(t);
+    t = c; c = r3; if (--t->rc == 0) dealloc(t);
+    t = d; d = r4; if (--t->rc == 0) dealloc(t);
+    t = e; e = r5; if (--t->rc == 0) dealloc(t);
+    t = f; f = r6; if (--t->rc == 0) dealloc(t);
+    s += a->val + b->val + c->val + d->val + e->val + f->val;
+  }
+  return s;
+}
+EOF_OPT
+
+progs="s1 s2 s3 s4 s5 s6 s7 s8 s9 s10 s11 s12 s13 s14 s15 s20 s21 s30 s40 s41 s42 s50 s51 s52 s53 s60 s80 s81 s82 s83 s70 s71 s72 s73 s90 s91 s92 s93 s94 s95"
 fail=0
 run_arch() {
     local tag=$1 tgt=$2 cc=$3 run=$4
@@ -2417,6 +3329,46 @@ EOF_OPT
         fi
     else
         echo "skip x86_64 decref asm: objdump not installed"
+    fi
+fi
+
+# s70..s72 against gcc (the -O0 and -O2 outputs are also compared in run_arch).
+# Then the x86_64 asm check: the and-then-branch functions use test and no and.
+if [ "$arch" = all ] || [ "$arch" = x86_64 ]; then
+    for p in s70 s71 s72 s73; do
+        if command -v gcc >/dev/null; then
+            if gcc -w -fwrapv -o "$dir/$p.gcc" "$dir/$p.c" -lm && "$dir/$p.gcc" > "$dir/$p.gcc.out" &&
+               cmp -s "$dir/$p.gcc.out" "$dir/$p.x86_64.O2.out" && cmp -s "$dir/$p.gcc.out" "$dir/$p.x86_64.O0.out"; then
+                echo "ok   $p vs gcc"
+            else
+                echo "FAIL $p: output differs from gcc"; fail=1
+            fi
+        fi
+    done
+    if command -v objdump >/dev/null; then
+        cat > "$dir/andtest.c" <<'EOF_OPT'
+struct lv { long tag; };
+int tagtest(struct lv *p) {
+  if ((p->tag & 3) & 1) return 1;
+  return 0;
+}
+int lowbit(int x) {
+  if (x & 1) return 7;
+  return 3;
+}
+EOF_OPT
+        if ! "$ANDOC" -O2 -c -o "$dir/andtest.o" "$dir/andtest.c" 2> "$dir/err"; then
+            echo "FAIL x86_64 and-test asm: andoc -O2 failed"; cat "$dir/err"; fail=1
+        else
+            for fn in tagtest lowbit; do
+                body=$(objdump -d --no-show-raw-insn "$dir/andtest.o" | awk -v f="<$fn>:" '$2==f{g=1;next} /^$/{g=0} g')
+                if echo "$body" | grep -qw 'test' && ! echo "$body" | grep -qw 'and'; then
+                    echo "ok   x86_64 and-test asm: $fn uses test, no and"
+                else
+                    echo "FAIL x86_64 and-test asm: $fn"; echo "$body"; fail=1
+                fi
+            done
+        fi
     fi
 fi
 
@@ -2555,6 +3507,27 @@ if [ "$c1" = 1 ] && [ "$c2" = 2 ]; then
 else
     echo "FAIL dump d42: expected 1 (on) / 2 (off), got $c1 / $c2"; fail=1
 fi
+# d80: the null-guarded slot lookup. The NULL arm assigns 0 and joins the
+# block that branches on the loaded pointer; jump threading sends it straight
+# to the failure return, so the join's branch has one (non-constant) input.
+count_jmp() { "$ANDOC" -O2 -fdump-ir -c -o "$dir/dj.o" "$dir/d80.c" 2>&1 | grep -c -E '^ *jmp\b'; }
+n1=$(count_jmp); n2=$(ANDOC_IR_JT=0 count_jmp)
+if [ "$n1" = 0 ] && [ "$n2" = 2 ]; then
+    echo "ok   dump d80 (slot lookup: $n2 -> $n1 jumps)"
+else
+    echo "FAIL dump d80: expected 0 jumps with threading / 2 without, got $n1 / $n2"; fail=1
+fi
+# s80..s83 against gcc as well.
+if command -v gcc >/dev/null; then
+    for p in s80 s81 s82 s83; do
+        if gcc -O2 -w -o "$dir/$p.gcc" "$dir/$p.c" 2>/dev/null && "$dir/$p.gcc" > "$dir/$p.gcc.out" 2>&1 &&
+           { [ "$arch" = aarch64 ] || cmp -s "$dir/$p.gcc.out" "$dir/$p.x86_64.O2.out"; }; then
+            echo "ok   $p vs gcc"
+        else
+            echo "FAIL $p: output differs from gcc"; fail=1
+        fi
+    done
+fi
 # s40/s41/s42 against gcc as well.
 if command -v gcc >/dev/null; then
     for p in s40 s41 s42; do
@@ -2613,6 +3586,76 @@ EOF_OPT
     else
         echo "FAIL s50 shared object"; cat "$dir/err"; fail=1
     fi
+fi
+
+# s73 t1 asm: the and of a 64-bit mask, the trunc and the 32-bit and collapse
+# into test $0x1 on x's low byte (no and instruction in the function).
+if [ "$arch" = all ] || [ "$arch" = x86_64 ]; then
+    if command -v objdump >/dev/null; then
+        if ! "$ANDOC" -O2 -c -o "$dir/s73.dis.o" "$dir/s73.c" 2> "$dir/err"; then
+            echo "FAIL x86_64 s73 asm: andoc -O2 failed"; cat "$dir/err"; fail=1
+        else
+            body=$(objdump -d --no-show-raw-insn "$dir/s73.dis.o" | awk '$2=="<t1>:"{f=1;next} /^$/{f=0} f')
+            if echo "$body" | grep -q 'test *\$0x1,%r[0-9a-z]*b' && ! echo "$body" | grep -qw 'and'; then
+                echo "ok   x86_64 s73 asm: t1 is one test of the low byte"
+            else
+                echo "FAIL x86_64 s73 asm: t1"; echo "$body"; fail=1
+            fi
+        fi
+    fi
+fi
+
+# s90..s95 against gcc (the -O0 and -O2 outputs of both targets are compared
+# in run_arch, so this ties both to gcc's output).
+if command -v gcc >/dev/null; then
+    for p in s90 s91 s92 s93 s94 s95; do
+        if gcc -w -fwrapv -o "$dir/$p.gcc" "$dir/$p.c" && "$dir/$p.gcc" > "$dir/$p.gcc.out" 2>&1 &&
+           { [ "$arch" = aarch64 ] || cmp -s "$dir/$p.gcc.out" "$dir/$p.x86_64.O2.out"; } &&
+           { [ "$arch" = x86_64 ] || [ ! -f "$dir/$p.aarch64.O2.out" ] || cmp -s "$dir/$p.gcc.out" "$dir/$p.aarch64.O2.out"; }; then
+            echo "ok   $p vs gcc"
+        else
+            echo "FAIL $p: output differs from gcc"; fail=1
+        fi
+    done
+fi
+# d90/d91 (x86_64): register-to-register moves in the loop body (from the
+# target of the loop's backward conditional branch to the branch). d90 is the
+# Py_DECREF rotation: one move fewer per iteration with rotation sinking; d91
+# has six rotations in one function: six fewer.
+loop_movs() {
+    local addrs=() insns=() lo=-1 hi=-1 a t n c=0 i a_ ins
+    while IFS=$'\t' read -r a_ ins; do
+        a=${a_//[: ]/}; [ -n "$a" ] || continue
+        a=$((16#$a)); addrs+=("$a"); insns+=("$ins")
+        if [[ $ins =~ ^j[a-ln-z][a-z]*\ +([0-9a-f]+)\  ]]; then
+            t=$((16#${BASH_REMATCH[1]})); [ "$t" -lt "$a" ] && lo=$t && hi=$a
+        fi
+    done < <(grep -E '^ +[0-9a-f]+:')
+    n=${#addrs[@]}
+    for ((i = 0; i < n; i++)); do
+        if [ "${addrs[i]}" -ge "$lo" ] && [ "${addrs[i]}" -le "$hi" ] &&
+           [[ ${insns[i]} =~ ^mov\ +%r[0-9a-z]+,%r[0-9a-z]+$ ]]; then
+            c=$((c + 1))
+        fi
+    done
+    echo $c
+}
+if { [ "$arch" = all ] || [ "$arch" = x86_64 ]; } && command -v objdump >/dev/null; then
+    for d in d90:1 d91:6; do
+        p=${d%:*} want=${d#*:}
+        if "$ANDOC" -O2 -c -o "$dir/$p.on.o" "$dir/$p.c" 2> "$dir/err" &&
+           ANDOC_RA_ROT=0 "$ANDOC" -O2 -c -o "$dir/$p.off.o" "$dir/$p.c" 2>> "$dir/err"; then
+            on=$(objdump -d --no-show-raw-insn "$dir/$p.on.o" | loop_movs)
+            off=$(objdump -d --no-show-raw-insn "$dir/$p.off.o" | loop_movs)
+            if [ "$on" -gt 0 ] && [ $((off - on)) -ge "$want" ]; then
+                echo "ok   x86_64 $p asm: $off -> $on moves in the loop"
+            else
+                echo "FAIL x86_64 $p asm: expected at least $want fewer moves in the loop, got $off -> $on"; fail=1
+            fi
+        else
+            echo "FAIL x86_64 $p asm: andoc -O2 failed"; cat "$dir/err"; fail=1
+        fi
+    done
 fi
 
 if [ $fail -eq 0 ]; then

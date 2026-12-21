@@ -295,6 +295,29 @@ static int loop_empty_body(void) {
     return i;
 }
 
+/* Case values that don't fit a signed 32-bit immediate (NTSTATUS-style
+ * codes, unsigned long long values): the compiler must keep them 64-bit
+ * even when it is itself built for a host where long is 32 bits. */
+static int big_cases(unsigned long long v) {
+    switch (v) {
+    case 0xC0000005ULL: return 1;
+    case 0x80000000ULL: return 2;
+    case 0xFFFFFFFFULL: return 3;
+    case 0x123456789ULL: return 4;
+    case 0xFFFFFFFFFFFFFFFFULL: return 5;
+    default: return 0;
+    }
+}
+
+static int big_cases_u32(unsigned int v) {
+    switch (v) {
+    case 0xC00000FDu: return 1;
+    case 0x80045430u ... 0x80045432u: return 2;
+    case 7: return 3;
+    default: return 0;
+    }
+}
+
 int main(void) {
     ASSERT(100, sw(0));
     ASSERT(200, sw(1));
@@ -368,6 +391,17 @@ int main(void) {
     ASSERT(1, compound_stmt_scope());
     ASSERT(25, for_decl());
     ASSERT(8, loop_empty_body());
+    ASSERT(1, big_cases(0xC0000005ULL));
+    ASSERT(2, big_cases(0x80000000ULL));
+    ASSERT(3, big_cases(0xFFFFFFFFULL));
+    ASSERT(4, big_cases(0x123456789ULL));
+    ASSERT(5, big_cases(~0ULL));
+    ASSERT(0, big_cases(0xFFFFFFFFC0000005ULL));
+    ASSERT(0, big_cases(5));
+    ASSERT(1, big_cases_u32(0xC00000FDu));
+    ASSERT(2, big_cases_u32(0x80045431u));
+    ASSERT(3, big_cases_u32(7));
+    ASSERT(0, big_cases_u32(0x80045433u));
     printf("OK\n");
     return 0;
 }

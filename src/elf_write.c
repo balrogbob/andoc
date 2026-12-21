@@ -169,7 +169,7 @@ static void write_output(ByteBuf *out, char *path) {
     return;
   }
   char *tmp = format("%s.tmp%d", path, (int)getpid());
-  int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+  int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_BINARY, 0666);
   if (fd < 0)
     error("cannot open '%s': %s", tmp, strerror(errno));
   size_t done = 0;
@@ -186,7 +186,7 @@ static void write_output(ByteBuf *out, char *path) {
     unlink(tmp);
     error("cannot write '%s'", tmp);
   }
-  if (rename(tmp, path) != 0) {
+  if (replace_file(tmp, path) != 0) {
     unlink(tmp);
     error("cannot rename '%s' to '%s': %s", tmp, path, strerror(errno));
   }
@@ -195,6 +195,14 @@ static void write_output(ByteBuf *out, char *path) {
 void elf_write_object(ObjFile *o, char *path) {
   if (o->machine != EM_X86_64 && o->machine != EM_AARCH64)
     error("internal error: cannot write ELF for machine %d", o->machine);
+
+  // Windows: __declspec(dllexport) names, NUL-terminated, in a non-alloc
+  // section the PE linker reads when it builds a DLL.
+  if (dll_exports.len > 0 && target.os == OS_WINDOWS) {
+    ObjSection *ex = obj_section(o, ".andoc.exports", SEC_PROGBITS, 0, 1);
+    for (int i = 0; i < dll_exports.len; i++)
+      buf_write(&ex->data, dll_exports.data[i], strlen(dll_exports.data[i]) + 1);
+  }
 
   // 1. Sections to write. A stale .note.GNU-stack from the caller is dropped;
   //    we always emit our own, empty one.

@@ -21,6 +21,26 @@
 
 typedef struct { uint64_t lo, hi; } u128;
 
+#ifdef _WIN64
+/* Microsoft x64: libgcc passes a 128-bit integer by pointer to a copy (as
+ * it does this 16-byte struct) but returns it in XMM0, where this struct
+ * would come back through a hidden pointer. The helpers that return one are
+ * compiled under internal names and given __int128 wrappers at the end. */
+#define __udivti3 __andoc_udivti3
+#define __umodti3 __andoc_umodti3
+#define __udivmodti4 __andoc_udivmodti4
+#define __divti3 __andoc_divti3
+#define __modti3 __andoc_modti3
+#define __multi3 __andoc_multi3
+#define __ashlti3 __andoc_ashlti3
+#define __lshrti3 __andoc_lshrti3
+#define __ashrti3 __andoc_ashrti3
+#define __fixdfti __andoc_fixdfti
+#define __fixunsdfti __andoc_fixunsdfti
+#define __fixsfti __andoc_fixsfti
+#define __fixunssfti __andoc_fixunssfti
+#endif
+
 static void copy_bytes(void *dst, const void *src, unsigned long n) {
     unsigned char *d = (unsigned char *)dst;
     const unsigned char *s = (const unsigned char *)src;
@@ -428,3 +448,39 @@ u128 __fixunssfti(float f) {
         return mk128(UINT64_MAX, UINT64_MAX);
     return sig_to_int((1ULL << 23) | mant, e - 23);
 }
+
+#ifdef _WIN64
+#undef __udivti3
+#undef __umodti3
+#undef __udivmodti4
+#undef __divti3
+#undef __modti3
+#undef __multi3
+#undef __ashlti3
+#undef __lshrti3
+#undef __ashrti3
+#undef __fixdfti
+#undef __fixunsdfti
+#undef __fixsfti
+#undef __fixunssfti
+
+static __int128 ti(u128 v) {
+    __int128 r;
+    copy_bytes(&r, &v, 16);
+    return r;
+}
+
+__int128 __udivti3(u128 a, u128 b) { return ti(__andoc_udivti3(a, b)); }
+__int128 __umodti3(u128 a, u128 b) { return ti(__andoc_umodti3(a, b)); }
+__int128 __udivmodti4(u128 a, u128 b, u128 *rem) { return ti(__andoc_udivmodti4(a, b, rem)); }
+__int128 __divti3(u128 a, u128 b) { return ti(__andoc_divti3(a, b)); }
+__int128 __modti3(u128 a, u128 b) { return ti(__andoc_modti3(a, b)); }
+__int128 __multi3(u128 a, u128 b) { return ti(__andoc_multi3(a, b)); }
+__int128 __ashlti3(u128 a, int b) { return ti(__andoc_ashlti3(a, b)); }
+__int128 __lshrti3(u128 a, int b) { return ti(__andoc_lshrti3(a, b)); }
+__int128 __ashrti3(u128 a, int b) { return ti(__andoc_ashrti3(a, b)); }
+__int128 __fixdfti(double d) { return ti(__andoc_fixdfti(d)); }
+__int128 __fixunsdfti(double d) { return ti(__andoc_fixunsdfti(d)); }
+__int128 __fixsfti(float f) { return ti(__andoc_fixsfti(f)); }
+__int128 __fixunssfti(float f) { return ti(__andoc_fixunssfti(f)); }
+#endif

@@ -1,6 +1,8 @@
 // obj.c - the in-memory object file shared by codegen, ELF I/O and the linker.
 #include "andoc.h"
 
+StringArray dll_exports;   // see andoc.h
+
 ObjFile *obj_new(int machine, char *name) {
   ObjFile *o = xcalloc(1, sizeof(ObjFile));
   o->machine = machine;

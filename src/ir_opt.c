@@ -958,6 +958,27 @@ static void mul_bool(Opt *o, IrInst *in) {
   o->changes++;
 }
 
+// (x & c1) & c2 is x & (c1 & c2), when the inner and is the last definition
+// of its destination in this block and x has not been redefined since (the
+// DefRec of the inner and, see walk_inst): then the value of the operand is
+// x & c1 at this point, whatever the number of definitions of x and of the
+// destination. Both operands have the same type (the mask is computed in
+// that width). The inner instruction stays; dead code elimination removes it
+// once nothing reads it. An empty mask makes the result the constant 0.
+static void fold_and_and(Opt *o, IrInst *in, int64_t c2) {
+  DefRec *r;
+  if (!rec_get(o, in->a.vreg, IR_AND, &r) || r->type != in->type)
+    return;
+  int64_t m = canon(in->type, uwide(in->type, r->imm) & uwide(in->type, c2));
+  if (m == 0) {
+    set_const_int(o, in, 0);
+    return;
+  }
+  in->a.vreg = r->src;
+  in->b = ir_imm_op(m, in->type);
+  o->changes++;
+}
+
 static void simplify_int_bin(Opt *o, IrInst *in) {
   IrType t = in->type;
   int64_t x = 0, y = 0;
@@ -1009,6 +1030,8 @@ static void simplify_int_bin(Opt *o, IrInst *in) {
       set_const_int(o, in, 0);
     else if (uy == ones)
       set_mov(o, in, in->a);
+    else
+      fold_and_and(o, in, y);
     return;
   case IR_UDIV:
     if (uy == 1)
@@ -1321,7 +1344,7 @@ static bool walk_inst(Opt *o, IrBlock *b, int k, IrInst *in, int g) {
     bool b01 = !(o->has_pre && *o->has_pre) && defines_b01(o, in);
     DefRec rec;
     memset(&rec, 0, sizeof rec);
-    if ((in->op == IR_XOR || in->op == IR_CMP) && in->a.kind == IRO_VREG &&
+    if ((in->op == IR_XOR || in->op == IR_CMP || in->op == IR_AND) && in->a.kind == IRO_VREG &&
         in->b.kind == IRO_IMM && !irt_is_fp(in->type)) {
       rec.epoch = o->epoch;
       rec.op = in->op;
@@ -1509,6 +1532,188 @@ static void simplify_cfg(Opt *o) {
   }
   if (retargeted || merged || o->changes)
     ir_remove_unreachable(f);
+}
+
+// --- Jump threading over known constants -------------------------------------
+//
+// J is a small block that only computes and then branches (`br v` or
+// `cbr v <cond> imm`). A predecessor P that ends in `jmp J` and defines the
+// branch operands as constants last decides the branch: P jumps straight to
+// the decided successor S, after a copy of J's instructions (so everything J
+// defines is still defined on that path). Typical source: the null-guarded
+// slot lookup `f = p ? p->x : NULL; if (f) ...`, where the NULL arm assigns 0
+// and joins J.
+//
+// Soundness (the IR is not SSA): the constants are found by a forward scan of
+// P, so the value of a vreg at the end of P is its last definition in P; J's
+// instructions are then evaluated in order on top of that state (CONST and MOV
+// only; any other definition makes the vreg unknown), so a redefinition inside
+// J is honoured. The copies run at the end of P, which is exactly the state on
+// entry to J from P. J's instructions are limited to non-volatile, effect-free
+// ones, so copying them neither adds nor drops an effect. A block that J
+// dominates a predecessor of (a loop header) is threaded only when every
+// predecessor is, so the header disappears rather than gaining a second entry
+// (which would make the loop irreducible).
+#define JT_MAX_PRE 4
+
+static bool removable(IrInst *in);
+
+static bool jthread_enabled(void) {
+  static int on = -1;
+  if (on < 0) {
+    char *e = getenv("ANDOC_IR_JT");
+    on = !(e && *e == '0');
+  }
+  return on;
+}
+
+static bool jt_dominates_pred(IrFunc *f, IrBlock *j) {
+  bool *seen = calloc(f->nblocks, sizeof(bool));
+  IrBlock **stk = malloc(sizeof(IrBlock *) * f->nblocks);
+  int n = 0;
+  if (f->blocks[0] != j) {
+    seen[0] = true;
+    stk[n++] = f->blocks[0];
+  }
+  while (n > 0) {
+    IrBlock *b = stk[--n];
+    for (int s = 0; s < b->nsuccs; s++) {
+      IrBlock *t = b->succs[s];
+      if (t != j && !seen[t->id]) {
+        seen[t->id] = true;
+        stk[n++] = t;
+      }
+    }
+  }
+  bool hdr = false;
+  for (int i = 0; i < j->npreds && !hdr; i++)
+    if (!seen[j->preds[i]->id])
+      hdr = true;   // a predecessor reachable only through j
+  free(seen);
+  free(stk);
+  return hdr;
+}
+
+typedef struct {
+  int64_t *val;
+  int *stamp;
+  int cur;
+} JtState;
+
+static void jt_set(JtState *s, int v, int64_t x) {
+  s->val[v] = x;
+  s->stamp[v] = s->cur;
+}
+
+static bool jt_get(JtState *s, IrOperand *op, IrType t, int64_t *x) {
+  if (op->kind == IRO_IMM) {
+    *x = canon(t, (uint64_t)op->imm);
+    return true;
+  }
+  if (op->kind != IRO_VREG || s->stamp[op->vreg] != s->cur)
+    return false;
+  *x = s->val[op->vreg];
+  return true;
+}
+
+static void jt_step(JtState *s, IrInst *in) {
+  if (!in->has_dst)
+    return;
+  if (in->op == IR_CONST && !irt_is_fp(in->type))
+    jt_set(s, in->dst, canon(in->type, (uint64_t)in->imm));
+  else if (in->op == IR_MOV && !irt_is_fp(in->type)) {
+    int64_t x;
+    if (jt_get(s, &in->a, in->type, &x))
+      jt_set(s, in->dst, x);
+    else
+      s->stamp[in->dst] = 0;
+  } else
+    s->stamp[in->dst] = 0;
+}
+
+// The successor that P's end state selects at J's branch, or NULL.
+static IrBlock *jt_decide(Opt *o, JtState *s, IrBlock *p, IrBlock *j) {
+  s->cur++;
+  for (int k = 0; k < p->ninsts - 1; k++)
+    jt_step(s, &p->insts[k]);
+  for (int k = 0; k < j->ninsts - 1; k++)
+    jt_step(s, &j->insts[k]);
+  IrInst *t = &j->insts[j->ninsts - 1];
+  int64_t x, y;
+  (void)o;
+  if (t->op == IR_BR) {
+    if (!jt_get(s, &t->a, t->type, &x))
+      return NULL;
+    return x != 0 ? t->target[0] : t->target[1];
+  }
+  if (irt_is_fp(t->type) || !jt_get(s, &t->a, t->type, &x) || !jt_get(s, &t->b, t->type, &y))
+    return NULL;
+  return eval_int_cmp(t->cond, t->type, x, y) ? t->target[0] : t->target[1];
+}
+
+static void jump_thread(Opt *o) {
+  IrFunc *f = o->f;
+  ir_compute_cfg(f);
+  JtState st = {calloc(o->nv + 1, sizeof(int64_t)), calloc(o->nv + 1, sizeof(int)), 0};
+  int nb0 = f->nblocks;
+  for (int ji = 1; ji < nb0; ji++) {
+    IrBlock *j = f->blocks[ji];
+    if (j->ninsts < 1 || j->ninsts - 1 > JT_MAX_PRE || j->npreds < 2)
+      continue;
+    IrInst *t = &j->insts[j->ninsts - 1];
+    if (t->op != IR_BR && t->op != IR_CBR)
+      continue;
+    if (t->target[0] == t->target[1])
+      continue;
+    bool ok = true;
+    for (int k = 0; k < j->ninsts - 1 && ok; k++)
+      ok = removable(&j->insts[k]) && j->insts[k].op != IR_CALL;
+    if (!ok)
+      continue;
+    int np = j->npreds;
+    IrBlock **dec = calloc(np, sizeof(IrBlock *));
+    int nthr = 0;
+    for (int i = 0; i < np; i++) {
+      IrBlock *p = j->preds[i];
+      if (p == j || p->ninsts < 1 || p->insts[p->ninsts - 1].op != IR_JMP)
+        continue;
+      IrBlock *s = jt_decide(o, &st, p, j);
+      if (s && s != j) {
+        dec[i] = s;
+        nthr++;
+      }
+    }
+    if (nthr == 0 || (nthr < np && jt_dominates_pred(f, j))) {
+      free(dec);
+      continue;
+    }
+    // Copy the preds first: the CFG is recomputed lazily (below), j->preds is
+    // not touched here, but keep a private list for clarity.
+    IrBlock **pl = malloc(sizeof(IrBlock *) * np);
+    memcpy(pl, j->preds, sizeof(IrBlock *) * np);
+    for (int i = 0; i < np; i++) {
+      if (!dec[i])
+        continue;
+      IrBlock *p = pl[i];
+      int npre = j->ninsts - 1;
+      IrInst jmp = p->insts[p->ninsts - 1];
+      p->ninsts--;
+      if (p->ninsts + npre + 1 > p->cap) {
+        p->cap = 2 * (p->ninsts + npre + 1);
+        p->insts = realloc(p->insts, sizeof(IrInst) * p->cap);
+      }
+      for (int k = 0; k < npre; k++)
+        p->insts[p->ninsts++] = j->insts[k];
+      jmp.target[0] = dec[i];
+      p->insts[p->ninsts++] = jmp;
+      o->changes++;
+    }
+    free(pl);
+    free(dec);
+    ir_compute_cfg(f);
+  }
+  free(st.val);
+  free(st.stamp);
 }
 
 // Definition forwarding: `t = op ...` immediately followed by `v = mov t`,
@@ -4151,6 +4356,103 @@ static void opt_resize(Opt *o) {
   memset(o->uses + old + 1, 0, sizeof(int) * (nv - old));
 }
 
+// --- Truncated and-with-constant (and_trunc_fold) ---------------------------
+// Block-local records, as in DefRec: a record is trusted while the serials it
+// stored still match (wser of each vreg; a definition takes a new serial) and
+// it belongs to the current block (ep).
+//   AndRec[t]:   t = and.i64 src, imm (src and t unchanged since, see ser_*)
+//   TruncRec[u]: u = trunc.i32 t, made while t's AndRec was valid
+typedef struct { int src; int64_t imm; int ser_src, ser_dst, ep; } AndRec;
+typedef struct { int src; int ser_src, ser_dst, ep; } TruncRec;
+
+// t = and.i64 x, c1; u = trunc.i32 t; v = and.i32 u, c2 becomes
+//   w = trunc.i32 x; v = and.i32 w, c1 & c2   (in front of v, w a new vreg)
+// The low 32 bits of x & c1 are low32(x) & low32(c1), so v's value is the
+// same. x and t must be unchanged from t's definition to v (the serials), and
+// u from its trunc to v. The old chain is left for DCE. Returns the number
+// of folds; creates vregs, so the optimizer's arrays must be resized after.
+static int and_trunc_fold(IrFunc *f) {
+  int nv = f->nvregs;
+  int *wser = calloc(nv + 1, sizeof(int));
+  AndRec *ar = calloc(nv + 1, sizeof(AndRec));
+  TruncRec *tr = calloc(nv + 1, sizeof(TruncRec));
+  int tick = 0, ep = 0, folds = 0;
+  for (int bi = 0; bi < f->nblocks; bi++) {
+    IrBlock *b = f->blocks[bi];
+    ep++;
+    int n = b->ninsts;
+    IrInst *ni = calloc(2 * n + 1, sizeof(IrInst));
+    int m = 0;
+    bool changed = false;
+    for (int k = 0; k < n; k++) {
+      IrInst *in = &b->insts[k];
+      IrInst pre;
+      bool has_pre = false;
+      if (in->op == IR_AND && in->type == IRT_I32 && in->has_dst && in->a.kind == IRO_VREG &&
+          in->b.kind == IRO_IMM) {
+        int u = in->a.vreg;
+        TruncRec *t = &tr[u];
+        if (t->ep == ep && wser[u] == t->ser_dst) {
+          AndRec *a = &ar[t->src];
+          if (a->ep == ep && wser[t->src] == t->ser_src && wser[t->src] == a->ser_dst &&
+              wser[a->src] == a->ser_src) {
+            int64_t mk = canon(IRT_I32, uwide(IRT_I32, a->imm) & uwide(IRT_I32, in->b.imm));
+            int w = ir_new_vreg(f, IRT_I32, NULL);
+            memset(&pre, 0, sizeof pre);
+            pre.op = IR_TRUNC;
+            pre.type = IRT_I32;
+            pre.from_type = IRT_I64;
+            pre.has_dst = true;
+            pre.dst = w;
+            pre.a = ir_vreg_op(f, a->src);
+            pre.b = no_operand();
+            has_pre = true;
+            changed = true;
+            in->a = ir_vreg_op(f, w);
+            in->b = ir_imm_op(mk, IRT_I32);
+            folds++;
+          }
+        }
+      }
+      if (has_pre)
+        ni[m++] = pre;
+      if (in->has_dst) {
+        int d = in->dst;
+        bool isand = in->op == IR_AND && in->type == IRT_I64 && in->a.kind == IRO_VREG &&
+                     in->b.kind == IRO_IMM;
+        bool istr = in->op == IR_TRUNC && in->type == IRT_I32 && in->a.kind == IRO_VREG;
+        int sx = isand ? in->a.vreg : -1;
+        int ser_sx = isand ? wser[sx] : 0;
+        int tsrc = istr ? in->a.vreg : -1;
+        bool trec = istr && ar[tsrc].ep == ep && wser[tsrc] == ar[tsrc].ser_dst &&
+                    wser[ar[tsrc].src] == ar[tsrc].ser_src;
+        int ser_t = istr ? wser[tsrc] : 0;
+        wser[d] = ++tick;
+        ar[d].ep = 0;
+        tr[d].ep = 0;
+        if (isand)
+          ar[d] = (AndRec){.src = sx, .imm = in->b.imm, .ser_src = ser_sx, .ser_dst = wser[d], .ep = ep};
+        if (trec) {
+          tr[d] = (TruncRec){.src = tsrc, .ser_src = ser_t, .ser_dst = wser[d], .ep = ep};
+        }
+      }
+      ni[m++] = *in;
+    }
+    if (changed) {
+      free(b->insts);
+      b->insts = ni;
+      b->ninsts = m;
+      b->cap = 2 * n + 1;
+    } else {
+      free(ni);
+    }
+  }
+  free(wser);
+  free(ar);
+  free(tr);
+  return folds;
+}
+
 void ir_optimize(IrFunc *f, int level) {
   if (level < 1 || f->nblocks == 0)
     return;
@@ -4209,6 +4511,8 @@ static void opt_rounds(IrFunc *f) {
     o->changes = 0;
     opt_resize(o);
     ir_remove_unreachable(f);   // also computes predecessors
+    o->changes += and_trunc_fold(f);
+    opt_resize(o);
     count_uses(o);
     forward_defs(o);
     collect_facts(o);
@@ -4219,6 +4523,8 @@ static void opt_rounds(IrFunc *f) {
     compute_avail(o);
     for (int i = 0; i < f->nblocks; i++)
       walk_block(o, f->blocks[i], i);
+    if (ir_opt_level >= 2 && jthread_enabled())
+      jump_thread(o);
     simplify_cfg(o);
     dce(o);
     if (ir_opt_level >= 2 && gvn_enabled())

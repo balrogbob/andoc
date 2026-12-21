@@ -1,0 +1,16 @@
+LIBRARY dsound.dll
+EXPORTS
+DirectSoundCaptureCreate
+DirectSoundCaptureCreate8
+DirectSoundCaptureEnumerateA
+DirectSoundCaptureEnumerateW
+DirectSoundCreate
+DirectSoundCreate8
+DirectSoundEnumerateA
+DirectSoundEnumerateW
+DirectSoundFullDuplexCreate
+DllCanUnloadNow
+DllGetClassObject
+DllRegisterServer
+DllUnregisterServer
+GetDeviceID

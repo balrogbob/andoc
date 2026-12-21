@@ -257,6 +257,8 @@ typedef struct IrInst {
   IrOperand *args;
   int nargs, nfixed;
   bool variadic;
+  bool unproto;      // IR_CALL: the callee has no prototype (MS ABI: its
+                     // floating arguments also go in integer registers)
   bool is_noreturn;
   // terminators
   IrBlock *target[2];
@@ -267,6 +269,12 @@ typedef struct IrInst {
   Type *aggr;        // IR_CALL result / IR_PARAM / IR_RET: the aggregate
                      // type, NULL for scalars (see those ops)
   Token *tok;        // for error messages; may be NULL
+  bool split_copy;   // IR_MOV: a copy that split_loops (ir_regalloc.c) put
+                     // on a loop's entry or exit edge. The allocator's copy
+                     // coalescing, copy sinking and rotation sinking leave
+                     // it alone (merging v' back into v would undo the
+                     // split). Set only inside ir_regalloc, after the IR
+                     // passes; false everywhere else (ir_append zeroes it).
 } IrInst;
 
 struct IrBlock {

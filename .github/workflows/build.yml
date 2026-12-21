@@ -1,0 +1,235 @@
+name: Build compiler
+
+# Builds andoc for Linux, macOS and Windows on x86_64 and arm64, smoke-tests
+# each build on its own runner, then checks on Linux that every build produces
+# byte-identical output and that the output links and runs.
+#
+# Run it from the Actions tab ("Run workflow"). Pushing a tag v* also attaches
+# the archives to a GitHub release.
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+  pull_request:
+    paths:
+      - "src/**"
+      - "include/**"
+      - "runtime/**"
+      - "Makefile"
+      - "tests/host/**"
+      - ".github/workflows/build.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: linux-x86_64, os: ubuntu-24.04, cc: gcc, ldflags: -static }
+          - { name: linux-arm64, os: ubuntu-24.04-arm, cc: gcc, ldflags: -static }
+          - { name: macos-x86_64, os: macos-15-intel, cc: clang }
+          - { name: macos-arm64, os: macos-15, cc: clang }
+          - { name: windows-x86_64, os: windows-2025, cc: gcc, msystem: MINGW64,
+              packages: "make mingw-w64-x86_64-gcc", exe: .exe, ldflags: -static }
+          - { name: windows-arm64, os: windows-11-arm, cc: clang, msystem: CLANGARM64,
+              packages: "make mingw-w64-clang-aarch64-clang", exe: .exe, ldflags: -static }
+    defaults:
+      run:
+        shell: ${{ matrix.msystem && 'msys2 {0}' || 'bash' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up MSYS2
+        if: matrix.msystem
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: ${{ matrix.msystem }}
+          update: true
+          install: ${{ matrix.packages }}
+
+      - name: Build andoc
+        run: |
+          ${{ matrix.cc }} --version | head -1
+          # The same variables for both targets: on Windows make never sees a
+          # file named "andoc" (it is andoc.exe), so rt relinks it.
+          vars="CC=${{ matrix.cc }} LDFLAGS=${{ matrix.ldflags }}"
+          make $vars CFLAGS="-std=c11 -O2 -Wall -Wno-switch -fno-common -Isrc" andoc
+          file andoc${{ matrix.exe }} || true
+          # The runtime libraries, archived with andoc's own ar.
+          make $vars CFLAGS="-std=c11 -O2 -Wall -Wno-switch -fno-common -Isrc" AR="./andoc ar" rt
+
+      - name: Smoke test (compile for both targets, link a shared object)
+        run: |
+          mkdir -p smoke
+          for t in x86_64-linux-gnu aarch64-linux-gnu; do
+            mkdir -p smoke/$t
+            (cd smoke/$t &&
+             ../../andoc --target=$t -O2 -c ../../tests/host/calc.c ../../tests/host/main.c &&
+             ../../andoc --target=$t -O0 -c ../../tests/host/calc.c -o calc0.o &&
+             ../../andoc --target=$t -shared -nostdlib calc.o -o libcalc.so &&
+             ls -l)
+          done
+          # Windows target: compile and link a DLL (no C library needed)
+          mkdir -p smoke/x86_64-windows
+          (cd smoke/x86_64-windows &&
+           ../../andoc --target=x86_64-windows -O2 -c ../../tests/host/calc.c &&
+           ../../andoc --target=x86_64-windows -O0 -c ../../tests/host/calc.c -o calc0.o &&
+           ../../andoc --target=x86_64-windows -shared -nostdlib -Wl,--export-all-symbols calc.o -o libcalc.dll &&
+           ls -l)
+
+      - name: Run Windows programs built by andoc (native)
+        # x86_64 Windows executables, built entirely by andoc (front end, MS
+        # x64 code generation, PE linker, ucrt runtime), run on the runner
+        # itself; windows-11-arm runs them under x64 emulation. native_check.sh
+        # includes tests/win/unwind/walk.c: stack walks through the .pdata
+        # unwind tables andoc emits and msvcrt's _setjmp(buf, frame)/longjmp.
+        if: startsWith(matrix.name, 'windows')
+        run: |
+          mkdir -p tests/out
+          ./andoc --target=x86_64-windows -O2 tests/host/calc.c tests/host/main.c -o tests/out/calc.exe
+          ./tests/out/calc.exe && echo "calc.exe: ok"
+          RUN= sh tests/win/native_check.sh
+          # The POSIX flavour: a program using the fd, file and process layers
+          if [ -f lib/x86_64-windows-posix/libandoc_posix.a ]; then
+            ./andoc --target=x86_64-windows-posix -O2 tests/posix/core/fd_basic.c -o tests/out/fd_basic.exe
+            (cd tests/out && ./fd_basic.exe) && echo "posix fd_basic.exe: ok"
+          fi
+
+      - name: Package
+        run: |
+          d=andoc-${{ matrix.name }}
+          mkdir -p $d/lib
+          cp andoc${{ matrix.exe }} $d/
+          cp -r include $d/
+          for a in x86_64 aarch64; do
+            mkdir -p $d/lib/$a && cp lib/$a/libandoc_rt.a $d/lib/$a/
+          done
+          # Windows runtime: crt0.o, libandoc_rt.a (when built) and the .def import lists
+          mkdir -p $d/lib/x86_64-windows
+          for f in lib/x86_64-windows/*.def lib/x86_64-windows/libandoc_rt.a; do
+            if [ -f "$f" ]; then cp "$f" $d/lib/x86_64-windows/; fi
+          done
+          # POSIX runtime for --target=x86_64-windows-posix (when built)
+          if [ -f lib/x86_64-windows-posix/libandoc_posix.a ]; then
+            mkdir -p $d/lib/x86_64-windows-posix
+            cp lib/x86_64-windows-posix/libandoc_posix.a $d/lib/x86_64-windows-posix/
+          fi
+          cp LICENSE* README.md $d/ 2>/dev/null || true
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: andoc-${{ matrix.name }}
+          path: andoc-${{ matrix.name }}
+          retention-days: 30
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: smoke-${{ matrix.name }}
+          path: smoke
+          retention-days: 7
+
+  verify:
+    name: Same output on every host; output runs
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: art
+      - name: Install the aarch64 libc and qemu
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libc6-dev-arm64-cross qemu-user > /dev/null
+      - name: Compare every build with linux-x86_64
+        run: |
+          ref=art/smoke-linux-x86_64
+          fail=0
+          for s in art/smoke-*; do
+            [ "$s" = "$ref" ] && continue
+            if diff -r "$ref" "$s" > /dev/null; then
+              echo "same output: ${s#art/smoke-}"
+            else
+              echo "DIFFERENT output: ${s#art/smoke-}"; diff -r "$ref" "$s" || true; fail=1
+            fi
+          done
+          for p in art/andoc-*; do
+            [ "$p" = art/andoc-linux-x86_64 ] && continue
+            for a in x86_64 aarch64; do
+              if ! cmp -s art/andoc-linux-x86_64/lib/$a/libandoc_rt.a $p/lib/$a/libandoc_rt.a; then
+                echo "DIFFERENT runtime library: ${p#art/andoc-} $a"; fail=1
+              fi
+            done
+            if ! diff -r art/andoc-linux-x86_64/lib/x86_64-windows $p/lib/x86_64-windows > /dev/null; then
+              echo "DIFFERENT Windows runtime: ${p#art/andoc-}"; fail=1
+              diff -rq art/andoc-linux-x86_64/lib/x86_64-windows $p/lib/x86_64-windows || true
+              for lib in art/andoc-linux-x86_64 $p; do
+                echo "  members of $lib:"; ar t $lib/lib/x86_64-windows/libandoc_rt.a | tr '\n' ' '; echo
+              done
+              # Which members differ (extracted into scratch directories).
+              rm -rf xa xb && mkdir xa xb
+              (cd xa && ar x ../art/andoc-linux-x86_64/lib/x86_64-windows/libandoc_rt.a)
+              (cd xb && ar x ../$p/lib/x86_64-windows/libandoc_rt.a)
+              for o in xa/*.o; do cmp -s $o xb/${o#xa/} || echo "  member differs: ${o#xa/}"; done
+            fi
+            pa=art/andoc-linux-x86_64/lib/x86_64-windows-posix/libandoc_posix.a
+            pb=$p/lib/x86_64-windows-posix/libandoc_posix.a
+            if [ -f "$pa" ] || [ -f "$pb" ]; then
+              if ! cmp -s "$pa" "$pb"; then
+                echo "DIFFERENT POSIX runtime: ${p#art/andoc-}"; fail=1
+                rm -rf xa xb && mkdir xa xb
+                (cd xa && ar x "../$pa") ; (cd xb && ar x "../$pb")
+                for o in xa/*.o; do cmp -s $o xb/${o#xa/} || echo "  member differs: ${o#xa/}"; done
+              fi
+            fi
+          done
+          exit $fail
+      - name: Link and run the smoke test (x86_64 native, aarch64 under qemu)
+        run: |
+          A=art/andoc-linux-x86_64
+          chmod +x $A/andoc
+          s=art/smoke-linux-x86_64
+          $A/andoc --target=x86_64-linux-gnu $s/x86_64-linux-gnu/calc.o $s/x86_64-linux-gnu/main.o -o px
+          ./px && echo "x86_64 -O2: ok"
+          $A/andoc --target=x86_64-linux-gnu $s/x86_64-linux-gnu/calc0.o $s/x86_64-linux-gnu/main.o -o px0
+          ./px0 && echo "x86_64 -O0: ok"
+          $A/andoc --target=aarch64-linux-gnu $s/aarch64-linux-gnu/calc.o $s/aarch64-linux-gnu/main.o -o pa
+          qemu-aarch64 -L /usr/aarch64-linux-gnu ./pa && echo "aarch64 -O2: ok"
+          $A/andoc --target=aarch64-linux-gnu $s/aarch64-linux-gnu/calc0.o $s/aarch64-linux-gnu/main.o -o pa0
+          qemu-aarch64 -L /usr/aarch64-linux-gnu ./pa0 && echo "aarch64 -O0: ok"
+
+  release:
+    name: Attach archives to the release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: verify
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: art
+          pattern: andoc-*
+      - name: Archive and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd art
+          for d in andoc-*; do
+            case $d in
+              *windows*) (cd $d && zip -qr ../$d-${GITHUB_REF_NAME}.zip .) ;;
+              *) chmod +x $d/andoc && tar -czf $d-${GITHUB_REF_NAME}.tar.gz $d ;;
+            esac
+          done
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --generate-notes \
+            ./*.zip ./*.tar.gz

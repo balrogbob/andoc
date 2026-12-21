@@ -18,9 +18,15 @@ on the device with AndoC.
 | Android arm64 | `aarch64-linux-android24` (API 24+) | AAPCS64 |
 | Android x86_64 | `x86_64-linux-android24` (API 24+) | System V |
 | Linux x86_64 (host) | default when running on x86_64 Linux | System V |
+| Windows x86_64 | `x86_64-windows` (also `x86_64-w64-mingw32`) | Microsoft x64, LLP64 |
 
 AndoC builds 64-bit code only. It produces executables, shared objects (`-shared`,
-position-independent code) and relocatable objects.
+position-independent code) and relocatable objects. For Windows it writes PE
+`.exe` and `.dll` files with its own linker and links against the C runtime
+that ships with Windows 10 and 11 (`ucrtbase.dll`); no Windows SDK, import
+libraries or other toolchain are needed, and it cross-compiles from any host.
+A `x86_64-windows-posix` flavour (LP64, with a POSIX compatibility DLL) is in
+progress.
 
 **Language**
 
@@ -28,11 +34,15 @@ position-independent code) and relocatable objects.
   without a message, `<stdbit.h>` and `<stdckdint.h>`.
 - Common GNU extensions: `__attribute__`, statement expressions, `__builtin_*`
   (including the overflow builtins), `__int128`, and `asm` labels in declarations.
-- `_Atomic`, `_Thread_local` (emulated TLS on Android) and `_Generic`.
+- `_Atomic`, `_Thread_local` (emulated TLS on Android and Windows) and `_Generic`.
 - `long double`:
   - x87 80-bit on x86_64 Linux;
   - IEEE binary128 on arm64 and on Android, using soft-float routines in
-    `runtime/`.
+    `runtime/`;
+  - the same as `double` on Windows, as with Microsoft's compiler.
+- On Windows: `__declspec` (`dllimport`, `dllexport`, `align`, `thread`,
+  `selectany`, ...), `__stdcall`/`__cdecl` and friends, `__int64`, UTF-16
+  `wchar_t`, and `#pragma pack`/`comment`.
 - SSE2 / NEON intrinsics headers (`emmintrin.h`, `arm_neon.h`, ...) cover the
   subset that common packages use.
 
@@ -79,6 +89,31 @@ make test       # unit tests and the C test suite
 AndoC can compile itself. A copy built by AndoC at -O2 passes the same test suite.
 Building a second time with that copy produces byte-identical object files.
 
+### Prebuilt compilers for Linux, macOS and Windows
+
+The **Build compiler** workflow (`.github/workflows/build.yml`) builds AndoC for
+six hosts: Linux, macOS and Windows, each on x86_64 and arm64. On Windows it
+builds with mingw-w64 through MSYS2. To run it, open the Actions tab, choose
+**Build compiler**, then **Run workflow**. Each build is uploaded as an
+artifact named `andoc-<os>-<arch>`, containing:
+
+- the `andoc` executable;
+- `include/`;
+- the runtime libraries in `lib/`.
+
+Keep these together: AndoC finds `include/` and `lib/` next to its executable.
+
+Each build is smoke-tested on its own runner. A final job then checks on Linux
+that all six builds produce byte-identical objects, and that those objects link
+and run. Pushing a tag `v*` also attaches `.tar.gz` and `.zip` archives to a
+GitHub release.
+
+AndoC cross-compiles on every host: it always produces Linux or Android ELF
+code. Linking against a C library still needs that target's sysroot.
+- For Android, that is the NDK's sysroot. Pass it with `--sysroot`, or place it
+  in `sysroot/<arch>-linux-android` next to the executable.
+- `-c`, `-E`, and links with `-nostdlib`, need no sysroot.
+
 ## Usage
 
 On x86_64 Linux it works as a drop-in `cc`:
@@ -102,6 +137,21 @@ tools/android-resources.sh "$ANDROID_NDK_ROOT" aarch64 24 out/res-arm64
 ANDOC_RESOURCE_DIR=out/res-arm64 ./andoc --target=aarch64-linux-android24 \
     -O2 -fPIC -shared -o mod.so mod.c
 ```
+
+To build for Windows, from any host:
+
+```sh
+./andoc --target=x86_64-windows -O2 -o hello hello.c        # hello.exe
+./andoc --target=x86_64-windows -mwindows -o app app.c -luser32 -lgdi32
+./andoc --target=x86_64-windows -shared -o mylib mylib.c    # mylib.dll + exports
+```
+
+The C library headers and a Win32 subset (`windows.h`: kernel32, user32,
+gdi32) are AndoC's own, in `include/windows/`. `-lfoo` links against any
+of the DLL export lists in `runtime/windows/lib/` (56 system DLLs).
+Every function gets Windows x64 unwind information (`.pdata`/`.xdata`), so
+debuggers, crash dumps, `RtlVirtualUnwind`, SEH and C++ exceptions (for
+example from mingw-w64 g++ code calling AndoC code) walk through AndoC frames.
 
 Run `andoc --help` for the main options. `-v`, `-dumpmachine` and
 `-print-search-dirs` show what the driver resolved.
@@ -142,9 +192,33 @@ The `ANDOC_IR_*` switches are for bisecting optimizer problems.
 | `bash tests/fuzz/run.sh N SEED` | Differential fuzzing against GCC. |
 | `tests/pypi/run.sh` | Real PyPI packages. |
 | `tests/android/` | Android cross builds, run under an emulator when one is available. |
+| `tests/bx/run.sh` | BX, the built-in X server, under Wine against Xvfb. |
 
 ## Documentation
 
 - `docs/DESIGN.md`: the architecture, from the front end and the IR pipeline
   to the emitters and the linker.
 - `docs/components/`: specifications for each component.
+- `docs/POSIX.md`: the POSIX layer (`--target=x86_64-windows-posix`).
+- `docs/BX.md`: BX, the X11 server built into the POSIX layer, which shows X
+  programs' windows as Win32 windows.
+
+## License
+
+AndoC is source-available under the AndoC License, version 1.0 (see
+[LICENSE](LICENSE)). Copyright (c) 2026 Joshua Richards.
+
+- Using AndoC is free, for any purpose, personal or commercial.
+- Software you compile with AndoC can be distributed on any terms. Its
+  documentation or license file must say "Compiled with AndoC".
+- Software compiled through Andopy or Truvoxel, or a derivative of either,
+  is exempt from the credit requirement (for example, wheels Andopy builds).
+- The runtime library and headers that end up in your program are covered
+  by the same credit condition and add no other terms.
+- Unmodified AndoC binaries can be redistributed freely, with LICENSE.
+- You may modify AndoC for personal or internal use, but may not distribute
+  modifications. To distribute a change, open a pull request.
+- A royalty-free license that removes the credit requirement is available
+  for USD $5. Payment details are to be announced. One license covers one
+  person or company, including its employees, for all the software it
+  publishes itself, with no limit on the number of products.

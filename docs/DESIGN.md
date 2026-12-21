@@ -243,6 +243,8 @@ one per IV step, see below):
    propagation, folding, algebraic simplification, redundant-extension
    removal, constant-branch folding, compare-and-branch fusion, and indexed
    address formation.
+3b. At level 2 and up: jump threading over known constants (`jump_thread`,
+   below), just before the CFG is simplified.
 4. Simplify the CFG: jump threading through jump-only blocks (bounded hops),
    and merging a block into its only predecessor.
 5. Dead code elimination by global liveness.
@@ -338,6 +340,30 @@ point (nothing is folded if it does not converge). A vreg with a constant
 definition, or a copy of one, never gets a bit from a dereference, so a
 literal-address base cannot prove anything. Skipped for very large functions
 (blocks x vregs bitsets over 64 MB).
+
+#### Jump threading over known constants (`jump_thread`)
+
+Target: the slot lookup `f = p->nb ? p->nb->add : NULL; if (f) ...`. The NULL
+arm assigns the constant 0 and joins a block J that only branches on `f`, so
+the hot path pays a `jmp` and the join. A block J qualifies when it ends in
+`br v` or an integer `cbr`, has at most 4 other instructions, and all of them
+are side-effect-free definitions (no stores, calls, volatile loads) and J has at
+least two predecessors. For each predecessor P that ends in `jmp J`, the
+pass scans P forward, tracking vregs whose value is a constant (`const`, `mov`
+of a constant or immediate; every other definition forgets the vreg), then
+applies J's instructions to that state the same way and evaluates J's branch. If
+it is decided, P gets copies of J's instructions and jumps to the chosen
+successor S instead. Soundness on this non-SSA IR: the scan gives the value at
+the end of P (the last definition wins), J's own redefinitions are honoured
+because J's instructions are stepped before the branch is evaluated, and the
+copies run in exactly the state on entry to J from P, so everything J defines
+is still defined on that path (dead copies are removed by DCE). Not done when
+J == P or S == J. If J dominates one of its own predecessors (a loop header),
+it is threaded only when every predecessor is, so J disappears and the loop
+does not gain a second entry (irreducible flow). The next `simplify_cfg` merges
+J into its only remaining predecessor, so the hot path falls through. Branch
+hints stay on J's `cbr`, which is not copied; P keeps its own terminator
+shape. `ANDOC_IR_JT=0` turns the pass off.
 
 #### Redundant loads and store-to-load forwarding (`mem_opt`)
 
@@ -466,15 +492,46 @@ Called by each emitter. Steps:
    call, a value referenced both inside and outside the loop is renamed inside
    it, with copies at the loop's entry and exit (at most 256 per loop). Vregs
    tied to aggregate call results and V128 values are left alone.
-3. **Liveness and ranges.** Bitset liveness, then per vreg a sorted list of
+3. **Copy sinking** (`sink_copies`). A copy `d = mov s` before a two-way
+   branch whose result is live into only one successor moves to the start of
+   that successor when the successor has no other predecessor (the copy of a
+   call result into a variable that only the error path reads, say). The
+   other path no longer runs it, and s and d stop overlapping.
+4. **Rotation sinking** (`sink_rotations`). In `T = mov V; ...; V = mov N`
+   (Cython's `tmp = t; t = r; Py_DECREF(tmp)`), V's old and new values are
+   live together while T is used, so the three need three registers and two
+   copies. The copy `V = mov N` moves past the uses of T: through a region of
+   blocks entered only from its block or the region, that do not read V or
+   write V or N, and into which T is live. It goes to the first join (the only
+   exit where V is live, all of whose predecessors are in the region), or
+   else onto every exit edge where V is live: before the terminator of a block
+   whose successors all leave the region, at the start of a successor with no
+   other predecessor, or in a new block that splits the edge, placed right
+   after its source. Self-loops and back edges into the copy's block are exit
+   edges like the others. All rotations of a function are done in one pass,
+   with the live-in sets of V and N recomputed after each. The soundness
+   argument (multiple definitions per vreg included) is in the comment above
+   `sink_rotations`. Copy coalescing then gives T and V one register.
+5. **Liveness and ranges.** Bitset liveness, then per vreg a sorted list of
    inclusive position ranges. Instruction `k` reads at `2k` and writes at
    `2k+1`, so an operand whose range ends at `2k` may share a register with the
    result of the same instruction. Holes between ranges are free for other
    vregs.
-4. **Calls.** A vreg that is live across a call may only take a callee-saved
+6. **Calls.** A vreg that is live across a call may only take a callee-saved
    register or a spill slot. A V128 that crosses a call is spilled up front,
    because no vector register survives a call in either ABI.
-5. **Linear scan** over vregs by first position, with separate integer and fp
+7. **Copy coalescing.** `d = mov s` whose ranges are disjoint are merged into
+   one interval before the scan, so the copy becomes a same-register move
+   that the emitters elide. Copies are taken hottest first. `split_loops`'
+   copies (`IrInst.split_copy`), vregs tied to aggregate calls, truncation
+   aliasing, V128 and rematerializable vregs are left alone. A merge is
+   skipped when the two values' hottest references differ tenfold in block
+   weight and the merged weight would fall below half the heavier one's (a
+   hot value would be dragged into a cold one's long range). After the scan
+   a merged interval that was spilled is taken apart: each member, with its
+   own ranges, takes a free register if one is left (heaviest first) and is
+   spilled on its own otherwise.
+8. **Linear scan** over vregs by first position, with separate integer and fp
    pools. Preferences (hints): `dst = mov src` and two-operand-like ops prefer
    the source's register. Among the free registers, caller-saved ones are
    chosen first for vregs that do not cross a call. If none is free, the vreg
@@ -488,7 +545,7 @@ Called by each emitter. Steps:
    undefined and the emitters' truncation is a (same-register elided) move,
    so no consumer can tell. If s is later evicted, each vreg sharing its
    register is placed again (a free register, else a spill slot).
-6. **Rematerialization** (`compute_remat`). A vreg with one definition, an
+9. **Rematerialization** (`compute_remat`). A vreg with one definition, an
    `IR_CONST` or an `IR_ADDR` of a symbol or frame slot (no index, no vreg
    base), whose every use the target accepts (`IrTarget.remat_def` and
    `remat_use`) is *rematerializable*. When it ends up without a register its
@@ -499,7 +556,7 @@ Called by each emitter. Steps:
    other vreg (it is the first to lose a register), and `split_loops` does not
    copy it around a loop. The values the loop-invariant code motion hoists
    (symbol addresses, constants) are typical.
-7. **Spill weights.** `num / len`, where `num` sums `10^min(loop_depth, 4)` over
+10. **Spill weights.** `num / len`, where `num` sums `10^min(loop_depth, 4)` over
    the vreg's references and `len` is the number of positions it is live.
    Spill slots (never given to a rematerialized vreg) are first-fit and shared by vregs with disjoint ranges; V128 gets
    a 16-byte slot.
@@ -624,6 +681,97 @@ is out of range.
   registers, composites <= 16 bytes in general registers, larger ones by
   reference, returns > 16 bytes through `x8`). Both backends implement it.
 
+### Windows x64 (Microsoft calling convention, `target.ms_abi`)
+
+Both x86_64 back ends switch to the Microsoft x64 convention on Windows
+targets; everything is behind `target.ms_abi`, so Linux and Android code is
+unchanged.
+
+* Every argument takes one 8-byte slot by position: slots 0-3 travel in
+  `rcx rdx r8 r9`, or `xmm0`-`xmm3` for floating values (an integer in slot 2
+  uses `r8` even after two doubles); the rest go on the stack above the
+  32-byte home area, which the caller always reserves. A variadic or
+  unprototyped callee gets floating register arguments in both registers.
+* Aggregates of 1, 2, 4 or 8 bytes are passed and returned as an integer of
+  that size (in an integer register even when they hold floats). Every other
+  aggregate, and `__int128`, is passed as a pointer to a 16-byte aligned copy
+  the caller makes in its outgoing area. Other aggregate results use a hidden
+  pointer in slot 0 (`rcx`), returned in `rax`; `__int128` results come back
+  in `xmm0` (as mingw gcc and libgcc's `__divti3` etc. do).
+* Callee-saved: `rbx rbp rdi rsi r12-r15`, `xmm6`-`xmm15` (all 128 bits). The
+  direct backend pushes `rdi`/`rsi` (its scratch registers) in every frame.
+  The IR emitter pushes the integer ones it uses and saves the xmm ones with
+  `movups` in its frame; its fp pool is `xmm4` and `xmm6`-`xmm15` (a leaf
+  also gets `xmm2`, `xmm3`), and its fp scratch is `xmm5` instead of `xmm15`.
+* `va_list` is a `char *` walking the slots. A variadic definition (direct
+  backend) spills `rcx rdx r8 r9` to the home area; `va_arg` reads 8 bytes,
+  through the pointer for by-pointer types.
+* No red zone; no GOT (all symbol addresses are `rip`-relative, `R_X86_64_PC32`,
+  and calls `R_X86_64_PLT32`). Frames of 4096 bytes or more touch each page
+  from the top in order (the direct backend patches the prologue's `sub` into
+  a jump to a probe loop at the end of the function; the IR emitter loops in
+  the prologue; both probe below rsp without moving it, see unwind
+  information below), and `alloca`/VLAs probe each page as they grow.
+* Unwind information. Every function that pushes, allocates stack or sets a
+  frame pointer gets an UNWIND_INFO (version 1, no handler, not chained) in
+  `.xdata` and a RUNTIME_FUNCTION in `.pdata`; a true leaf (no rsp change, no
+  nonvolatile register touched) gets none. Each back end records its prologue
+  operations as it emits them (`win_unwind_op`, offset just past each
+  instruction) and `win_unwind_emit` (codegen_common.c) encodes them in
+  reverse order, choosing the SMALL/LARGE and FAR forms. The prologue holds
+  only the described instructions, except stores that move neither rsp nor
+  a nonvolatile register (home-slot spills before the pushes, the page probe,
+  the probe jump), and its size stays under 255 bytes. Prologue shapes:
+  * Direct backend: home-slot spills from rsp; `push rdi; push rsi; push rbp`
+    (PUSH_NONVOL x3); `mov rbp, rsp` (SET_FPREG, frame register rbp, offset
+    0); a 5-byte nop; `sub rsp, N` (ALLOC). So rbp points at the saved rbp,
+    the return address is at rbp+24 and parameter slot s at rbp+32+8s
+    (`MS_PARAM_BASE`). The frame offset is 0 so that the establisher frame
+    Windows computes equals `__builtin_frame_address(0)`, which msvcrt's
+    `_setjmp(buf, frame)` stores and its `longjmp` unwinds to. A frame of 4
+    KiB or more patches the nop into a jump to a stub after the function
+    that touches each page below rsp through r11 (rsp unchanged) and jumps
+    back to the single `sub`. Epilogue: `lea rsp, [rbp+0]; pop rbp; pop rsi;
+    pop rdi; ret` (`leave` is not a form the unwinder recognises).
+  * IR emitter: the pushes of the used callee-saved registers (PUSH_NONVOL),
+    for 4 KiB or more a probe loop through r11/rax below rsp, `sub rsp, N`
+    (ALLOC), then `movups [rsp+off], xmmN` for xmm6-xmm15 (SAVE_XMM128, offset
+    from the final rsp). No frame register (it compiles no alloca or VLA).
+    Epilogue: the `movups` restores, `add rsp, N`, the pops in reverse, `ret`.
+  Neither back end emits tail calls, so every epilogue ends in `ret`; body
+  code that adjusts rsp (`sub/add rsp` around calls in the direct backend,
+  VLA growth) runs only with the frame pointer set, and is never followed by
+  pops and `ret`.
+* Image-relative relocations. RUNTIME_FUNCTION fields and the RVA fields of
+  UNWIND_INFO are image-relative, which ELF cannot express. The convention:
+  an `R_X86_64_32` relocation inside a section named `.pdata` or `.xdata`
+  means IMAGE_REL_AMD64_ADDR32NB, S + A - ImageBase, with no base
+  relocation. The compiler makes them against section symbols (never the
+  function's own symbol, which a weak or interposed definition could
+  redirect). `tests/win/elf2coff.py` converts them to ADDR32NB for mingw's
+  linker. One `.pdata`/`.xdata` pair per object: the linker does no section
+  garbage collection, and a `.pdata` entry whose function's section was
+  discarded (a COMDAT copy) gets begin = end = 0 and is dropped.
+* PE linker: `.xdata` goes into `.rdata`; `.pdata` sections are merged into
+  their own `.pdata` output section (4-byte aligned) after `.rdata`, the
+  entries sorted by begin RVA and checked for overlaps, and the exception
+  directory (data directory 3) points at them.
+* `long double` has the format of double (`long_double_is_double`): both back
+  ends treat it exactly as `double` (`fpk()` maps the kind), so the IR builds
+  functions that use it. `long` is 4 bytes; the back ends take integer widths
+  from `ty->size`.
+* Tests: `tests/win/abi_check.sh` (andoc against mingw gcc in both directions
+  at `-O0` and `-O2`, under Wine), `tests/win/c_tests.sh` (`tests/c` for
+  Windows) and `tests/win/unwind_check.sh` (stack walks with
+  `RtlVirtualUnwind`/`RtlCaptureStackBackTrace`, msvcrt `_setjmp`/`longjmp`
+  through andoc frames, C++ exceptions from mingw g++ through andoc frames
+  with every callee-saved register checked, and `check_unwind.py`, which
+  compares objdump's decoding of every function's unwind codes with its
+  prologue and epilogue instructions). `FUZZ_UNWIND=1 tests/win/fuzz.sh`
+  also walks the stack of every fuzz program from random instructions. Until the PE linker exists they convert andoc's ELF objects with
+  `tests/win/elf2coff.py` and link with mingw gcc (`objcopy -O pe-x86-64`
+  mistranslates `R_X86_64_PC32`).
+
 ## Android specifics
 
 * Shared objects must not have text relocations; must have `DT_HASH` or
@@ -645,6 +793,9 @@ is out of range.
   `ANDOC_IR_MEMFWD=0` disables redundant-load elimination and store forwarding;
   `ANDOC_IR_GVN=0` disables value numbering and redundant-branch folding;
   `ANDOC_IR_AGGR=0` keeps structs and unions by value on the direct backend.
+  In the register allocator, `ANDOC_RA_SINK=0`, `ANDOC_RA_ROT=0` and
+  `ANDOC_RA_COAL=0` disable copy sinking, rotation sinking and copy
+  coalescing.
   `ANDOC_IR_TEST_NO_RA` skips the allocator and uses the locations already in
   the IR; it is a test hook for the unit tests, not for normal use.
 * **See the IR.** `-fdump-ir` writes to stderr:
@@ -666,6 +817,22 @@ is out of range.
     cbr.slt.i64 %18, %19 -> b2, b3
   ```
 
+* **See the register allocation.** `ANDOC_RA_DUMP=<function>` prints, for
+  the function with that name, the IR after allocation with each vreg's
+  location (`%3{r14}`: register number 14 of the target; `{s2}`: spill slot
+  2; `{=}`: recomputed at its uses), then the first position of each
+  block, then one line per allocated interval:
+
+  ```
+  ; %2: r3 X hint %-1 w 72/30 start 12 : [12,14] [15,17] [18,25] ...
+  ```
+
+  `r3` or `SPILL-1` (no register), `X` when it crosses a call, the vreg it
+  prefers (`hint`), its spill weight as `num/len`, its first position and its
+  ranges (at most 12 shown; positions as in the file comment of
+  `src/ir_regalloc.c`). A vreg merged into another by copy coalescing has no
+  line of its own; its representative's line covers both. The dump goes to
+  stderr.
 * **Verifier failures** are compiler bugs. The message names the function and
   the stage (`after ir_build`, `after ir_inline`, `after ir_optimize`, ...), so
   bisecting by level or by pass usually finds the first pass that broke it.

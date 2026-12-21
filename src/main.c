@@ -8,7 +8,18 @@
 #include "andoc.h"
 #include <fcntl.h>
 #include <limits.h>
+#ifdef _WIN32
+#include <process.h>
+// From kernel32 (declared here rather than through <windows.h>, whose macros
+// would collide with the compiler's own names).
+__declspec(dllimport) unsigned long __stdcall GetModuleFileNameA(void *module, char *buf,
+                                                                 unsigned long size);
+#else
 #include <sys/wait.h>
+#endif
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#endif
 
 #ifndef PATH_MAX
 #define PATH_MAX 4096
@@ -91,13 +102,24 @@ static noreturn void drv_error(char *fmt, ...) {
 // Small path and string helpers
 //
 
-static char *basename_of(char *p) {
+// The last path separator in p ('/', and on Windows also '\\'), or NULL.
+static char *last_sep(char *p) {
   char *s = strrchr(p, '/');
+#ifdef _WIN32
+  char *b = strrchr(p, '\\');
+  if (b && (!s || b > s))
+    s = b;
+#endif
+  return s;
+}
+
+static char *basename_of(char *p) {
+  char *s = last_sep(p);
   return s ? s + 1 : p;
 }
 
 static char *dirname_of(char *p) {
-  char *s = strrchr(p, '/');
+  char *s = last_sep(p);
   if (!s)
     return ".";
   if (s == p)
@@ -127,8 +149,17 @@ static char *arch_name(void) {
   return target.arch == ARCH_ARM64 ? "aarch64" : "x86_64";
 }
 
+// Directory below lib/ that holds the runtime for the target.
+static char *rt_subdir(void) {
+  if (target.os == OS_WINDOWS)
+    return target.posix ? "x86_64-windows-posix" : "x86_64-windows";
+  return arch_name();
+}
+
 // "aarch64-linux-android" / "x86_64-linux-gnu" (no API level).
 static char *arch_triple(void) {
+  if (target.os == OS_WINDOWS)
+    return target.triple;
   return format("%s-linux-%s", arch_name(), target.os == OS_ANDROID ? "android" : "gnu");
 }
 
@@ -165,16 +196,36 @@ static void add_macro_op(MacroOpKind kind, char *name, char *value) {
 // Target, resource directory and sysroot
 //
 
+// The running executable's path (resolved), or false if the host cannot say.
+static bool self_exe_path(char *exe, size_t size) {
+#if defined(_WIN32)
+  unsigned long n = GetModuleFileNameA(NULL, exe, (unsigned long)size);
+  return n > 0 && n < size;
+#elif defined(__APPLE__)
+  char raw[PATH_MAX];
+  uint32_t n = sizeof(raw);
+  if (_NSGetExecutablePath(raw, &n) != 0)
+    return false;
+  char *r = realpath(raw, NULL);
+  snprintf(exe, size, "%s", r ? r : raw);
+  free(r);
+  return true;
+#else
+  ssize_t n = readlink("/proc/self/exe", exe, size - 1);
+  if (n <= 0)
+    return false;
+  exe[n] = '\0';
+  return true;
+#endif
+}
+
 static char *find_resource_dir(void) {
   char *env = getenv("ANDOC_RESOURCE_DIR");
   if (env && *env)
     return env;
 
   char exe[PATH_MAX];
-  ssize_t n = readlink("/proc/self/exe", exe, sizeof(exe) - 1);
-  if (n > 0)
-    exe[n] = '\0';
-  else
+  if (!self_exe_path(exe, sizeof(exe)))
     snprintf(exe, sizeof(exe), "%s", prog_path);
 
   char *dir = dirname_of(exe);
@@ -206,7 +257,9 @@ static void resolve_sysroot(void) {
   Target host;
   target_set_host_default(&host);
   char *env = getenv("ANDOC_SYSROOT");
-  if (sysroot_opt)
+  if (target.os == OS_WINDOWS)
+    sysroot = NULL;
+  else if (sysroot_opt)
     sysroot = sysroot_opt;
   else if (env && *env)
     sysroot = env;
@@ -269,6 +322,9 @@ static void setup_include_paths(void) {
     strarray_push(&system_include_paths, opt_isystem.data[i]);
   if (!opt_nostdinc) {
     strarray_push(&system_include_paths, path_join(andoc_resource_dir, "include"));
+    if (target.os == OS_WINDOWS)
+      strarray_push(&system_include_paths,
+                    path_join(andoc_resource_dir, target.posix ? "include/posix" : "include/windows"));
     sysroot_include_dirs(&system_include_paths);
   }
   for (int i = 0; i < opt_idirafter.len; i++)
@@ -354,6 +410,17 @@ static char *next_value(StringArray *args, int *i) {
 
 static char *ld_value(StringArray *args, int *i) {
   return next_value(args, i);
+}
+
+// --subsystem windows|console[:MAJOR.MINOR]
+static void ld_subsystem(LinkOptions *lo, char *v) {
+  size_t n = strcspn(v, ":");
+  if (n == 7 && !strncmp(v, "windows", 7))
+    lo->subsystem = 2;
+  else if (n == 7 && !strncmp(v, "console", 7))
+    lo->subsystem = 3;
+  else
+    drv_error("unsupported subsystem '%s' (use windows or console)", v);
 }
 
 // Parse linker options into `lo`. `lenient` (the cc driver's -Wl, and
@@ -460,6 +527,59 @@ static void ld_parse(LinkOptions *lo, StringArray *args, bool lenient) {
       drv_error("--whole-archive is not supported yet");
     } else if (!strcmp(a, "-r") || !strcmp(a, "--relocatable")) {
       drv_error("relocatable output (-r) is not supported");
+    } else if (!strcmp(a, "--subsystem")) {
+      ld_subsystem(lo, ld_value(args, &i));
+    } else if (startswith(a, "--subsystem=")) {
+      ld_subsystem(lo, a + 12);
+    } else if (!strcmp(a, "--export-all-symbols") || !strcmp(a, "--export-all")) {
+      lo->export_all = true;
+    } else if (!strcmp(a, "--no-export-all-symbols")) {
+      lo->export_all = false;
+    } else if (!strcmp(a, "--out-implib") || !strcmp(a, "--output-def")) {
+      lo->out_def = ld_value(args, &i);
+    } else if (startswith(a, "--out-implib=") || startswith(a, "--output-def=")) {
+      lo->out_def = strchr(a, '=') + 1;
+    } else if (!strcmp(a, "--image-base")) {
+      lo->image_base = strtoull(ld_value(args, &i), NULL, 0);
+    } else if (startswith(a, "--image-base=")) {
+      lo->image_base = strtoull(a + 13, NULL, 0);
+    } else if (!strcmp(a, "--stack") || !strcmp(a, "--heap") || startswith(a, "--stack=") ||
+               startswith(a, "--heap=")) {
+      bool stack = a[2] == 's';
+      char *v = strchr(a, '=') ? strchr(a, '=') + 1 : ld_value(args, &i);
+      uint64_t reserve = strtoull(v, NULL, 0), commit = 0;
+      char *comma = strchr(v, ',');
+      if (comma)
+        commit = strtoull(comma + 1, NULL, 0);
+      else if (i + 1 < args->len && isdigit((unsigned char)args->data[i + 1][0]) &&
+               !file_exists(args->data[i + 1]))
+        commit = strtoull(args->data[++i], NULL, 0);  // from -Wl,--stack,RESERVE,COMMIT
+      if (stack) {
+        lo->stack_reserve = reserve;
+        lo->stack_commit = commit;
+      } else {
+        lo->heap_reserve = reserve;
+        lo->heap_commit = commit;
+      }
+    } else if (!strcmp(a, "--disable-dynamicbase")) {
+      lo->no_dynamic_base = true;
+    } else if (!strcmp(a, "--dynamicbase") || !strcmp(a, "--enable-auto-import") ||
+               !strcmp(a, "--disable-auto-import") || !strcmp(a, "--large-address-aware") ||
+               !strcmp(a, "--high-entropy-va") || !strcmp(a, "--nxcompat") ||
+               !strcmp(a, "--enable-auto-image-base") || !strcmp(a, "--no-seh") ||
+               !strcmp(a, "--tsaware") || !strcmp(a, "--enable-stdcall-fixup") ||
+               !strcmp(a, "--disable-stdcall-fixup") || !strcmp(a, "--kill-at") ||
+               !strcmp(a, "--enable-runtime-pseudo-reloc") ||
+               !strcmp(a, "--disable-runtime-pseudo-reloc") ||
+               !strcmp(a, "--disable-high-entropy-va") || !strcmp(a, "--disable-nxcompat") ||
+               !strcmp(a, "--disable-no-seh") || startswith(a, "--major-") ||
+               startswith(a, "--minor-") || startswith(a, "--file-alignment") ||
+               startswith(a, "--section-alignment")) {
+      // Windows linker options with no effect here
+      if ((startswith(a, "--major-") || startswith(a, "--minor-") ||
+           startswith(a, "--file-alignment") || startswith(a, "--section-alignment")) &&
+          !strchr(a, '='))
+        ld_value(args, &i);
     } else if (!strcmp(a, "-v") || !strcmp(a, "--version")) {
       printf("andoc ld (AndoC) %s\n", ANDOC_VERSION);
       exit(0);
@@ -503,6 +623,89 @@ static void check_static(LinkOptions *lo) {
     drv_error("static linking is not supported");
 }
 
+// "foo" becomes "foo.exe" / "foo.dll" when it has no extension, as with
+// mingw gcc; "foo.bar" is kept.
+static char *windows_output_name(char *out, bool dll) {
+  char *slash = strrchr(out, '/');
+  if (strchr(slash ? slash + 1 : out, '.'))
+    return out;
+  return format("%s%s", out, dll ? ".dll" : ".exe");
+}
+
+// The cc driver's link for the Windows targets: no sysroot; the runtime
+// archive and the import lists of the system DLLs come from lib/x86_64-windows/.
+static int link_cc_windows(LinkOptions *lo, StringArray *resolved) {
+  (void)resolved;
+  bool std_start = !opt_nostdlib && !opt_nostartfiles;
+  bool std_libs = !opt_nostdlib;
+  lo->output = windows_output_name(opt_output ? opt_output : (lo->shared ? "a.dll" : "a.exe"),
+                                   lo->shared);
+  char *rt_dir = path_join(andoc_resource_dir, format("lib/%s", rt_subdir()));
+  // The import lists (.def) live in lib/x86_64-windows for both flavours.
+  char *def_dir = path_join(andoc_resource_dir, "lib/x86_64-windows");
+  if (std_libs) {
+    strarray_push(&lo->lib_paths, rt_dir);
+    if (target.posix)
+      strarray_push(&lo->lib_paths, def_dir);
+  }
+  StringArray inputs = {0};
+  lo->no_startfiles = !std_start;
+  for (int i = 0; i < lo->inputs.len; i++) {
+    char *in = lo->inputs.data[i];
+    // The POSIX layer is one library: libpthread, libm, libdl, librt and
+    // libc are all in libandoc_posix.a.
+    if (target.posix && (!strcmp(in, "-lpthread") || !strcmp(in, "-lm") || !strcmp(in, "-ldl") ||
+                         !strcmp(in, "-lrt") || !strcmp(in, "-lc")))
+      continue;
+    strarray_push(&inputs, in);
+  }
+  if (std_libs && target.posix) {
+    // libandoc_posix.a holds the C library, the POSIX calls and the startup
+    // (mainCRTStartup); its own _setjmp/longjmp members come from
+    // runtime/windows/setjmp.c. Then the system DLLs it imports from.
+    char *rt = path_join(rt_dir, "libandoc_posix.a");
+    if (!file_exists(rt))
+      drv_error("the POSIX runtime is missing (%s); run 'make rt'", rt);
+    strarray_push(&inputs, rt);
+    if (!opt_nodefaultlibs) {
+      strarray_push(&inputs, "-lucrtbase");
+      strarray_push(&inputs, "-lkernel32");
+      strarray_push(&inputs, "-ladvapi32");
+      if (file_exists(path_join(def_dir, "user32.def")))
+        strarray_push(&inputs, "-luser32");
+      // gdi32 for BX, the built-in X server (bx_host.c, linked into
+      // programs that use sockets); only the names referenced are imported
+      if (file_exists(path_join(def_dir, "gdi32.def")))
+        strarray_push(&inputs, "-lgdi32");
+      // sockets and name resolution of the POSIX layer (net_*.c); only the
+      // names it references are imported
+      if (file_exists(path_join(def_dir, "ws2_32.def")))
+        strarray_push(&inputs, "-lws2_32");
+      if (file_exists(path_join(def_dir, "iphlpapi.def")))
+        strarray_push(&inputs, "-liphlpapi");
+    }
+  } else if (std_libs) {
+    // The runtime archive holds the startup functions as separate members;
+    // the linker pulls the one the entry point needs. andoc_setjmp.def comes
+    // before ucrtbase.def so _setjmp/longjmp bind to msvcrt.dll.
+    char *rt = path_join(rt_dir, "libandoc_rt.a");
+    if (file_exists(rt))
+      strarray_push(&inputs, rt);
+    if (!opt_nodefaultlibs) {
+      strarray_push(&inputs, "-landoc_setjmp");
+      strarray_push(&inputs, "-lucrtbase");
+      strarray_push(&inputs, "-lkernel32");
+      // user32 and gdi32 as mingw does; only referenced names are imported
+      if (file_exists(path_join(rt_dir, "user32.def")))
+        strarray_push(&inputs, "-luser32");
+      if (file_exists(path_join(rt_dir, "gdi32.def")))
+        strarray_push(&inputs, "-lgdi32");
+    }
+  }
+  lo->inputs = inputs;
+  return link_main(lo);
+}
+
 // Link with the cc driver's defaults (crt files, default libraries).
 static int link_cc(StringArray *resolved) {
   LinkOptions lo;
@@ -510,6 +713,8 @@ static int link_cc(StringArray *resolved) {
   lo.output = opt_output ? opt_output : "a.out";
   lo.page_size = 0x10000;
   ld_parse(&lo, resolved, true);
+  if (target.os == OS_WINDOWS)
+    return link_cc_windows(&lo, resolved);   // -static/-pie are no-ops there
   check_static(&lo);
   lo.allow_undefined = lo.shared;
 
@@ -524,7 +729,7 @@ static int link_cc(StringArray *resolved) {
     for (int i = 0; i < sysdirs.len; i++)
       strarray_push(&lo.lib_paths, sysdirs.data[i]);
 
-  char *rt_dir = path_join(andoc_resource_dir, format("lib/%s", arch_name()));
+  char *rt_dir = path_join(andoc_resource_dir, format("lib/%s", rt_subdir()));
   StringArray inputs = {0};
 
   if (std_start) {
@@ -600,12 +805,26 @@ static void cleanup_temps(void) {
 }
 
 static char *make_temp_dir(char *output) {
+#ifdef _WIN32
+  char *base = getenv("TEMP");
+  if (!base || !*base)
+    base = getenv("TMP");
+  if (!base || !*base || access(base, 2) != 0)
+    base = dirname_of(output ? output : "a.out");
+  char *dir = NULL;
+  for (int tries = 0; tries < 100 && !dir; tries++) {
+    char *t = format("%s/andoc-%d-%d-XXXXXX", base, (int)getpid(), tries);
+    if (_mktemp(t) && _mkdir(t) == 0)
+      dir = t;
+  }
+#else
   char *base = getenv("TMPDIR");
   if (!base || !*base)
     base = "/tmp";
   if (access(base, W_OK | X_OK) != 0)
     base = dirname_of(output ? output : "a.out");
   char *dir = mkdtemp(format("%s/andoc-XXXXXX", base));
+#endif
   if (!dir)
     drv_error("cannot create a temporary directory in '%s'", base);
   temp_dir = dir;
@@ -810,8 +1029,67 @@ static void compile_now(Job *j) {
   elf_write_object(o, j->out);
 }
 
+#ifdef _WIN32
+// Windows has no fork: the driver runs itself again with the same arguments,
+// and ANDOC_JOB / ANDOC_JOB_OUT tell that child which job to compile and
+// where its output goes (see job_child in the compile loop).
+static int orig_argc;
+static char **orig_argv;
+
+// One argument quoted for the Windows command line (the C runtime's rules:
+// backslashes are literal except before a quote).
+static char *win_quote(char *s) {
+  if (*s && !strpbrk(s, " \t\n\v\""))
+    return s;
+  ByteBuf b = {0};
+  buf_u8(&b, '"');
+  for (char *p = s;; p++) {
+    int nbs = 0;
+    while (*p == '\\') {
+      p++;
+      nbs++;
+    }
+    if (!*p) {
+      for (int i = 0; i < 2 * nbs; i++)
+        buf_u8(&b, '\\');
+      break;
+    }
+    if (*p == '"') {
+      for (int i = 0; i < 2 * nbs + 1; i++)
+        buf_u8(&b, '\\');
+    } else {
+      for (int i = 0; i < nbs; i++)
+        buf_u8(&b, '\\');
+    }
+    buf_u8(&b, (uint8_t)*p);
+  }
+  buf_u8(&b, '"');
+  buf_u8(&b, 0);
+  return (char *)b.data;
+}
+
+static void compile_job(Job *j, int index) {
+  fflush(NULL);
+  char exe[PATH_MAX];
+  if (!self_exe_path(exe, sizeof(exe)))
+    snprintf(exe, sizeof(exe), "%s", prog_path);
+  char **av = xcalloc(orig_argc + 1, sizeof(char *));
+  for (int i = 0; i < orig_argc; i++)
+    av[i] = win_quote(orig_argv[i]);
+  _putenv(format("ANDOC_JOB=%d", index));
+  _putenv(format("ANDOC_JOB_OUT=%s", j->out ? j->out : ""));
+  intptr_t rc = _spawnv(_P_WAIT, exe, (const char *const *)av);
+  _putenv("ANDOC_JOB=");
+  _putenv("ANDOC_JOB_OUT=");
+  if (rc == -1)
+    drv_error("cannot run '%s' to compile '%s': %s", exe, j->src, strerror(errno));
+  if (rc != 0)
+    exit(1);
+}
+#else
 // Compile one job in a child process; exit(1) if it fails.
-static void compile_job(Job *j) {
+static void compile_job(Job *j, int index) {
+  (void)index;
   fflush(NULL);
   pid_t pid = fork();
   if (pid < 0)
@@ -830,6 +1108,7 @@ static void compile_job(Job *j) {
   if (!WIFEXITED(status) || WEXITSTATUS(status) != 0)
     exit(1);
 }
+#endif
 
 //
 // The language standard for -x and input files
@@ -1004,6 +1283,17 @@ static void cc_parse(StringArray *args) {
       add_macro_op(MO_DEFINE, "_REENTRANT", "1");
     }
     else if (!strcmp(a, "-rdynamic")) strarray_push(&link_args, "--export-dynamic");
+    else if (!strcmp(a, "-mwindows")) {
+      strarray_push(&link_args, "--subsystem");
+      strarray_push(&link_args, "windows");
+    }
+    else if (!strcmp(a, "-mconsole")) {
+      strarray_push(&link_args, "--subsystem");
+      strarray_push(&link_args, "console");
+    }
+    else if (!strcmp(a, "-municode") || !strcmp(a, "-mthreads") || !strcmp(a, "-mdll")) {
+      // accepted and ignored
+    }
     else if (!strcmp(a, "-shared") || !strcmp(a, "-pie") || !strcmp(a, "-no-pie") ||
              !strcmp(a, "-static") || !strcmp(a, "-s") || !strcmp(a, "-Bsymbolic")) {
       strarray_push(&link_args, a);
@@ -1097,7 +1387,7 @@ static void print_immediate(void) {
   if (print_file_name) {
     StringArray libs = {0};
     sysroot_lib_dirs(&libs);
-    strarray_push(&libs, path_join(andoc_resource_dir, format("lib/%s", arch_name())));
+    strarray_push(&libs, path_join(andoc_resource_dir, format("lib/%s", rt_subdir())));
     char *p = find_in_dirs(&libs, print_file_name);
     printf("%s\n", p ? p : print_file_name);
   }
@@ -1106,7 +1396,7 @@ static void print_immediate(void) {
     printf("%s\n", file_exists(p) ? p : print_prog_name);
   }
   if (print_libgcc)
-    printf("%s\n", path_join(andoc_resource_dir, format("lib/%s/libandoc_rt.a", arch_name())));
+    printf("%s\n", path_join(andoc_resource_dir, format("lib/%s/libandoc_rt.a", rt_subdir())));
 }
 
 static void print_verbose(void) {
@@ -1157,8 +1447,12 @@ static int cc_main(StringArray *raw) {
   if (opt_verbose)
     print_verbose();
 
+  // A re-run of the driver that compiles one job (Windows, see compile_job).
+  char *job_env = getenv("ANDOC_JOB");
+  int job_child = job_env && *job_env ? atoi(job_env) : -1;
+
   char *tmp_dir = NULL;
-  if (link && sources.len > 0 && !opt_dry_run)
+  if (link && sources.len > 0 && !opt_dry_run && job_child < 0)
     tmp_dir = make_temp_dir(opt_output);
 
   char **objs = xcalloc(sources.len + 1, sizeof(char *));
@@ -1170,7 +1464,7 @@ static int cc_main(StringArray *raw) {
     else if (link)
       obj = tmp_dir ? format("%s/%d.o", tmp_dir, i) : format("<tmp>/%d.o", i);  // <tmp>: -### only
     objs[i] = obj;
-    if (link && !opt_dry_run)
+    if (link && !opt_dry_run && job_child < 0)
       strarray_push(&temp_files, obj);
   }
 
@@ -1197,7 +1491,16 @@ static int cc_main(StringArray *raw) {
               opt_syntax ? " -fsyntax-only" : "", src, j.out ? " -o " : "", j.out ? j.out : "");
       continue;
     }
-    compile_job(&j);
+    if (job_child >= 0) {
+      if (i != job_child)
+        continue;
+      char *out = getenv("ANDOC_JOB_OUT");
+      j.out = out && *out ? out : NULL;
+      compile_now(&j);
+      fflush(NULL);
+      return 0;
+    }
+    compile_job(&j, i);
   }
 
   if (!link)
@@ -1231,18 +1534,27 @@ static int cc_main(StringArray *raw) {
 static int ld_main(StringArray *raw) {
   StringArray args = {0};
   expand_responses(raw, &args);
+  // "andoc ld --target=TRIPLE ...": the target when the program name has none.
+  for (int i = 0; i < args.len; i++)
+    if (startswith(args.data[i], "--target=")) {
+      target_opt = args.data[i] + 9;
+      memmove(args.data + i, args.data + i + 1, sizeof(char *) * (args.len - i - 1));
+      args.len--;
+      i--;
+    }
   setup_target();
 
   LinkOptions lo;
   memset(&lo, 0, sizeof(lo));
-  lo.output = "a.out";
+  lo.output = target.os == OS_WINDOWS ? "a.exe" : "a.out";
   lo.page_size = 0x10000;
   ld_parse(&lo, &args, false);
-  check_static(&lo);
+  if (target.os != OS_WINDOWS)
+    check_static(&lo);
   if (lo.inputs.len == 0)
     drv_error("no input files");
   lo.allow_undefined = lo.shared;
-  if (!lo.shared && !lo.entry)
+  if (!lo.shared && !lo.entry && target.os != OS_WINDOWS)
     lo.entry = "_start";
   return link_main(&lo);
 }
@@ -1404,7 +1716,17 @@ static int ranlib_main(StringArray *args) {
 int main(int argc, char **argv) {
   owner_pid = getpid();
   prog_path = argv[0];
+#ifdef _WIN32
+  orig_argc = argc;
+  orig_argv = argv;
+#endif
   char *base = basename_of(argv[0]);
+#ifdef _WIN32
+  // "andoc.exe", "ld.exe": the personality is the name without the suffix.
+  size_t blen = strlen(base);
+  if (blen > 4 && !strcasecmp(base + blen - 4, ".exe"))
+    base = xstrndup(base, blen - 4);
+#endif
 
   StringArray args = {0};
   for (int i = 1; i < argc; i++)
