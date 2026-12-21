@@ -68,15 +68,6 @@ int getgroups(int size, gid_t list[]) {
 }
 
 /* getpgrp, getpgid, setpgid, setpgrp, getsid, setsid: sig_proc.c */
-pid_t tcgetpgrp(int fd) {
-  if (!isatty(fd))
-    return -1;
-  return getpid();
-}
-int tcsetpgrp(int fd, pid_t pgrp) {
-  (void)pgrp;
-  return isatty(fd) ? 0 : -1;
-}
 
 pid_t gettid(void) {
   return (pid_t)GetCurrentThreadId();
@@ -619,29 +610,22 @@ int ioctl(int fd, unsigned long req, ...) {
   if (!f)
     return -1;
   int r = -1;
-  switch (req) {
-  case TIOCGWINSZ: {
-    CONSOLE_SCREEN_BUFFER_INFO ci;
-    HANDLE h = f->h;
-    if (f->kind == PX_FD_CONSOLE && !f->console_out)
-      h = CreateFileW(u"CONOUT$", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
-                      OPEN_EXISTING, 0, NULL);
-    if (f->kind == PX_FD_CONSOLE && GetConsoleScreenBufferInfo(h, &ci)) {
-      struct winsize *ws = arg;
-      ws->ws_col = (unsigned short)(ci.srWindow.Right - ci.srWindow.Left + 1);
-      ws->ws_row = (unsigned short)(ci.srWindow.Bottom - ci.srWindow.Top + 1);
-      ws->ws_xpixel = ws->ws_ypixel = 0;
-      r = 0;
-    } else {
-      errno = ENOTTY;
+  if (f->ops && f->ops->ioctl) {
+    /* the fd kind's own handler first; ENOSYS means "not mine" */
+    errno = 0;
+    r = f->ops->ioctl(f, req, arg);
+    if (!(r < 0 && errno == ENOSYS)) {
+      __px_fdesc_unref(f);
+      return r;
     }
-    if (h != f->h && h != INVALID_HANDLE_VALUE)
-      CloseHandle(h);
-    break;
   }
-  case TIOCSWINSZ:
-    errno = f->kind == PX_FD_CONSOLE ? EINVAL : ENOTTY;
-    break;
+  r = __px_tty_ioctl(f, req, arg);   /* terminals: TC*, TIOC*, FIONREAD */
+  if (r != -2) {
+    __px_fdesc_unref(f);
+    return r;
+  }
+  r = -1;
+  switch (req) {
   case FIONREAD: {
     DWORD avail = 0;
     if (f->kind == PX_FD_PIPE && PeekNamedPipe(f->h, NULL, 0, NULL, &avail, NULL)) {
@@ -653,9 +637,6 @@ int ioctl(int fd, unsigned long req, ...) {
       GetFileSizeEx(f->h, &size);
       SetFilePointerEx(f->h, zero, &pos, FILE_CURRENT);
       *(int *)arg = (int)(size.QuadPart > pos.QuadPart ? size.QuadPart - pos.QuadPart : 0);
-      r = 0;
-    } else if (f->kind == PX_FD_CONSOLE) {
-      *(int *)arg = (int)(f->inlen - f->inpos);
       r = 0;
     } else {
       errno = ENOTTY;

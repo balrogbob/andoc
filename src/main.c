@@ -673,6 +673,12 @@ static int link_cc_windows(LinkOptions *lo, StringArray *resolved) {
       strarray_push(&inputs, "-ladvapi32");
       if (file_exists(path_join(def_dir, "user32.def")))
         strarray_push(&inputs, "-luser32");
+      // sockets and name resolution of the POSIX layer (net_*.c); only the
+      // names it references are imported
+      if (file_exists(path_join(def_dir, "ws2_32.def")))
+        strarray_push(&inputs, "-lws2_32");
+      if (file_exists(path_join(def_dir, "iphlpapi.def")))
+        strarray_push(&inputs, "-liphlpapi");
     }
   } else if (std_libs) {
     // The runtime archive holds the startup functions as separate members;

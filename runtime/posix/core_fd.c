@@ -144,6 +144,7 @@ static void add_std(int fd, HANDLE h, int is_std) {
   if (!f)
     return;
   f->console_out = cout;
+  __px_tty_console_new(f);
   if (grow(fd) == 0)
     fdtab[fd] = f;
   else
@@ -369,6 +370,7 @@ static px_file *open_w(px_wchar *w, int flags, mode_t mode, int tmp) {
     return NULL;
   }
   f->console_out = cout;
+  __px_tty_console_new(f);
   if (kind == PX_FD_FILE || kind == PX_FD_DIR) {
     px_wchar full[32768];
     DWORD n = GetFullPathNameW(w, 32768, full, NULL);
@@ -401,6 +403,9 @@ static int do_open(int dirfd, const char *path, int flags, mode_t mode) {
         __px_fdesc_unref(f);
       return fd;
     }
+    int pfd = __px_pty_open(path, flags);
+    if (pfd != -2)
+      return pfd;
   }
   int acc = flags & O_ACCMODE;
   px_wchar *w = __px_path_w_at(dirfd, path, acc != O_RDONLY);
@@ -584,57 +589,6 @@ static long console_write(px_file *f, const unsigned char *buf, size_t n) {
   return (long)n;
 }
 
-static long console_read(px_file *f, unsigned char *buf, size_t n) {
-  AcquireSRWLockExclusive(&f->lock);
-  while (f->inpos >= f->inlen) {
-    free(f->inbuf);
-    f->inbuf = NULL;
-    f->inlen = f->inpos = 0;
-    px_wchar w[1024];
-    DWORD got = 0;
-    if (!ReadConsoleW(f->h, w, 1024, &got, NULL)) {
-      ReleaseSRWLockExclusive(&f->lock);
-      /* not a console: plain read */
-      DWORD rd;
-      if (!ReadFile(f->h, buf, (DWORD)(n > 0x7fffffff ? 0x7fffffff : n), &rd, NULL)) {
-        if (GetLastError() == 109)
-          return 0;
-        return __px_fail_win32();
-      }
-      return (long)rd;
-    }
-    if (got == 0) {
-      ReleaseSRWLockExclusive(&f->lock);
-      return 0;
-    }
-    /* Ctrl-Z at the start of a line is end of file; \r\n becomes \n */
-    if (w[0] == 26) {
-      ReleaseSRWLockExclusive(&f->lock);
-      return 0;
-    }
-    size_t o = 0;
-    for (DWORD i = 0; i < got; i++) {
-      if (w[i] == '\r' && i + 1 < got && w[i + 1] == '\n')
-        continue;
-      if (w[i] == 26)
-        break;
-      w[o++] = w[i];
-    }
-    f->inbuf = __px_wn_to_utf8(w, o, &f->inlen);
-    if (!f->inbuf) {
-      ReleaseSRWLockExclusive(&f->lock);
-      return -1;
-    }
-  }
-  size_t take = f->inlen - f->inpos;
-  if (take > n)
-    take = n;
-  memcpy(buf, f->inbuf + f->inpos, take);
-  f->inpos += take;
-  ReleaseSRWLockExclusive(&f->lock);
-  return (long)take;
-}
-
 static long file_read(px_file *f, void *buf, size_t n) {
   if (f->ops && f->ops->read)
     return f->ops->read(f, buf, n);
@@ -649,7 +603,7 @@ static long file_read(px_file *f, void *buf, size_t n) {
   if (n == 0)
     return 0;
   if (f->kind == PX_FD_CONSOLE)
-    return console_read(f, buf, n);
+    return __px_tty_console_read(f, buf, n);
   if (f->kind == PX_FD_PIPE && (f->flags & O_NONBLOCK)) {
     DWORD avail = 0;
     if (!PeekNamedPipe(f->h, NULL, 0, NULL, &avail, NULL)) {
@@ -1115,6 +1069,8 @@ int fcntl(int fd, int cmd, ...) {
     break;
   case F_SETFL: {
     int keep = f->flags & ~(O_APPEND | O_NONBLOCK);
+    if (f->ops && f->ops->setfl && f->ops->setfl(f, keep | ((int)arg & (O_APPEND | O_NONBLOCK))) != 0)
+      break;
     f->flags = keep | ((int)arg & (O_APPEND | O_NONBLOCK));
     r = 0;
     break;
@@ -1192,7 +1148,7 @@ int isatty(int fd) {
   px_file *f = __px_fd_get(fd);
   if (!f)
     return 0;
-  int r = f->kind == PX_FD_CONSOLE;
+  int r = __px_tty_kind(f) != 0;
   __px_fdesc_unref(f);
   if (!r)
     errno = ENOTTY;
@@ -1200,16 +1156,16 @@ int isatty(int fd) {
 }
 
 int ttyname_r(int fd, char *buf, size_t len) {
-  if (!isatty(fd))
-    return errno == EBADF ? EBADF : ENOTTY;
-  if (len < 9)
-    return ERANGE;
-  memcpy(buf, "/dev/tty", 9);
-  return 0;
+  px_file *f = __px_fd_get(fd);
+  if (!f)
+    return EBADF;
+  int e = __px_tty_name(f, buf, len);
+  __px_fdesc_unref(f);
+  return e;
 }
 
 char *ttyname(int fd) {
-  static char name[16];
+  static __thread char name[32];
   int e = ttyname_r(fd, name, sizeof name);
   if (e) {
     errno = e;

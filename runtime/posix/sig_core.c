@@ -26,6 +26,10 @@
  * state (FXSAVE area) and MXCSR. Otherwise the signal stays pending (the
  * thread's event is set, so a blocking wait in the layer wakes up and runs it
  * through __px_sig_check) and the signal thread tries again after 1-32 ms.
+ * A thread that called __px_sig_event() and has not called __px_sig_check()
+ * since (it is in a blocking wait of the layer, or just woke from one) is not
+ * interrupted for 50 ms either: the wait runs the handler and fails with
+ * EINTR, as the system call would on Linux.
  */
 #define _GNU_SOURCE
 #include <signal.h>
@@ -466,8 +470,11 @@ static int dispatch(px_sigthr *t, int sig, siginfo_t *si, ucontext_t *uc) {
 
 HANDLE __px_sig_event(void) {
   px_sigthr *t = __px_sig_self();
-  if (t)
+  if (t) {
+    /* a blocking wait follows: leave its signals to its __px_sig_check */
+    t->await_ns = __px_sig_mono_ns();
     return t->ev;
+  }
   static HANDLE never;
   if (!never) {
     HANDLE h = CreateEventW(NULL, TRUE, FALSE, NULL);
@@ -482,6 +489,7 @@ int __px_sig_check(void) {
   px_sigthr *t = __px_sig_self();
   if (!t)
     return 0;
+  t->await_ns = 0;
   if (!((__atomic_load_n(&t->pending, __ATOMIC_ACQUIRE) |
          __atomic_load_n(&proc_pending, __ATOMIC_ACQUIRE)) & ~t->mask))
     return 0;
@@ -603,6 +611,12 @@ static int inject(px_sigthr *t) {
   if (__atomic_load_n(&t->tramp, __ATOMIC_ACQUIRE))
     return 1;   /* already on its way into the trampoline */
   if (!t->h || !t->nointr || *t->nointr)
+    return 0;
+  /* in a layer wait (it called __px_sig_event and has not yet run
+   * __px_sig_check): it takes the signal itself, so that the call can fail
+   * with EINTR. The hint expires after 50 ms in case it never checks. */
+  long long aw = t->await_ns;
+  if (aw && __px_sig_mono_ns() - aw < 50000000ll)
     return 0;
   if (SuspendThread(t->h) == (DWORD)-1)
     return 0;
@@ -781,11 +795,15 @@ static LONG veh(void *p) {
   if (!user_rip(e->ctx->Rip))
     return 0;
   __sighandler_t h = acts[sig].sa_handler;
-  if (h == SIG_DFL || h == SIG_IGN)
+  if (h == SIG_DFL || h == SIG_IGN) {
+    __px_tty_restore();
     return 0;   /* the process dies with the exception code (mapped to sig) */
+  }
   px_sigthr *t = __px_sig_self();
-  if (!t || (t->mask & PX_BIT(sig)))
+  if (!t || (t->mask & PX_BIT(sig))) {
+    __px_tty_restore();
     return 0;   /* blocked synchronous signals take the default action, as on Linux */
+  }
   siginfo_t si;
   memset(&si, 0, sizeof si);
   si.si_signo = sig;
