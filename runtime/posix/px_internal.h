@@ -89,6 +89,15 @@ typedef struct px_fdops {
   long (*write)(struct px_file *f, const void *buf, size_t n);
   int (*close)(struct px_file *f);         /* release f->h / f->priv */
   int (*fstat)(struct px_file *f, void *st);  /* struct stat * */
+  /* poll/select readiness: the POLL* bits among `events` that are ready now
+   * (POLLHUP/POLLERR may be set regardless). If wh is set to a handle, it is
+   * signalled whenever readiness may have changed (else poll re-checks in
+   * time slices). */
+  int (*poll)(struct px_file *f, int events, HANDLE *wh);
+  int (*ioctl)(struct px_file *f, unsigned long req, void *arg);
+  /* fcntl(F_SETFL) is about to set f->flags to newflags (O_NONBLOCK ...);
+   * nonzero fails the call (errno set). */
+  int (*setfl)(struct px_file *f, int newflags);
 } px_fdops;
 
 /* An open file description, shared by dup'ed fds and reference-counted. */
@@ -186,6 +195,30 @@ extern char **__px_argv;
 /* FILETIME (100 ns since 1601) <-> Unix seconds/nanoseconds */
 void __px_filetime_to_ts(const FILETIME *ft, long *sec, long *nsec);
 void __px_ts_to_filetime(long sec, long nsec, FILETIME *ft);
+
+/* ---- W2b sig ---- (sig_*.c) */
+/* An event signalled while a signal deliverable to the calling thread is
+ * pending. Every blocking wait in the layer includes it. */
+HANDLE __px_sig_event(void);
+/* Runs the handlers of pending, unblocked signals on the calling thread.
+ * 0: none ran; 1: all that ran had SA_RESTART; 2: one had not (fail EINTR). */
+int __px_sig_check(void);
+/* The calling thread wrote to a broken pipe or socket: raise SIGPIPE. The
+ * caller then fails with EPIPE. */
+void __px_sigpipe(void);
+/* The engine of kill(pid, sig); 0 or -1 with errno. */
+int __px_sig_post(int pid, int sig);
+
+/* ---- W2b net ---- (net_*.c) */
+/* AF_UNIX connect hook (for the built-in X server): called first by
+ * connect(); an fd >= 0 is a connected socket that replaces the connecting
+ * one; -1 with errno ENOENT means "not mine". */
+typedef int (*px_unix_connect_hook)(const char *path, int abstract_ns);
+void __px_unix_set_connect_hook(px_unix_connect_hook h);
+
+/* ---- W2b tty ---- (tty_*.c) */
+/* Descriptions of pty slaves use these ops; priv holds the HPCON. */
+extern const px_fdops __px_pty_slave_ops;
 
 /* ---- misc ---- */
 /* Lock for spawning (handles made inheritable for a moment). */
