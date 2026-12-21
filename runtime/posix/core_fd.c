@@ -1107,6 +1107,8 @@ int fcntl(int fd, int cmd, ...) {
     break;
   case F_SETFL: {
     int keep = f->flags & ~(O_APPEND | O_NONBLOCK);
+    if (f->ops && f->ops->setfl && f->ops->setfl(f, keep | ((int)arg & (O_APPEND | O_NONBLOCK))) != 0)
+      break;
     f->flags = keep | ((int)arg & (O_APPEND | O_NONBLOCK));
     r = 0;
     break;

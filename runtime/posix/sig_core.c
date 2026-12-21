@@ -32,8 +32,5 @@ int __px_sig_post(int pid, int sig) {
   return kill(pid, sig);
 }
 
-/* Placeholders owned by the net and tty parts; they move to net_*.c and
- * tty_*.c when those exist. */
+/* Placeholder owned by the tty part; it moves to tty_*.c when that exists. */
 const px_fdops __px_pty_slave_ops;
-static px_unix_connect_hook unix_hook;
-void __px_unix_set_connect_hook(px_unix_connect_hook h) { unix_hook = h; }

@@ -628,6 +628,16 @@ int ioctl(int fd, unsigned long req, ...) {
   if (!f)
     return -1;
   int r = -1;
+  if (f->ops && f->ops->ioctl) {
+    /* the fd kind's own handler first; ENOSYS means "not mine" */
+    errno = 0;
+    r = f->ops->ioctl(f, req, arg);
+    if (!(r < 0 && errno == ENOSYS)) {
+      __px_fdesc_unref(f);
+      return r;
+    }
+    r = -1;
+  }
   switch (req) {
   case TIOCGWINSZ: {
     CONSOLE_SCREEN_BUFFER_INFO ci;

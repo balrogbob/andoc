@@ -215,6 +215,11 @@ int __px_sig_post(int pid, int sig);
  * one; -1 with errno ENOENT means "not mine". */
 typedef int (*px_unix_connect_hook)(const char *path, int abstract_ns);
 void __px_unix_set_connect_hook(px_unix_connect_hook h);
+/* Nonzero if the file at wpath is the file behind an emulated AF_UNIX socket
+ * (net_unixfile.c); stat() reports such files as S_IFSOCK. */
+int __px_is_unix_socket_file(const px_wchar *wpath);
+/* ops->ioctl convention: errno == ENOSYS after a -1 return means "not handled
+ * here", and the generic ioctl code goes on. */
 
 /* ---- W2b tty ---- (tty_*.c) */
 /* Descriptions of pty slaves use these ops; priv holds the HPCON. */

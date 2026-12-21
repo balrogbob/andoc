@@ -158,6 +158,12 @@ static int stat_w(const px_wchar *w, struct stat *st, int follow) {
       is_link = 1;
   }
   fill_from_info(st, &bi, is_link);
+  if (S_ISREG(st->st_mode) && (bi.dwFileAttributes & FILE_ATTRIBUTE_SYSTEM) && __px_is_unix_socket_file(w)) {
+    /* the file behind an emulated AF_UNIX socket (net_sock.c) */
+    st->st_mode = S_IFSOCK | 0777;
+    CloseHandle(h);
+    return 0;
+  }
   if (S_ISREG(st->st_mode)) {
     int x = has_exec_ext(w);
     if (!x) {
