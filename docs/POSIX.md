@@ -60,8 +60,7 @@ directory, pipe, console, `NUL`, or another layer's type such as a socket.
 - Pipes are anonymous pipes with a 64 KiB buffer.
   - `O_NONBLOCK` reads use `PeekNamedPipe` and fail with `EAGAIN` when there
     is no data.
-  - Writing to a pipe with no reader fails with `EPIPE`. **No `SIGPIPE` is
-    raised.**
+  - Writing to a pipe with no reader raises `SIGPIPE` and fails with `EPIPE`.
 - `fcntl` record locks map to `LockFileEx`. `flock` locks the whole file.
 - `O_TMPFILE` creates a hidden delete-on-close file in the given directory.
 
@@ -140,7 +139,8 @@ The environment is a UTF-8 array, `environ`. `setenv`, `unsetenv` and
   `WTERMSIG == S`.
   - Being killed by S is encoded as exit code `0x4000DE00 | S`
     (`PX_SIGNAL_EXIT_CODE`).
-  - `kill(pid, S)` ends the process with `TerminateProcess` using that code.
+  - `kill(pid, S)` delivers S (see Signals); a process without a handler for
+    it is ended with `TerminateProcess` using that code.
   - `kill(pid, 0)` only checks that the process exists.
   - Windows crash codes map to signals:
 
@@ -189,6 +189,95 @@ Windows cannot replace a running image. Called outside a fork child, `exec`:
 
 The pid seen by the caller's parent is therefore that of the intermediate
 process.
+
+## Signals
+
+Signals follow Linux: numbers 1-31 plus real-time signals 34-64 (`SIGRTMIN`
+is 34), glibc layouts for `sigset_t` (1024 bits), `siginfo_t`,
+`struct sigaction`, `struct sigevent`, `ucontext_t` and
+`struct signalfd_siginfo`. The code is in `runtime/posix/sig_*.c` and
+`libc_signal.c`.
+
+- **State.** Dispositions are per process; the mask and a pending set are per
+  thread; the process has its own pending set. Standard signals coalesce;
+  real-time signals queue with their `siginfo` (up to 4096), lowest number
+  first. A signal sent to the process goes to a thread that does not block it,
+  preferring one that is waiting for it.
+- **Default actions.** Terminate and core-dump actions end the process with
+  exit code `0x4000DE00 | S`, so a parent sees `WIFSIGNALED`/`WTERMSIG == S`;
+  the console modes are restored first. Stop signals (`SIGSTOP`, `SIGTSTP`,
+  `SIGTTIN`, `SIGTTOU`) and `SIGCONT` are ignored: there is no job control.
+- **When handlers run.** Three ways:
+  - *Synchronously*, when the thread is in the layer. Every blocking call
+    (`read` of a pipe or console, `poll`, `select`, `accept`, `connect`,
+    `waitpid`, `nanosleep`, `sleep`, `pause`, `sigsuspend`, `sigwait*`)
+    waits on `__px_sig_event()` as well and runs the handlers itself. It then fails with `EINTR`, or restarts if every
+    handler that ran had `SA_RESTART` (`sleep`/`nanosleep` always fail with
+    `EINTR` and report the time left, as on Linux).
+  - *Asynchronously*, when the thread is running user code. A signal thread
+    suspends the target thread, saves its whole context (general registers,
+    flags, x87/SSE state and MXCSR), points it at a trampoline on a 16-byte
+    aligned stack below the red zone (or on the `sigaltstack` with
+    `SA_ONSTACK`) and resumes it. The trampoline runs the handler with a
+    `ucontext_t` built from the saved context; changes the handler makes to
+    `uc_mcontext` are applied, and the thread continues with `NtContinue`.
+    A thread is only interrupted while its instruction pointer is inside the
+    executable or the runtime module, outside the layer's locks and wait
+    loops; a thread in Windows or another DLL gets the signal at its next
+    safe point (the layer call that follows, or when its wait wakes up).
+  - *Faults*: access violations, illegal instructions, divide errors,
+    breakpoints and stack overflow in user code raise `SIGSEGV`, `SIGILL`,
+    `SIGFPE`, `SIGTRAP` (`SIGSEGV` for stack overflow) through a vectored
+    exception handler, with `si_addr`, `si_code` and the `REG_TRAPNO`/`REG_ERR`/
+    `REG_CR2` registers filled in. A handler can return (after fixing the
+    context) or `siglongjmp` out. Without a handler the Windows crash path
+    runs, and the parent sees the signal as described under Processes.
+- **Between processes.** Each process has a named shared mailbox
+  (`Local\andoc-sig-<pid>`, with event `Local\andoc-sigev-<pid>`). `kill` and
+  `sigqueue` put the signal (with sender pid/uid and value) in it and the
+  target's signal thread delivers it. A process that has no signal thread
+  running (no handler installed, nothing to wait for) gets the default action
+  directly: ignored if the signal is ignored there, `TerminateProcess` with
+  the signal's exit code otherwise. `SIGKILL` always terminates. Processes not
+  built with this layer can be killed but receive nothing else.
+- **Process groups and sessions.** `setpgid`, `getpgid`, `setsid`, `getsid`,
+  `setpgrp` and `getpgrp` are kept in the mailbox. A child inherits its
+  parent's group and session. `kill(-pgid, S)`, `killpg` and `kill(0, S)`
+  reach every layer process of the group; `kill(-1, S)` reaches every layer
+  process of the caller's session except the caller.
+- **Inheritance.** A spawned or `exec`ed child gets the parent's signal mask
+  and its ignored signals; handlers become `SIG_DFL`. `posix_spawnattr`
+  `POSIX_SPAWN_SETPGROUP`, `SETSID`, `SETSIGMASK` and `SETSIGDEF` are honoured.
+  In a `fork`/`vfork` child, signal changes are undone when the child execs or
+  exits.
+- **SIGCHLD.** Raised when a child exits, with `si_pid`, `si_status` and
+  `CLD_EXITED` or `CLD_KILLED`. With `SIGCHLD` set to `SIG_IGN` or
+  `SA_NOCLDWAIT`, children are reaped automatically and `wait` fails with
+  `ECHILD`.
+- **SIGPIPE.** Writing to a broken pipe or socket raises `SIGPIPE` on the
+  writing thread, then fails with `EPIPE`.
+- **Console events.** Ctrl-C raises `SIGINT`, Ctrl-Break `SIGQUIT`, closing
+  the console window `SIGHUP`, logoff and shutdown `SIGTERM`. Windows ends the
+  process about five seconds after a close event, so a handler has that long.
+- **Timers.** `alarm`, `ualarm`, `setitimer`/`getitimer` with `ITIMER_REAL`,
+  and `timer_create` on `CLOCK_REALTIME`/`CLOCK_MONOTONIC`/`CLOCK_BOOTTIME`
+  with `SIGEV_SIGNAL`, `SIGEV_NONE`, `SIGEV_THREAD` and `SIGEV_THREAD_ID`,
+  including `timer_getoverrun`. They run on the signal thread's high
+  resolution waitable timer.
+- **Waiting for signals.** `sigwait`, `sigwaitinfo`, `sigtimedwait`,
+  `sigsuspend`, `pause`, and `signalfd` (readable and pollable; `read`
+  returns `struct signalfd_siginfo` records).
+- **Other API.** `sigaction`, `signal` (BSD semantics, `SA_RESTART`),
+  `sysv_signal`, `sigprocmask`, `pthread_sigmask`, `sigpending`, `raise`,
+  `pthread_kill`, `pthread_sigqueue`, `tgkill`, `sigaltstack`, `siginterrupt`,
+  `sigsetjmp`/`siglongjmp` (save and restore the mask), the System V
+  `sighold`/`sigrelse`/`sigignore`/`sigset`/`sigpause`, `psignal`,
+  `psiginfo`, `strsignal`, `sig2str`/`str2sig`.
+- **Layer code** that blocks waits on `__px_sig_event()` together with its
+  own handles and then calls `__px_sig_check()` (0: nothing ran, 1: restart,
+  2: fail with `EINTR`). A loop that does this raises `__px_sig_nointr` for
+  its duration; code holding a lock a handler might need does too (the SRW
+  lock macros in `px_internal.h` do it automatically).
 
 ## Memory, time, libraries and identity
 
@@ -444,8 +533,18 @@ Reading the console:
 
 ## Known gaps
 
-- No `SIGPIPE`. `alarm`, `setitimer` and `pause` are stubs. Signals are
-  delivered only within the process; see the libc layer.
+- Signals: no job control (stop signals and `SIGCONT` are ignored);
+  `ITIMER_VIRTUAL`, `ITIMER_PROF` and CPU-time clocks for `timer_create` fail
+  with `ENOTSUP`; asynchronous delivery preserves SSE but not the upper halves
+  of AVX registers, so a handler that uses AVX can corrupt the interrupted
+  code's YMM state; a thread running in Windows or a foreign DLL gets its
+  signal only when it comes back into the executable or the layer; blocking
+  pipe writes and `pthread_cond_wait` are not interrupted; while handlers are
+  installed a blocking pipe read polls the pipe (`PeekNamedPipe`) every few
+  milliseconds; after a stack overflow the guard page is not re-armed, so a
+  second overflow kills the process; a process with no signal thread gets the
+  default action from the sender, which can race with a handler it is
+  installing at that moment.
 - `fork` is vfork-like (see above). `exec` outside a fork child keeps an
   intermediate process.
 - `mkfifo` fails with `ENOSYS`. Unix permissions are not stored.

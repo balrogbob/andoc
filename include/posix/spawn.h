@@ -1,9 +1,9 @@
 /* spawn.h - posix_spawn (POSIX layer, on CreateProcessW). The child gets
  * the parent's fds without FD_CLOEXEC after the file actions; fds 0-2 are
- * its standard handles. Attributes that have no Windows meaning (process
- * group, scheduling, signal masks, ids) are accepted and ignored, except
- * POSIX_SPAWN_SETSID / SETPGROUP with pgroup 0, which start the child in a
- * new console process group. */
+ * its standard handles. POSIX_SPAWN_SETPGROUP, SETSID, SETSIGMASK and
+ * SETSIGDEF are honoured (SETSID / SETPGROUP with pgroup 0 also start the
+ * child in a new console process group); scheduling and id attributes are
+ * accepted and ignored. */
 #ifndef _SPAWN_H
 #define _SPAWN_H 1
 #include <sys/types.h>
