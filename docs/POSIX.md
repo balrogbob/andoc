@@ -235,7 +235,12 @@ is 34), glibc layouts for `sigset_t` (1024 bits), `siginfo_t`,
 - **Between processes.** Each process has a named shared mailbox
   (`Local\andoc-sig-<pid>`, with event `Local\andoc-sigev-<pid>`). `kill` and
   `sigqueue` put the signal (with sender pid/uid and value) in it and the
-  target's signal thread delivers it. A process that has no signal thread
+  target's signal thread delivers it. The mailbox counts as served from the
+  moment `sigaction` (or anything else that starts the signal thread)
+  returns, so a signal sent after that waits for the handler. The block
+  records its process's creation time, so a block left open after its
+  process ended is not mistaken for that of a new process with the same pid.
+  A process that has no signal thread
   running (no handler installed, nothing to wait for) gets the default action
   directly: ignored if the signal is ignored there, `TerminateProcess` with
   the signal's exit code otherwise. `SIGKILL` always terminates. Processes not
