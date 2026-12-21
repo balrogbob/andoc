@@ -340,7 +340,7 @@ struct Relocation {
   Relocation *next;
   int offset;      // byte offset inside init_data
   char **label;    // points at the target Obj's name (resolve with asm_name rules)
-  long addend;
+  int64_t addend;
 };
 
 typedef enum {
@@ -485,8 +485,8 @@ struct Node {
   Node *default_case;
 
   // Case
-  long begin;
-  long end;   // case ranges (GNU "case 1 ... 5"); begin == end for plain cases
+  int64_t begin;
+  int64_t end;  // case ranges (GNU "case 1 ... 5"); begin == end for plain cases
 
   // "asm" statement. Only operand-free asm and the forms below are supported:
   // asm_str is the template; outputs/inputs are kept for backends that grow

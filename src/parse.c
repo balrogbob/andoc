@@ -4822,8 +4822,8 @@ static Node *stmt(Token **rest, Token *tok) {
       hi = const_expr(&t, t->next);
     }
     Type *ct = cur_switch->cond->ty;
-    c->begin = (long)truncate_int(lo, ct);
-    c->end = (long)truncate_int(hi, ct);
+    c->begin = (int64_t)truncate_int(lo, ct);
+    c->end = (int64_t)truncate_int(hi, ct);
     if (c->begin > c->end)
       error_tok(tok, "empty range in case");
     c->unique_label = new_label();
