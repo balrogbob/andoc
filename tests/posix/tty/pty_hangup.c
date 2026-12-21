@@ -5,6 +5,10 @@
 #define _GNU_SOURCE
 #include <fcntl.h>
 #include <pty.h>
+#if __has_include(<poll.h>)
+#include <poll.h>
+#define HAVE_POLL 1
+#endif
 #include <spawn.h>
 #include <stdlib.h>
 #include <sys/wait.h>
@@ -51,7 +55,10 @@ int main(void) {
       usleep(10000);
   }
   CHECK(hup, "EIO after the slave closed and the child exited");
-  /* the same for write */
+#ifdef HAVE_POLL
+  struct pollfd pf = {m, POLLIN | POLLOUT, 0};
+  CHECK(poll(&pf, 1, 1000) == 1 && (pf.revents & POLLHUP) && (pf.revents & POLLOUT), "poll: POLLHUP|POLLOUT");
+#endif
   close(m);
   DONE();
 }
