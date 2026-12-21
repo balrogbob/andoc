@@ -826,6 +826,10 @@ static int sig_wake(void) {
   return __px_sig_check() == 2;
 }
 
+/* the console-facing pieces of raw_read, replaceable by the unit tests */
+static int (*pump_fn)(px_file *, struct cin *) = cin_pump;
+static int (*wait_fn)(HANDLE, DWORD) = wait_console;
+
 static long copy_out(px_file *f, unsigned char *buf, size_t n) {
   size_t take = f->inlen - f->inpos;
   if (take > n)
@@ -900,7 +904,7 @@ static long raw_read(px_file *f, struct cin *c, const struct termios *t, unsigne
   ULONGLONG start = GetTickCount64(), last = start;
   int prev = -1;
   for (;;) {
-    cin_pump(f, c);
+    pump_fn(f, c);
     int avail = c->qn - c->qpos;
     if (avail != prev) {
       prev = avail;
@@ -930,7 +934,7 @@ static long raw_read(px_file *f, struct cin *c, const struct termios *t, unsigne
         break;
       ms = (DWORD)(vtime - (now - last));
     }
-    int r = wait_console(f->h, ms);
+    int r = wait_fn(f->h, ms);
     if (r == 2 && sig_wake()) {
       if (c->qn - c->qpos > 0)
         break;
@@ -938,7 +942,7 @@ static long raw_read(px_file *f, struct cin *c, const struct termios *t, unsigne
       return -1;
     }
     if (r == 0) {
-      cin_pump(f, c);
+      pump_fn(f, c);
       break;
     }
   }
@@ -1218,4 +1222,58 @@ char *getpass(const char *prompt) {
   if (own)
     close(fd);
   return buf;
+}
+
+/* ---- entry points for the unit tests (tests/posix/tty/raw_logic.c) ---- */
+
+/* c_iflag translations, signal characters and UTF-8 of input characters: the
+ * code points cps[0..n) as the console would deliver them; returns the bytes
+ * queued. Echo is not done (clear ECHO/ECHONL in t). */
+size_t __px_tty_test_translate(const struct termios *t, const unsigned *cps, size_t n,
+                               unsigned char *out) {
+  struct cin *c = calloc(1, sizeof *c);
+  for (size_t i = 0; i < n; i++)
+    cin_char(NULL, c, t, cps[i]);
+  size_t k = (size_t)c->qn;
+  memcpy(out, c->q, k);
+  free(c);
+  return k;
+}
+
+/* raw_read (VMIN/VTIME, O_NONBLOCK) against a fake console: feed(ctx, dst,
+ * cap) yields the bytes that "arrived" since the last call, wait(ctx, ms)
+ * stands for the wait on the console handle (1: input may be there, 0: the
+ * timeout expired, 2: a signal) and is called only when the read would wait. */
+static int (*t_feed)(void *, unsigned char *, int);
+static int (*t_wait)(void *, unsigned);
+static void *t_ctx;
+
+static int t_pump(px_file *f, struct cin *c) {
+  (void)f;
+  int k = t_feed(t_ctx, c->q + c->qn, CIN_Q - c->qn);
+  c->qn += k;
+  return k;
+}
+
+static int t_waitfn(HANDLE h, DWORD ms) {
+  (void)h;
+  return t_wait(t_ctx, ms);
+}
+
+long __px_tty_test_raw_read(const struct termios *t, int flags, int (*feed)(void *, unsigned char *, int),
+                            int (*wait)(void *, unsigned), void *ctx, void *buf, size_t n) {
+  px_file f;
+  memset(&f, 0, sizeof f);
+  f.flags = flags;
+  struct cin *c = calloc(1, sizeof *c);
+  t_feed = feed;
+  t_wait = wait;
+  t_ctx = ctx;
+  pump_fn = t_pump;
+  wait_fn = t_waitfn;
+  long r = raw_read(&f, c, t, buf, n);
+  pump_fn = cin_pump;
+  wait_fn = wait_console;
+  free(c);
+  return r;
 }
