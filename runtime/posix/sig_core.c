@@ -572,6 +572,25 @@ static void uc_to_ctx(const ucontext_t *uc, px_context *c) {
 
 /* ---- asynchronous delivery: the trampoline ---- */
 
+static int on_alt(px_sigthr *t, uintptr_t sp) {
+  if (t->altstack.ss_flags & SS_DISABLE)
+    return 0;
+  uintptr_t lo = (uintptr_t)t->altstack.ss_sp;
+  return sp >= lo && sp < lo + t->altstack.ss_size;
+}
+
+/* The stack pointer for a handler of sig interrupting code at sp: below sp,
+ * or the top of the alternate stack (SA_ONSTACK). As after a call: 16-aligned
+ * minus 8, at least 128 bytes below the interrupted frame. */
+static uint64_t handler_sp(px_sigthr *t, int sig, uint64_t sp) {
+  if (sig && (acts[sig].sa_flags & SA_ONSTACK) && !(t->altstack.ss_flags & SS_DISABLE) && !on_alt(t, sp) &&
+      !t->on_altstack)
+    sp = (uint64_t)(uintptr_t)t->altstack.ss_sp + t->altstack.ss_size;
+  else
+    sp -= 128;
+  return (sp & ~(uint64_t)15) - 8;
+}
+
 static void resume_context(px_context *c) {
   c->ContextFlags = PX_CONTEXT_FULL;
   if (nt_continue)
@@ -586,19 +605,39 @@ __attribute__((noreturn)) static void sig_tramp(px_sigthr *t) {
   unsigned char buf[sizeof(px_context) + 16];
   px_context *c = (px_context *)(((uintptr_t)buf + 15) & ~(uintptr_t)15);
   memcpy(c, t->inj, sizeof *c);
+  int fault = t->fault_sig;
+  siginfo_t fsi = t->fault_si;
+  t->fault_sig = 0;
   __atomic_store_n(&t->tramp, 0, __ATOMIC_SEQ_CST);
+  /* running on the alternate stack (and the interrupted code was not)? */
+  int was_on = t->on_altstack;
+  if (on_alt(t, (uintptr_t)buf) && !on_alt(t, c->Rsp))
+    t->on_altstack = 1;
   for (;;) {
     siginfo_t si;
     ucontext_t uc;
-    L();
-    int sig = take(t, ~t->mask, &si);
-    U();
-    if (!sig)
-      break;
+    int sig;
+    if (fault) {
+      sig = fault;
+      si = fsi;
+      fault = 0;
+    } else {
+      L();
+      sig = take(t, ~t->mask, &si);
+      U();
+      if (!sig)
+        break;
+    }
     ctx_to_uc(c, &uc);
+    if (sig == si.si_signo && si.si_code > 0 && (sig == SIGSEGV || sig == SIGBUS)) {
+      uc.uc_mcontext.gregs[REG_TRAPNO] = t->fault_trapno;
+      uc.uc_mcontext.gregs[REG_ERR] = t->fault_err;
+      uc.uc_mcontext.gregs[REG_CR2] = (greg_t)(uintptr_t)si.si_addr;
+    }
     dispatch(t, sig, &si, &uc);
     uc_to_ctx(&uc, c);
   }
+  t->on_altstack = was_on;
   resume_context(c);
   for (;;)
     ;
@@ -626,8 +665,8 @@ static int inject(px_sigthr *t) {
   int ok = 0;
   if (GetThreadContext(t->h, c) && !*t->nointr && !t->tramp && !t->dead && user_rip(c->Rip)) {
     memcpy(t->inj, c, sizeof *c);
-    uint64_t sp = ((c->Rsp - 128) & ~(uint64_t)15) - 8;
-    c->Rsp = sp;
+    px_sigbits d = (t->pending | proc_pending) & ~t->mask;   /* racy read: only picks the stack */
+    c->Rsp = handler_sp(t, d ? __builtin_ctzll(d) + 1 : 0, c->Rsp);
     c->Rip = (uint64_t)(uintptr_t)sig_tramp;
     c->Rcx = (uint64_t)(uintptr_t)t;
     c->EFlags &= ~(0x100u | 0x400u | 0x40000u);   /* TF, DF, AC */
@@ -704,6 +743,15 @@ static int try_async(void) {
 static DWORD WINAPI sig_thread_main(LPVOID arg) {
   (void)arg;
   __px_sig_thread_tid = GetCurrentThreadId();
+  /* the signal thread blocks every signal: it is never a target, and the
+   * SIGEV_THREAD threads it starts inherit that mask (as glibc's do) */
+  px_sigthr *me = __px_sig_self();
+  if (me) {
+    L();
+    me->mask = ~PX_UNBLOCKABLE;
+    __px_sig_update_events();
+    U();
+  }
   __px_sig_mbox_set_running();
   DWORD backoff = 1;
   for (;;) {
@@ -758,6 +806,31 @@ void __px_sig_wake(void) {
 
 /* ---- synchronous sources: faults and console events ---- */
 
+/* The handler run on the faulting stack (not the alternate one). Kept out of
+ * veh(), whose frame must stay small: after a stack overflow little room is
+ * left for it. */
+__attribute__((noinline)) static LONG veh_run(px_exc_ptrs *e, px_sigthr *t, int sig, int code, int trapno,
+                                              void *addr, long long err) {
+  siginfo_t si;
+  memset(&si, 0, sizeof si);
+  si.si_signo = sig;
+  si.si_code = code;
+  si.si_addr = addr;
+  if (code == SEGV_MAPERR && sig == SIGSEGV && e->rec->ExceptionCode == 0xC0000005u) {
+    MEMORY_BASIC_INFORMATION mbi;
+    if (VirtualQuery(addr, &mbi, sizeof mbi) && mbi.State == 0x1000 /* MEM_COMMIT */)
+      si.si_code = SEGV_ACCERR;
+  }
+  ucontext_t uc;
+  ctx_to_uc(e->ctx, &uc);
+  uc.uc_mcontext.gregs[REG_TRAPNO] = trapno;
+  uc.uc_mcontext.gregs[REG_CR2] = (greg_t)(uintptr_t)addr;
+  uc.uc_mcontext.gregs[REG_ERR] = err;
+  dispatch(t, sig, &si, &uc);
+  uc_to_ctx(&uc, e->ctx);
+  return -1;   /* EXCEPTION_CONTINUE_EXECUTION */
+}
+
 static LONG veh(void *p) {
   px_exc_ptrs *e = p;
   int sig = 0, code = 0, trapno = 0;
@@ -769,12 +842,6 @@ static LONG veh(void *p) {
     if (e->rec->NumberParameters >= 2)
       addr = (void *)e->rec->ExceptionInformation[1];
     code = SEGV_MAPERR;
-    {
-      MEMORY_BASIC_INFORMATION mbi;
-      if (e->rec->ExceptionCode == 0xC0000005u && VirtualQuery(addr, &mbi, sizeof mbi) &&
-          mbi.State == 0x1000 /* MEM_COMMIT */)
-        code = SEGV_ACCERR;
-    }
     break;
   case 0xC000001Du: sig = SIGILL; code = ILL_ILLOPC; trapno = 6; break;
   case 0xC0000096u: sig = SIGILL; code = ILL_PRVOPC; trapno = 13; break;
@@ -795,30 +862,36 @@ static LONG veh(void *p) {
   if (!user_rip(e->ctx->Rip))
     return 0;
   __sighandler_t h = acts[sig].sa_handler;
-  if (h == SIG_DFL || h == SIG_IGN) {
-    __px_tty_restore();
-    return 0;   /* the process dies with the exception code (mapped to sig) */
-  }
-  px_sigthr *t = __px_sig_self();
+  px_sigthr *t = h == SIG_DFL || h == SIG_IGN ? NULL : __px_sig_self();
   if (!t || (t->mask & PX_BIT(sig))) {
+    /* default action (also for a blocked synchronous signal, as on Linux):
+     * the process dies with the exception code, which maps to sig */
     __px_tty_restore();
-    return 0;   /* blocked synchronous signals take the default action, as on Linux */
+    return 0;
   }
-  siginfo_t si;
-  memset(&si, 0, sizeof si);
-  si.si_signo = sig;
-  si.si_code = code;
-  si.si_addr = addr;
-  ucontext_t uc;
-  ctx_to_uc(e->ctx, &uc);
-  uc.uc_mcontext.gregs[REG_TRAPNO] = trapno;
-  uc.uc_mcontext.gregs[REG_CR2] = (greg_t)(uintptr_t)addr;
+  long long err = 0;
   if (sig == SIGSEGV && e->rec->NumberParameters >= 1)
-    uc.uc_mcontext.gregs[REG_ERR] = 4 | (e->rec->ExceptionInformation[0] == 1 ? 2 : 0) |
-                                    (e->rec->ExceptionInformation[0] == 8 ? 16 : 0);
-  dispatch(t, sig, &si, &uc);
-  uc_to_ctx(&uc, e->ctx);
-  return -1;   /* EXCEPTION_CONTINUE_EXECUTION */
+    err = 4 | (e->rec->ExceptionInformation[0] == 1 ? 2 : 0) | (e->rec->ExceptionInformation[0] == 8 ? 16 : 0);
+  if ((acts[sig].sa_flags & SA_ONSTACK) && !(t->altstack.ss_flags & SS_DISABLE) && !on_alt(t, e->ctx->Rsp) &&
+      !t->on_altstack && !t->tramp) {
+    /* run the handler on the alternate stack (a stack overflow leaves no
+     * room here): continue in sig_tramp there */
+    memcpy(t->inj, e->ctx, sizeof(px_context));
+    memset(&t->fault_si, 0, sizeof t->fault_si);
+    t->fault_si.si_signo = sig;
+    t->fault_si.si_code = code;
+    t->fault_si.si_addr = addr;
+    t->fault_trapno = trapno;
+    t->fault_err = err;
+    t->fault_sig = sig;
+    __atomic_store_n(&t->tramp, 1, __ATOMIC_SEQ_CST);
+    e->ctx->Rsp = handler_sp(t, sig, e->ctx->Rsp);
+    e->ctx->Rip = (uint64_t)(uintptr_t)sig_tramp;
+    e->ctx->Rcx = (uint64_t)(uintptr_t)t;
+    e->ctx->EFlags &= ~(0x100u | 0x400u | 0x40000u);
+    return -1;
+  }
+  return veh_run(e, t, sig, code, trapno, addr, err);
 }
 
 static void install_veh(void) {
@@ -992,6 +1065,16 @@ int sigaltstack(const stack_t *restrict ss, stack_t *restrict old) {
   if (ss) {
     t->altstack = *ss;
     t->altstack.ss_flags &= SS_DISABLE;
+    if (!(ss->ss_flags & SS_DISABLE)) {
+      /* room for the exception dispatch after a stack overflow */
+      typedef BOOL (*guarantee_fn)(ULONG *);
+      static guarantee_fn g;
+      if (!g)
+        g = (guarantee_fn)(void *)GetProcAddress(GetModuleHandleW(u"kernel32.dll"), "SetThreadStackGuarantee");
+      ULONG sz = 32768;
+      if (g)
+        g(&sz);
+    }
   }
   return 0;
 }

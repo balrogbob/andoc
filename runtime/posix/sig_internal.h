@@ -106,6 +106,9 @@ typedef struct px_sigthr {
   volatile long long await_ns; /* last __px_sig_event() not yet followed by
                                  __px_sig_check(): a layer wait is in progress */
   px_context *inj;           /* injection slot (16-aligned) */
+  int fault_sig;             /* a fault redirected to the alternate stack */
+  siginfo_t fault_si;
+  long long fault_trapno, fault_err;
   void *inj_mem;
 } px_sigthr;
 
