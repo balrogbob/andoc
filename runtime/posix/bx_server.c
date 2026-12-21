@@ -1092,8 +1092,8 @@ static BOOL __stdcall start_cb(PINIT_ONCE o, PVOID p, PVOID *ctx) {
 }
 
 /* The server structures are built on the connecting thread (under the
- * once-lock); the thread that serves them starts here too. Window creation
- * happens later, on the BX thread. */
+ * once-lock); the thread that serves them starts here too. Windows (the
+ * clipboard window included) are created later, on the BX thread. */
 void __bx_start(void) {
   InitOnceExecuteOnce(&start_once, start_cb, NULL, NULL);
   if (start_ok && !__bx.thread) {
@@ -1111,10 +1111,11 @@ void __bx_server_connect(bx_chan *ch) {
     return;
   }
   AcquireSRWLockExclusive(&__bx.newlock);
-  if (__bx.npending < 64)
+  int queued = __bx.npending < 64;
+  if (queued)
     __bx.pending[__bx.npending++] = ch;
-  else
-    ch = NULL;
   ReleaseSRWLockExclusive(&__bx.newlock);
+  if (!queued)
+    __bx_chan_close(ch);   /* too many connections at once: the client sees EOF */
   SetEvent(__bx_wake);
 }

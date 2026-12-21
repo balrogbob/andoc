@@ -17,6 +17,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include "bx_internal.h"
+#include <stdio.h>
+#define DBG(...) do { if (getenv("BX_TRACE")) { fprintf(stderr, "bx: " __VA_ARGS__); fflush(stderr); } } while (0)
 
 #define BX_CLASS u"AndoCBXWindow"
 #define BX_CLIP_CLASS u"AndoCBXClipboard"
@@ -33,6 +35,7 @@
 
 static HINSTANCE inst;
 static HWND clip_hwnd;
+static int clip_class_ok;
 static bx_host *hosts;
 static HKL kbd_layout;
 static HCURSOR arrow_cursor;
@@ -168,11 +171,22 @@ int __bx_host_init(void) {
   wc.lpfnWndProc = __bx_clip_wndproc;
   wc.hInstance = inst;
   wc.lpszClassName = (LPCWSTR)BX_CLIP_CLASS;
-  if (RegisterClassExW(&wc))
+  clip_class_ok = RegisterClassExW(&wc) != 0;
+  return 0;
+}
+
+/* What belongs to the BX thread (__bx_host_init runs on the first
+ * connecting thread): the clipboard window and the thread's keyboard
+ * layout. Called from everything that needs them, all on the BX thread. */
+static void thread_init(void) {
+  static int done;
+  if (done)
+    return;
+  done = 1;
+  if (clip_class_ok)
     clip_hwnd = CreateWindowExW(0, (LPCWSTR)BX_CLIP_CLASS, (LPCWSTR)u"BX clipboard", 0, 0, 0, 0, 0, HWND_MESSAGE,
                                 NULL, inst, NULL);
   kbd_layout = GetKeyboardLayout(0);
-  return 0;
 }
 
 void __bx_host_screen(int *w, int *h, int *mmw, int *mmh, int *vx, int *vy) {
@@ -758,6 +772,7 @@ static const struct {
     {0x6e, 201}, {0x76, 202},
 };
 
+static void thread_init(void);
 static int keycode_of(UINT vk, int sc, int ext) {
   if (vk == VK_PAUSE || vk == VK_CANCEL_)
     return 127;
@@ -912,6 +927,7 @@ static void build_keymap(void) {
 
 static void ensure_keymap(void) {
   static int built;
+  thread_init();
   if (!built) {
     build_keymap();
     built = 1;
@@ -1200,6 +1216,7 @@ LRESULT __bx_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 int __bx_host_pump(void) {
   MSG m;
   int n = 0;
+  thread_init();
   while (n < 256 && PeekMessageW(&m, NULL, 0, 0, PM_REMOVE)) {
     n++;
     if (m.message == WM_QUIT)
@@ -1281,8 +1298,12 @@ uint32_t __bx_clip_window(void) {
 }
 
 static void take_windows_clipboard(void) {
-  if (!clip_hwnd || !OpenClipboard(clip_hwnd))
+  thread_init();
+  DBG("take clipboard hwnd=%p\n", (void *)clip_hwnd);
+  if (!clip_hwnd || !OpenClipboard(clip_hwnd)) {
+    DBG("OpenClipboard failed %lu\n", (unsigned long)GetLastError());
     return;
+  }
   asserting = 1;
   EmptyClipboard();
   SetClipboardData(CF_UNICODETEXT, NULL);   /* delayed rendering: WM_RENDERFORMAT */
@@ -1293,6 +1314,7 @@ static void take_windows_clipboard(void) {
 
 void __bx_clip_owner_changed(uint32_t selection, bx_client *owner_client, uint32_t owner_win) {
   int i = sel_index(selection);
+  DBG("owner changed sel=%u idx=%d client=%p\n", selection, i, (void *)owner_client);
   if (i < 0)
     return;
   owners[i].client = owner_client;
@@ -1404,6 +1426,7 @@ static HGLOBAL make_global_text(const uint16_t *w, size_t n) {
 }
 
 LRESULT __bx_clip_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+  DBG("clip msg %x %lx\n", msg, (unsigned long)wp);
   switch (msg) {
   case WM_RENDERFORMAT:
     if (wp == CF_UNICODETEXT) {
@@ -1450,6 +1473,7 @@ LRESULT __bx_clip_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 
 /* the Windows clipboard's text (UTF-16, without the NUL), malloc'd */
 static uint16_t *windows_text(size_t *n) {
+  thread_init();
   if (!clip_hwnd || !IsClipboardFormatAvailable(CF_UNICODETEXT) || !OpenClipboard(clip_hwnd))
     return NULL;
   uint16_t *res = NULL;
