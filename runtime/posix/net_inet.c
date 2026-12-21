@@ -237,7 +237,8 @@ static int is_digit(int c) { return c >= '0' && c <= '9'; }
 /* Classic BSD parsing: 1 to 4 numbers (decimal, 0octal, 0xhex), the last one
  * filling the remaining bytes; anything may follow after whitespace. */
 int inet_aton(const char *cp, struct in_addr *inp) {
-  uint32_t parts[3], val;
+  uint32_t parts[3];
+  uint64_t val;
   int np = 0;
   unsigned char c = (unsigned char)*cp;
   for (;;) {
@@ -250,6 +251,8 @@ int inet_aton(const char *cp, struct in_addr *inp) {
       if (c == 'x' || c == 'X') {
         base = 16;
         c = (unsigned char)*++cp;
+        if (hexval((char)c) < 0)
+          return 0;   /* "0x" needs digits */
       } else {
         base = 8;
       }
@@ -258,11 +261,15 @@ int inet_aton(const char *cp, struct in_addr *inp) {
       if (is_digit(c)) {
         if (base == 8 && (c == '8' || c == '9'))
           return 0;
-        val = val * (uint32_t)base + (uint32_t)(c - '0');
+        val = val * (uint64_t)base + (uint64_t)(c - '0');
         c = (unsigned char)*++cp;
+        if (val > 0xffffffffu)
+          return 0;
       } else if (base == 16 && hexval((char)c) >= 0) {
-        val = (val << 4) | (uint32_t)hexval((char)c);
+        val = (val << 4) | (uint64_t)hexval((char)c);
         c = (unsigned char)*++cp;
+        if (val > 0xffffffffu)
+          return 0;
       } else {
         break;
       }
@@ -270,7 +277,7 @@ int inet_aton(const char *cp, struct in_addr *inp) {
     if (c == '.') {
       if (np >= 3)
         return 0;
-      parts[np++] = val;
+      parts[np++] = (uint32_t)val;
       c = (unsigned char)*++cp;
     } else {
       break;
@@ -284,21 +291,21 @@ int inet_aton(const char *cp, struct in_addr *inp) {
   case 2:
     if (parts[0] > 0xff || val > 0xffffff)
       return 0;
-    val |= parts[0] << 24;
+    val |= (uint64_t)parts[0] << 24;
     break;
   case 3:
     if (parts[0] > 0xff || parts[1] > 0xff || val > 0xffff)
       return 0;
-    val |= (parts[0] << 24) | (parts[1] << 16);
+    val |= ((uint64_t)parts[0] << 24) | ((uint64_t)parts[1] << 16);
     break;
   case 4:
     if (parts[0] > 0xff || parts[1] > 0xff || parts[2] > 0xff || val > 0xff)
       return 0;
-    val |= (parts[0] << 24) | (parts[1] << 16) | (parts[2] << 8);
+    val |= ((uint64_t)parts[0] << 24) | ((uint64_t)parts[1] << 16) | ((uint64_t)parts[2] << 8);
     break;
   }
   if (inp)
-    inp->s_addr = htonl(val);
+    inp->s_addr = htonl((uint32_t)val);
   return 1;
 }
 
@@ -308,7 +315,7 @@ in_addr_t inet_addr(const char *cp) {
 }
 
 in_addr_t inet_network(const char *cp) {
-  uint32_t parts[4], val = 0;
+  uint32_t parts[4], val = 0;   /* 32-bit, wrapping, as in glibc */
   int np = 0;
   unsigned char c = (unsigned char)*cp;
   for (;;) {
@@ -321,6 +328,8 @@ in_addr_t inet_network(const char *cp) {
       if (c == 'x' || c == 'X') {
         base = 16;
         c = (unsigned char)*++cp;
+        if (hexval((char)c) < 0)
+          return INADDR_NONE;
       } else {
         base = 8;
       }
@@ -338,7 +347,7 @@ in_addr_t inet_network(const char *cp) {
         break;
       }
     }
-    if (val > 0xff && (np < 3 || c == '.'))
+    if (val > 0xff)
       return INADDR_NONE;
     parts[np++] = val;
     if (c == '.') {
@@ -349,13 +358,13 @@ in_addr_t inet_network(const char *cp) {
       break;
     }
   }
-  if (c != 0 && !is_space(c))
+  while (is_space(c))
+    c = (unsigned char)*++cp;
+  if (c != 0)
     return INADDR_NONE;
   uint32_t r = 0;
   for (int i = 0; i < np; i++)
-    r = (r << 8) | (parts[i] & 0xff);
-  if (np == 1)
-    r = parts[0];
+    r = (r << 8) | parts[i];
   return r;
 }
 

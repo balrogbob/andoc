@@ -590,10 +590,15 @@ static void unix_name(struct sockaddr_un *out, unsigned *outlen, const struct so
   memset(out, 0, sizeof *out);
   memcpy(out, su, len > sizeof *out ? sizeof *out : len);
   *outlen = len > sizeof *out ? (unsigned)sizeof *out : len;
+  if (*outlen > 2 && out->sun_path[0] != 0) {
+    /* a pathname: as Linux reports it, up to and including the NUL */
+    unsigned pl = (unsigned)strnlen(out->sun_path, *outlen - 2);
+    *outlen = 2 + pl + (2 + pl < sizeof *out ? 1 : 0);
+  }
 }
 
 /* Reads the socket file: port and secret. 0 ok; -1 with errno. */
-static int unix_read_file(const px_wchar *w, int *port, unsigned char secret[16]) {
+static int unix_read_file(const px_wchar *w, int *port, unsigned char secret[16], int *pid) {
   HANDLE h = CreateFileW(w, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
                          OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
   if (h == INVALID_HANDLE_VALUE) {
@@ -618,6 +623,15 @@ static int unix_read_file(const px_wchar *w, int *port, unsigned char secret[16]
     return -1;
   }
   *port = pt;
+  if (pid) {
+    char *q = p + 1 + 32;
+    int v = 0;
+    if (*q == '\n')
+      q++;
+    while (*q >= '0' && *q <= '9')
+      v = v * 10 + (*q++ - '0');
+    *pid = v;
+  }
   return 0;
 }
 
@@ -643,6 +657,18 @@ static int unix_create_file(nsock *ns, const px_wchar *w, int port, int stale_ok
   memcpy(content + len, hx, 32);
   len += 32;
   content[len++] = '\n';
+  {
+    char pn[16];
+    int pl = 0;
+    unsigned pidv = (unsigned)GetCurrentProcessId();
+    while (pidv) {
+      pn[pl++] = (char)('0' + pidv % 10);
+      pidv /= 10;
+    }
+    while (pl)
+      content[len++] = pn[--pl];
+    content[len++] = '\n';
+  }
   for (int attempt = 0; attempt < 2; attempt++) {
     HANDLE h = CreateFileW(w, GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_SYSTEM, NULL);
     if (h != INVALID_HANDLE_VALUE) {
@@ -662,7 +688,7 @@ static int unix_create_file(nsock *ns, const px_wchar *w, int port, int stale_ok
         int p2;
         unsigned char s2[16];
         int alive = 0;
-        if (unix_read_file(w, &p2, s2) == 0) {
+        if (unix_read_file(w, &p2, s2, NULL) == 0) {
           int wf;
           WSOCKET t;
           if (sock_create_raw(AF_INET, SOCK_STREAM, 0, &wf, &t) == 0) {
@@ -1070,9 +1096,9 @@ int connect(int fd, const struct sockaddr *addr, socklen_t len) {
     px_wchar *w = unix_wpath(su, len, &abstract, 0);
     if (!w)
       goto out;
-    int port;
+    int port, spid = 0;
     unsigned char secret[16];
-    int rf = unix_read_file(w, &port, secret);
+    int rf = unix_read_file(w, &port, secret, &spid);
     free(w);
     if (rf < 0)
       goto out;
@@ -1094,6 +1120,7 @@ int connect(int fd, const struct sockaddr *addr, socklen_t len) {
       errno = ECONNREFUSED;
       goto out;
     }
+    ns->peer_pid = spid;
     unix_name(&ns->pname, &ns->pnamelen, su, len);
     ns->sname.sun_family = AF_UNIX;
     ns->snamelen = 2;
