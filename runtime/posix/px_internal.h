@@ -229,6 +229,11 @@ void __px_sig_spawned(int pid, HANDLE hproc, const void *attr);
 DWORD ResumeThread(HANDLE);
 /* Nonzero once a signal handler (not SIG_DFL/SIG_IGN) has been installed. */
 int __px_sig_handlers_installed(void);
+/* A child was registered (core_proc.c): the signal thread watches it. */
+void __px_sig_wake(void);
+/* fork (core_fork.c): 1 when the vfork-style child starts (save the signal
+ * dispositions, mask, process group), 0 when it returns (restore them). */
+void __px_sig_vfork(int enter);
 /* Waits until pipe h has data (returns the number of bytes available), is
  * broken (0), or a handler without SA_RESTART ran (-1, errno EINTR). */
 long __px_sig_pipe_wait(HANDLE h);

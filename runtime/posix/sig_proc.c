@@ -55,6 +55,12 @@ typedef struct {
 static px_mbox *self_mbox;
 static HANDLE self_map, self_ev;
 static px_mbox local_mbox;   /* used when the shared one cannot be made */
+/* the vfork-style child made a new group / session: it gets the pid of the
+ * process it starts */
+static int vf_newgrp, vf_newsid;
+static LONG vf_pgid, vf_sid;
+static px_sigbits vf_mask;
+static struct sigaction vf_acts[65];
 
 static void mbox_name(px_wchar *out, const char *prefix, DWORD pid) {
   int n = 0;
@@ -436,6 +442,12 @@ int setpgid(pid_t pid, pid_t pgid) {
     pid = self;
   if (pgid == 0)
     pgid = pid;
+  if (pid == self && __px_in_vfork_child()) {
+    vf_newgrp = pgid == self;   /* the child's own group */
+    if (!vf_newgrp)
+      me()->pgid = pgid;
+    return 0;
+  }
   if (pid == self) {
     px_mbox *b = me();
     if (b->sid == self && pgid != self) {
@@ -470,6 +482,10 @@ pid_t setpgrp(void) { return setpgid(0, 0) == 0 ? 0 : -1; }
 pid_t setsid(void) {
   px_mbox *b = me();
   pid_t self = (pid_t)GetCurrentProcessId();
+  if (__px_in_vfork_child()) {
+    vf_newsid = 1;   /* the started program leads a new session */
+    return self;
+  }
   if (b->pgid == self) {
     errno = EPERM;   /* already a process group leader */
     return -1;
@@ -497,6 +513,10 @@ void __px_sig_spawned(int pid, HANDLE hp, const void *attrp) {
   px_mbox *mine = me();
   short fl = attr ? attr->__flags : 0;
   LONG sid = mine->sid, pgid = mine->pgid;
+  if (vf_newsid)
+    sid = pgid = pid;
+  else if (vf_newgrp)
+    pgid = pid;
   if (fl & POSIX_SPAWN_SETSID)
     sid = pgid = pid;
   else if (fl & POSIX_SPAWN_SETPGROUP)
@@ -547,4 +567,28 @@ void __px_sig_child_event(HANDLE h) {
   si.si_pid = pid;
   si.si_status = WIFSIGNALED(st) ? WTERMSIG(st) : WEXITSTATUS(st);
   __px_sig_post_local(NULL, &si);
+}
+
+/* ---- vfork-style fork: the child runs in this process ---- */
+
+void __px_sig_vfork(int enter) {
+  px_mbox *b = me();
+  px_sigthr *t = __px_sig_self();
+  __px_sig_L();
+  if (enter) {
+    memcpy(vf_acts, __px_sig_acts, sizeof vf_acts);
+    vf_mask = t ? t->mask : 0;
+    vf_pgid = b->pgid;
+    vf_sid = b->sid;
+  } else {
+    memcpy(__px_sig_acts, vf_acts, sizeof vf_acts);
+    if (t)
+      t->mask = vf_mask;
+    b->pgid = vf_pgid;
+    b->sid = vf_sid;
+    __px_sig_update_events();
+    __px_sig_mbox_publish();
+  }
+  vf_newgrp = vf_newsid = 0;
+  __px_sig_U();
 }

@@ -64,6 +64,7 @@ void __px_child_add(int pid, HANDLE h) {
   c->next = children;
   children = c;
   ReleaseSRWLockExclusive(&chlock);
+  __px_sig_wake();   /* SIGCHLD: the signal thread watches the new child */
 }
 
 /* Windows process ids are multiples of 4, so 4k+1 never collides. */

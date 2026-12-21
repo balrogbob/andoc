@@ -66,6 +66,7 @@ void *__px_fork_prepare(void) {
   vf.saved_env = env;
   vf.saved_cwd = wcwd;
   __px_env_nowin32 = 1;
+  __px_sig_vfork(1);   /* W2b sig: the child's signal changes are undone on return */
   vf.active = 1;
   return vf.jb;
 }
@@ -85,6 +86,7 @@ void __px_vfork_return(int pid) {
     vf.saved_cwd = NULL;
   }
   vf.active = 0;
+  __px_sig_vfork(0);
   longjmp(vf.jb, pid);
   for (;;)
     ;
