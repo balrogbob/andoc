@@ -106,7 +106,9 @@ int __px_errno_from_wsa(int e) {
 }
 
 static int wsa_fail(void) {
-  errno = __px_errno_from_wsa(ws_WSAGetLastError());
+  /* (a temporary: `errno = f(ptr_call())` loses the store in this compiler) */
+  int e = __px_errno_from_wsa(ws_WSAGetLastError());
+  errno = e;
   return -1;
 }
 

@@ -223,6 +223,136 @@ process.
   - `sysconf`, `getrlimit` and `getrusage` report real values where Windows
     has them.
 
+## Sockets and poll
+
+Sources: `net_sock.c` (sockets), `net_poll.c` (poll, select, eventfd),
+`net_inet.c` (address text conversion), `net_netdb.c` (name resolution),
+`net_if.c`. Headers: `sys/socket.h`, `netinet/in.h`, `netinet/tcp.h`,
+`netinet/ip.h`, `arpa/inet.h`, `netdb.h`, `sys/un.h`, `net/if.h`, `ifaddrs.h`,
+`poll.h`, `sys/poll.h`, `sys/select.h`, `sys/eventfd.h`. All constants and
+structures are Linux x86_64's (`AF_INET6` = 10, `SOL_SOCKET` = 1, `fd_set` has
+1024 bits, `struct addrinfo` in glibc's field order, ...); the runtime
+translates to Winsock at the boundary. The default link list contains
+`ws2_32` (and `iphlpapi`); only the names the program uses are imported.
+
+### Socket fds
+
+A socket is a description of kind `PX_FD_SOCKET` (the `SOCKET` is in `h`, the
+state in `priv`), with read, write, close, poll and ioctl ops. `dup`, `dup2`,
+`close`, `read`/`write`, `readv`/`writev`, `fcntl(F_SETFL, O_NONBLOCK)`,
+`ioctl(FIONREAD/FIONBIO)` and `fstat` (`S_IFSOCK`) work on them.
+
+- **Blocking is emulated.** The Winsock socket is always non-blocking and has a
+  `WSAEventSelect` event. A blocking call tries, and on "would block" waits
+  for that event *and* `__px_sig_event()`, then retries; so signals interrupt
+  it (`EINTR`, or a restart when the handler has `SA_RESTART`), and
+  `SO_RCVTIMEO`/`SO_SNDTIMEO` (a `struct timeval`) end it with `EAGAIN`.
+  `O_NONBLOCK` and `MSG_DONTWAIT` mean "do not wait". Event waits are capped
+  at 100 ms and retried, as a guard against the edge-triggered Winsock events.
+- **Errors.** Winsock errors map to Linux errno values (`WSAEWOULDBLOCK` →
+  `EAGAIN`, connect in progress → `EINPROGRESS`, `WSAECONNREFUSED` →
+  `ECONNREFUSED`, ...). A failed non-blocking connect is reported by
+  `poll` (`POLLOUT|POLLERR|POLLHUP`) and by `SO_ERROR` (read once).
+- **SIGPIPE.** `send`/`write` on a connection that was reset or shut down fail
+  with `EPIPE` and call `__px_sigpipe()` unless `MSG_NOSIGNAL` is given.
+- **Calls.** `socket` (`SOCK_NONBLOCK`, `SOCK_CLOEXEC`), `socketpair`, `bind`,
+  `listen`, `accept`, `accept4`, `connect`, `send`, `recv`, `sendto`,
+  `recvfrom`, `sendmsg`, `recvmsg` (gather/scatter through a temporary buffer),
+  `sendmmsg`, `recvmmsg`, `shutdown`, `getsockname`, `getpeername`,
+  `getsockopt`, `setsockopt`, `sockatmark`. `MSG_PEEK`, `MSG_OOB`,
+  `MSG_DONTROUTE`, `MSG_WAITALL`, `MSG_DONTWAIT`, `MSG_NOSIGNAL`, `MSG_TRUNC`
+  (reported by `recvmsg`) are supported.
+- **Options.** `SO_ERROR`, `SO_TYPE`, `SO_DOMAIN`, `SO_PROTOCOL`,
+  `SO_ACCEPTCONN`, `SO_REUSEADDR`, `SO_REUSEPORT`, `SO_KEEPALIVE`,
+  `SO_BROADCAST`, `SO_RCVBUF`, `SO_SNDBUF`, `SO_RCVTIMEO`, `SO_SNDTIMEO`,
+  `SO_LINGER`, `SO_OOBINLINE`, `SO_DONTROUTE`, `SO_PEERCRED` (AF_UNIX),
+  `TCP_NODELAY`, `TCP_KEEPIDLE/KEEPINTVL/KEEPCNT`, `IP_TOS/TTL/MULTICAST_*`,
+  `IP_ADD_MEMBERSHIP`, `IPV6_V6ONLY`, `IPV6_UNICAST_HOPS`, ... Option numbers are
+  translated; a few (`TCP_CORK`, `TCP_QUICKACK`, `SO_PRIORITY`, ...) are
+  accepted and ignored. `SO_RCVBUF` is not doubled as on Linux.
+- **`SO_REUSEADDR`.** Winsock's option permits port stealing, so it is only
+  recorded. Windows' default already lets a listener bind a port whose old
+  connections are in `TIME_WAIT` and refuses a second live listener, which is
+  what Linux's option gives. `SO_REUSEPORT` is mapped to Winsock's
+  `SO_REUSEADDR` (several sockets may bind the same port). Wine does not
+  refuse the second listener.
+- **IPv6** sockets are dual-stack by default (`IPV6_V6ONLY` = 0), as on
+  Linux.
+- **Not supported.** Ancillary data (`SCM_RIGHTS`, `SCM_CREDENTIALS`,
+  `IP_PKTINFO` cmsgs): `sendmsg` with `msg_control` fails with `ENOTSUP`,
+  `recvmsg` returns no control data. Sockets inherited by a spawned child are
+  not recognised as sockets there (they appear as pipes). `AF_NETLINK`,
+  `AF_PACKET`, `SOCK_SEQPACKET`, AF_UNIX datagram sockets: `EAFNOSUPPORT` /
+  `ENOTSUP`.
+
+### AF_UNIX (stream)
+
+Emulated on every Windows (and under Wine) with loopback TCP:
+
+- `bind(path)` binds a hidden TCP socket to `127.0.0.1:0` and creates `path`
+  (attribute `SYSTEM`) holding a magic line, the TCP port, a random 128-bit
+  secret and the owner's pid. `stat` reports such a file as `S_IFSOCK`;
+  `unlink` removes it; binding to an existing path fails with `EADDRINUSE`.
+- `connect(path)` reads the file, connects to the port and sends the secret
+  and its pid (20 bytes); `accept` checks them and silently drops connections
+  with a wrong secret. `connect` to a missing path fails with `ENOENT`, to a
+  stale or foreign file with `ECONNREFUSED`. A connect is always completed
+  synchronously, even on a non-blocking socket.
+- Abstract names (`sun_path[0] == 0`) are files under
+  `%TEMP%\andoc-abstract\` named by a hash; they are removed when the bound
+  socket is closed, and a stale one (nothing listening) is replaced.
+- `getsockname`/`getpeername` return `struct sockaddr_un`; `SO_PEERCRED`
+  returns the peer's pid. `socketpair(AF_UNIX, SOCK_STREAM)` is a connected
+  loopback pair.
+- Before anything else `connect` calls the hook installed with
+  `__px_unix_set_connect_hook(h)` (declared in `px_internal.h`; used by a
+  built-in X server): an fd >= 0 returned by `h(path, abstract)` replaces the
+  connecting socket's description (and `connect` returns 0); `-1` with
+  `ENOENT` means "not mine" and the normal path goes on.
+
+### poll, select, eventfd
+
+`poll`, `ppoll`, `select`, `pselect` (`fd_set` of 1024 bits, the `FD_*`
+macros) wait with one `WaitForMultipleObjects` over the handles the fds
+offer, plus the signal event; a signal handler that runs ends the wait with
+`EINTR` (whatever `SA_RESTART` says), and `ppoll`/`pselect` apply their
+signal mask around the wait. Readiness by kind:
+
+- files, directories, `NUL`: always ready; bad fds give `POLLNVAL`;
+- pipes: `PeekNamedPipe` (data → `POLLIN`, closed write end → `POLLHUP`);
+  a write end is always `POLLOUT` (best effort: a full pipe or a closed
+  reader is not detected). Pipes have no wait handle, so a poll containing a
+  pipe re-checks in slices of 1, 2, 4, 8, 16 ms;
+- console input: ready when a key-down character is queued (a complete line in
+  line mode), unless the terminal layer supplies its own `ops->poll`;
+- sockets: `select` per socket plus the socket's event; a socket polled for
+  `POLLOUT` that is not writable is re-checked in slices;
+- other kinds supply `ops->poll` (eventfd, pty masters, ...).
+
+`eventfd` (`EFD_NONBLOCK`, `EFD_CLOEXEC`, `EFD_SEMAPHORE`, `eventfd_read`,
+`eventfd_write`) is a counter with an event; `poll` sees it.
+Timeouts are accurate to about 20 ms. `select` updates its timeout argument
+with the time left, as Linux does.
+
+### Name resolution
+
+`getaddrinfo` handles numeric hosts (all `inet_aton` forms and IPv6 text with
+`%scope`), numeric and built-in service names, `AI_PASSIVE`, `AI_CANONNAME`,
+`AI_NUMERICHOST`, `AI_NUMERICSERV`, `AI_V4MAPPED`; `AI_ADDRCONFIG` is accepted
+and ignored. `localhost` is answered locally (127.0.0.1 first, then ::1).
+Other names go to Winsock's `GetAddrInfoW` (UTF-8 to UTF-16). With no socket
+type, one result per address and per type (stream, datagram, raw) is
+returned, as glibc does. `getnameinfo` (reverse lookup through
+`GetNameInfoW`), `gethostbyname`, `gethostbyname2`, `gethostbyaddr` and their
+`_r` forms, `h_errno`, `gai_strerror`, `hstrerror` are provided. The service
+and protocol databases (`getservbyname`, `getservbyport`, `getprotobyname`,
+`getprotobynumber`, `getservent`, ...) are small built-in tables.
+`inet_pton`, `inet_ntop`, `inet_aton`, `inet_addr`, `inet_network`,
+`inet_ntoa`, `inet_makeaddr/netof/lnaof` and the byte-order functions are
+written without Winsock and match glibc's results and formats.
+Interfaces: `getifaddrs`, `if_nametoindex`, `if_indextoname`, `if_nameindex`
+describe only the loopback interface (`lo`, index 1).
+
 ## Terminals
 
 `termios.h`, `sys/termios.h`, `sys/ttydefaults.h`, `pty.h` and the terminal
@@ -321,7 +451,10 @@ Reading the console:
 - `mkfifo` fails with `ENOSYS`. Unix permissions are not stored.
 - Whether symbolic links work depends on Windows Developer Mode. Under Wine
   they currently fail with `EPERM`.
-- `poll`, `select` and sockets belong to the next layer.
+- Sockets: no ancillary data (`SCM_RIGHTS`); AF_UNIX datagram and seqpacket
+  sockets are missing; sockets inherited by a spawned child are seen as pipes;
+  `getifaddrs` shows only the loopback interface; a poll on a pipe's write end
+  cannot tell that the reader has gone; `AI_ADDRCONFIG` is ignored.
 - Terminals: the control characters other than `VINTR`, `VQUIT` and `VSUSP`
   (`VERASE`, `VKILL`, `VEOF`, ...) are not interpreted (in canonical mode
   Windows' editor decides, and end of file is Ctrl-Z); `ICRNL` cannot be
