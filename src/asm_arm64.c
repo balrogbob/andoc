@@ -43,8 +43,8 @@ struct Op {
 };
 
 // The relocation types used here (ELF for the Arm 64-bit Architecture). An
-// instruction field with a plain number that is only known later has R_NUMBER,
-// which never reaches the object file.
+// instruction field or byte with a plain number that is only known later has
+// R_NUMBER or R_BYTE, which never reach the object file.
 enum {
   R_ABS64 = 257, R_ABS32, R_ABS16, R_PREL64, R_PREL32, R_PREL16,
   R_MOVW_G0 = 263, R_MOVW_G3 = 269,
@@ -52,7 +52,7 @@ enum {
   R_TSTBR14 = 279, R_CONDBR19 = 280, R_JUMP26 = 282, R_CALL26,
   R_PLT32 = 314, R_GOTPCREL32,
   R_TLSDESC_CALL = 569,
-  R_NUMBER = 0x10000,
+  R_NUMBER = 0x10000, R_BYTE,
 };
 
 #define MAX_OPS 8
@@ -517,6 +517,7 @@ static bool patch(uint8_t *p, int reloc, uint64_t value, uint64_t pc) {
   case R_ABS64: size = 8; break;
   case R_ABS32: size = 4; break;
   case R_ABS16: size = 2; break;
+  case R_BYTE: size = 1; break;
   case R_PREL64: size = 8; v = d; break;
   case R_PREL32: size = 4; v = d; break;
   case R_PREL16: size = 2; v = d; break;
@@ -1534,6 +1535,9 @@ static bool try_row(const Insn *in, char *pat, bool upper) {
 }
 
 static void emit(void) {
+  ObjSection *sec = asm_section(st.as);
+  if (sec->align < 4)
+    sec->align = 4;
   asm_u32(st.as, st.op);
   if (st.fix_reloc)
     asm_fixup(st.as, 0, st.fix_reloc, st.fix_expr);
@@ -2171,7 +2175,7 @@ static int pcrel(int reloc) {
 static int data_reloc(int size, bool pcrel, char *modifier) {
   if (modifier)
     return size != 4 ? -1 : !strcasecmp(modifier, "plt") ? R_PLT32 : !strcasecmp(modifier, "gotpcrel") ? R_GOTPCREL32 : -1;
-  int r = size == 8 ? R_ABS64 : size == 4 ? R_ABS32 : size == 2 ? R_ABS16 : -1;
+  int r = size == 8 ? R_ABS64 : size == 4 ? R_ABS32 : size == 2 ? R_ABS16 : size == 1 && !pcrel ? R_BYTE : -1;
   return r < 0 || !pcrel ? r : r - R_ABS64 + R_PREL64;
 }
 

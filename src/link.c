@@ -96,13 +96,25 @@
 #define LK_ET_REL 1
 
 // Relocation types that are not in andoc.h.
+#define LK_R_AARCH64_MOVW_UABS_G0 263       // ... G3 269, and the signed ones to 272
+#define LK_R_AARCH64_MOVW_SABS_G2 272
+#define LK_R_AARCH64_LD_PREL_LO19 273
 #define LK_R_AARCH64_ADR_PREL_LO21 274
 #define LK_R_AARCH64_ADR_PREL_PG_HI21_NC 276
 #define LK_R_AARCH64_TSTBR14 279
+#define LK_R_AARCH64_GOT_LD_PREL19 309
+#define LK_R_AARCH64_LD64_GOTPAGE_LO15 313
 #define LK_R_AARCH64_TLSIE_ADR_GOTTPREL_PAGE21 541
 #define LK_R_AARCH64_TLSIE_LD64_GOTTPREL_LO12_NC 542
 #define LK_R_AARCH64_TLSLE_ADD_TPREL_HI12 549
+#define LK_R_AARCH64_TLSLE_ADD_TPREL_LO12 550
 #define LK_R_AARCH64_TLSLE_ADD_TPREL_LO12_NC 551
+#define LK_R_AARCH64_TLSLE_MOVW_TPREL_G2 544   // G1, G1_NC, G0, G0_NC follow
+#define LK_R_AARCH64_TLSLE_MOVW_TPREL_G0_NC 548
+#define LK_R_AARCH64_TLSLE_LDST8_TPREL_LO12 552    // 8_NC, 16, 16_NC ... 64_NC follow
+#define LK_R_AARCH64_TLSLE_LDST64_TPREL_LO12_NC 559
+#define LK_R_AARCH64_TLSLE_LDST128_TPREL_LO12 570
+#define LK_R_AARCH64_TLSLE_LDST128_TPREL_LO12_NC 571
 
 // Dynamic relocation types for the target (resolved by arch at use).
 enum {
@@ -1124,6 +1136,13 @@ static void scan_abs64(ISec *is, ObjReloc *r, Sym *y) {
     add_dyn(DR_RELATIVE, SM_ADDR, PL_ISEC, is, r->offset, y, r->addend);
 }
 
+// The load, store and movz relocations of the local-exec TLS model.
+static bool is_tprel_field(int t) {
+  return (t >= LK_R_AARCH64_TLSLE_MOVW_TPREL_G2 && t <= LK_R_AARCH64_TLSLE_MOVW_TPREL_G0_NC) ||
+         (t >= LK_R_AARCH64_TLSLE_LDST8_TPREL_LO12 && t <= LK_R_AARCH64_TLSLE_LDST64_TPREL_LO12_NC) ||
+         t == LK_R_AARCH64_TLSLE_LDST128_TPREL_LO12 || t == LK_R_AARCH64_TLSLE_LDST128_TPREL_LO12_NC;
+}
+
 static void scan_reloc(LFile *f, ISec *is, ObjReloc *r) {
   Sym *y = r->sym->link_data;
   if (!y)
@@ -1162,13 +1181,15 @@ static void scan_reloc(LFile *f, ISec *is, ObjReloc *r) {
   case R_AARCH64_ADR_PREL_PG_HI21:
   case LK_R_AARCH64_ADR_PREL_PG_HI21_NC:
   case LK_R_AARCH64_ADR_PREL_LO21:
-  case LK_R_AARCH64_TSTBR14:
+  case LK_R_AARCH64_LD_PREL_LO19:
     if (y->preempt)
       error_pic(is, r, y);
     break;
   case R_X86_64_PLT32:
   case R_AARCH64_CALL26:
   case R_AARCH64_JUMP26:
+  case R_AARCH64_CONDBR19:
+  case LK_R_AARCH64_TSTBR14:
     // Undefined (weak) targets get a PLT entry too: the loader fills its
     // JUMP_SLOT with 0 when nothing defines the symbol.
     if (y->preempt || is_undefined(y))
@@ -1180,6 +1201,8 @@ static void scan_reloc(LFile *f, ISec *is, ObjReloc *r) {
   case R_X86_64_GOT32:
   case R_AARCH64_ADR_GOT_PAGE:
   case R_AARCH64_LD64_GOT_LO12_NC:
+  case LK_R_AARCH64_GOT_LD_PREL19:
+  case LK_R_AARCH64_LD64_GOTPAGE_LO15:
     alloc_got(y);
     break;
   case R_X86_64_TLSGD:
@@ -1201,7 +1224,9 @@ static void scan_reloc(LFile *f, ISec *is, ObjReloc *r) {
     alloc_gottp(y);
     break;
   case LK_R_AARCH64_TLSLE_ADD_TPREL_HI12:
+  case LK_R_AARCH64_TLSLE_ADD_TPREL_LO12:
   case LK_R_AARCH64_TLSLE_ADD_TPREL_LO12_NC:
+  tpoff:
     if (is_shared)
       error("%s: local-exec TLS relocation type %d against '%s' cannot be used in a "
             "shared object; use -ftls-model=global-dynamic or initial-exec",
@@ -1225,6 +1250,12 @@ static void scan_reloc(LFile *f, ISec *is, ObjReloc *r) {
           "position-independent output; recompile with -fPIC",
           f->name, r->type, y->name);
   default:
+    // Only assembly files have these.
+    if (is_arm && is_tprel_field(r->type))
+      goto tpoff;
+    if (is_arm && r->type >= LK_R_AARCH64_MOVW_UABS_G0 && r->type <= LK_R_AARCH64_MOVW_SABS_G2)
+      error("%s: the address of '%s' in movz or movk instructions (relocation type %d) cannot be used when "
+            "making a position-independent output", f->name, y->name, r->type);
     break;
   }
 }
@@ -2011,7 +2042,27 @@ static int64_t aarch64_tpoff(ISec *is, uint64_t S, int64_t A) {
 static uint64_t got_slot_addr(Sym *y, int kind) { return os_got->addr + y->gotoff[kind]; }
 
 static bool is_call_type(int t) {
-  return t == R_X86_64_PLT32 || t == R_AARCH64_CALL26 || t == R_AARCH64_JUMP26;
+  return t == R_X86_64_PLT32 || t == R_AARCH64_CALL26 || t == R_AARCH64_JUMP26 || t == R_AARCH64_CONDBR19 ||
+         t == LK_R_AARCH64_TSTBR14;
+}
+
+// Puts the offset v from the thread pointer into a load, a store or a movz.
+static void apply_tprel(ISec *is, int type, int64_t v, Sym *y, uint8_t *loc) {
+  bool ok = v >= 0;
+  if (type <= LK_R_AARCH64_TLSLE_MOVW_TPREL_G0_NC) {
+    // The types in order: G2, G1, G1_NC, G0, G0_NC.
+    int k = type - LK_R_AARCH64_TLSLE_MOVW_TPREL_G2, part = k == 0 ? 2 : k < 3 ? 1 : 0;
+    ok = ok && (k == 2 || k == 4 || v >> (16 * part + 16) == 0);
+    wr32(loc, (rd32(loc) & ~(0xffffu << 5)) | (uint32_t)(v >> 16 * part & 0xffff) << 5);
+  } else {
+    int k = type >= LK_R_AARCH64_TLSLE_LDST128_TPREL_LO12 ? 8 + type - LK_R_AARCH64_TLSLE_LDST128_TPREL_LO12
+                                                         : type - LK_R_AARCH64_TLSLE_LDST8_TPREL_LO12;
+    ok = ok && !(v & ((1 << k / 2) - 1)) && (k & 1 || v < 4096);
+    patch_imm12(loc, (uint32_t)((v & 0xfff) >> k / 2));
+  }
+  if (!ok)
+    error("%s: aarch64 TLS offset %lld of '%s' out of range", is->file ? is->file->name : "<linker>",
+          (long long)v, y->name);
 }
 
 // Applies one relocation at place P (virtual address) stored at loc.
@@ -2133,8 +2184,12 @@ static void apply_one(ISec *is, ObjReloc *r, Sym *y, uint64_t P, uint8_t *loc) {
             (long long)v, y->name);
     patch_imm12(loc, (uint32_t)((v >> 12) & 0xfff));
     break;
+  case LK_R_AARCH64_TLSLE_ADD_TPREL_LO12:
   case LK_R_AARCH64_TLSLE_ADD_TPREL_LO12_NC:
     v = aarch64_tpoff(is, S, A);
+    if (r->type == LK_R_AARCH64_TLSLE_ADD_TPREL_LO12 && v >> 12)
+      error("%s: aarch64 TLS offset %lld of '%s' out of range", is->file ? is->file->name : "<linker>",
+            (long long)v, y->name);
     patch_imm12(loc, (uint32_t)(v & 0xfff));
     break;
   case R_AARCH64_ADD_ABS_LO12_NC:
@@ -2165,6 +2220,20 @@ static void apply_one(ISec *is, ObjReloc *r, Sym *y, uint64_t P, uint8_t *loc) {
     wr32(loc, insn);
     break;
   }
+  case LK_R_AARCH64_LD_PREL_LO19:
+  case LK_R_AARCH64_GOT_LD_PREL19:
+    v = (int64_t)((r->type == LK_R_AARCH64_LD_PREL_LO19 ? S + A : got_slot_addr(y, GK_GOT)) - P);
+    if (v < -(1LL << 20) || v >= (1LL << 20) || v & 3)
+      error("%s: aarch64 literal load out of range to '%s' (distance %lld, limit +-1 MiB)",
+            is->file ? is->file->name : "<linker>", y->name, (long long)v);
+    wr32(loc, (rd32(loc) & ~(0x7ffffu << 5)) | (uint32_t)(v >> 2 & 0x7ffff) << 5);
+    break;
+  case LK_R_AARCH64_LD64_GOTPAGE_LO15:
+    v = (int64_t)(got_slot_addr(y, GK_GOT) - (os_got->addr & ~0xfffULL));
+    if (v < 0 || v >= 1 << 15)
+      error("%s: GOT entry of '%s' out of range", is->file ? is->file->name : "<linker>", y->name);
+    patch_imm12(loc, (uint32_t)(v >> 3));
+    break;
   case LK_R_AARCH64_TSTBR14: {
     v = (int64_t)(S + A - P);
     if (v < -(1LL << 15) || v >= (1LL << 15))
@@ -2213,6 +2282,10 @@ static void apply_one(ISec *is, ObjReloc *r, Sym *y, uint64_t P, uint8_t *loc) {
   case R_AARCH64_TLSDESC_CALL:
     break;
   default:
+    if (is_arm && is_tprel_field(r->type)) {
+      apply_tprel(is, r->type, aarch64_tpoff(is, S, A), y, loc);
+      break;
+    }
     error("%s: unsupported relocation type %d against '%s'",
           is->file ? is->file->name : "<linker>", r->type, y->name);
   }
