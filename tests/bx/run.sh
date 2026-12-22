@@ -12,6 +12,8 @@
 #   proto.c   protocol checks, both byte orders ('l' and 'B')
 #   stress.c  robustness: many clients, garbage, unread replies, threads
 #   font.c    core fonts: what a font's description says is what is drawn
+#   wm.c      the window manager side: states, hints, messages, move/size;
+#             once more under openbox (Wine differs a little) if it is installed
 #   perf.c    PutImage throughput, 1280x800 frames (printed, not checked)
 #
 # With a host C compiler, proto.c is also built for Linux and run against a
@@ -73,6 +75,7 @@ build() { # name extra-flags...
 }
 build proto
 build font
+build wm
 build stress -lpthread
 build perf
 
@@ -91,6 +94,22 @@ run() {
 }
 [ -f "$OUT/proto.exe" ] && { run proto "$OUT/proto-l.txt" 120 l; run proto "$OUT/proto-B.txt" 120 B; }
 [ -f "$OUT/font.exe" ] && { run font "$OUT/font-l.txt" 120 l; run font "$OUT/font-B.txt" 120 B; }
+[ -f "$OUT/wm.exe" ] && {
+  run wm "$OUT/wm-l.txt" 120 l
+  if command -v openbox >/dev/null 2>&1; then
+    DC=$(free_display $((DB + 1)))
+    if start_xvfb "$DC"; then
+      DISPLAY=:$DC setsid openbox > "$OUT/openbox.log" 2>&1 < /dev/null &
+      pids="$pids $!"
+      sleep 1
+      saved=$DA DA=$DC
+      BX_TEST_WM=1; export BX_TEST_WM
+      run wm "$OUT/wm-B.txt" 120 B
+      unset BX_TEST_WM
+      DA=$saved
+    fi
+  fi
+}
 [ -f "$OUT/stress.exe" ] && run stress "$OUT/stress.txt" 300
 
 # reference comparison

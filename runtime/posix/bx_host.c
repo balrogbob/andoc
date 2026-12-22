@@ -23,11 +23,7 @@
 #define BX_CLASS u"AndoCBXWindow"
 #define BX_CLIP_CLASS u"AndoCBXClipboard"
 #define CLIP_WIN_ID 0x201u
-#define SWP_FRAMECHANGED_ 0x0020
-#define SWP_NOOWNERZORDER_ 0x0200
-#define MA_NOACTIVATE_ 3
 #define SC_KEYMENU_ 0xF100
-#define GWLP_HWNDPARENT_ (-8)
 #define VK_SNAPSHOT_ 0x2C
 #define VK_CANCEL_ 0x03
 #define VK_F4_ 0x73
@@ -141,6 +137,8 @@ static bx_host *host_of(HWND hwnd) {
 
 /* ---- screen ---- */
 
+BOOL UpdateLayeredWindow(HWND h, HDC dst, POINT *at, void *size, HDC src, POINT *from, COLORREF key, void *blend,
+                         DWORD flags);
 typedef BOOL (*dpi_ctx_fn)(HANDLE);
 
 int __bx_host_init(void) {
@@ -302,6 +300,10 @@ void __bx_host_destroy(bx_window *w) {
   }
   if (h->dib)
     DeleteObject(h->dib);
+  if (h->pdc)
+    DeleteDC(h->pdc);
+  if (h->pdib)
+    DeleteObject(h->pdib);
   if (h->icon_big)
     DestroyIcon(h->icon_big);
   if (h->icon_small)
@@ -348,7 +350,9 @@ void __bx_host_flush(void) {
   for (bx_host *h = hosts; h; h = h->hnext) {
     if (h->dirty.x1 >= h->dirty.x2)
       continue;
-    if (h->hwnd && h->shown) {
+    if (h->hwnd && h->shown && h->wm.argb) {
+      __bx_host_present(h);
+    } else if (h->hwnd && h->shown) {
       RECT r = {h->dirty.x1, h->dirty.y1, h->dirty.x2, h->dirty.y2};
       InvalidateRect(h->hwnd, &r, FALSE);
       UpdateWindow(h->hwnd);
@@ -359,29 +363,16 @@ void __bx_host_flush(void) {
 
 /* ---- the HWND ---- */
 
-static void styles_for(bx_window *w, DWORD *style, DWORD *ex) {
-  bx_host *h = w->host;
-  if (w->override_redirect) {
-    *style = WS_POPUP | WS_CLIPCHILDREN;
-    *ex = WS_EX_TOOLWINDOW | WS_EX_TOPMOST;
-    return;
-  }
-  *style = WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN;
-  *ex = WS_EX_APPWINDOW;
-  if (h && h->min_w && h->max_w && h->min_w == h->max_w && h->min_h == h->max_h)
-    *style &= ~(DWORD)(WS_THICKFRAME | WS_MAXIMIZEBOX);
-}
-
 static void outer_rect(bx_window *w, DWORD style, DWORD ex, RECT *r) {
   r->left = w->x + w->bw + __bx.vx;
   r->top = w->y + w->bw + __bx.vy;
   r->right = r->left + w->d.width;
   r->bottom = r->top + w->d.height;
-  AdjustWindowRectEx(r, style, FALSE, ex);
+  __bx_wm_adjust(w->host, r, style, ex);
 }
 
 /* the X window follows the HWND (moved or resized by the user) */
-static void sync_from_hwnd(bx_host *h) {
+void __bx_host_sync(bx_host *h) {
   if (!h->hwnd || h->updating || IsIconic(h->hwnd) || !h->w)
     return;
   RECT cr;
@@ -423,25 +414,17 @@ static void apply_title(bx_host *h) {
 static void create_hwnd(bx_window *w) {
   bx_host *h = w->host;
   DWORD style, ex;
-  styles_for(w, &style, &ex);
+  HWND owner = __bx_wm_owner(w);
+  __bx_wm_styles(w, &style, &ex);
   RECT r;
   outer_rect(w, style, ex, &r);
   int x = r.left, y = r.top;
-  if (!w->override_redirect && !h->user_pos && w->x == 0 && w->y == 0)
+  if (!w->override_redirect && h->wm.no_place)
     x = y = CW_USEDEFAULT;   /* no position asked for: Windows places it */
-  HWND owner = NULL;
-  uint32_t tf = BX_ATOM_WM_TRANSIENT_FOR;
-  bx_prop *p = __bx_prop_find(w, tf);
-  if (p && p->format == 32 && p->nbytes >= 4) {
-    bx_window *o = __bx_lookup(bx_le32(p->data), BX_RES_WINDOW);
-    o = o ? __bx_toplevel(o) : NULL;
-    if (o && o->host && o->host->hwnd)
-      owner = o->host->hwnd;
-  }
-  h->updating = 1;
+  h->updating++;
   h->hwnd = CreateWindowExW(ex, (LPCWSTR)BX_CLASS, (LPCWSTR)u"", style, x, y, r.right - r.left, r.bottom - r.top,
                             owner, NULL, inst, h);
-  h->updating = 0;
+  h->updating--;
   if (!h->hwnd)
     return;
   apply_title(h);
@@ -456,27 +439,87 @@ void __bx_host_map(bx_window *w, int map) {
   if (!h || w->cls != 1)
     return;
   if (map) {
+    __bx_wm_premap(w);
     if (!h->hwnd)
       create_hwnd(w);
+    else
+      __bx_host_configure(w);
     if (!h->hwnd)
       return;
-    h->updating = 1;
-    ShowWindow(h->hwnd, w->override_redirect ? SW_SHOWNOACTIVATE : SW_SHOW);
+    h->updating++;
+    if (h->wm.argb)
+      __bx_host_present(h);
+    ShowWindow(h->hwnd, __bx_wm_showcmd(w));
     if (w->override_redirect)
       SetWindowPos(h->hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-    h->updating = 0;
+    h->updating--;
     h->shown = 1;
-    sync_from_hwnd(h);
+    __bx_wm_mapped(w);
+    __bx_host_sync(h);
     RECT all = {0, 0, h->pw, h->ph};
     InvalidateRect(h->hwnd, &all, FALSE);
   } else {
+    if (h->hwnd)
+      __bx_wm_unmapped(w);
     h->shown = 0;
     if (h->hwnd) {
-      h->updating = 1;
+      h->updating++;
       ShowWindow(h->hwnd, SW_HIDE);
-      h->updating = 0;
+      h->updating--;
     }
   }
+}
+
+/* An ARGB window is shown with per-pixel alpha: X's pixels are premultiplied,
+ * as UpdateLayeredWindow wants them. Windows lets clicks through where alpha
+ * is 0 but X does not, so those pixels get alpha 1 in the copy presented. */
+void __bx_host_present(bx_host *h) {
+  if (!h->hwnd || !h->px)
+    return;
+  int w = h->pw, hh = h->ph;
+  if (!h->pdc)
+    h->pdc = CreateCompatibleDC(NULL);
+  if (!h->pdc)
+    return;
+  bx_rect d = h->dirty;
+  if (h->ppw != w || h->pph != hh) {
+    BITMAPINFO bi;
+    memset(&bi, 0, sizeof bi);
+    bi.bmiHeader.biSize = sizeof bi.bmiHeader;
+    bi.bmiHeader.biWidth = w;
+    bi.bmiHeader.biHeight = -hh;
+    bi.bmiHeader.biPlanes = 1;
+    bi.bmiHeader.biBitCount = 32;
+    bi.bmiHeader.biCompression = BI_RGB;
+    void *bits = NULL;
+    HBITMAP dib = CreateDIBSection(NULL, &bi, DIB_RGB_COLORS, &bits, NULL, 0);
+    if (!dib)
+      return;
+    SelectObject(h->pdc, dib);
+    if (h->pdib)
+      DeleteObject(h->pdib);
+    h->pdib = dib;
+    h->ppx = bits;
+    h->ppw = w;
+    h->pph = hh;
+    d.x1 = d.x2 = 0;
+  }
+  if (d.x1 >= d.x2)
+    d = (bx_rect){0, 0, w, hh};
+  for (int y = d.y1 < 0 ? 0 : d.y1; y < d.y2 && y < hh; y++) {
+    const uint32_t *s = h->px + (size_t)y * w;
+    uint32_t *t = h->ppx + (size_t)y * w;
+    for (int x = d.x1 < 0 ? 0 : d.x1; x < d.x2 && x < w; x++)
+      t[x] = s[x] >> 24 ? s[x] : 0x01000000u;
+  }
+  struct {
+    LONG cx, cy;
+  } size = {w, hh};
+  POINT src = {0, 0};
+  struct {
+    BYTE op, flags, alpha, format;
+  } blend = {0, 0, h->wm.opacity, 1};
+  UpdateLayeredWindow(h->hwnd, NULL, NULL, &size, h->pdc, &src, 0, &blend, 2);
 }
 
 void __bx_host_configure(bx_window *w) {
@@ -486,9 +529,9 @@ void __bx_host_configure(bx_window *w) {
   DWORD style = (DWORD)GetWindowLongPtrW(h->hwnd, GWL_STYLE), ex = (DWORD)GetWindowLongPtrW(h->hwnd, GWL_EXSTYLE);
   RECT r;
   outer_rect(w, style, ex, &r);
-  h->updating = 1;
+  h->updating++;
   SetWindowPos(h->hwnd, NULL, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
-  h->updating = 0;
+  h->updating--;
 }
 
 void __bx_host_title(bx_window *w) {
@@ -518,21 +561,21 @@ void __bx_host_hints(bx_window *w) {
       h->max_w = (int)v[7] > 0 ? (int)v[7] : 0;
       h->max_h = (int)v[8] > 0 ? (int)v[8] : 0;
     }
-  }
-  if (h->hwnd && !w->override_redirect) {
-    DWORD style, ex;
-    styles_for(w, &style, &ex);
-    DWORD cur = (DWORD)GetWindowLongPtrW(h->hwnd, GWL_STYLE);
-    DWORD want = (cur & ~(DWORD)(WS_THICKFRAME | WS_MAXIMIZEBOX)) | (style & (WS_THICKFRAME | WS_MAXIMIZEBOX));
-    if (want != cur) {
-      SetWindowLongPtrW(h->hwnd, GWL_STYLE, (LONG_PTR)want);
-      RECT r;
-      outer_rect(w, want, (DWORD)GetWindowLongPtrW(h->hwnd, GWL_EXSTYLE), &r);
-      h->updating = 1;
-      SetWindowPos(h->hwnd, NULL, r.left, r.top, r.right - r.left, r.bottom - r.top,
-                   SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED_);
-      h->updating = 0;
+    bx_wm *m = &h->wm;
+    m->inc_w = flags & 64 ? (int)v[9] : 0;   /* PResizeInc */
+    m->inc_h = flags & 64 ? (int)v[10] : 0;
+    /* the base size and the minimum size stand in for each other */
+    m->base_w = flags & 256 ? (int)v[15] : h->min_w;
+    m->base_h = flags & 256 ? (int)v[16] : h->min_h;
+    if (!(flags & 16) && (flags & 256)) {
+      h->min_w = m->base_w > 0 ? m->base_w : 0;
+      h->min_h = m->base_h > 0 ? m->base_h : 0;
     }
+    for (int i = 0; i < 4; i++)
+      m->asp[i] = flags & 128 && (int)v[11 + i] < 32768 ? (int)v[11 + i] : 0;
+    m->abase_w = flags & 256 ? m->base_w : 0;
+    m->abase_h = flags & 256 ? m->base_h : 0;
+    m->gravity = flags & 512 && v[17] <= 10 ? (uint8_t)v[17] : 1;
   }
 }
 
@@ -563,6 +606,19 @@ static HICON make_icon(const uint32_t *argb, int w, int hh) {
   }
   DeleteObject(color);
   return ic;
+}
+
+static void use_icons(bx_host *h, HICON big, HICON small_) {
+  if (h->icon_big)
+    DestroyIcon(h->icon_big);
+  if (h->icon_small)
+    DestroyIcon(h->icon_small);
+  h->icon_big = big;
+  h->icon_small = small_;
+  if (h->hwnd) {
+    SendMessageW(h->hwnd, WM_SETICON, ICON_BIG, (LPARAM)h->icon_big);
+    SendMessageW(h->hwnd, WM_SETICON, ICON_SMALL, (LPARAM)h->icon_small);
+  }
 }
 
 void __bx_host_icon(bx_window *w) {
@@ -602,26 +658,22 @@ void __bx_host_icon(bx_window *w) {
       got[k] = make_icon(v + best + 2, (int)v[best], (int)v[best + 1]);
   }
   free(v);
-  if (h->icon_big)
-    DestroyIcon(h->icon_big);
-  if (h->icon_small)
-    DestroyIcon(h->icon_small);
-  h->icon_big = got[0];
-  h->icon_small = got[1];
-  if (h->hwnd) {
-    SendMessageW(h->hwnd, WM_SETICON, ICON_BIG, (LPARAM)h->icon_big);
-    SendMessageW(h->hwnd, WM_SETICON, ICON_SMALL, (LPARAM)h->icon_small);
-  }
+  use_icons(h, got[0], got[1]);
+}
+
+void __bx_host_set_icon(bx_window *w, const uint32_t *argb, int iw, int ih) {
+  if (w->host)
+    use_icons(w->host, make_icon(argb, iw, ih), make_icon(argb, iw, ih));
 }
 
 void __bx_host_raise(bx_window *w, int above) {
   bx_host *h = w->host;
   if (!h || !h->hwnd)
     return;
-  h->updating = 1;
+  h->updating++;
   SetWindowPos(h->hwnd, above ? (w->override_redirect ? HWND_TOPMOST : HWND_TOP) : HWND_BOTTOM, 0, 0, 0, 0,
                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-  h->updating = 0;
+  h->updating--;
 }
 
 void __bx_host_focus(bx_window *w) {
@@ -1043,6 +1095,8 @@ LRESULT __bx_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
   bx_window *w = h->w;
   bx_window *saved_top = input_top;
   LRESULT res = 0;
+  if (__bx_wm_msg(h, hwnd, msg, wp, lp, &res))
+    return res;
   input_top = w;
   switch (msg) {
   case WM_PAINT: {
@@ -1069,8 +1123,10 @@ LRESULT __bx_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     res = 1;
     break;
   case WM_WINDOWPOSCHANGED:
-    if (!h->updating)
-      sync_from_hwnd(h);
+    if (!h->updating) {
+      __bx_wm_sync(h);
+      __bx_host_sync(h);
+    }
     break;
   case WM_ENTERSIZEMOVE:
     h->in_sizemove = 1;
@@ -1079,7 +1135,7 @@ LRESULT __bx_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
   case WM_EXITSIZEMOVE:
     h->in_sizemove = 0;
     KillTimer(hwnd, TIMER_SIZEMOVE);
-    sync_from_hwnd(h);
+    __bx_host_sync(h);
     break;
   case WM_TIMER:
     /* the modal move/size loop owns the thread: keep serving the clients */
@@ -1091,7 +1147,7 @@ LRESULT __bx_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     DWORD style = (DWORD)GetWindowLongPtrW(hwnd, GWL_STYLE), ex = (DWORD)GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
     if (h->min_w || h->min_h) {
       RECT r = {0, 0, h->min_w ? h->min_w : 1, h->min_h ? h->min_h : 1};
-      AdjustWindowRectEx(&r, style, FALSE, ex);
+      __bx_wm_adjust(h, &r, style, ex);
       if (h->min_w)
         mm->ptMinTrackSize.x = r.right - r.left;
       if (h->min_h)
@@ -1099,7 +1155,7 @@ LRESULT __bx_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     }
     if (h->max_w || h->max_h) {
       RECT r = {0, 0, h->max_w ? h->max_w : 30000, h->max_h ? h->max_h : 30000};
-      AdjustWindowRectEx(&r, style, FALSE, ex);
+      __bx_wm_adjust(h, &r, style, ex);
       if (h->max_w)
         mm->ptMaxTrackSize.x = mm->ptMaxSize.x = r.right - r.left;
       if (h->max_h)
@@ -1108,16 +1164,13 @@ LRESULT __bx_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     break;
   }
   case WM_CLOSE:
-    __bx_host_close(w);
+    __bx_wm_close(h);
     break;
   case WM_SETFOCUS:
-    __bx_input_focus(w, 1);
+    __bx_wm_focus(h, 1);
     break;
   case WM_KILLFOCUS:
-    __bx_input_focus(w, 0);
-    break;
-  case WM_MOUSEACTIVATE:
-    res = w->override_redirect ? MA_NOACTIVATE_ : DefWindowProcW(hwnd, msg, wp, lp);
+    __bx_wm_focus(h, 0);
     break;
   case WM_SETCURSOR:
     if ((lp & 0xffff) == HTCLIENT) {

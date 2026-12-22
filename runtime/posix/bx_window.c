@@ -1386,8 +1386,10 @@ int __bx_MapWindow(bx_req *r, uint32_t *bad) {
     *bad = wid;
     return BX_BadWindow;
   }
-  if (w->mapped)
+  if (w->mapped) {
+    __bx_wm_remap(w);   /* minimized: comes back */
     return 0;
+  }
   bx_client *rd = w->override_redirect ? NULL : redirector(w->parent, r->c, BX_SubstructureRedirectMask);
   if (rd) {
     unsigned char ev[32];
@@ -1650,8 +1652,11 @@ static void do_configure(bx_window *w, int x, int y, int ww, int hh, int bw, int
       __bx_host_resize(w);
     if (!from_host && (moved || resized) && w->host)
       __bx_host_configure(w);
-    if (restacked && w->host && view)
+    if (restacked && w->host && view) {
       __bx_host_raise(w, w->next == NULL);
+      if (w->host->wm.managed)
+        __bx_wm_client_list();
+    }
   }
   snap_end(sn, resized ? w : NULL, oldw, oldh);
 }
@@ -1762,6 +1767,8 @@ int __bx_ConfigureWindow(bx_req *r, uint32_t *bad) {
       hh = w->d.height;
     }
   }
+  if (w->parent == root)
+    __bx_wm_configure(w, mask, &x, &y, &ww, &hh);
   snap *sn = configure_snap(w);
   int restacked = mode >= 0 ? restack(w, sib, mode) : 0;
   do_configure(w, x, y, ww, hh, bw, restacked, 0, sn);
@@ -1980,6 +1987,8 @@ int __bx_SendEvent(bx_req *r, uint32_t *bad) {
       return BX_BadWindow;
     }
   }
+  if (w == root && code == BX_ClientMessage && ev[1] == 32)
+    __bx_wm_client_message(ev);
   if (mask == 0) {
     bx_client *owner = w->d.r.owner;
     if (owner && owner->state == 1) {
@@ -3051,6 +3060,25 @@ void __bx_host_moved(bx_window *top, int x, int y, int w, int h) {
   if (x == top->x && y == top->y && w == top->d.width && h == top->d.height)
     return;
   do_configure(top, x, y, w, h, top->bw, 0, 1, NULL);
+}
+
+void __bx_configure_top(bx_window *top, int x, int y, int w, int h) {
+  do_configure(top, x, y, w, h, top->bw, 0, 0, NULL);
+}
+
+/* the window manager takes the pointer away from whoever grabbed it */
+void __bx_input_cancel_grab(void) { ungrab_pointer(); }
+
+/* a click where no BX window is, for the client that grabbed the pointer */
+void __bx_input_outside_click(void) {
+  if (!__bx.pgrab_client || __bx.pgrab_implicit)
+    return;
+  uint32_t t = __bx_time(), st = key_state();
+  int rx, ry;
+  pointer_root_pos(&rx, &ry);
+  deliver_grabbed(BX_ButtonPress, 1, root, BX_ButtonPressMask, rx, ry, st, t);
+  if (__bx.pgrab_client)
+    deliver_grabbed(BX_ButtonRelease, 1, root, BX_ButtonReleaseMask, rx, ry, st | BX_Button1Mask, t);
 }
 
 void __bx_host_close(bx_window *top) {

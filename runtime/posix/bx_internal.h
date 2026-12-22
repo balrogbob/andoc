@@ -15,6 +15,7 @@
  *   bx_font.c    core fonts from the installed Windows fonts, XLFD names
  *   bx_window.c  the window tree, configuration, mapping, exposures, event
  *                selection and propagation, grabs, focus
+ *   bx_wm.c      the window manager: styles, states, hints, client messages
  *   bx_draw.c    GCs, pixmaps, clipping and all drawing, images
  *   bx_host.c    the Win32 side: top-level windows, painting, input,
  *                keyboard mapping, cursors, the clipboard bridge
@@ -379,6 +380,7 @@ void __bx_props_free(bx_window *w);
 /* Replaces a property as ChangeProperty Replace from the server itself. */
 int __bx_prop_set(bx_window *w, uint32_t name, uint32_t type, int format, const void *data, uint32_t nitems,
                   int notify);
+void __bx_prop_delete(bx_window *w, uint32_t name);
 void __bx_selection_window_gone(bx_window *w);
 void __bx_selection_client_gone(bx_client *c);
 void __bx_selection_lost(uint32_t atom);   /* the clipboard bridge lost it to Windows */
@@ -492,6 +494,9 @@ void __bx_input_focus(bx_window *top, int in);
 void __bx_host_moved(bx_window *top, int x, int y, int w, int h);   /* root coordinates of the interior */
 void __bx_host_close(bx_window *top);
 void __bx_mapping_notify(int request, int first, int count);
+void __bx_configure_top(bx_window *top, int x, int y, int w, int h);   /* as if by ConfigureWindow */
+void __bx_input_cancel_grab(void);
+void __bx_input_outside_click(void);
 void __bx_window_client_gone(bx_client *c);
 int __bx_CreateWindow(bx_req *r, uint32_t *bad);
 int __bx_ChangeWindowAttributes(bx_req *r, uint32_t *bad);
@@ -556,6 +561,51 @@ int __bx_GetImage(bx_req *r, uint32_t *bad);
 int __bx_PolyText(bx_req *r, uint32_t *bad);
 int __bx_ImageText(bx_req *r, uint32_t *bad);
 
+/* ---- bx_wm.c: window management ---- */
+
+/* what the window manager knows about a top-level */
+typedef struct bx_wm {
+  uint8_t type;              /* T_ in bx_wm.c, from _NET_WM_WINDOW_TYPE */
+  uint8_t managed;           /* mapped and not override-redirect */
+  uint8_t undecorated, no_resize, no_min, no_max, no_close;
+  uint8_t borderless, was_borderless;   /* the client area is the whole HWND */
+  uint8_t argb;              /* shown with per-pixel alpha (UpdateLayeredWindow) */
+  uint8_t owned;             /* has an owner window: no taskbar button */
+  uint8_t input, iconic, urgent, noactivate;
+  uint8_t opacity;
+  uint8_t gravity;           /* WM_NORMAL_HINTS win_gravity, 0 = NorthWest */
+  uint8_t placed, no_place, moved_unmapped;
+  uint8_t fs_zoomed, in_moveresize;
+  int applying;
+  uint32_t state, want;      /* _NET_WM_STATE bits; wanted at map time */
+  uint32_t order;            /* of the first map */
+  uint32_t ping_time;        /* _NET_WM_PING sent and not answered */
+  int frame[4];              /* left, right, top, bottom */
+  int base_w, base_h, inc_w, inc_h, asp[4], abase_w, abase_h;
+  int drag_x, drag_y;        /* a sizing drag's start */
+  bx_rect drag_rect;
+  bx_rect restore, fs_rect;  /* before one-way maximizing; before fullscreen (HWND) */
+} bx_wm;
+
+struct bx_host;
+void __bx_wm_init(void);
+void __bx_wm_styles(bx_window *w, DWORD *style, DWORD *ex);
+void __bx_wm_adjust(struct bx_host *h, RECT *r, DWORD style, DWORD ex);
+HWND __bx_wm_owner(bx_window *w);
+void __bx_wm_premap(bx_window *w);
+int __bx_wm_showcmd(bx_window *w);
+void __bx_wm_mapped(bx_window *w);
+void __bx_wm_unmapped(bx_window *w);
+void __bx_wm_remap(bx_window *w);
+void __bx_wm_client_list(void);
+void __bx_wm_sync(struct bx_host *h);
+void __bx_wm_configure(bx_window *w, uint32_t mask, int *x, int *y, int *ww, int *hh);
+void __bx_wm_property(bx_window *w, uint32_t name);
+void __bx_wm_client_message(const unsigned char *ev);
+void __bx_wm_focus(struct bx_host *h, int in);
+void __bx_wm_close(struct bx_host *h);
+int __bx_wm_msg(struct bx_host *h, HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, LRESULT *res);
+
 /* ---- bx_host.c ---- */
 typedef struct bx_host {
   HWND hwnd;
@@ -576,6 +626,11 @@ typedef struct bx_host {
   int updating;          /* BX itself is moving/resizing the HWND */
   int min_w, min_h, max_w, max_h;   /* WM_NORMAL_HINTS, 0 = none */
   int user_pos;          /* USPosition/PPosition given */
+  bx_wm wm;
+  HBITMAP pdib;          /* ARGB windows: the pixels presented (see __bx_host_present) */
+  HDC pdc;
+  uint32_t *ppx;
+  int ppw, pph;
   int wheel, hwheel;     /* wheel deltas not yet turned into buttons */
   struct bx_host *hprev, *hnext;
 } bx_host;
@@ -588,6 +643,9 @@ void __bx_host_resize(bx_window *w);               /* backing store follows w's 
 void __bx_host_configure(bx_window *w);           /* the HWND follows w's position and size */
 void __bx_host_damage(bx_host *h, int x1, int y1, int x2, int y2);
 void __bx_host_flush(void);                       /* InvalidateRect the damaged areas */
+void __bx_host_sync(bx_host *h);                  /* the X window follows the HWND */
+void __bx_host_present(bx_host *h);               /* shows an ARGB window's pixels */
+void __bx_host_set_icon(bx_window *w, const uint32_t *argb, int iw, int ih);
 void __bx_host_title(bx_window *w);
 void __bx_host_hints(bx_window *w);
 void __bx_host_icon(bx_window *w);

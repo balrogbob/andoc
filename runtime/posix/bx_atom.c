@@ -205,6 +205,7 @@ static void prop_changed(bx_window *w, uint32_t name) {
     __bx_host_hints(w);
   else if (name == net_wm_icon)
     __bx_host_icon(w);
+  __bx_wm_property(w, name);
 }
 
 /* store data (client order) into host order */
@@ -321,7 +322,7 @@ int __bx_ChangeProperty(bx_req *r, uint32_t *bad) {
   return prop_change(r->c, w, name, type, format, mode, r->p + 24, (uint32_t)nbytes, 1);
 }
 
-static void prop_delete(bx_window *w, uint32_t name) {
+void __bx_prop_delete(bx_window *w, uint32_t name) {
   for (bx_prop **pp = &w->props; *pp; pp = &(*pp)->next)
     if ((*pp)->name == name) {
       bx_prop *p = *pp;
@@ -347,7 +348,7 @@ int __bx_DeleteProperty(bx_req *r, uint32_t *bad) {
     *bad = name;
     return BX_BadAtom;
   }
-  prop_delete(w, name);
+  __bx_prop_delete(w, name);
   return 0;
 }
 
@@ -408,7 +409,7 @@ int __bx_GetProperty(bx_req *r, uint32_t *bad) {
   uint8_t format = p->format;
   uint32_t ptype = p->type;
   if (delete_now)
-    prop_delete(w, name);
+    __bx_prop_delete(w, name);
   unsigned char *q = __bx_reply(r->c, l);
   if (q) {
     q[1] = format;
