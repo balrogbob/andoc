@@ -42,8 +42,7 @@ order.
 
 ## parse.c - language coverage
 
-Everything in C11 except `_Complex` and `_Imaginary` (error "complex numbers
-are not supported") and `__int128` (error "__int128 is not supported"):
+Everything in C11 except `_Imaginary` and `_Atomic` complex types:
 
 * Declarations: all type specifiers in any order (`long unsigned int`,
   `long long`, `signed`, ...), `typedef`, storage classes (`static extern

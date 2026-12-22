@@ -40,8 +40,10 @@ Wine; on real Windows only a small BP smoke test has run so far. See `docs/POSIX
 - C11 by default, C23 with `-std=c23` or `-std=gnu23`: `constexpr`, `nullptr`,
   `auto`, `typeof`, `[[attributes]]`, typed enumerations, `#embed`,
   `<stdbit.h>`, `<stdckdint.h>` and the new library functions, also where the
-  C library lacks them. Not there: complex numbers, decimal floating point,
-  `_Float16`. `docs/C23.md` lists every feature, by platform.
+  C library lacks them. Not there: decimal floating point, `_Float16`.
+  `docs/C23.md` lists every feature, by platform.
+- Complex numbers (`float`, `double` and `long double _Complex`), with the infinities
+  and NaNs of Annex G.
 - Common GNU extensions: `__attribute__`, statement expressions, `__builtin_*`
   (including the overflow builtins), `__int128`, and `asm` labels in declarations.
 - `_Atomic`, `_Thread_local` (emulated TLS on Android and Windows) and `_Generic`.
