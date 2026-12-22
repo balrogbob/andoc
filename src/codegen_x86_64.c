@@ -2841,6 +2841,13 @@ static void check_atomic_size(Node *n, int sz) {
     error_tok(n->tok, "unsupported atomic operand size");
 }
 
+// The atomic instructions take a floating value as its bits in rax.
+static void gen_atomic_operand(Node *n) {
+  gen_expr(n);
+  if (is_fp(n->ty))
+    enc_movq_gx(code, n->ty->size == 8, RAX, 0);
+}
+
 static void gen_atomic(Node *n) {
   switch (n->kind) {
   case ND_FENCE:
@@ -2868,7 +2875,7 @@ static void gen_atomic(Node *n) {
   case ND_EXCH: {
     int sz = n->rhs->ty->size;
     check_atomic_size(n, sz);
-    gen_expr(n->rhs);
+    gen_atomic_operand(n->rhs);
     int k = push_rax();
     gen_expr(n->lhs);
     enc_mov_rr(code, 8, RDI, RAX);
@@ -2876,13 +2883,16 @@ static void gen_atomic(Node *n) {
     pop_temp(k);
     enc_xchg(code, true, sz, rm_mem(RDI, 0), RDX);
     enc_mov_rr(code, 8, RAX, RDX);
-    normalize(n->ty);
+    if (is_fp(n->ty))
+      enc_movq_xg(code, sz == 8, 0, RAX);
+    else
+      normalize(n->ty);
     return;
   }
   case ND_CAS: {
     int sz = n->cas_new->ty->size;
     check_atomic_size(n, sz);
-    gen_expr(n->cas_new);
+    gen_atomic_operand(n->cas_new);
     int kn = push_rax();
     gen_expr(n->cas_old);
     int ke = push_rax();

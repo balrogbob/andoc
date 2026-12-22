@@ -4793,6 +4793,57 @@ static AtomicOp atomic_op_of(NodeKind k) {
   }
 }
 
+// lhs op= rhs, ++ and -- on an atomic object where no single instruction does
+// it: compare-and-swap until no other thread came in between.
+//   ({ T *p = &lhs; R r = rhs; T old = load(p), new;
+//      do new = old op r; while (!cas(p, &old, new)); new or old; })
+static Node *atomic_update(NodeKind op, Node *lhs, Node *rhs, bool old_value, Token *tok) {
+  Type *ty = unqualified(lhs->ty);
+  Obj *p = new_lvar("", pointer_to(lhs->ty), tok);
+  Obj *r = new_lvar("", unqualified(rhs->ty), tok);
+  Obj *old = new_lvar("", ty, tok), *new = new_lvar("", ty, tok);
+
+  Node *load = new_node(ND_ATOMIC_LOAD, tok);
+  load->lhs = var_ref(p, tok);
+  load->ty = ty;
+  Node *pre = assign_to(var_ref(p, tok), new_unary_node(ND_ADDR, lhs, tok), tok);
+  pre = new_comma(pre, assign_to(var_ref(r, tok), rhs, tok), tok);
+  pre = new_comma(pre, assign_to(var_ref(old, tok), load, tok), tok);
+
+  Node *cas = new_node(ND_CAS, tok);
+  cas->cas_addr = var_ref(p, tok);
+  cas->cas_old = new_unary_node(ND_ADDR, var_ref(old, tok), tok);
+  cas->cas_new = var_ref(new, tok);
+  add_type(cas->cas_old);
+  add_type(cas->cas_new);
+  cas->ty = ty_bool;
+  Node *val = new_binary(op, var_ref(old, tok), var_ref(r, tok), tok);
+  Node *loop = new_node(ND_DO, tok);
+  loop->brk_label = new_label();
+  loop->cont_label = new_label();
+  loop->then = new_unary_node(ND_EXPR_STMT, assign_to(var_ref(new, tok), val, tok), tok);
+  loop->cond = new_unary_node(ND_NOT, cas, tok);
+
+  Node *n = new_node(ND_STMT_EXPR, tok);
+  n->body = new_node(ND_BLOCK, tok);
+  n->body->body = new_unary_node(ND_EXPR_STMT, pre, tok);
+  n->body->body->next = loop;
+  loop->next = new_unary_node(ND_EXPR_STMT, var_ref(old_value ? old : new, tok), tok);
+  n->ty = ty;
+  return n;
+}
+
+// Whether op= on an object of type ty needs atomic_update; the integer
+// operations that one instruction does are ND_ATOMIC_RMW. Objects wider than 8
+// bytes (long double) are updated like ordinary ones.
+static bool needs_atomic_update(NodeKind op, Node *lhs, Type *rhs) {
+  Type *ty = lhs->ty;
+  if (!ty->is_atomic || ty->size > 8 || (lhs->kind == ND_MEMBER && lhs->member->is_bitfield))
+    return false;
+  return !is_integer(ty) || !is_integer(rhs) || ty->kind == TY_BOOL ||
+         !(op == ND_ADD || op == ND_SUB || op == ND_BITAND || op == ND_BITOR || op == ND_BITXOR);
+}
+
 static Node *compound_assign(NodeKind op, Node *lhs, Node *rhs, Token *tok) {
   add_type(lhs);
   add_type(rhs);
@@ -4802,6 +4853,8 @@ static Node *compound_assign(NodeKind op, Node *lhs, Node *rhs, Token *tok) {
     error_tok(tok, "invalid operands to a compound assignment ('%s' and '%s')", type_str(lhs->ty),
               type_str(rhs->ty));
 
+  if (needs_atomic_update(op, lhs, rhs->ty))
+    return atomic_update(op, lhs, rhs, false, tok);
   if (lhs->ty->is_atomic && is_integer(lhs->ty) &&
       (op == ND_ADD || op == ND_SUB || op == ND_BITAND || op == ND_BITOR || op == ND_BITXOR)) {
     Node *r = new_node(ND_ATOMIC_RMW, tok);
@@ -4825,6 +4878,8 @@ static Node *incdec(Node *lhs, bool inc, bool is_post, Token *tok) {
   check_assignable(lhs, tok);
   if (!is_numeric(lhs->ty) && (lhs->ty->kind != TY_PTR || lhs->ty->is_nullptr))
     error_tok(tok, "'%s' operand of ++ or --", type_str(lhs->ty));
+  if (needs_atomic_update(ND_ADD, lhs, ty_int))
+    return atomic_update(inc ? ND_ADD : ND_SUB, lhs, new_int_node(1, ty_int, tok), is_post, tok);
   if (lhs->ty->is_atomic && is_integer(lhs->ty)) {
     Node *r = new_node(ND_ATOMIC_RMW, tok);
     r->lhs = new_unary_node(ND_ADDR, lhs, tok);
