@@ -220,8 +220,8 @@ The builtin names in `andoc_builtin_names` (see preprocessor spec; declare
 `asm [volatile|__volatile__|inline|goto] ( template [: outputs [: inputs [:
 clobbers]]] )` at statement level -> `ND_ASM` with all fields filled
 (outputs: `[name] "=r" (lvalue)` -> constraint string + `ND_ADDR` of the
-lvalue; inputs similarly but the value). File-scope `asm("...")` ->
-error "top-level asm is not supported".
+lvalue; inputs similarly but the value). File-scope `asm("...")` goes to the
+list `top_asms`, see `assembler.md`.
 
 ## Static inline liveness
 

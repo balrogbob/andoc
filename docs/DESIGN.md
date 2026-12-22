@@ -65,6 +65,8 @@ backends are in `src/andoc.h`. The optimizing backend has its own interface in
 | `ir_regalloc.c` | liveness, webs, loop splitting, linear-scan register allocation |
 | `ir_emit_x86_64.c`, `ir_emit_arm64.c` | allocated IR to machine code |
 | `obj.c` | in-memory object file model |
+| `asm.h`, `asm.c` | assembler: statements, macros, expressions, sections, layout; see `docs/components/assembler.md` |
+| `asm_x86_64.c`, `asm_arm64.c` | its instructions |
 | `elf_write.c` | `ObjFile` to ELF64 relocatable object |
 | `elf_read.c` | ELF relocatable/shared object and `ar` archive reading |
 | `link.c` | static linker: shared objects and PIE executables |

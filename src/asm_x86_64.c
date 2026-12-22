@@ -2137,11 +2137,12 @@ static bool prefix(Asm *as, char *name, Prefixes *pre) {
   };
   if (startswith(name, "rex.")) {
     pre->rex = 0x40;
+    static const char bits[] = "bxrw";
     for (char *p = name + 4; *p; p++) {
-      char *k = strchr("bxrw", *p);
+      const char *k = strchr(bits, *p);
       if (!k)
         return false;
-      pre->rex |= 1 << (k - "bxrw");
+      pre->rex |= 1 << (k - bits);
     }
     return true;
   }

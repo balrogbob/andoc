@@ -62,6 +62,10 @@ Wine; on real Windows only a small BP smoke test has run so far. See `docs/POSIX
 
 - A preprocessor compatible with GCC's command line: `-E`, `-D`, `-U`, `-I`,
   `-include`, and the `-M*` dependency options.
+- A built-in assembler with the syntax of GNU as, for `.s` and `.S` files and
+  top-level `asm`. For x86_64 it has both syntaxes and the instructions up to AVX-512,
+  with the same bytes as GNU as. `docs/components/assembler.md` lists what is
+  missing.
 - A built-in ELF linker. It handles static archives, shared libraries, PLT/GOT
   and the Android CRT objects.
 - Options AndoC does not understand are ignored with a warning, so build
