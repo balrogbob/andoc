@@ -40,6 +40,15 @@ for s in common abi_helper; do
     fi
 done
 
+# andoc's _BitInt code may call its runtime library.
+rt=()
+for o in bitint bitint_fp; do
+    if python3 "$ROOT/tests/win/elf2coff.py" "$ROOT/lib/x86_64-windows-posix/rt-obj/$o.o" \
+            "$OUT/rt_$o.obj" > /dev/null 2>&1; then
+        rt+=("$OUT/rt_$o.obj")
+    fi
+done
+
 names=()
 for a in "$@"; do names+=("${a%.c}"); done
 if [ ${#names[@]} -eq 0 ]; then
@@ -63,7 +72,7 @@ for t in "${names[@]}"; do
         b="$OUT/$t.$opt"
         if ! "$ANDOC" --target=x86_64-windows-posix -"$opt" -c "$SRC/$t.c" -o "$b.o" > "$b.log" 2>&1 ||
            ! python3 "$ROOT/tests/win/elf2coff.py" "$b.o" "$b.obj" >> "$b.log" 2>&1 ||
-           ! "$CC" -o "$b.exe" "$b.obj" "$OUT/common.obj" "$OUT/abi_helper.obj" >> "$b.log" 2>&1; then
+           ! "$CC" -o "$b.exe" "$b.obj" "$OUT/common.obj" "$OUT/abi_helper.obj" "${rt[@]}" >> "$b.log" 2>&1; then
             echo "[$t -$opt] BUILD FAILED:"; tail -5 "$b.log"; fail=$((fail + 1)); continue
         fi
         timeout 60 "$WINE" "$b.exe" > "$b.out" 2>&1
