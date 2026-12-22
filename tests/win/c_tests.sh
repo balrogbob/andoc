@@ -40,9 +40,9 @@ for s in common abi_helper; do
     fi
 done
 
-# andoc's _BitInt code may call its runtime library.
+# andoc's code for _BitInt and complex numbers may call its runtime library.
 rt=()
-for o in bitint bitint_fp; do
+for o in bitint bitint_fp complex; do
     if python3 "$ROOT/tests/win/elf2coff.py" "$ROOT/lib/x86_64-windows-posix/rt-obj/$o.o" \
             "$OUT/rt_$o.obj" > /dev/null 2>&1; then
         rt+=("$OUT/rt_$o.obj")
@@ -66,7 +66,7 @@ for t in "${names[@]}"; do
     fi
     case "$t" in
         libc) echo "[$t] skipped (needs Windows C library headers)"; skip=$((skip + 1)); continue ;;
-        c23_library) echo "[$t] skipped (run by c23_check.sh)"; skip=$((skip + 1)); continue ;;
+        c23_library|complex_library) echo "[$t] skipped (run by c23_check.sh)"; skip=$((skip + 1)); continue ;;
         longdouble) echo "[$t] skipped (long double is double)"; skip=$((skip + 1)); continue ;;
         bitfield_page_end) echo "[$t] skipped (needs mmap)"; skip=$((skip + 1)); continue ;;
     esac

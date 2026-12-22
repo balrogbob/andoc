@@ -299,6 +299,8 @@ static bool is_typedef_name(Token *tok) {
 // Node and object constructors
 //
 
+static bool cx_limited_range;   // #pragma STDC CX_LIMITED_RANGE ON is in effect
+
 static Node *new_node(NodeKind kind, Token *tok) {
   Node *n = xcalloc(1, sizeof(Node));
   n->kind = kind;
@@ -320,6 +322,7 @@ static Node *new_binary(NodeKind kind, Node *lhs, Node *rhs, Token *tok) {
   Node *n = new_node(kind, tok);
   n->lhs = lhs;
   n->rhs = rhs;
+  n->cx_limited = cx_limited_range;
   switch (kind) {
   case ND_ADD: case ND_SUB: case ND_MUL: case ND_DIV: case ND_MOD:
   case ND_BITAND: case ND_BITOR: case ND_BITXOR: case ND_SHL: case ND_SHR:
@@ -358,6 +361,34 @@ static Node *new_float_node(long double val, Type *ty, Token *tok) {
   n->fval = val;
   n->ty = ty;
   return n;
+}
+
+static bool is_const_node(Node *n);
+static Node *new_comma(Node *a, Node *b, Token *tok);
+static Node *member_node(Node *base, Member *m, Token *tok);
+static Type *unqualified(Type *ty);
+
+static Node *new_complex_node(Node *re, Node *im, Token *tok) {
+  Node *n = new_node(ND_COMPLEX, tok);
+  n->lhs = re;
+  n->rhs = im;
+  n->ty = complex_type(re->ty);
+  return n;
+}
+
+// The real (k = 0) or imaginary (k = 1) part of n: an lvalue when n is one. A
+// real number is its own real part.
+static Node *complex_part(Node *n, int k) {
+  add_type(n);
+  if (!is_complex(n->ty)) {
+    if (k == 0)
+      return n;
+    Node *zero = is_integer(n->ty) ? new_int_node(0, promoted_type(n->ty), n->tok) : new_float_node(0, unqualified(n->ty), n->tok);
+    return is_const_node(n) ? zero : new_comma(n, zero, n->tok);
+  }
+  if (n->kind == ND_COMPLEX && (k == 0 ? n->rhs : n->lhs)->kind == ND_NUM)
+    return k == 0 ? n->lhs : n->rhs;
+  return member_node(n, k == 0 ? n->ty->members : n->ty->members->next, n->tok);
 }
 
 static Node *emutls_ref(Obj *var, Token *tok);
@@ -440,6 +471,14 @@ Node *new_cast(Node *expr, Type *ty) {
     return expr;
   if (ty->kind == TY_ENUM && is_bool_type(ty))   // enum E : bool converts as bool does
     expr = new_cast(expr, ty_bool);
+  if (is_complex(ty) && !is_complex(expr->ty) && is_numeric(expr->ty)) {
+    Node *im = is_flonum(ty->base) ? new_float_node(0, ty->base, expr->tok) : new_int_node(0, ty->base, expr->tok);
+    Node *n = new_complex_node(new_cast(expr, ty->base), im, expr->tok);
+    n->ty = ty;
+    return n;
+  }
+  if (is_complex(expr->ty) && is_real(ty) && ty->kind != TY_BOOL)   // the imaginary part is discarded
+    return new_cast(complex_part(expr, 0), ty);
   Node *n = new_node(ND_CAST, expr->tok);
   n->lhs = expr;
   n->ty = ty;
@@ -515,6 +554,7 @@ static Node *string_node(Token *tok);
 static Node *func_name_node(Token *tok);
 static Node *struct_ref(Node *node, Token *name);
 static Node *funcall(Token **rest, Token *tok, Node *fn);
+static Node *complex_function(char *nm, Node **a, int n, Token *tok);
 static Node *cast_expr(Token **rest, Token *tok);
 static Node *unary(Token **rest, Token *tok);
 static Node *postfix(Token **rest, Token *tok);
@@ -796,11 +836,15 @@ static Token *pragma_pack(Token *tok) {
 
 // #pragma STDC FENV_ACCESS: __andoc_pragma_fenv ( ON | OFF ). A function that
 // is defined while it is on, or turns it on, is compiled without optimization.
+// #pragma STDC CX_LIMITED_RANGE: ( CX_ON | CX_OFF ), to the end of the block.
 static bool fenv_access;
 
 static Token *pragma_fenv(Token *tok) {
-  bool on = equal(tok->next->next, "ON");
-  if (cur_fn)
+  Token *arg = tok->next->next;
+  bool on = equal(arg, "ON");
+  if (equal(arg, "CX_ON") || equal(arg, "CX_OFF"))
+    cx_limited_range = equal(arg, "CX_ON");
+  else if (cur_fn)
     cur_fn->fenv_access |= on;
   else
     fenv_access = on;
@@ -867,6 +911,8 @@ static Token *pragma_weak(Token *tok) {
 //
 
 static bool is_typename(Token *tok) {
+  while (tok->kind == TK_KEYWORD && equal(tok, "__extension__"))   // may also precede an expression
+    tok = tok->next;
   if (tok->kind == TK_PUNCT)
     return is_attr_list(tok);
   static char *kw[] = {
@@ -879,7 +925,7 @@ static bool is_typename(Token *tok) {
     "typeof", "__typeof", "__typeof__", "typeof_unqual", "__typeof_unqual", "__typeof_unqual__",
     "constexpr", "__auto_type", "__builtin_va_list",
     "_Nonnull", "_Nullable", "_Null_unspecified", "__nonnull", "__nullable",
-    "__null_unspecified", "_BitInt", "_Complex", "__complex__", "__int128", "__int128_t", "__uint128_t", "__extension__",
+    "__null_unspecified", "_BitInt", "_Complex", "__complex__", "__complex", "__int128", "__int128_t", "__uint128_t",
     "_Float32", "_Float64", "_Float32x", "_Float64x", "_Float128", NULL,
   };
   if (tok->kind == TK_IDENT && is_builtin_type_name(tok))
@@ -937,6 +983,7 @@ static Type *declspec(Token **rest, Token *tok, Attr *attr) {
   int counter = 0;
   int longs = 0;
   bool i128 = false;
+  Token *cx_tok = NULL;  // _Complex
   int bitint = 0;        // N of _BitInt(N)
   Token *bitint_tok = NULL;
   Type *ty = NULL;
@@ -945,7 +992,7 @@ static Type *declspec(Token **rest, Token *tok, Attr *attr) {
 
   for (;;) {
     if (tok->kind == TK_IDENT && !is_builtin_type_name(tok)) {
-      if (ty || counter || longs || i128 || !is_typedef_name(tok))
+      if (ty || counter || longs || i128 || cx_tok || !is_typedef_name(tok))
         break;
       VarScope *vs = find_var(tok);
       ty = vs->type_def;
@@ -1013,6 +1060,8 @@ static Type *declspec(Token **rest, Token *tok, Attr *attr) {
       tok = skip(tok, ")");
       if (is_wide_bitint(ty))
         error_tok(tok, "_Atomic _BitInt types wider than 64 bits are not supported");
+      if (is_complex(ty))
+        error_tok(at, "_Atomic complex types are not supported");
       if (ty->kind == TY_ARRAY || ty->kind == TY_VLA || ty->kind == TY_FUNC || ty->is_const ||
           ty->is_volatile || ty->is_restrict || ty->is_atomic || is_incomplete(ty))
         error_tok(at, "_Atomic cannot be applied to '%s'", type_str(ty));
@@ -1085,8 +1134,10 @@ static Type *declspec(Token **rest, Token *tok, Attr *attr) {
       ty = equal(tok, "_Float32") ? ty_float
            : (equal(tok, "_Float64") || equal(tok, "_Float32x")) ? ty_double
            : ty_ldouble;
-    } else if (equal(tok, "_Complex") || equal(tok, "__complex__")) {
-      error_tok(tok, "complex numbers are not supported");
+    } else if (equal(tok, "_Complex") || equal(tok, "__complex__") || equal(tok, "__complex")) {
+      if (cx_tok)
+        error_tok(tok, "duplicate '%.*s'", tok->len, tok->loc);
+      cx_tok = tok;
     } else if (equal(tok, "_BitInt")) {
       // combines with signed/unsigned only
       if (ty || longs || i128 || bitint || (counter & ~(SP_SIGNED | SP_UNSIGNED)))
@@ -1139,7 +1190,7 @@ static Type *declspec(Token **rest, Token *tok, Attr *attr) {
 
   // One storage class at most, but thread_local goes with static and extern,
   // constexpr with auto, register and static, and auto that infers with all.
-  bool infer = !ty && attr->is_auto && allow_auto_infer && !counter && !longs && !i128 && !bitint;
+  bool infer = !ty && attr->is_auto && allow_auto_infer && !counter && !longs && !i128 && !bitint && !cx_tok;
   if (attr->is_typedef + attr->is_static + attr->is_extern + attr->is_register > 1 ||
       (attr->is_tls && (attr->is_typedef || attr->is_register)) ||
       (attr->is_auto && (attr->is_typedef || (!infer && (attr->is_static || attr->is_extern ||
@@ -1162,6 +1213,8 @@ static Type *declspec(Token **rest, Token *tok, Attr *attr) {
       error_tok(bitint_tok, "a signed _BitInt type needs at least 2 bits");
     ty = bitint_type(bitint, counter & SP_UNSIGNED);
   }
+  if (cx_tok && !ty && !counter && !longs && !i128)
+    counter = SP_DOUBLE;   // GNU: _Complex alone
   if (i128 && !ty)
     ty = (counter & SP_UNSIGNED) ? ty_uint128 : ty_int128;
   if (!ty) {
@@ -1200,7 +1253,14 @@ static Type *declspec(Token **rest, Token *tok, Attr *attr) {
       error_tok(tok, "invalid type specifier");
     }
   }
-
+  if (cx_tok) {
+    // Beside the real floating types, GNU C has the standard integer types.
+    if (!is_flonum(ty) && !(is_integer(ty) && ty->kind >= TY_CHAR && ty->kind <= TY_LLONG))
+      error_tok(cx_tok, "_Complex cannot be applied to '%s'", type_str(ty));
+    ty = complex_type(ty);
+  }
+  if (is_atomic && is_complex(ty))
+    error_tok(cx_tok ? cx_tok : start, "_Atomic complex types are not supported");
   if (is_atomic && is_wide_bitint(ty))
     error_tok(tok, "_Atomic _BitInt types wider than 64 bits are not supported");
   if (attr->mode_size && is_integer(ty) && ty->kind != TY_ENUM && !is_bitint(ty)) {
@@ -2171,8 +2231,8 @@ struct ConstexprVal {
   int64_t ival;     // integer bits, already truncated to the object's type
   long double fval; // floating value, rounded to the object's type
   uint64_t *wide;   // limbs of a value of a type for which is_wide_int() holds
-  u128 quad;        // the same in binary128, on targets whose long double has it
-  char *data;       // aggregates: the bytes, as in Obj.init_data
+  u128 quad;        // the same in binary128
+  char *data;       // aggregates and complex numbers: the bytes, as in Obj.init_data
 };
 // The constexpr object whose initializer is being parsed (NULL otherwise).
 // Saved and restored around nested initializers.
@@ -2235,9 +2295,12 @@ static bool is_const_node(Node *n) {
     return true;
   case ND_VAR: {
     ConstexprVal *c = find_constexpr(n->var);
-    return c && c->known && !c->data;
+    return c && c->known && (!c->data || is_complex(n->ty));
   }
   case ND_MEMBER:
+    if (is_complex(n->lhs->ty))
+      return is_const_node(n->lhs);
+    return is_const_subobject(n);
   case ND_DEREF:
     return is_const_subobject(n);
   case ND_CAST:
@@ -2248,6 +2311,7 @@ static bool is_const_node(Node *n) {
   case ND_ADD: case ND_SUB: case ND_MUL: case ND_DIV: case ND_MOD:
   case ND_BITAND: case ND_BITOR: case ND_BITXOR: case ND_SHL: case ND_SHR:
   case ND_EQ: case ND_NE: case ND_LT: case ND_LE: case ND_LOGAND: case ND_LOGOR:
+  case ND_COMPLEX:
     return is_const_node(n->lhs) && is_const_node(n->rhs);
   case ND_COND:
     return is_const_node(n->cond) && is_const_node(n->then) && is_const_node(n->els);
@@ -2307,14 +2371,14 @@ static u128 load_u128(char *p) {
   return q;
 }
 
-// Floating value of the constant subobject n at p (target format).
-static long double subobject_fp(Node *n, char *p) {
-  if (n->ty->kind == TY_FLOAT) {
+// Floating value of type ty at p (target format).
+static long double fp_at(Type *ty, char *p) {
+  if (ty->kind == TY_FLOAT) {
     float f;
     memcpy(&f, p, 4);
     return f;
   }
-  if (n->ty->kind == TY_DOUBLE || n->ty->size == 8) {
+  if (ty->kind == TY_DOUBLE || ty->size == 8) {
     double d;
     memcpy(&d, p, 8);
     return d;
@@ -2343,15 +2407,29 @@ static long double subobject_fp(Node *n, char *p) {
 }
 
 static bool eval_truth(Node *node);
+static void eval_complex(Node *node, u128 out[2]);
+static void eval_complex_int(Node *node, int64_t out[2]);
+static bool complex_equal(Node *a, Node *b);
+static long double fp_of_quad(u128 q, Type *ty);
+
+// n: a part of a complex constant that is not an object. Which part.
+static int part_index(Node *n) {
+  return n->kind == ND_MEMBER && is_complex(n->lhs->ty) && !const_subobject(n) ? n->member->idx : -1;
+}
 
 static long double eval_fp(Node *node) {
   switch (node->kind) {
   case ND_MEMBER:
   case ND_DEREF:
+    if (part_index(node) >= 0) {
+      u128 q[2];
+      eval_complex(node->lhs, q);
+      return fp_of_quad(q[part_index(node)], node->ty);
+    }
     if (is_const_subobject(node)) {
       char *p = const_subobject(node);
       if (is_flonum(node->ty))
-        return subobject_fp(node, p);
+        return fp_at(node->ty, p);
       int64_t v = subobject_int(node, p);
       return node->ty->is_unsigned ? (long double)(uint64_t)v : (long double)v;
     }
@@ -2402,6 +2480,8 @@ static long double eval_fp(Node *node) {
 
 // Truth value of a constant expression; the address of an object is true.
 static bool eval_truth(Node *node) {
+  if (is_complex(node->ty))
+    return !complex_equal(node, new_int_node(0, ty_int, node->tok));
   if (is_flonum(node->ty))
     return eval_fp(node) != 0;
   if (is_wide_int(node->ty))
@@ -2443,6 +2523,8 @@ static int64_t eval_rel(Node *node, char ***label) {
   if ((node->kind == ND_EQ || node->kind == ND_NE || node->kind == ND_LT || node->kind == ND_LE) &&
       is_wide_int(node->lhs->ty))
     return wide_compare(node);
+  if ((node->kind == ND_EQ || node->kind == ND_NE) && (is_complex(node->lhs->ty) || is_complex(node->rhs->ty)))
+    return complex_equal(node->lhs, node->rhs) == (node->kind == ND_EQ);
   if ((node->kind == ND_EQ || node->kind == ND_NE || node->kind == ND_LT || node->kind == ND_LE) &&
       is_flonum(node->lhs->ty)) {
     long double a = eval_fp(node->lhs), b = eval_fp(node->rhs);
@@ -2476,14 +2558,19 @@ static int64_t eval_rel(Node *node, char ***label) {
     return eval_addr(node->lhs, label);
   case ND_MEMBER:
   case ND_DEREF:
+    if (part_index(node) >= 0) {
+      int64_t v[2];
+      eval_complex_int(node->lhs, v);
+      return v[part_index(node)];
+    }
     if (is_const_subobject(node))
       return subobject_int(node, const_subobject(node));
     if (label && (ty->kind == TY_ARRAY || ty->kind == TY_FUNC))   // decays to an address
       return eval_addr(node, label);
     error_tok(node->tok, "initializer element is not a compile-time constant");
   case ND_CAST:
-    if (ty->kind == TY_BOOL && is_wide_int(node->lhs->ty))
-      return !wide_is_zero(node->lhs);
+    if (ty->kind == TY_BOOL && (is_wide_int(node->lhs->ty) || is_complex(node->lhs->ty)))
+      return eval_truth(node->lhs);
     if (is_flonum(node->lhs->ty)) {
       long double v = eval_fp(node->lhs);
       if (ty->kind == TY_BOOL)
@@ -2729,6 +2816,15 @@ static Type *check_constexpr_decl(Attr *va, Type *ty, Token *name, bool has_init
 static void check_constexpr_init(Node *e, Type *ty, Token *tok) {
   if (!is_const_node(e))
     error_tok(tok, "initializer of a constexpr object is not a constant expression");
+  if (is_complex(ty) || (is_complex(e->ty) && ty->kind != TY_BOOL)) {
+    check_constexpr_init(complex_part(e, 0), is_complex(ty) ? ty->base : ty, tok);
+    Node *im = complex_part(e, 1);
+    if (is_complex(ty))
+      check_constexpr_init(im, ty->base, tok);
+    else if (eval_truth(im))
+      error_tok(tok, "constexpr value is not exactly representable in the object's type");
+    return;
+  }
   if (ty->kind == TY_PTR) {
     if (!is_integer(e->ty) && e->ty->kind != TY_PTR)
       error_tok(tok, "constexpr pointer must be initialized with a null pointer constant");
@@ -2806,8 +2902,7 @@ static void constexpr_record(Obj *var, Node *expr) {
   if (is_flonum(expr->ty)) {
     c->is_flo = true;
     c->fval = eval_fp(expr);
-    if (exact_fp_consts())
-      c->quad = eval_quad(expr);
+    c->quad = eval_quad(expr);
   } else {
     c->ival = eval_rel(expr, NULL);   // a pointer is null
     if (is_wide_int(expr->ty)) {
@@ -2877,6 +2972,11 @@ static Token *concat_strings(Token **rest, Token *tok) {
 
 static bool is_aggregate(Type *ty) {
   return ty->kind == TY_ARRAY || ty->kind == TY_VLA || is_struct_or_union(ty);
+}
+
+// A constexpr object of this type has its value in ConstexprVal.data.
+static bool is_kept_as_bytes(Type *ty) {
+  return is_aggregate(ty) || is_complex(ty);
 }
 
 // The optional ", message" of _Static_assert; the message may be several
@@ -3233,18 +3333,40 @@ static Node *init_expr(Token **rest, Token *tok) {
   return e;
 }
 
+// Initializes a character array from a string literal, which GNU C also allows
+// in parentheses. Returns false, with nothing done, if the initializer is not
+// just that: in `char a[] = {"abc"[0]}` the literal is part of an expression.
+static bool string_initializer(Token **rest, Token *tok, Initializer *init) {
+  int depth = 0;
+  Token *str = tok;
+  for (; equal(str, "("); str = str->next)
+    depth++;
+  if (str->kind != TK_STR || !is_string_target(init->ty, str))
+    return false;
+  Token *t = str;
+  while (t->kind == TK_STR)
+    t = t->next;
+  for (; depth > 0; depth--, t = t->next)
+    if (!equal(t, ")"))
+      return false;
+  if (equal(t, "[") || equal(t, "+") || equal(t, "-") || equal(t, "?") || equal(t, "=="))
+    return false;
+  string_init(rest, str, init);
+  *rest = t;
+  return true;
+}
+
 static void initializer(Token **rest, Token *tok, Initializer *init, bool elided) {
   Type *ty = init->ty;
 
-  if (tok->kind == TK_STR && is_string_target(ty, tok)) {
-    string_init(rest, tok, init);
+  if (string_initializer(rest, tok, init))
     return;
-  }
-  if (equal(tok, "{") && tok->next->kind == TK_STR && is_string_target(ty, tok->next)) {
+  if (equal(tok, "{")) {
     Token *t;
-    string_init(&t, tok->next, init);
-    *rest = skip(t, "}");
-    return;
+    if (string_initializer(&t, tok->next, init)) {
+      *rest = equal(t, ",") ? skip(t->next, "}") : skip(t, "}");
+      return;
+    }
   }
 
   if (is_aggregate(ty)) {
@@ -3574,9 +3696,10 @@ static u128 quad_from_ieee(uint64_t bits, int fbits, int ebits);
 
 static Token *literal_token(Node *node) {
   Token *t = node->tok;
-  if (node->kind != ND_NUM || !t || t->kind != TK_NUM || !t->ty || !is_flonum(t->ty))
+  if (node->kind != ND_NUM || !t || t->kind != TK_NUM || !t->ty)
     return NULL;
-  if (t->ty->kind != node->ty->kind || t->fval != node->fval)
+  Type *ty = is_complex(t->ty) ? t->ty->base : t->ty;   // of an imaginary constant
+  if (!is_flonum(ty) || ty->kind != node->ty->kind || t->fval != node->fval)
     return NULL;
   return t;
 }
@@ -3610,6 +3733,10 @@ static u128 quad_from_target(u128 v) {
   return target.long_double_is_quad ? v : quad_from_x87(v);
 }
 
+static bool is_binary64(Type *ty) {
+  return ty->kind == TY_DOUBLE || (ty->kind == TY_LDOUBLE && target.long_double_is_double);
+}
+
 // Binary128 value of a floating literal node of type ty, exactly rounded to
 // ty's own precision.
 static u128 quad_of_literal(Token *t, Type *ty) {
@@ -3617,7 +3744,7 @@ static u128 quad_of_literal(Token *t, Type *ty) {
     u128 m = literal_round(t->loc, t->len, 24, -126, 127);
     return quad_from_ieee(m.lo, 23, 8);
   }
-  if (ty->kind == TY_DOUBLE) {
+  if (is_binary64(ty)) {
     u128 m = literal_round(t->loc, t->len, 53, -1022, 1023);
     return quad_from_ieee(m.lo, 52, 11);
   }
@@ -3647,6 +3774,8 @@ bool ldouble_literal_bits(Node *node, uint64_t *lo, uint64_t *hi) {
 
 // Binary128 bits of a host long double (exact: x87 and double widen exactly).
 static u128 quad_of_host(long double v) {
+  if (target.long_double_is_double)   // no wider type exists there
+    return quad_from_ieee(double_const_bits(v), 52, 11);
   uint8_t b[16];
   ldouble_target_bytes(v, b);
   u128 q = {0, 0};
@@ -3718,7 +3847,7 @@ static u128 quad_from_ieee(uint64_t bits, int fbits, int ebits) {
 static u128 quad_fit(u128 q, Type *ty) {
   if (ty->kind == TY_FLOAT)
     return quad_from_ieee(quad_to_ieee(q, 23, 8), 23, 8);
-  if (ty->kind == TY_DOUBLE)
+  if (is_binary64(ty))
     return quad_from_ieee(quad_to_ieee(q, 52, 11), 52, 11);
   return target.long_double_is_quad ? q : quad_from_x87(x87_from_quad(q));
 }
@@ -3726,7 +3855,7 @@ static u128 quad_fit(u128 q, Type *ty) {
 // Binary128 value of a wide integer constant, rounded once to ty's precision.
 static u128 quad_of_wide(Node *node, Type *ty) {
   uint64_t m[2];
-  int exp, prec = ty->kind == TY_FLOAT ? 24 : ty->kind == TY_DOUBLE ? 53 : 113;
+  int exp, prec = ty->kind == TY_FLOAT ? 24 : is_binary64(ty) ? 53 : 113;
   int neg = wide_round(node, prec, m, &exp);
   if (!(m[0] | m[1]))
     return mk(0, 0);
@@ -3743,7 +3872,7 @@ static u128 quad_of_wide(Node *node, Type *ty) {
     m[0] <<= s;
   }
   uint64_t sign = neg ? SIGN64 : 0;
-  int max = ty->kind == TY_FLOAT ? 127 : ty->kind == TY_DOUBLE ? 1023 : 16383;
+  int max = ty->kind == TY_FLOAT ? 127 : is_binary64(ty) ? 1023 : 16383;
   if (exp > max)
     return mk(sign | (uint64_t)0x7fff << 48, 0);
   return mk(sign | (uint64_t)(exp + 16383) << 48 | (m[1] & M48), m[0]);
@@ -3800,7 +3929,12 @@ static u128 eval_quad(Node *node) {
     return quad_fit(quad_of_host(eval_fp(node)), ty);
   case ND_MEMBER:
   case ND_DEREF:
-    if (ty->kind == TY_LDOUBLE && is_const_subobject(node))
+    if (is_flonum(ty) && part_index(node) >= 0) {
+      u128 q[2];
+      eval_complex(node->lhs, q);
+      return q[part_index(node)];
+    }
+    if (ty->kind == TY_LDOUBLE && ty->size == 16 && is_const_subobject(node))
       return quad_from_target(load_u128(const_subobject(node)));
     return quad_fit(quad_of_host(eval_fp(node)), ty);
   default:
@@ -3815,7 +3949,298 @@ static void put_le(char *dst, uint64_t v, int n) {
     dst[i] = (char)(v >> (8 * i));
 }
 
+// Stores q in the target's format of the floating type ty, rounded to it.
+static void put_quad(char *dst, u128 q, Type *ty) {
+  if (ty->kind == TY_FLOAT) {
+    put_le(dst, quad_to_ieee(q, 23, 8), 4);
+  } else if (is_binary64(ty)) {
+    put_le(dst, quad_to_ieee(q, 52, 11), 8);
+  } else {
+    if (!target.long_double_is_quad)
+      q = x87_from_quad(q);
+    put_le(dst, q.lo, 8);
+    put_le(dst + 8, q.hi, 8);
+  }
+}
+
+static long double fp_of_quad(u128 q, Type *ty) {
+  char b[16];
+  put_quad(b, q, ty);
+  return fp_at(ty, b);
+}
+
+// ---- Complex constants ------------------------------------------------------
+// Both parts are computed at once in binary128, on every target: the products
+// and sums of a multiplication or division of float and double numbers are
+// (nearly) exact there, so that the parts come out rounded once, as GCC has
+// them. The rules for infinities and NaNs are those of runtime/complex.c.
+
+static bool q_inf(u128 x) { return classify(x) == CL_INF; }
+static bool q_nan(u128 x) { return classify(x) == CL_NAN; }
+static bool q_zero(u128 x) { return classify(x) == CL_ZERO; }
+static bool q_finite(u128 x) { return !q_inf(x) && !q_nan(x); }
+
+// One or zero (infinity: one if x is infinite, else zero) with the sign of x.
+static u128 q_box(u128 x, bool one) {
+  return mk((x.hi & SIGN64) | (one ? (uint64_t)0x3fff << 48 : 0), 0);
+}
+
+static u128 q_infinity(u128 x) {   // x times infinity
+  return q_zero(x) || q_nan(x) ? default_nan() : mk((x.hi & SIGN64) | (uint64_t)0x7fff << 48, 0);
+}
+
+// x * 2^n, rounded once.
+static u128 q_scale(u128 x, int n) {
+  if (!q_finite(x) || q_zero(x))
+    return x;
+  fp_t f = unpack_fin(x);
+  return with_sign(round_pack(f.e + n, f.S, BIN128_PREC, BIN128_EMIN, BIN128_EMAX), x.hi >> 63);
+}
+
+static int q_exponent(u128 x) {
+  return q_finite(x) && !q_zero(x) ? (int)unpack_fin(x).e : -20000;
+}
+
+// a*c + b*d, or with minus a*c - b*d
+static u128 q_dot(u128 a, u128 c, u128 b, u128 d, bool minus) {
+  return tf_addsub(tf_mul(a, c), tf_mul(b, d), minus);
+}
+
+static void q_complex_mul(u128 a, u128 b, u128 c, u128 d, u128 out[2]) {
+  out[0] = q_dot(a, c, b, d, true);
+  out[1] = q_dot(a, d, b, c, false);
+  if (!q_nan(out[0]) || !q_nan(out[1]))
+    return;
+  // Annex G: an infinite factor, or an overflow, gives an infinity.
+  bool ab = q_inf(a) || q_inf(b), cd = q_inf(c) || q_inf(d);
+  bool over = q_inf(tf_mul(a, c)) || q_inf(tf_mul(b, d)) || q_inf(tf_mul(a, d)) || q_inf(tf_mul(b, c));
+  if (!ab && !cd && !over)
+    return;
+  if (ab) {
+    a = q_box(a, q_inf(a));
+    b = q_box(b, q_inf(b));
+  }
+  if (cd) {
+    c = q_box(c, q_inf(c));
+    d = q_box(d, q_inf(d));
+  }
+  if (q_nan(a)) a = q_box(a, false);
+  if (q_nan(b)) b = q_box(b, false);
+  if (q_nan(c)) c = q_box(c, false);
+  if (q_nan(d)) d = q_box(d, false);
+  out[0] = q_infinity(q_dot(a, c, b, d, true));
+  out[1] = q_infinity(q_dot(a, d, b, c, false));
+}
+
+static void q_complex_div(u128 a, u128 b, u128 c, u128 d, u128 out[2]) {
+  // The exponents are taken out, so that nothing overflows or vanishes.
+  int s = MAX(q_exponent(c), q_exponent(d)), t = MAX(q_exponent(a), q_exponent(b));
+  u128 cs = q_scale(c, -s), ds = q_scale(d, -s), as = q_scale(a, -t), bs = q_scale(b, -t);
+  u128 den = q_dot(cs, cs, ds, ds, false);
+  out[0] = q_scale(tf_div(q_dot(as, cs, bs, ds, false), den), t - s);
+  out[1] = q_scale(tf_div(q_dot(bs, cs, as, ds, true), den), t - s);
+  if (!q_nan(out[0]) || !q_nan(out[1]))
+    return;
+  if (q_zero(c) && q_zero(d) && (!q_nan(a) || !q_nan(b))) {
+    u128 inf = mk((c.hi & SIGN64) | (uint64_t)0x7fff << 48, 0);
+    out[0] = tf_mul(inf, a);
+    out[1] = tf_mul(inf, b);
+  } else if ((q_inf(a) || q_inf(b)) && q_finite(c) && q_finite(d)) {
+    a = q_box(a, q_inf(a));
+    b = q_box(b, q_inf(b));
+    out[0] = q_infinity(q_dot(a, cs, b, ds, false));
+    out[1] = q_infinity(q_dot(b, cs, a, ds, true));
+  } else if ((q_inf(c) || q_inf(d)) && q_finite(a) && q_finite(b)) {
+    c = q_box(c, q_inf(c));
+    d = q_box(d, q_inf(d));
+    out[0] = tf_mul(mk(0, 0), q_dot(as, c, bs, d, false));
+    out[1] = tf_mul(mk(0, 0), q_dot(bs, c, as, d, true));
+  }
+}
+
+// The value of a constant expression of complex floating or of real type; the
+// imaginary part of a real number is 0.
+static void eval_complex(Node *node, u128 out[2]) {
+  Type *ty = node->ty;
+  if (!is_complex(ty)) {
+    out[0] = eval_quad(new_cast(node, is_flonum(ty) ? ty : ty_ldouble));
+    out[1] = mk(0, 0);
+    return;
+  }
+  Type *base = ty->base;
+  if (is_integer(base)) {
+    int64_t v[2];
+    eval_complex_int(node, v);
+    out[0] = quad_of_int(v[0], base->is_unsigned);
+    out[1] = quad_of_int(v[1], base->is_unsigned);
+    return;
+  }
+  char *p = const_subobject(node);
+  if (p) {
+    for (int k = 0; k < 2; k++, p += base->size)
+      out[k] = base->size == 16 ? quad_from_target(load_u128(p)) : quad_of_host(fp_at(base, p));
+    return;
+  }
+  u128 l[2], r[2];
+  switch (node->kind) {
+  case ND_COMPLEX:
+    out[0] = eval_quad(node->lhs);
+    out[1] = eval_quad(node->rhs);
+    return;
+  case ND_COMMA:
+    eval_complex(node->rhs, out);
+    return;
+  case ND_COND:
+    eval_complex(eval_truth(node->cond) ? node->then : node->els, out);
+    return;
+  case ND_CAST:
+  case ND_NEG:
+  case ND_BITNOT:
+    eval_complex(node->lhs, out);
+    if (node->kind == ND_NEG)
+      out[0].hi ^= SIGN64;
+    if (node->kind != ND_CAST)
+      out[1].hi ^= SIGN64;
+    break;
+  case ND_ADD:
+  case ND_SUB: {
+    eval_complex(node->lhs, l);
+    eval_complex(node->rhs, r);
+    bool minus = node->kind == ND_SUB;
+    out[0] = tf_addsub(l[0], r[0], minus);
+    if (!is_complex(node->rhs->ty)) {
+      out[1] = l[1];
+    } else if (!is_complex(node->lhs->ty)) {
+      out[1] = r[1];
+      if (minus)
+        out[1].hi ^= SIGN64;
+    } else {
+      out[1] = tf_addsub(l[1], r[1], minus);
+    }
+    break;
+  }
+  case ND_MUL:
+  case ND_DIV: {
+    eval_complex(node->lhs, l);
+    eval_complex(node->rhs, r);
+    bool mul = node->kind == ND_MUL;
+    if (!is_complex(node->rhs->ty)) {
+      for (int k = 0; k < 2; k++)
+        out[k] = mul ? tf_mul(l[k], r[0]) : tf_div(l[k], r[0]);
+    } else if (mul && !is_complex(node->lhs->ty)) {
+      for (int k = 0; k < 2; k++)
+        out[k] = tf_mul(l[0], r[k]);
+    } else {
+      (mul ? q_complex_mul : q_complex_div)(l[0], l[1], r[0], r[1], out);
+    }
+    break;
+  }
+  default:
+    error_tok(node->tok, "initializer element is not a compile-time constant");
+  }
+  out[0] = quad_fit(out[0], base);
+  out[1] = quad_fit(out[1], base);
+}
+
+// The same for a complex integer type (GNU) or an integer.
+static void eval_complex_int(Node *node, int64_t out[2]) {
+  Type *ty = node->ty;
+  if (!is_complex(ty)) {
+    out[0] = eval_rel(node, NULL);
+    out[1] = 0;
+    return;
+  }
+  char *p = const_subobject(node);
+  int64_t l[2], r[2];
+  if (p) {
+    for (int k = 0; k < 2; k++, p += ty->base->size) {
+      out[k] = 0;
+      memcpy(&out[k], p, ty->base->size);   // the hosts are little-endian too
+    }
+  } else if (node->kind == ND_COMPLEX) {
+    out[0] = eval_rel(node->lhs, NULL);
+    out[1] = eval_rel(node->rhs, NULL);
+  } else if (node->kind == ND_COND) {
+    eval_complex_int(eval_truth(node->cond) ? node->then : node->els, out);
+  } else if (node->kind == ND_CAST && is_flonum(node->lhs->ty->base)) {
+    u128 q[2];
+    eval_complex(node->lhs, q);
+    for (int k = 0; k < 2; k++) {
+      long double v = fp_of_quad(q[k], node->lhs->ty->base);
+      out[k] = ty->base->is_unsigned && v >= 9223372036854775808.0L ? (int64_t)(uint64_t)v : (int64_t)v;
+    }
+  } else if (node->kind == ND_CAST || node->kind == ND_NEG || node->kind == ND_BITNOT) {
+    eval_complex_int(node->lhs, out);
+    if (node->kind == ND_NEG)
+      out[0] = (int64_t)(0 - (uint64_t)out[0]);
+    if (node->kind != ND_CAST)
+      out[1] = (int64_t)(0 - (uint64_t)out[1]);
+  } else if (node->kind == ND_DIV) {   // by an integer
+    eval_complex_int(node->lhs, l);
+    int64_t d = eval_rel(node->rhs, NULL);
+    if (d == 0)
+      error_tok(node->tok, "division by zero in constant expression");
+    for (int k = 0; k < 2; k++)
+      out[k] = ty->base->is_unsigned ? (int64_t)((uint64_t)l[k] / (uint64_t)d) : d == -1 ? (int64_t)(0 - (uint64_t)l[k]) : l[k] / d;
+  } else if (node->kind == ND_ADD || node->kind == ND_SUB || node->kind == ND_MUL) {
+    eval_complex_int(node->lhs, l);
+    eval_complex_int(node->rhs, r);
+    uint64_t a = l[0], b = l[1], c = r[0], d = r[1];
+    if (node->kind == ND_MUL) {
+      out[0] = (int64_t)(a * c - b * d);
+      out[1] = (int64_t)(a * d + b * c);
+    } else {
+      out[0] = (int64_t)(node->kind == ND_ADD ? a + c : a - c);
+      out[1] = (int64_t)(node->kind == ND_ADD ? b + d : b - d);
+    }
+  } else {
+    error_tok(node->tok, "expression is not a compile-time constant");
+  }
+  for (int k = 0; k < 2; k++)
+    out[k] = truncate_int(out[k], ty->base);
+}
+
+// Whether two constants, at least one of them complex or of any type next to
+// an integer, are equal.
+static bool complex_equal(Node *a, Node *b) {
+  u128 x[2], y[2];
+  eval_complex(a, x);
+  eval_complex(b, y);
+  for (int k = 0; k < 2; k++)
+    if (q_nan(x[k]) || q_nan(y[k]) || tf_cmp_ordered(x[k], y[k]) != 0)
+      return false;
+  return true;
+}
+
+// The bytes of a complex constant; false if n is not one.
+bool complex_constant(Node *n, char *out) {
+  if (!is_const_node(n))
+    return false;
+  Type *base = n->ty->base;
+  if (is_integer(base)) {
+    int64_t v[2];
+    eval_complex_int(n, v);
+    put_le(out, v[0], base->size);
+    put_le(out + base->size, v[1], base->size);
+  } else {
+    u128 q[2];
+    eval_complex(n, q);
+    put_quad(out, q[0], base);
+    put_quad(out + base->size, q[1], base);
+  }
+  return true;
+}
+
+long double constant_part(char *bytes, Type *base) {
+  return fp_at(base, bytes);
+}
+
 static void write_scalar(Node *expr, Type *ty, int64_t off) {
+  if (is_complex(ty)) {
+    if (!complex_constant(new_cast(expr, ty), gbuf + off))
+      error_tok(expr->tok, "initializer element is not a compile-time constant");
+    return;
+  }
   Node *num = expr;
   while (num->kind == ND_CAST && num->lhs->ty && num->ty->kind == num->lhs->ty->kind)
     num = num->lhs;
@@ -3832,17 +4257,7 @@ static void write_scalar(Node *expr, Type *ty, int64_t off) {
     return;
   }
   if (is_flonum(ty) && exact_fp_consts()) {
-    u128 q = eval_quad(new_cast(expr, ty));
-    if (ty->kind == TY_LDOUBLE) {
-      if (!target.long_double_is_quad)
-        q = x87_from_quad(q);
-      put_le(gbuf + off, q.lo, 8);
-      put_le(gbuf + off + 8, q.hi, 8);
-    } else if (ty->kind == TY_FLOAT) {
-      put_le(gbuf + off, quad_to_ieee(q, 23, 8), 4);
-    } else {
-      put_le(gbuf + off, quad_to_ieee(q, 52, 11), 8);
-    }
+    put_quad(gbuf + off, eval_quad(new_cast(expr, ty)), ty);
     return;
   }
   if (is_flonum(ty)) {
@@ -3971,7 +4386,7 @@ static void global_init(Obj *var, Token **rest, Token *tok) {
   if (ty->kind == TY_ARRAY && ty->array_len == 0 && var->ty->array_len < 0)
     diag_tok(tok, DG_C23 == DG_ERROR ? DG_ERROR : DG_OFF, "pedantic",
              "an array of unknown size cannot have an empty initializer");
-  if (find_constexpr(var) && !is_aggregate(ty))
+  if (find_constexpr(var) && !is_kept_as_bytes(ty))
     constexpr_record(var, init->expr);
   var->ty = ty;
   var->align = MAX(var->align, ty->align ? ty->align : 1);   // keep _Alignas / aligned()
@@ -3981,7 +4396,7 @@ static void global_init(Obj *var, Token **rest, Token *tok) {
   write_init(init, 0);
   var->init_data = gbuf;
   var->rel = grel_head;
-  if (find_constexpr(var) && is_aggregate(ty)) {
+  if (find_constexpr(var) && is_kept_as_bytes(ty)) {
     var->constval->data = gbuf;
     var->constval->known = true;
   }
@@ -4072,7 +4487,7 @@ static Node *init_assignments(Node *lhs, Initializer *init, Token *tok) {
 // Node that zeroes var and then assigns its initialized parts.
 static Node *lvar_init_node(Obj *var, Initializer *init) {
   Token *tok = var->tok;
-  if (is_wide_bitint(var->ty) && init->expr)
+  if ((is_wide_bitint(var->ty) || is_complex(var->ty)) && init->expr)
     return init_assignments(var_ref(var, tok), init, tok);
   Node *zero = new_node(ND_MEMZERO, tok);
   zero->var = var;
@@ -4093,7 +4508,7 @@ static Node *lvar_init_expr(Obj *var, Token **rest, Token *tok) {
   if (unknown_size && var->ty->array_len == 0)
     diag_tok(tok, DG_C23 == DG_ERROR ? DG_ERROR : DG_OFF, "pedantic",
              "an array of unknown size cannot have an empty initializer");
-  if (find_constexpr(var) && is_aggregate(var->ty)) {
+  if (find_constexpr(var) && is_kept_as_bytes(var->ty)) {
     char *saved_buf = gbuf;
     gbuf = var->constval->data = xcalloc(var->ty->size ? var->ty->size : 1, 1);
     write_init(init, 0);     // a constexpr initializer has no relocations
@@ -4378,6 +4793,57 @@ static AtomicOp atomic_op_of(NodeKind k) {
   }
 }
 
+// lhs op= rhs, ++ and -- on an atomic object where no single instruction does
+// it: compare-and-swap until no other thread came in between.
+//   ({ T *p = &lhs; R r = rhs; T old = load(p), new;
+//      do new = old op r; while (!cas(p, &old, new)); new or old; })
+static Node *atomic_update(NodeKind op, Node *lhs, Node *rhs, bool old_value, Token *tok) {
+  Type *ty = unqualified(lhs->ty);
+  Obj *p = new_lvar("", pointer_to(lhs->ty), tok);
+  Obj *r = new_lvar("", unqualified(rhs->ty), tok);
+  Obj *old = new_lvar("", ty, tok), *new = new_lvar("", ty, tok);
+
+  Node *load = new_node(ND_ATOMIC_LOAD, tok);
+  load->lhs = var_ref(p, tok);
+  load->ty = ty;
+  Node *pre = assign_to(var_ref(p, tok), new_unary_node(ND_ADDR, lhs, tok), tok);
+  pre = new_comma(pre, assign_to(var_ref(r, tok), rhs, tok), tok);
+  pre = new_comma(pre, assign_to(var_ref(old, tok), load, tok), tok);
+
+  Node *cas = new_node(ND_CAS, tok);
+  cas->cas_addr = var_ref(p, tok);
+  cas->cas_old = new_unary_node(ND_ADDR, var_ref(old, tok), tok);
+  cas->cas_new = var_ref(new, tok);
+  add_type(cas->cas_old);
+  add_type(cas->cas_new);
+  cas->ty = ty_bool;
+  Node *val = new_binary(op, var_ref(old, tok), var_ref(r, tok), tok);
+  Node *loop = new_node(ND_DO, tok);
+  loop->brk_label = new_label();
+  loop->cont_label = new_label();
+  loop->then = new_unary_node(ND_EXPR_STMT, assign_to(var_ref(new, tok), val, tok), tok);
+  loop->cond = new_unary_node(ND_NOT, cas, tok);
+
+  Node *n = new_node(ND_STMT_EXPR, tok);
+  n->body = new_node(ND_BLOCK, tok);
+  n->body->body = new_unary_node(ND_EXPR_STMT, pre, tok);
+  n->body->body->next = loop;
+  loop->next = new_unary_node(ND_EXPR_STMT, var_ref(old_value ? old : new, tok), tok);
+  n->ty = ty;
+  return n;
+}
+
+// Whether op= on an object of type ty needs atomic_update; the integer
+// operations that one instruction does are ND_ATOMIC_RMW. Objects wider than 8
+// bytes (long double) are updated like ordinary ones.
+static bool needs_atomic_update(NodeKind op, Node *lhs, Type *rhs) {
+  Type *ty = lhs->ty;
+  if (!ty->is_atomic || ty->size > 8 || (lhs->kind == ND_MEMBER && lhs->member->is_bitfield))
+    return false;
+  return !is_integer(ty) || !is_integer(rhs) || ty->kind == TY_BOOL ||
+         !(op == ND_ADD || op == ND_SUB || op == ND_BITAND || op == ND_BITOR || op == ND_BITXOR);
+}
+
 static Node *compound_assign(NodeKind op, Node *lhs, Node *rhs, Token *tok) {
   add_type(lhs);
   add_type(rhs);
@@ -4387,6 +4853,8 @@ static Node *compound_assign(NodeKind op, Node *lhs, Node *rhs, Token *tok) {
     error_tok(tok, "invalid operands to a compound assignment ('%s' and '%s')", type_str(lhs->ty),
               type_str(rhs->ty));
 
+  if (needs_atomic_update(op, lhs, rhs->ty))
+    return atomic_update(op, lhs, rhs, false, tok);
   if (lhs->ty->is_atomic && is_integer(lhs->ty) &&
       (op == ND_ADD || op == ND_SUB || op == ND_BITAND || op == ND_BITOR || op == ND_BITXOR)) {
     Node *r = new_node(ND_ATOMIC_RMW, tok);
@@ -4410,6 +4878,8 @@ static Node *incdec(Node *lhs, bool inc, bool is_post, Token *tok) {
   check_assignable(lhs, tok);
   if (!is_numeric(lhs->ty) && (lhs->ty->kind != TY_PTR || lhs->ty->is_nullptr))
     error_tok(tok, "'%s' operand of ++ or --", type_str(lhs->ty));
+  if (needs_atomic_update(ND_ADD, lhs, ty_int))
+    return atomic_update(inc ? ND_ADD : ND_SUB, lhs, new_int_node(1, ty_int, tok), is_post, tok);
   if (lhs->ty->is_atomic && is_integer(lhs->ty)) {
     Node *r = new_node(ND_ATOMIC_RMW, tok);
     r->lhs = new_unary_node(ND_ADDR, lhs, tok);
@@ -4687,7 +5157,8 @@ static Node *cast_to_type(Token **rest, Token *tok, Type *ty, Token *start) {
   bool to_ptr = ty->kind == TY_PTR, from_ptr = from->kind == TY_PTR;
   if (ty->kind == TY_ARRAY || ty->kind == TY_VLA || ty->kind == TY_FUNC)
     error_tok(start, "invalid cast to an array or function type");
-  if (!(is_numeric(from) || from_ptr) || (to_ptr && is_flonum(from)) || (from_ptr && is_flonum(ty)) ||
+  if (!(is_numeric(from) || from_ptr) || (to_ptr && !is_integer(from) && !from_ptr) ||
+      (from_ptr && (is_flonum(ty) || is_complex(ty))) ||
       (to_ptr && ty->is_nullptr && !(from_ptr && from->is_nullptr) && !is_null_pointer_constant(e)) ||
       (from_ptr && from->is_nullptr && !to_ptr && ty->kind != TY_BOOL))
     error_tok(start, "invalid cast from '%s' to '%s'", type_str(e->ty), type_str(ty));
@@ -4766,6 +5237,13 @@ static Node *unary(Token **rest, Token *tok) {
     return new_unary_node(ND_NOT, cast_expr(rest, tok->next), tok);
   if (equal(tok, "~"))
     return new_unary_node(ND_BITNOT, cast_expr(rest, tok->next), tok);
+  if (tok->kind == TK_KEYWORD && (equal(tok, "__real__") || equal(tok, "__real") || equal(tok, "__imag__") || equal(tok, "__imag"))) {
+    Node *e = cast_expr(rest, tok->next);
+    add_type(e);
+    if (!is_numeric(e->ty))
+      error_tok(tok, "'%s' operand of %.*s", type_str(e->ty), tok->len, tok->loc);
+    return complex_part(e, tok->loc[2] == 'i');
+  }
   if (equal(tok, "&&")) {
     // labels as values: &&label
     Node *n = new_node(ND_LABEL_VAL, tok);
@@ -4926,12 +5404,20 @@ static Node *funcall(Token **rest, Token *tok, Node *fn) {
   }
   *rest = skip(tok, ")");
 
+  // The accessors of <complex.h> need no call (7.1.4 reserves their names).
+  if (nargs == 1 && is_complex(head.next->ty) && fn->kind == ND_VAR && fn->var->is_function &&
+      !fn->var->is_static && !fn->var->is_definition) {
+    Node *n = complex_function(fn->var->name, &head.next, 1, start);
+    if (n && is_compatible(n->ty, fty->return_ty))
+      return n;
+  }
+
   Node *n = new_node(ND_FUNCALL, start);
   n->lhs = fn;
   n->func_ty = fty;
   n->args = head.next;
   n->ty = fty->return_ty;
-  if (is_struct_or_union(fty->return_ty))
+  if (is_struct_or_union(fty->return_ty) || is_complex(fty->return_ty))
     n->ret_buffer = new_lvar("", fty->return_ty, start);
   return n;
 }
@@ -5095,11 +5581,14 @@ static Node *primary(Token **rest, Token *tok) {
   }
   if (tok->kind == TK_NUM) {
     Node *n;
-    if (is_flonum(tok->ty))
-      n = new_float_node(tok->fval, tok->ty, tok);
+    Type *part = is_complex(tok->ty) ? tok->ty->base : tok->ty;
+    if (is_flonum(part))
+      n = new_float_node(tok->fval, part, tok);
     else
-      n = new_int_node(tok->val, tok->ty, tok);
+      n = new_int_node(tok->val, part, tok);
     n->wide = tok->wide;
+    if (is_complex(tok->ty))   // 1.0i
+      n = new_complex_node(is_flonum(part) ? new_float_node(0, part, tok) : new_int_node(0, part, tok), n, tok);
     *rest = tok->next;
     return n;
   }
@@ -5271,6 +5760,8 @@ static Type *lib_type(char *name) {
 // Evaluate x once into a temporary. *pre assigns it; *ref reads it back.
 static void float_arg(Node *x, Token *tok, Node **pre, Node **ref) {
   add_type(x);
+  if (is_complex(x->ty))
+    error_tok(tok, "a real argument is needed, not '%s'", type_str(x->ty));
   if (!is_flonum(x->ty))
     x = new_cast(x, ty_double);
   Obj *t = new_lvar("", x->ty, tok);
@@ -5638,6 +6129,25 @@ static Obj *library_function(char *ln, Token *tok) {
   return o;
 }
 
+// creal, cimag and conj, also for float and long double: the value of a call
+// with the n arguments a, or NULL if nm is another function.
+static Node *complex_function(char *nm, Node **a, int n, Token *tok) {
+  static char *names[] = {"creal", "cimag", "conj"};
+  for (int i = 0; i < 3; i++) {
+    int len = strlen(names[i]);
+    if (strncmp(nm, names[i], len) || (nm[len] && nm[len + 1]))
+      continue;
+    Type *part = !nm[len] ? ty_double : nm[len] == 'f' ? ty_float : nm[len] == 'l' ? ty_ldouble : NULL;
+    if (!part)
+      continue;
+    if (n != 1 || !is_numeric(a[0]->ty))
+      error_tok(tok, "%s needs one complex argument", nm);
+    Node *z = new_cast(a[0], complex_type(part));
+    return i == 2 ? new_unary_node(ND_BITNOT, z, tok) : new_cast(complex_part(z, i), part);
+  }
+  return NULL;
+}
+
 // Builtins that take a type argument or are otherwise special-cased.
 static Node *builtin_expr(Token **rest, Token *tok) {
   char *nm = tok_name(tok);
@@ -5748,6 +6258,7 @@ static Node *builtin_expr(Token **rest, Token *tok) {
     case TY_BITINT: c = 18; break;
     case TY_ENUM: c = 3; break;
     case TY_FLOAT: case TY_DOUBLE: case TY_LDOUBLE: c = 8; break;
+    case TY_COMPLEX: c = 9; break;
     case TY_STRUCT: c = 12; break;
     case TY_UNION: c = 13; break;
     case TY_ARRAY: case TY_VLA: case TY_PTR: case TY_FUNC: c = 5; break;
@@ -5819,6 +6330,14 @@ static Node *builtin_expr(Token **rest, Token *tok) {
   if (!strcmp(nm, "__builtin_nans")) return new_float_node(snan_value(), ty_double, tok);
   if (!strcmp(nm, "__builtin_nansf")) return new_float_node(snan_value(), ty_float, tok);
   if (!strcmp(nm, "__builtin_nansl")) return new_float_node(snan_value(), ty_ldouble, tok);
+
+  if (!strcmp(nm, "__builtin_complex")) {
+    if (n != 2 || !is_flonum(a[0]->ty) || !is_flonum(a[1]->ty) || a[0]->ty->kind != a[1]->ty->kind)
+      error_tok(tok, "__builtin_complex needs two arguments of one real floating type");
+    return new_complex_node(new_cast(a[0], unqualified(a[0]->ty)), new_cast(a[1], unqualified(a[1]->ty)), tok);
+  }
+  if ((r = complex_function(nm + 10, a, n, tok)) != NULL)
+    return r;
 
   // Floating classification.
   if (!strcmp(nm, "__builtin_isnan") || !strcmp(nm, "__builtin_isinf") ||
@@ -5960,6 +6479,8 @@ static Node *builtin_expr(Token **rest, Token *tok) {
     Node *x = a[0], *y = a[1];
     add_type(x);
     add_type(y);
+    if (is_complex(x->ty) || is_complex(y->ty))
+      error_tok(tok, "overflow builtin needs integer arguments");
     if (fixed) {
       x = new_cast(x, fixed);
       y = new_cast(y, fixed);
@@ -6758,6 +7279,7 @@ static Node *compound_stmt(Token **rest, Token *tok) {
   enter_scope()->is_body = next_block_is_body;
   next_block_is_body = false;
   struct VmDecl *vm = cur_vm;
+  bool cx_limited = cx_limited_range;
   while (!equal(tok, "}")) {
     if (tok->kind == TK_EOF)
       error_tok(tok, "unterminated compound statement");
@@ -6792,6 +7314,7 @@ static Node *compound_stmt(Token **rest, Token *tok) {
   }
   leave_scope();
   cur_vm = vm;
+  cx_limited_range = cx_limited;
   blk->body = head.next;
   *rest = tok->next;
   return blk;
@@ -7221,6 +7744,8 @@ Obj *parse(Token *tok) {
 
   if (bitint_types)
     lower_bitints(globals_head);
+  if (complex_types)
+    lower_complex(globals_head);
   compute_liveness();
   if (use_emutls())
     lower_emutls();

@@ -142,7 +142,30 @@ static void t_string_compare(void) {
     ASSERT(1, strcmp("", "a") < 0);
 }
 
+static char paren_doc[] = ("one " "two");
+
+static void t_string_initializers(void) {
+    ASSERT(8, sizeof(paren_doc));
+    ASSERT(0, strcmp(paren_doc, "one two"));
+    char nested[] = (("ab")), braced[] = {("cd")}, comma[] = {"ef",};
+    ASSERT(3, sizeof(nested));
+    ASSERT(0, strcmp(nested, "ab"));
+    ASSERT(0, strcmp(braced, "cd"));
+    ASSERT(3, sizeof(comma));
+    struct { char a[4]; int n; char b[2][3]; } s = {("xyz"), 7, {("p"), "q"}};
+    ASSERT(0, strcmp(s.a, "xyz"));
+    ASSERT(7, s.n);
+    ASSERT(0, strcmp(s.b[1], "q"));
+    /* not string initializers: the literal is part of an expression */
+    char part[] = {"abc"[1], ("def")[2], *"ghi"};
+    ASSERT(3, sizeof(part));
+    ASSERT('b', part[0]);
+    ASSERT('f', part[1]);
+    ASSERT('g', part[2]);
+}
+
 int main(void) {
+    t_string_initializers();
     t_escapes();
     t_octal_hex_in_strings();
     t_unicode_escapes();

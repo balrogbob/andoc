@@ -1899,10 +1899,13 @@ static void do_pragma(Token *hash, Token *line, Token **cur) {
     if (equal(t, "FENV_ACCESS") && t->next->kind != TK_EOF)
       emit_text(hash, equal(t->next, "ON") ? "__andoc_pragma_fenv ( ON )"
                                            : "__andoc_pragma_fenv ( OFF )", cur);
+    else if (equal(t, "CX_LIMITED_RANGE") && t->next->kind != TK_EOF)
+      emit_text(hash, equal(t->next, "ON") ? "__andoc_pragma_fenv ( CX_ON )"
+                                           : "__andoc_pragma_fenv ( CX_OFF )", cur);
     else if (equal(t, "FENV_ROUND") && !equal(t->next, "FE_DYNAMIC") &&
              !equal(t->next, "FE_TONEAREST"))
       error_tok(t, "#pragma STDC FENV_ROUND supports only FE_DYNAMIC and FE_TONEAREST");
-    return;    // FP_CONTRACT, CX_LIMITED_RANGE: nothing is contracted, no complex types
+    return;    // FP_CONTRACT: nothing is contracted
   }
   if (equal(t, "message")) {
     Token *after;
@@ -2645,7 +2648,6 @@ void init_macros(void) {
   define_macro("__STDC_EMBED_FOUND__", "1");
   define_macro("__STDC_EMBED_EMPTY__", "2");
   define_macro("__STDC_IEC_559__", "1");
-  define_macro("__STDC_NO_COMPLEX__", "1");
   define_macro("__andoc__", "1");
   define_macro("__VERSION__", "\"AndoC " ANDOC_VERSION " (Clang-compatible)\"");
   define_macro("__GNUC__", "4");

@@ -36,7 +36,7 @@ static bool uses_vreg(IrInst *in, int v) {
     if (in->addr.has_index && in->addr.index == v)
       return true;
   }
-  if (in->op == IR_CALL)
+  if (in->op == IR_CALL || in->op == IR_CXMUL)
     for (int i = 0; i < in->nargs; i++)
       if (in->args[i].kind == IRO_VREG && in->args[i].vreg == v)
         return true;
@@ -59,6 +59,7 @@ static int count_uses(IrFunc *f, int v) {
 static bool is_pure(IrInst *in) {
   switch (in->op) {
   case IR_LOAD: case IR_STORE: case IR_CALL: case IR_COPY: case IR_ZERO: case IR_PARAM:
+  case IR_RES2:
     return false;
   default:
     return !ir_is_terminator(in->op) && !in->is_volatile;
@@ -326,8 +327,9 @@ typedef struct {
 void ir_tail_recursion(IrFunc *f, int level) {
   if (level < 1 || f->nblocks == 0 || !f->fn)
     return;
-  // Aggregate parameters and results are not rebound to loop vregs.
-  if (has_aggr_abi(f))
+  // Aggregate parameters and results are not rebound to loop vregs, and
+  // find_tail follows one result.
+  if (has_aggr_abi(f) || f->ret_cx)
     return;
   // A frame slot whose address is taken may be reached from the next
   // iteration, where the same slot would be reused for a new invocation.
@@ -498,7 +500,12 @@ static bool calls_itself(IrFunc *cf) {
 static bool once_mode;
 static int site_loop_depth;   // loop depth of the block holding the call
 
-static bool may_inline(IrFunc *f, IrFunc *cf, IrInst *call, int depth, int level) {
+// The imaginary part of the call's result (IR_RES2), or NULL.
+static IrInst *second_result(IrBlock *b, int k) {
+  return k + 1 < b->ninsts && b->insts[k + 1].op == IR_RES2 ? &b->insts[k + 1] : NULL;
+}
+
+static bool may_inline(IrFunc *f, IrFunc *cf, IrInst *call, bool ret_cx, int depth, int level) {
   if (!cf->fn || cf->nblocks == 0 || !call->callee)
     return false;
   if (cf->fn->is_noinline)
@@ -510,8 +517,11 @@ static bool may_inline(IrFunc *f, IrFunc *cf, IrInst *call, int depth, int level
     return false;
   if (call->has_dst != cf->has_ret || (cf->has_ret && cf->ret_type != call->type))
     return false;
+  if (cf->ret_cx != ret_cx)
+    return false;
   for (int i = 0; i < cf->nparams; i++)
-    if (cf->param_types[i] != call->args[i].type)
+    if (cf->param_types[i] != call->args[i].type ||
+        (cf->param_cx && cf->param_cx[i]) != call->args[i].cx)
       return false;
   // Recursion is unrolled one level, from the function's own body only:
   // a self call of an inlined copy stays a call. Self inlining needs -O2.
@@ -561,10 +571,12 @@ static void inline_call(IrFunc *f, int bi, int k, IrFunc *cf, int **depth) {
   for (int j = 0; j < nc; j++)
     nb[j] = calloc(1, sizeof(IrBlock));
   IrBlock *cont = calloc(1, sizeof(IrBlock));
-  int nrest = b->ninsts - k - 1;
+  IrInst *second = second_result(b, k);
+  int im = second ? second->dst : -1;
+  int next = k + 1 + (second != NULL), nrest = b->ninsts - next;
   cont->ninsts = cont->cap = nrest;
   cont->insts = calloc(nrest ? nrest : 1, sizeof(IrInst));
-  memcpy(cont->insts, b->insts + k + 1, sizeof(IrInst) * nrest);
+  memcpy(cont->insts, b->insts + next, sizeof(IrInst) * nrest);
 
   // The call's block now ends in a jump to the copied entry.
   b->ninsts = k;
@@ -594,7 +606,7 @@ static void inline_call(IrFunc *f, int bi, int k, IrFunc *cf, int **depth) {
         if (d->addr.has_index)
           d->addr.index = vmap[d->addr.index];
       }
-      if (d->op == IR_CALL && d->nargs) {
+      if (d->nargs) {
         IrOperand *args = calloc(d->nargs, sizeof(IrOperand));
         memcpy(args, s->args, sizeof(IrOperand) * d->nargs);
         for (int a = 0; a < d->nargs; a++)
@@ -622,6 +634,14 @@ static void inline_call(IrFunc *f, int bi, int k, IrFunc *cf, int **depth) {
           d->has_dst = true;
           d->dst = call.dst;
           d->has_a = false;
+          if (im >= 0) {
+            IrInst mv = mk_inst(IR_MOV, call.type);
+            mv.has_dst = true;
+            mv.dst = im;
+            mv.a = d->b;
+            d->b = (IrOperand){0};
+            *ir_append(nb[j], IR_MOV) = mv;
+          }
           IrInst jj = mk_inst(IR_JMP, IRT_I32);
           jj.target[0] = cont;
           *ir_append(nb[j], IR_JMP) = jj;
@@ -662,7 +682,7 @@ void ir_inline(IrFunc *f, IrLookup lookup, int level) {
         continue;
       IrFunc *cf = lookup(in->callee);
       site_loop_depth = b->loop_depth;
-      if (!cf || !may_inline(f, cf, in, depth[bi], level))
+      if (!cf || !may_inline(f, cf, in, second_result(b, k) != NULL, depth[bi], level))
         continue;
       int csize = count_insts(cf);
       // Tiny callees (CPython/Cython helper macros as functions) are always

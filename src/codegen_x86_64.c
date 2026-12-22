@@ -643,6 +643,7 @@ typedef struct {
   bool wide;       // a single SSE register holds all 16 bytes (binary128 long double)
   bool x87;        // x87 long double (scalar, or a struct whose only class is X87/X87UP):
                    // passed in memory, returned in st(0)
+  bool x87_pair;   // x87 long double _Complex: passed in memory, returned in st(0) and st(1)
 } ArgClass;
 
 static bool is_x87_class(EightClass c) { return c == CL_X87 || c == CL_X87UP; }
@@ -764,6 +765,7 @@ static ArgClass classify(Type *t) {
     return c;
   if (t->size > 16) {
     c.mem = true;
+    c.x87_pair = t->is_complex && t->base->kind == TY_LDOUBLE && !target.long_double_is_quad;
     return c;
   }
   classify_into(t, 0, &c);
@@ -859,7 +861,8 @@ static bool ms_by_value(Type *t) {
 static bool ret_in_mem(Type *t) {
   if (target.ms_abi)
     return is_agg(t) && !ms_by_value(t);
-  return classify(t).mem;
+  ArgClass c = classify(t);
+  return c.mem && !c.x87_pair;
 }
 
 // ===========================================================================
@@ -2422,7 +2425,7 @@ static void gen_funcall(Node *n) {
   }
   Type *rty = n->ty;
   ArgClass rc = classify(rty);
-  bool ret_mem = rc.mem;
+  bool ret_mem = rc.mem && !rc.x87_pair;
   // Declared-only functions have is_function == false; test the type.
   bool direct = n->lhs->kind == ND_VAR && n->lhs->var->ty->kind == TY_FUNC;
   int depth0 = depth;
@@ -2559,9 +2562,18 @@ static void gen_funcall(Node *n) {
       local_lea(RAX, rb);
       return;
     }
-    if (rc.n == 0)
+    if (rc.n == 0 && !rc.x87_pair)
       return;
     local_lea(R11, rb);   // r11 = the return buffer, whatever its alignment
+    if (rc.x87_pair) {    // the real part is st(0)
+      enc_mov_imm(code, RCX, 0);
+      for (int k = 0; k < 2; k++) {
+        enc_store(code, 8, rm_mem(R11, 16 * k + 8), RCX);
+        enc_fstp_m80(code, rm_mem(R11, 16 * k));
+      }
+      local_lea(RAX, rb);
+      return;
+    }
     if (rc.x87) {
       // st(0) -> the buffer; zero the 6 padding bytes first (fstp writes 10).
       enc_mov_imm(code, RCX, 0);
@@ -2829,6 +2841,13 @@ static void check_atomic_size(Node *n, int sz) {
     error_tok(n->tok, "unsupported atomic operand size");
 }
 
+// The atomic instructions take a floating value as its bits in rax.
+static void gen_atomic_operand(Node *n) {
+  gen_expr(n);
+  if (is_fp(n->ty))
+    enc_movq_gx(code, n->ty->size == 8, RAX, 0);
+}
+
 static void gen_atomic(Node *n) {
   switch (n->kind) {
   case ND_FENCE:
@@ -2856,7 +2875,7 @@ static void gen_atomic(Node *n) {
   case ND_EXCH: {
     int sz = n->rhs->ty->size;
     check_atomic_size(n, sz);
-    gen_expr(n->rhs);
+    gen_atomic_operand(n->rhs);
     int k = push_rax();
     gen_expr(n->lhs);
     enc_mov_rr(code, 8, RDI, RAX);
@@ -2864,13 +2883,16 @@ static void gen_atomic(Node *n) {
     pop_temp(k);
     enc_xchg(code, true, sz, rm_mem(RDI, 0), RDX);
     enc_mov_rr(code, 8, RAX, RDX);
-    normalize(n->ty);
+    if (is_fp(n->ty))
+      enc_movq_xg(code, sz == 8, 0, RAX);
+    else
+      normalize(n->ty);
     return;
   }
   case ND_CAS: {
     int sz = n->cas_new->ty->size;
     check_atomic_size(n, sz);
-    gen_expr(n->cas_new);
+    gen_atomic_operand(n->cas_new);
     int kn = push_rax();
     gen_expr(n->cas_old);
     int ke = push_rax();
@@ -3078,6 +3100,11 @@ static void gen_agg_return(Type *rt) {
     return;
   }
   ArgClass c = classify(rt);
+  if (c.x87_pair) {
+    enc_fld_m80(code, rm_mem(RAX, 16));
+    enc_fld_m80(code, rm_mem(RAX, 0));
+    return;
+  }
   if (c.mem) {
     enc_load(code, 8, RDX, rm_mem(RBP, hidden_ret_off));
     copy_mem(RDX, 0, RAX, 0, rt->size);

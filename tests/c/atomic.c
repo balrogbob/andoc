@@ -239,7 +239,77 @@ static void t_incdec_sizes(void) {
     ASSERT(0, s.after[0]);
 }
 
+/* Updates that no single instruction does must not lose any other thread's. */
+static _Atomic double sum;
+static _Atomic float fsum;
+static _Atomic(char *) ptr;
+static _Atomic unsigned product = 1;
+static char chars[1];
+
+static void *update_worker(void *arg) {
+    int i;
+    for (i = 0; i < 20000; i++) {
+        sum += 1.5;
+        fsum++;
+        ptr++;
+        product *= 3u;
+    }
+    return arg;
+}
+
+static void t_updates(void) {
+    int i;
+    unsigned want = 1;
+    pthread_t t[3];
+    ptr = chars;
+    for (i = 0; i < 3; i++)
+        pthread_create(&t[i], 0, update_worker, 0);
+    for (i = 0; i < 3; i++)
+        pthread_join(t[i], 0);
+    for (i = 0; i < 60000; i++)
+        want *= 3u;
+    ASSERT(1, sum == 90000.0);
+    ASSERT(1, fsum == 60000.0f);
+    ASSERT(60000, (long)((unsigned long)ptr - (unsigned long)chars));
+    ASSERT(1, product == want);
+}
+
+static void t_update_values(void) {
+    _Atomic double d = 1.5;
+    _Atomic float f = 2.5f;
+    double want = 7.25;
+    volatile double nine = 9;
+    ASSERT(1, atomic_exchange(&d, nine - 1.75) == 1.5);
+    ASSERT(1, atomic_exchange(&f, 9.5f) == 2.5f);
+    ASSERT(1, atomic_compare_exchange_strong(&d, &want, nine / 3));
+    ASSERT(1, d == 3.0 && f == 9.5f);
+    ASSERT(0, atomic_compare_exchange_strong(&d, &want, nine));
+    ASSERT(1, want == 3.0);
+    ASSERT(1, d++ == 3.0 && ++d == 5.0 && d-- == 5.0 && (d /= 2) == 2.0);
+    _Atomic _Bool b = 0;
+    b += 2;
+    ASSERT(1, b);
+    b++;
+    ASSERT(1, b);
+    b &= 2;
+    ASSERT(0, b);
+    _Atomic int n = -5;
+    n += 1.5;                    /* computed as double: -3.5 */
+    ASSERT(-3, n);
+    n <<= 2;
+    ASSERT(-12, n);
+    ASSERT(-2, n %= 5);
+    _Atomic short a[3] = {10, 20, 30};
+    int k = 0;
+    a[k++] *= 4;                 /* the operands are evaluated once */
+    ASSERT(1, k);
+    ASSERT(40, a[0]);
+    ASSERT(20, a[1]);
+}
+
 int main(void) {
+    t_updates();
+    t_update_values();
     t_incdec_sizes();
     t_load_store();
     t_exchange();

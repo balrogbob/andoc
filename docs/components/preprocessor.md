@@ -205,7 +205,7 @@ and preprocessing it, or with `define_macro`. Required:
 ```
 __STDC__ 1   __STDC_VERSION__ 201112L   __STDC_HOSTED__ 1
 __STDC_UTF_16__ 1   __STDC_UTF_32__ 1   __STDC_IEC_559__ 1
-__STDC_NO_COMPLEX__ 1   __STDC_NO_VLA__ (not defined: we have VLAs)
+__STDC_NO_COMPLEX__, __STDC_NO_VLA__ (not defined: we have both)
 __andoc__ 1   __VERSION__ "AndoC 0.1.0 (Clang-compatible)"
 __GNUC__ 4   __GNUC_MINOR__ 2   __GNUC_PATCHLEVEL__ 1   __GNUC_STDC_INLINE__ 1
 __NO_INLINE__ 1   __ELF__ 1   __unix 1   __unix__ 1   __linux 1   __linux__ 1
