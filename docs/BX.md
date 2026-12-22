@@ -7,8 +7,8 @@ on Windows without an X server installed: BX runs inside the program and
 shows each top-level X window as a Win32 window.
 
 BX was written from the X Window System protocol specification (X11R7, core
-protocol and the BIG-REQUESTS, XC-MISC and Generic Event extension
-specifications). It contains no code from any other X server or X library.
+protocol and the specifications of the extensions listed under
+[Extensions](#extensions)). It contains no code from any other X server or X library.
 
 ## Activation
 
@@ -46,6 +46,9 @@ imported, so programs without BX do not import `gdi32.dll`.
 | `bx_render.c`, `bx_pix.c`, `bx_render.h` | RENDER: pictures, glyph sets and requests; the pixel engine (operators, sampling, gradients, trapezoid coverage) |
 | `bx_cursor.c` | colour and animated cursors, cursor images |
 | `bx_xfixes.c`, `bx_damage.c`, `bx_shape.c` | XFIXES, DAMAGE, SHAPE |
+| `bx_xkb.c` | XKEYBOARD |
+| `bx_randr.c` | RANDR and XINERAMA |
+| `bx_sync.c` | SYNC |
 | `bx_win32.h` | the few Win32 declarations BX needs beyond the POSIX layer's |
 
 - **One server per process, one thread.** The first connection starts the
@@ -97,17 +100,47 @@ imported, so programs without BX do not import `gdi32.dll`.
 | Events | all core events, SendEvent with propagation, event masks per client, do-not-propagate |
 | Input | pointer and keyboard events, active and passive grabs (GrabButton/GrabKey with modifiers and AnyModifier), AllowEvents modes, focus (PointerRoot/None/window, revert-to), QueryPointer, WarpPointer, motion hints |
 | Drawing | all GC functions, plane masks, fill styles (solid, tiled, stippled, opaque stippled), clip masks and rectangles, subwindow mode, graphics exposures; points, lines (thin and wide, all cap/join styles, dashes incl. DoubleDash), segments, rectangles, arcs (thin and wide, chord/pie fills), polygons (both fill rules, Complex/Nonconvex/Convex), CopyArea, CopyPlane |
-| Images | PutImage/GetImage in Bitmap, XYPixmap and ZPixmap, both byte and bit orders, depth 1/24/32 |
+| Images | PutImage/GetImage in Bitmap, XYPixmap and ZPixmap, both byte and bit orders, depths 1, 4, 8, 24 and 32 |
 | Colours | TrueColor colormaps: AllocColor, AllocNamedColor, LookupColor (152 X colour names), QueryColors; AllocColorCells/Planes and StoreColors fail with BadAlloc/BadAccess as on a static visual |
 | Fonts | only the `cursor` font (glyph cursors become Windows cursors); OpenFont of any other name fails with BadName, ListFonts returns only `cursor`; PolyText/ImageText draw nothing |
-| Cursors | glyph cursors mapped to standard Windows cursors; pixmap cursors (CreateCursor) converted to Windows cursors with mask |
+| Cursors | glyph cursors mapped to standard Windows cursors; pixmap cursors (CreateCursor) converted to Windows cursors with mask; ARGB and animated cursors through RENDER |
 | Keyboard | GetKeyboardMapping from the Windows layout, GetModifierMapping; Change/Set requests fail as the Windows layout is authoritative |
-| Extensions | BIG-REQUESTS, XC-MISC, Generic Event Extension |
+| Extensions | BIG-REQUESTS, XC-MISC, Generic Event, MIT-SHM 1.1, RENDER 0.11, XFIXES 4.0, DAMAGE 1.1, SHAPE 1.1, XKEYBOARD 1.0, RANDR 1.3 (read-only), XINERAMA 1.1, SYNC 3.0; see [Extensions](#extensions) |
 | Other | GrabServer, Bell (MessageBeep), keyboard/pointer control and screen saver values stored, access control and hosts accepted, SetCloseDownMode (retained resources outlive the connection) and KillClient (including AllTemporary) |
 
 The reference for exactness is Xvfb (see "How to test"): event traces,
 colours and 10 of the 12 drawing scenes of `tests/bx/proto.c` give the same
 results; the two others differ in a few pixels (see Gaps).
+
+## Extensions
+
+- **MIT-SHM 1.1** works with the POSIX layer's System V shared memory
+  (`shmget`, `shmat`, ...; see `docs/POSIX.md`): Attach, Detach, PutImage with
+  completion events, GetImage, shared pixmaps of depths 24 and 32. No fd
+  passing (1.2).
+- **RENDER 0.11**: the direct formats of depths 1, 4, 8, 24 and 32; all
+  Porter-Duff, disjoint, conjoint and PDF blend operators, component alpha;
+  repeat modes, transforms, nearest/bilinear/convolution filters; solid,
+  linear, radial and conical sources; trapezoids, triangles, glyph sets,
+  FillRectangles, colour and animated cursors. Alpha maps are accepted but
+  ignored; RecolorCursor does nothing to pixmap cursors; formats with the
+  colour channels in another order (xBGR, 16-bit) are not offered.
+- **XFIXES 4.0**: regions, selection tracking, cursor images and names, hiding
+  the cursor, save-set modes. No pointer barriers (5.0).
+- **DAMAGE 1.1** with all four report levels; **SHAPE 1.1** with bounding,
+  clip and input shapes. A top-level's bounding shape becomes its window
+  region in Windows.
+- **XKEYBOARD 1.0**: one keyboard (device 3) with one group and up to four
+  levels, made from the Windows layout; the complete GetMap, GetNames,
+  GetCompatMap, indicators, controls, state and device information, their
+  events, detectable autorepeat. The map, names and indicators cannot be
+  changed (BadAccess), locks cannot be set (LatchLockState is ignored), there
+  is no geometry, and the repeat rate is Windows' whatever SetControls says.
+- **RANDR 1.3 and XINERAMA 1.1** describe the monitors of the Windows desktop:
+  each is one CRTC with one output and its current mode. Requests that change
+  the configuration fail; when Windows changes it, the root window gets its
+  new size and clients get the events (which needs a mapped BX window).
+- **SYNC 3.0**: counters, Await and alarms; no system counters, no fences.
 
 ## Input mapping
 
@@ -130,7 +163,9 @@ results; the two others differ in a few pixels (see Gaps).
 - When the Windows layout changes (`WM_INPUTLANGCHANGE`) clients get
   `MappingNotify` (Keyboard) and see the new keysyms.
 - **Autorepeat** is reported as on X with detectable autorepeat off: a
-  KeyRelease and a KeyPress with the same time for each repeat.
+  KeyRelease and a KeyPress with the same time for each repeat. A client that
+  asks for detectable autorepeat (XKB per-client flags) gets only the
+  KeyPress. Switching the XKB control RepeatKeys off drops the repeats.
 - **Pointer:** buttons 1-3, wheel as buttons 4/5 (vertical) and 6/7
   (horizontal), one click per 120 units, X1/X2 as buttons 8/9. Enter/Leave
   are generated between BX windows and when the pointer leaves a host window.
@@ -178,6 +213,12 @@ The X `CLIPBOARD` selection and the Windows clipboard are one:
 
 ## Performance
 
+Under Wine on Xvfb, 1280x800 frames: PutImage 1190-1455 MB/s, MIT-SHM
+1705-1956 MB/s. RENDER (`perf.exe N render`), in million pixels per second:
+Src 850, Over 220-240, Over with an 8-bit mask 155-200, bilinear scaling 58,
+linear gradient 35; glyphs 1.8-2.1 million per second. Xvfb with a native
+client on the same machine: 93, 92, 69, 34, 132-147 and 4.6-6.1.
+
 `tests/bx/perf.c` uploads full 1280x800 frames with PutImage (48-row bands)
 and waits for each frame: 1200-2000 MB/s, 290-490 frames per second under
 Wine (Xvfb with a native client on the same machine: 4306 MB/s, 1051 fps).
@@ -188,8 +229,8 @@ Each frame is also blitted to the screen by Windows.
 - Core fonts and text: only the `cursor` font exists; PolyText and ImageText
   draw nothing, OpenFont of other names fails. Clients that render text
   client-side (Xft, Cairo, prettysuite) are unaffected.
-- No RENDER, MIT-SHM, XKB, RANDR, XInput 2, XFIXES, SHAPE, Composite or
-  GLX. ARGB (depth 32) windows are drawn opaque.
+- No XInput 2, Composite, Present, DRI or GLX; what the extensions lack is
+  listed under [Extensions](#extensions). ARGB (depth 32) windows are drawn opaque.
 - Wide dashed lines can differ from Xvfb at joins and in the dash phase
   across a join; some partial thin arcs differ by one pixel at an end point.
 - Colour names: 152 names, without the numbered variants (`red1` ... `red4`,
@@ -226,6 +267,12 @@ and run under Wine) talk to BX:
   Xvfb; its `REF` lines (event traces, drawing hashes, colours) must equal
   BX's, apart from the known differences listed in `run.sh`. `BX_DUMP=dir`
   writes each drawing scene as a PPM file.
+- `ext.c` (MIT-SHM, XFIXES, DAMAGE, SHAPE, XKEYBOARD, RANDR, XINERAMA, SYNC)
+  works the same way. `render.c` draws some 700 small scenes with RENDER; the
+  pictures may differ from the reference by 1 per channel (2 for the PDF blend
+  modes, and a few pixels at the hard edges of gradients).
+- `look.c` with xdotool and xwininfo: a shaped top-level, a click through its
+  hole, an ARGB cursor, a held key with detectable autorepeat, XKB state.
 - `stress.c`: 100 simultaneous connections, a wrong byte order byte, random
   garbage requests, a zero-length request, 20000 unread replies while another
   client works, 8 threads with their own connections, 50 reconnect cycles,
@@ -237,6 +284,13 @@ and run under Wine) talk to BX:
   Wine's display, which sees the Windows clipboard), Ctrl+V of text put there
   with `xclip -i` (UTF-8), and Ctrl+S; the saved file is checked. Screenshots
   are written to `tests/out/bx/`.
+
+`tests/bx/xlib.sh` is the test with real client libraries (about 20 s, not part
+of `run.sh`): it downloads the sources of libXau, libXdmcp, libxcb, libX11,
+libXext and libXrender from the Ubuntu archive, checks their SHA-256, builds
+them with andoc and with the host compiler, and runs `xlibdemo.c` on both. The
+printed results must be equal and the pictures may differ by 1 per channel. It
+prints "skipped" when offline.
 
 `BX_TRACE=1` prints BX's Win32-side trace (clipboard, host windows) to
 stderr.
