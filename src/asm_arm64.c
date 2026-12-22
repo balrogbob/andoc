@@ -463,7 +463,7 @@ static bool put_number(uint32_t *op, int64_t v) {
       o = (o & ~(1u << 24)) | (v & 0x1ff) << 12;
     else
       return false;
-  } else if ((o & 0x3b200000) == 0x38000000 || (o & 0x3f200000) == 0x19000000) {   // the same, not scaled
+  } else if ((o & 0x3b200000) == 0x38000000 || (o & 0x3b200000) == 0x19000000) {   // the same, not scaled
     if (!fits_signed(v, 9))
       return false;
     o |= (v & 0x1ff) << 12;
@@ -1119,7 +1119,7 @@ static bool element_operand(char c, char p) {
   int e = o->arr == A_4B || o->arr == A_2H ? -1 : o->arr >= A_B ? (o->arr - A_B) >> 1 : o->arr >> 1;
   int i = o->idx, n = o->n, bits;
   if (c == 'o' || c == 'p' || c == 'P') {
-    if (o->arr != (c == 'o' ? A_4B : c == 'p' ? A_2H : A_H))
+    if (c == 'P' ? e != 1 : o->arr != (c == 'o' ? A_4B : A_2H))
       return no_match(true, "wrong kind of element");
   } else if (e < 0 || e > 3 || !set_or_same(&st.e, e)) {
     return no_match(true, "wrong kind of element");
@@ -1199,7 +1199,7 @@ static bool shifted_reg(char c) {
       return false;
     amount = sh->amount;
   }
-  if (st.sf && o->cls == 'w' && (!sh || sh->sh == SH_LSL || (option & 3) == 3))
+  if (st.sf && o->cls == 'w' && (!sh || sh->sh == SH_LSL))
     return no_match(true, "a W register needs an extension here");
   st.op |= o->n << 16 | option << 13 | amount << 10;
   st.i += sh ? 2 : 1;
@@ -1544,7 +1544,20 @@ static void emit(void) {
 
 // ---- Families with regular names -------------------------------------------
 
+// Scalable vectors: a better message than one about the operands.
+static void no_sve(void) {
+  for (int i = 0; i < st.nops; i++) {
+    char *s = st.ops[i].s;
+    s += *s == '{';
+    s = skip_blanks(s);
+    size_t len = strcspn(s, "./");
+    if ((*s == 'z' || *s == 'p') && s[len] && len > 1 && small_number(xstrndup(s + 1, len - 1)) >= 0)
+      asm_error(st.as, "SVE and SME instructions are not supported");
+  }
+}
+
 static noreturn void bad_operands(char *name) {
+  no_sve();
   asm_error(st.as, "bad operands of '%s'%s%s", name, st.why ? ": " : "", st.why ? st.why : "");
 }
 
@@ -1577,6 +1590,13 @@ static bool atomic(char *name) {
   } else if (cut(&p, "cas")) {
     cas = true;
     op = 0x08a07c00;
+  } else if (cut(&p, "swpp") || cut(&p, "ldclrp") || cut(&p, "ldsetp")) {   // 128 bits
+    op = name[1] == 'w' ? 0x19208000 : name[2] == 'c' ? 0x19201000 : 0x19203000;
+    op |= cut(&p, "a") << 23;
+    st.op = op | cut(&p, "l") << 22;
+    if (!*p)
+      need(name, "xdxsA0");
+    return !*p;
   } else if (cut(&p, "swp")) {
     op = 0x38208000;
   } else {
@@ -2027,6 +2047,7 @@ static void insn(Asm *as, char *mnemonic, char *ops) {
     if (!system_insn(name) && !atomic(name) && !structure(name) && !memcopy(name)) {
       if (known)
         bad_operands(name);
+      no_sve();
       asm_error(as, "unknown instruction '%s'", mnemonic);
     }
   }

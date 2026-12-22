@@ -96,6 +96,7 @@ I(0xd61f081f, "braaz xn"), I(0xd61f0c1f, "brabz xn"), I(0xd63f081f, "blraaz xn")
 I(0xd71f0800, "braa xnXd"), I(0xd71f0c00, "brab xnXd"), I(0xd73f0800, "blraa xnXd"), I(0xd73f0c00, "blrab xnXd"),
 I(0xd65f0bff, "retaa"), I(0xd65f0fff, "retab"), I(0xd69f03e0, "eret"), I(0xd69f0bff, "eretaa"), I(0xd69f0fff, "eretab"),
 I(0xd6bf03e0, "drps"),
+I(0xd5233060, "tstart xd"), I(0xd5233160, "ttest xd"), I(0xd503307f, "tcommit"), I(0xd4600000, "tcancel ua"),
 I(0xd4000001, "svc ua"), I(0xd4000002, "hvc ua"), I(0xd4000003, "smc ua"), I(0xd4200000, "brk ua"),
 I(0xd4400000, "hlt ua"), I(0xd4a00001, "dcps1 ua"), I(0xd4a00002, "dcps2 ua"), I(0xd4a00003, "dcps3 ua"),
 I(0xd4a00001, "dcps1"), I(0xd4a00002, "dcps2"), I(0xd4a00003, "dcps3"), I(0x00000000, "udf uf"),
@@ -168,6 +169,9 @@ I(0x99000000, "stlur ydA9"), I(0x19000000, "stlurb wdA9"), I(0x59000000, "stlurh
 I(0x99400000, "ldapur ydA9"), I(0x19400000, "ldapurb wdA9"), I(0x59400000, "ldapurh wdA9"),
 I(0x19c00000, "ldapursb wdA9"), I(0x19800000, "ldapursb xdA9"), I(0x59c00000, "ldapursh wdA9"),
 I(0x59800000, "ldapursh xdA9"), I(0x99800000, "ldapursw xdA9"),
+I(0x1d400800, "ldapur 0dA9"), I(0x5d400800, "ldapur 1dA9"), I(0x9d400800, "ldapur 2dA9"), I(0xdd400800, "ldapur 3dA9"),
+I(0x1dc00800, "ldapur 4dA9"), I(0x1d000800, "stlur 0dA9"), I(0x5d000800, "stlur 1dA9"), I(0x9d000800, "stlur 2dA9"),
+I(0xdd000800, "stlur 3dA9"), I(0x1d800800, "stlur 4dA9"),
 I(0xf83fd000, "ld64b xdA0"), I(0xf83f9000, "st64b xdA0"), I(0xf820b000, "st64bv xsxdA0"), I(0xf820a000, "st64bv0 xsxdA0"),
 
 // ---- Scalar floating point ----
