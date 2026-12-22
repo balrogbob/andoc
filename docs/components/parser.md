@@ -217,11 +217,16 @@ The builtin names in `andoc_builtin_names` (see preprocessor spec; declare
 
 ## Inline assembly
 
-`asm [volatile|__volatile__|inline|goto] ( template [: outputs [: inputs [:
-clobbers]]] )` at statement level -> `ND_ASM` with all fields filled
-(outputs: `[name] "=r" (lvalue)` -> constraint string + `ND_ADDR` of the
-lvalue; inputs similarly but the value). File-scope `asm("...")` ->
-error "top-level asm is not supported".
+`asm [volatile|inline|goto] ( template [: outputs [: inputs [: clobbers
+[: labels]]]] )` at statement level -> `ND_ASM` with an `AsmStmt`
+(`src/asm_stmt.h`) and the lists `asm_outputs` (variables that receive the
+register outputs), `asm_inputs` (values, and addresses of memory operands) and
+`asm_labels` (gotos). Assignments before and after it are statements of their
+own, in a block. File-scope `asm("...")` goes to the assembler in the order of
+the file.
+
+`register T x asm("r10")` binds the operands made of `x` to the register
+(`Obj.asm_reg`); between `asm` statements `x` is an ordinary variable.
 
 ## Static inline liveness
 

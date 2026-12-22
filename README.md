@@ -46,6 +46,9 @@ Wine; on real Windows only a small BP smoke test has run so far. See `docs/POSIX
   and NaNs of Annex G.
 - Common GNU extensions: `__attribute__`, statement expressions, `__builtin_*`
   (including the overflow builtins), `__int128`, and `asm` labels in declarations.
+- `asm` statements as in GNU C: operands with constraints, names and modifiers,
+  clobbers, flag outputs, `asm goto` and register variables, at every
+  optimization level. No AVX-512 mask registers as operands.
 - `_Atomic`, `_Thread_local` (emulated TLS on Android and Windows) and `_Generic`.
 - `long double`:
   - x87 80-bit on x86_64 Linux;
@@ -202,6 +205,7 @@ The `ANDOC_IR_*` switches are for bisecting optimizer problems.
 | `tests/unit/run.sh` | Unit tests for each module. |
 | `tests/run_c_tests.sh` | The C test suite at -O0 through -O3. |
 | `tests/abi/` | Calling-convention tests against GCC. |
+| `tests/asm/` | The assembler against GNU as, and `asm` statements against GCC. |
 | `tests/ir/` | Optimizer checks: inlining, vectorization, optimization levels. |
 | `bash tests/fuzz/run.sh N SEED` | Differential fuzzing against GCC. |
 | `tests/pypi/run.sh` | Real PyPI packages. |
