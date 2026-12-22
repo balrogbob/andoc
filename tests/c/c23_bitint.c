@@ -87,6 +87,34 @@ constexpr u200 CE = ((u200)1 << 170) | 5;
 constexpr s7 CE7 = -64;
 _Static_assert(CE >> 170 == 1 && (int)CE == 5 && CE7 == -64, "constexpr");
 static u200 from_ce = CE + 1;
+
+/* parts of constexpr aggregates */
+constexpr struct agg {
+    char c;
+    s200 w;
+    s7 n;
+    u200 f : 131;
+    s200 g : 90;
+    u7 h : 5;
+    __int128 i;
+    u200 a[3];
+} AGG = {1, -((s200)1 << 180), -7, ((u200)1 << 130) + 3, -9, 31, (__int128)-1 << 90, {[1] = (u200)5 << 190, 6}};
+_Static_assert(AGG.w == -((s200)1 << 180) && AGG.n == -7 && AGG.h == 31, "constexpr members");
+_Static_assert(AGG.f == ((u200)1 << 130) + 3 && AGG.g == -9 && AGG.g < 0, "constexpr bit-fields");
+_Static_assert(AGG.i >> 90 == -1 && AGG.a[1] >> 190 == 5 && AGG.a[2] == 6 && !AGG.a[0], "constexpr elements");
+static double from_agg = (double)AGG.w;
+static s200 copy_agg[2] = {AGG.g, AGG.i};
+
+/* auto, enumerations, null pointer constants */
+constexpr auto AUTO = 200uwb;
+_Static_assert(_Generic(&AUTO, const unsigned _BitInt(8) *: 1), "auto takes the type of the literal");
+enum wide_val : unsigned long long { BIG = 0xFFFFFFFFFFFFFFFFuwb, NEXT = (_BitInt(300))7 };
+_Static_assert(BIG == 0xFFFFFFFFFFFFFFFFuwb && NEXT == 7, "enumerators");
+_Static_assert(_Generic((s7)0, int: 0, signed char: 0, enum wide_val: 0, s7: 1), "_Generic");
+enum truth : bool { NO, YES };
+static int *null1 = 0wb;
+static int *null2 = (u200)0;
+_Static_assert(_Generic(1 ? 0uwb : (int *)0, int *: 1), "a null pointer constant");
 _Static_assert(SAME(_BitInt(8), (typeof(8wb * (_BitInt(8))1))0), "typeof");
 #endif
 
@@ -105,6 +133,25 @@ static void t_static(void) {
 #if __STDC_VERSION__ >= 202311L
     ASSERT(6, from_ce);
     ASSERT(1, from_ce >> 170 == 1);
+    ASSERT_DBL(-0x1p180, from_agg);
+    ASSERT(-9, copy_agg[0]);
+    ASSERT(1, copy_agg[1] == -((s200)1 << 90));
+    ASSERT(1, !null1 && !null2);
+    const struct agg *p = &AGG;
+    ASSERT(1, p->f == AGG.f && p->g == AGG.g && p->w == AGG.w && p->i == AGG.i && p->a[1] == AGG.a[1]);
+    volatile s200 v = (s200)1 << 150;
+    enum truth t = v;
+    ASSERT(YES, t);
+    t = (enum truth)(v - v);
+    ASSERT(NO, t);
+    t = YES;
+    v += t;
+    ASSERT(1, v & 1);
+    auto a = v * 2;
+    ASSERT(1, SAME(s200, a) && a == v + v);
+    auto b = (s7)3;
+    ASSERT(1, SAME(s7, b));
+    ASSERT(1, (typeof(b))(b << 5) == -32);
 #endif
 }
 
@@ -334,7 +381,11 @@ static s200 vsum(int n, ...) {
     va_end(ap);
     return r;
 }
+#if __STDC_VERSION__ < 202311L
 static int kr(a, b) s7 a; s200 b; { return (int)a + (int)b; }
+#else
+static int kr(s7 a, s200 b) { return (int)a + (int)b; }
+#endif
 static u200 (*fp)(u200) = rec;
 static void t_calls(void) {
     ASSERT(121, fw(100, -1, -2, 20.5, 4));

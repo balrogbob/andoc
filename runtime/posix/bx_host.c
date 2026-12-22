@@ -139,7 +139,7 @@ int __bx_host_init(void) {
   if (!set_ctx || !set_ctx((HANDLE)(intptr_t)-4))   /* PER_MONITOR_AWARE_V2 */
     if (!set_ctx || !set_ctx((HANDLE)(intptr_t)-3))   /* PER_MONITOR_AWARE */
       SetProcessDPIAware();
-  arrow_cursor = LoadCursorW(NULL, IDC_ARROW);
+  arrow_cursor = LoadCursorW(NULL, (LPCWSTR)IDC_ARROW);
   extern LRESULT __bx_wndproc(HWND, UINT, WPARAM, LPARAM);
   extern LRESULT __bx_clip_wndproc(HWND, UINT, WPARAM, LPARAM);
   WNDCLASSEXW wc;
@@ -149,7 +149,7 @@ int __bx_host_init(void) {
   wc.lpfnWndProc = __bx_wndproc;
   wc.hInstance = inst;
   wc.hCursor = NULL;
-  wc.hIcon = LoadIconW(NULL, IDI_APPLICATION);
+  wc.hIcon = LoadIconW(NULL, (LPCWSTR)IDI_APPLICATION);
   wc.lpszClassName = (LPCWSTR)BX_CLASS;
   if (!RegisterClassExW(&wc))
     return -1;

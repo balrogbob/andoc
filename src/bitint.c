@@ -116,13 +116,10 @@ static uint64_t *eval_limbs(Node *node) {
         r[i] = !ty->is_unsigned && node->val < 0 ? ~0ULL : 0;
     }
     return r;
-  case ND_VAR: {
-    uint64_t *v = constexpr_limbs(node->var);
-    if (!v)
+  case ND_VAR: case ND_MEMBER: case ND_DEREF:
+    if (!constant_limbs(node, r, n))
       break;
-    memcpy(r, v, n * 8);
     return r;
-  }
   case ND_CAST: {
     Type *from = node->lhs->ty;
     if (is_flonum(from)) {

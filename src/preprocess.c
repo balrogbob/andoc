@@ -1793,11 +1793,18 @@ static void do_pragma(Token *hash, Token *line, Token **cur) {
   if (equal(t, "GCC") || equal(t, "clang")) {
     bool gcc = equal(t, "GCC");
     t = t->next;
-    if (!gcc)
+    if (!gcc && !equal(t, "diagnostic"))
       return;
     if (equal(t, "poison")) {
       for (t = t->next; t->kind != TK_EOF; t = t->next)
         hashmap_put2(&poisoned, t->loc, t->len, (void *)1);
+    } else if (equal(t, "diagnostic")) {
+      Token *act = t->next;
+      if (act->kind != TK_EOF) {
+        Token *s = act->next;
+        bool named = s->kind != TK_EOF && s->len > 4 && startswith(s->loc, "\"-W");
+        diag_pragma(hash, xstrndup(act->loc, act->len), named ? xstrndup(s->loc + 3, s->len - 4) : NULL);
+      }
     } else if (equal(t, "warning")) {
       Token *after;
       warn_tok(hash, "%s", string_arg(t->next, &after));

@@ -452,3 +452,118 @@ void warn_tok(Token *tok, char *fmt, ...) {
   verror_at("warning", tok->filename, tok->file->contents, tok->line_no, tok->loc, fmt, ap);
   va_end(ap);
 }
+
+//
+// Diagnostics with a -W name
+//
+
+StringArray system_header_dirs;
+
+enum { DS_DEFAULT, DS_OFF, DS_ON, DS_ERROR, DS_NO_ERROR };
+static HashMap diag_state;   // option name -> DS_* + 1
+static bool diag_permissive;
+
+// #pragma GCC diagnostic, in the order met. They are looked up only when
+// there is something to report.
+typedef struct DiagPragma DiagPragma;
+struct DiagPragma {
+  DiagPragma *prev;
+  File *file;
+  int line;
+  char *action;
+  char *opt;
+};
+static DiagPragma *diag_pragmas;   // last one first
+
+static void set_diag(char *opt, int state) {
+  hashmap_put(&diag_state, opt, (void *)(intptr_t)(state + 1));
+}
+
+void diag_option(char *a) {
+  if (!strcmp(a, "-fpermissive")) {
+    diag_permissive = true;
+  } else if (!strcmp(a, "-Wall")) {
+    if (!hashmap_get(&diag_state, "pointer-sign"))
+      set_diag("pointer-sign", DS_ON);
+  } else if (startswith(a, "-pedantic") || !strcmp(a, "-Wpedantic")) {
+    int st = !strcmp(a, "-pedantic-errors") ? DS_ERROR : DS_ON;
+    set_diag("pedantic", st);
+    if (!hashmap_get(&diag_state, "pointer-sign"))
+      set_diag("pointer-sign", st);
+  } else if (startswith(a, "-Werror=")) {
+    set_diag(a + 8, DS_ERROR);
+  } else if (startswith(a, "-Wno-error=")) {
+    set_diag(a + 11, DS_NO_ERROR);
+  } else if (startswith(a, "-Wno-")) {
+    set_diag(a + 5, DS_OFF);
+  } else if (startswith(a, "-W") && strcmp(a, "-Werror")) {
+    set_diag(a + 2, DS_ON);
+  }
+}
+
+void diag_pragma(Token *at, char *action, char *opt) {
+  while (at->origin)
+    at = at->origin;           // a _Pragma in a macro counts where the macro is used
+  DiagPragma *p = xcalloc(1, sizeof(DiagPragma));
+  p->prev = diag_pragmas;
+  p->file = at->file;
+  p->line = at->line_no;
+  p->action = action;
+  p->opt = opt;
+  diag_pragmas = p;
+}
+
+// The state a pragma before line `line` of f gives opt, or DS_DEFAULT. On
+// the line itself (a macro with _Pragma) "ignored" counts and "pop" does not.
+static int pragma_state(File *f, int line, char *opt) {
+  int depth = 0;
+  for (DiagPragma *p = diag_pragmas; p; p = p->prev) {
+    if (p->file != f || p->line > line || (p->line == line && !strcmp(p->action, "pop")))
+      continue;
+    if (!strcmp(p->action, "pop"))
+      depth++;
+    else if (!strcmp(p->action, "push"))
+      depth -= depth > 0;
+    else if (depth == 0 && p->opt && !strcmp(p->opt, opt))
+      return !strcmp(p->action, "ignored") ? DS_OFF : !strcmp(p->action, "error") ? DS_ERROR : DS_NO_ERROR;
+  }
+  return DS_DEFAULT;
+}
+
+static bool in_system_header(File *f) {
+  for (int i = 0; f && f->name && i < system_header_dirs.len; i++) {
+    char *d = system_header_dirs.data[i];
+    size_t n = strlen(d);
+    if (n && startswith(f->name, d) && (d[n - 1] == '/' || f->name[n] == '/'))
+      return true;
+  }
+  return false;
+}
+
+void diag_tok(Token *tok, int level, char *opt, char *fmt, ...) {
+  Token *use = tok;            // where the text stands, not the macro body
+  while (use->origin)
+    use = use->origin;
+  int st = pragma_state(use->file, use->line_no, opt);
+  if (st == DS_DEFAULT) {
+    st = (int)(intptr_t)hashmap_get(&diag_state, opt) - 1;
+    if (level == DG_ERROR && diag_permissive && st != DS_ERROR)
+      level = DG_WARN;
+  }
+  if (st == DS_OFF)
+    return;
+  if (st == DS_ERROR)
+    level = DG_ERROR;
+  else if (st == DS_NO_ERROR || (st == DS_ON && level == DG_OFF))
+    level = DG_WARN;
+  if (level == DG_OFF || (level == DG_WARN && opt_quiet_warnings) || in_system_header(use->file))
+    return;
+  va_list ap;
+  va_start(ap, fmt);
+  char *full = format("%s [-W%s]", fmt, opt);
+  verror_at(level == DG_ERROR ? "error" : "warning", tok->filename, tok->file->contents, tok->line_no,
+            tok->loc, full, ap);
+  va_end(ap);
+  if (level == DG_ERROR)
+    exit(1);
+}

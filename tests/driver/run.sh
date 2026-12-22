@@ -182,6 +182,11 @@ rejects "signed unsigned _BitInt" "invalid type" 'signed _BitInt(9) unsigned x;'
 rejects "_Complex _BitInt" "invalid type\|not supported" '_Complex _BitInt(9) x;'
 rejects "a bit-field wider than its _BitInt" "width" 'struct s { _BitInt(9) f : 10; };'
 rejects "an enumeration over _BitInt" "underlying type" 'enum e : _BitInt(9) { A };'
+rejects "conflicting _BitInt widths" "conflicting\|different" 'extern _BitInt(9) x; extern _BitInt(10) x;'
+rejects "a pointer to another width" "incompatible" '_BitInt(9) *p; _BitInt(10) *q; void f(void) { p = q; }'
+rejects "a pointer to the standard type of the width" "incompatible" '_BitInt(32) *p; int *q; void f(void) { p = q; }'
+rejects "a wide _BitInt for a pointer" "int-conversion" 'int *p; void f(_BitInt(99) x) { p = x; }'
+rejects "_BitInt subscript of an integer" "" 'int f(_BitInt(99) x) { return x[x]; }'
 rejects "duplicate wide case" "duplicate case" \
   'int f(_BitInt(99) x) { switch (x) { case 1wb: case 0 ... 3: return 1; } return 0; }'
 rejects "wide case range the wrong way round" "empty range" \
@@ -197,8 +202,59 @@ rejects "an atomic wide _BitInt" "not supported" '_Atomic _BitInt(65) x;'
 rejects "an atomic wide _BitInt, specifier form" "not supported" '_Atomic(_BitInt(65)) x;'
 expect "wb constants in #if" sh -c \
   "printf '#if 5wb != 5 || -1wb >= 0 || 18446744073709551615uwb != ~0ull\n#error no\n#endif\n' > pp.c && '$ANDOC' -std=c23 -fsyntax-only pp.c"
+echo 'int f(a, b) _BitInt(7) a; _BitInt(99) b; { return a + b; }' > bkr.c
+expect "K&R parameters of _BitInt type" "$ANDOC" -std=gnu11 -c bkr.c -o bkr.o
 expect "_BitInt in every language mode" sh -c \
   "echo 'unsigned _BitInt(77) x = 3uwb;' > modes.c && for s in c99 gnu11 c17 gnu23; do '$ANDOC' -std=\$s -fsyntax-only modes.c || exit 1; done"
+
+# --- C23 programs of one line -----------------------------------------------
+
+# c23_valid.txt must compile without an error, c23_invalid.txt (each line
+# breaks a constraint) must be rejected with one, and c23_warn.txt must compile
+# with a warning.
+c23_lines() {
+  local file=$1 want=$2 bad=0 n=0 line err status
+  while IFS= read -r line; do
+    n=$((n + 1))
+    printf '%s\n' "$line" > c23line.c
+    err=$("$ANDOC" -std=c23 -O2 -c c23line.c -o c23line.o 2>&1)
+    status=$?
+    case $want in
+    valid) [ $status -eq 0 ] ;;
+    invalid) [ $status -eq 1 ] && [[ $err == *": error: "* ]] ;;
+    warn) [ $status -eq 0 ] && [[ $err == *": warning: "* ]] ;;
+    esac || { echo "  c23_$want.txt:$n: $line"; bad=1; }
+  done < "$file"
+  return $bad
+}
+expect "valid C23 lines compile" c23_lines "$ROOT/tests/driver/c23_valid.txt" valid
+expect "invalid C23 lines are rejected" c23_lines "$ROOT/tests/driver/c23_invalid.txt" invalid
+expect "questionable C23 lines are warned about" c23_lines "$ROOT/tests/driver/c23_warn.txt" warn
+
+# How severe a diagnostic is depends on the language version and the options.
+echo 'const int *p; int *q; void f(void) { q = p; }' > sev.c
+expect "a dropped qualifier is a warning before C23" "$ANDOC" -c sev.c -o sev.o
+expect_fail "a dropped qualifier is an error in C23" "-Wdiscarded-qualifiers" "$ANDOC" -std=c23 -c sev.c -o sev.o
+expect "-Wno-error=NAME makes it a warning" "$ANDOC" -std=c23 -Wno-error=discarded-qualifiers -c sev.c -o sev.o
+expect_fail "-Werror=NAME makes it an error" "-Wdiscarded-qualifiers" \
+  "$ANDOC" -Werror=discarded-qualifiers -c sev.c -o sev.o
+expect "-Wno-NAME silences it" sh -c "test -z \"\$('$ANDOC' -std=c23 -Wno-discarded-qualifiers -c sev.c -o sev.o 2>&1)\""
+echo 'int *p; void f(int x) { p = x; }' > sev2.c
+expect_fail "an integer for a pointer is an error" "-Wint-conversion" "$ANDOC" -c sev2.c -o sev.o
+expect "-fpermissive accepts an integer for a pointer" "$ANDOC" -fpermissive -c sev2.c -o sev.o
+printf '#pragma GCC diagnostic ignored "-Wint-conversion"\n' | cat - sev2.c > sev3.c
+expect "#pragma GCC diagnostic ignored" "$ANDOC" -c sev3.c -o sev.o
+
+# The C23 keywords are names before C23, and K&R definitions still work.
+cat > old.c <<'EOF'
+int bool, true, false, nullptr, constexpr, static_assert, thread_local, alignas, alignof, typeof_unqual;
+int noreturn, unsequenced;
+int f(a, b) int a; char *b; { return a + bool + true; }
+int g(); int h(void) { return g(1, 2) + f(1, "x"); }
+void k(int x) { auto int y = x; switch (y) { case 1: bool = 2; } }
+EOF
+expect "C23 keywords are ordinary names in gnu11" "$ANDOC" -std=gnu11 -c old.c -o old.o
+expect_fail "and keywords in C23" "error" "$ANDOC" -std=c23 -c old.c -o old.o
 
 # --- ar personality ---------------------------------------------------------
 
