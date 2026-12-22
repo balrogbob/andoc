@@ -85,7 +85,8 @@ for opt in -O0 -O1 -O2; do
         b=$(basename "$f" .c)
         case $b in common|abi_helper) continue ;; esac
         o="$OUT/c/$b$opt.o"
-        "$ANDOC" --target=x86_64-windows $opt -c "$f" -o "$o" 2> /dev/null || continue
+        case $b in c23_*) std=-std=gnu23 ;; *) std= ;; esac
+        "$ANDOC" --target=x86_64-windows $opt $std -c "$f" -o "$o" 2> /dev/null || continue
         objs+=("$o")
         "$ANDOC" --target=x86_64-windows "$o" "$OUT/c/common$opt.o" "$OUT/c/abi_helper$opt.o" \
             -o "$OUT/c/$b$opt.exe" 2> /dev/null && images+=("$OUT/c/$b$opt.exe")

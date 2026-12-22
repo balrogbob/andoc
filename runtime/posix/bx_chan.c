@@ -33,7 +33,7 @@ int __px_wait_sig(const HANDLE *h, int n, long ms, int restart_ok);
 
 struct bx_chan {
   SRWLOCK lock;
-  volatile long refs;
+  volatile LONG refs;
   unsigned char *cs;
   size_t cs_len, cs_cap;
   unsigned char *sc;

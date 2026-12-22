@@ -83,6 +83,7 @@
 typedef struct Type Type;
 typedef struct Node Node;
 typedef struct Member Member;
+typedef struct Enumerator Enumerator;
 typedef struct Relocation Relocation;
 typedef struct Hideset Hideset;
 typedef struct Obj Obj;
@@ -160,6 +161,19 @@ noreturn void error_at(char *loc, char *fmt, ...) __attribute__((format(ANDOC_PR
 noreturn void error_tok(Token *tok, char *fmt, ...) __attribute__((format(ANDOC_PRINTF, 2, 3)));
 void warn_tok(Token *tok, char *fmt, ...) __attribute__((format(ANDOC_PRINTF, 2, 3)));
 extern bool opt_quiet_warnings;   // -w
+
+// Diagnostics with a -W name. The level is what happens without options:
+// DG_OFF nothing, DG_WARN a warning, DG_ERROR an error. -W<opt>, -Wno-<opt>,
+// -Werror=<opt>, -Wno-error=<opt>, -fpermissive and #pragma GCC diagnostic
+// change it, and nothing is reported in system headers. Returns normally
+// unless it was an error.
+enum { DG_OFF, DG_WARN, DG_ERROR };
+#define DG_C23 (opt_c_version >= 202311 ? DG_ERROR : DG_WARN)
+#define DG_C99 (opt_c_version >= 199901 ? DG_ERROR : DG_WARN)
+void diag_tok(Token *tok, int level, char *opt, char *fmt, ...) __attribute__((format(ANDOC_PRINTF, 4, 5)));
+void diag_option(char *arg);                 // a -W..., -pedantic or -fpermissive argument
+void diag_pragma(Token *at, char *action, char *opt); // "push", "pop", "ignored", "warning", "error"
+extern StringArray system_header_dirs;       // files below these are system headers
 
 //
 // target.c - description of the machine we generate code for
@@ -239,6 +253,11 @@ struct Token {
   Token *origin;    // if expanded from a macro, the original token
 };
 
+// The language version selected with -std=, as in __STDC_VERSION__ (199000 for
+// C90); 201112 without -std=. Rules that conflict with older code apply only
+// when it is at least 202311.
+extern int opt_c_version;
+
 bool equal(Token *tok, char *op);           // tok's text == op
 Token *skip(Token *tok, char *op);          // error unless equal(tok, op)
 bool consume(Token **rest, Token *tok, char *str);
@@ -306,6 +325,16 @@ struct Obj {
   bool is_used_attr;   // __attribute__((used)): always emit
   bool is_noinline;    // __attribute__((noinline)) / noipa: never inlined
   bool is_always_inline; // __attribute__((always_inline)): inlined past size limits
+  bool is_gnu_inline;  // __attribute__((gnu_inline)): `extern inline` only serves inlining
+  bool is_placeholder; // declared by the compiler (a builtin, an implicit declaration):
+                       // the first real declaration replaces the type
+  bool is_register;    // declared with `register`: has no address
+  bool is_literal;     // the object of a compound literal
+  bool is_auto_literal;// a compound literal with automatic storage duration, kept static
+                       // because it is a static object's initializer: no address constant
+  char *nodiscard;     // [[nodiscard]] / [[deprecated]] message ("" without one), or NULL
+  char *deprecated;
+  struct ConstexprVal *constval; // value of a constexpr object (parse.c), or NULL
 
   // Global variable
   bool is_tentative;
@@ -514,6 +543,12 @@ struct Node {
   // Variable
   Obj *var;
 
+  // Labels, gotos, switches: the innermost declaration of a variably modified
+  // type in scope here (parse.c)
+  struct VmDecl *vm_scope;
+
+  bool is_literal;     // ND_COMMA(initialization, object) of a compound literal: an lvalue
+
   // Numeric literal
   int64_t val;
   long double fval;
@@ -567,7 +602,11 @@ struct Type {
   bool is_atomic;     // true if _Atomic
   bool is_const;
   bool is_volatile;
+  bool is_restrict;
+  bool is_nullptr;    // nullptr_t: represented as a TY_PTR to void, but a type of its own
   Type *origin;       // for type compatibility check
+  Type *copies;       // incomplete tagged type: its copies (via next_copy), completed with it
+  Type *next_copy;
 
   // Pointer-to or array-of type. We intentionally use the same member
   // to represent pointer/array duality in C.
@@ -584,7 +623,18 @@ struct Type {
   Node *vla_len;   // # of elements
   Obj *vla_size;   // sizeof() value
 
+  // Enumeration
+  Type *enum_base;          // the compatible integer type; NULL while incomplete
+  bool is_enum_fixed;       // declared with ": type" (C23)
+  Enumerator *enumerators;
+
+  // Attributes of a tagged type: the message ("" without one), or NULL
+  char *nodiscard;
+  char *deprecated;
+
   // Struct
+  bool in_definition;       // its member list is being parsed
+  bool is_transparent;      // __attribute__((transparent_union))
   Member *members;
   bool is_flexible;
   bool is_packed;
@@ -595,6 +645,13 @@ struct Type {
   bool is_variadic;
   bool is_oldstyle;  // K&R "int f()" declaration: unknown parameters
   Type *next;
+};
+
+struct Enumerator {
+  Enumerator *next;
+  Token *name;
+  int64_t val;
+  bool is_unsigned;  // val is a uint64_t above INT64_MAX
 };
 
 // Struct member
@@ -609,8 +666,10 @@ struct Member {
 
   // Bitfield
   bool is_bitfield;
+  char *deprecated;  // [[deprecated]] message, or NULL
   int bit_offset;  // bit offset inside the storage unit starting at `offset`
   int bit_width;
+  Type *qualified[3];  // ty as a member of a const, volatile or const volatile object
 };
 
 extern Type *ty_void;
@@ -634,12 +693,20 @@ extern Type *ty_uintptr;
 extern Type *ty_float;
 extern Type *ty_double;
 extern Type *ty_ldouble;
+extern Type *ty_nullptr;   // nullptr_t (C23)
+
+// Type.array_len of a struct, union or enum that has no definition yet.
+#define INCOMPLETE_TAG (-2)
 
 void init_types(void);   // must run after `target` is set (char signedness)
 bool is_integer(Type *ty);
 bool is_flonum(Type *ty);
 bool is_numeric(Type *ty);
 bool is_compatible(Type *t1, Type *t2);
+bool same_quals(Type *t1, Type *t2);           // const/volatile/restrict/_Atomic, array elements' for arrays
+bool same_definition(Type *t1, Type *t2);      // two definitions of one tag are compatible (C23 6.2.7)
+bool is_incomplete(Type *ty);                  // void, an undefined tag, or an array of unknown size
+void complete_copies(Type *ty);                // after a tagged type was completed
 bool is_struct_or_union(Type *ty);
 Type *copy_type(Type *ty);
 Type *pointer_to(Type *base);
@@ -650,6 +717,17 @@ Type *enum_type(void);
 Type *struct_type(void);
 Type *va_list_type(void);  // target-specific __builtin_va_list
 void add_type(Node *node);
+
+//
+// check.c - constraints on conversions and operands
+//
+
+char *type_str(Type *ty);   // C spelling, for messages
+void check_conversion(Node *e, Type *to, Token *tok, char *what);
+void check_scalar(Node *e, Token *tok);
+void check_comparison(Node *l, Node *r, bool eq, Token *tok);
+Type *conditional_type(Node *then, Node *els, Token *tok);
+bool is_null_pointer_constant(Node *e);   // parse.c
 
 //
 // obj.c - in-memory object file (the codegen output and linker input)

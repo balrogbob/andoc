@@ -125,7 +125,7 @@ cp "$S"/xtrans/*.[ch] "$G/X11/Xtrans/"
 one() {
   o=$D/$(echo "${1#"$S"/}" | tr / _); o=${o%.c}.o
   [ "$o" -nt "$1" ] && [ "$o" -nt "$NEWER" ] && exit 0
-  case $1 in "$S"/libx11/src/*/*) x= ;; "$S"/libx11/src/*) x="-DX11_t -DTRANS_CLIENT" ;; *) x= ;; esac
+  case $1 in "$S"/libx11/modules/im/ximcp/*) x="-DXIM_t -DTRANS_CLIENT" ;; "$S"/libx11/src/*/*) x= ;; "$S"/libx11/src/*) x="-DX11_t -DTRANS_CLIENT" ;; *) x= ;; esac
   $CCX $INC $x -c "$1" -o "$o" > "${o%.o}.log" 2>&1 || { echo "FAILED $1"; exit 1; }
 }
 export -f one
