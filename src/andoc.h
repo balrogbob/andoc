@@ -664,13 +664,13 @@ struct Type {
   Member *members;
   bool is_flexible;
   bool is_packed;
+  bool is_complex;          // `_Complex` base; stays set when the kind has become TY_STRUCT
 
   // Bit-precise integer: the N of _BitInt(N), else 0
   int bit_width;
   Type *next_bitint; // list of every TY_BITINT type
 
   // Complex type: `base` is the type of the parts, `members` are the parts.
-  bool is_complex;    // stays set when the kind has become TY_STRUCT
   Type *next_complex; // list of every TY_COMPLEX type
 
   // Function type

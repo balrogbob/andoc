@@ -232,9 +232,9 @@ typedef struct {
   int vreg;          // IRO_VREG
   int64_t imm;       // IRO_IMM (integers only; fp constants use IR_CONST)
   IrType type;       // the operand's type (for call arguments)
+  bool cx;           // call arguments only: a part of a complex argument
   Type *aggr;        // call arguments only: non-NULL = aggregate passed by
                      // value, the vreg holds its address (see IR_CALL)
-  bool cx;           // call arguments only: a part of a complex argument
 } IrOperand;
 
 // Address: base + index * scale + offset, where the index part is present
