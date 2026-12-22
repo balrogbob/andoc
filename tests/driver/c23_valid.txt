@@ -164,3 +164,4 @@ struct S{int:3; int a:4; _Bool b:1; unsigned:0; long c:40;}; union{int:2; int x;
 void f(void){int x=5; x=x?:3; int*p=&x?:0; const int c=1; x=c?:2; struct{const int q;}z={1}; x=z.q?:4;}
 int f(int a,int b){return a<b?a:b,a;} int g(void){return f((1,2),3);}
 void f(void*p){int(*q)(void)=p; p=q; if(p==q);} int h(void); void*v=h;
+int ioctl(int a, int r, ...); int ioctl(int a, unsigned r, ...) __attribute__((overloadable)); int f(void) { return ioctl(1, 2); }

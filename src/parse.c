@@ -28,6 +28,7 @@ typedef struct {
   bool is_noinline;     // noinline / noipa
   bool is_always_inline;
   bool is_gnu_inline;
+  bool is_overloadable; // Clang's overloadable (see check_redeclaration)
   bool is_packed;
   bool is_dllimport;  // __declspec(dllimport)
   bool is_dllexport;  // __declspec(dllexport)
@@ -606,6 +607,8 @@ static void apply_attr(Attr *attr, Token *name, Token *open) {
     // the only convention on Windows; accepted elsewhere (and ignored)
   } else if (attr_is(name, "gnu_inline")) {
     attr->is_gnu_inline = true;
+  } else if (attr_is(name, "overloadable")) {
+    attr->is_overloadable = true;
   } else if (attr_is(name, "alias") && arg) {
     attr->alias = string_value(arg);
   } else if (attr_is(name, "section") && arg) {
@@ -4066,6 +4069,10 @@ static Node *lvar_init_expr(Obj *var, Token **rest, Token *tok) {
 // A declaration of something already declared with linkage (C23 6.7.1, 6.2.2):
 // the types must be compatible and the linkage and storage must agree.
 static void check_redeclaration(Obj *o, Type *ty, Attr *attr, Token *name) {
+  // Bionic declares ioctl for int and for unsigned requests, both for the same
+  // symbol. There is no overload resolution here: the first declaration stays.
+  if (attr && attr->is_overloadable && ty->kind == TY_FUNC && o->ty->kind == TY_FUNC)
+    return;
   if (!is_compatible(o->ty, ty) || !same_quals(o->ty, ty))
     error_tok(name, "conflicting types for '%.*s': '%s', before '%s'", name->len, name->loc, type_str(ty),
               type_str(o->ty));
@@ -4108,7 +4115,8 @@ static Obj *declare_global(Token *name_tok, Type *ty, Attr *attr, bool is_def) {
     vs->var = o;
 
   if (ty->kind == TY_FUNC && o->ty->kind == TY_FUNC) {
-    if (!ty->is_oldstyle || o->ty->is_oldstyle)
+    bool overload = attr && attr->is_overloadable && !is_compatible(o->ty, ty);
+    if ((!ty->is_oldstyle || o->ty->is_oldstyle) && !overload)
       o->ty = ty;
   } else if (o->ty->kind == TY_ARRAY && o->ty->array_len < 0 && ty->kind == TY_ARRAY) {
     o->ty = ty;
@@ -5335,6 +5343,58 @@ static Node *atomic_node(NodeKind k, Node *lhs, Node *rhs, Token *tok, Type *ty)
 }
 
 // Lower the __atomic_*, __sync_* and __c11_atomic_* builtins. nm is the full name.
+// __builtin_clzg(x[, zero]), __builtin_ctzg(x[, zero]) and __builtin_popcountg(x):
+// x of any unsigned integer type, not promoted; `zero` is the result for 0.
+// Computed from the 64-bit pieces of x.
+static Node *generic_bit_count(char *nm, Node **a, int n, Token *tok) {
+  bool pop = !strcmp(nm, "__builtin_popcountg"), clz = !strcmp(nm, "__builtin_clzg");
+  if (n < 1 || n > (pop ? 1 : 2))
+    error_tok(tok, "wrong number of arguments to %s", nm);
+  add_type(a[0]);
+  Type *ty = unqualified(a[0]->ty);
+  if (!is_integer(ty) || !ty->is_unsigned || is_bool_type(ty) || ty->kind == TY_ENUM)
+    error_tok(tok, "the argument of %s needs an unsigned integer type", nm);
+  int width = is_bitint(ty) ? ty->bit_width : ty->size * 8;
+  int pieces = (width + 63) / 64;
+  Obj *x = new_lvar("", ty, tok);
+  Node *pre = new_binary(ND_ASSIGN, new_var_node(x, tok), a[0], tok);
+  Node *res;
+  if (n == 2) {
+    Obj *zero = new_lvar("", ty_int, tok);
+    pre = new_comma(pre, new_binary(ND_ASSIGN, new_var_node(zero, tok), new_cast(a[1], ty_int), tok), tok);
+    res = new_var_node(zero, tok);
+  } else {
+    res = new_int_node(pop ? 0 : width, ty_int, tok);
+  }
+  // The piece that decides comes last, so that its test is outermost.
+  for (int i = 0; i < pieces; i++) {
+    int k = clz ? i : pieces - 1 - i;
+    Node *v[2];
+    for (int j = 0; j < 2; j++) {
+      v[j] = new_var_node(x, tok);
+      if (k)
+        v[j] = new_binary(ND_SHR, v[j], new_int_node(64 * k, ty_int, tok), tok);
+      v[j] = new_cast(v[j], ty_uintptr);
+    }
+    Node *count = new_node(ND_BUILTIN, tok);
+    count->builtin = pop ? BI_POPCOUNT : clz ? BI_CLZ : BI_CTZ;
+    count->lhs = v[0];
+    count->ty = ty_int;
+    if (pop) {
+      res = new_binary(ND_ADD, res, count, tok);
+      continue;
+    }
+    int add = clz ? width - 64 * (k + 1) : 64 * k;
+    Node *c = new_node(ND_COND, tok);
+    c->cond = v[1];
+    c->then = add ? new_binary(ND_ADD, count, new_int_node(add, ty_int, tok), tok) : count;
+    c->els = res;
+    res = c;
+  }
+  add_type(res);
+  return new_comma(pre, res, tok);
+}
+
 static Node *atomic_builtin(Token **rest, Token *tok, char *nm, Node **a, int n) {
   char *b = nm;
   (void)rest;
@@ -5802,6 +5862,8 @@ static Node *builtin_expr(Token **rest, Token *tok) {
       res = new_binary(ND_LOGOR, fp_isnan(x1, tok), fp_isnan(y1, tok), tok);
     return new_comma(p1, new_comma(p2, res, tok), tok);
   }
+  if (!strcmp(nm, "__builtin_clzg") || !strcmp(nm, "__builtin_ctzg") || !strcmp(nm, "__builtin_popcountg"))
+    return generic_bit_count(nm, a, n, tok);
   if (!strcmp(nm, "__builtin_andoc_umulh")) {   // high half of a 64 x 64 bit product
     if (n != 2)
       error_tok(tok, "%s needs two arguments", nm);

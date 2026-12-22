@@ -112,7 +112,7 @@ jobs:
           cp andoc${{ matrix.exe }} $d/
           cp -r include $d/
           for a in x86_64 aarch64; do
-            mkdir -p $d/lib/$a && cp lib/$a/libandoc_rt.a $d/lib/$a/
+            mkdir -p $d/lib/$a && cp lib/$a/libandoc_rt.a lib/$a/libandoc_c23.a lib/$a/libandoc_c23_gnu.a $d/lib/$a/
           done
           # Windows runtime: crt0.o, libandoc_rt.a (when built) and the .def import lists
           mkdir -p $d/lib/x86_64-windows

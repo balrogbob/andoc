@@ -11,6 +11,8 @@
 # executable is checked with readelf: PIE, /system/bin/linker64, no TEXTREL,
 # DT_HASH and DT_GNU_HASH present.
 #
+# The system headers are compiled one by one as well.
+#
 # With CHAQUOPY_TARGET_DIR (an unpacked com.chaquo.python:target zip for the
 # same ABI) it also builds a CPython extension against libpython3.13.so.
 #
@@ -46,6 +48,28 @@ check_elf() {  # FILE KIND(exe|so) -> prints problems
   "$READELF" -l "$f" | awk '/LOAD/ {print $NF}' | grep -qv "0x10000" && echo "a PT_LOAD is not 64 KiB aligned"
   return 0
 }
+
+# Every header of the C library and the platform that the NDK's clang accepts on
+# its own must be accepted by andoc, before C23 and in it.
+check_headers() {  # STD -> prints the rejected headers with the first error
+  export CLANG ANDOC TGT OUT INC=$OUT/res/sysroot/$ARCH-linux-android/usr/include
+  (cd "$INC" && find . -name '*.h' ! -path './c++/*' ! -path './asm*' | sed 's|^\./||' | sort) |
+    xargs -P 4 -I{} bash -c '
+      f=$OUT/log/hdr.$$; echo "#include <$1>" > $f.c
+      if ! $ANDOC $TGT -std=$2 -w -fsyntax-only $f.c > $f.log 2>&1 &&
+           $CLANG -std=$2 -w -fsyntax-only $f.c 2> /dev/null; then
+        echo "$1: $(grep -m1 error: $f.log | sed "s|$INC/||")"
+      fi
+      rm -f "$f.c" "$f.log"' _ {} "$1"
+}
+for std in gnu11 gnu23; do
+  bad=$(check_headers $std)
+  if [ -n "$bad" ]; then
+    note "FAIL $ARCH/headers-$std ($(echo "$bad" | wc -l) rejected)"; echo "$bad" | sed 's/^/    /' | head -60
+  else
+    note "PASS $ARCH/headers-$std"
+  fi
+done
 
 CF="-std=gnu11 ${ANDOC_TEST_OPT:--O0} -w"   # ANDOC_TEST_OPT=-O2 tests the optimizing backend
 $CLANG $CF -fPIC -c -o "$OUT/common.o" "$ROOT/tests/c/common.c" || exit 1
