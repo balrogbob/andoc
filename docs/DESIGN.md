@@ -61,11 +61,14 @@ backends are in `src/andoc.h`. The optimizing backend has its own interface in
 | `ir_inline.c` | tail-recursion elimination and inlining |
 | `ir_opt.c` | scalar optimizer, LICM, IV strength reduction, division lowering, loop rotation |
 | `ir_vec.c` | inner-loop and outer-loop vectorizers |
+| `asm_stmt.c` | `asm` statements: constraints, registers, templates, code of the direct back ends |
 | `ir_asm.c` | `asm` statements in the IR |
 | `ir_complex.c` | complex arguments and results as the ABI passes them |
 | `ir_regalloc.c` | liveness, webs, loop splitting, linear-scan register allocation |
 | `ir_emit_x86_64.c`, `ir_emit_arm64.c` | allocated IR to machine code |
 | `obj.c` | in-memory object file model |
+| `asm.h`, `asm.c` | assembler: statements, macros, expressions, sections, layout; see `docs/components/assembler.md` |
+| `asm_x86_64.c` | its x86_64 instructions |
 | `elf_write.c` | `ObjFile` to ELF64 relocatable object |
 | `elf_read.c` | ELF relocatable/shared object and `ar` archive reading |
 | `link.c` | static linker: shared objects and PIE executables |

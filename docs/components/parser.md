@@ -222,8 +222,8 @@ The builtin names in `andoc_builtin_names` (see preprocessor spec; declare
 (`src/asm_stmt.h`) and the lists `asm_outputs` (variables that receive the
 register outputs), `asm_inputs` (values, and addresses of memory operands) and
 `asm_labels` (gotos). Assignments before and after it are statements of their
-own, in a block. File-scope `asm("...")` goes to the assembler in the order of
-the file.
+own, in a block. File-scope `asm("...")` goes to the list `top_asms`, see
+`assembler.md`.
 
 `register T x asm("r10")` binds the operands made of `x` to the register
 (`Obj.asm_reg`); between `asm` statements `x` is an ordinary variable.

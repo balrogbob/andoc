@@ -29,8 +29,8 @@ time: write `main.c` against the header; compile it alone with
 Accept and implement:
 
 * `-c`, `-E`, `-S` (error: "-S is not supported: andoc writes machine code
-  directly"), `-o FILE`, `-fsyntax-only`, `-x c` / `-x none` / `-x
-  assembler` (error), `-` (stdin), `-v` (print version, target, include
+  directly"), `-o FILE`, `-fsyntax-only`, `-x c` / `-x none` /
+  `-x assembler` / `-x assembler-with-cpp`, `-` (stdin), `-v` (print version, target, include
   search list to stderr), `--version`, `-dumpversion` (print `12.0.0`),
   `-dumpmachine` (print the target triple without API level, e.g.
   `aarch64-linux-android`), `-print-search-dirs`,
@@ -59,6 +59,9 @@ Accept and implement:
   the next item) work as their cc options; `-MD FILE` / `-MMD FILE` set
   `-MD`/`-MMD` with that dependency file; `-MF FILE` and `-MP` likewise.
   Any other item is ignored with a warning.
+* `-Wa,OPTS` and `-Xassembler OPT`: `-I DIR` for `.include` and `.incbin`,
+  and `--defsym NAME=VALUE`. Other options of GNU as are accepted without a word:
+  they ask for what andoc does anyway (`--noexecstack`), or change nothing.
 * Search directories given by `-I`, `-iquote`, `-isystem` and `-idirafter`
   lose their trailing slashes (`-I/usr/include/` is listed as
   `/usr/include`), so `-v` output and system-header detection agree with gcc.
@@ -77,8 +80,8 @@ Accept and implement:
   gcc does).
 * Input kinds by extension: `.c` / `.i` (compile), `.h` (error:
   "precompiled headers are not supported"), `.o`, `.a`, `.so`, `.so.N`
-  (link inputs), `.s`/`.S`/`.asm` (error: "assembly files are not supported
-  yet"), `.cc .cpp .cxx .C .m .mm` (error: "C++/Objective-C is not
+  (link inputs), `.s` (assemble), `.S`/`.sx` (preprocess and assemble; `-E`
+  and the `-M` options work), `.asm` (error), `.cc .cpp .cxx .C .m .mm` (error: "C++/Objective-C is not
   supported by andoc"), unknown extensions are linker inputs.
 
 Compile pipeline per `.c` file: `tokenize_file` -> (prepend `-include`
