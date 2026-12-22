@@ -1998,7 +1998,8 @@ static void gen_expr(Node *node) {
       int slot = alloc_frame(8, 8);
       E(a64_addsub_imm(true, false, false, 9, SP, 0, false));   // mov x9, sp
       st_gp(8, 9, FP, slot);
-      live_vla_push(slot);
+      if (node->vla_storage)
+        live_vla_push(slot);
     }
     E(a64_addsub_imm(true, false, false, 0, SP, 0, false));   // mov x0, sp
     return;
@@ -2103,11 +2104,20 @@ static void gen_return(Node *node) {
   b_label(CUR_RET_LABEL);
 }
 
-// Functions with VLAs or alloca() move sp at run time. Each block and loop
-// records sp on entry (when the function uses such storage) and puts it back
-// on exit, so storage declared in a scope is released when the scope ends.
+// VLAs or alloca() move sp at run time. A block that declares a VLA records
+// sp on entry and puts it back on exit; in functions with VLAs only, loops and
+// switches do the same for their break/continue targets, and labels for gotos.
+// What alloca() returned lasts until the function returns, so in a function
+// that calls it only the exit of a VLA's own block releases anything (which
+// frees later alloca() storage too, as GCC documents); jumps out of such a
+// block leave the storage in place.
 static bool uses_dynamic_stack(void) {
   return CUR_FN && CUR_FN->alloca_bottom;
+}
+
+// Jumps, loops and switches release VLA storage.
+static bool jumps_restore_sp(void) {
+  return uses_dynamic_stack() && !CUR_FN->calls_alloca;
 }
 
 static int save_sp(void) {
@@ -2138,7 +2148,7 @@ static void live_vla_push(int64_t slot) {
 
 // Target for a jump or &&label to `name`: the label itself, or its stub.
 static char *jump_target(char *name) {
-  if (!uses_dynamic_stack())
+  if (!jumps_restore_sp())
     return name;
   Label *l = get_label(name);
   if (!l->stub)
@@ -2157,16 +2167,24 @@ static void emit_label_stubs(void) {
   }
 }
 
+// Set for the body block of a switch: case labels jump into that block past
+// its entry, so the switch's own save/restore covers it instead.
+static bool switch_body_pending;
+
 static void gen_stmt(Node *node) {
   switch (node->kind) {
   case ND_BLOCK:
     if (uses_dynamic_stack()) {
-      int slot = save_sp();
+      bool skip_save = switch_body_pending;
+      switch_body_pending = false;
+      int slot = skip_save ? 0 : save_sp();
       int live_outer = NLIVE_VLA;   // VLAs declared in this block end with it
       for (Node *n = node->body; n; n = n->next)
         gen_stmt(n);
+      bool has_vla = NLIVE_VLA > live_outer;
       NLIVE_VLA = live_outer;
-      restore_sp(slot);
+      if (has_vla && slot)
+        restore_sp(slot);
       return;
     }
     for (Node *n = node->body; n; n = n->next)
@@ -2203,7 +2221,7 @@ static void gen_stmt(Node *node) {
     char *cont = node->cont_label ? node->cont_label : new_label_name("for.cont");
     if (node->init)
       gen_stmt(node->init);
-    int sp_slot = uses_dynamic_stack() ? save_sp() : 0;
+    int sp_slot = jumps_restore_sp() ? save_sp() : 0;
     define_label(begin);
     if (node->cond) {
       gen_expr(node->cond);
@@ -2226,7 +2244,7 @@ static void gen_stmt(Node *node) {
     char *begin = new_label_name("do.begin");
     char *brk = node->brk_label ? node->brk_label : new_label_name("do.end");
     char *cont = node->cont_label ? node->cont_label : new_label_name("do.cont");
-    int sp_slot = uses_dynamic_stack() ? save_sp() : 0;
+    int sp_slot = jumps_restore_sp() ? save_sp() : 0;
     define_label(begin);
     gen_stmt(node->then);
     define_label(cont);
@@ -2243,7 +2261,7 @@ static void gen_stmt(Node *node) {
   case ND_SWITCH: {
     char *brk = node->brk_label ? node->brk_label : new_label_name("sw.end");
     bool uns = node->cond->ty->is_unsigned;
-    int sp_slot = uses_dynamic_stack() ? save_sp() : 0;
+    int sp_slot = jumps_restore_sp() ? save_sp() : 0;
     gen_expr(node->cond);
     bool wide = node->cond->ty->kind == TY_INT128;
     for (Node *c = node->case_next; c; c = c->case_next) {
@@ -2280,6 +2298,7 @@ static void gen_stmt(Node *node) {
       b_label(case_label(node->default_case));
     else
       b_label(brk);
+    switch_body_pending = uses_dynamic_stack() && node->then->kind == ND_BLOCK;
     gen_stmt(node->then);
     define_label(brk);
     if (sp_slot)

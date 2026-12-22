@@ -4358,6 +4358,7 @@ static Node *builtin_expr(Token **rest, Token *tok) {
     al->lhs = new_cast(a[0], ty_uintptr);
     al->ty = pointer_to(ty_void);
     need_alloca_bottom(tok);
+    cur_fn->calls_alloca = true;
     return al;
   }
   if (!strcmp(nm, "__builtin_frame_address") || !strcmp(nm, "__builtin_return_address")) {
@@ -4692,6 +4693,7 @@ static Node *declaration(Token **rest, Token *tok) {
       if (ty->kind == TY_VLA) {
         need_alloca_bottom(name);
         Node *al = new_node(ND_ALLOCA, name);
+        al->vla_storage = true;
         al->lhs = new_cast(new_var_node(ty->vla_size, name), ty_uintptr);
         al->ty = pointer_to(ty_void);
         Node *asg = assign_to(var_ref(o, name), al, name);
