@@ -23,6 +23,7 @@ typedef enum {
   K_LIST,    // {v<n>.<arr>, ...}, count registers; idx as above
   K_MEM,     // [in[0], in[1], in[2]]
   K_SHIFT,   // sh and, if has_amount, amount
+  K_NONE,    // after the last one
 } Kind;
 
 enum { SH_LSL, SH_LSR, SH_ASR, SH_ROR, SH_MSL, SH_EXT = 8, SH_UXTW = 10, SH_UXTX = 11, SH_SXTW = 14, SH_SXTX = 15 };
@@ -1694,8 +1695,10 @@ static bool memcopy(char *name) {
 // ld1 to ld4, st1 to st4, ld1r to ld4r
 static bool structure(char *name) {
   bool load = startswith(name, "ld");
+  if (!load && !startswith(name, "st"))
+    return false;
   int n = name[2] - '0';
-  if ((!load && !startswith(name, "st")) || n < 1 || n > 4 || !(!name[3] || (load && !strcmp(name + 3, "r"))))
+  if (n < 1 || n > 4 || (name[3] && !(load && !strcmp(name + 3, "r"))))
     return false;
   bool rep = name[3];
   Op *l = &st.ops[0], *m = &st.ops[1];
@@ -2035,6 +2038,7 @@ static void insn(Asm *as, char *mnemonic, char *ops) {
     return;
   }
   st.nops = split(st.ops, ops);
+  st.ops[st.nops].kind = K_NONE;
   char *name = lower(mnemonic);
   size_t len = strlen(name);
   bool known = false;
