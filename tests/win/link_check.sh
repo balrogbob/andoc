@@ -7,7 +7,7 @@
 # linker is tested without depending on andoc's own Windows calling convention.
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 HERE="$ROOT/tests/win/link"
-W=${W:-$ROOT/tests/out/win/link}
+W=$ROOT/tests/out/win/link   # emptied below: not taken from the environment
 ANDOC=${ANDOC:-$ROOT/andoc}
 DEFS="$ROOT/runtime/windows/lib"
 WINE="$ROOT/tests/win/wine.sh"

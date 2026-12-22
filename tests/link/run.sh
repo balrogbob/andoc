@@ -3,7 +3,7 @@
 # andoc's linker and checks the results against the host toolchain.
 set -e
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
-W=${W:-/tmp/claude-0/s/278981791589/scratchpad/linktest}
+W=$ROOT/tests/out/link
 mkdir -p "$W"
 cd "$ROOT/tests/link"
 cc -std=c11 -Wall -Wno-switch -I"$ROOT/src" -o "$W/ldtest" ldtest.c stubs.c \
