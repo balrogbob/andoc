@@ -26,6 +26,15 @@ Type *ty_double;
 Type *ty_ldouble;
 Type *ty_int128;     // __int128 (16 bytes, align 16)
 Type *ty_uint128;    // unsigned __int128
+Type *ty_nullptr;    // nullptr_t
+static Type *va_list_ty;
+
+// Follow copy_type() links back to the type the copies were made from.
+static Type *canonical(Type *ty) {
+  while (ty->origin)
+    ty = ty->origin;
+  return ty;
+}
 
 static Type *new_type(TypeKind kind, int size, int align) {
   Type *ty = xcalloc(1, sizeof(Type));
@@ -67,6 +76,10 @@ void init_types(void) {
   ty_ldouble = new_type(TY_LDOUBLE, target.long_double_size, target.long_double_size);
   ty_int128 = new_type(TY_INT128, 16, 16);
   ty_uint128 = new_unsigned(TY_INT128, 16);
+
+  ty_nullptr = pointer_to(ty_void);
+  ty_nullptr->is_nullptr = true;
+  va_list_ty = NULL;
 }
 
 bool is_integer(Type *ty) {
@@ -101,7 +114,38 @@ Type *copy_type(Type *ty) {
   Type *t = xcalloc(1, sizeof(Type));
   *t = *ty;
   t->origin = ty;
+  t->copies = NULL;
+  if (ty->array_len == INCOMPLETE_TAG) {
+    // The copy must be completed with the original.
+    Type *root = canonical(ty);
+    t->next_copy = root->copies;
+    root->copies = t;
+  }
   return t;
+}
+
+// Give the copies made while ty was incomplete its definition.
+void complete_copies(Type *ty) {
+  ty = canonical(ty);
+  Type *next;
+  for (Type *t = ty->copies; t; t = next) {
+    next = t->next_copy;
+    t->size = ty->size;
+    t->align = ty->align;
+    t->is_unsigned = ty->is_unsigned;
+    t->array_len = ty->array_len;
+    t->enum_base = ty->enum_base;
+    t->is_enum_fixed = ty->is_enum_fixed;
+    t->enumerators = ty->enumerators;
+    t->nodiscard = ty->nodiscard;
+    t->deprecated = ty->deprecated;
+    t->is_transparent = ty->is_transparent;
+    t->members = ty->members;
+    t->is_flexible = ty->is_flexible;
+    t->is_packed = ty->is_packed;
+    t->next_copy = NULL;
+  }
+  ty->copies = NULL;
 }
 
 Type *pointer_to(Type *base) {
@@ -168,7 +212,7 @@ static Member *builtin_member(char *name, Type *ty, int offset, int idx) {
 }
 
 // Target-specific __builtin_va_list. See docs/DESIGN.md ("ABI notes").
-Type *va_list_type(void) {
+static Type *make_va_list(void) {
   if (target.ms_abi)
     return pointer_to(ty_char);   // Microsoft x64: va_list is char *
   Type *st = struct_type();
@@ -201,16 +245,118 @@ Type *va_list_type(void) {
   return st;
 }
 
-// Follow copy_type() links back to the type the copies were made from.
-static Type *canonical(Type *ty) {
-  while (ty->origin)
-    ty = ty->origin;
-  return ty;
+Type *va_list_type(void) {
+  if (!va_list_ty)
+    va_list_ty = make_va_list();
+  return va_list_ty;
 }
 
 static bool is_compatible_quals(Type *t1, Type *t2) {
   return t1->is_const == t2->is_const && t1->is_volatile == t2->is_volatile &&
-         t1->is_atomic == t2->is_atomic;
+         t1->is_restrict == t2->is_restrict && t1->is_atomic == t2->is_atomic;
+}
+
+bool same_quals(Type *t1, Type *t2) {
+  while ((t1->kind == TY_ARRAY || t1->kind == TY_VLA) && (t2->kind == TY_ARRAY || t2->kind == TY_VLA)) {
+    t1 = t1->base;
+    t2 = t2->base;
+  }
+  return is_compatible_quals(t1, t2);
+}
+
+bool is_incomplete(Type *ty) {
+  return ty->kind == TY_VOID || (ty->kind == TY_ARRAY && ty->array_len < 0) ||
+         ((is_struct_or_union(ty) || ty->kind == TY_ENUM) && ty->array_len == INCOMPLETE_TAG);
+}
+
+static bool compatible(Type *t1, Type *t2, bool top);
+
+// Pairs of tagged types under comparison: types that refer to themselves
+// meet the same pair again, which is then taken to be compatible.
+typedef struct TagPair TagPair;
+struct TagPair {
+  TagPair *up;
+  Type *a, *b;
+};
+static TagPair *tag_pairs;
+
+static bool same_name(Token *a, Token *b) {
+  if (!a || !b)
+    return a == b;
+  return a->len == b->len && !memcmp(a->loc, b->loc, a->len);
+}
+
+static Member *member_named(Type *ty, Token *name) {
+  for (Member *m = ty->members; m; m = m->next)
+    if (m->name && same_name(m->name, name))
+      return m;
+  return NULL;
+}
+
+static bool compatible_tags(Type *a, Type *b, bool same_tag);
+
+static bool compatible_members(Member *m, Member *n) {
+  if (m->is_bitfield != n->is_bitfield || m->align != n->align || m->offset != n->offset)
+    return false;
+  if (m->is_bitfield && (m->bit_width != n->bit_width || m->bit_offset != n->bit_offset))
+    return false;
+  // Anonymous structures and unions count as members of the enclosing type.
+  if (!m->name && is_struct_or_union(m->ty) && m->ty->kind == n->ty->kind)
+    return compatible_tags(m->ty, n->ty, true);
+  return compatible(m->ty, n->ty, false);
+}
+
+// Compatibility of two struct, union or enum types (C23 6.2.7): one type, or
+// two with the same tag and corresponding members. same_tag: skip the test of
+// the tags and of the language version.
+static bool compatible_tags(Type *a, Type *b, bool same_tag) {
+  a = canonical(a);
+  b = canonical(b);
+  if (a == b)
+    return true;
+  for (TagPair *p = tag_pairs; p; p = p->up)
+    if ((p->a == a && p->b == b) || (p->a == b && p->b == a))
+      return true;
+  if (!same_tag && (opt_c_version < 202311 || !a->name || !same_name(a->name, b->name)))
+    return false;
+  if (a->array_len == INCOMPLETE_TAG || b->array_len == INCOMPLETE_TAG)
+    return true;
+  if (a->size != b->size || a->align != b->align)
+    return false;
+
+  TagPair pair = {tag_pairs, a, b};
+  tag_pairs = &pair;
+  bool ok = true;
+  if (a->kind == TY_ENUM) {
+    int na = 0, nb = 0;
+    ok = a->is_enum_fixed == b->is_enum_fixed && compatible(a->enum_base, b->enum_base, true);
+    for (Enumerator *e = b->enumerators; e; e = e->next)
+      nb++;
+    Enumerator *f = b->enumerators;
+    for (Enumerator *e = a->enumerators; e && ok; e = e->next, na++) {
+      if (!f || !same_name(e->name, f->name))   // normally in the same order
+        for (f = b->enumerators; f && !same_name(e->name, f->name);)
+          f = f->next;
+      ok = f && e->val == f->val && e->is_unsigned == f->is_unsigned;
+      f = f ? f->next : NULL;
+    }
+    ok = ok && na == nb;
+  } else {
+    Member *m = a->members, *n = b->members;
+    for (; m && n && ok; m = m->next, n = n->next) {
+      Member *c = n;
+      if (!same_name(m->name, n->name))
+        c = a->kind == TY_UNION && m->name ? member_named(b, m->name) : NULL;
+      ok = c && compatible_members(m, c);
+    }
+    ok = ok && !m && !n;
+  }
+  tag_pairs = pair.up;
+  return ok;
+}
+
+bool same_definition(Type *t1, Type *t2) {
+  return compatible_tags(t1, t2, true);
 }
 
 // Compatibility of two types, qualifiers of the pointed-to/element types
@@ -223,16 +369,15 @@ static bool compatible(Type *t1, Type *t2, bool top) {
 
   // Enumerated types are compatible with their underlying integer type.
   if (t1->kind == TY_ENUM || t2->kind == TY_ENUM) {
+    if (t1->kind == t2->kind)
+      return compatible_tags(t1, t2, false);
     Type *e = t1->kind == TY_ENUM ? t1 : t2;
     Type *o = e == t1 ? t2 : t1;
-    if (o->kind == TY_ENUM)
-      return e->size == o->size && e->is_unsigned == o->is_unsigned;
-    if (!is_integer(o) || e->size != o->size || e->is_unsigned != o->is_unsigned)
-      return false;
-    return o->kind == TY_INT || o->kind == TY_LONG || o->kind == TY_LLONG;
+    return e->enum_base && compatible(e->enum_base, o, true);
   }
 
-  if (t1->kind != t2->kind)
+  bool a1 = t1->kind == TY_ARRAY || t1->kind == TY_VLA, a2 = t2->kind == TY_ARRAY || t2->kind == TY_VLA;
+  if (t1->kind != t2->kind && !(a1 && a2))
     return false;
 
   switch (t1->kind) {
@@ -251,16 +396,16 @@ static bool compatible(Type *t1, Type *t2, bool top) {
   case TY_LDOUBLE:
     return t1->is_unsigned == t2->is_unsigned;
   case TY_PTR:
-    return compatible(t1->base, t2->base, false);
+    return t1->is_nullptr == t2->is_nullptr && compatible(t1->base, t2->base, false);
   case TY_ARRAY:
   case TY_VLA:
-    if (!compatible(t1->base, t2->base, false))
+    if (!compatible(t1->base, t2->base, top))   // an array's qualifiers are its elements'
       return false;
     if (t1->kind == TY_ARRAY && t2->kind == TY_ARRAY && t1->array_len >= 0 && t2->array_len >= 0)
       return t1->array_len == t2->array_len;
     return true;
   case TY_FUNC: {
-    if (!compatible(t1->return_ty, t2->return_ty, false))
+    if (!compatible(t1->return_ty, t2->return_ty, true))   // a value has no qualifiers
       return false;
     if (t1->is_variadic != t2->is_variadic)
       return false;
@@ -268,13 +413,13 @@ static bool compatible(Type *t1, Type *t2, bool top) {
       return true;
     Type *p1 = t1->params, *p2 = t2->params;
     for (; p1 && p2; p1 = p1->next, p2 = p2->next)
-      if (!compatible(p1->origin ? p1->origin : p1, p2->origin ? p2->origin : p2, true))
+      if (!compatible(p1, p2, true))
         return false;
     return !p1 && !p2;
   }
   case TY_STRUCT:
   case TY_UNION:
-    return canonical(t1) == canonical(t2);
+    return compatible_tags(t1, t2, false);
   default:
     return false;
   }
@@ -291,6 +436,8 @@ bool is_compatible(Type *t1, Type *t2) {
 // Integer promotion (C11 6.3.1.1) of an arithmetic type.
 static Type *int_promote(Type *ty) {
   if (ty->kind == TY_ENUM) {
+    if (ty->enum_base)
+      return int_promote(ty->enum_base);
     if (ty->size > 4)
       return ty->is_unsigned ? ty_uintptr : ty_intptr;
     return ty->is_unsigned ? ty_uint : ty_int;
@@ -425,29 +572,13 @@ static Type *decayed(Type *ty) {
   return ty;
 }
 
-// Result type of a conditional expression operand pair (C11 6.5.15).
-static Type *cond_type(Node *then, Node *els) {
-  Type *a = then->ty, *b = els->ty;
-  if (is_numeric(a) && is_numeric(b))
-    return arith_common(a, b);
-  if (a->kind == TY_VOID || b->kind == TY_VOID)
-    return ty_void;
-  if (is_struct_or_union(a) && is_struct_or_union(b))
-    return a;
-  if (is_ptr_like(a) || is_ptr_like(b)) {
-    Type *pa = decayed(a), *pb = decayed(b);
-    if (pa->kind == TY_PTR && pb->kind == TY_PTR) {
-      if (pa->base->kind == TY_VOID)
-        return pb;
-      return pa;
-    }
-    if (pa->kind == TY_PTR && is_integer(b))
-      return pa;
-    if (pb->kind == TY_PTR && is_integer(a))
-      return pb;
-    return pa;
-  }
-  return a;
+// An operand type that pointer arithmetic can step through.
+static void check_ptr_arith(Type *ty, Token *tok) {
+  if (ty->is_nullptr)
+    error_tok(tok, "invalid operands: arithmetic on nullptr_t");
+  Type *b = ty->base;
+  if (b->kind != TY_VOID && is_incomplete(b))
+    error_tok(tok, "arithmetic on a pointer to an incomplete type ('%s')", type_str(b));
 }
 
 // Called with a node whose children are typed; sets node->ty and inserts
@@ -513,8 +644,12 @@ void add_type(Node *node) {
   case ND_COND: {
     add_type(node->then);
     add_type(node->els);
-    Type *t = cond_type(node->then, node->els);
+    Type *t = conditional_type(node->then, node->els, node->tok);
     node->ty = t;
+    if (t->kind == TY_PTR && is_integer(node->then->ty))
+      node->then = cast_to(node->then, t);
+    if (t->kind == TY_PTR && is_integer(node->els->ty))
+      node->els = cast_to(node->els, t);
     if (t->kind != TY_VOID && node->then->ty != t && is_numeric(t))
       node->then = cast_to(node->then, t);
     if (t->kind != TY_VOID && node->els->ty != t && is_numeric(t))
@@ -537,11 +672,15 @@ void add_type(Node *node) {
     if (node->rhs)
       add_type(node->rhs);
     if (node->kind == ND_NOT || node->kind == ND_LOGAND || node->kind == ND_LOGOR) {
+      check_scalar(node->lhs, node->tok);
+      if (node->rhs)
+        check_scalar(node->rhs, node->tok);
       node->ty = ty_int;
       return;
     }
     Type *a = node->lhs->ty, *b = node->rhs->ty;
-    if (is_ptr_like(a) || is_ptr_like(b)) {
+    check_comparison(node->lhs, node->rhs, node->kind == ND_EQ || node->kind == ND_NE, node->tok);
+    if (is_ptr_like(a) || is_ptr_like(b) || a->kind == TY_FUNC || b->kind == TY_FUNC) {
       if (is_integer(a))
         node->lhs = cast_to(node->lhs, decayed(b));
       else if (is_integer(b))
@@ -566,12 +705,14 @@ void add_type(Node *node) {
     add_type(node->lhs);
     Type *base = node->lhs->ty;
     if (base->kind == TY_PTR || base->kind == TY_ARRAY || base->kind == TY_VLA) {
+      if (base->is_nullptr)
+        error_tok(node->tok, "dereferencing nullptr_t");
       if (base->base->kind == TY_VOID)
         error_tok(node->tok, "dereferencing a void pointer");
       node->ty = base->base;
       return;
     }
-    if (base->kind == TY_FUNC) {
+    if (base->kind == TY_FUNC) {   // *f is f
       node->ty = base;
       return;
     }
@@ -620,11 +761,13 @@ void add_type(Node *node) {
       return;
     }
     if (is_ptr_like(a) && is_integer(b)) {
+      check_ptr_arith(a, node->tok);
       node->rhs = scale_index(node->rhs, node, ptr_base(a));
       node->ty = decayed(a);
       return;
     }
     if (is_integer(a) && is_ptr_like(b)) {
+      check_ptr_arith(b, node->tok);
       Node *tmp = node->lhs;
       node->lhs = node->rhs;
       node->rhs = tmp;
@@ -647,11 +790,16 @@ void add_type(Node *node) {
       return;
     }
     if (is_ptr_like(a) && is_integer(b)) {
+      check_ptr_arith(a, node->tok);
       node->rhs = scale_index(node->rhs, node, ptr_base(a));
       node->ty = decayed(a);
       return;
     }
     if (is_ptr_like(a) && is_ptr_like(b)) {
+      check_ptr_arith(a, node->tok);
+      check_ptr_arith(b, node->tok);
+      if (!is_compatible(a->base, b->base))
+        error_tok(node->tok, "invalid operands: difference of '%s' and '%s'", type_str(a), type_str(b));
       // (p - q) / sizeof(*p)
       Node *diff = new_binop(ND_SUB, cast_to(node->lhs, ty_intptr),
                              cast_to(node->rhs, ty_intptr), ty_intptr);

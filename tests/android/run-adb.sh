@@ -52,7 +52,8 @@ if [ -n "$ANDOC_DEV" ]; then
     for src in "$ROOT"/tests/c/*.c; do
       t=$(basename "$src" .c)
       case $t in common|abi_helper) continue;; esac
-      log=$(adb shell "cd $D && $E ./andoc -std=gnu11 $opt -w -o self/$t src/$t.c self/common.o self/abi_helper.o -lm 2>&1; echo __STATUS=\$?" | tr -d '\r')
+      case $t in c23_*) std=gnu23;; *) std=gnu11;; esac
+      log=$(adb shell "cd $D && $E ./andoc -std=$std $opt -w -o self/$t src/$t.c self/common.o self/abi_helper.o -lm 2>&1; echo __STATUS=\$?" | tr -d '\r')
       if ! echo "$log" | grep -q '^__STATUS=0$'; then
         echo "FAIL self-hosted$opt/$t (compile on device)"; echo "$log" | tail -n 15 | sed 's/^/    /'
         fail=$((fail+1)); failed+=("self-hosted$opt/$t"); continue

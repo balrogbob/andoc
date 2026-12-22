@@ -160,7 +160,10 @@ static void test_if_expressions(void) {
   check_if("~0u == 0xffffffff", false);
   check_if("(2 || 1/0) && !(0 && 1/0)", true);
   check_if("0 ? 1/0 : 5", true);
+  check_if("true + false == 0", true);     // plain identifiers before C23
+  opt_c_version = 202311;
   check_if("true + false == 1", true);
+  opt_c_version = 201112;
   check_if("'\\377' < 0", true);
   check_if("'a' == 97 && '\\xff' == -1", true);
   check_if("1, 0", false);
@@ -222,7 +225,11 @@ static void test_tokens(void) {
   Token *t = lex("int x; bool true");
   check("keyword", t->kind == TK_KEYWORD, join(t), "int");
   check("ident", t->next->kind == TK_IDENT, join(t), "x");
-  check("bool", t->next->next->next->kind == TK_KEYWORD, join(t), "bool");
+  check("bool", t->next->next->next->kind == TK_IDENT, join(t), "bool");
+  opt_c_version = 202311;
+  t = lex("bool true");
+  check("bool in C23", t->kind == TK_KEYWORD, join(t), "bool");
+  opt_c_version = 201112;
 }
 
 static void test_numbers(void) {

@@ -55,7 +55,8 @@ for src in "$ROOT"/tests/c/*.c; do
   t=$(basename "$src" .c)
   case $t in common|abi_helper) continue;; esac
   log=$OUT/log/$t.log
-  if ! "$ANDOC" $TGT $CF -c -o "$OUT/$t.o" "$src" > "$log" 2>&1; then
+  case $t in c23_*) std=-std=gnu23;; *) std=;; esac
+  if ! "$ANDOC" $TGT $CF $std -c -o "$OUT/$t.o" "$src" > "$log" 2>&1; then
     note "FAIL $ARCH/$t (compile)"; sed 's/^/    /' "$log" | head -15; continue
   fi
   if ! "$ANDOC" $TGT -o "$OUT/bin/$t" "$OUT/$t.o" "$OUT/common.o" "$OUT/abi_helper.o" -lm >> "$log" 2>&1; then

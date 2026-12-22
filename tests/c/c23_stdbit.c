@@ -15,7 +15,7 @@
 #define NROWS(t) (sizeof(t) / sizeof((t)[0]))
 
 /* Checks every row of a table through the suffixed and the generic names. */
-#define STDBIT_CHECK(sfx, T, rows)                                                  \
+#define STDBIT_ASSERT_TRUE(sfx, T, rows)                                                  \
     do {                                                                            \
         for (unsigned i = 0; i < NROWS(rows); i++) {                                \
             const unsigned long long *r = rows[i];                                  \
@@ -645,11 +645,11 @@ static const unsigned long long rows_ull[][15] = {
 
 int main(void) {
     t_types();
-    STDBIT_CHECK(uc, unsigned char, rows_uc);
-    STDBIT_CHECK(us, unsigned short, rows_us);
-    STDBIT_CHECK(ui, unsigned int, rows_ui);
-    STDBIT_CHECK(ul, unsigned long, rows_ul);
-    STDBIT_CHECK(ull, unsigned long long, rows_ull);
+    STDBIT_ASSERT_TRUE(uc, unsigned char, rows_uc);
+    STDBIT_ASSERT_TRUE(us, unsigned short, rows_us);
+    STDBIT_ASSERT_TRUE(ui, unsigned int, rows_ui);
+    STDBIT_ASSERT_TRUE(ul, unsigned long, rows_ul);
+    STDBIT_ASSERT_TRUE(ull, unsigned long long, rows_ull);
     printf("OK\n");
     return 0;
 }

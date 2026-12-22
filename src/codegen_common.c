@@ -64,7 +64,10 @@ static ObjSection *data_section(ObjFile *out, Obj *var) {
   }
   if (!var->init_data || (!var->rel && !has_nonzero(var->init_data, var->ty->size)))
     return obj_section(out, ".bss", SEC_NOBITS, SECF_ALLOC | SECF_WRITE, align);
-  if (var->ty->is_const && !var->rel)
+  Type *elem = var->ty;
+  while (elem->kind == TY_ARRAY)
+    elem = elem->base;           // an array is const when its elements are
+  if (elem->is_const && !var->rel)
     return obj_section(out, ".rodata", SEC_PROGBITS, SECF_ALLOC, align);
   // Initialised data with pointers stays writable: dynamic relocations
   // are applied there (no text relocations on Android).

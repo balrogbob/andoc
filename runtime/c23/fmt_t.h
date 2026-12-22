@@ -206,13 +206,6 @@ static void text(sink *k, const CH *s, long long n) {
   }
 }
 
-static unsigned long long integer(int size, va_list *ap) {
-  if (size == 8)
-    return va_arg(*ap, unsigned long long);
-  unsigned v = va_arg(*ap, unsigned);
-  return size == 4 ? v : v & ((1u << size * 8) - 1);
-}
-
 static void put_binary(sink *k, const spec *s, int width, int prec, int left, unsigned long long v) {
   CH digits[64];
   int n = 0, zero = 0, alt = 0;
@@ -264,7 +257,15 @@ static void format(sink *k, const CH *p, va_list ap) {
     for (const CH *f = s.flags; f < s.flags_end; f++)
       left |= *f == '-';
     if (s.conv == 'b' || s.conv == 'B') {
-      put_binary(k, &s, width, prec, left, integer(s.size, &ap));
+      unsigned long long v;
+      if (s.size == 8) {
+        v = va_arg(ap, unsigned long long);
+      } else {
+        v = va_arg(ap, unsigned);
+        if (s.size < 4)
+          v &= (1u << s.size * 8) - 1;
+      }
+      put_binary(k, &s, width, prec, left, v);
       continue;
     }
     if (s.conv == 'n') {
