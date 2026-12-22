@@ -299,6 +299,7 @@ extern StringArray embed_paths;          // --embed-dir, for #embed after the in
 void split_embed(Token *t, int64_t n);   // t := its first n bytes; ',' and the rest follow
 void embed_first(Token *t);              // t := the number of its first byte; the rest follows
 
+extern bool opt_pp_asm;                  // assembler-with-cpp: looser rules for tokens and '#' lines
 extern bool opt_preprocess_only;         // -E: preprocess() leaves pp-numbers and names alone
 
 void init_macros(void);                  // predefined macros for `target`
@@ -309,6 +310,7 @@ Token *preprocess(Token *tok);           // runs the preprocessor, then convert_
 void print_tokens(FILE *out, Token *tok);
 // print_tokens with line markers optional (-E -P passes false).
 void print_tokens_ex(FILE *out, Token *tok, bool linemarkers);
+void tokens_text(ByteBuf *out, Token *tok, bool linemarkers);
 // Write the macros in effect as "#define" lines, sorted by name (-dM).
 void dump_macros(FILE *out);
 
@@ -581,6 +583,12 @@ struct Node {
 
 Node *new_cast(Node *expr, Type *ty);
 int64_t const_expr(Token **rest, Token *tok);
+typedef struct TopAsm {   // a top-level asm declaration
+  struct TopAsm *next;
+  Token *tok;             // its text
+} TopAsm;
+extern TopAsm *top_asms;
+
 Obj *parse(Token *tok);   // returns the list of globals and functions
 // Look up a global by C name after parse() (used by codegen for refs).
 Obj *find_global(char *name);

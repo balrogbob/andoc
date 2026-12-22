@@ -178,10 +178,13 @@ static const char x86_forms[] =
   "Mq 1s|cmpxchg8b:C7/1\n"
   "Mo 1W|cmpxchg16b:C7/1\n"
   "Ew 1s|lldt:00/2 ltr:00/3 verr:00/4 verw:00/5 lmsw:01/6\n"
-  "Rv 1s|sldt:00/0 str:00/1 smsw:01/4\n"
+  "Rw 1ps|sldt:00/0 str:00/1\n"
+  "Re 1s|sldt:00/0 str:00/1\n"
+  "Rv 1s|smsw:01/4\n"
   "Mw 1s|sldt:00/0 str:00/1 smsw:01/4\n"
-  "Gv,Ew 1s|lar:02 lsl:03\n"
-  "Gv,Ev 1s|lar:02 lsl:03\n"
+  "Gw,Ew 1ps|lar:02 lsl:03\n"
+  "Ge,Ew 1s|lar:02 lsl:03\n"
+  "Ge,Re 1s|lar:02 lsl:03\n"
   "Eq,Gq 1|vmread:78\n"
   "Gq,Eq 1|vmwrite:79\n"
   "Ev 1s|nop:1F/0\n"
@@ -203,11 +206,11 @@ static const char x86_forms[] =
   "My,Gy 2s|movdiri:F9\n"
   "Gy,Ey 2ps|adcx:F6\n"
   "Gy,Ey 2rs|adox:F6\n"
+  "Gd,Ed 2f|crc32:F1 crc32l:F1\n"
+  "Gq,Eq 2fW|crc32:F1 crc32q:F1\n"
   "Gd,Eb 2f|crc32:F0 crc32b:F0\n"
   "Gq,Eb 2fW|crc32:F0 crc32b:F0\n"
   "Gd,Ew 2fp|crc32:F1 crc32w:F1\n"
-  "Gd,Ed 2f|crc32:F1 crc32l:F1\n"
-  "Gq,Eq 2fW|crc32:F1 crc32q:F1\n"
   "Gy,By,Ey 2Vs|andn:F2\n"
   "Gy,Ey,By 2Vs|bzhi:F5 bextr:F7\n"
   "Gy,Ey,By 2Vps|shlx:F7\n"
@@ -1316,9 +1319,10 @@ static void encode(Asm *as, Insn *in, Form *f, int flags, int map, Entry *en, Op
     x.rex = 0;   // xchg %rax,%rax
 
   // Prefixes in the order of GNU as
-  if (en->nop == 3 && op >> 16 == 0x9b) {
+  int digits = en->nop;
+  if (digits > 1 && op >> (8 * digits - 8) == 0x9b) {   // fwait
     put(in, 0x9b);
-    op &= 0xffff;
+    digits--;
   }
   if (seg)
     put(in, seg);
@@ -1335,13 +1339,12 @@ static void encode(Asm *as, Insn *in, Form *f, int flags, int map, Entry *en, Op
   if (pre->lock)
     put(in, 0xf0);
 
-  int digits = en->nop == 3 && en->op >> 16 == 0x9b ? 2 : en->nop;
   if (f->vex) {
     if (pre->data || pre->rep || pre->lock || pre->rex)
       asm_error(as, "invalid prefix for this instruction");
     bool l = flags & F_L;
     for (int i = 0; i < f->n; i++)
-      l |= ops[i].kind == O_REG && ops[i].reg.cls == RC_Y;
+      l |= f->size[i] == 'h';
     if (f->vsz == 32)
       l = true;
     int pp = flags & F_P ? 1 : flags & F_R ? 2 : flags & F_F ? 3 : 0;
@@ -1378,9 +1381,7 @@ static void encode(Asm *as, Insn *in, Form *f, int flags, int map, Entry *en, Op
         return;
       }
       int reloc = asm_is_const(&e, &v) ? R_X86_64_PC32 : pick_reloc(as, &e, K_RIP, R_X86_64_PLT32);
-      if (e.modifier && !strcasecmp(e.modifier, "PLT"))
-        e.modifier = NULL;
-      if ((op == 0xe9 || map == 1) && !e.modifier) {
+      if ((op == 0xe9 || map == 1) && (!e.modifier || !strcasecmp(e.modifier, "PLT"))) {
         in->nsmall = in->len - (map == 1);
         memcpy(in->small, in->b, in->nsmall);
         in->small[in->nsmall++] = map == 1 ? op - 0x10 : 0xeb;

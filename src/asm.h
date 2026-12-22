@@ -11,6 +11,8 @@ typedef struct AsmSym AsmSym;    // a symbol or local label, defined or not
 
 // ---- For the users ---------------------------------------------------------
 
+extern StringArray asm_include_paths;   // -Wa,-I: where .include and .incbin look
+
 Asm *asm_new(ObjFile *obj);
 Asm *asm_of(ObjFile *obj);       // the one of this object file, made on first use
 bool asm_used(ObjFile *obj);     // whether asm_of was called for it

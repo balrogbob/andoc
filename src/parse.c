@@ -8080,6 +8080,26 @@ static void lower_emutls(void) {
   }
 }
 
+TopAsm *top_asms;
+
+static Token *top_level_asm(Token *tok) {
+  static TopAsm **end = &top_asms;
+  tok = tok->next;
+  while (equal(tok, "volatile") || equal(tok, "__volatile__") || equal(tok, "__volatile") ||
+         equal(tok, "inline") || equal(tok, "__inline__") || equal(tok, "__inline"))
+    tok = tok->next;
+  tok = skip(tok, "(");
+  if (tok->kind != TK_STR || tok->ty->base->size != 1)
+    error_tok(tok, "expected a string literal");
+  *end = xcalloc(1, sizeof(TopAsm));
+  (*end)->tok = tok;
+  end = &(*end)->next;
+  tok = tok->next;
+  if (equal(tok, ":"))
+    error_tok(tok, "a top-level asm cannot have operands");
+  return skip(skip(tok, ")"), ";");
+}
+
 Obj *parse(Token *tok) {
   globals_head = NULL;
   globals_tail = NULL;
@@ -8110,8 +8130,10 @@ Obj *parse(Token *tok) {
       tok = pragma_fenv(tok);
       continue;
     }
-    if (equal(tok, "asm") || equal(tok, "__asm") || equal(tok, "__asm__"))
-      error_tok(tok, "top-level asm is not supported");
+    if (equal(tok, "asm") || equal(tok, "__asm") || equal(tok, "__asm__")) {
+      tok = top_level_asm(tok);
+      continue;
+    }
     if (equal(tok, ";")) {
       tok = tok->next;
       continue;

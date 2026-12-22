@@ -80,6 +80,7 @@ static char *print_file_name, *print_prog_name;
 
 static StringArray sources;         // C and assembly inputs, "-" = stdin
 static Lang *source_langs;
+static StringArray asm_defsyms;     // -Wa,--defsym
 static StringArray link_args;       // linker options and inputs in order; "\001N" = object of sources[N]
 static StringArray forced_includes; // -include
 static StringArray opt_isystem, opt_idirafter;
@@ -1002,6 +1003,8 @@ static void assemble_now(Job *j, char *text, char *name) {
     return;
   ObjFile *o = new_object(j);
   Asm *as = asm_of(o);
+  for (int i = 0; i < asm_defsyms.len; i++)
+    asm_text(as, asm_defsyms.data[i], (AsmWhere){.file = "<command-line>", .line = 1});
   asm_text(as, text, (AsmWhere){.file = name, .line = 1});
   asm_finish(as);
   if (j->stage == STAGE_OBJ)
@@ -1018,6 +1021,10 @@ static void compile_now(Job *j) {
       drv_error("%s: cannot read file", j->src);
     assemble_now(j, text, strcmp(j->src, "-") ? j->src : "<stdin>");
     return;
+  }
+  if (j->lang == LANG_ASM_CPP) {
+    opt_pp_asm = true;
+    define_macro("__ASSEMBLER__", "1");
   }
 
   Token *tok;
@@ -1064,11 +1071,21 @@ static void compile_now(Job *j) {
     return;
   }
 
+  if (j->lang == LANG_ASM_CPP) {
+    ByteBuf b = {0};
+    tokens_text(&b, tok, true);
+    buf_u8(&b, 0);
+    assemble_now(j, (char *)b.data, base_file);
+    return;
+  }
+
   Obj *prog = parse(tok);
   if (j->stage == STAGE_SYNTAX)
     return;
 
   ObjFile *o = new_object(j);
+  for (TopAsm *a = top_asms; a; a = a->next)
+    asm_text(asm_of(o), a->tok->str, (AsmWhere){.tok = a->tok});
   codegen(prog, o);
   if (asm_used(o))
     asm_finish(asm_of(o));
@@ -1264,6 +1281,24 @@ static void wp_parse(char *list) {
 }
 
 // Handle one cc-personality option. Returns when the option is handled.
+// -Wa,OPT,...: the options of GNU as that change something here. The others
+// (--noexecstack, -mrelax-relocations=yes, -march=...) ask for what andoc does
+// anyway or are harmless.
+static void wa_parse(char *s) {
+  StringArray items = {0};
+  for (char *p = strtok(xstrndup(s, strlen(s)), ","); p; p = strtok(NULL, ","))
+    strarray_push(&items, p);
+  for (int i = 0; i < items.len; i++) {
+    char *a = items.data[i];
+    if (!strcmp(a, "-I") && i + 1 < items.len)
+      strarray_push(&asm_include_paths, items.data[++i]);
+    else if (startswith(a, "-I"))
+      strarray_push(&asm_include_paths, a + 2);
+    else if (!strcmp(a, "--defsym") && i + 1 < items.len)
+      strarray_push(&asm_defsyms, items.data[++i]);
+  }
+}
+
 static void cc_parse(StringArray *args) {
   for (int i = 0; i < args->len; i++) {
     char *a = args->data[i];
@@ -1358,6 +1393,8 @@ static void cc_parse(StringArray *args) {
     }
     else if (startswith(a, "-L") || startswith(a, "-l")) strarray_push(&link_args, a);
     else if (startswith(a, "-Wp,")) wp_parse(a + 4);
+    else if (startswith(a, "-Wa,")) wa_parse(a + 4);
+    else if (!strcmp(a, "-Xassembler")) wa_parse(next_value(args, &i));
     else if (startswith(a, "-Wl,")) {
       char *p = a + 4;
       while (*p) {
@@ -1401,7 +1438,7 @@ static void cc_parse(StringArray *args) {
       else if (!strcmp(l, "g")) opt_level = 1;
       else if (isdigit((unsigned char)*l)) opt_level = MIN(atoi(l), 3);
     }
-    else if ((startswith(a, "-W") && !startswith(a, "-Wa,")) || startswith(a, "-pedantic") ||
+    else if (startswith(a, "-W") || startswith(a, "-pedantic") ||
              !strcmp(a, "-fpermissive"))
       diag_option(a);
     else if (!strcmp(a, "-m32")) drv_error("-m32 is not supported: andoc only builds 64-bit code");

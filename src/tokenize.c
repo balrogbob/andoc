@@ -977,10 +977,12 @@ Token *tokenize(File *file) {
       t = lex_literal(&lx, p, pl);
     } else if ((pl = literal_prefix_len(p, '\'')) >= 0 && literal_closed(p + pl + 1, '\'')) {
       t = lex_literal(&lx, p, pl);
-    } else if (is_ident_start(c)) {
+    } else if (is_ident_start(c) && !(c == '$' && opt_pp_asm)) {
       int len = 1;
       while (is_ident_char((unsigned char)p[len]))
         len++;
+      if (opt_pp_asm && memchr(p, '$', len))
+        len = (char *)memchr(p, '$', len) - p;
       if (is_extended(p + len))
         len = extended_ident(p, len, &consumed);
       t = new_tok(file, TK_IDENT, p, len, lx.line);
