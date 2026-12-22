@@ -1381,9 +1381,7 @@ static void encode(Asm *as, Insn *in, Form *f, int flags, int map, Entry *en, Op
         return;
       }
       int reloc = asm_is_const(&e, &v) ? R_X86_64_PC32 : pick_reloc(as, &e, K_RIP, R_X86_64_PLT32);
-      if (e.modifier && !strcasecmp(e.modifier, "PLT"))
-        e.modifier = NULL;
-      if ((op == 0xe9 || map == 1) && !e.modifier) {
+      if ((op == 0xe9 || map == 1) && (!e.modifier || !strcasecmp(e.modifier, "PLT"))) {
         in->nsmall = in->len - (map == 1);
         memcpy(in->small, in->b, in->nsmall);
         in->small[in->nsmall++] = map == 1 ? op - 0x10 : 0xeb;
