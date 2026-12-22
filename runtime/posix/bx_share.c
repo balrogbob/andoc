@@ -26,13 +26,13 @@ static _Thread_local int nested;   /* this thread's own connect() is under way *
 static int served = -1;            /* the display this process serves */
 static char served_path[64];
 
-typedef struct link {
+typedef struct share_link {
   int sock, chan;       /* the other process, the server */
   bx_chan *ch;
-  volatile long refs;
-} link;
+  volatile LONG refs;
+} share_link;
 
-static void link_done(link *l) {
+static void link_done(share_link *l) {
   if (InterlockedDecrement(&l->refs) == 0) {
     close(l->sock);
     close(l->chan);
@@ -70,7 +70,7 @@ static void copy_loop(int from, int to, int to_sock) {
 }
 
 static void *to_server(void *arg) {
-  link *l = arg;
+  share_link *l = arg;
   copy_loop(l->sock, l->chan, 0);
   __bx_chan_hangup(l->ch);   /* the server drops the client; to_client sees the end */
   link_done(l);
@@ -78,7 +78,7 @@ static void *to_server(void *arg) {
 }
 
 static void *to_client(void *arg) {
-  link *l = arg;
+  share_link *l = arg;
   copy_loop(l->chan, l->sock, 1);
   shutdown(l->sock, SHUT_RDWR);
   link_done(l);
@@ -107,7 +107,7 @@ static void *listener(void *arg) {
       Sleep(errno == EINTR || errno == ECONNABORTED ? 0 : 50);
       continue;
     }
-    link *l = calloc(1, sizeof *l);
+    share_link *l = calloc(1, sizeof *l);
     int fd = -1;
     bx_chan *ch = l ? __bx_chan_new(&fd) : NULL;
     if (!ch) {
@@ -191,10 +191,10 @@ static void serve(const char *path, int display) {
 int __bx_share_connect(const char *path, int display) {
   if (nested)
     return -2;
-  wchar_t name[40] = L"Local\\andoc-bx-share-";   /* who comes first is decided one at a time */
+  WCHAR name[40] = u"Local\\andoc-bx-share-";   /* who comes first is decided one at a time */
   int n = 21, div = 100000;
   for (; div; div /= 10)
-    name[n++] = (wchar_t)(L'0' + display / div % 10);
+    name[n++] = (WCHAR)('0' + display / div % 10);
   name[n] = 0;
   HANDLE m = CreateMutexW(NULL, FALSE, name);
   if (m)

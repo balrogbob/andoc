@@ -414,7 +414,7 @@ static int do_open(int dirfd, const char *path, int flags, mode_t mode) {
   px_file *f;
   if ((flags & O_TMPFILE) == O_TMPFILE) {
     /* An unnamed file in directory w: a uniquely named delete-on-close file. */
-    static volatile long tmp_seq;
+    static volatile LONG tmp_seq;
     size_t n = __px_wlen(w);
     px_wchar *t = malloc((n + 48) * sizeof(px_wchar));
     if (!t) {
