@@ -67,8 +67,9 @@ CT F(cpow)(CT z, CT w) {
   CT l = F(clog)(z);
   T r = __real__ l, a = __imag__ l;
   if (d == 0) {
+    /* An error of h counts c times in the power, one of r counts c * r times. */
     T h = F(hypot)(x, y), m = F(pow)(h, c);
-    if (h >= MIN && h <= MAX && m >= MIN && m <= MAX)
+    if (mag(r) > 1 && h >= MIN && h <= MAX && m >= MIN && m <= MAX)
       return cx(m * F(cos)(c * a), m * F(sin)(c * a));
     return F(cexp)(cx(c * r, c * a));
   }
