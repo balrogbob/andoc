@@ -132,6 +132,7 @@ struct px_out {
   int err;
 };
 int __lc_vformat(struct px_out *out, const char *fmt, va_list ap);
+int __lc_width_modifier(const char **pp);  /* 0 none, 1 hh, 2 h, 4 ll: wN and wfN */
 int __lc_vwformat(struct px_out *out, const wchar_t *fmt, va_list ap);
 /* exact decimal conversions: see libc_dtoa.c */
 int __lc_fmt_double(char *buf, size_t cap, double v, char conv, int prec, int alt);

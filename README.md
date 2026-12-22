@@ -37,8 +37,11 @@ Wine; on real Windows only a small BP smoke test has run so far. See `docs/POSIX
 
 **Language**
 
-- C11, plus C23 features: `constexpr`, `typeof`, `nullptr`, `static_assert`
-  without a message, `<stdbit.h>` and `<stdckdint.h>`.
+- C11 by default, C23 with `-std=c23` or `-std=gnu23`: `constexpr`, `nullptr`,
+  `auto`, `typeof`, `[[attributes]]`, typed enumerations, `#embed`,
+  `<stdbit.h>`, `<stdckdint.h>` and the new library functions, also where the
+  C library lacks them. Not there: complex numbers, decimal floating point,
+  `_Float16`. `docs/C23.md` lists every feature, by platform.
 - Common GNU extensions: `__attribute__`, statement expressions, `__builtin_*`
   (including the overflow builtins), `__int128`, and `asm` labels in declarations.
 - `_Atomic`, `_Thread_local` (emulated TLS on Android and Windows) and `_Generic`.

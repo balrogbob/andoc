@@ -13,6 +13,7 @@ andoc: $(OBJS)
 $(OBJS): src/andoc.h src/ir.h
 src/link.o src/pe_write.o: src/link_priv.h
 src/parse.o: src/softfp128.h
+src/bitint.o: src/bitint_limbs.h
 
 # Library of all modules except the driver, for unit tests.
 libandoc.a: $(LIB_OBJS)
@@ -21,12 +22,17 @@ libandoc.a: $(LIB_OBJS)
 # Soft-float runtime (binary128 helpers for aarch64 long double), compiled by
 # andoc itself. One archive per arch under lib/, which the driver links.
 RT_SRCS := $(wildcard runtime/*.c)
+# C23 library functions, for the C libraries without them (libandoc_c23.a for
+# Android, libandoc_c23_gnu.a for Linux with glibc; part of the runtime
+# archives for Windows).
+C23_SRCS := $(wildcard runtime/c23/*.c)
 
 # Windows runtime (x86_64-windows): the runtime sources that make sense there
 # plus runtime/windows/*.c (the C library pieces) archived into libandoc_rt.a,
 # (startup functions included, one member each), and the import lists (.def) of the system DLLs.
 # While runtime/windows/crt0.c does not exist only the .def files are copied.
-WIN_RT_COMMON := runtime/int128.c runtime/emutls.c
+WIN_RT_COMMON := runtime/int128.c runtime/bitint.c runtime/bitint_fp.c runtime/emutls.c
+WIN_C23_SRCS := $(filter-out %/fenv.c %/bionic.c,$(C23_SRCS))
 WIN_RT_SRCS := $(wildcard runtime/windows/*.c)
 WIN_RT_DIR := lib/x86_64-windows
 
@@ -40,6 +46,10 @@ rt-windows: andoc
 	    ANDOC_RESOURCE_DIR=$(CURDIR) ./andoc --target=x86_64-windows -O2 -c $$f \
 	      -o $(WIN_RT_DIR)/rt-obj/$$(basename $$f .c).o || exit 1; \
 	  done; \
+	  for f in $(WIN_C23_SRCS); do \
+	    ANDOC_RESOURCE_DIR=$(CURDIR) ./andoc --target=x86_64-windows -O2 -c $$f \
+	      -o $(WIN_RT_DIR)/rt-obj/c23_$$(basename $$f .c).o || exit 1; \
+	  done; \
 	  objs=$$(LC_ALL=C; export LC_ALL; for o in $(WIN_RT_DIR)/rt-obj/*.o; do echo $$o; done | LC_ALL=C sort); \
 	  $(AR) rcs $(WIN_RT_DIR)/libandoc_rt.a $$objs || exit 1; \
 	fi
@@ -50,7 +60,10 @@ rt-windows: andoc
 # driver searches include/ then include/posix for this target). The
 # .def import lists are found in lib/x86_64-windows by the driver.
 # POSIX_RT_FLAGS adds compiler options (e.g. extra -idirafter for testing).
-POSIX_RT_COMMON := runtime/int128.c runtime/emutls.c runtime/windows/setjmp.c
+POSIX_RT_COMMON := runtime/int128.c runtime/bitint.c runtime/bitint_fp.c runtime/emutls.c \
+  runtime/windows/setjmp.c runtime/windows/fenv.c
+POSIX_C23_SRCS := $(filter-out %/bionic.c %/fenv.c %/fmt.c %/wfmt.c %/strndup.c \
+  %/memccpy.c %/call_once.c,$(C23_SRCS))
 POSIX_RT_SRCS := $(wildcard runtime/posix/*.c)
 POSIX_RT_DIR := lib/x86_64-windows-posix
 POSIX_RT_FLAGS ?=
@@ -68,6 +81,10 @@ rt-posix-build:
 	    $(POSIX_RT_FLAGS) -idirafter include/windows -c $$f \
 	    -o $(POSIX_RT_DIR)/rt-obj/$$(basename $$f .c).o || exit 1; \
 	done
+	for f in $(POSIX_C23_SRCS); do \
+	  ANDOC_RESOURCE_DIR=$(CURDIR) ./andoc --target=x86_64-windows-posix -O2 -c $$f \
+	    -o $(POSIX_RT_DIR)/rt-obj/c23_$$(basename $$f .c).o || exit 1; \
+	done
 	objs=$$(LC_ALL=C; export LC_ALL; for o in $(POSIX_RT_DIR)/rt-obj/*.o; do echo $$o; done | LC_ALL=C sort); \
 	$(AR) rcs $(POSIX_RT_DIR)/libandoc_posix.a $$objs
 
@@ -81,7 +98,20 @@ rt: andoc rt-windows rt-posix
 	      -o lib/$$arch/rt-obj/$$(basename $$f .c).o || exit 1; \
 	  done; \
 	  $(AR) rcs lib/$$arch/libandoc_rt.a lib/$$arch/rt-obj/*.o || exit 1; \
+	  $(MAKE) --no-print-directory rt-c23 C23_TRIPLE=$$triple C23_LIB=lib/$$arch/libandoc_c23.a \
+	    C23_OBJ=lib/$$arch/c23-obj || exit 1; \
+	  $(MAKE) --no-print-directory rt-c23 C23_TRIPLE=$$arch-linux-gnu \
+	    C23_LIB=lib/$$arch/libandoc_c23_gnu.a C23_OBJ=lib/$$arch/c23-gnu-obj || exit 1; \
 	done
+
+# One C23 archive, for the target C23_TRIPLE.
+rt-c23: andoc
+	mkdir -p $(C23_OBJ)
+	for f in $(C23_SRCS); do \
+	  ANDOC_RESOURCE_DIR=$(CURDIR) ./andoc --target=$(C23_TRIPLE) -O2 -fPIC -c $$f \
+	    -o $(C23_OBJ)/$$(basename $$f .c).o || exit 1; \
+	done
+	$(AR) rcs $(C23_LIB) $(patsubst runtime/c23/%.c,$(C23_OBJ)/%.o,$(C23_SRCS))
 
 test-rt: rt
 	./tests/rt/run.sh
@@ -107,4 +137,4 @@ clean:
 	rm -f andoc libandoc.a src/*.o tools/dllexports
 	rm -rf tests/out
 
-.PHONY: test test-unit test-c test-rt test-win rt rt-windows rt-posix rt-posix-build tools clean
+.PHONY: test test-unit test-c test-rt test-win rt rt-c23 rt-windows rt-posix rt-posix-build tools clean

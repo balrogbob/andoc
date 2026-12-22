@@ -1360,21 +1360,7 @@ int pe_link(LinkOptions *o) {
     write_def_file(def_path_for(o->out_def), dll_base_name);
 
   // ---- write ----
-  char *tmp = format("%s.tmp%d", o->output, (int)getpid());
-  FILE *fp = fopen(tmp, "wb");
-  if (!fp)
-    error("cannot open %s for writing", tmp);
-  if (fwrite(img, 1, total, fp) != total) {
-    fclose(fp);
-    unlink(tmp);
-    error("failed to write %s", o->output);
-  }
-  fclose(fp);
-  chmod(tmp, 0755);
-  if (replace_file(tmp, o->output)) {
-    unlink(tmp);
-    error("cannot rename output to %s", o->output);
-  }
+  write_output_file(o->output, img, total, true);
   (void)objsym_va;
   return 0;
 }

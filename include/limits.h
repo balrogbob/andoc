@@ -37,4 +37,43 @@
 #endif
 #endif
 
+#if defined(__STDC_VERSION__) && __STDC_VERSION__ > 201710L
+#ifndef __STDC_VERSION_LIMITS_H__
+#define __STDC_VERSION_LIMITS_H__ 202311L
+#endif
+#ifndef BOOL_MAX
+#define BOOL_MAX 1
+#endif
+#undef BOOL_WIDTH
+#undef CHAR_WIDTH
+#undef SCHAR_WIDTH
+#undef UCHAR_WIDTH
+#undef SHRT_WIDTH
+#undef USHRT_WIDTH
+#undef INT_WIDTH
+#undef UINT_WIDTH
+#undef LONG_WIDTH
+#undef ULONG_WIDTH
+#undef LLONG_WIDTH
+#undef ULLONG_WIDTH
+#define BOOL_WIDTH 1
+#define CHAR_WIDTH 8
+#define SCHAR_WIDTH 8
+#define UCHAR_WIDTH 8
+#define SHRT_WIDTH 16
+#define USHRT_WIDTH 16
+#define INT_WIDTH 32
+#define UINT_WIDTH 32
+#if __LONG_MAX__ == 0x7fffffff
+#define LONG_WIDTH 32
+#define ULONG_WIDTH 32
+#else
+#define LONG_WIDTH 64
+#define ULONG_WIDTH 64
+#endif
+#define LLONG_WIDTH 64
+#define ULLONG_WIDTH 64
+#define BITINT_MAXWIDTH __BITINT_MAXWIDTH__
+#endif
+
 #endif

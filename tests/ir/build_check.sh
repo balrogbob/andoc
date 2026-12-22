@@ -32,7 +32,8 @@ for tgt in "" "--target=aarch64-linux-gnu"; do
     for src in "$ROOT"/tests/c/*.c; do
         name=$(basename "$src" .c)
         err="$out/$name.$tag.err"
-        "$ANDOC" -O2 $tgt -fdump-ir -c "$src" -o "$out/$name.$tag.o" 2> "$err"
+        case $name in c23_*) std=-std=gnu23 ;; *) std= ;; esac
+        "$ANDOC" -O2 $tgt $std -fdump-ir -c "$src" -o "$out/$name.$tag.o" 2> "$err"
         rc=$?
         if [ $rc -ne 0 ]; then
             echo "FAIL $tag $name: exit status $rc"

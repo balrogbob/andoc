@@ -158,9 +158,7 @@ static int secpos_get(SecPos *m, ObjSection *s) {
   return m->keys[k] ? m->pos[k] : -1;
 }
 
-// Writes the finished file to path ("-" = stdout) through a temporary file
-// that is renamed into place, so an interrupted run never leaves a
-// truncated object behind.
+// Writes the finished file to path ("-" = stdout).
 static void write_output(ByteBuf *out, char *path) {
   if (!strcmp(path, "-")) {
     if (fwrite(out->data, 1, out->len, stdout) != out->len)
@@ -168,28 +166,7 @@ static void write_output(ByteBuf *out, char *path) {
     fflush(stdout);
     return;
   }
-  char *tmp = format("%s.tmp%d", path, (int)getpid());
-  int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_BINARY, 0666);
-  if (fd < 0)
-    error("cannot open '%s': %s", tmp, strerror(errno));
-  size_t done = 0;
-  while (done < out->len) {
-    ssize_t n = write(fd, out->data + done, out->len - done);
-    if (n <= 0) {
-      close(fd);
-      unlink(tmp);
-      error("cannot write '%s'", tmp);
-    }
-    done += n;
-  }
-  if (close(fd) != 0) {
-    unlink(tmp);
-    error("cannot write '%s'", tmp);
-  }
-  if (replace_file(tmp, path) != 0) {
-    unlink(tmp);
-    error("cannot rename '%s' to '%s': %s", tmp, path, strerror(errno));
-  }
+  write_output_file(path, out->data, out->len, false);
 }
 
 void elf_write_object(ObjFile *o, char *path) {

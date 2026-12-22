@@ -292,7 +292,7 @@ static bool builtin_in_ir(BuiltinKind k) {
   switch (k) {
   case BI_PREFETCH: case BI_TRAP: case BI_UNREACHABLE:
   case BI_CLZ: case BI_CTZ: case BI_POPCOUNT: case BI_PARITY: case BI_FFS:
-  case BI_BSWAP16: case BI_BSWAP32: case BI_BSWAP64: case BI_CLRSB:
+  case BI_BSWAP16: case BI_BSWAP32: case BI_BSWAP64: case BI_CLRSB: case BI_UMULH:
     return true;
   case BI_ADD_OVERFLOW: case BI_SUB_OVERFLOW: case BI_MUL_OVERFLOW:
     return lower_overflow;
@@ -335,9 +335,8 @@ static void scan(Ctx *c, Node *n) {
         note_local(c, n->var);
       break;
     case ND_MEMBER:
-      if (n->member->is_bitfield && n->member->bit_offset + n->member->bit_width >
-                                        n->member->ty->size * 8)
-        bail(c, "packed bit-field overhangs its storage unit");
+      if (n->member->is_bitfield && !n->member->bf_unit)
+        bail(c, "packed bit-field accessed byte by byte");
       mark_root(c, n->lhs);
       break;
     case ND_ADDR:
@@ -725,7 +724,7 @@ static int gen_bitfield_load(Ctx *c, Node *n) {
   IrType t = m->ty->size == 8 ? IRT_I64 : IRT_I32;
   int bits = irt_size(t) * 8;
   int w = m->bit_width;
-  int v = emit_load(c, a, t, m->ty->size, false, vol_node(n));
+  int v = emit_load(c, a, t, m->bf_unit, false, vol_node(n));
   if (m->bit_offset)
     v = emit_bin(c, IR_SHR, t, v, ir_imm_op(m->bit_offset, t));
   if (w < bits) {
@@ -742,7 +741,7 @@ static int gen_bitfield_assign(Ctx *c, Node *n) {
   Member *m = n->lhs->member;
   IrType t = m->ty->size == 8 ? IRT_I64 : IRT_I32;
   int bits = irt_size(t) * 8;
-  int w = m->bit_width, bo = m->bit_offset, sz = m->ty->size;
+  int w = m->bit_width, bo = m->bit_offset, sz = m->bf_unit;
   bool vol = vol_node(n->lhs);
   IrAddr a = gen_addr(c, n->lhs);
   int v = gen_expr(c, n->rhs);
@@ -1207,6 +1206,8 @@ static int gen_builtin(Ctx *c, Node *n) {
   }
   int v = gen_expr(c, n->lhs);
   IrType t = vtype(c, v);
+  if (n->builtin == BI_UMULH)
+    return emit_bin(c, IR_UMULH, t, v, vop(c, gen_expr(c, n->rhs)));
   switch (n->builtin) {
   case BI_CLZ:
     return int_result(c, emit_un(c, IR_CLZ, t, v));
@@ -1520,6 +1521,8 @@ static void build(Ctx *c) {
   Obj *fn = c->fn;
   if (fn->is_variadic_def)
     bail(c, "variadic function");
+  if (fn->fenv_access)
+    bail(c, "FENV_ACCESS is on");
   if (fn->alloca_bottom)
     bail(c, "alloca or variable-length array");
   bool agg_ok = aggr_enabled();
@@ -1615,9 +1618,21 @@ static void build(Ctx *c) {
     in->dst = d;
     in->imm = i;
   }
+  // AAPCS64 and the Windows x64 convention leave the bits above a char or
+  // short argument unspecified, so the callee extends it. x86-64 callers do
+  // it on the other systems (GCC and Clang agree, and Clang relies on it).
+  bool extend_params = target.arch == ARCH_ARM64 || target.os == OS_WINDOWS;
   i = 0;
   for (Obj *v = fn->params; v; v = v->next, i++) {
     VarInfo *vi = var_info(c, v);
+    if (extend_params && vi->promoted && is_intlike(v->ty) && v->ty->size < 4) {
+      IrInst *in = emit(c, is_uns(v->ty) ? IR_ZEXT : IR_SEXT, IRT_I32);
+      in->has_dst = true;
+      in->dst = ptmp[i];
+      in->a = vop(c, ptmp[i]);
+      in->from_type = IRT_I32;
+      in->bits = v->ty->size * 8;
+    }
     if (vi->promoted || is_agg_ty(v->ty))
       continue;
     vi->slot = ir_new_slot(f, v->ty->size, MAX(v->ty->align, v->align), v);

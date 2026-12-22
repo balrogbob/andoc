@@ -2578,22 +2578,7 @@ static void write_output(void) {
   wr64(h + 32, shstr.len);
   wr64(h + 48, 1);
 
-  // Write atomically: temp file next to the output, then rename.
-  char *tmp = format("%s.tmp%d", opts->output, (int)getpid());
-  FILE *fp = fopen(tmp, "wb");
-  if (!fp)
-    error("cannot open %s for writing", tmp);
-  if (fwrite(img, 1, total, fp) != total) {
-    fclose(fp);
-    unlink(tmp);
-    error("failed to write %s", opts->output);
-  }
-  fclose(fp);
-  chmod(tmp, 0755);
-  if (replace_file(tmp, opts->output)) {
-    unlink(tmp);
-    error("cannot rename output to %s", opts->output);
-  }
+  write_output_file(opts->output, img, total, true);
 }
 
 // ---------------------------------------------------------------------------

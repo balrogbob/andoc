@@ -37,11 +37,6 @@ typedef struct bx_placement {
   POINT min, max;
   RECT normal;
 } bx_placement;
-typedef struct bx_monitorinfo {
-  DWORD size;
-  RECT monitor, work;
-  DWORD flags;
-} bx_monitorinfo;
 typedef struct bx_flash {
   UINT size;
   HWND hwnd;
@@ -52,8 +47,7 @@ typedef struct bx_flash {
 
 BOOL GetWindowPlacement(HWND h, bx_placement *p);
 BOOL SetWindowPlacement(HWND h, const bx_placement *p);
-HANDLE MonitorFromWindow(HWND h, DWORD flags);
-BOOL GetMonitorInfoW(HANDLE mon, bx_monitorinfo *mi);
+HMONITOR MonitorFromWindow(HWND h, DWORD flags);
 BOOL IsZoomed(HWND h);
 BOOL FlashWindowEx(bx_flash *f);
 short GetAsyncKeyState(int vk);
@@ -175,19 +169,19 @@ static void protocol_message(bx_window *w, uint32_t proto, uint32_t time, uint32
 static int managed(const bx_window *w) { return w && w->host && w->host->wm.managed; }
 
 static void monitor_of(HWND h, RECT *mon, RECT *work) {
-  bx_monitorinfo mi;
+  MONITORINFOEXW mi;
   memset(&mi, 0, sizeof mi);
-  mi.size = sizeof mi;
-  HANDLE m = MonitorFromWindow(h, 2);   /* MONITOR_DEFAULTTONEAREST */
+  mi.cbSize = sizeof mi;
+  HMONITOR m = MonitorFromWindow(h, 2);   /* MONITOR_DEFAULTTONEAREST */
   if (!m || !GetMonitorInfoW(m, &mi)) {
-    mi.monitor.left = __bx.vx;
-    mi.monitor.top = __bx.vy;
-    mi.monitor.right = __bx.vx + __bx.sw;
-    mi.monitor.bottom = __bx.vy + __bx.sh;
-    mi.work = mi.monitor;
+    mi.rcMonitor.left = __bx.vx;
+    mi.rcMonitor.top = __bx.vy;
+    mi.rcMonitor.right = __bx.vx + __bx.sw;
+    mi.rcMonitor.bottom = __bx.vy + __bx.sh;
+    mi.rcWork = mi.rcMonitor;
   }
-  *mon = mi.monitor;
-  *work = mi.work;
+  *mon = mi.rcMonitor;
+  *work = mi.rcWork;
 }
 
 /* ---- the root's properties ---- */

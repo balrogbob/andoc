@@ -119,7 +119,36 @@ __ANDOC_STDBIT_DEFINE(ull, unsigned long long, 64, unsigned long long,
         unsigned short: name##_us,                                                      \
         unsigned int: name##_ui,                                                        \
         unsigned long: name##_ul,                                                       \
-        unsigned long long: name##_ull)(x)
+        unsigned long long: name##_ull,                                                 \
+        unsigned _BitInt(8): name##_uc,                                                 \
+        unsigned _BitInt(16): name##_us,                                                \
+        unsigned _BitInt(32): name##_ui,                                                \
+        unsigned _BitInt(64): name##_ull)(x)
+
+/* The results of these two have the type of the operand. */
+#define __ANDOC_STDBIT_BITINT(W, sfx)                                                   \
+    static inline unsigned _BitInt(W) __andoc_stdbit_floor##W(unsigned _BitInt(W) x) {  \
+        return stdc_bit_floor_##sfx(x);                                                 \
+    }                                                                                   \
+    static inline unsigned _BitInt(W) __andoc_stdbit_ceil##W(unsigned _BitInt(W) x) {   \
+        return stdc_bit_ceil_##sfx(x);                                                  \
+    }
+__ANDOC_STDBIT_BITINT(8, uc)
+__ANDOC_STDBIT_BITINT(16, us)
+__ANDOC_STDBIT_BITINT(32, ui)
+__ANDOC_STDBIT_BITINT(64, ull)
+#undef __ANDOC_STDBIT_BITINT
+#define __ANDOC_STDBIT_GENERIC_T(name, x)                                               \
+    _Generic((x),                                                                       \
+        unsigned char: stdc_bit_##name##_uc,                                            \
+        unsigned short: stdc_bit_##name##_us,                                           \
+        unsigned int: stdc_bit_##name##_ui,                                             \
+        unsigned long: stdc_bit_##name##_ul,                                            \
+        unsigned long long: stdc_bit_##name##_ull,                                      \
+        unsigned _BitInt(8): __andoc_stdbit_##name##8,                                  \
+        unsigned _BitInt(16): __andoc_stdbit_##name##16,                                \
+        unsigned _BitInt(32): __andoc_stdbit_##name##32,                                \
+        unsigned _BitInt(64): __andoc_stdbit_##name##64)(x)
 
 #define stdc_leading_zeros(x) __ANDOC_STDBIT_GENERIC(stdc_leading_zeros, x)
 #define stdc_leading_ones(x) __ANDOC_STDBIT_GENERIC(stdc_leading_ones, x)
@@ -133,8 +162,8 @@ __ANDOC_STDBIT_DEFINE(ull, unsigned long long, 64, unsigned long long,
 #define stdc_count_ones(x) __ANDOC_STDBIT_GENERIC(stdc_count_ones, x)
 #define stdc_has_single_bit(x) __ANDOC_STDBIT_GENERIC(stdc_has_single_bit, x)
 #define stdc_bit_width(x) __ANDOC_STDBIT_GENERIC(stdc_bit_width, x)
-#define stdc_bit_floor(x) __ANDOC_STDBIT_GENERIC(stdc_bit_floor, x)
-#define stdc_bit_ceil(x) __ANDOC_STDBIT_GENERIC(stdc_bit_ceil, x)
+#define stdc_bit_floor(x) __ANDOC_STDBIT_GENERIC_T(floor, x)
+#define stdc_bit_ceil(x) __ANDOC_STDBIT_GENERIC_T(ceil, x)
 
 #endif /* __ANDOC_STDBIT_H */
 #endif

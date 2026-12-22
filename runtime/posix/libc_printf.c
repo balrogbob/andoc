@@ -60,6 +60,18 @@ static int pad(struct px_out *o, char c, long n) {
   return 0;
 }
 
+/* The C23 modifiers wN and wfN at *pp: LEN_HH, LEN_H, LEN_NONE or LEN_LL. */
+int __lc_width_modifier(const char **pp) {
+  const char *p = *pp + 1;
+  int fast = *p == 'f', n = 0;
+  p += fast;
+  while (*p >= '0' && *p <= '9' && n < 1000) n = n * 10 + (*p++ - '0');
+  *pp = p;
+  size_t size = n == 8 ? 1 : n == 64 ? 8 : n == 16 ? (fast ? sizeof(int_fast16_t) : 2)
+                                           : (fast ? sizeof(int_fast32_t) : 4);
+  return size == 1 ? LEN_HH : size == 2 ? LEN_H : size == 4 ? LEN_NONE : LEN_LL;
+}
+
 /* Parse one conversion starting after '%'. Returns 0 on success. */
 static void parse_spec(const char *p, spec *sp) {
   memset(sp, 0, sizeof *sp);
@@ -128,6 +140,7 @@ static void parse_spec(const char *p, spec *sp) {
       case 'l': sp->len = sp->len == LEN_L ? LEN_LL : LEN_L; p++; continue;
       case 'L': sp->len = LEN_BIGL; p++; continue;
       case 'q': case 'j': case 'z': case 'Z': case 't': sp->len = LEN_LL; p++; continue;
+      case 'w': sp->len = __lc_width_modifier(&p); continue;
     }
     break;
   }
@@ -137,7 +150,7 @@ static void parse_spec(const char *p, spec *sp) {
 
 static int arg_type(const spec *sp) {
   switch (sp->conv) {
-    case 'd': case 'i': case 'u': case 'o': case 'x': case 'X':
+    case 'd': case 'i': case 'u': case 'o': case 'x': case 'X': case 'b': case 'B':
       return sp->len >= LEN_L ? T_LONG : T_INT;
     case 'c': case 'C': return T_INT;
     case 's': case 'S': case 'p': case 'n': return T_PTR;
@@ -161,7 +174,7 @@ static int emit_utf8_wc(struct px_out *o, unsigned wc) {
 
 /* integer conversions */
 static int fmt_int(struct px_out *o, const spec *sp, unsigned long long v, int is_signed) {
-  char tmp[40];
+  char tmp[64];
   int i = sizeof tmp;
   int neg = 0;
   const char *prefix = "";
@@ -172,6 +185,8 @@ static int fmt_int(struct px_out *o, const spec *sp, unsigned long long v, int i
     case 'o': base = 8; break;
     case 'x': base = 16; break;
     case 'X': base = 16; upper = 1; break;
+    case 'b': base = 2; break;
+    case 'B': base = 2; upper = 1; break;
   }
   if (is_signed) {
     long long sv = (long long)v;
@@ -194,8 +209,8 @@ static int fmt_int(struct px_out *o, const spec *sp, unsigned long long v, int i
   if (prec == 0 && v == 0) nd = 0;
   if (sp->flags & FL_HASH) {
     if (base == 8 && zeros == 0 && (nd == 0 || tmp[i] != '0')) zeros = 1;
-    if (base == 16 && v != 0) {
-      prefix = upper ? "0X" : "0x";
+    if ((base == 16 || base == 2) && v != 0) {
+      prefix = base == 2 ? upper ? "0B" : "0b" : upper ? "0X" : "0x";
       plen = 2;
     }
   }
@@ -558,7 +573,7 @@ int __lc_vformat(struct px_out *o, const char *fmt, va_list ap0) {
     int conv = sp.conv;
     int res = 0;
     switch (conv) {
-      case 'd': case 'i': case 'u': case 'o': case 'x': case 'X': {
+      case 'd': case 'i': case 'u': case 'o': case 'x': case 'X': case 'b': case 'B': {
         unsigned long long v;
         int is_signed = conv == 'd' || conv == 'i';
         if (arg_type(&sp) == T_LONG) v = positional ? posargs[cur_pos].i : va_arg(ap, unsigned long long);

@@ -66,4 +66,12 @@ typedef struct {
 #undef __need_offsetof
 #endif
 
+#if defined(_ANDOC_STDDEF_ALL) && defined(__STDC_VERSION__) && __STDC_VERSION__ > 201710L
+#ifndef __STDC_VERSION_STDDEF_H__
+#define __STDC_VERSION_STDDEF_H__ 202311L
+typedef typeof(nullptr) nullptr_t;
+#define unreachable() (__builtin_unreachable())
+#endif
+#endif
+
 #undef _ANDOC_STDDEF_ALL

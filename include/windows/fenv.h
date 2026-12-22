@@ -1,8 +1,7 @@
-/* fenv.h - floating-point environment (C99 7.6) over ucrt's fe* functions. */
+/* fenv.h - floating-point environment (C99 7.6) on the MXCSR register
+ * (runtime/windows/fenv.c). Also used by include/posix/fenv.h. */
 #ifndef _ANDOC_WIN_FENV_H
 #define _ANDOC_WIN_FENV_H
-
-#include "_mscrt.h"
 
 #define FE_INVALID 0x01
 #define FE_DENORMAL 0x02
@@ -27,6 +26,9 @@ typedef struct {
 
 #define FE_DFL_ENV ((const fenv_t *)-1)
 
+typedef unsigned int femode_t;
+#define FE_DFL_MODE ((const femode_t *)-1)
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -41,6 +43,10 @@ int fegetenv(fenv_t *envp);
 int feholdexcept(fenv_t *envp);
 int fesetenv(const fenv_t *envp);
 int feupdateenv(const fenv_t *envp);
+int fesetexcept(int excepts);
+int fetestexceptflag(const fexcept_t *flagp, int excepts);
+int fegetmode(femode_t *modep);
+int fesetmode(const femode_t *modep);
 #ifdef __cplusplus
 }
 #endif

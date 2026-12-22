@@ -21,7 +21,7 @@
 
 typedef struct { uint64_t lo, hi; } u128;
 
-#ifdef _WIN64
+#ifdef __ANDOC_WINDOWS__   /* both Windows targets; -posix does not define _WIN64 */
 /* Microsoft x64: libgcc passes a 128-bit integer by pointer to a copy (as
  * it does this 16-byte struct) but returns it in XMM0, where this struct
  * would come back through a hidden pointer. The helpers that return one are
@@ -449,7 +449,7 @@ u128 __fixunssfti(float f) {
     return sig_to_int((1ULL << 23) | mant, e - 23);
 }
 
-#ifdef _WIN64
+#ifdef __ANDOC_WINDOWS__   /* both Windows targets; -posix does not define _WIN64 */
 #undef __udivti3
 #undef __umodti3
 #undef __udivmodti4

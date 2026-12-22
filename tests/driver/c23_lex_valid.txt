@@ -1,0 +1,21 @@
+int a = 1'2'3, b = 0xa'b, c = 0'1, d = 0b1'0, e = 1'0u;
+#if 0 @@ 1''2 'x "y @ \q $ 0b2 @@ #endif @@ int a;
+#if 0 @@ #embed junk ( @@ #bad directive @@ #if 1 @@ #elifdef @@ #endif @@ #endif @@ int a;
+#if 1 @@ int a; @@ #elifdef 1 2 3 @@ #elifndef @@ #endif
+int \u00e9 = 1; int *p = &é;
+int 变量, größe, _\U00020000;
+#define f(...) a##__VA_OPT__(b) @@ int f(1), f();
+int a[] = { @@ #embed "c23line.c" limit(1 + 1) prefix(1, 2,) suffix(, 3) if_empty(4) @@ };
+int a = @@ #embed "c23line.c" limit(1) @@ ;
+#embed "c23line.c" limit(0)
+#define EMBED "c23line.c" limit(1) @@ int a = @@ #embed EMBED @@ ;
+#pragma STDC FENV_ACCESS ON @@ #pragma STDC FENV_ROUND FE_DYNAMIC @@ #pragma STDC FP_CONTRACT OFF
+typedef int wchar_t; int a = 'ab';
+#include <stdbool.h> @@ #include <stdalign.h> @@ #include <stdnoreturn.h> @@ alignas(8) bool a = true;
+#include <limits.h> @@ #include <stdint.h> @@ #if BOOL_WIDTH != 1 || INTMAX_WIDTH != 64 @@ #error @@ #endif
+#include <stdlib.h> @@ #include <threads.h> @@ once_flag f = ONCE_FLAG_INIT;
+#include <threads.h> @@ #include <stdlib.h> @@ thread_local int x;
+#include <assert.h> @@ static_assert(1); @@ #include <assert.h> @@ void f(int *p) { assert(p); assert(nullptr == p); }
+#define NDEBUG @@ #include <assert.h> @@ void f(void) { assert(anything, at all); }
+#include <uchar.h> @@ #include <uchar.h> @@ char8_t c = u8'a'; int mbrtoc8_;
+#include <string.h> @@ struct s { char *(*strchr)(const char *, int); } x = { strchr };

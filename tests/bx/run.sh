@@ -215,6 +215,9 @@ fi
 # mdpretty end to end
 if [ -n "$PRETTYSUITE" ]; then
   md="$PRETTYSUITE/mdpretty"
+  # what the apps share, as their build.sh names it
+  ui="$PRETTYSUITE/shared/prettyui"
+  UI="-I $ui/src -I $ui/third_party $ui/src/font.c $ui/src/gfx.c $ui/src/x11.c"
   for tool in xdotool xwininfo import compare; do
     command -v $tool >/dev/null 2>&1 || { echo "FAIL e2e: $tool is missing"; fail=1; }
   done
@@ -230,8 +233,8 @@ Some *emphasis*, **strong** text and `code`.
 
     indented code
 EOF
-  if "$ANDOC" --target=x86_64-windows-posix -O2 -std=c11 -I "$md/src" "$md"/src/*.c -o "$OUT/mdpretty.exe" -lm > "$OUT/mdpretty.build.log" 2>&1 &&
-     "$HOSTCC" -O2 -std=c11 -I "$md/src" "$md"/src/*.c -D_GNU_SOURCE -o "$OUT/mdpretty-native" -lm > "$OUT/mdpretty-native.build.log" 2>&1; then
+  if "$ANDOC" --target=x86_64-windows-posix -O2 -std=c11 $UI -I "$md/src" "$md"/src/*.c -o "$OUT/mdpretty.exe" -lm > "$OUT/mdpretty.build.log" 2>&1 &&
+     "$HOSTCC" -O2 -std=c11 $UI -I "$md/src" "$md"/src/*.c -D_GNU_SOURCE -o "$OUT/mdpretty-native" -lm > "$OUT/mdpretty-native.build.log" 2>&1; then
     (cd "$OUT" && DISPLAY=:$DB setsid timeout 60 ./mdpretty-native doc.md > mdpretty-native.log 2>&1 < /dev/null &)
     (cd "$OUT" && DISPLAY=:$DA setsid timeout 60 "$WINE" ./mdpretty.exe doc.md > mdpretty-bx.log 2>&1 < /dev/null &)
     sleep 8
@@ -266,7 +269,7 @@ if [ -n "$PRETTYSUITE" ] && [ -d "$PRETTYSUITE/editpretty/src" ]; then
   ep="$PRETTYSUITE/editpretty"
   if ! command -v xclip >/dev/null 2>&1; then
     echo "FAIL e2e: xclip is missing"; fail=1
-  elif "$ANDOC" --target=x86_64-windows-posix -O2 -std=c11 -I "$ep/src" "$ep"/src/*.c -o "$OUT/editpretty.exe" -lm > "$OUT/editpretty.build.log" 2>&1; then
+  elif "$ANDOC" --target=x86_64-windows-posix -O2 -std=c11 $UI -I "$ep/src" "$ep"/src/*.c -o "$OUT/editpretty.exe" -lm > "$OUT/editpretty.build.log" 2>&1; then
     printf 'int x;\n' > "$OUT/edit.c"
     (cd "$OUT" && DISPLAY=:$DA setsid timeout 90 "$WINE" ./editpretty.exe edit.c > editpretty-bx.log 2>&1 < /dev/null &)
     sleep 8

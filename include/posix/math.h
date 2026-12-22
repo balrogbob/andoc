@@ -74,12 +74,12 @@ void sincosf(float, float *, float *);
 #define fpclassify(x) _Generic((x), float: __fpclassifyf, default: __fpclassify)(x)
 #define isnormal(x) _Generic((x), float: __isnormalf, default: __isnormal)(x)
 #endif
-#define isgreater(x, y) ((x) > (y))
-#define isgreaterequal(x, y) ((x) >= (y))
-#define isless(x, y) ((x) < (y))
-#define islessequal(x, y) ((x) <= (y))
-#define islessgreater(x, y) ((x) < (y) || (x) > (y))
-#define isunordered(x, y) (isnan(x) || isnan(y))
+#define isgreater(x, y) (__builtin_isgreater(x, y))
+#define isgreaterequal(x, y) (__builtin_isgreaterequal(x, y))
+#define isless(x, y) (__builtin_isless(x, y))
+#define islessequal(x, y) (__builtin_islessequal(x, y))
+#define islessgreater(x, y) (__builtin_islessgreater(x, y))
+#define isunordered(x, y) (__builtin_isunordered(x, y))
 
 double acos(double x);
 double asin(double x);

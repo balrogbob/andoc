@@ -11,6 +11,9 @@
 # status must be 0 for all of them.
 #
 # A case whose first line is "// arch: aarch64" runs only for that arch.
+# A line "// requires: _BitInt" builds the gcc halves with the first of gcc and
+# gcc-14 that has the type, and skips the case if neither has it.
+# A line "// gcc-opt: -O2" builds the gcc halves with that option, not -O0.
 #
 # aarch64: andoc --target=aarch64-linux-gnu, gcc is aarch64-linux-gnu-gcc, and
 # binaries run under qemu-aarch64. x86_64: andoc --target=x86_64-linux-gnu,
@@ -93,6 +96,22 @@ run_arch() {
             echo "[$arch/$name] skipped (arch: $only)"
             continue
         fi
+        local gcc=$cc gcc_opt
+        gcc_opt=$(sed -n 's%^// gcc-opt: *%%p' "$src" | head -1)
+        gcc_opt=${gcc_opt:--O0}
+        if grep -q '^// requires: _BitInt' "$src"; then
+            gcc=
+            local c
+            for c in "$cc" "$([ "$arch" = aarch64 ] && echo aarch64-linux-gnu-)gcc-14"; do
+                if echo '_BitInt(9) x;' | "$c" -w -x c -fsyntax-only - 2> /dev/null; then
+                    gcc=$c; break
+                fi
+            done
+            if [ -z "$gcc" ]; then
+                echo "[$arch/$name] skipped (no gcc with _BitInt)"
+                continue
+            fi
+        fi
         total=$((total + 1))
         local base="$outdir/$name"
         local build_ok=1
@@ -106,7 +125,7 @@ run_arch() {
                     "$ANDOC" --target="$tgt" -c -O0 "${defs[@]}" "$src" -o "$obj" \
                         > "$base.$who.$half.log" 2>&1 || build_ok=0
                 else
-                    "$cc" -std=gnu11 -w -O0 "${defs[@]}" -c "$src" -o "$obj" \
+                    "$gcc" -std=gnu11 -w $gcc_opt "${defs[@]}" -c "$src" -o "$obj" \
                         > "$base.$who.$half.log" 2>&1 || build_ok=0
                 fi
                 if [ $build_ok = 0 ]; then
@@ -119,7 +138,9 @@ run_arch() {
         done
 
         # Reference: all-gcc. Then every mixed pairing against it.
-        local ref="$base.ref.exe"
+        # andoc's _BitInt code may call its runtime library.
+        local rt="$ROOT/lib/$arch/libandoc_rt.a" ref="$base.ref.exe"
+        [ -f "$rt" ] || rt=
         if ! "$cc" -o "$ref" "$base.gcc.caller.o" "$base.gcc.callee.o" -lm -lpthread \
                 > "$base.ref.link.log" 2>&1; then
             echo "[$arch/$name] reference link FAILED:"; head -c 800 "$base.ref.link.log"
@@ -134,7 +155,7 @@ run_arch() {
             local exe="$base.$caller_who-$callee_who.exe"
             local out="$base.$caller_who-$callee_who.out"
             if ! "$cc" -o "$exe" "$base.$caller_who.caller.o" "$base.$callee_who.callee.o" \
-                    -lm -lpthread > "$base.$caller_who-$callee_who.link.log" 2>&1; then
+                    $rt -lm -lpthread > "$base.$caller_who-$callee_who.link.log" 2>&1; then
                 echo "[$arch/$name] caller=$caller_who callee=$callee_who LINK FAILED:"
                 head -c 800 "$base.$caller_who-$callee_who.link.log"
                 ok=0; continue
