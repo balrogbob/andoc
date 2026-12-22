@@ -215,6 +215,9 @@ uint32_t float_const_bits(long double v);
 uint64_t double_const_bits(long double v);
 long double snan_value(void);
 bool is_snan_value(long double v);
+// The value of a floating constant's text in an IEEE format of 2, 4, 8 or 16
+// bytes, or in the x87 one of 10 (parse.c).
+void literal_bytes(char *text, int len, int size, uint8_t out[16]);
 bool ldouble_literal_bits(Node *node, uint64_t *lo, uint64_t *hi); // parse.c: exact literal on binary128 targets
 
 //
@@ -929,6 +932,8 @@ struct ObjSection {
   int nrelocs, cap_relocs;
   int index;         // assigned by elf_write / linker
   void *link_data;   // linker scratch
+  void *asm_data;    // the assembler's view of it
+  int64_t asm_unique; // sections of one name that an assembly file keeps apart
   char *comdat_sig;  // COMDAT group signature (sections of one group share it), or NULL
   uint32_t sh_type;  // original ELF sh_type when read from a file (0 = derive from kind)
 };
@@ -958,6 +963,7 @@ typedef struct {
   ObjSection **secs; int nsecs, cap_secs;
   ObjSymbol **syms;  int nsyms, cap_syms;
   HashMap symtab;    // name -> ObjSymbol* for non-local symbols
+  struct Asm *as;    // see asm_of() in asm.h
 } ObjFile;
 
 ObjFile *obj_new(int machine, char *name);

@@ -1,0 +1,60 @@
+frob x0, x1 | unknown instruction 'frob'
+add x0, x1 | operand 3
+add x0, x1, #0x5001 | cannot be encoded
+add w0, x1, w2 | cannot be mixed
+add x0, x1, x2, lsl #64 | not in the range 0 to 63
+add x0, sp, x1, lsl #5 | not in the range 0 to 4
+sub sp, sp, x1, ror #1 | bad extension
+and x0, x1, #5 | no bit mask
+and x0, x1, #0 | no bit mask
+mov x0, #0x12345 | one instruction cannot load
+mov w0, #0x1ffffffff | does not fit in 32 bits
+movz x0, #65536 | not in the range 0 to 65535
+movz w0, #1, lsl #32 | bad shift
+ldr x0, [x1, #32768] | out of range
+ldr x0, [w1] | the base must be
+ldr x0, [x1], x2 | does not exist
+ldr x0, [x1, w2] | needs uxtw or sxtw
+ldr x0, [x1, x2, lsl #2] | the shift must be 0 or 3
+ldrb x0, [x1] | a W register expected
+stp x0, x1, [sp, #1024] | out of range
+stp x0, x1, [sp, #12] | out of range
+stp w0, x1, [sp] | expected
+stxr w0, w1, [x2, #8] | only a base register
+tbz w0, #33, 1f | not in the range 0 to 31
+b 3 | the distance is out of range
+b.xx foo | unknown instruction
+csel x0, x1, x2, foo | a condition expected
+cset x0, al | al and nv are not possible
+fmov s0, #0.3 | cannot be encoded
+fmov d0, s1 | wrong size
+fcmp s0, #1.0 | only zero
+add v0.4s, v1.4s, v2.2s | wrong arrangement
+add v0.1d, v1.1d, v2.1d | does not exist
+mul v0.2d, v1.2d, v2.2d | does not exist
+saddl v0.8h, v1.16b, v2.16b | a 64-bit vector expected
+saddl2 v0.8h, v1.8b, v2.8b | the upper half
+mla v0.8h, v1.8h, v16.h[1] | only v0 to v15
+mla v0.4s, v1.4s, v16.s[4] | element number is out of range
+shl v0.4s, v1.4s, #32 | not in the range 0 to 31
+sshr v0.4s, v1.4s, #0 | not in the range 1 to 32
+movi v0.4s, #256 | not in the range -128 to 255
+movi v0.2d, #1 | must be 0 or 0xff
+ld1 {v0.4s, v2.4s}, [x0] | must be consecutive
+ld2 {v0.4s}, [x0] | needs a list of 2 registers
+ld1 {v0.s}[4], [x0] | out of range
+ld1 {v0.4s}, [x0], #8 | the increment must be 16
+casp x1, x2, x4, x5, [x0] | starting with an even one
+mrs x0, foo_el1 | unknown system register 'foo_el1'
+msr daifset, #16 | not in the range 0 to 15
+dc foo, x0 | unknown operation 'foo'
+add z0.s, z1.s, z2.s | SVE
+ptrue p0.b | SVE
+adrp x0, :lo12:foo | does not go with this instruction
+ldr w0, [x0, :got_lo12:foo] | does not go with this instruction
+ldr x0, [x1, #8 | missing ']'
+mov x0, x1 x2 | junk after an operand
+.unreq foo | not a name given with .req
+foo .req y1 | is not a register
+tbz x0, #1, 1f; .skip 32768; 1: nop | out of the reach
+mov x0, foo | not a constant
