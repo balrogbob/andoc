@@ -14,7 +14,13 @@ typedef __builtin_va_list __gnuc_va_list;
 #ifndef _ANDOC_STDARG_H
 #define _ANDOC_STDARG_H
 typedef __builtin_va_list va_list;
+#if defined(__STDC_VERSION__) && __STDC_VERSION__ > 201710L
+#define __STDC_VERSION_STDARG_H__ 202311L
+/* only the first argument counts (C23 7.16.1.4) */
+#define va_start(v, ...) __builtin_va_start(v)
+#else
 #define va_start(v, ...) __builtin_va_start(v, ##__VA_ARGS__)
+#endif
 #define va_end(v) __builtin_va_end(v)
 #define va_arg(v, type) __builtin_va_arg(v, type)
 #define va_copy(dest, src) __builtin_va_copy(dest, src)

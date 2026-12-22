@@ -18,6 +18,7 @@ typedef struct rd {
   int nback;
   size_t nread;
   int hit_eof;
+  int c23;                 /* %i accepts 0b */
 } rd;
 
 static int rd_get(rd *r) {
@@ -158,11 +159,13 @@ static int vscan(rd *r, const char *fmt, va_list ap) {
       flags |= SF_ALLOC;
       p++;
     }
+    static const signed char lens[] = {0, -2, -1, 1, 2}; /* of LEN_NONE to LEN_LL */
     int len = 0; /* -2 hh, -1 h, 0, 1 l, 2 ll, 3 L */
     for (;;) {
       if (*p == 'h') len = len == -1 ? -2 : -1, p++;
       else if (*p == 'l') len = len == 1 ? 2 : 1, p++;
       else if (*p == 'L') len = 3, p++;
+      else if (*p == 'w') len = lens[__lc_width_modifier(&p)];
       else if (*p == 'j' || *p == 'z' || *p == 't' || *p == 'q') len = 2, p++;
       else break;
     }
@@ -182,8 +185,8 @@ static int vscan(rd *r, const char *fmt, va_list ap) {
           else *(int *)dst = (int)n;
         }
         continue;
-      case 'd': case 'i': case 'u': case 'o': case 'x': case 'X': case 'p': {
-        int base = conv == 'd' || conv == 'u' ? 10 : conv == 'o' ? 8 : conv == 'i' ? 0 : 16;
+      case 'd': case 'i': case 'u': case 'o': case 'x': case 'X': case 'p': case 'b': {
+        int base = conv == 'b' ? 2 : conv == 'd' || conv == 'u' ? 10 : conv == 'o' ? 8 : conv == 'i' ? 0 : 16;
         if (skip_ws(r) == EOF) {
           failed_input = 1;
           goto out;
@@ -196,12 +199,14 @@ static int vscan(rd *r, const char *fmt, va_list ap) {
           neg = c == '-';
           c = gw(r, &avail);
         }
-        if (c == '0' && (base == 0 || base == 16)) {
+        if (c == '0' && (base == 0 || base == 16 || base == 2)) {
           int c2 = gw(r, &avail);
-          if (c2 == 'x' || c2 == 'X') {
+          int prefix = (c2 == 'x' || c2 == 'X') && base != 2 ? 16
+                     : (c2 == 'b' || c2 == 'B') && (base == 2 || (base == 0 && r->c23)) ? 2 : 0;
+          if (prefix) {
             int c3 = gw(r, &avail);
-            if (dval(c3, 16) >= 0) {
-              base = 16;
+            if (dval(c3, prefix) >= 0) {
+              base = prefix;
               c = c3;
             } else {
               ugw(r, c3, &avail);
@@ -488,7 +493,7 @@ out:
   return assigned;
 }
 
-int vfscanf(FILE *restrict f, const char *restrict fmt, va_list ap0) {
+static int file_scan(FILE *f, const char *fmt, va_list ap0, int c23) {
   va_list ap;
   va_copy(ap, ap0);
   rd r;
@@ -496,6 +501,7 @@ int vfscanf(FILE *restrict f, const char *restrict fmt, va_list ap0) {
   r.get = file_get;
   r.unget = file_unget;
   r.ctx = f;
+  r.c23 = c23;
   flockfile(f);
   if (!(f->flags & F_RSTATE) && __lc_setup_read(f)) {
     funlockfile(f);
@@ -506,6 +512,9 @@ int vfscanf(FILE *restrict f, const char *restrict fmt, va_list ap0) {
   funlockfile(f);
   va_end(ap);
   return n;
+}
+int vfscanf(FILE *restrict f, const char *restrict fmt, va_list ap) {
+  return file_scan(f, fmt, ap, 0);
 }
 int fscanf(FILE *restrict f, const char *restrict fmt, ...) {
   va_list ap;
@@ -522,7 +531,7 @@ int scanf(const char *restrict fmt, ...) {
   va_end(ap);
   return r;
 }
-int vsscanf(const char *restrict s, const char *restrict fmt, va_list ap0) {
+static int string_scan(const char *s, const char *fmt, va_list ap0, int c23) {
   va_list ap;
   va_copy(ap, ap0);
   rd r;
@@ -530,9 +539,13 @@ int vsscanf(const char *restrict s, const char *restrict fmt, va_list ap0) {
   r.get = str_get;
   r.unget = str_unget;
   r.sp = (const unsigned char *)s;
+  r.c23 = c23;
   int n = vscan(&r, fmt, ap);
   va_end(ap);
   return n;
+}
+int vsscanf(const char *restrict s, const char *restrict fmt, va_list ap) {
+  return string_scan(s, fmt, ap, 0);
 }
 int sscanf(const char *restrict s, const char *restrict fmt, ...) {
   va_list ap;
@@ -558,13 +571,16 @@ static char *w2u(const wchar_t *w) {
   s[k] = 0;
   return s;
 }
-int vswscanf(const wchar_t *restrict ws, const wchar_t *restrict wfmt, va_list ap) {
+static int wide_scan(const wchar_t *ws, const wchar_t *wfmt, va_list ap, int c23) {
   char *s = w2u(ws), *f = w2u(wfmt);
   int r = EOF;
-  if (s && f) r = vsscanf(s, f, ap);
+  if (s && f) r = string_scan(s, f, ap, c23);
   free(s);
   free(f);
   return r;
+}
+int vswscanf(const wchar_t *restrict ws, const wchar_t *restrict wfmt, va_list ap) {
+  return wide_scan(ws, wfmt, ap, 0);
 }
 int swscanf(const wchar_t *restrict ws, const wchar_t *restrict fmt, ...) {
   va_list ap;
@@ -572,4 +588,26 @@ int swscanf(const wchar_t *restrict ws, const wchar_t *restrict fmt, ...) {
   int r = vswscanf(ws, fmt, ap);
   va_end(ap);
   return r;
+}
+
+/* The functions that programs compiled as C23 use: %i accepts the 0b prefix. */
+#define FORWARD(call)  \
+  va_list ap;          \
+  va_start(ap, fmt);   \
+  int r = call;        \
+  va_end(ap);          \
+  return r;
+int __andoc_c23_vfscanf(FILE *f, const char *fmt, va_list ap) { return file_scan(f, fmt, ap, 1); }
+int __andoc_c23_vscanf(const char *fmt, va_list ap) { return file_scan(stdin, fmt, ap, 1); }
+int __andoc_c23_vsscanf(const char *s, const char *fmt, va_list ap) {
+  return string_scan(s, fmt, ap, 1);
+}
+int __andoc_c23_vswscanf(const wchar_t *s, const wchar_t *fmt, va_list ap) {
+  return wide_scan(s, fmt, ap, 1);
+}
+int __andoc_c23_fscanf(FILE *f, const char *fmt, ...) { FORWARD(file_scan(f, fmt, ap, 1)) }
+int __andoc_c23_scanf(const char *fmt, ...) { FORWARD(file_scan(stdin, fmt, ap, 1)) }
+int __andoc_c23_sscanf(const char *s, const char *fmt, ...) { FORWARD(string_scan(s, fmt, ap, 1)) }
+int __andoc_c23_swscanf(const wchar_t *s, const wchar_t *fmt, ...) {
+  FORWARD(wide_scan(s, fmt, ap, 1))
 }

@@ -15,6 +15,7 @@
 #   OUT/sysroot/ARCH-linux-android/usr/lib/ARCH-linux-android/API/
 #                                                  libc.so, libm.so, ... stubs
 #   OUT/lib/ARCH/crtbegin_dynamic.o, crtend_android.o, crtbegin_so.o, crtend_so.o
+#   OUT/lib/ARCH/libandoc_c23.a                    C23 library functions
 #   OUT/lib/ARCH/libandoc_rt.a                     helper routines (from
 #                                                  lib/ARCH/ if built with
 #                                                  `make rt`, else the NDK's
@@ -57,6 +58,7 @@ done
 
 if [ -f "$ROOT/lib/$ARCH/libandoc_rt.a" ]; then
   cp "$ROOT/lib/$ARCH/libandoc_rt.a" "$OUT/lib/$ARCH/"
+  [ -f "$ROOT/lib/$ARCH/libandoc_c23.a" ] && cp "$ROOT/lib/$ARCH/libandoc_c23.a" "$OUT/lib/$ARCH/"
 else
   RT=$(ls "$TC"/lib/clang/*/lib/linux/libclang_rt.builtins-$ARCH-android.a 2>/dev/null | head -1)
   [ -n "$RT" ] && cp "$RT" "$OUT/lib/$ARCH/libandoc_rt.a"

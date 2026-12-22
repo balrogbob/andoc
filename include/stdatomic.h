@@ -1,4 +1,4 @@
-/* stdatomic.h - C11 atomics on top of the __atomic_* builtins.
+/* stdatomic.h - C11 and C23 atomics on top of the __atomic_* builtins.
  * The memory_order values match the __ATOMIC_* predefined macros. */
 #ifndef _ANDOC_STDATOMIC_H
 #define _ANDOC_STDATOMIC_H
@@ -28,6 +28,7 @@ typedef _Atomic long atomic_long;
 typedef _Atomic unsigned long atomic_ulong;
 typedef _Atomic long long atomic_llong;
 typedef _Atomic unsigned long long atomic_ullong;
+typedef _Atomic unsigned char atomic_char8_t;
 typedef _Atomic unsigned short atomic_char16_t;
 typedef _Atomic unsigned int atomic_char32_t;
 typedef _Atomic wchar_t atomic_wchar_t;
@@ -59,10 +60,15 @@ typedef struct atomic_flag {
 } atomic_flag;
 
 #define ATOMIC_FLAG_INIT {0}
-#define ATOMIC_VAR_INIT(value) (value)
+#if defined(__STDC_VERSION__) && __STDC_VERSION__ > 201710L
+#define __STDC_VERSION_STDATOMIC_H__ 202311L
+#else
+#define ATOMIC_VAR_INIT(value) (value)    /* not in C23 */
+#endif
 
 #define ATOMIC_BOOL_LOCK_FREE 2
 #define ATOMIC_CHAR_LOCK_FREE 2
+#define ATOMIC_CHAR8_T_LOCK_FREE 2
 #define ATOMIC_CHAR16_T_LOCK_FREE 2
 #define ATOMIC_CHAR32_T_LOCK_FREE 2
 #define ATOMIC_WCHAR_T_LOCK_FREE 2
@@ -73,6 +79,14 @@ typedef struct atomic_flag {
 #define ATOMIC_POINTER_LOCK_FREE 2
 
 #define kill_dependency(y) (y)
+
+/* The functions behind the macros below. */
+void atomic_thread_fence(memory_order order);
+void atomic_signal_fence(memory_order order);
+bool atomic_flag_test_and_set(volatile atomic_flag *object);
+bool atomic_flag_test_and_set_explicit(volatile atomic_flag *object, memory_order order);
+void atomic_flag_clear(volatile atomic_flag *object);
+void atomic_flag_clear_explicit(volatile atomic_flag *object, memory_order order);
 
 #define atomic_init(obj, value) __atomic_store_n((obj), (value), __ATOMIC_RELAXED)
 
