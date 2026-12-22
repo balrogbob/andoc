@@ -934,6 +934,12 @@ static void apply_std(void) {
   for (size_t i = 0; i < sizeof(table) / sizeof(table[0]); i++) {
     if (!strcmp(table[i].name, opt_std)) {
       opt_c_version = table[i].version ? atoi(table[i].version) : 199000;
+      if (opt_c_version >= 202311) {
+        // Annex F conformance is not claimed (docs/C23.md); 0 keeps glibc's
+        // stdc-predef.h from claiming it.
+        undef_macro("__STDC_IEC_559__");
+        define_macro("__GCC_IEC_559", "0");
+      }
       if (table[i].version)
         define_macro("__STDC_VERSION__", table[i].version);
       else

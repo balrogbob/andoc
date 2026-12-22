@@ -604,6 +604,19 @@ static Token *pragma_pack(Token *tok) {
   return tok;
 }
 
+// #pragma STDC FENV_ACCESS: __andoc_pragma_fenv ( ON | OFF ). A function that
+// is defined while it is on, or turns it on, is compiled without optimization.
+static bool fenv_access;
+
+static Token *pragma_fenv(Token *tok) {
+  bool on = equal(tok->next->next, "ON");
+  if (cur_fn)
+    cur_fn->fenv_access |= on;
+  else
+    fenv_access = on;
+  return tok->next->next->next->next;
+}
+
 // #pragma GCC visibility push(hidden) / pop: __andoc_pragma_visibility ( ... )
 static Token *pragma_visibility(Token *tok) {
   tok = skip(tok->next, "(");
@@ -2059,10 +2072,13 @@ static bool is_char_array(Type *ty) {
 static bool is_string_target(Type *ty, Token *str) {
   if (is_char_array(ty))
     return true;
-  return ty->kind == TY_ARRAY && str->kind == TK_STR && is_integer(ty->base) &&
-         ty->base->kind != TY_BOOL && ty->base->kind != TY_ENUM &&
-         ty->base->size > 1 && ty->base->size <= 4 &&
-         str->ty->base->size == ty->base->size;
+  if (ty->kind != TY_ARRAY || !is_integer(ty->base) || ty->base->kind == TY_BOOL ||
+      ty->base->kind == TY_ENUM || ty->base->size <= 1 || ty->base->size > 4)
+    return false;
+  // Of adjacent literals ("a" L"b"), a prefixed one gives the element size.
+  while (str->ty->base->size == 1 && str->next->kind == TK_STR)
+    str = str->next;
+  return str->ty->base->size == ty->base->size;
 }
 
 static bool is_designator_start(Token *tok) {
@@ -5099,6 +5115,10 @@ static Node *stmt(Token **rest, Token *tok) {
     *rest = pragma_weak(tok);
     return new_node(ND_BLOCK, tok);
   }
+  if (equal(tok, "__andoc_pragma_fenv")) {
+    *rest = pragma_fenv(tok);
+    return new_node(ND_BLOCK, tok);
+  }
 
   if (equal(tok, "asm") || equal(tok, "__asm") || equal(tok, "__asm__")) {
     Node *n = new_node(ND_ASM, tok);
@@ -5210,7 +5230,7 @@ static Node *compound_stmt(Token **rest, Token *tok) {
       error_tok(tok, "unterminated compound statement");
     bool is_label = tok->kind == TK_IDENT && equal(tok->next, ":");
     if (equal(tok, "__andoc_pragma_pack") || equal(tok, "__andoc_pragma_visibility") ||
-        equal(tok, "__andoc_pragma_weak")) {
+        equal(tok, "__andoc_pragma_weak") || equal(tok, "__andoc_pragma_fenv")) {
       cur = cur->next = stmt(&tok, tok);
       continue;
     }
@@ -5322,6 +5342,7 @@ static void function_definition(Token **rest, Token *tok, Type *fty, Token *name
   fn->locals = params;
 
   cur_fn = fn;
+  fn->fenv_access = fenv_access;
   cur_ref_owner = fn;
   cur_func_str = NULL;
   memset(&cur_labels, 0, sizeof(cur_labels));
@@ -5546,6 +5567,10 @@ Obj *parse(Token *tok) {
     }
     if (equal(tok, "__andoc_pragma_weak")) {
       tok = pragma_weak(tok);
+      continue;
+    }
+    if (equal(tok, "__andoc_pragma_fenv")) {
+      tok = pragma_fenv(tok);
       continue;
     }
     if (equal(tok, "asm") || equal(tok, "__asm") || equal(tok, "__asm__"))

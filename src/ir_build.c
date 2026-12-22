@@ -1520,6 +1520,8 @@ static void build(Ctx *c) {
   Obj *fn = c->fn;
   if (fn->is_variadic_def)
     bail(c, "variadic function");
+  if (fn->fenv_access)
+    bail(c, "FENV_ACCESS is on");
   if (fn->alloca_bottom)
     bail(c, "alloca or variable-length array");
   bool agg_ok = aggr_enabled();

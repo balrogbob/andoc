@@ -709,6 +709,11 @@ static void set_char_value(Token *t, Units *u, Type *basety, char *prefix) {
       for (int i = 0; i < u->n; i++)
         v = (v << 8) | (u->v[i] & 0xFF);
       t->val = (int32_t)v;
+      if (u->n > 4) {
+        lit_bad = true;
+        if (lit_tok)
+          warn_tok(lit_tok, "character constant is too long");
+      }
     }
     t->ty = ty_int;
     return;

@@ -1887,6 +1887,16 @@ static void do_pragma(Token *hash, Token *line, Token **cur) {
     }
     return;
   }
+  if (equal(t, "STDC")) {
+    t = t->next;
+    if (equal(t, "FENV_ACCESS") && t->next->kind != TK_EOF)
+      emit_text(hash, equal(t->next, "ON") ? "__andoc_pragma_fenv ( ON )"
+                                           : "__andoc_pragma_fenv ( OFF )", cur);
+    else if (equal(t, "FENV_ROUND") && !equal(t->next, "FE_DYNAMIC") &&
+             !equal(t->next, "FE_TONEAREST"))
+      error_tok(t, "#pragma STDC FENV_ROUND supports only FE_DYNAMIC and FE_TONEAREST");
+    return;    // FP_CONTRACT, CX_LIMITED_RANGE: nothing is contracted, no complex types
+  }
   if (equal(t, "message")) {
     Token *after;
     char *msg = string_list_arg(t->next, &after);
@@ -1921,7 +1931,7 @@ static void do_pragma(Token *hash, Token *line, Token **cur) {
     }
     return;
   }
-  // system_header, dependency, STDC, ... : nothing to do.
+  // system_header, dependency, ... : nothing to do.
 }
 
 // Reads the operand of #include / #include_next / #import and includes it.
@@ -1950,7 +1960,7 @@ static Token *do_include(Token *hash, Token *line, Token *rest, bool next, bool 
 StringArray embed_paths;   // --embed-dir
 
 typedef struct {
-  char *path;                       // NULL: not found
+  char *name, *path;                // path is NULL when not found
   char *unknown;                    // first parameter that is not supported
   int64_t limit, offset;            // limit is -1 when not given
   Token *prefix, *suffix, *if_empty;  // EOF-terminated, or NULL when not given
@@ -2032,6 +2042,7 @@ static void parse_embed(Token *line, Token *dir, Embed *e) {
   bool quote;
   char *name;
   Token *t = parse_header_name(line, &quote, &name);
+  e->name = name;
   e->path = find_embed(name, quote, dir);
   bool has_offset = false;
   while (t->kind != TK_EOF) {
@@ -2221,7 +2232,7 @@ static Token *do_embed(Token *hash, Token *line, Token *rest) {
   size_t n = 0;
   char *data = NULL;
   if (!e.path || !(data = read_embed(&e, &n)))
-    error_tok(hash, "#embed: file not found");
+    error_tok(hash, "%s: No such file or directory", e.name);
   char *key = real_key(e.path);
   if (!hashmap_get(&seen_files, key)) {
     hashmap_put(&seen_files, key, (void *)1);
