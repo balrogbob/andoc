@@ -816,10 +816,12 @@ IrFunc *ir_clone(IrFunc *src) {
     }
   }
   f->vregs = calloc(src->nvregs ? src->nvregs : 1, sizeof(IrVreg));
-  memcpy(f->vregs, src->vregs, sizeof(IrVreg) * src->nvregs);
+  if (src->nvregs)
+    memcpy(f->vregs, src->vregs, sizeof(IrVreg) * src->nvregs);
   f->cap_vregs = src->nvregs;
   f->slots = calloc(src->nslots ? src->nslots : 1, sizeof(IrSlot));
-  memcpy(f->slots, src->slots, sizeof(IrSlot) * src->nslots);
+  if (src->nslots)
+    memcpy(f->slots, src->slots, sizeof(IrSlot) * src->nslots);
   f->cap_slots = src->nslots;
   if (src->nparams) {
     f->param_types = calloc(src->nparams, sizeof(IrType));
