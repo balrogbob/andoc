@@ -1255,6 +1255,7 @@ static void destroy_rec(bx_window *w, int send_events) {
   w->destroyed = 1;
   snap_forget(w);
   __bx_selection_window_gone(w);
+  __bx_ext_window_gone(w);
   focus_window_gone(w);
   grabs_window_gone(w);
   if (__bx.pointer_win == w)

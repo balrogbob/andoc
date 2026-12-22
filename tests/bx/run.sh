@@ -142,6 +142,11 @@ EOF
     geo=$(DISPLAY=:$DB xwininfo -id "$N" 2>/dev/null | awk '/Width:/{w=$2}/Height:/{h=$2}END{print w "x" h}')
     W=$(DISPLAY=:$DA xwininfo -root -tree 2>/dev/null | awk -v g=" $geo+" 'index($0, g){print $1; exit}')
     if [ -n "$N" ] && [ -n "$W" ]; then
+      # the "Opened" message fades out with the clock, and its last frame stays
+      # until something repaints the window: make both repaint now
+      DISPLAY=:$DA xdotool windowfocus --sync "$W" key Home 2>/dev/null
+      DISPLAY=:$DB xdotool windowfocus --sync "$N" key Home 2>/dev/null
+      sleep 1
       DISPLAY=:$DB import -window "$N" "$OUT/mdpretty-native.png"
       DISPLAY=:$DA import -window "$W" "$OUT/mdpretty-bx.png"
       ae=$(compare -metric AE "$OUT/mdpretty-native.png" "$OUT/mdpretty-bx.png" "$OUT/mdpretty-diff.png" 2>&1)

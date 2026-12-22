@@ -36,8 +36,9 @@ imported, so programs without BX do not import `gdi32.dll`.
 | --- | --- |
 | `runtime/posix/bx_internal.h` | shared types: clients, resources, windows, GCs, hosts |
 | `bx_chan.c` | the in-process transport (a px_fdops fd kind) and the connect hook |
-| `bx_server.c` | the BX thread, connection setup, request dispatch, replies, errors, events, resource ids, extensions |
+| `bx_server.c` | the BX thread, connection setup, request dispatch, replies, errors, events, resource ids |
 | `bx_atom.c` | atoms, properties, selections, colormaps and colour names, fonts (cursor font), cursors |
+| `bx_ext.c` | the extension registry (name, opcode, event and error numbers, handler, clean-up hooks) and the small extensions: BIG-REQUESTS, XC-MISC, Generic Event |
 | `bx_window.c` | the window tree, mapping and configuration, exposures, input events, grabs, focus |
 | `bx_draw.c` | GCs, pixmaps and all rendering (lines, arcs, polygons, images, CopyArea/CopyPlane) |
 | `bx_host.c` | the Win32 side: host windows, backing stores, the keyboard map, input messages, the clipboard bridge |

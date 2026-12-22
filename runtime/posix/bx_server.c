@@ -145,6 +145,10 @@ static void free_res(bx_res *r) {
     __bx_remove(r->id);
     free(r);
     break;
+  default:
+    if (r->type >= BX_RES_EXT)
+      __bx_xres_free((bx_xres *)r);
+    break;
   }
 }
 
@@ -166,8 +170,7 @@ void __bx_free_client_resources(bx_client *c) {
         if (p)
           continue;
       }
-      free_res(e);
-      i = (size_t)-1;   /* the table changed: rescan */
+      free_res(e);   /* leaves tombstones only: the table does not move */
     }
   }
 }
@@ -255,9 +258,9 @@ static void swap4(unsigned char *p) {
 
 void __bx_swap_event(unsigned char *ev) {
   int type = ev[0] & 0x7f;
-  if (type == BX_KeymapNotify || type >= 35 || !ev_layout[type])
+  const char *l = type >= 35 ? __bx_ext_event_layout(type) : ev_layout[type];
+  if (type == BX_KeymapNotify || !l)
     return;
-  const char *l = ev_layout[type];
   int off = 4;
   for (; *l && off < 32; l++) {
     int w = *l - '0';
@@ -312,6 +315,7 @@ void __bx_kill_client(bx_client *c) {
   if (was_running) {
     __bx_selection_client_gone(c);
     __bx_window_client_gone(c);
+    __bx_ext_client_gone(c);
     if (c->closedown == 0)
       __bx_free_client_resources(c);
   }

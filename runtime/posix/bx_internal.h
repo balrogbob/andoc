@@ -17,6 +17,8 @@
  *   bx_draw.c    GCs, pixmaps, clipping and all drawing, images
  *   bx_host.c    the Win32 side: top-level windows, painting, input,
  *                keyboard mapping, cursors, the clipboard bridge
+ *   bx_ext.c     the extension registry and the smallest extensions; the
+ *                others have a file each (bx_shm.c, bx_render.c, ...)
  *
  * Everything below the transport runs on the BX thread only, so the server
  * needs no locks; the transport is the only shared state. */
@@ -115,7 +117,12 @@ extern HANDLE __bx_wake;
 
 /* ---- resources ---- */
 
-enum { BX_RES_WINDOW = 1, BX_RES_PIXMAP, BX_RES_GC, BX_RES_FONT, BX_RES_CURSOR, BX_RES_COLORMAP };
+enum {
+  BX_RES_WINDOW = 1, BX_RES_PIXMAP, BX_RES_GC, BX_RES_FONT, BX_RES_CURSOR, BX_RES_COLORMAP,
+  /* the extensions' resources: each starts with a bx_xres */
+  BX_RES_EXT = 32, BX_RES_SHMSEG = BX_RES_EXT, BX_RES_PICTURE, BX_RES_GLYPHSET, BX_RES_REGION,
+  BX_RES_DAMAGE, BX_RES_COUNTER, BX_RES_ALARM, BX_RES_FENCE
+};
 
 typedef struct bx_client bx_client;
 
@@ -420,9 +427,31 @@ int __bx_CreateGlyphCursor(bx_req *r, uint32_t *bad);
 int __bx_FreeCursor(bx_req *r, uint32_t *bad);
 int __bx_RecolorCursor(bx_req *r, uint32_t *bad);
 int __bx_QueryBestSize(bx_req *r, uint32_t *bad);
+
+/* ---- extensions (bx_ext.c) ---- */
+typedef struct bx_ext {
+  const char *name;
+  uint8_t major;                      /* 128-255 */
+  uint8_t first_event, nevents;       /* 64-127, 0 = no events */
+  uint8_t first_error;                /* 128-255, 0 = no errors */
+  bx_handler dispatch;                /* every request; r->data is the minor opcode */
+  void (*client_gone)(bx_client *c);  /* before its resources are freed */
+  void (*window_gone)(bx_window *w);
+  const char *const *ev_layout;       /* per event: field widths, as ev_layout in bx_server.c */
+} bx_ext;
+/* the common start of the extensions' resources (type >= BX_RES_EXT) */
+typedef struct bx_xres {
+  bx_res r;
+  void (*destroy)(struct bx_xres *x);   /* the id is already gone from the table */
+} bx_xres;
+int __bx_xres_add(bx_client *c, bx_xres *x, uint32_t id, int type, void (*destroy)(bx_xres *));   /* 0 or -1 */
+void __bx_xres_free(bx_xres *x);       /* removes the id and calls destroy */
 int __bx_QueryExtension(bx_req *r, uint32_t *bad);
 int __bx_ListExtensions(bx_req *r, uint32_t *bad);
 int __bx_Extension(bx_req *r, uint32_t *bad);   /* major opcodes >= 128 */
+const char *__bx_ext_event_layout(int type);    /* NULL if no extension has this event */
+void __bx_ext_client_gone(bx_client *c);
+void __bx_ext_window_gone(bx_window *w);
 
 /* ---- regions (bx_window.c): lists of rectangles; canonical form is the
  * y-x banded one (bands top to bottom, rectangles left to right, maximal
