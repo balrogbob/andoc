@@ -11,6 +11,7 @@
 extern const char *andoc_builtin_names[];
 Type *usual_arith_type(Type *a, Type *b);   // type.c
 Type *promoted_type(Type *ty);              // type.c
+Type *value_type(Node *n);                  // type.c
 Type *decay_type(Type *ty);                 // type.c
 
 //
@@ -302,10 +303,19 @@ static bool is_typedef_name(Token *tok) {
 
 static bool cx_limited_range;   // #pragma STDC CX_LIMITED_RANGE ON is in effect
 
+// Counts of the nodes made so far that call something or access memory in an
+// order that can be observed, and of those that store: operand_order() compares
+// them to learn what an operand contains without walking it.
+static unsigned long nodes_calling, nodes_storing;
+
 static Node *new_node(NodeKind kind, Token *tok) {
   Node *n = xcalloc(1, sizeof(Node));
   n->kind = kind;
   n->tok = tok;
+  if (kind == ND_FUNCALL || (kind >= ND_CAS && kind <= ND_VA_ARG) || kind == ND_ASM)
+    nodes_calling++;
+  else if (kind == ND_ASSIGN)
+    nodes_storing++;
   return n;
 }
 
@@ -4915,7 +4925,7 @@ static Node *incdec(Node *lhs, bool inc, bool is_post, Token *tok) {
   if (!is_post)
     return new_comma(pre, assign_to(lv, nv, tok), tok);
 
-  Obj *old = new_lvar("", lhs->ty, tok);
+  Obj *old = new_lvar("", value_type(lhs), tok);
   Node *save = assign_to(var_ref(old, tok), dup_node(lv), tok);
   Node *result = new_comma(save, new_comma(store, var_ref(old, tok), tok), tok);
   return new_comma(pre, result, tok);
@@ -4931,7 +4941,24 @@ static Node *expr(Token **rest, Token *tok) {
   return node;
 }
 
+// What an operand contains: see operand_order().
+typedef struct {
+  unsigned long calling, storing;
+} Effects;
+
+static Effects effects_now(void) {
+  return (Effects){nodes_calling, nodes_storing};
+}
+
+static Node *into_temp(Node **e, Token *tok) {
+  Obj *tmp = new_lvar("", unqualified(decay_type(value_type(*e))), tok);
+  Node *save = assign_to(var_ref(tmp, tok), *e, tok);
+  *e = var_ref(tmp, tok);
+  return save;
+}
+
 static Node *assign(Token **rest, Token *tok) {
+  Effects start = effects_now();
   Node *node = conditional(&tok, tok);
   if (equal(tok, "=")) {
     Token *op = tok;
@@ -4942,9 +4969,15 @@ static Node *assign(Token **rest, Token *tok) {
   for (int i = 0; ops[i]; i++) {
     if (equal(tok, ops[i])) {
       Token *op = tok;
+      Effects mid = effects_now();
       Node *rhs = assign(&tok, tok->next);
       *rest = tok;
-      return compound_assign(compound_op(op), node, rhs, op);
+      // GCC and Clang evaluate the right side first here.
+      bool lcalls = mid.calling != start.calling, rcalls = nodes_calling != mid.calling;
+      bool ordered = rcalls || (lcalls && nodes_storing != mid.storing);
+      add_type(rhs);
+      Node *first = ordered && cur_fn && is_numeric(rhs->ty) ? into_temp(&rhs, op) : NULL;
+      return new_comma(first, compound_assign(compound_op(op), node, rhs, op), op);
     }
   }
   *rest = tok;
@@ -5009,44 +5042,84 @@ static Node *logor_expr(Token **rest, Token *tok) {
   return node;
 }
 
+// The order in which the operands of a binary operator are evaluated is left
+// open by C, and the back ends differ. Programs rely on what GCC does, though:
+// `next() << 32 | next()` calls left to right, and `x + f()` reads x after the
+// call. So when the left operand calls something, or stores and the right one
+// calls, the left one goes into a temporary first; when only the right one
+// calls, that one does.
+//
+// start and mid are the counts before and after parsing lhs. Returns the node
+// that evaluates one operand, which becomes its value, or NULL if the order
+// does not matter.
+static Node *operand_order(Node **lhs, Node **rhs, Effects start, Effects mid, Token *tok) {
+  bool lcalls = mid.calling != start.calling, lstores = mid.storing != start.storing;
+  bool rcalls = nodes_calling != mid.calling;
+  Node **first = lcalls || (lstores && rcalls) ? lhs : rcalls ? rhs : NULL;
+  if (!first || !cur_fn || (first == lhs ? *rhs : *lhs)->kind == ND_NUM)
+    return NULL;
+  add_type(*first);
+  if (!is_numeric((*first)->ty) && decay_type((*first)->ty)->kind != TY_PTR)
+    return NULL;
+  return into_temp(first, tok);
+}
+
 static Node *bitor_expr(Token **rest, Token *tok) {
+  Effects start = effects_now();
   Node *node = bitxor_expr(&tok, tok);
   while (equal(tok, "|")) {
     Token *t = tok;
-    node = new_binary(ND_BITOR, node, bitxor_expr(&tok, tok->next), t);
+    Effects mid = effects_now();
+    Node *rhs = bitxor_expr(&tok, tok->next);
+    Node *first = operand_order(&node, &rhs, start, mid, t);
+    node = new_comma(first, new_binary(ND_BITOR, node, rhs, t), t);
   }
   *rest = tok;
   return node;
 }
 
 static Node *bitxor_expr(Token **rest, Token *tok) {
+  Effects start = effects_now();
   Node *node = bitand_expr(&tok, tok);
   while (equal(tok, "^")) {
     Token *t = tok;
-    node = new_binary(ND_BITXOR, node, bitand_expr(&tok, tok->next), t);
+    Effects mid = effects_now();
+    Node *rhs = bitand_expr(&tok, tok->next);
+    Node *first = operand_order(&node, &rhs, start, mid, t);
+    node = new_comma(first, new_binary(ND_BITXOR, node, rhs, t), t);
   }
   *rest = tok;
   return node;
 }
 
 static Node *bitand_expr(Token **rest, Token *tok) {
+  Effects start = effects_now();
   Node *node = equality(&tok, tok);
   while (equal(tok, "&")) {
     Token *t = tok;
-    node = new_binary(ND_BITAND, node, equality(&tok, tok->next), t);
+    Effects mid = effects_now();
+    Node *rhs = equality(&tok, tok->next);
+    Node *first = operand_order(&node, &rhs, start, mid, t);
+    node = new_comma(first, new_binary(ND_BITAND, node, rhs, t), t);
   }
   *rest = tok;
   return node;
 }
 
 static Node *equality(Token **rest, Token *tok) {
+  Effects start = effects_now();
   Node *node = relational(&tok, tok);
   for (;;) {
     Token *t = tok;
+    Effects mid = effects_now();
     if (equal(tok, "==")) {
-      node = new_binary(ND_EQ, node, relational(&tok, tok->next), t);
+      Node *rhs = relational(&tok, tok->next);
+      Node *first = operand_order(&node, &rhs, start, mid, t);
+      node = new_comma(first, new_binary(ND_EQ, node, rhs, t), t);
     } else if (equal(tok, "!=")) {
-      node = new_binary(ND_NE, node, relational(&tok, tok->next), t);
+      Node *rhs = relational(&tok, tok->next);
+      Node *first = operand_order(&node, &rhs, start, mid, t);
+      node = new_comma(first, new_binary(ND_NE, node, rhs, t), t);
     } else {
       *rest = tok;
       return node;
@@ -5055,19 +5128,27 @@ static Node *equality(Token **rest, Token *tok) {
 }
 
 static Node *relational(Token **rest, Token *tok) {
+  Effects start = effects_now();
   Node *node = shift_expr(&tok, tok);
   for (;;) {
     Token *t = tok;
+    Effects mid = effects_now();
     if (equal(tok, "<")) {
-      node = new_binary(ND_LT, node, shift_expr(&tok, tok->next), t);
+      Node *rhs = shift_expr(&tok, tok->next);
+      Node *first = operand_order(&node, &rhs, start, mid, t);
+      node = new_comma(first, new_binary(ND_LT, node, rhs, t), t);
     } else if (equal(tok, "<=")) {
-      node = new_binary(ND_LE, node, shift_expr(&tok, tok->next), t);
+      Node *rhs = shift_expr(&tok, tok->next);
+      Node *first = operand_order(&node, &rhs, start, mid, t);
+      node = new_comma(first, new_binary(ND_LE, node, rhs, t), t);
     } else if (equal(tok, ">")) {
       Node *rhs = shift_expr(&tok, tok->next);
-      node = new_binary(ND_LT, rhs, node, t);
+      Node *first = operand_order(&node, &rhs, start, mid, t);
+      node = new_comma(first, new_binary(ND_LT, rhs, node, t), t);
     } else if (equal(tok, ">=")) {
       Node *rhs = shift_expr(&tok, tok->next);
-      node = new_binary(ND_LE, rhs, node, t);
+      Node *first = operand_order(&node, &rhs, start, mid, t);
+      node = new_comma(first, new_binary(ND_LE, rhs, node, t), t);
     } else {
       *rest = tok;
       return node;
@@ -5076,13 +5157,19 @@ static Node *relational(Token **rest, Token *tok) {
 }
 
 static Node *shift_expr(Token **rest, Token *tok) {
+  Effects start = effects_now();
   Node *node = add_expr(&tok, tok);
   for (;;) {
     Token *t = tok;
+    Effects mid = effects_now();
     if (equal(tok, "<<")) {
-      node = new_binary(ND_SHL, node, add_expr(&tok, tok->next), t);
+      Node *rhs = add_expr(&tok, tok->next);
+      Node *first = operand_order(&node, &rhs, start, mid, t);
+      node = new_comma(first, new_binary(ND_SHL, node, rhs, t), t);
     } else if (equal(tok, ">>")) {
-      node = new_binary(ND_SHR, node, add_expr(&tok, tok->next), t);
+      Node *rhs = add_expr(&tok, tok->next);
+      Node *first = operand_order(&node, &rhs, start, mid, t);
+      node = new_comma(first, new_binary(ND_SHR, node, rhs, t), t);
     } else {
       *rest = tok;
       return node;
@@ -5091,13 +5178,19 @@ static Node *shift_expr(Token **rest, Token *tok) {
 }
 
 static Node *add_expr(Token **rest, Token *tok) {
+  Effects start = effects_now();
   Node *node = mul_expr(&tok, tok);
   for (;;) {
     Token *t = tok;
+    Effects mid = effects_now();
     if (equal(tok, "+")) {
-      node = new_binary(ND_ADD, node, mul_expr(&tok, tok->next), t);
+      Node *rhs = mul_expr(&tok, tok->next);
+      Node *first = operand_order(&node, &rhs, start, mid, t);
+      node = new_comma(first, new_binary(ND_ADD, node, rhs, t), t);
     } else if (equal(tok, "-")) {
-      node = new_binary(ND_SUB, node, mul_expr(&tok, tok->next), t);
+      Node *rhs = mul_expr(&tok, tok->next);
+      Node *first = operand_order(&node, &rhs, start, mid, t);
+      node = new_comma(first, new_binary(ND_SUB, node, rhs, t), t);
     } else {
       *rest = tok;
       return node;
@@ -5106,15 +5199,23 @@ static Node *add_expr(Token **rest, Token *tok) {
 }
 
 static Node *mul_expr(Token **rest, Token *tok) {
+  Effects start = effects_now();
   Node *node = cast_expr(&tok, tok);
   for (;;) {
     Token *t = tok;
+    Effects mid = effects_now();
     if (equal(tok, "*")) {
-      node = new_binary(ND_MUL, node, cast_expr(&tok, tok->next), t);
+      Node *rhs = cast_expr(&tok, tok->next);
+      Node *first = operand_order(&node, &rhs, start, mid, t);
+      node = new_comma(first, new_binary(ND_MUL, node, rhs, t), t);
     } else if (equal(tok, "/")) {
-      node = new_binary(ND_DIV, node, cast_expr(&tok, tok->next), t);
+      Node *rhs = cast_expr(&tok, tok->next);
+      Node *first = operand_order(&node, &rhs, start, mid, t);
+      node = new_comma(first, new_binary(ND_DIV, node, rhs, t), t);
     } else if (equal(tok, "%")) {
-      node = new_binary(ND_MOD, node, cast_expr(&tok, tok->next), t);
+      Node *rhs = cast_expr(&tok, tok->next);
+      Node *first = operand_order(&node, &rhs, start, mid, t);
+      node = new_comma(first, new_binary(ND_MOD, node, rhs, t), t);
     } else {
       *rest = tok;
       return node;
@@ -5155,7 +5256,10 @@ static Node *cast_expr(Token **rest, Token *tok) {
       return new_comma(pre, cast_to_type(rest, tok, ty, start), start);
     return cast_to_type(rest, tok, ty, start);
   }
-  return unary(rest, tok);
+  Node *n = unary(rest, tok);
+  if (n->ty && n->ty->is_volatile)
+    nodes_calling++;     // the order of volatile accesses is observable
+  return n;
 }
 
 // The operand and conversion of a cast to ty (the type name is already parsed).
@@ -5209,7 +5313,7 @@ static Node *unary(Token **rest, Token *tok) {
     add_type(e);
     if (!is_numeric(e->ty))
       error_tok(tok, "'%s' operand of unary +", type_str(e->ty));
-    return new_cast(e, promoted_type(e->ty));
+    return new_cast(e, promoted_type(value_type(e)));
   }
   if (equal(tok, "-"))
     return new_unary_node(ND_NEG, cast_expr(rest, tok->next), tok);
@@ -5405,8 +5509,8 @@ static Node *funcall(Token **rest, Token *tok, Node *fn) {
       param = param->next;
     } else if (arg->ty->kind == TY_FLOAT) {
       arg = new_cast(arg, ty_double);
-    } else if (is_integer(arg->ty) && !is_bitint(arg->ty) && arg->ty->size < 4) {
-      arg = new_cast(arg, ty_int);
+    } else if (is_integer(arg->ty) && !is_bitint(arg->ty)) {
+      arg = new_cast(arg, promoted_type(value_type(arg)));
     }
     cur = cur->next = arg;
   }
@@ -7445,7 +7549,7 @@ static Node *stmt(Token **rest, Token *tok) {
     add_type(n->cond);
     if (!is_integer(n->cond->ty))
       error_tok(n->tok, "switch quantity is not an integer");
-    n->cond = new_cast(n->cond, promoted_type(n->cond->ty));
+    n->cond = new_cast(n->cond, promoted_type(value_type(n->cond)));
     n->brk_label = new_label();
     char *sb = cur_brk_label;
     Node *sbn = cur_brk_node, *ssw = cur_switch;

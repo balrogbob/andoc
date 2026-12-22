@@ -262,6 +262,14 @@ function is always live). Backends skip functions with `!is_live`.
   allocate a local temporary of that type and point `ret_buffer` at it.
 * Struct assignment, struct arguments and struct returns are ordinary
   nodes; the backend lowers them.
+* Order of evaluation: C leaves the order of the operands of a binary
+  operator open and the back ends differ, but programs rely on what GCC
+  does. `operand_order` puts a left operand that calls something (or reads a
+  volatile object, or stores before a call on the right) into a temporary
+  first; when only the right operand calls something, that one goes first. In
+  a compound assignment the right side comes first.
+* `value_type` gives a bit-field the type it has in arithmetic: `int` when
+  an int holds all its values, whatever the declared type is.
 
 ## Tests
 
