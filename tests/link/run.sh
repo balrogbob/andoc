@@ -114,8 +114,16 @@ readelf -SW "$W/libtest.so" > "$W/sections.txt"
 if grep -qE '\.symtab +SYMTAB' "$W/sections.txt" && grep -qE '\.strtab +STRTAB' "$W/sections.txt" &&
    ! grep -q 'symtab_b' "$W/sections.txt"; then echo "PASS item4 .symtab/.strtab names"; else echo "FAIL item4 section names"; fail=1; fi
 
-# item 5: out-of-range aarch64 conditional branch is an error, not a wrong offset
-aarch64-linux-gnu-as far_branch.s -o "$W/a64/far.o"
+# item 5: a conditional branch to a symbol that another object may define goes
+# through the PLT, which is near; one straight to a far target is an error, not
+# a wrong offset
+aarch64-linux-gnu-as far_branch.s -o "$W/a64/far_plt.o"
+$LD -shared -soname libfar.so -o "$W/a64/libfar.so" "$W/a64/far_plt.o"
+aarch64-linux-gnu-gcc -c -fPIE far_main.c -o "$W/a64/far_main.o"
+$LD $A64PIE -o "$W/a64/farexe" "$ACRT/Scrt1.o" "$ACRT/crti.o" "$W/a64/far_main.o" "$ACRT/crtn.o" \
+  -L"$ACRT" -lc -L"$W/a64" -lfar
+check "$(LD_LIBRARY_PATH="$W/a64" $Q "$W/a64/farexe")" "2 1 2" "item5 conditional branches through the PLT"
+aarch64-linux-gnu-as --defsym HIDDEN=1 far_branch.s -o "$W/a64/far.o"
 r=0; $LD -shared -o "$W/a64/far.so" "$W/a64/far.o" 2>"$W/a64/far.err" || r=$?
 if [ $r -ne 0 ] && grep -q 'out of range' "$W/a64/far.err"; then echo "PASS item5 far conditional branch reported"; else echo "FAIL item5 far branch: $(cat "$W/a64/far.err")"; fail=1; fi
 
