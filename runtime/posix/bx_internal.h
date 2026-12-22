@@ -381,6 +381,7 @@ void __bx_props_free(bx_window *w);
 int __bx_prop_set(bx_window *w, uint32_t name, uint32_t type, int format, const void *data, uint32_t nitems,
                   int notify);
 void __bx_prop_delete(bx_window *w, uint32_t name);
+void __bx_selection_own(uint32_t atom, uint32_t win);
 void __bx_selection_window_gone(bx_window *w);
 void __bx_selection_client_gone(bx_client *c);
 void __bx_selection_lost(uint32_t atom);   /* the clipboard bridge lost it to Windows */
@@ -569,6 +570,7 @@ typedef struct bx_wm {
   uint8_t managed;           /* mapped and not override-redirect */
   uint8_t undecorated, no_resize, no_min, no_max, no_close;
   uint8_t borderless, was_borderless;   /* the client area is the whole HWND */
+  uint8_t was_argb;
   uint8_t argb;              /* shown with per-pixel alpha (UpdateLayeredWindow) */
   uint8_t owned;             /* has an owner window: no taskbar button */
   uint8_t input, iconic, urgent, noactivate;

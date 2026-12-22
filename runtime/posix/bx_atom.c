@@ -672,6 +672,16 @@ void __bx_selection_lost(uint32_t atom) {
   }
 }
 
+/* a selection BX's own window holds (it converts to nothing) */
+void __bx_selection_own(uint32_t atom, uint32_t win) {
+  sel *s = sel_find(atom, 1);
+  if (s) {
+    s->client = NULL;
+    s->window = win;
+    s->time = __bx_time();
+  }
+}
+
 void __bx_selection_window_gone(bx_window *w) {
   for (sel *s = sels; s; s = s->next)
     if (s->window == w->d.r.id) {

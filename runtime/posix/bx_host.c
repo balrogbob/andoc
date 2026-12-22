@@ -477,6 +477,11 @@ void __bx_host_present(bx_host *h) {
   if (!h->hwnd || !h->px)
     return;
   int w = h->pw, hh = h->ph;
+  RECT now;
+  /* UpdateLayeredWindow also sets the size: not to one that is out of date */
+  if (h->shown && (IsIconic(h->hwnd) || !GetWindowRect(h->hwnd, &now) || now.right - now.left != w ||
+                   now.bottom - now.top != hh))
+    return;
   if (!h->pdc)
     h->pdc = CreateCompatibleDC(NULL);
   if (!h->pdc)

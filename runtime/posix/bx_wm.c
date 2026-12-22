@@ -61,6 +61,7 @@ HANDLE GetSystemMenu(HWND h, BOOL revert);
 BOOL EnableMenuItem(HANDLE menu, UINT id, UINT flags);
 BOOL SetLayeredWindowAttributes(HWND h, COLORREF key, BYTE alpha, DWORD flags);
 BOOL ReleaseCapture(void);
+HRGN CreateRectRgn(int x1, int y1, int x2, int y2);
 
 /* ---- atoms ---- */
 
@@ -231,6 +232,9 @@ void __bx_wm_init(void) {
     __bx_prop_set(w, A(NET_WM_NAME), A(UTF8_STRING), 8, "BX", 2, 0);
     set32(__bx.root, A(NET_SUPPORTING_WM_CHECK), BX_ATOM_WINDOW, &id, 1);
   }
+  /* the screen is composited: toolkits look for this before they use the
+   * depth-32 visual */
+  __bx_selection_own(__bx_atom("_NET_WM_CM_S0", 13, 0), CHECK_WIN_ID);
   set32(__bx.root, A(NET_SUPPORTED), BX_ATOM_ATOM, atoms, A_MOTIF_HINTS);
   uint32_t v[2] = {1, 0};
   set32(__bx.root, A(NET_NUMBER_OF_DESKTOPS), BX_ATOM_CARDINAL, v, 1);
@@ -447,6 +451,32 @@ void __bx_wm_adjust(bx_host *h, RECT *r, DWORD style, DWORD ex) {
     AdjustWindowRectEx(r, style, FALSE, ex);
 }
 
+/* A framed depth-32 window: the compositor honours the alpha GDI copies into
+ * a window that has "blur behind" with an empty blur region. dwmapi is looked
+ * up at run time to keep it out of every program's imports. */
+static void see_through(bx_host *h) {
+  struct {
+    DWORD flags;
+    BOOL enable;
+    HRGN region;
+    BOOL maximized;
+  } bb = {1 | 2, TRUE, NULL, FALSE};
+  static long (*enable)(HWND, const void *);
+  static int looked;
+  if (!looked) {
+    looked = 1;
+    HMODULE m = LoadLibraryA("dwmapi.dll");
+    if (m)
+      enable = (long (*)(HWND, const void *))GetProcAddress(m, "DwmEnableBlurBehindWindow");
+  }
+  if (!enable)
+    return;
+  bb.region = CreateRectRgn(0, 0, -1, -1);
+  enable(h->hwnd, &bb);
+  if (bb.region)
+    DeleteObject(bb.region);
+}
+
 static void set_opacity(bx_host *h) {
   if (!h->hwnd)
     return;
@@ -469,6 +499,13 @@ static void restyle(bx_window *w) {
   DWORD exmask = WS_EX_TOOLWINDOW | WS_EX_APPWINDOW | WS_EX_LAYERED_ | WS_EX_NOACTIVATE_;
   DWORD nex = (ce & ~exmask) | (ex & exmask);   /* TOPMOST is changed with SetWindowPos only */
   int layered = (nex ^ ce) & WS_EX_LAYERED_ ? 1 : 0;
+  if (h->wm.argb != h->wm.was_argb && (nex & ce & WS_EX_LAYERED_)) {
+    /* between constant and per-pixel alpha only through no layering */
+    SetWindowLongPtrW(h->hwnd, GWL_EXSTYLE, (LONG_PTR)(int)(ce & ~WS_EX_LAYERED_));
+    SetWindowLongPtrW(h->hwnd, GWL_EXSTYLE, (LONG_PTR)(int)ce);
+  }
+  int solid = h->wm.was_argb && !h->wm.argb;
+  h->wm.was_argb = h->wm.argb;
   if (style != cs || nex != ce || h->wm.was_borderless != h->wm.borderless) {
     h->wm.was_borderless = h->wm.borderless;
     SetWindowLongPtrW(h->hwnd, GWL_STYLE, (LONG_PTR)(int)style);
@@ -490,6 +527,10 @@ static void restyle(bx_window *w) {
   }
   if (layered || (nex & WS_EX_LAYERED_))
     set_opacity(h);
+  if (solid) {
+    see_through(h);
+    InvalidateRect(h->hwnd, NULL, FALSE);
+  }
   HANDLE menu = GetSystemMenu(h->hwnd, FALSE);
   if (menu)
     EnableMenuItem(menu, SC_CLOSE, h->wm.no_close ? 1 : 0);   /* MF_GRAYED */
@@ -650,10 +691,21 @@ static void apply_state(bx_window *w, uint32_t want) {
     m->applying--;
   }
   if (diff & (ST_ABOVE | ST_BELOW)) {
-    HWND after = want & ST_ABOVE ? HWND_TOPMOST : want & ST_BELOW ? HWND_BOTTOM : HWND_NOTOPMOST;
-    if (!(want & ST_ABOVE) && (old & ST_ABOVE))
-      SetWindowPos(h->hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-    SetWindowPos(h->hwnd, after, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    UINT fl = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+    if (want & ST_ABOVE) {
+      SetWindowPos(h->hwnd, HWND_TOPMOST, 0, 0, 0, 0, fl);
+    } else {
+      SetWindowPos(h->hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, fl);
+      if ((DWORD)GetWindowLongPtrW(h->hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) {
+        /* Wine keeps an owned window topmost that is right above its owner */
+        LONG_PTR o = GetWindowLongPtrW(h->hwnd, GWLP_HWNDPARENT_);
+        SetWindowLongPtrW(h->hwnd, GWLP_HWNDPARENT_, 0);
+        SetWindowPos(h->hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, fl);
+        SetWindowLongPtrW(h->hwnd, GWLP_HWNDPARENT_, o);
+      }
+      if (want & ST_BELOW)
+        SetWindowPos(h->hwnd, HWND_BOTTOM, 0, 0, 0, 0, fl);
+    }
   }
   if (diff & ST_SKIP_TASKBAR) {
     /* the taskbar looks at the owner when the window is shown */
@@ -787,8 +839,11 @@ void __bx_wm_mapped(bx_window *w) {
   bx_host *h = w->host;
   bx_wm *m = &h->wm;
   m->was_borderless = m->borderless;
+  m->was_argb = m->argb;
   if (h->wm.argb || h->wm.opacity < 255)
     set_opacity(h);
+  if (w->d.depth == 32 && !h->wm.argb)
+    see_through(h);
   if (!m->managed)
     return;
   if (IsIconic(h->hwnd))

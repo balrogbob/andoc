@@ -485,6 +485,120 @@ static void t_moveresize(xc *c) {
   settle(c);
 }
 
+static uint32_t visual32(xc *c) {
+  unsigned char *p = c->setup, *d = p + 40 + ((x16(c, p + 24) + 3u) & ~3u) + 8 * p[29];
+  int nd = d[39];
+  d += 40;
+  for (int i = 0; i < nd; i++, d += 8 + 24 * x16(c, d + 2))
+    if (d[0] == 32 && x16(c, d + 2))
+      return x32(c, d + 8);
+  return 0;
+}
+static void fill(xc *c, uint32_t w, uint32_t px, int x, int y, int ww, int h) {
+  uint32_t gc = xc_id(c);
+  xc_create_gc(c, gc, w, 4, &px);
+  rq_begin(c, 70, 0);
+  rq32(c, w);
+  rq32(c, gc);
+  rq16(c, (uint32_t)x);
+  rq16(c, (uint32_t)y);
+  rq16(c, (uint32_t)ww);
+  rq16(c, (uint32_t)h);
+  rq_send(c);
+  xc_simple(c, 60, gc);
+}
+static win argbwin(xc *c, const char *title, int x, int y, int w, int h, int override) {
+  win k = {xc_id(c), NULL, title};
+  uint32_t vis = visual32(c), cm = xc_id(c);
+  rq_begin(c, 78, 0);
+  rq32(c, cm);
+  rq32(c, c->root);
+  rq32(c, vis);
+  rq_send(c);
+  rq_begin(c, 1, 32);
+  rq32(c, k.id);
+  rq32(c, c->root);
+  rq16(c, (uint32_t)x);
+  rq16(c, (uint32_t)y);
+  rq16(c, (uint32_t)w);
+  rq16(c, (uint32_t)h);
+  rq16(c, 0);
+  rq16(c, 1);
+  rq32(c, vis);
+  rq32(c, 0x2 | 0x8 | 0x200 | 0x800 | 0x2000);
+  rq32(c, 0);   /* background: transparent */
+  rq32(c, 0);
+  rq32(c, (uint32_t)override);
+  rq32(c, 0x20000 | 0x8000 | 0x4);
+  rq32(c, cm);
+  rq_send(c);
+  xc_change_property(c, 0, k.id, 39, 31, 8, title, (uint32_t)strlen(title));
+  return k;
+}
+
+static void t_argb(xc *c, int show) {
+  win under = newwin(c, "under", 100, 100, 400, 300, 0);
+  map(c, &under);
+  fill(c, under.id, 0x0000ff, 0, 0, 200, 300);
+  fill(c, under.id, 0xffffff, 200, 0, 200, 300);
+  win k = argbwin(c, "argb", 150, 150, 300, 200, 0);
+  uint32_t mw[5] = {2, 0, 0, 0, 0};
+  setp(c, k.id, "_MOTIF_WM_HINTS", "_MOTIF_WM_HINTS", mw, 5);
+  map(c, &k);
+  fill(c, k.id, 0x80800000, 0, 0, 300, 100);   /* half red, premultiplied; the rest stays clear */
+  fill(c, k.id, 0xff00ff00, 10, 10, 30, 30);
+  settle(c);
+  uint8_t al;
+  unsigned fl;
+  CHECK("argb.layered", k.h && (GetWindowLongPtrW(k.h, -20) & 0x80000) && !GetLayeredWindowAttributes(k.h, NULL, &al, &fl),
+        "ex style %llx", k.h ? GetWindowLongPtrW(k.h, -20) : 0);
+  uint32_t cm = 0;
+  unsigned char *r = xc_reply(c, xc_simple(c, 23, at(c, "_NET_WM_CM_S0")));
+  cm = r ? x32(c, r + 8) : 0;
+  free(r);
+  CHECK("argb.compositor", cm != 0, "_NET_WM_CM_S0 has no owner");
+  if (show) {
+    printf("shown\n");
+    for (int i = 0; i < 100; i++) {
+      xc_sync(c);
+      usleep(50000);
+    }
+  }
+  unsigned char ev[32];
+  xc_drop_events(c);
+  SetCursorPos(300, 300);   /* over the clear half */
+  mouse_event(1, 0, 0, 0, 0);
+  mouse_event(2, 0, 0, 0, 0);
+  mouse_event(4, 0, 0, 0, 0);
+  CHECK("argb.input", xc_event(c, 4, ev, 2000) && (int16_t)x16(c, ev + 24) == 150 && (int16_t)x16(c, ev + 26) == 150,
+        "no press where the window is clear");
+  rq_begin(c, 12, 0);
+  rq32(c, k.id);
+  rq16(c, 0xc);
+  rq16(c, 0);
+  rq32(c, 350);
+  rq32(c, 120);
+  rq_send(c);
+  settle(c);
+  RECT_ w;
+  GetWindowRect(k.h, &w);
+  CHECK("argb.resize", w.right - w.left == 350 && w.bottom - w.top == 120, "%dx%d", w.right - w.left, w.bottom - w.top);
+  /* an override-redirect one, and one with a frame */
+  win o = argbwin(c, "argbpop", 200, 200, 50, 40, 1);
+  map(c, &o);
+  CHECK("argb.popup", o.h && (GetWindowLongPtrW(o.h, -20) & 0x80000), "not layered");
+  mw[2] = 1;
+  setp(c, k.id, "_MOTIF_WM_HINTS", "_MOTIF_WM_HINTS", mw, 5);
+  settle(c);
+  int g[4];
+  geometry(c, k.id, g);
+  CHECK("argb.framed", !(GetWindowLongPtrW(k.h, -20) & 0x80000) && g[2] == 350 && g[3] == 120, "%dx%d", g[2], g[3]);
+  xc_simple(c, 4, o.id);
+  xc_simple(c, 4, k.id);
+  xc_simple(c, 4, under.id);
+  settle(c);
+}
+
 int main(int argc, char **argv) {
   setvbuf(stdout, NULL, _IOLBF, 0);
   has_wm = getenv("BX_TEST_WM") != NULL;
@@ -493,7 +607,12 @@ int main(int argc, char **argv) {
     printf("FAIL connect\n");
     return 1;
   }
+  if (argc > 2) {   /* wm.exe l show: holds the ARGB window for a look */
+    t_argb(c, 1);
+    return 0;
+  }
   t_root(c);
+  t_argb(c, 0);
   t_states(c);
   t_hints(c);
   t_protocols(c);
