@@ -44,6 +44,7 @@ typedef struct {
   Token *nodiscard_tok;
   Token *noreturn_tok;    // also _Noreturn
   Token *fallthrough_tok;
+  Token *function_tok;   // unsequenced or reproducible: for function types
   Token *inline_tok;
   int mode_size;      // 0: no mode() attribute
   int visibility;     // 0 none, 1 default, 2 hidden, 3 protected
@@ -420,10 +421,17 @@ static Obj *new_anon_gvar(Type *ty, Token *tok) {
   return o;
 }
 
+// bool, or an enumeration with that underlying type.
+static bool is_bool_type(Type *ty) {
+  return ty->kind == TY_BOOL || (ty->kind == TY_ENUM && ty->enum_base && ty->enum_base->kind == TY_BOOL);
+}
+
 Node *new_cast(Node *expr, Type *ty) {
   add_type(expr);
   if (expr->ty == ty)
     return expr;
+  if (ty->kind == TY_ENUM && is_bool_type(ty))   // enum E : bool converts as bool does
+    expr = new_cast(expr, ty_bool);
   Node *n = new_node(ND_CAST, expr->tok);
   n->lhs = expr;
   n->ty = ty;
@@ -656,7 +664,9 @@ static void apply_std_attr(Attr *attr, Token *name, Token *open) {
       error_tok(open, "attribute '%.*s' takes no arguments", name->len, name->loc);
     if (attr_is(name, "fallthrough")) {
       attr->fallthrough_tok = name;
-    } else if (!attr_is(name, "maybe_unused") && !attr_is(name, "unsequenced") && !attr_is(name, "reproducible")) {
+    } else if (attr_is(name, "unsequenced") || attr_is(name, "reproducible")) {
+      attr->function_tok = name;
+    } else if (!attr_is(name, "maybe_unused")) {
       attr->is_noreturn = true;
       attr->noreturn_tok = name;
     }
@@ -891,6 +901,13 @@ enum {
 // clears it on entry so nested declspec calls never see it.
 static bool auto_infer_ok;
 
+// A storage-class specifier, which can appear once.
+static void once(bool *flag, Token *tok) {
+  if (*flag)
+    error_tok(tok, "duplicate '%.*s'", tok->len, tok->loc);
+  *flag = true;
+}
+
 static Type *declspec(Token **rest, Token *tok, Attr *attr) {
   bool allow_auto_infer = auto_infer_ok;
   auto_infer_ok = false;
@@ -924,23 +941,23 @@ static Type *declspec(Token **rest, Token *tok, Attr *attr) {
       break;
     }
     if (equal(tok, "typedef")) {
-      attr->is_typedef = true;
+      once(&attr->is_typedef, tok);
     } else if (equal(tok, "static")) {
-      attr->is_static = true;
+      once(&attr->is_static, tok);
     } else if (equal(tok, "extern")) {
-      attr->is_extern = true;
+      once(&attr->is_extern, tok);
     } else if (equal(tok, "inline") || equal(tok, "__inline") || equal(tok, "__inline__")) {
       attr->is_inline = true;
       attr->inline_tok = tok;
     } else if (equal(tok, "_Thread_local") || equal(tok, "__thread") || equal(tok, "thread_local")) {
-      attr->is_tls = true;
+      once(&attr->is_tls, tok);
     } else if (equal(tok, "constexpr")) {
       // C23 constexpr: an object specifier, checked by check_constexpr_decl().
-      attr->is_constexpr = true;
+      once(&attr->is_constexpr, tok);
     } else if (equal(tok, "auto") || equal(tok, "__auto_type")) {
-      attr->is_auto = true;
+      once(&attr->is_auto, tok);
     } else if (equal(tok, "register")) {
-      attr->is_register = true;
+      once(&attr->is_register, tok);
     } else if (equal(tok, "restrict") || equal(tok, "__restrict") || equal(tok, "__restrict__")) {
       is_restrict = true;
       restrict_tok = tok;
@@ -1420,6 +1437,8 @@ static Type *struct_decl(Token **rest, Token *tok, bool is_union) {
           bits += (int64_t)base->size * 8;
         }
         struct_align = max_i64(struct_align, base->align);
+      } else {
+        diag_tok(decl_start, DG_WARN, "missing-declarations", "this declaration declares no member");
       }
       continue;
     }
@@ -1482,7 +1501,7 @@ static Type *struct_decl(Token **rest, Token *tok, bool is_union) {
         int64_t unit = (int64_t)mty->size * 8;
         if (!is_integer(mty))
           error_tok(decl_tok, "bit-field has invalid type");
-        if (width > unit)
+        if (width > (is_bool_type(mty) ? 1 : unit))
           error_tok(decl_tok, "width of bit-field exceeds its type");
         if (width == 0) {
           if (!is_union)
@@ -3057,6 +3076,8 @@ static void initializer(Token **rest, Token *tok, Initializer *init, bool elided
   // scalar, possibly in braces
   if (equal(tok, "{")) {
     Token *t = tok->next;
+    if (equal(t, "{"))
+      diag_tok(t, DG_WARN, "excess-initializers", "braces around a scalar initializer");
     if (equal(t, "}")) {     // C23: the default value
       init->expr = new_cast(new_int_node(0, ty_int, tok), ty->kind == TY_BOOL ? ty : unqualified(ty));
       *rest = t->next;
@@ -4412,6 +4433,10 @@ static Node *unary(Token **rest, Token *tok) {
     if (!is_lvalue(e) && e->ty->kind != TY_FUNC)
       error_tok(tok, "cannot take the address of a value");
     for (Node *b = e;; b = b->lhs) {
+      if (b->kind == ND_COMMA && b->is_literal)
+        b = b->rhs;
+      if (b->kind == ND_VAR && b->var->is_register && !b->var->name[0])
+        error_tok(tok, "address of a register compound literal");
       if (b->kind == ND_VAR && b->var->is_register)
         error_tok(tok, "address of the register object '%s'", b->var->name);
       if (b->kind != ND_MEMBER)
@@ -4489,7 +4514,8 @@ static Node *unary(Token **rest, Token *tok) {
     Node *e = unary(rest, tok->next);
     add_type(e);
     Type *ty = e->kind == ND_VLA_PTR ? e->var->ty : e->ty;
-    return new_ulong_node(ty->align, tok);
+    int align = e->kind == ND_VAR ? (int)e->var->align : e->kind == ND_MEMBER ? (int)e->member->align : 0;
+    return new_ulong_node(MAX(align, (int)ty->align), tok);
   }
   return postfix(rest, tok);
 }
@@ -4505,7 +4531,11 @@ static Node *member_node(Node *base, Member *m, Token *tok) {
   Node *n = new_node(ND_MEMBER, tok);
   n->lhs = base;
   n->member = m;
-  n->ty = m->ty;
+  // The member has the qualifiers of the object too.
+  int q = base->ty->is_const + 2 * base->ty->is_volatile;
+  if (q && !m->qualified[q - 1])
+    m->qualified[q - 1] = with_quals(m->ty, q & 1, q & 2, false);
+  n->ty = q ? m->qualified[q - 1] : m->ty;
   return n;
 }
 
@@ -5600,6 +5630,14 @@ static void check_declaration(Attr *a, Type *ty, Token *name) {
     error_tok(a->nodiscard_tok, "'nodiscard' applied to '%.*s', which is not a function", name->len, name->loc);
   if (a->fallthrough_tok)
     error_tok(a->fallthrough_tok, "'fallthrough' applied to a declaration");
+  if (a->function_tok) {
+    Type *t = ty;
+    while (t->kind == TY_PTR || t->kind == TY_ARRAY)
+      t = t->base;
+    if (t->kind != TY_FUNC)
+      error_tok(a->function_tok, "'%.*s' applied to something else than a function", a->function_tok->len,
+                a->function_tok->loc);
+  }
   if (a->alignas_tok && !(object && !a->is_register))
     error_tok(a->alignas_tok, "alignas applied to something else than an object in memory");
   check_alignas(a, ty);
@@ -5943,7 +5981,11 @@ static Node *stmt(Token **rest, Token *tok) {
     tok = skip(tok->next, "(");
     enter_scope();
     struct VmDecl *vm = cur_vm;
-    if (is_typename(tok)) {
+    if (static_assertion(&tok, tok)) {
+      // a declaration, though of nothing
+    } else if (is_typename(tok)) {
+      if (equal(tok, "extern") || equal(tok, "static") || equal(tok, "typedef"))
+        diag_tok(tok, DG_WARN, "pedantic", "'%.*s' in the declaration of a for statement", tok->len, tok->loc);
       Node *decls = declaration(&tok, tok);
       Node *blk = new_node(ND_BLOCK, tok);
       blk->body = decls;
@@ -6486,14 +6528,12 @@ static void global_declaration(Token **rest, Token *tok) {
   Attr attr;
   init_attr(&attr);
   Token *start = tok;
-  if (is_attr_list(tok)) {            // [[...]]; an attribute declaration
-    Token *t = tok;
-    parse_attributes(&t, tok, &attr);
-    if (equal(t, ";")) {
-      *rest = t->next;
-      return;
-    }
-    init_attr(&attr);
+  if (is_attr_list(tok) && equal(skip_attr_specs(tok), ";")) {   // an attribute declaration
+    parse_attributes(&tok, tok, &attr);
+    if (attr.fallthrough_tok)
+      error_tok(attr.fallthrough_tok, "'fallthrough' outside of a switch statement");
+    *rest = tok->next;
+    return;
   }
   auto_infer_ok = true;
   Type *base = declspec(&tok, tok, &attr);

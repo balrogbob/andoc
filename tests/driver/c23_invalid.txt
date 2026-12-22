@@ -1,0 +1,435 @@
+[[noreturn]] int x;
+[[nodiscard]] int x;
+void f(void){[[fallthrough]];}
+void f(int x){switch(x){case 1: [[fallthrough]]; x=2; case 2:;}}
+void f(int x){switch(x){case 1: [[fallthrough]]; }}
+[[fallthrough]] int x;
+[[fallthrough(1)]] int x;
+[[noreturn(1)]] void f(void);
+[[deprecated(1)]] int f(void);
+void f(void){auto x;}
+void f(void){auto x={1};}
+void f(void){auto x=1,y=2;}
+void f(void){auto *p=&(int){0};}
+void f(void){auto a[]={1};}
+void g(void); void f(void){auto x=g();}
+auto int x=1;
+register int x;
+typedef auto T=1;
+void f(auto x);
+struct S{auto x;};
+void f(void){static extern int x;}
+int x=3; void f(void){int y=x; auto x=x+1; (void)y;}
+void f(void){thread_local int z;}
+thread_local typedef int T;
+constexpr int a;
+int n; constexpr int a=n;
+int n; constexpr int*p=&n;
+extern constexpr int a=1;
+constexpr thread_local int a=1;
+constexpr volatile int a=1;
+constexpr _Atomic int a=1;
+constexpr int*restrict a=0;
+struct S{volatile int x;}; constexpr struct S s={1};
+constexpr unsigned char c=256;
+constexpr unsigned c=-1;
+constexpr float f=0.1;
+constexpr int f=1.5;
+constexpr int f(void){return 1;}
+typedef constexpr int T;
+void f(constexpr int x);
+struct S{constexpr int x;};
+constexpr int a=1; void f(void){a=2;}
+void f(void){int*p=(extern int[]){1,2};}
+void f(void){int*p=(typedef int[]){1,2};}
+void f(void){int*p=(thread_local int[]){1,2};}
+int x=sizeof(static int);
+void f(double d){int x=(static int)d;}
+enum E:unsigned char{A=256};
+enum E:unsigned char{A=-1};
+enum E:unsigned char{A=255,B};
+enum E:float{A};
+enum E:int; enum E:long{A};
+enum E:int; enum E{A};
+enum E{A}; enum E:int{A};
+enum F{Q}; enum E:enum F{A};
+enum E:int x;
+struct S{enum E:int x;};
+enum E{A=0xffffffffffffffffu,B};
+enum E{A}; enum E{A=1};
+enum E{A}; enum E{A,B};
+enum E{A}; enum F{A};
+enum E{A}; int A;
+enum E{};
+struct A{int x;}; struct A{int y;};
+struct A{int x;}; struct A{long x;};
+struct A{int x;}; struct A{int x,y;};
+struct A{int x;}; union A{int x;};
+struct A{int x:3;}; struct A{int x:4;};
+struct A{int x;}; struct A{const int x;};
+struct A{struct A{int x;} y;};
+struct A{struct {int x;} q;}; struct A{struct {int x;} q;};
+struct A{int x;} a; void f(void){struct A{int y;} b; b=a;}
+struct {int x;} a; struct {int x;} b; void f(void){a=b;}
+struct S{int b:3;} s; typeof(s.b) x;
+void f(int x){if(x) l: int y;}
+void f(int x){l:; l:;}
+void f(int x){goto z;}
+void f(int n){goto l; int a[n]; l:;}
+void f(int n){switch(n){int a[n]; case 1:;}}
+int f(); int g(void){return f(1);}
+int f(a) int a; {return a;}
+int f(a,b);
+void f(int n){int v[n]={1};}
+int a[]={};
+static_assert(0);
+static_assert(nullptr);
+int n; static_assert(n);
+static_assert(1.0);
+int x=nullptr;
+double x=nullptr;
+void f(void){int x=(int)nullptr;}
+void f(void){nullptr+1;}
+void f(void){(void)(nullptr<nullptr);}
+void f(int x){(void)(nullptr==x);}
+void f(int x){(void)(nullptr==1);}
+void f(void){typeof(nullptr) n=1;}
+void f(int*p){typeof(nullptr) n=p;}
+void f(int*p){(void)(typeof(nullptr))p;}
+void f(void){(void)(1?nullptr:0);}
+void f(void){typeof(nullptr) n; n++;}
+void f(void){*nullptr;}
+void f(void){switch(nullptr){}}
+void f(void){&nullptr;}
+int nullptr;
+int true;
+int bool;
+int x; double x;
+int f(void); double f(void);
+int f(int); int f(long);
+typedef int T; typedef long T;
+typedef int T; int T;
+int f(void){return 0;} int f(void){return 1;}
+int x=1; int x=1;
+void f(int a,int a);
+void f(int a){int a;}
+void f(void){int a; int a;}
+void f(void){int a; double a;}
+void f(void){int a; extern int a;}
+struct S{int a; int a;};
+struct S{int a; struct{int a;};};
+void f(void){static int x; static int x;}
+int x; static int x;
+static int x; int x;
+int f(void); static int f(void){return 0;}
+int *p=5;
+int x=1; int*p; void f(void){p=x;}
+int x; int*p; void f(void){x=p;}
+int*p; double*d; void f(void){p=d;}
+const int*p; int*d; void f(void){d=p;}
+int**p; const int**q; void f(void){q=p;}
+char*p; unsigned char*q; void f(void){p=q;}
+void g(int*); void f(void){g(1);}
+void g(int); void f(int*p){g(p);}
+void g(int); void f(void){g();}
+void g(int); void f(void){g(1,2);}
+void f(void){g();}
+void f(void){int x=f();}
+int*f(int x){return x;}
+int f(int*x){return x;}
+int f(void){return;}
+void f(void){return 1;}
+x;
+static x=1;
+f(void){return 1;}
+const int x=1; void f(void){x=2;}
+const int x=1; void f(void){x++;}
+struct S{const int x;} a,b; void f(void){a=b;}
+void f(const int*p){*p=1;}
+void f(void){1=2;}
+void f(int a,int b){a+b=1;}
+struct S{int a;}; struct S g(void); void f(void){g().a=1;}
+int a[3],b[3]; void f(void){a=b;}
+void f(void){"abc"++;}
+void f(int x){switch(x){case 1:case 1:;}}
+void f(int x){switch(x){default:default:;}}
+void f(void){case 1:;}
+void f(void){break;}
+void f(void){continue;}
+void f(double x){switch(x){}}
+void f(int n){switch(n){case n:;}}
+struct S s; static struct S t;
+struct S; void f(void){struct S s;}
+struct S; int x=sizeof(struct S);
+struct S; void f(struct S*p){p->x;}
+struct S; void f(struct S*p){p+1;}
+void x;
+void f(void){int x[2][];}
+int f(void)[3];
+int a[3](void);
+void f(void x);
+void f(void,int);
+int a[-1];
+int a[1.5];
+int n; int a[n];
+int restrict x;
+struct S{int a:33;};
+struct S{int a:0;};
+struct S{int a:-1;};
+struct S{float a:3;};
+struct S{int a:3;} s; int*f(void){return &s.a;}
+struct S{int a:3;} s; int x=sizeof(s.a);
+struct S{int f(void);};
+struct S{void x;};
+struct S{int a[]; int b;};
+struct S{struct S s;};
+void f(void){register int x; &x;}
+struct S{int a;} s; void f(void){if(s);}
+struct S{int a;} s; void f(void){!s;}
+struct S{int a;} s; void f(void){while(s);}
+struct S{int a;} s; void f(void){s==s;}
+struct S{int a;} s; void f(void){(void)(int)s;}
+void f(int*p){(void)(double)p;}
+void f(double d){(void)(int*)d;}
+void f(int*p,int*q){p+q;}
+void f(int*p,double*q){p-q;}
+void f(int*p){p*2;}
+void f(int*p){~p;}
+void f(int*p){-p;}
+void f(int*p){+p;}
+void f(double d){~d;}
+void f(double d){d%2;}
+void f(double d){d<<2;}
+void f(int x){*x;}
+void f(int x){x[x];}
+void f(int x){x();}
+void f(int x){x.a;}
+struct S{int a;}s; void f(void){s.b;}
+void f(int*p,double*q){(void)(p==q);}
+void f(int*p){(void)(p==1);}
+void f(int*p,double*q){(void)(1?p:q);}
+void f(int*p){(void)(1?p:1);}
+struct S{int a;}s; void f(void){(void)(1?s:1);}
+int x=_Generic(1,int:1,int:2);
+int x=_Generic(1,long:1);
+int x=_Generic(1,default:1,default:2);
+struct S; int x=_Generic(1,struct S:1,int:2);
+int x=_Generic(1,int(void):1,int:2);
+alignas(3) int x;
+alignas(1) int x;
+typedef alignas(8) int T;
+void f(alignas(8) int x);
+void f(void){alignas(8) register int x;}
+struct S{alignas(8) int x:3;};
+inline int x;
+_Noreturn int x;
+int a[static 3];
+int a[const 3];
+int a[*];
+void f(int a[const]){a=0;}
+int a[2]={1,2,3};
+int x={1,2};
+char s[2]="abc";
+int a[2]={[2]=1};
+struct S{int a;}s={.b=1};
+struct S{int a;}; struct S s=1;
+int x="abc";
+typedef int T=1;
+void f(void)=1;
+int f; void f(void);
+struct S{static int x;};
+struct S{typedef int x;};
+void f(static int x);
+long long long x;
+short long x;
+unsigned float x;
+signed unsigned x;
+int double x;
+void f(void){static int g(void);}
+_Atomic(int[3]) x;
+_Atomic(const int) x;
+int f(int x); int (*g)(long)=f;
+int f(int x); long (*g)(int)=f;
+extern int a[]; int c=sizeof(a);
+typedef int F(int); F f{return 0;}
+struct S{int a;}; void f(void){struct S; struct S x;}
+union U{int a;}; struct U x;
+void f(void){a:b:c;}
+void f(int x){int y=(x);;int y;}
+[[unsequenced]] int x;
+int x [[unsequenced(1)]];
+[[maybe_unused(1)]] int x;
+[[nodiscard(1)]] int f(void);
+[[ int x;
+int a[[1]];
+void f(void){[[deprecated]] return;}
+auto f(void){return 1;}
+auto x;
+const auto;
+extern auto x;
+void f(void){auto auto x=1;}
+constexpr struct{int a;} s={1}; void f(void){s.a=2;}
+constexpr int a[2]={1,2}; _Static_assert(a[2]);
+constexpr float h=16777217;
+constexpr char s[]={300};
+constexpr struct{unsigned char a;} s={256};
+int f(void); constexpr int x=f();
+void f(int n){constexpr int x=n;}
+const int k=3; constexpr int x=k;
+constexpr char*p="abc";
+void f(void){constexpr int*p=(int*)16;}
+constexpr bool b=2;
+constexpr unsigned u=1.5;
+void f(int n){constexpr int a[n]={};}
+constexpr int x=1,y;
+struct S{int*p;}; int g; constexpr struct S s={&g};
+struct S{int*restrict p;}; constexpr struct S s={0};
+constexpr int x=1/0;
+constexpr register int x=1;
+enum E:int; enum E:unsigned;
+enum E:int*;
+struct S{int x;}; enum S{A};
+enum E:bool{A,B,C};
+enum E{A=1.5};
+enum E:struct{int a;}{A};
+struct A{int f[3];}; struct A{int f[4];};
+struct [[gnu::packed]] A{char c; int f;}; struct A{char c; int f;};
+struct A{alignas(16) int f;}; struct A{int f;};
+struct A{int x; struct{int y;};}; struct A{int x; int y;};
+struct A{enum E{X} e;}; struct A{enum E{Y} e;};
+struct A{int x;}; int f(struct A*); void g(void){struct A{float x;} a; f(&a);}
+void g(void){struct A{int x;}; struct A{long x;};}
+extern int a[3]; extern int a[4];
+int f(int,...); int f(int);
+extern int a; extern const int a;
+typeof(auto) x;
+typeof(1;) x;
+struct S; typeof(struct S) x; int y=sizeof x;
+void f(int x){while(x) l: int y=1;}
+void f(int x){if(x) l:}
+void f(int x){switch(x) case 1: int y;}
+int f(int,int){return a;}
+int x={,};
+struct S s={};
+void f(void){int a[]={}; }
+void f(int n){static int a[n]={};}
+static_assert("x");
+static_assert(1,2);
+static_assert();
+static_assert(1)
+int*p=(register int[]){1};
+void f(void){int*p=&(register int){1};}
+void f(int n){int*p=(constexpr int[]){n};}
+void f(int n){int*p=(static int[]){n};}
+void f(void){static int*p=(int[]){1};}
+void f(void){(const int){1}=2;}
+int f(void){return nullptr;}
+void f(void){(void)(nullptr>(void*)0);}
+void f(void){-nullptr;}
+void f(void){nullptr[0];}
+void f(void){nullptr=nullptr;}
+void f(void){(void)(1?nullptr:1);}
+enum{A=nullptr};
+int a[nullptr];
+void f(int x){x+=nullptr;}
+void f(int*p){(void)(p-nullptr);}
+char c=nullptr;
+void f(void*v){typeof(nullptr) n=v;}
+int f(int x){int f=x; return f();}
+void f(void){int x=1; x->a;}
+struct S{int a;}; void f(struct S s){s->a;}
+struct S{int a;}; void f(struct S*s){s.a;}
+void f(void){undeclared=1;}
+void f(void){int x; x+;}
+struct S{int a;}; struct T{int a;}; void f(struct S*s,struct T*t){s=t;}
+struct S{int a;}; struct T{int a;}; struct S f(struct T t){return t;}
+struct S{int a;}; struct S f(void){return 1;}
+int f(void){struct S{int a;}s={1}; return s;}
+void f(int(*p)(int)); int g(void*); void h(void){f(g);}
+volatile int*v; int*p; void f(void){p=v;}
+int f(int*p); int g(const int*q){return f(q);}
+void f(void){return;} int g(void){return f();}
+void f(void); void g(void){(void)(f()+1);}
+void f(void); void g(void){if(f());}
+void f(void); int a[3]={f()};
+int f(void){return 1;} int a=f();
+int x; int y=x;
+void f(int n){static int x=n;}
+void f(int n){extern int a[n];}
+int f(int n)[n];
+int(*f(void))(void)[3];
+int a[][];
+int a[2][]={1};
+void a[3];
+int f[3](void);
+int (*a)[-2];
+int x:3;
+struct S{int a:3=1;};
+union U{int a; int a;};
+struct S{long a:65;};
+struct S{bool a:2;};
+struct S{} s=1;
+struct S{int a}; 
+void f(int x){case 1: x=1;}
+void f(int x){switch(x){case 1 ... 3:; case 2:;}}
+int f(int a){return a;} int g(void){return f("x");}
+int f(int a,int b); int g(void){return f(1);}
+double d; int x=d%2;
+double d; void f(void){d<<=1;}
+int*p; void f(void){p*=2;}
+int*p; void f(void){p+=1.5;}
+int*p,*q; void f(void){p+=q;}
+int*p; void f(void){p&=1;}
+struct S{int a;}s; void f(void){s++;}
+struct S{int a;}s; void f(void){s+=1;}
+struct S{int a;}s; void f(void){s=0;}
+struct S{int a;}s; void f(void){s&&1;}
+struct S{int a;}s; void f(void){-s;}
+void f(void){&1;}
+void f(int x){&(x+1);}
+void f(int x){&x++;}
+void f(int x){++x++;}
+void f(int x){(x?x:x)=1;}
+void f(int x){(long)x=1;}
+const struct S{int a;}s; void f(void){s.a=1;}
+struct S{const int a;}; void f(struct S*p){p->a=1;}
+const int a[2]; void f(void){a[0]=1;}
+const struct S{int a[2];}s; void f(void){s.a[0]=1;}
+void f(const int x){x=1;}
+int*const p; void f(void){p=0;}
+const int*p; void f(void){(*p)++;}
+int f(int); void g(void){f=0;}
+enum{A}; void f(void){A=1;}
+void f(void){int a; int f(void); int f(int);}
+int f(int a, int); void g(void){f(1,2,3);}
+typedef int T; void f(void){T=1;}
+int inline x;
+static static int x;
+typedef static int x;
+extern static int x;
+const const x;
+int x y;
+int f(static 3);
+void f(int)(int);
+extern int x=1; int x=2;
+int x; void x(void);
+typedef struct S S; S s; 
+struct S a; 
+void f(void){struct U u;}
+struct T f(void){}
+struct T; struct T f(void); void g(void){f();}
+void f(struct T t){}
+struct T a[3];
+struct S{struct T t;};
+int x=sizeof(int[]);
+int a[]; int f(void){return sizeof a;}
+int f(void){_Generic(1);}
+int f(void){return _Generic(1.0,int:1,char*:2);}
+alignas(int*) char c; alignas(0.5) int x;
+struct alignas(8) S{int a;};
+int alignof(int);
+_Atomic(void) x;
+_Atomic(int(void)) x;
+_Atomic(_Atomic(int)) x;
+void f(void){static const int*q=&(constexpr int){3};}
+volatile struct S{int a;}s; int*p=&s.a;

@@ -669,6 +669,7 @@ struct Member {
   char *deprecated;  // [[deprecated]] message, or NULL
   int bit_offset;  // bit offset inside the storage unit starting at `offset`
   int bit_width;
+  Type *qualified[3];  // ty as a member of a const, volatile or const volatile object
 };
 
 extern Type *ty_void;

@@ -1,166 +1,87 @@
-/* C23 constexpr objects (6.7.1, 6.7.2): file and block scope, combined with
- * static and auto; values usable as integer constant expressions (array sizes,
- * case labels, bit-field widths, _Static_assert, enumerators, other constexpr
- * initializers); scalar floating, pointer (null) and struct/array members. */
+/* C23 constexpr objects and compound literals, and storage-class specifiers
+ * in compound literals. */
 #include "test.h"
 
-/* File scope: internal linkage, usable in constant expressions. */
-constexpr int G = 7;
-constexpr unsigned char UC = 200;
-constexpr signed char SC = -100;
-constexpr unsigned long long ULL = 0xFFFFFFFFFFFFFFFFull;
-constexpr long long LL_MIN = -9223372036854775807LL - 1;
-constexpr _Bool FLAG = 1;
-constexpr double DD = 2.5;
-constexpr float FF = 0.5f;
-constexpr double DD_FROM_F = 0.25f; /* exact widening */
-constexpr double INF = 1.0 / 0.0;
-constexpr int *NUL = 0;
-constexpr const char *NAME = 0;   /* null pointer to const char */
-constexpr int DERIVED = G * 3 + UC;   /* from other constexpr objects */
-constexpr int MAXSIZE = 4;
+struct inner { short s; unsigned bits : 5; int neg : 6; };
+struct outer { int a; struct inner in[2]; double d; const char *p; union { int i; float f; } u; };
 
-enum { E_G = G, E_DOUBLE = G * 2, E_UC = UC };
-enum color { RED = 1, GREEN = RED + 1, BLUE = (int)(G - 2) };
+constexpr int n = 3;
+constexpr int table[] = {10, 20, 30, [5] = 60};
+constexpr struct outer obj = {1, {{2, 3, -4}, {5, 6, -7}}, 0.5, nullptr, {.f = 1.5f}};
+constexpr struct outer copy = obj;
+constexpr struct inner part = obj.in[1];
+constexpr char text[] = "text";
+constexpr long double wide = 1.25L;
+constexpr float third = 1.0f / 3.0f;
+constexpr double tiny = 0x1p-1074;
+constexpr bool yes = true;
+constexpr unsigned long long big = 0xfedcba9876543210ull;
 
-static int table_by_g[G];
-static char text[MAXSIZE + 1];
+static_assert(table[5] == 60 && table[4] == 0 && sizeof table == 6 * sizeof(int));
+static_assert(obj.in[1].bits == 6 && obj.in[0].neg == -4 && obj.in[1].neg == -7);
+static_assert(copy.d == 0.5 && copy.u.f == 1.5f && copy.p == nullptr);
+static_assert(part.s == 5 && text[3] == 't' && sizeof text == 5);
+static_assert(wide * 4 == 5 && tiny > 0 && third < 0.34f && yes);
+static_assert((constexpr struct inner){7, 8, 9}.bits == 8);
 
-struct point { int x; int y; };
-constexpr struct point ORIGIN = {3, -4};
-constexpr int ARR_CONST[3] = {1, 2, 3};
-constexpr char WORD[] = "ok";
+int by_size[table[0] / n];
+struct { int field : n; } narrow;
+enum { FROM_CONST = table[1] + n };
+const struct outer plain = obj;             /* a static initializer */
+int first = (constexpr int){table[2]};
 
-/* Bit-field width taken from a constexpr object. */
-struct flags { unsigned a : G; unsigned b : 1; };
-
-_Static_assert(G == 7, "G");
-_Static_assert(UC == 200, "UC");
-_Static_assert(DERIVED == 221, "DERIVED");
-_Static_assert(E_DOUBLE == 14, "enum from constexpr");
-_Static_assert(sizeof(struct flags) == sizeof(unsigned), "bit-field width");
-
-static int classify(int v) {
-    switch (v) {
-    case G: return 1;
-    case G + 1: return 2;
-    case E_DOUBLE: return 3;
-    case UC - 1: return 4;
-    case MAXSIZE: return 5;
-    default: return 0;
-    }
+static int classify(int x) {
+  switch (x) {
+  case table[0]: return 1;
+  case table[1]: return 2;
+  case obj.in[1].neg: return 3;
+  default: return 0;
+  }
 }
 
-static void t_file_scope(void) {
-    ASSERT(7, G);
-    ASSERT(200, UC);
-    ASSERT(-100, SC);
-    ASSERT_U(0xFFFFFFFFFFFFFFFFull, ULL);
-    ASSERT_U(0x8000000000000000ull, (unsigned long long)LL_MIN);
-    ASSERT(1, FLAG);
-    ASSERT(221, DERIVED);
-    ASSERT(7, E_G);
-    ASSERT(14, E_DOUBLE);
-    ASSERT(200, E_UC);
-    ASSERT(1, RED);
-    ASSERT(2, GREEN);
-    ASSERT(5, BLUE);
-    ASSERT(sizeof(table_by_g) / sizeof(int), G);
-    ASSERT(sizeof(text), MAXSIZE + 1);
-    ASSERT(sizeof(struct flags), sizeof(unsigned));
+static int *counter(void) { return &(static int){40}; }
+static int *fresh(void) {
+  int *p = (static int[4]){1, 2};
+  p[2]++;
+  return p;
+}
+static const int *lit(void) { return (static constexpr int[]){7, 8, 9}; }
+
+static int local_use(int i) {
+  constexpr int m[] = {3, 1, 4, 1, 5};
+  constexpr struct inner s = {9, 1, -1};
+  static const int st = m[2] + s.neg;
+  register constexpr int r = m[4];
+  int vla_free[m[0]] = {};
+  return m[i] + s.s + st + r + (int)(sizeof vla_free / sizeof *vla_free) + *(&m[1]);
 }
 
-static void t_scalars_runtime(void) {
-    /* Floating constexpr objects read like any other value. */
-    ASSERT_DBL(2.5, DD);
-    ASSERT_DBL(0.5, FF);
-    ASSERT_DBL(0.25, DD_FROM_F);
-    ASSERT_TRUE(INF > 1e300);
-    ASSERT_TRUE(NUL == 0);
-    ASSERT_TRUE(NAME == 0);
-    ASSERT(2, (int)DD);
-    ASSERT(1, (int)(FF * 2));
-    /* Integer values are constants: usable in floating arithmetic too. */
-    ASSERT_DBL(9.5, DD + 7);
-}
-
-static void t_struct_and_array(void) {
-    ASSERT(3, ORIGIN.x);
-    ASSERT(-4, ORIGIN.y);
-    ASSERT(2, ARR_CONST[1]);
-    ASSERT(3, sizeof(ARR_CONST) / sizeof(ARR_CONST[0]));
-    ASSERT('o', WORD[0]);
-    ASSERT('k', WORD[1]);
-    ASSERT(0, WORD[2]);
-    /* Taking the address of constexpr objects still works. */
-    const struct point *p = &ORIGIN;
-    ASSERT(-4, p->y);
-    const int *q = ARR_CONST;
-    ASSERT(3, q[2]);
-}
-
-static void t_block_scope(void) {
-    constexpr int L = 3;
-    constexpr auto A = 11;
-    static constexpr long S = -4;
-    constexpr unsigned U = 0xFFFFFFFFu;
-    constexpr double BD = 1.25;
-    constexpr int DEP = L * 2 + G;     /* block constexpr from file constexpr */
-    int tab[L];
-    ASSERT(3, sizeof(tab) / sizeof(int));
-    ASSERT(3, L);
-    ASSERT(11, A);
-    ASSERT(-4, S);
-    ASSERT_U(0xFFFFFFFFu, U);
-    ASSERT_DBL(1.25, BD);
-    ASSERT(13, DEP);
-    /* Block constexpr usable as a case label and as an array size. */
-    ASSERT(5, classify(MAXSIZE));
-    char buf[A - 6];
-    ASSERT(5, sizeof(buf));
-    ASSERT(2, classify(G + 1));
-    ASSERT(4, classify(UC - 1));
-    ASSERT(0, classify(0));
-    /* A constexpr initializer that is itself a constant of an inner block. */
-    {
-        constexpr int INNER = L + 1;
-        ASSERT(4, INNER);
-        int arr2[INNER];
-        ASSERT(4, sizeof(arr2) / sizeof(int));
-    }
-    /* Static constexpr keeps its value across calls. */
-    ASSERT(-4, S);
-}
-
-static int counter_from_constexpr(void) {
-    static constexpr int BASE = 40;
-    static int calls;
-    calls++;
-    return BASE + calls;
-}
-
-static void t_static_and_repeat(void) {
-    ASSERT(41, counter_from_constexpr());
-    ASSERT(42, counter_from_constexpr());
-    ASSERT(6, sizeof(char[G * 2 - 8]));
-}
-
-static void t_bitfield_width(void) {
-    struct flags f;
-    f.a = 127;
-    f.b = 1;
-    ASSERT(127, f.a);
-    ASSERT(1, f.b);
-    ASSERT(sizeof(f), sizeof(unsigned));
-}
+/* a wide value goes through the target's own long double format */
+constexpr struct { long double v[2]; } ld = {{0.1L, -3.5L}};
+constexpr long double ld0 = ld.v[0];
 
 int main(void) {
-    t_file_scope();
-    t_scalars_runtime();
-    t_struct_and_array();
-    t_block_scope();
-    t_static_and_repeat();
-    t_bitfield_width();
-    printf("OK\n");
-    return 0;
+  ASSERT_TRUE(sizeof by_size == 3 * sizeof(int));
+  ASSERT_TRUE(FROM_CONST == 23);
+  ASSERT_TRUE(plain.in[1].neg == -7 && plain.d == 0.5 && plain.u.f == 1.5f && !plain.p);
+  ASSERT_TRUE(first == 30);
+  ASSERT_TRUE(classify(10) == 1 && classify(20) == 2 && classify(-7) == 3 && classify(4) == 0);
+  narrow.field = 3;
+  ASSERT_TRUE(narrow.field == 3);
+  ++*counter();
+  ASSERT_TRUE(++*counter() == 42);
+  fresh();
+  ASSERT_TRUE(fresh()[2] == 2 && fresh()[1] == 2 && fresh()[3] == 0);
+  ASSERT_TRUE(lit()[2] == 9);
+  ASSERT_TRUE(local_use(2) == 4 + 9 + 3 + 5 + 3 + 1);
+  volatile int ix = 1;
+  ASSERT_TRUE(table[ix] == 20 && text[ix] == 'e');
+  ASSERT_TRUE(big >> 60 == 15);
+  volatile long double tenth = 0.1L;
+  ASSERT_TRUE(ld0 == tenth && ld.v[ix] == -3.5L);
+  (int){5} = 6;
+  int *q = &(int){5};
+  ASSERT_TRUE(++*q == 6 && (struct inner){.s = 3}.s == 3);
+  printf("OK\n");
+  return 0;
 }
