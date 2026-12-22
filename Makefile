@@ -14,6 +14,7 @@ $(OBJS): src/andoc.h src/ir.h
 src/link.o src/pe_write.o: src/link_priv.h
 src/parse.o: src/softfp128.h
 src/bitint.o: src/bitint_limbs.h
+src/asm_arm64.o: src/asm.h src/asm_arm64_insns.h src/asm_arm64_sys.h
 
 # Library of all modules except the driver, for unit tests.
 libandoc.a: $(LIB_OBJS)
