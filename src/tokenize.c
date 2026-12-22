@@ -469,10 +469,9 @@ static Type *float_suffix_type(char *p, int n) {
   return NULL;
 }
 
-// Converts a TK_PP_NUM to TK_NUM (integer or floating constant) or reports an error.
-static void convert_number(Token *tok) {
-  char *s = tok->loc;
-  int len = tok->len;
+// Converts a TK_PP_NUM with the len characters at s to TK_NUM (integer or
+// floating constant) or reports an error.
+static void convert_real_number(Token *tok, char *s, int len) {
   if (memchr(s, '\'', len))
     s = strip_separators(tok, &len);
   bool is_hex = len > 2 && s[0] == '0' && (s[1] == 'x' || s[1] == 'X');
@@ -652,6 +651,24 @@ static void convert_number(Token *tok) {
   tok->val = (int64_t)v;
   tok->fval = (long double)v;
   tok->ty = ty;
+}
+
+// The same with imaginary constants (GNU): an i or j anywhere in the suffix.
+// No other part of a number has these letters.
+static void convert_number(Token *tok) {
+  int at = 0;
+  while (at < tok->len && !strchr("iIjJ", tok->loc[at]))
+    at++;
+  if (at == tok->len) {
+    convert_real_number(tok, tok->loc, tok->len);
+    return;
+  }
+  char *s = xstrndup(tok->loc, tok->len);
+  memmove(s + at, s + at + 1, tok->len - at);
+  convert_real_number(tok, s, tok->len - 1);
+  if (is_bitint(tok->ty))
+    error_tok(tok, "invalid suffix on an imaginary constant");
+  tok->ty = complex_type(tok->ty);
 }
 
 //
@@ -1080,7 +1097,8 @@ static char *keyword_names[] = {
   "__attribute", "_Static_assert", "inline", "__inline",
   "__inline__", "__signed", "__signed__", "__const", "__const__",
   "__volatile", "__volatile__", "__extension__", "_Generic", "__alignof",
-  "__alignof__", "__label__", "__int128", "_Complex", "__complex__",
+  "__alignof__", "__label__", "__int128", "_Complex", "__complex__", "__complex",
+  "__real__", "__real", "__imag__", "__imag",
   "__builtin_va_list", "__builtin_offsetof", "__builtin_types_compatible_p",
   "__builtin_choose_expr", "_Nonnull", "_Nullable", "_Null_unspecified",
   "__nonnull", "__nullable", "__null_unspecified", "__auto_type",
