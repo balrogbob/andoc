@@ -52,3 +52,6 @@ bool convert_bitint_constant(Token *tok, char *p, char *end, int base) {
   (void)tok, (void)p, (void)end, (void)base;
   return false;
 }
+
+// type.c: nor are imaginary constants.
+Type *complex_type(Type *base) { return base; }

@@ -362,7 +362,7 @@ typedef struct {
 // Slots the emitter adds before layout (ir_emit_arm64): the caller's x8 saved
 // at entry (indirect composite returns) and the result address kept across a
 // call that returns in registers (the register holding it may be clobbered).
-static int X8_SLOT = -1, ADDR_SLOT = -1;
+static int X8_SLOT = -1, ADDR_SLOT = -1, CXMUL_SLOT = -1;
 
 typedef struct {
   int reg;
@@ -1054,6 +1054,8 @@ static void layout_frame(void) {
   for (int b = 0; b < F->nblocks; b++)
     for (int i = 0; i < F->blocks[b]->ninsts; i++) {
       IrInst *in = &F->blocks[b]->insts[i];
+      if (in->op == IR_CXMUL)
+        has_call = true;
       if (in->op != IR_CALL)
         continue;
       has_call = true;
@@ -1957,6 +1959,57 @@ static void emit_param(IrInst *in) {
   }
 }
 
+// The object's local function that calls the runtime function of an IR_CXMUL
+// and preserves every register that may hold a vreg. x16 points to the four
+// operands, which the two parts of the result replace.
+static char *cxmul_thunk(IrType t) { return t == IRT_F32 ? ".Lcxmul_sc" : ".Lcxmul_dc"; }
+
+static void emit_cxmul(IrInst *in) {
+  if (loc_of(in->dst)->kind == IRL_NONE)
+    return;
+  int size = irt_size(in->type);
+  int64_t area = slot_off(CXMUL_SLOT);
+  for (int i = 0; i < 4; i++)
+    st_fp(size, fp_src(in->args[i].vreg, V0), BASE, area + i * size);
+  add_imm(X16, BASE, area);
+  obj_reloc(SEC, here(), R_AARCH64_CALL26, obj_symbol(OUT, cxmul_thunk(in->type)), 0);
+  E(a64_bl(0));
+  int fd = fp_dst(in->dst);
+  ld_fp(size, fd, BASE, area + in->imm * size);
+  fp_done(in->dst, fd);
+}
+
+static void emit_cxmul_thunk(IrType t, Obj *callee) {
+  enum { GP = 16, FP_REGS = GP + 64, FRAME = FP_REGS + 15 * 16 };   // x9-x16; q16-q30
+  int size = irt_size(t);
+  SEC = obj_section(OUT, ".text", SEC_PROGBITS, SECF_ALLOC | SECF_EXEC, 16);
+  TXT = &SEC->data;
+  while (TXT->len % 16)
+    E(A64_NOP);
+  int64_t start = here();
+  E(a64_pair(false, 1, FP, LR, SP, -FRAME));                     // stp x29, x30, [sp, #-FRAME]!
+  E(a64_addsub_imm(true, false, false, FP, SP, 0, false));       // mov x29, sp
+  for (int i = 0; i < 8; i += 2)
+    E(a64_pair(false, 0, 9 + i, 10 + i, SP, GP + 8 * i));
+  for (int i = 0; i < 15; i++)
+    st_fp(16, 16 + i, SP, FP_REGS + 16 * i);
+  for (int i = 0; i < 4; i++)
+    ld_fp(size, V0 + i, X16, i * size);
+  obj_reloc(SEC, here(), R_AARCH64_CALL26, obj_symbol(OUT, obj_symbol_name(callee)), 0);
+  E(a64_bl(0));
+  for (int i = 0; i < 8; i += 2)
+    E(a64_pair(true, 0, 9 + i, 10 + i, SP, GP + 8 * i));
+  st_fp(size, V0, X16, 0);
+  st_fp(size, V1, X16, size);
+  for (int i = 0; i < 15; i++)
+    ld_fp(16, 16 + i, SP, FP_REGS + 16 * i);
+  E(a64_pair(true, 2, FP, LR, SP, FRAME));                       // ldp x29, x30, [sp], #FRAME
+  E(a64_ret(LR));
+  ObjSymbol *sym = obj_symbol(OUT, cxmul_thunk(t));
+  obj_define(sym, SEC, start, here() - start, ST_FUNC);
+  sym->bind = SB_LOCAL;
+}
+
 static void emit_inst(IrInst *in) {
   switch (in->op) {
   case IR_CONST:
@@ -2033,6 +2086,15 @@ static void emit_inst(IrInst *in) {
   case IR_COPY: case IR_ZERO: emit_copy_zero(in); break;
   case IR_CALL: emit_call(in); break;
   case IR_PARAM: emit_param(in); break;
+  case IR_RES2: {   // nothing after the call wrote v1
+    if (loc_of(in->dst)->kind == IRL_NONE)
+      break;
+    int fd = fp_dst(in->dst);
+    mov_fp(fd, V1);
+    fp_done(in->dst, fd);
+    break;
+  }
+  case IR_CXMUL: emit_cxmul(in); break;
   case IR_VLOAD: emit_vload(in); break;
   case IR_VSTORE: emit_vstore(in); break;
   case IR_VSPLAT: emit_vsplat(in); break;
@@ -2151,7 +2213,10 @@ static void emit_terminator(IrInst *in, int next) {
   case IR_RET:
     if (in->aggr)
       emit_ret_aggr(in);
-    else if (in->has_a)
+    else if (in->has_a && in->b.kind == IRO_VREG) {   // two floating results
+      load_reg(in->a.vreg, true, V0);
+      load_reg(in->b.vreg, true, V1);
+    } else if (in->has_a)
       load_reg(in->a.vreg, irt_is_fp(F->ret_type), irt_is_fp(F->ret_type) ? V0 : X0);
     emit_epilogue();
     break;
@@ -2243,7 +2308,7 @@ static bool emit_body(void) {
 // Adds the frame slots that aggregate code needs (X8_SLOT, ADDR_SLOT), so the
 // frame layout sees them. Calls do not nest, so one ADDR_SLOT serves them all.
 static void make_aggr_slots(IrFunc *f) {
-  X8_SLOT = ADDR_SLOT = -1;
+  X8_SLOT = ADDR_SLOT = CXMUL_SLOT = -1;
   if (f->ret_aggr && agg_indirect(f->ret_aggr))
     X8_SLOT = ir_new_slot(f, 8, 8, NULL);
   for (int b = 0; b < f->nblocks; b++)
@@ -2251,6 +2316,8 @@ static void make_aggr_slots(IrFunc *f) {
       IrInst *in = &f->blocks[b]->insts[i];
       if (in->op == IR_CALL && in->aggr && !agg_indirect(in->aggr) && ADDR_SLOT < 0)
         ADDR_SLOT = ir_new_slot(f, 8, 8, NULL);
+      if (in->op == IR_CXMUL && CXMUL_SLOT < 0)
+        CXMUL_SLOT = ir_new_slot(f, 32, 8, NULL);
     }
 }
 
@@ -2343,5 +2410,11 @@ bool ir_emit_arm64(IrFunc *f, ObjFile *out) {
   obj_define(sym, SEC, start, here() - start, ST_FUNC);
   set_binding(sym, fn);
   fn->stack_size = (int)FRAME_SIZE;
+  for (int b = 0; b < f->nblocks; b++)
+    for (int k = 0; k < f->blocks[b]->ninsts; k++) {
+      IrInst *in = &f->blocks[b]->insts[k];
+      if (in->op == IR_CXMUL && !obj_symbol(out, cxmul_thunk(in->type))->sec)
+        emit_cxmul_thunk(in->type, in->callee);
+    }
   return true;
 }
