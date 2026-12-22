@@ -2741,6 +2741,16 @@ static void gen_builtin(Node *n) {
   case BI_UNREACHABLE:
     enc_ud2(code);
     return;
+  case BI_UMULH: {
+    gen_expr(n->rhs);
+    int k = push_rax();
+    gen_expr(n->lhs);
+    enc_load(code, 8, RDI, rm_mem(RBP, temp_disp(k)));
+    pop_temp(k);
+    enc_grp3(code, GRP3_MUL, RDI);
+    enc_mov_rr(code, 8, RAX, RDX);
+    return;
+  }
   case BI_CLZ:
     gen_expr(n->lhs);
     emit_clz(n->lhs->ty->size);

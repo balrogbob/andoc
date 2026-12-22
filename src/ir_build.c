@@ -292,7 +292,7 @@ static bool builtin_in_ir(BuiltinKind k) {
   switch (k) {
   case BI_PREFETCH: case BI_TRAP: case BI_UNREACHABLE:
   case BI_CLZ: case BI_CTZ: case BI_POPCOUNT: case BI_PARITY: case BI_FFS:
-  case BI_BSWAP16: case BI_BSWAP32: case BI_BSWAP64: case BI_CLRSB:
+  case BI_BSWAP16: case BI_BSWAP32: case BI_BSWAP64: case BI_CLRSB: case BI_UMULH:
     return true;
   case BI_ADD_OVERFLOW: case BI_SUB_OVERFLOW: case BI_MUL_OVERFLOW:
     return lower_overflow;
@@ -1207,6 +1207,8 @@ static int gen_builtin(Ctx *c, Node *n) {
   }
   int v = gen_expr(c, n->lhs);
   IrType t = vtype(c, v);
+  if (n->builtin == BI_UMULH)
+    return emit_bin(c, IR_UMULH, t, v, vop(c, gen_expr(c, n->rhs)));
   switch (n->builtin) {
   case BI_CLZ:
     return int_result(c, emit_un(c, IR_CLZ, t, v));

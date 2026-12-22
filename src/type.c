@@ -26,6 +26,11 @@ Type *ty_double;
 Type *ty_ldouble;
 Type *ty_int128;     // __int128 (16 bytes, align 16)
 Type *ty_uint128;    // unsigned __int128
+Type *bitint_types;
+// The unqualified types that bitint_type() has made.
+static Type *small_bitint[2][65];
+static Type **wide_bitint;
+static int nwide_bitint;
 
 static Type *new_type(TypeKind kind, int size, int align) {
   Type *ty = xcalloc(1, sizeof(Type));
@@ -42,6 +47,9 @@ static Type *new_unsigned(TypeKind kind, int size) {
 }
 
 void init_types(void) {
+  bitint_types = NULL;
+  nwide_bitint = 0;
+  memset(small_bitint, 0, sizeof(small_bitint));
   ty_void = new_type(TY_VOID, 1, 1);
   ty_bool = new_unsigned(TY_BOOL, 1);
 
@@ -78,6 +86,7 @@ bool is_integer(Type *ty) {
   case TY_LONG:
   case TY_LLONG:
   case TY_INT128:
+  case TY_BITINT:
   case TY_ENUM:
     return true;
   default:
@@ -101,7 +110,53 @@ Type *copy_type(Type *ty) {
   Type *t = xcalloc(1, sizeof(Type));
   *t = *ty;
   t->origin = ty;
+  if (t->kind == TY_BITINT) {
+    t->next_bitint = bitint_types;
+    bitint_types = t;
+  }
   return t;
+}
+
+// _BitInt(width). Up to 64 bits: size and alignment of the smallest standard
+// integer type that holds it (x86-64 psABI, AAPCS64, and clang on Windows).
+// Above: 64-bit limbs with alignment 8 on x86-64, 128-bit limbs with
+// alignment 16 on AArch64.
+Type *bitint_type(int width, bool is_unsigned) {
+  Type **slot = NULL;
+  if (width <= 64) {
+    slot = &small_bitint[is_unsigned][width];
+    if (*slot)
+      return *slot;
+  } else {
+    for (int i = 0; i < nwide_bitint; i++)
+      if (wide_bitint[i]->bit_width == width && wide_bitint[i]->is_unsigned == is_unsigned)
+        return wide_bitint[i];
+  }
+  int size, align;
+  if (width <= 64) {
+    size = width <= 8 ? 1 : width <= 16 ? 2 : width <= 32 ? 4 : 8;
+    align = size;
+  } else {
+    align = target.arch == ARCH_ARM64 ? 16 : 8;
+    size = (width + align * 8 - 1) / (align * 8) * align;
+  }
+  Type *ty = new_type(TY_BITINT, size, align);
+  ty->is_unsigned = is_unsigned;
+  ty->bit_width = width;
+  ty->next_bitint = bitint_types;
+  bitint_types = ty;
+  if (slot) {
+    *slot = ty;
+  } else {
+    if (nwide_bitint % 16 == 0)
+      wide_bitint = realloc(wide_bitint, sizeof(Type *) * (nwide_bitint + 16));
+    wide_bitint[nwide_bitint++] = ty;
+  }
+  return ty;
+}
+
+int int_width(Type *ty) {
+  return ty->kind == TY_BITINT ? ty->bit_width : ty->kind == TY_BOOL ? 1 : ty->size * 8;
 }
 
 Type *pointer_to(Type *base) {
@@ -246,10 +301,11 @@ static bool compatible(Type *t1, Type *t2, bool top) {
   case TY_LONG:
   case TY_LLONG:
   case TY_INT128:
+  case TY_BITINT:
   case TY_FLOAT:
   case TY_DOUBLE:
   case TY_LDOUBLE:
-    return t1->is_unsigned == t2->is_unsigned;
+    return t1->is_unsigned == t2->is_unsigned && t1->bit_width == t2->bit_width;
   case TY_PTR:
     return compatible(t1->base, t2->base, false);
   case TY_ARRAY:
@@ -295,7 +351,7 @@ static Type *int_promote(Type *ty) {
       return ty->is_unsigned ? ty_uintptr : ty_intptr;
     return ty->is_unsigned ? ty_uint : ty_int;
   }
-  if (!is_integer(ty))
+  if (!is_integer(ty) || ty->kind == TY_BITINT)   // bit-precise types are not promoted
     return ty;
   if (ty->size < 4 || ty->kind == TY_BOOL)
     return ty_int;
@@ -344,6 +400,17 @@ static Type *arith_common(Type *a, Type *b) {
 
   a = int_promote(a);
   b = int_promote(b);
+  if (a->kind == TY_BITINT || b->kind == TY_BITINT) {
+    // C23 6.3.1.1: the wider type has the higher rank; at equal width a
+    // standard or extended type outranks a bit-precise one.
+    int wa = int_width(a), wb = int_width(b);
+    if (wa != wb)   // the wider type represents every value it must
+      return wa > wb ? a : b;
+    Type *r = a->kind == TY_BITINT ? b : a;
+    if (r->kind == TY_BITINT || r->is_unsigned || (!a->is_unsigned && !b->is_unsigned))
+      return r->kind == TY_BITINT && b->is_unsigned ? b : r->kind == TY_BITINT ? a : r;
+    return integer_of(int_rank(r), true);
+  }
   if (a->is_unsigned == b->is_unsigned) {
     return int_rank(a) >= int_rank(b) ? a : b;
   }

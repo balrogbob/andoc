@@ -44,6 +44,7 @@ const char *andoc_builtin_names[] = {
   "__builtin_usub_overflow", "__builtin_usubl_overflow", "__builtin_usubll_overflow",
   "__builtin_smul_overflow", "__builtin_smull_overflow", "__builtin_smulll_overflow",
   "__builtin_umul_overflow", "__builtin_umull_overflow", "__builtin_umulll_overflow",
+  "__builtin_andoc_umulh",
   "__builtin_huge_val", "__builtin_huge_valf", "__builtin_huge_vall", "__builtin_inf",
   "__builtin_inff", "__builtin_infl", "__builtin_nan", "__builtin_nanf", "__builtin_nanl",
   "__builtin_isnan", "__builtin_isinf", "__builtin_isfinite", "__builtin_isnormal",
@@ -1186,8 +1187,13 @@ static PVal ex_primary(bool ev) {
     // or does not fit in intmax_t (6.10.1). Unsigned types from hex/octal
     // constants that fit in intmax_t are therefore signed here.
     bool has_u = memchr(t->loc, 'u', t->len) || memchr(t->loc, 'U', t->len);
+    if (is_bitint(t->ty)) {   // a wb constant acts as (u)intmax_t too
+      for (int i = 1; t->wide && i < t->ty->size / 8; i++)
+        if (t->wide[i])
+          error_tok(t, "integer constant is too large for a preprocessor expression");
+    }
     r.v = t->val;
-    r.uns = t->ty->is_unsigned && (has_u || t->val < 0);
+    r.uns = (t->ty->is_unsigned || t->wide) && (has_u || t->val < 0);
     return r;
   }
   if (t->kind == TK_KEYWORD) {
@@ -2183,6 +2189,7 @@ void init_macros(void) {
   define_macro("__SIZEOF_DOUBLE__", "8");
   define_macro("__SIZEOF_LONG_DOUBLE__", "16");
   define_macro("__SIZEOF_INT128__", "16");
+  define_macro("__BITINT_MAXWIDTH__", "65535");
   define_macro("__SIZEOF_SIZE_T__", "8");
   define_macro("__SIZEOF_PTRDIFF_T__", "8");
   define_macro("__SIZEOF_WCHAR_T__", "4");

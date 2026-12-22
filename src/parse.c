@@ -134,10 +134,6 @@ static bool attr_is(Token *tok, char *s) {
 extern Type *ty_int128;
 extern Type *ty_uint128;
 
-static bool is_i128(Type *ty) {
-  return ty && ty->kind == TY_INT128;
-}
-
 static char *new_label(void) {
   return format(".L.%d", unique_counter++);
 }
@@ -666,7 +662,7 @@ static bool is_typename(Token *tok) {
     "_Atomic", "__attribute__", "__attribute", "_Alignas", "alignas", "_Noreturn",
     "noreturn", "typeof", "__typeof", "__typeof__", "typeof_unqual", "__builtin_va_list",
     "_Nonnull", "_Nullable", "_Null_unspecified", "__nonnull", "__nullable",
-    "__null_unspecified", "_Complex", "__complex__", "__int128", "__int128_t", "__uint128_t", "__extension__",
+    "__null_unspecified", "_BitInt", "_Complex", "__complex__", "__int128", "__int128_t", "__uint128_t", "__extension__",
     "_Float32", "_Float64", "_Float32x", "_Float64x", "_Float128", NULL,
   };
   // GCC's __int128_t names are plain identifiers for the tokenizer.
@@ -708,6 +704,8 @@ static Type *declspec(Token **rest, Token *tok, Attr *attr) {
   int counter = 0;
   int longs = 0;
   bool i128 = false;
+  int bitint = 0;        // N of _BitInt(N)
+  Token *bitint_tok = NULL;
   Type *ty = NULL;
   bool is_const = false, is_volatile = false, is_atomic = false;
 
@@ -752,6 +750,8 @@ static Type *declspec(Token **rest, Token *tok, Attr *attr) {
         error_tok(tok, "invalid type specifier");
       ty = type_name(&tok, tok->next->next);
       tok = skip(tok, ")");
+      if (is_wide_bitint(ty))
+        error_tok(tok, "_Atomic _BitInt types wider than 64 bits are not supported");
       ty = copy_type(ty);
       ty->is_atomic = true;
       continue;
@@ -814,6 +814,21 @@ static Type *declspec(Token **rest, Token *tok, Attr *attr) {
            : ty_ldouble;
     } else if (equal(tok, "_Complex") || equal(tok, "__complex__")) {
       error_tok(tok, "complex numbers are not supported");
+    } else if (equal(tok, "_BitInt")) {
+      // combines with signed/unsigned only
+      if (ty || longs || i128 || bitint || (counter & ~(SP_SIGNED | SP_UNSIGNED)))
+        error_tok(tok, "invalid type specifier");
+      bitint_tok = tok;
+      Token *t = skip(tok->next, "(");
+      Token *w = t;
+      int64_t n = const_expr(&t, t);
+      if (n < 1)
+        error_tok(w, "the width of a _BitInt type must be positive");
+      if (n > BITINT_MAXWIDTH)
+        error_tok(w, "the width of a _BitInt type is at most %d", BITINT_MAXWIDTH);
+      bitint = (int)n;
+      tok = skip(t, ")");
+      continue;
     } else if (equal(tok, "__int128")) {
       // combines with signed/unsigned/int only
       if (ty || longs || i128 || (counter & (SP_VOID | SP_BOOL | SP_CHAR | SP_SHORT | SP_FLOAT | SP_DOUBLE)))
@@ -851,9 +866,17 @@ static Type *declspec(Token **rest, Token *tok, Attr *attr) {
     tok = tok->next;
   }
 
-  if (!ty && attr->is_auto && allow_auto_infer && !counter && !longs && !i128) {
+  if (!ty && attr->is_auto && allow_auto_infer && !counter && !longs && !i128 && !bitint) {
     *rest = tok;   // C23: the declaration infers its type from the initializer
     return NULL;
+  }
+  if (bitint) {
+    if (ty || longs || i128 || (counter & ~(SP_SIGNED | SP_UNSIGNED)) ||
+        (counter & (SP_SIGNED | SP_UNSIGNED)) == (SP_SIGNED | SP_UNSIGNED))
+      error_tok(bitint_tok, "invalid type specifier");
+    if (bitint < 2 && !(counter & SP_UNSIGNED))
+      error_tok(bitint_tok, "a signed _BitInt type needs at least 2 bits");
+    ty = bitint_type(bitint, counter & SP_UNSIGNED);
   }
   if (i128 && !ty)
     ty = (counter & SP_UNSIGNED) ? ty_uint128 : ty_int128;
@@ -893,7 +916,9 @@ static Type *declspec(Token **rest, Token *tok, Attr *attr) {
     }
   }
 
-  if (attr->mode_size && is_integer(ty) && ty->kind != TY_ENUM) {
+  if (is_atomic && is_wide_bitint(ty))
+    error_tok(tok, "_Atomic _BitInt types wider than 64 bits are not supported");
+  if (attr->mode_size && is_integer(ty) && ty->kind != TY_ENUM && !is_bitint(ty)) {
     static Type *by_size[2][9];
     int idx = ty->is_unsigned;
     Type *mapped = NULL;
@@ -1127,11 +1152,14 @@ static Type *struct_decl(Token **rest, Token *tok, bool is_union) {
         int64_t unit = (int64_t)mty->size * 8;
         if (!is_integer(mty))
           error_tok(decl_tok, "bit-field has invalid type");
-        if (width > unit)
+        if (width > (is_bitint(mty) ? mty->bit_width : unit))
           error_tok(decl_tok, "width of bit-field exceeds its type");
+        // A unit of a wide _BitInt is larger than its alignment: the field may
+        // begin at any aligned address from which it fits in the type.
+        int64_t step = is_bitint(mty) ? (int64_t)mty->align * 8 : unit;
         if (width == 0) {
           if (!is_union)
-            bits = align_to(bits, unit);
+            bits = align_to(bits, step);
           goto next_declarator;   // zero-width bit-fields have no member
         }
         m->is_bitfield = true;
@@ -1145,10 +1173,10 @@ static Type *struct_decl(Token **rest, Token *tok, bool is_union) {
           m->bit_offset = (int)(bits % 8);
           bits += width;
         } else {
-          if (bits / unit != (bits + width - 1) / unit)
-            bits = align_to(bits, unit);
-          m->offset = (int)((bits / unit) * mty->size);
-          m->bit_offset = (int)(bits - (bits / unit) * unit);
+          if (bits % step + width > unit)
+            bits = align_to(bits, step);
+          m->offset = (int)(bits / step * (step / 8));
+          m->bit_offset = (int)(bits % step);
           bits += width;
         }
         m->align = (int)ma_val;
@@ -1204,7 +1232,7 @@ static Type *enum_specifier(Token **rest, Token *tok) {
   Type *fixed = NULL;
   if (equal(tok, ":")) {
     fixed = declspec(&tok, tok->next, &(Attr){0});
-    if (!is_integer(fixed) || fixed->kind == TY_BOOL)
+    if (!is_integer(fixed) || fixed->kind == TY_BOOL || is_bitint(fixed))
       error_tok(tok, "an enum's underlying type must be an integer type");
   }
 
@@ -1536,6 +1564,7 @@ struct ConstexprVal {
   bool is_flo;      // fval is valid (floating object); otherwise ival
   int64_t ival;     // integer bits, already truncated to the object's type
   long double fval; // floating value, rounded to the object's type
+  uint64_t *wide;   // limbs of a value of a type for which is_wide_int() holds
   ConstexprVal *next;
 };
 static ConstexprVal *constexpr_list;
@@ -1590,6 +1619,11 @@ static bool is_const_node(Node *n) {
 static int64_t truncate_int(int64_t v, Type *ty) {
   if (ty->kind == TY_BOOL)
     return v != 0;
+  if (is_bitint(ty) && ty->bit_width < 64) {
+    int k = 64 - ty->bit_width;
+    uint64_t u = (uint64_t)v << k;
+    return ty->is_unsigned ? (int64_t)(u >> k) : (int64_t)u >> k;
+  }
   switch (ty->size) {
   case 1: return ty->is_unsigned ? (int64_t)(uint8_t)v : (int64_t)(int8_t)v;
   case 2: return ty->is_unsigned ? (int64_t)(uint16_t)v : (int64_t)(int16_t)v;
@@ -1607,6 +1641,16 @@ static long double round_fp(long double x, Type *ty) {
 }
 
 static int64_t eval_rel(Node *node, char ***label);
+static long double eval_fp(Node *node);
+
+// Whether a constant controlling expression is nonzero.
+static bool eval_truth(Node *node) {
+  if (is_flonum(node->ty))
+    return eval_fp(node) != 0;
+  if (is_wide_int(node->ty))
+    return !wide_is_zero(node);
+  return eval_rel(node, NULL) != 0;
+}
 
 static long double eval_fp(Node *node) {
   switch (node->kind) {
@@ -1617,8 +1661,8 @@ static long double eval_fp(Node *node) {
   case ND_CAST: {
     Type *src = node->lhs->ty;
     long double x;
-    if (is_i128(src))
-      error_tok(node->tok, "__int128 to floating-point conversion is not supported in constant expressions yet");
+    if (is_wide_int(src))
+      return wide_to_ldouble(node->lhs, node->ty);
     if (is_flonum(src))
       x = eval_fp(node->lhs);
     else if (src->is_unsigned)
@@ -1638,7 +1682,7 @@ static long double eval_fp(Node *node) {
   case ND_DIV:
     return round_fp(eval_fp(node->lhs) / eval_fp(node->rhs), node->ty);
   case ND_COND:
-    return eval_rel(node->cond, NULL) ? eval_fp(node->then) : eval_fp(node->els);
+    return eval_truth(node->cond) ? eval_fp(node->then) : eval_fp(node->els);
   case ND_COMMA:
     eval_rel(node->lhs, NULL);
     return eval_fp(node->rhs);
@@ -1676,23 +1720,16 @@ static int64_t eval_addr(Node *node, char ***label) {
 // is the addend.
 static int64_t eval_rel(Node *node, char ***label) {
   Type *ty = node->ty;
-  // eval_rel works on 64-bit values, so arithmetic and comparisons on
-  // __int128 are not folded (refused) rather than computed wrongly. Literals,
-  // conversions and conditionals of __int128 are: their value is a 64-bit one
-  // (write_scalar supplies the high half).
-  if (is_i128(ty)) {
-    switch (node->kind) {
-    case ND_NEG: case ND_BITNOT: case ND_ADD: case ND_SUB: case ND_MUL:
-    case ND_DIV: case ND_MOD: case ND_BITAND: case ND_BITOR: case ND_BITXOR:
-    case ND_SHL: case ND_SHR:
-      error_tok(node->tok, "__int128 arithmetic is not supported in constant expressions yet");
-    default:
-      break;
-    }
+  // A value of more than 64 bits is computed by wide_eval; this gives its low
+  // 64 bits.
+  if (is_wide_int(ty)) {
+    uint64_t v;
+    wide_eval(node, &v, 1);
+    return (int64_t)v;
   }
   if ((node->kind == ND_EQ || node->kind == ND_NE || node->kind == ND_LT || node->kind == ND_LE) &&
-      is_i128(node->lhs->ty))
-    error_tok(node->tok, "__int128 comparison is not supported in constant expressions yet");
+      is_wide_int(node->lhs->ty))
+    return wide_compare(node);
   if ((node->kind == ND_EQ || node->kind == ND_NE || node->kind == ND_LT || node->kind == ND_LE) &&
       is_flonum(node->lhs->ty)) {
     long double a = eval_fp(node->lhs), b = eval_fp(node->rhs);
@@ -1724,15 +1761,25 @@ static int64_t eval_rel(Node *node, char ***label) {
       error_tok(node->tok, "initializer element is not a compile-time constant");
     return eval_addr(node->lhs, label);
   case ND_CAST:
-    if (is_flonum(node->lhs->ty))
-      return truncate_int((int64_t)eval_fp(node->lhs), ty);
+    if (ty->kind == TY_BOOL && !label)
+      return eval_truth(node->lhs);
+    if (is_flonum(node->lhs->ty)) {
+      long double v = eval_fp(node->lhs);
+      if (ty->kind == TY_BOOL)
+        return v != 0;
+      if (ty->is_unsigned && v >= 9223372036854775808.0L)
+        return truncate_int((int64_t)(uint64_t)v, ty);
+      return truncate_int((int64_t)v, ty);
+    }
+    if (ty->kind == TY_BOOL && is_wide_int(node->lhs->ty))
+      return !wide_is_zero(node->lhs);
     return truncate_int(eval_rel(node->lhs, label), ty);
   case ND_NEG:
     return truncate_int(-eval_rel(node->lhs, NULL), ty);
   case ND_BITNOT:
     return truncate_int(~eval_rel(node->lhs, NULL), ty);
   case ND_NOT:
-    return !eval_rel(node->lhs, NULL);
+    return !eval_truth(node->lhs);
   case ND_ADD: {
     char **l1 = NULL, **l2 = NULL;
     int64_t a = eval_rel(node->lhs, label ? &l1 : NULL);
@@ -1793,11 +1840,11 @@ static int64_t eval_rel(Node *node, char ***label) {
     return u ? (uint64_t)a <= (uint64_t)b : a <= b;
   }
   case ND_LOGAND:
-    return eval_rel(node->lhs, NULL) && eval_rel(node->rhs, NULL);
+    return eval_truth(node->lhs) && eval_truth(node->rhs);
   case ND_LOGOR:
-    return eval_rel(node->lhs, NULL) || eval_rel(node->rhs, NULL);
+    return eval_truth(node->lhs) || eval_truth(node->rhs);
   case ND_COND:
-    return eval_rel(node->cond, NULL) ? eval_rel(node->then, label) : eval_rel(node->els, label);
+    return eval_truth(node->cond) ? eval_rel(node->then, label) : eval_rel(node->els, label);
   case ND_COMMA:
     eval_rel(node->lhs, NULL);
     return eval_rel(node->rhs, label);
@@ -1819,14 +1866,36 @@ static int64_t eval(Node *node) {
   return eval_rel(node, NULL);
 }
 
-int64_t const_expr(Token **rest, Token *tok) {
+int64_t eval_int(Node *node) {
+  return eval(node);
+}
+
+long double eval_float(Node *node) {
+  return eval_fp(node);
+}
+
+bool is_constant(Node *node) {
+  return is_const_node(node);
+}
+
+uint64_t *constexpr_limbs(Obj *var) {
+  ConstexprVal *c = find_constexpr(var);
+  return c && c->known ? c->wide : NULL;
+}
+
+// An integer constant expression, checked but not evaluated.
+static Node *const_node(Token **rest, Token *tok) {
   Node *node = conditional(rest, tok);
   add_type(node);
   if (!is_const_node(node))
     error_tok(node->tok, "expression is not an integer constant expression");
   if (is_flonum(node->ty))
     error_tok(node->tok, "floating-point constant in an integer constant expression");
-  return eval(node);
+  return node;
+}
+
+int64_t const_expr(Token **rest, Token *tok) {
+  return eval(const_node(rest, tok));
 }
 
 //
@@ -1888,6 +1957,11 @@ static void check_constexpr_init(Node *e, Type *ty, Token *tok) {
   if (ty->kind == TY_PTR) {
     if (is_flonum(e->ty) || eval_rel(e, NULL) != 0)
       error_tok(tok, "constexpr pointer must be initialized with a null pointer constant");
+    return;
+  }
+  if (is_wide_int(ty) || is_wide_int(e->ty) || is_bitint(ty)) {
+    if (!wide_representable(e, ty))
+      error_tok(tok, "constexpr value is not exactly representable in the object's type");
     return;
   }
   if (is_flonum(ty)) {
@@ -1957,6 +2031,10 @@ static void constexpr_record(Obj *var, Node *expr) {
     c->fval = eval_fp(expr);
   } else if (is_integer(expr->ty)) {
     c->ival = eval_rel(expr, NULL);
+    if (is_wide_int(expr->ty)) {
+      c->wide = xcalloc(expr->ty->size / 8, 8);
+      wide_eval(expr, c->wide, expr->ty->size / 8);
+    }
   } else {
     return;   // pointers: usable as objects, not as constant values
   }
@@ -2400,29 +2478,6 @@ static void put_bits(char *buf, int64_t pos, int64_t width, uint64_t val) {
 }
 
 
-// Whether the high 64 bits of an __int128 expression are all ones. eval_rel
-// gives only the low 64 bits, so the sign comes from the type each value was
-// converted from (C11 6.3.1.3): a signed source sign-extends, unsigned zeroes.
-static bool i128_high_ones(Node *e) {
-  switch (e->kind) {
-  case ND_CAST: {
-    Node *s = e->lhs;
-    if (is_i128(s->ty))
-      return i128_high_ones(s);
-    if (is_flonum(s->ty))
-      return eval_fp(s) < 0;
-    return !s->ty->is_unsigned && eval_rel(s, NULL) < 0;
-  }
-  case ND_COND:
-    return eval_rel(e->cond, NULL) ? i128_high_ones(e->then) : i128_high_ones(e->els);
-  case ND_COMMA:
-    eval_rel(e->lhs, NULL);
-    return i128_high_ones(e->rhs);
-  default:
-    return !e->ty->is_unsigned && eval_rel(e, NULL) < 0;
-  }
-}
-
 // ---- Exact floating constants on binary128 targets ------------------------
 // eval_fp computes in the host's long double. On an x86_64 host that is x87
 // (64-bit significand), so a static 1.0L/3.0L was rounded to 64 bits before it
@@ -2754,6 +2809,32 @@ static u128 quad_fit(u128 q, Type *ty) {
   return q;
 }
 
+// Binary128 value of a wide integer constant, rounded once to ty's precision.
+static u128 quad_of_wide(Node *node, Type *ty) {
+  uint64_t m[2];
+  int exp, prec = ty->kind == TY_FLOAT ? 24 : ty->kind == TY_DOUBLE ? 53 : 113;
+  int neg = wide_round(node, prec, m, &exp);
+  if (!(m[0] | m[1]))
+    return mk(0, 0);
+  int top = m[1] ? 127 - clz64(m[1]) : 63 - clz64(m[0]);   // the leading bit
+  exp += top;
+  int s = 112 - top;
+  if (s < 0) {           // rounded up to 2^113
+    m[1] = m[0] = 0;
+  } else if (s >= 64) {
+    m[1] = m[0] << (s - 64);
+    m[0] = 0;
+  } else if (s) {
+    m[1] = m[1] << s | m[0] >> (64 - s);
+    m[0] <<= s;
+  }
+  uint64_t sign = neg ? SIGN64 : 0;
+  int max = ty->kind == TY_FLOAT ? 127 : ty->kind == TY_DOUBLE ? 1023 : 16383;
+  if (exp > max)
+    return mk(sign | (uint64_t)0x7fff << 48, 0);
+  return mk(sign | (uint64_t)(exp + 16383) << 48 | (m[1] & M48), m[0]);
+}
+
 // Value of a floating constant expression in binary128; mirrors eval_fp.
 static u128 eval_quad(Node *node) {
   Type *ty = node->ty;
@@ -2768,6 +2849,8 @@ static u128 eval_quad(Node *node) {
     return quad_of_int(node->val, ty->is_unsigned);
   case ND_CAST: {
     Type *src = node->lhs->ty;
+    if (is_wide_int(src))
+      return quad_of_wide(node->lhs, ty);
     u128 x = is_flonum(src) ? eval_quad(node->lhs)
                             : quad_of_int(eval_rel(node->lhs, NULL), src->is_unsigned);
     return quad_fit(x, ty);
@@ -2793,7 +2876,7 @@ static u128 eval_quad(Node *node) {
     return quad_fit(r, ty);
   }
   case ND_COND:
-    return eval_rel(node->cond, NULL) ? eval_quad(node->then) : eval_quad(node->els);
+    return eval_truth(node->cond) ? eval_quad(node->then) : eval_quad(node->els);
   case ND_COMMA:
     eval_rel(node->lhs, NULL);
     return eval_quad(node->rhs);
@@ -2841,6 +2924,14 @@ static void write_scalar(Node *expr, Type *ty, int64_t off) {
 
   char **label = NULL;
   Node *cv = new_cast(expr, ty);
+  if (is_wide_int(ty)) {
+    int n = ty->size / 8;
+    uint64_t *v = xcalloc(n, 8);
+    wide_eval(cv, v, n);
+    for (int i = 0; i < n; i++)
+      put_le(gbuf + off + 8 * i, v[i], 8);
+    return;
+  }
   int64_t v = eval_rel(cv, &label);
   if (label) {
     Relocation *r = xcalloc(1, sizeof(Relocation));
@@ -2853,11 +2944,6 @@ static void write_scalar(Node *expr, Type *ty, int64_t off) {
   }
   for (int i = 0; i < ty->size && i < 8; i++)
     gbuf[off + i] = (char)(v >> (8 * i));
-  if (is_i128(ty)) {
-    char hi = i128_high_ones(cv) ? (char)0xff : 0;
-    for (int i = 8; i < ty->size; i++)
-      gbuf[off + i] = hi;
-  }
 }
 
 static void write_init(Initializer *init, int64_t off) {
@@ -2882,8 +2968,13 @@ static void write_init(Initializer *init, int64_t off) {
         continue;
       Member *m = init->mems[i];
       if (m->is_bitfield) {
-        int64_t v = c->expr ? eval_rel(new_cast(c->expr, m->ty), NULL) : 0;
-        put_bits(gbuf, (off + m->offset) * 8 + m->bit_offset, m->bit_width, (uint64_t)v);
+        int n = (m->bit_width + 63) / 64;
+        uint64_t *v = xcalloc(n, 8);
+        if (c->expr)
+          wide_eval(new_cast(c->expr, m->ty), v, n);
+        for (int k = 0; k < n; k++)
+          put_bits(gbuf, (off + m->offset) * 8 + m->bit_offset + 64 * k,
+                   MIN(64, m->bit_width - 64 * k), v[k]);
       } else {
         write_init(c, off + m->offset);
       }
@@ -2973,6 +3064,8 @@ static Node *init_assignments(Node *lhs, Initializer *init, Token *tok) {
 // Node that zeroes var and then assigns its initialized parts.
 static Node *lvar_init_node(Obj *var, Initializer *init) {
   Token *tok = var->tok;
+  if (is_wide_bitint(var->ty) && init->expr)
+    return init_assignments(var_ref(var, tok), init, tok);
   Node *zero = new_node(ND_MEMZERO, tok);
   zero->var = var;
   zero->ty = ty_void;
@@ -3618,7 +3711,7 @@ static Node *funcall(Token **rest, Token *tok, Node *fn) {
       param = param->next;
     } else if (arg->ty->kind == TY_FLOAT) {
       arg = new_cast(arg, ty_double);
-    } else if (is_integer(arg->ty) && arg->ty->size < 4) {
+    } else if (is_integer(arg->ty) && !is_bitint(arg->ty) && arg->ty->size < 4) {
       arg = new_cast(arg, ty_int);
     }
     cur = cur->next = arg;
@@ -3771,6 +3864,7 @@ static Node *primary(Token **rest, Token *tok) {
       n = new_float_node(tok->fval, tok->ty, tok);
     else
       n = new_int_node(tok->val, tok->ty, tok);
+    n->wide = tok->wide;
     *rest = tok->next;
     return n;
   }
@@ -4201,6 +4295,33 @@ static Node *imp_ref(Obj *var, Token *tok) {
   return new_unary_node(ND_DEREF, v, tok);
 }
 
+static Type *unqual_target(Node *p, Token *tok) {
+  add_type(p);
+  if (p->ty->kind != TY_PTR && p->ty->kind != TY_ARRAY)
+    error_tok(tok, "the result argument of an overflow builtin must be a pointer");
+  return p->ty->base;
+}
+
+// __builtin_{add,sub,mul}_overflow with a _BitInt operand or result: the exact
+// result r is computed in a signed _BitInt type that holds it and every value
+// of *p; there is an overflow if *p, set to it, differs from it.
+static Node *bitint_overflow(NodeKind op, Node *x, Node *y, Node *p, Token *tok) {
+  Type *target_ty = unqual_target(p, tok);
+  if (!is_integer(x->ty) || !is_integer(y->ty) || !is_integer(target_ty))
+    error_tok(tok, "overflow builtin with a non-integer operand");
+  int wx = int_width(x->ty) + 1, wy = int_width(y->ty) + 1;
+  int w = MAX(op == ND_MUL ? wx + wy : MAX(wx, wy) + 1, int_width(target_ty) + 1);
+  Type *ty = bitint_type(w, false);
+  Obj *exact = new_lvar("", ty, tok), *ptr = new_lvar("", pointer_to(target_ty), tok);
+  Node *set_ptr = assign_to(var_ref(ptr, tok), p, tok);
+  Node *r = new_binary(op, new_cast(x, ty), new_cast(y, ty), tok);
+  Node *set = assign_to(var_ref(exact, tok), r, tok);
+  Node *store = assign_to(new_unary_node(ND_DEREF, var_ref(ptr, tok), tok), var_ref(exact, tok), tok);
+  Node *back = new_cast(new_cast(var_ref(exact, tok), unqualified(target_ty)), ty);
+  Node *ne = new_cast(new_binary(ND_NE, back, var_ref(exact, tok), tok), ty_bool);
+  return new_comma(set_ptr, new_comma(set, new_comma(store, ne, tok), tok), tok);
+}
+
 // Builtins that take a type argument or are otherwise special-cased.
 static Node *builtin_expr(Token **rest, Token *tok) {
   char *nm = tok_name(tok);
@@ -4318,6 +4439,7 @@ static Node *builtin_expr(Token **rest, Token *tok) {
     switch (t->kind) {
     case TY_VOID: c = 0; break;
     case TY_BOOL: c = 4; break;
+    case TY_BITINT: c = 18; break;
     case TY_ENUM: c = 3; break;
     case TY_FLOAT: case TY_DOUBLE: case TY_LDOUBLE: c = 8; break;
     case TY_STRUCT: c = 12; break;
@@ -4475,6 +4597,16 @@ static Node *builtin_expr(Token **rest, Token *tok) {
       res = new_binary(ND_LOGOR, fp_isnan(x1, tok), fp_isnan(y1, tok), tok);
     return new_comma(p1, new_comma(p2, res, tok), tok);
   }
+  if (!strcmp(nm, "__builtin_andoc_umulh")) {   // high half of a 64 x 64 bit product
+    if (n != 2)
+      error_tok(tok, "%s needs two arguments", nm);
+    r = new_node(ND_BUILTIN, tok);
+    r->builtin = BI_UMULH;
+    r->lhs = new_cast(a[0], ty_uintptr);
+    r->rhs = new_cast(a[1], ty_uintptr);
+    r->ty = ty_uintptr;
+    return r;
+  }
   if (!strcmp(nm, "__builtin_bswap16") || !strcmp(nm, "__builtin_bswap32") ||
       !strcmp(nm, "__builtin_bswap64")) {
     r = new_node(ND_BUILTIN, tok);
@@ -4515,10 +4647,15 @@ static Node *builtin_expr(Token **rest, Token *tok) {
       }
     }
     Node *x = a[0], *y = a[1];
+    add_type(x);
+    add_type(y);
     if (fixed) {
       x = new_cast(x, fixed);
       y = new_cast(y, fixed);
     }
+    if (a[2] && (is_bitint(x->ty) || is_bitint(y->ty) || is_bitint(unqual_target(a[2], tok))))
+      return bitint_overflow(strstr(s, "add") ? ND_ADD : strstr(s, "sub") ? ND_SUB : ND_MUL,
+                             x, y, a[2], tok);
     r = new_node(ND_BUILTIN, tok);
     r->builtin = strstr(s, "add") ? BI_ADD_OVERFLOW : strstr(s, "sub") ? BI_SUB_OVERFLOW : BI_MUL_OVERFLOW;
     r->lhs = x;
@@ -4717,8 +4854,11 @@ static Node *declaration(Token **rest, Token *tok) {
 
 static void add_case(Node *c) {
   Node **pp = &cur_switch->case_next;
+  bool wide = is_wide_bitint(cur_switch->cond->ty);
   for (Node *o = cur_switch->case_next; o; o = o->case_next)
-    if (!(c->end < o->begin || c->begin > o->end))
+    if (wide ? !wide_compare(new_binary(ND_LT, c->cas_new, o->cas_old, c->tok)) &&
+               !wide_compare(new_binary(ND_LT, o->cas_new, c->cas_old, c->tok))
+             : !(c->end < o->begin || c->begin > o->end))
       error_tok(c->tok, "duplicate case value");
   while (*pp)
     pp = &(*pp)->case_next;
@@ -4861,15 +5001,20 @@ static Node *stmt(Token **rest, Token *tok) {
       error_tok(tok, "stray case");
     Node *c = new_node(ND_CASE, tok);
     Token *t = tok->next;
-    int64_t lo = const_expr(&t, t);
-    int64_t hi = lo;
-    if (equal(t, "...")) {
-      hi = const_expr(&t, t->next);
-    }
+    Node *lo_node = const_node(&t, t), *hi_node = lo_node;
+    if (equal(t, "..."))
+      hi_node = const_node(&t, t->next);
     Type *ct = cur_switch->cond->ty;
+    if (is_wide_bitint(ct)) {
+      // The bounds stay expressions, in cas_old and cas_new (lower_bitints).
+      c->cas_old = new_cast(lo_node, ct);
+      c->cas_new = hi_node == lo_node ? c->cas_old : new_cast(hi_node, ct);
+    }
+    int64_t lo = eval(lo_node), hi = eval(hi_node);
     c->begin = (int64_t)truncate_int(lo, ct);
     c->end = (int64_t)truncate_int(hi, ct);
-    if (c->begin > c->end)
+    if (is_wide_bitint(ct) ? wide_compare(new_binary(ND_LT, c->cas_new, c->cas_old, tok))
+        : ct->is_unsigned ? (uint64_t)c->begin > (uint64_t)c->end : c->begin > c->end)
       error_tok(tok, "empty range in case");
     c->unique_label = new_label();
     tok = skip(t, ":");
@@ -5193,7 +5338,7 @@ static void function_definition(Token **rest, Token *tok, Type *fty, Token *name
         Type *t = declarator(&tok, tok, b, &nm, &a2);
         if (t->kind == TY_FLOAT)
           t = ty_double;
-        else if (is_integer(t) && t->size < 4)
+        else if (is_integer(t) && !is_bitint(t) && t->size < 4)
           t = ty_int;
         else if (t->kind == TY_ARRAY)
           t = pointer_to(t->base);
@@ -5350,6 +5495,38 @@ static void compute_liveness(void) {
       mark_live(o);
 }
 
+//
+// Objects that bitint.c creates while it rewrites the functions
+//
+
+Obj *new_local_in(Obj *fn, Type *ty, Token *tok) {
+  cur_fn = fn;
+  Obj *o = new_lvar("", ty, tok);
+  cur_fn = NULL;
+  return o;
+}
+
+// A constant object with ty->size bytes of data, referenced by fn.
+Obj *new_const_object(Type *ty, char *data, Obj *fn, Token *tok) {
+  Obj *o = new_anon_gvar(const_qualify(ty), tok);
+  o->init_data = data;
+  strarray_push(&fn->refs, o->name);
+  return o;
+}
+
+// The runtime library function `name`, referenced by fn.
+Obj *runtime_function(char *name, Type *fty, Obj *fn, Token *tok) {
+  Obj *o = find_global_obj(name);
+  if (!o) {
+    o = new_obj(name, fty, tok);
+    o->is_function = true;
+    o->is_extern = true;
+    add_global(o);
+  }
+  strarray_push(&fn->refs, name);
+  return o;
+}
+
 Obj *find_global(char *name) {
   return hashmap_get(&global_map, name);
 }
@@ -5465,6 +5642,8 @@ Obj *parse(Token *tok) {
     }
   }
 
+  if (bitint_types)
+    lower_bitints(globals_head);
   compute_liveness();
   if (use_emutls())
     lower_emutls();

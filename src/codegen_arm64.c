@@ -2932,6 +2932,14 @@ static void gen_builtin(Node *node) {
   case BI_UNREACHABLE:
     E(a64_brk(1000));
     return;
+  case BI_UMULH:
+    gen_expr(node->lhs);
+    push_gp();
+    gen_expr(node->rhs);
+    E(a64_logic_reg(LOG_ORR, true, 1, XZR, 0));   // x1 = rhs
+    pop_gp(0);
+    E(a64_umulh(0, 0, 1));
+    return;
   case BI_CLZ:
     gen_expr(node->lhs);
     E(a64_clz(x, 0, 0));

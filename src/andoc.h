@@ -227,6 +227,7 @@ struct Token {
   char *loc;        // points into File.contents
   int len;
   Type *ty;         // TK_NUM / TK_STR type
+  uint64_t *wide;   // TK_NUM of a _BitInt type wider than 64 bits: its limbs (ty->size bytes)
   char *str;        // TK_STR contents, already decoded, with terminating NUL(s)
 
   File *file;
@@ -309,6 +310,7 @@ struct Obj {
   char *section;       // __attribute__((section("name"))), or NULL
   char *alias_target;  // __attribute__((alias("sym"))), or NULL
   bool is_used_attr;   // __attribute__((used)): always emit
+  bool addr_taken;     // locals of _BitInt type, set by bitint.c: its address is used
   bool is_noinline;    // __attribute__((noinline)) / noipa: never inlined
   bool is_always_inline; // __attribute__((always_inline)): inlined past size limits
 
@@ -427,6 +429,7 @@ typedef enum {
   BI_MUL_OVERFLOW,
   BI_PREFETCH,      // no-op (operands still evaluated)
   BI_SETJMP,        // reserved
+  BI_UMULH,         // high 64 bits of the product of two unsigned 64-bit values (lhs, rhs)
   BI_UNREACHABLE,   // __builtin_unreachable (IR_UNREACHABLE; the old backends trap like BI_TRAP)
 } BuiltinKind;
 
@@ -453,6 +456,7 @@ struct Node {
   Node *next;    // Next node (statement lists, argument lists)
   Type *ty;      // Type, e.g. int or pointer to int
   Token *tok;    // Representative token
+  Node *lowered; // bitint.c: this node's replacement, once made
   int8_t expect; // __builtin_expect(this, c): 1 expected zero, 2 nonzero
 
   Node *lhs;
@@ -522,6 +526,7 @@ struct Node {
   // Numeric literal
   int64_t val;
   long double fval;
+  uint64_t *wide;   // ND_NUM of a _BitInt type wider than 64 bits: its limbs (ty->size bytes)
 };
 
 Node *new_cast(Node *expr, Type *ty);
@@ -552,6 +557,7 @@ typedef enum {
   TY_LONG,
   TY_LLONG,   // same size as long (LP64) but a distinct type for _Generic
   TY_INT128,  // __int128 (supported by the frontend; backend codegen in progress)
+  TY_BITINT,  // _BitInt(N); parse() replaces the kind before code generation (see bitint.c)
   TY_FLOAT,
   TY_DOUBLE,
   TY_LDOUBLE,
@@ -593,6 +599,10 @@ struct Type {
   Member *members;
   bool is_flexible;
   bool is_packed;
+
+  // Bit-precise integer: the N of _BitInt(N), else 0
+  int bit_width;
+  Type *next_bitint; // list of every TY_BITINT type
 
   // Function type
   Type *return_ty;
@@ -653,8 +663,45 @@ Type *array_of(Type *base, int size);
 Type *vla_of(Type *base, Node *expr);
 Type *enum_type(void);
 Type *struct_type(void);
+#define BITINT_MAXWIDTH 65535
+Type *bitint_type(int width, bool is_unsigned);   // _BitInt(width), one object per type
+extern Type *bitint_types;                        // every TY_BITINT type made so far
+int int_width(Type *ty);                          // width in bits of an integer type
+static inline bool is_bitint(Type *ty) { return ty && ty->kind == TY_BITINT; }
+static inline bool is_wide_bitint(Type *ty) { return is_bitint(ty) && ty->bit_width > 64; }
 Type *va_list_type(void);  // target-specific __builtin_va_list
 void add_type(Node *node);
+
+//
+// bitint.c - bit-precise integers: constant evaluation and lowering
+//
+
+bool convert_bitint_constant(Token *tok, char *p, char *end, int base); // wb and uwb literals
+// 64 bits are not enough for a value of these types: _BitInt over 64 bits, __int128.
+bool is_wide_int(Type *ty);
+// Constant evaluation of an integer expression, for expressions in which some
+// type is_wide_int: its value in `n` limbs, extended from the expression's type.
+void wide_eval(Node *node, uint64_t *out, int n);
+bool wide_is_zero(Node *node);
+bool wide_representable(Node *node, Type *ty);   // whether node's value is a value of ty
+int wide_compare(Node *node);                    // ND_EQ/NE/LT/LE of wide operands
+long double wide_to_ldouble(Node *node, Type *ty); // rounded once, to the precision of ty
+// The value rounded to prec bits (at most 113): m * 2^*exp. Returns the sign.
+int wide_round(Node *node, int prec, uint64_t m[2], int *exp);
+// Rewrites every use of _BitInt in prog's functions into operations on
+// ordinary integers and runtime calls (runtime/bitint.c), and turns the
+// TY_BITINT types into types the code generators know. Called by parse()
+// when the file has any.
+void lower_bitints(Obj *prog);
+
+// parse.c, used by bitint.c
+int64_t eval_int(Node *node);                    // constant expression of at most 64 bits
+long double eval_float(Node *node);
+bool is_constant(Node *node);
+uint64_t *constexpr_limbs(Obj *var);             // value of a wide constexpr object, or NULL
+Obj *new_local_in(Obj *fn, Type *ty, Token *tok);
+Obj *new_const_object(Type *ty, char *data, Obj *fn, Token *tok);
+Obj *runtime_function(char *name, Type *fty, Obj *fn, Token *tok);
 
 //
 // obj.c - in-memory object file (the codegen output and linker input)

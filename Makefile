@@ -13,6 +13,7 @@ andoc: $(OBJS)
 $(OBJS): src/andoc.h src/ir.h
 src/link.o src/pe_write.o: src/link_priv.h
 src/parse.o: src/softfp128.h
+src/bitint.o: src/bitint_limbs.h
 
 # Library of all modules except the driver, for unit tests.
 libandoc.a: $(LIB_OBJS)
@@ -26,7 +27,7 @@ RT_SRCS := $(wildcard runtime/*.c)
 # plus runtime/windows/*.c (the C library pieces) archived into libandoc_rt.a,
 # (startup functions included, one member each), and the import lists (.def) of the system DLLs.
 # While runtime/windows/crt0.c does not exist only the .def files are copied.
-WIN_RT_COMMON := runtime/int128.c runtime/emutls.c
+WIN_RT_COMMON := runtime/int128.c runtime/bitint.c runtime/bitint_fp.c runtime/emutls.c
 WIN_RT_SRCS := $(wildcard runtime/windows/*.c)
 WIN_RT_DIR := lib/x86_64-windows
 
@@ -50,7 +51,7 @@ rt-windows: andoc
 # driver searches include/ then include/posix for this target). The
 # .def import lists are found in lib/x86_64-windows by the driver.
 # POSIX_RT_FLAGS adds compiler options (e.g. extra -idirafter for testing).
-POSIX_RT_COMMON := runtime/int128.c runtime/emutls.c runtime/windows/setjmp.c
+POSIX_RT_COMMON := runtime/int128.c runtime/bitint.c runtime/bitint_fp.c runtime/emutls.c runtime/windows/setjmp.c
 POSIX_RT_SRCS := $(wildcard runtime/posix/*.c)
 POSIX_RT_DIR := lib/x86_64-windows-posix
 POSIX_RT_FLAGS ?=
