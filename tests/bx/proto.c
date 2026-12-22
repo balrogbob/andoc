@@ -1206,8 +1206,10 @@ static void t_misc(xc *c) {
   rqbytes(c, "no such color", 13);
   uint16_t s = rq_send(c);
   CHECK("color.badname", expect_error(c, s, 15, 0xffffffffu, 92), "no BadName");
-  static const char *cn[] = {"red", "gray50", "DarkSlateGray", "lightgoldenrodyellow", "#123", "#a1b2c3", "grey"};
-  for (int i = 0; i < 7; i++) {
+  static const char *cn[] = {"red", "gray50", "DarkSlateGray", "lightgoldenrodyellow", "#123", "#a1b2c3", "grey",
+                             "AntiqueWhite1", "yellow4", "SeaGreen2", "light slate blue", "violetred", "web green",
+                             "snow5", "gray101"};
+  for (int i = 0; i < 15; i++) {
     rq_begin(c, 92, 0);
     rq32(c, c->cmap);
     rq16(c, (uint32_t)strlen(cn[i]));

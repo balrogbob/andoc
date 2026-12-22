@@ -40,7 +40,7 @@ SRC="$ROOT/tests/bx"
 export ANDOC_RESOURCE_DIR=${ANDOC_RESOURCE_DIR:-$ROOT}
 # Known differences from the reference server (see docs/BX.md, "Gaps"):
 # joins of wide dashed lines, the end pixel of some partial thin arcs.
-KNOWN_DIFF="draw.dashes draw.arcs"
+KNOWN_DIFF=""
 
 command -v Xvfb >/dev/null 2>&1 || { echo "bx: SKIP (no Xvfb)"; exit 0; }
 [ -f "$ROOT/lib/x86_64-windows-posix/libandoc_posix.a" ] ||

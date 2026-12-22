@@ -1564,7 +1564,69 @@ static void arc_fill(mask *k, int x, int y, int w, int h, int a1, int a2, int mo
 
 /* the nearest value of the form base + n (n an integer) to v, the smaller
  * one (nearer the centre) on a tie */
-static double grid_nearest(double v, double base) { return base + ceil(v - base - 0.5); }
+static double grid_nearest(double v, double base) { return base + fmax(0, ceil(v - base - 0.5)); }
+
+/* The pixel of a quadrant's path (qx, qy: from the top to the horizontal axis)
+ * at which an arc begins or ends: by column where the ellipse is flat, by row
+ * where it is steep, -1 before the first. Measured on the reference server. */
+static void thin_event(const double *qx, const double *qy, int n, int w, int h, double fx, double fy, int angle,
+                       int *out) {
+  int a = angle % (180 * 64);
+  if (a < 0)
+    a += 180 * 64;
+  double t = a / 64.0 * PI / 180.0;
+  int i = 0;
+  if (a >= 45 * 64 && a < 135 * 64) {
+    double c = floor((w + 1) / 2.0 * fabs(cos(t))) - fx;
+    if (c < 0) {
+      *out = -1;
+      return;
+    }
+    while (i < n - 1 && qx[i] < c)
+      i++;
+  } else {
+    double c = floor(h / 2.0 * sin(t)) + fy;
+    while (i < n - 1 && qy[i] > c)
+      i++;
+  }
+  *out = i;
+}
+
+/* the point (dx, dy) of the first quadrant, mirrored into quadrant m */
+static void thin_put(mask *k, double cx, double cy, double dx, double dy, int m) {
+  int px = (int)lround(m == 1 || m == 2 ? cx - dx : cx + dx), py = (int)lround(m < 2 ? cy - dy : cy + dy);
+  emit_mask(k, py, px, px + 1);
+}
+
+/* An arc of no width or no height: a line (or a strip lw wide) as far as the
+ * angles reach. */
+static void arc_flat(mask *k, int x, int y, int w, int h, int a1, int a2, int lw) {
+  double lo = 1, hi = -1;
+  int s = a2 < 0 ? a1 + a2 : a1, e = a2 < 0 ? a1 : a1 + a2;
+  for (int a = s;; a = (int)floor(a / 5760.0 + 1) * 5760) {   /* the ends and the axes between */
+    if (a > e)
+      a = e;
+    double t = a / 64.0 * PI / 180.0, v = h ? -sin(t) : cos(t);
+    lo = fmin(lo, v);
+    hi = fmax(hi, v);
+    if (a == e)
+      break;
+  }
+  double half = (h ? h : w) / 2.0, mid = (h ? y : x) + half;
+  int from = (int)ceil(mid + lo * half - 1e-6), to = (int)floor(mid + hi * half + 1e-6);
+  if (lw && to > from)
+    to--;   /* a strip ends before its last pixel, as wide lines do */
+  if (!w && !h)
+    from = to = y;
+  int c0 = (h ? x : y) - lw / 2, c1 = c0 + (lw ? lw : 1);
+  for (int v = from; v <= to; v++) {
+    if (h || !w)
+      emit_mask(k, v, c0, c1);
+    else
+      for (int c = c0; c < c1; c++)
+        emit_mask(k, c, v, v + 1);
+  }
+}
 
 /* A thin (zero-width) arc: per quadrant, one pixel per column while the
  * curve is flatter than 45 degrees, then one pixel per row down to the
@@ -1572,10 +1634,7 @@ static double grid_nearest(double v, double base) { return base + ceil(v - base 
 static void arc_thin(mask *k, int x, int y, int w, int h, int a1, int a2) {
   double cx = x + w / 2.0, cy = y + h / 2.0, rx = w / 2.0, ry = h / 2.0;
   if (w == 0 || h == 0) {
-    for (int yy = y; yy <= y + h; yy++)
-      for (int xx = x; xx <= x + w; xx++)
-        if (in_angle(xx - cx, yy - cy, rx, ry, a1, a2))
-          emit_mask(k, yy, xx, xx + 1);
+    arc_flat(k, x, y, w, h, a1, a2, 0);
     return;
   }
   double fx = (w & 1) ? 0.5 : 0, fy = (h & 1) ? 0.5 : 0;
@@ -1593,11 +1652,15 @@ static void arc_thin(mask *k, int x, int y, int w, int h, int a1, int a2) {
     qx[n] = dx;
     qy[n++] = last = grid_nearest(yi, fy);
   }
-  double start = last >= 0 ? last : grid_nearest(ry, fy);
+  double start = last >= 0 ? last : grid_nearest(ry, fy), least = fx;
+  if (n == 1 && fx == 0 && rx >= 1) {   /* steep from the start: the top is three pixels wide */
+    qx[n] = least = 1;
+    qy[n++] = start;
+  }
   for (double dy = start; dy >= fy - 1e-9 && n < cap; dy -= 1) {
     double t = 1 - dy * dy / (ry * ry);
     double xi = rx * sqrt(t > 0 ? t : 0);
-    double gx = grid_nearest(xi, fx);
+    double gx = fmax(grid_nearest(xi, fx), least);
     int dup = 0;
     for (int i = 0; i < n; i++)
       if (qx[i] == gx && qy[i] == dy)
@@ -1606,38 +1669,95 @@ static void arc_thin(mask *k, int x, int y, int w, int h, int a1, int a2) {
       qx[n] = gx;
       qy[n++] = dy;
     }
+    if (dy == 0.5)   /* a flat one reaches its full width in the last row */
+      for (gx += 1; gx <= rx + 1e-9 && n < cap; gx += 1) {
+        qx[n] = gx;
+        qy[n++] = dy;
+      }
   }
-  for (int i = 0; i < n; i++)
+  /* The path runs from the top to the axis in every quadrant; [from, to] is
+   * the part of it that is drawn. */
+  int full = a2 >= 360 * 64 || a2 <= -360 * 64, lo = a2 < 0 ? a1 + a2 : a1, hi = a2 < 0 ? a1 : a1 + a2;
+  for (int turn = -3; !full && turn <= 3; turn++)
     for (int m = 0; m < 4; m++) {
-      double ddx = m & 1 ? -qx[i] : qx[i], ddy = m & 2 ? -qy[i] : qy[i];
-      if ((m & 1 && qx[i] == 0) || (m & 2 && qy[i] == 0))
+      /* the quadrant's angles, [q0, q0 + 90 degrees) */
+      int q0 = (turn * 4 + m) * 5760, from = 0, to = n - 1;
+      if (hi < q0 || lo >= q0 + 5760)
         continue;
-      if (!in_angle(ddx, ddy, rx, ry, a1, a2))
-        continue;
-      int px = (int)lround(cx + ddx), py = (int)lround(cy + ddy);
-      emit_mask(k, py, px, px + 1);
+      int up = !(m & 1);   /* the angle grows towards the top */
+      if (lo > q0)
+        thin_event(qx, qy, n, w, h, fx, fy, lo, up ? &to : &from);
+      if (hi < q0 + 5760)
+        thin_event(qx, qy, n, w, h, fx, fy, hi, up ? &from : &to);
+      for (int i = from < 0 ? 0 : from; i <= to; i++)
+        if (up ? qx[i] > 0 : qy[i] > 0)   /* a pixel on an axis belongs to the quadrant after it */
+          thin_put(k, cx, cy, qx[i], qy[i], m);
     }
+  for (int i = 0; full && i < n; i++)
+    for (int m = 0; m < 4; m++)
+      thin_put(k, cx, cy, qx[i], qy[i], m);
   free(qx);
 }
 
+/* The parameter of the point of the ellipse nearest to (px, py), both >= 0,
+ * and the distance to it. */
+static double ellipse_near(double px, double py, double rx, double ry, double *dist) {
+  double lo = 0, hi = PI / 2, t = atan2(py * rx, px * ry);
+  for (int i = 0; i < 40; i++) {
+    double c = cos(t), n = sin(t);
+    double ex = px - rx * c, ey = py - ry * n;
+    double f = -ex * rx * n + ey * ry * c;   /* along the tangent: 0 at the foot */
+    if (f > 0)
+      lo = t;
+    else
+      hi = t;
+    double df = -rx * rx * n * n - ry * ry * c * c - ex * rx * c - ey * ry * n;
+    double u = df < 0 ? t - f / df : -1;
+    if (!(u > lo && u < hi))
+      u = (lo + hi) / 2;
+    if (fabs(u - t) < 1e-10) {
+      t = u;
+      break;
+    }
+    t = u;
+  }
+  *dist = hypot(px - rx * cos(t), py - ry * sin(t));
+  return t;
+}
+
+/* A wide arc is everything within half a line width of the ellipse, along its
+ * normals. */
 static void arc_outline(mask *k, int x, int y, int w, int h, int a1, int a2, int lw) {
   double cx = x + w / 2.0, cy = y + h / 2.0, rx = w / 2.0, ry = h / 2.0;
-  if (lw <= 1) {
+  if (lw < 1) {
     arc_thin(k, x, y, w, h, a1, a2);
     return;
   }
-  double hw = lw / 2.0;
-  double ox = rx + hw, oy = ry + hw, ix = rx - hw, iy = ry - hw;
-  for (int yy = (int)floor(cy - oy) - 1; yy <= (int)ceil(cy + oy) + 1; yy++) {
+  if (w == 0 || h == 0) {
+    arc_flat(k, x, y, w, h, a1, a2, lw);
+    return;
+  }
+  double hw = lw / 2.0, rmin = fmin(rx, ry);
+  int full = a2 >= 360 * 64 || a2 <= -360 * 64;
+  for (int yy = (int)floor(cy - ry - hw) - 1; yy <= (int)ceil(cy + ry + hw) + 1; yy++) {
     double py = yy - cy;
-    for (int xx = (int)floor(cx - ox) - 1; xx <= (int)ceil(cx + ox) + 1; xx++) {
-      double px = xx - cx;
-      double o = (px * px) / (ox * ox) + (py * py) / (oy * oy);
-      if (o > 1)
+    for (int xx = (int)floor(cx - rx - hw) - 1; xx <= (int)ceil(cx + rx + hw) + 1; xx++) {
+      double px = xx - cx, dist;
+      if (rmin > 0) {
+        double f = sqrt(px * px / (rx * rx) + py * py / (ry * ry));
+        if (fabs(f - 1) * rmin > hw + 1e-6)
+          continue;
+      }
+      double t = ellipse_near(fabs(px), fabs(py), rx, ry, &dist);
+      if (dist > hw + 1e-9)
         continue;
-      if (ix > 0 && iy > 0 && (px * px) / (ix * ix) + (py * py) / (iy * iy) < 1)
-        continue;
-      if (in_angle(px, py, rx, ry, a1, a2))
+      if (dist > hw - 1e-9) {   /* on the edge: left and top edges belong to the arc */
+        int out = px * px / (rx * rx) + py * py / (ry * ry) > 1;
+        int before = fabs(px) > 1e-9 ? px < 0 : py < 0;
+        if (out != before)
+          continue;
+      }
+      if (full || in_angle(rx * cos(t) * (px < 0 ? -1 : 1), ry * sin(t) * (py < 0 ? -1 : 1), rx, ry, a1, a2))
         emit_mask(k, yy, xx, xx + 1);
     }
   }
