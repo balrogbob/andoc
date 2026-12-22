@@ -296,6 +296,9 @@ static void check_row(const Row *r) {
            "long double (%.17g, %.17g), not (%.17g, %.17g)\n",
            functions[r->fn].name, (double)r->x, (double)r->y, ok, crealf(f), cimagf(f), creal(d),
            cimag(d), (double)creall(l), (double)cimagl(l), (double)r->re, (double)r->im);
+    printf("  long double off by (%g, %g) epsilons\n",
+           (double)((creall(l) - r->re) / (r->re * LDBL_EPSILON)),
+           (double)((cimagl(l) - r->im) / (r->im * LDBL_EPSILON)));
     failures++;
   }
 }

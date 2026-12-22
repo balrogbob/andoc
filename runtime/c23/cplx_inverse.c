@@ -126,21 +126,26 @@ CT F(catanh)(CT z) {
     return z;
   if (x != x || y != y)
     return cx(x + y, x + y);
-  if (ax > 8 / EPS || ay > 8 / EPS) {
-    /* 1/z and a quarter turn. Halves keep the sums in range. */
+  T most = ax < ay ? ay : ax;
+  int huge = most > 8 / EPS;
+  if (huge || most * EPS * most > 64) {
+    /* The real part of 1/z: the next term is smaller by z squared, and no log1p
+     * of a tiny number is needed. Halves keep the sums in range. */
     if (ax < ay)
       re = ax / 2 / (ay / 2 + ax / 2 * (ax / ay)) / ay;
     else
       re = 0.5 / (ax / 2 + ay / 2 * (ay / ax));
-    im = PI_HI / 2;
   } else {
     T xm1 = 1 - ax;
     if (xm1 == 0 && ay < EPS && ay > 0)
       re = (LN2_HI - F(log)(ay)) / 2;
     else
       re = F(log1p)(4 * ax / (xm1 * xm1 + ay * ay)) / 4;
-    im = F(atan2)(2 * ay, 0 - unit_distance(ax, ay)) / 2;    /* +0 at 1 */
   }
+  if (huge)
+    im = PI_HI / 2;     /* a quarter turn, less about 1/|z| */
+  else
+    im = F(atan2)(2 * ay, 0 - unit_distance(ax, ay)) / 2;    /* +0 at 1 */
   return cx(F(copysign)(re, x), F(copysign)(im, y));
 }
 CT F(catan)(CT z) { return swapped(F(catanh)(swapped(z))); }
