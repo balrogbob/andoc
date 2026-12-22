@@ -35,6 +35,12 @@ if echo 'vaddph %zmm0, %zmm1, %zmm2' | $AS -o "$DIR/x.o" - 2>/dev/null; then
 else
   echo "skip: no GNU as for x86_64 with all instructions to compare with"
 fi
+# How a gap of 24 bytes is filled depends on the version of as: andoc writes 11 +
+# 11 + 2 bytes like 2.42, newer ones put the 2 bytes first.
+old_padding=no
+if [ -n "$gas" ] && printf '.rept 8\nret\n.endr\n.p2align 5\nret\n' | $gas -o "$DIR/p.o" -; then
+  "$DIR/dump" "$DIR/p.o" | tr -d ' \n' | grep -q c3c366662e0f && old_padding=yes
+fi
 
 # Instructions: "BYTES<tab>TEXT", in pieces of 32 bytes.
 for syntax in att intel; do
@@ -70,7 +76,11 @@ for t in core symbols operands jumps; do
   fi
   if [ -n "$gas" ] && $gas -W -o "$DIR/g.o" "$HERE/x86_64_$t.s"; then
     "$DIR/dump" "$DIR/g.o" >"$DIR/got"
-    same "object $t, as $gas" "$HERE/x86_64_$t.expect" "$DIR/got"
+    if [ $t = jumps ] && [ $old_padding = no ]; then
+      echo "skip: object $t, as $gas: this version pads code with other instructions"
+    else
+      same "object $t, as $gas" "$HERE/x86_64_$t.expect" "$DIR/got"
+    fi
   fi
 done
 

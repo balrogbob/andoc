@@ -366,7 +366,13 @@ NOINLINE static void t_x86(void) {
     ASSERT(4, x);
 #endif
 #ifndef _WIN32
-    long double ld = 2.0L, lr, two = 3.0L;
+    /* the type of the x87 registers; long double is another one on Android */
+#if __LDBL_MANT_DIG__ == 64
+    typedef long double x87;
+#else
+    typedef double x87;
+#endif
+    x87 ld = 2.0L, lr, two = 3.0L;
     asm("fsqrt" : "=t"(lr) : "0"(ld * 8));
     ASSERT(1, lr == 4.0L);
     asm("fmulp" : "=t"(lr) : "0"(ld), "u"(two) : "st(1)");

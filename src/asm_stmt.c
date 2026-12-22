@@ -408,7 +408,7 @@ static bool take_reg(AsmOperand *op, Alt *a) {
       if (x87 || !(scalar || size == 16))
         continue;
     } else if (c == AC_X87) {
-      if (!fp)
+      if (!fp || (size == 16 && !x87))   // a binary128 does not fit an x87 register
         continue;
     } else if (size != 8) {
       continue;

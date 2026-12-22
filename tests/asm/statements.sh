@@ -37,6 +37,12 @@ while IFS='|' read -r arch want body; do
     done
   done
 done < "$TMP/errors"
+# The long double of Android does not fit an x87 register.
+echo 'long double f(long double x) { asm("fsqrt" : "+t"(x)); return x; }' > "$TMP/e.c"
+for o in 0 2; do
+  if "$ANDOC" --target=x86_64-linux-android30 -O$o -c -o "$TMP/e.o" "$TMP/e.c" 2> "$TMP/e.err" ||
+     ! grep -qF "impossible constraint" "$TMP/e.err"; then bad "x87 register for a binary128, -O$o"; else ok; fi
+done
 
 # --- Statements of the optimizer ---
 cat > "$TMP/q.c" <<'EOC'
