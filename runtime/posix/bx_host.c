@@ -193,18 +193,27 @@ void __bx_host_screen(int *w, int *h, int *mmw, int *mmh, int *vx, int *vy) {
     cw = 1280;
     ch = 1024;
   }
-  int dpi = 96;
-  HDC dc = GetDC(NULL);
-  if (dc) {
-    int d = GetDeviceCaps(dc, LOGPIXELSX);
-    if (d > 0)
-      dpi = d;
-    ReleaseDC(NULL, dc);
-  }
   *w = cw;
   *h = ch;
-  *mmw = (int)((cw * 254L + dpi * 5L) / (dpi * 10L));
-  *mmh = (int)((ch * 254L + dpi * 5L) / (dpi * 10L));
+  /* the size in millimetres the primary monitor reports, scaled to the whole
+   * screen; one that cannot be true gives way to the logical resolution */
+  int dpi = __bx_desk_dpi(), pw = 0, ph = 0, mw = 0, mh = 0;
+  HDC dc = GetDC(NULL);
+  if (dc) {
+    pw = GetDeviceCaps(dc, HORZRES);
+    ph = GetDeviceCaps(dc, VERTRES);
+    mw = GetDeviceCaps(dc, HORZSIZE);
+    mh = GetDeviceCaps(dc, VERTSIZE);
+    ReleaseDC(NULL, dc);
+  }
+  int rx = mw > 0 ? (int)(pw * 254L / (mw * 10L)) : 0, ry = mh > 0 ? (int)(ph * 254L / (mh * 10L)) : 0;
+  if (rx < 40 || rx > 600 || ry < 40 || ry > 600 || rx > ry * 5 / 4 || ry > rx * 5 / 4) {
+    *mmw = (int)((cw * 254L + dpi * 5L) / (dpi * 10L));
+    *mmh = (int)((ch * 254L + dpi * 5L) / (dpi * 10L));
+  } else {
+    *mmw = (int)(((long)cw * mw + pw / 2) / pw);
+    *mmh = (int)(((long)ch * mh + ph / 2) / ph);
+  }
   *vx = x;
   *vy = y;
 }
@@ -1256,6 +1265,7 @@ LRESULT __bx_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     break;
   case WM_DPICHANGED:
     /* X clients draw in pixels: the window keeps its size */
+    __bx_desk_changed((int)(wp & 0xffff));
     break;
   case WM_DISPLAYCHANGE:
     res = DefWindowProcW(hwnd, msg, wp, lp);

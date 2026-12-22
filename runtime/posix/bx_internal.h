@@ -16,6 +16,7 @@
  *   bx_window.c  the window tree, configuration, mapping, exposures, event
  *                selection and propagation, grabs, focus
  *   bx_clip.c    the clipboard bridge, XDND from Windows; bx_image.c: PNG
+ *   bx_desk.c    fonts' DPI, antialiasing, cursor size as X resources
  *   bx_wm.c      the window manager: styles, states, hints, client messages
  *   bx_draw.c    GCs, pixmaps, clipping and all drawing, images
  *   bx_host.c    the Win32 side: top-level windows, painting, input,
@@ -90,7 +91,7 @@ enum {
 /* predefined atoms used by the server itself */
 enum {
   BX_ATOM_PRIMARY = 1, BX_ATOM_SECONDARY = 2, BX_ATOM_ATOM = 4, BX_ATOM_CARDINAL = 6,
-  BX_ATOM_INTEGER = 19, BX_ATOM_STRING = 31, BX_ATOM_WINDOW = 33, BX_ATOM_WM_HINTS = 35,
+  BX_ATOM_INTEGER = 19, BX_ATOM_RESOURCE_MANAGER = 23, BX_ATOM_STRING = 31, BX_ATOM_WINDOW = 33, BX_ATOM_WM_HINTS = 35,
   BX_ATOM_WM_CLASS = 67, BX_ATOM_WM_ICON_NAME = 37, BX_ATOM_WM_NAME = 39,
   BX_ATOM_WM_NORMAL_HINTS = 40, BX_ATOM_WM_SIZE_HINTS = 41, BX_ATOM_WM_TRANSIENT_FOR = 68,
   BX_ATOM_LAST_PREDEFINED = 68
@@ -686,6 +687,11 @@ void __bx_clip_drop_revoke(HWND hwnd);
 #define BX_CLIP_WINDOW 0x201u
 uint16_t *__bx_to_utf16(const unsigned char *s, size_t n, int latin1);
 unsigned char *__bx_from_utf16(const uint16_t *w, size_t n, int latin1, size_t *outlen);
+
+/* ---- bx_desk.c: RESOURCE_MANAGER from the Windows settings ---- */
+int __bx_desk_dpi(void);
+void __bx_desk_init(void);
+void __bx_desk_changed(int dpi);   /* dpi 0: as before */
 
 /* ---- bx_image.c: PNG, pixels 0xAARRGGBB ---- */
 uint32_t *__bx_png_decode(const unsigned char *in, size_t n, int *pw, int *ph);

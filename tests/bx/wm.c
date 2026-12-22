@@ -176,6 +176,66 @@ static void t_root(xc *c) {
         w[1], w[2], w[3]);
 }
 
+/* RESOURCE_MANAGER: there, right, and following a change of DPI */
+static char *resources(xc *c) {
+  rq_begin(c, 20, 0);
+  rq32(c, c->root);
+  rq32(c, 23);
+  rq32(c, 0);
+  rq32(c, 0);
+  rq32(c, 1000);
+  unsigned char *r = xc_reply(c, rq_send(c));
+  char *s = calloc(1, 4001);
+  if (r)
+    memcpy(s, r + 32, x32(c, r + 16));
+  free(r);
+  return s;
+}
+static void t_desktop(xc *c) {
+  char *s = resources(c);
+  CHECK("desktop.resources", strstr(s, "Xft.dpi:\t96\n") && strstr(s, "Xft.antialias:") && strstr(s, "Xft.rgba:") &&
+                                 strstr(s, "Xcursor.size:\t24\n"), "[%s]", s);
+  uint32_t mask = 0x400000 | 0x80000;
+  uint32_t mm = x16(c, c->setup + 40 + ((x16(c, c->setup + 24) + 3u) & ~3u) + 8 * c->setup[29] + 24);
+  CHECK("desktop.millimetres", mm > 100 && c->sw * 254 / (mm * 10) > 60 && c->sw * 254 / (mm * 10) < 200, "%u mm", mm);
+  /* a client's own setting stays, BX's follow */
+  size_t n = strlen(s);
+  s = realloc(s, n + 40);
+  strcpy(s + n, "XTerm*foreground:\tred\n");
+  xc_change_property(c, 0, c->root, 23, 31, 8, s, (uint32_t)strlen(s));
+  win k = newwin(c, "dpi", 100, 100, 200, 150, 0);
+  map(c, &k);
+  rq_begin(c, 2, 0);
+  rq32(c, c->root);
+  rq32(c, 0x800);
+  rq32(c, mask);
+  rq_send(c);
+  xc_sync(c);
+  xc_drop_events(c);
+  RECT_ r = {0, 0, 200, 200};
+  SendMessageW(k.h, 0x02e0, 144 << 16 | 144, (long long)&r);
+  unsigned char ev[32];
+  int got = 0;
+  while (xc_event(c, 28, ev, 500))
+    got |= x32(c, ev + 8) == 23;
+  free(s);
+  s = resources(c);
+  int g[4];
+  geometry(c, k.id, g);
+  CHECK("desktop.dpi_change", got && strstr(s, "Xft.dpi:\t144\n") && !strstr(s, "Xft.dpi:\t96") && strstr(s, "XTerm*foreground:\tred\n") &&
+                                  g[2] == 200, "notify %d [%s]", got, s);
+  SendMessageW(k.h, 0x02e0, 96 << 16 | 96, (long long)&r);
+  free(s);
+  mask = 0;
+  rq_begin(c, 2, 0);
+  rq32(c, c->root);
+  rq32(c, 0x800);
+  rq32(c, mask);
+  rq_send(c);
+  xc_simple(c, 4, k.id);
+  settle(c);
+}
+
 static void t_states(xc *c) {
   win k = newwin(c, "states", 100, 80, 300, 200, 0);
   uint32_t hints[18] = {4 | 512, 100, 80};   /* PPosition, NorthWest */
@@ -612,6 +672,7 @@ int main(int argc, char **argv) {
     return 0;
   }
   t_root(c);
+  t_desktop(c);
   t_argb(c, 0);
   t_states(c);
   t_hints(c);

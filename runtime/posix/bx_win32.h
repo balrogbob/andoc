@@ -229,6 +229,10 @@
 #ifndef LOGPIXELSX
 #define LOGPIXELSX 88
 #endif
+#ifndef HORZRES
+#define HORZRES 8
+#define VERTRES 10
+#endif
 #ifndef HORZSIZE
 #define HORZSIZE 4
 #endif

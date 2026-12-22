@@ -1288,6 +1288,7 @@ int __bx_wm_msg(bx_host *h, HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, LRESULT *
     run_moveresize(h, (int)wp);
     return 1;
   case WM_SETTINGCHANGE_:
+    __bx_desk_changed(0);
     set_workarea();
     return 0;
   }
