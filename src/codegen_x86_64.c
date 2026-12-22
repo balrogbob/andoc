@@ -463,6 +463,7 @@ static int slot_next;
 static int64_t locals_size;   // bytes of frame used below rbp by locals/scratch
 static int ret_label;         // jump target for ND_RETURN
 static bool uses_dynamic_stack(void);
+static bool jumps_restore_sp(void);
 static int label_stub(int id);
 static void live_vla_push(int64_t off);
 static int64_t scratch_off;   // 16-byte scratch slot (struct returns, constants)
@@ -2064,7 +2065,8 @@ static void gen_alloca(Node *n) {
   if (n->var) {
     // Frame slot kept by scan_expr: rsp after this allocation, used by jumps.
     enc_store(code, 8, rm_mem(RBP, n->var->offset), RSP);
-    live_vla_push(n->var->offset);
+    if (n->vla_storage)
+      live_vla_push(n->var->offset);
   }
   enc_mov_rr(code, 8, RAX, RSP);
 }
@@ -2171,7 +2173,7 @@ static void gen_expr(Node *n) {
   case ND_LABEL_VAL: {
     size_t at = enc_lea(code, RAX, rm_rip());
     int target = label_for_name(n->unique_label);
-    add_fixup(at, uses_dynamic_stack() ? label_stub(target) : target);
+    add_fixup(at, jumps_restore_sp() ? label_stub(target) : target);
     return;
   }
   case ND_CAS: case ND_EXCH: case ND_ATOMIC_RMW: case ND_ATOMIC_LOAD:
@@ -3100,13 +3102,21 @@ static void gen_agg_return(Type *rt) {
   }
 }
 
-// Functions with VLAs or alloca() move rsp at run time. Each block, loop and
-// switch records rsp on entry (when the function uses such storage) and puts
-// it back on exit and at its break/continue targets, so storage declared in a
-// scope is released when the scope ends. The saved rsp lives in a spill slot
-// (rbp-relative, so moving rsp never disturbs expression temporaries).
+// VLAs or alloca() move rsp at run time. A block that declares a VLA records
+// rsp on entry and puts it back on exit; in functions with VLAs only, loops and
+// switches do the same for their break/continue targets, and labels for gotos.
+// What alloca() returned lasts until the function returns, so in a function
+// that calls it only the exit of a VLA's own block releases anything (which
+// frees later alloca() storage too, as GCC documents); jumps out of such a
+// block leave the storage in place. The saved rsp lives in a spill
+// slot (rbp-relative, so moving rsp never disturbs expression temporaries).
 static bool uses_dynamic_stack(void) {
   return cur_fn && cur_fn->alloca_bottom;
+}
+
+// Jumps, loops and switches release VLA storage.
+static bool jumps_restore_sp(void) {
+  return uses_dynamic_stack() && !cur_fn->calls_alloca;
 }
 
 static int save_sp(void) {
@@ -3185,7 +3195,7 @@ static bool switch_body_pending;
 
 static void gen_switch(Node *n) {
   int lbrk = label_for_name(n->brk_label);
-  int sp_slot = uses_dynamic_stack() ? save_sp() : -1;
+  int sp_slot = jumps_restore_sp() ? save_sp() : -1;
   gen_expr(n->cond);
   bool wide = n->cond->ty->kind == TY_INT128;
   for (Node *c = n->case_next; c; c = c->case_next) {
@@ -3218,7 +3228,7 @@ static void gen_switch(Node *n) {
     emit_jmp(label_for_node(n->default_case));
   else
     emit_jmp(lbrk);
-  switch_body_pending = sp_slot >= 0 && n->then->kind == ND_BLOCK;
+  switch_body_pending = uses_dynamic_stack() && n->then->kind == ND_BLOCK;
   gen_stmt(n->then);
   define_label(lbrk);
   if (sp_slot >= 0) {
@@ -3238,9 +3248,11 @@ static void gen_stmt(Node *n) {
     int live_outer = nlive_vla;   // VLAs declared in this block end with it
     for (Node *s = n->body; s; s = s->next)
       gen_stmt(s);
+    bool has_vla = nlive_vla > live_outer;
     nlive_vla = live_outer;
     if (sp_slot >= 0) {
-      restore_sp(sp_slot);
+      if (has_vla)
+        restore_sp(sp_slot);
       pop_temp(sp_slot);
     }
     return;
@@ -3266,7 +3278,7 @@ static void gen_stmt(Node *n) {
     int lbrk = label_for_name(n->brk_label);
     if (n->init)
       gen_stmt(n->init);
-    int sp_slot = uses_dynamic_stack() ? save_sp() : -1;
+    int sp_slot = jumps_restore_sp() ? save_sp() : -1;
     define_label(lbegin);
     if (n->cond)
       branch_if_zero(n->cond, lbrk);
@@ -3288,7 +3300,7 @@ static void gen_stmt(Node *n) {
     int lbegin = new_label();
     int lcont = label_for_name(n->cont_label);
     int lbrk = label_for_name(n->brk_label);
-    int sp_slot = uses_dynamic_stack() ? save_sp() : -1;
+    int sp_slot = jumps_restore_sp() ? save_sp() : -1;
     define_label(lbegin);
     gen_stmt(n->then);
     define_label(lcont);
@@ -3327,7 +3339,7 @@ static void gen_stmt(Node *n) {
     return;
   case ND_GOTO: {
     int target = label_for_name(n->unique_label);
-    emit_jmp(uses_dynamic_stack() ? label_stub(target) : target);
+    emit_jmp(jumps_restore_sp() ? label_stub(target) : target);
     return;
   }
   case ND_GOTO_EXPR:

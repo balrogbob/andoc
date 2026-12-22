@@ -184,12 +184,84 @@ static void t_pointers_and_typedefs(void) {
     ASSERT(18, alloca_sum(4));
 }
 
+/* What alloca returns lasts until the function returns, whatever block, loop,
+ * switch or goto it was called in. */
+static int clobber(int n) {   /* overwrites the stack below the caller */
+    volatile char junk[2000];
+    for (int i = 0; i < 2000; i++) junk[i] = (char)n;
+    return junk[n];
+}
+
+static int alloca_in_block(int n) {
+    int *p = 0;
+    if (n > 0) {
+        p = __builtin_alloca(n * sizeof(int));
+        for (int i = 0; i < n; i++) p[i] = i;
+    }
+    clobber(99);
+    int s = 0;
+    for (int i = 0; i < n; i++) s += p[i];
+    return s;
+}
+
+static int alloca_list(int n) {
+    struct cell { struct cell *next; int v; } *head = 0;
+    for (int i = 0; i < n; i++) {
+        struct cell *c = __builtin_alloca(sizeof *c);
+        c->next = head;
+        c->v = i;
+        head = c;
+        if (i & 1) continue;
+        clobber(i);
+    }
+    int k = 0;
+again:
+    switch (k) {
+    case 0: case 1: {
+        struct cell *c = __builtin_alloca(sizeof *c);
+        c->next = head;
+        c->v = 1000;
+        head = c;
+        break;
+    }
+    }
+    clobber(77);
+    if (++k < 2) goto again;
+    int s = 0;
+    for (struct cell *c = head; c; c = c->next) s += c->v;
+    return s;
+}
+
+static int alloca_and_vla(int n) {
+    int *keep = 0, s = 0;
+    for (int i = 0; i < n; i++) {
+        if (!keep) {
+            keep = __builtin_alloca(sizeof(int) * 4);
+            keep[0] = 5;
+            keep[3] = 7;
+        }
+        int v[n + i];
+        for (int k = 0; k < n + i; k++) v[k] = k;
+        s += v[n + i - 1];
+        if (i == 1) continue;
+        clobber(33);
+    }
+    return s;
+}
+
+static void t_alloca_lifetime(void) {
+    ASSERT(45, alloca_in_block(10));
+    ASSERT(2045, alloca_list(10));
+    ASSERT(18, alloca_and_vla(4));
+}
+
 int main(void) {
     t_sizes();
     t_parameters();
     t_multidim();
     t_loops_and_scopes();
     t_pointers_and_typedefs();
+    t_alloca_lifetime();
     printf("OK\n");
     return 0;
 }

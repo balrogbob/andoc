@@ -50,6 +50,10 @@ typedef struct {
     unsigned int uid;
     unsigned long long value;
   } ring[RING];
+  /* creation time (FILETIME) of the process the block belongs to: a block
+   * still open somewhere after its process ended can be found again under a
+   * reused pid, and must not be taken for the new process's */
+  volatile unsigned long long birth;
 } px_mbox;
 
 static px_mbox *self_mbox;
@@ -78,6 +82,14 @@ static void mbox_name(px_wchar *out, const char *prefix, DWORD pid) {
   while (k)
     out[n++] = (px_wchar)d[--k];
   out[n] = 0;
+}
+
+/* Creation time of process hp; 0 when unknown. */
+static unsigned long long proc_birth(HANDLE hp) {
+  FILETIME c, e, k, u;
+  if (!GetProcessTimes(hp, &c, &e, &k, &u))
+    return 0;
+  return ((unsigned long long)c.dwHighDateTime << 32) | c.dwLowDateTime;
 }
 
 static px_mbox *mbox_map(HANDLE m) {
@@ -121,6 +133,7 @@ void __px_sig_mbox_init(void) {
   px_wchar name[64];
   mbox_name(name, "sig-", pid);
   HANDLE m = CreateFileMappingW(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0, sizeof(px_mbox), name);
+  int existed = m && GetLastError() == ERROR_ALREADY_EXISTS_PX;
   px_mbox *b = mbox_map(m);
   if (!b) {
     if (m)
@@ -128,8 +141,16 @@ void __px_sig_mbox_init(void) {
     b = &local_mbox;
     m = NULL;
   }
+  unsigned long long birth = proc_birth(GetCurrentProcess());
+  if (existed && b->birth != birth)
+    memset(b, 0, sizeof *b);   /* left over from an ended process with this pid */
+  b->birth = birth;
   mbox_name(name, "sigev-", pid);
   self_ev = CreateEventW(NULL, FALSE, FALSE, name);
+  /* published before the signal thread can start, so that it (and
+   * __px_sig_start_thread) can mark the block running */
+  self_map = m;
+  self_mbox = b;
   if (b->inited) {
     /* inherited from a POSIX parent: mask and ignored signals */
     px_sigthr *t = __px_sig_self();
@@ -150,8 +171,6 @@ void __px_sig_mbox_init(void) {
   b->ign = ignored_set();
   b->version = 1;
   __atomic_store_n(&b->magic, MBOX_MAGIC, __ATOMIC_RELEASE);
-  self_map = m;
-  self_mbox = b;
 }
 
 static px_mbox *me(void) {
@@ -263,6 +282,10 @@ static int post_one(int pid, int sig, int code, union sigval val) {
   }
   HANDLE hm;
   px_mbox *b = mbox_open((DWORD)pid, &hm);
+  if (b && b->birth && b->birth != proc_birth(hp)) {
+    mbox_close(b, hm);   /* an ended process's block under a reused pid */
+    b = NULL;
+  }
   if (b) {
     if (__atomic_load_n(&b->running, __ATOMIC_ACQUIRE)) {
       if (!ring_lock(b)) {
@@ -510,6 +533,10 @@ void __px_sig_spawned(int pid, HANDLE hp, const void *attrp) {
       CloseHandle(m);
     return;
   }
+  /* the pid is the suspended child's now: a block that already exists was
+   * left by an ended process and is stale (running flag, ring) */
+  memset(b, 0, sizeof *b);
+  b->birth = proc_birth(hp);
   px_mbox *mine = me();
   short fl = attr ? attr->__flags : 0;
   LONG sid = mine->sid, pgid = mine->pgid;

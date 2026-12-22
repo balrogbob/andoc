@@ -19,7 +19,12 @@
 void __bx_pixmap_unref(bx_pixmap *p) {
   if (!p || --p->refs > 0)
     return;
-  free(p->px);
+  if (__bx_ndamage)
+    __bx_damage_drawable_gone(&p->d);
+  if (p->shared)
+    p->release(p);
+  else
+    free(p->px);
   free(p);
 }
 
@@ -53,7 +58,7 @@ int __bx_CreatePixmap(bx_req *r, uint32_t *bad) {
     *bad = 0;
     return BX_BadValue;
   }
-  if (depth != 1 && depth != 24 && depth != 32) {
+  if (depth != 1 && depth != 4 && depth != 8 && depth != 24 && depth != 32) {
     *bad = (uint32_t)depth;
     return BX_BadValue;
   }
@@ -103,6 +108,7 @@ void __bx_gc_free(bx_gc *g) {
     __bx_pixmap_unref(g->stipple);
   if (g->clip_mask)
     __bx_pixmap_unref(g->clip_mask);
+  __bx_font_unref(g->font);
   free(g->clip_rects);
   free(g->dashes);
   free(g);
@@ -226,7 +232,13 @@ static int gc_change(bx_req *r, bx_gc *g, uint32_t mask, const unsigned char *v,
       break;
     case 12: g->ts_x = (int16_t)val; break;
     case 13: g->ts_y = (int16_t)val; break;
-    case 14: g->font = val; break;
+    case 14: {
+      bx_font *f = __bx_lookup(val, BX_RES_FONT);
+      f->refs++;
+      __bx_font_unref(g->font);
+      g->font = f;
+      break;
+    }
     case 15: g->subwindow_mode = (uint8_t)val; break;
     case 16: g->graphics_exposures = (uint8_t)val; break;
     case 17: g->clip_x = (int16_t)val; break;
@@ -370,7 +382,12 @@ int __bx_CopyGC(bx_req *r, uint32_t *bad) {
       break;
     case 12: d->ts_x = s->ts_x; break;
     case 13: d->ts_y = s->ts_y; break;
-    case 14: d->font = s->font; break;
+    case 14:
+      if (s->font)
+        s->font->refs++;
+      __bx_font_unref(d->font);
+      d->font = s->font;
+      break;
     case 15: d->subwindow_mode = s->subwindow_mode; break;
     case 16: d->graphics_exposures = s->graphics_exposures; break;
     case 17: d->clip_x = s->clip_x; break;
@@ -476,15 +493,19 @@ int __bx_SetClipRectangles(bx_req *r, uint32_t *bad) {
     if (w && h)
       rs[k++] = (bx_rect){x, y, x + w, y + h};
   }
+  __bx_gc_set_clip(g, rs, k, (int16_t)R16(r, 8), (int16_t)R16(r, 10));
+  return 0;
+}
+
+void __bx_gc_set_clip(bx_gc *g, bx_rect *rects, int n, int x, int y) {
   free(g->clip_rects);
   if (g->clip_mask)
     __bx_pixmap_unref(g->clip_mask);
   g->clip_mask = NULL;
-  g->clip_rects = rs;
-  g->nclip = k;
-  g->clip_x = (int16_t)R16(r, 8);
-  g->clip_y = (int16_t)R16(r, 10);
-  return 0;
+  g->clip_rects = rects;
+  g->nclip = n;
+  g->clip_x = x;
+  g->clip_y = y;
 }
 
 int __bx_FreeGC(bx_req *r, uint32_t *bad) {
@@ -503,17 +524,7 @@ int __bx_FreeGC(bx_req *r, uint32_t *bad) {
 
 /* ---- the drawing target ---- */
 
-typedef struct target {
-  bx_drawable *d;
-  uint32_t *px;       /* pixel (0,0) of the drawable */
-  int stride;
-  bx_region clip;     /* drawable coordinates, canonical */
-  bx_host *host;
-  int hx, hy;         /* drawable origin in the host */
-  uint32_t dmask;     /* depth mask */
-  bx_gc *gc;
-  int bx1, by1, bx2, by2;   /* bounding box of what was drawn */
-} target;
+typedef bx_target target;   /* bx_internal.h */
 
 static uint32_t depth_mask(int depth) { return depth >= 32 ? 0xffffffffu : (1u << depth) - 1; }
 
@@ -596,6 +607,10 @@ static int target_init(target *t, bx_drawable *d, bx_gc *gc) {
 static void target_done(target *t) {
   if (t->host && t->bx1 < t->bx2 && t->by1 < t->by2)
     __bx_host_damage(t->host, t->bx1 + t->hx, t->by1 + t->hy, t->bx2 + t->hx, t->by2 + t->hy);
+  if (__bx_ndamage && !t->d->is_window && t->bx1 < t->bx2 && t->by1 < t->by2) {
+    bx_rect r = {t->bx1, t->by1, t->bx2, t->by2};
+    __bx_damage_pixmap(t->d, &r);
+  }
   __bx_region_free(&t->clip);
 }
 
@@ -746,21 +761,7 @@ void __bx_fill_window(bx_window *w, const bx_rect *r, int n, uint32_t pixel, bx_
 static int draw_begin(bx_req *r, target *t, uint32_t *bad, int need_len) {
   if (r->len < (size_t)need_len)
     return BX_BadLength;
-  uint32_t did = R32(r, 4), gid = R32(r, 8);
-  int err = 0;
-  bx_drawable *d = __bx_drawable_get(r, did, &err);
-  if (!d) {
-    *bad = did;
-    return err;
-  }
-  bx_gc *g = __bx_lookup(gid, BX_RES_GC);
-  if (!g) {
-    *bad = gid;
-    return BX_BadGC;
-  }
-  if (g->depth != (d->depth ? d->depth : 24))
-    return BX_BadMatch;
-  return target_init(t, d, g);
+  return __bx_draw_begin(r, t, R32(r, 4), R32(r, 8), bad);
 }
 
 /* ---- rectangles ---- */
@@ -973,10 +974,14 @@ static void emit_target(void *ctx, int y, int x1, int x2) { span((target *)ctx, 
  * wide line or arc are drawn once) */
 typedef struct mask {
   int x0, y0, w, h;
+  uint8_t parts;   /* DoubleDash: round caps are half discs, leaving the dash before alone */
+  uint8_t v;       /* what is written: 1 foreground, 2 background (DoubleDash) */
   uint8_t *m;
 } mask;
 
 static int mask_init(mask *k, int x0, int y0, int x1, int y1) {
+  k->v = 1;
+  k->parts = 0;
   if (x0 < -32768)
     x0 = -32768;
   if (y0 < -32768)
@@ -1010,25 +1015,35 @@ static void emit_mask(void *ctx, int y, int x1, int x2) {
   if (x2 > k->x0 + k->w)
     x2 = k->x0 + k->w;
   if (x1 < x2)
-    memset(k->m + (size_t)(y - k->y0) * k->w + (x1 - k->x0), 1, (size_t)(x2 - x1));
+    memset(k->m + (size_t)(y - k->y0) * k->w + (x1 - k->x0), k->v, (size_t)(x2 - x1));
 }
 
-static void mask_draw(target *t, mask *k) {
-  if (!k->m)
-    return;
+static void mask_spans(target *t, const mask *k, uint8_t v) {
   for (int y = 0; y < k->h; y++) {
     const uint8_t *row = k->m + (size_t)y * k->w;
     int x = 0;
     while (x < k->w) {
-      while (x < k->w && !row[x])
+      while (x < k->w && row[x] != v)
         x++;
       int s = x;
-      while (x < k->w && row[x])
+      while (x < k->w && row[x] == v)
         x++;
       if (x > s)
         span(t, y + k->y0, s + k->x0, x + k->x0, 0);
     }
   }
+}
+
+static void mask_draw(target *t, mask *k) {
+  if (!k->m)
+    return;
+  if (t->gc->line_style == 2) {   /* DoubleDash: what was drawn last is on top */
+    uint32_t fg = t->gc->fg;
+    t->gc->fg = t->gc->bg;
+    mask_spans(t, k, 2);
+    t->gc->fg = fg;
+  }
+  mask_spans(t, k, 1);
   free(k->m);
   k->m = NULL;
 }
@@ -1057,6 +1072,30 @@ static void fill_circle(mask *k, double cx, double cy, double rad) {
   }
 }
 
+/* the part of a disc within up to two half planes through its centre, given
+ * by the directions into them */
+static void fill_sector(mask *k, double cx, double cy, double rad, pt a, pt b) {
+  int y0 = (int)floor(cy - rad - 1), y1 = (int)ceil(cy + rad + 1);
+  for (int y = y0; y <= y1; y++) {
+    double dy = y - cy, h = rad * rad - dy * dy;
+    if (h < 0)
+      continue;
+    double lo = -sqrt(h), hi = -lo;
+    for (int i = 0; i < 2; i++) {
+      pt n = i ? b : a;
+      if (n.x > 0)
+        lo = fmax(lo, -n.y * dy / n.x);
+      else if (n.x < 0)
+        hi = fmin(hi, -n.y * dy / n.x);
+      else if (n.y * dy < 0)
+        hi = lo;
+    }
+    int xa = (int)ceil(cx + lo), xb = (int)ceil(cx + hi);
+    if (xa < xb)
+      emit_mask(k, y, xa, xb);
+  }
+}
+
 /* one wide segment with its caps (cap: 1 Butt, 2 Round, 3 Projecting;
  * CapNotLast acts as Butt for wide lines) */
 static void wide_segment(mask *k, double x1, double y1, double x2, double y2, double hw, int cap1, int cap2) {
@@ -1077,9 +1116,15 @@ static void wide_segment(mask *k, double x1, double y1, double x2, double y2, do
   double ax = x1 - ux * e1, ay = y1 - uy * e1, bx = x2 + ux * e2, by = y2 + uy * e2;
   pt a = {ax + nx, ay + ny}, b = {bx + nx, by + ny}, c = {bx - nx, by - ny}, d = {ax - nx, ay - ny};
   fill_quad(k, a, b, c, d);
-  if (cap1 == 2)
+  /* only the outer half, not to paint over the dash before */
+  pt back = {-ux, -uy}, ahead = {ux, uy};
+  if (cap1 == 2 && k->parts)
+    fill_sector(k, x1, y1, hw, back, back);
+  else if (cap1 == 2)
     fill_circle(k, x1, y1, hw);
-  if (cap2 == 2)
+  if (cap2 == 2 && k->parts)
+    fill_sector(k, x2, y2, hw, ahead, ahead);
+  else if (cap2 == 2)
     fill_circle(k, x2, y2, hw);
 }
 
@@ -1134,9 +1179,14 @@ static void wdash_init(wdash *d, const bx_gc *g) {
   d->left = w.left;
 }
 
-static void wide_dashed(mask *k, mask *kb, double x1, double y1, double x2, double y2, double hw, int cap, wdash *d) {
+/* One segment; cap for the ends of dashes inside it, cap1 and cap2 for a dash
+ * that runs into its first or last point. Returns the parity of the dash that
+ * goes on past the end, -1 when a dash ends there, -2 when less than a unit
+ * was left of it. */
+static int wide_dashed(mask *k, double x1, double y1, double x2, double y2, double hw, int cap, int cap1,
+                        int cap2, wdash *d) {
   double len = sqrt((x2 - x1) * (x2 - x1) + (y2 - y1) * (y2 - y1));
-  int nd = d->g->ndashes ? d->g->ndashes : 1;
+  int nd = d->g->ndashes ? d->g->ndashes : 1, ended = 0;
   for (double s = 0; s < len;) {
     double run = d->left;
     if (run <= 0)
@@ -1144,29 +1194,28 @@ static void wide_dashed(mask *k, mask *kb, double x1, double y1, double x2, doub
     if (s + run > len)
       run = len - s;
     int on = (d->idx & 1) == 0;
-    if (on || kb->m) {
+    if (on || d->g->line_style == 2) {
+      k->v = on ? 1 : 2;
       double a = s / len, b = (s + run) / len;
-      wide_segment(on ? k : kb, x1 + (x2 - x1) * a, y1 + (y2 - y1) * a, x1 + (x2 - x1) * b, y1 + (y2 - y1) * b, hw,
-                   cap, cap);
+      wide_segment(k, x1 + (x2 - x1) * a, y1 + (y2 - y1) * a, x1 + (x2 - x1) * b, y1 + (y2 - y1) * b, hw,
+                   s == 0 ? cap1 : cap, s + run >= len ? cap2 : cap);
     }
     s += run;
     d->left -= run;
-    if (d->left <= 1e-9) {
+    ended = d->left <= 1e-9;
+    if (ended) {
       d->idx++;
       d->left = d->g->dashes ? d->g->dashes[d->idx % nd] : 4;
     }
   }
-}
-
-/* DoubleDash: the odd dashes in the background colour, under the even ones */
-static void mask_draw_dd(target *t, mask *k, mask *kb) {
-  if (kb->m) {
-    uint32_t fg = t->gc->fg;
-    t->gc->fg = t->gc->bg;
-    mask_draw(t, kb);
-    t->gc->fg = fg;
+  /* the reference server counts the dash used up in whole units, rounded up */
+  d->left = floor(d->left + 1e-9);
+  if (d->left <= 0) {
+    d->idx++;
+    d->left = d->g->dashes ? d->g->dashes[d->idx % nd] : 4;
+    return -2;
   }
-  mask_draw(t, k);
+  return ended ? -1 : d->idx & 1;
 }
 
 /* draws a polyline of n points (closed when first == last) with the GC's
@@ -1210,38 +1259,73 @@ static void draw_polyline(target *t, const int *xy, int n, int segments_only) {
     if (xy[2 * i + 1] > maxy)
       maxy = xy[2 * i + 1];
   }
-  int pad = g->line_width * 2 + 2;
+  int pad = g->line_width * (g->join_style == 0 ? 6 : 2) + 2;   /* a miter reaches 5.2 widths out */
   mask k;
   if (mask_init(&k, minx - pad, miny - pad, maxx + pad + 1, maxy + pad + 1) < 0 || !k.m)
     return;
   int cap = g->cap_style == 0 ? 1 : g->cap_style;
-  mask kb = {0, 0, 0, 0, NULL};   /* the odd dashes of DoubleDash */
-  if (g->line_style == 2 && mask_init(&kb, minx - pad, miny - pad, maxx + pad + 1, maxy + pad + 1) < 0) {
-    free(k.m);
-    return;
-  }
+  k.parts = g->line_style == 2;
   if (segments_only) {
     for (int i = 0; i + 1 < n; i += 2) {
       if (g->line_style != 0) {
         wdash d;
         wdash_init(&d, g);
-        wide_dashed(&k, &kb, xy[2 * i], xy[2 * i + 1], xy[2 * i + 2], xy[2 * i + 3], hw, cap, &d);
+        wide_dashed(&k, xy[2 * i], xy[2 * i + 1], xy[2 * i + 2], xy[2 * i + 3], hw, g->line_style == 2 ? 1 : cap,
+                    cap, cap, &d);
       } else {
         wide_segment(&k, xy[2 * i], xy[2 * i + 1], xy[2 * i + 2], xy[2 * i + 3], hw, cap, cap);
       }
     }
-    mask_draw_dd(t, &k, &kb);
+    mask_draw(t, &k);
     return;
   }
+  /* repeated points have no direction: they neither end nor join anything */
+  int *up = malloc(sizeof(int) * 2 * (size_t)n), m = 0;
+  if (!up) {
+    free(k.m);
+    return;
+  }
+  for (int i = 0; i < n; i++)
+    if (!m || xy[2 * i] != up[2 * m - 2] || xy[2 * i + 1] != up[2 * m - 1]) {
+      up[2 * m] = xy[2 * i];
+      up[2 * m++ + 1] = xy[2 * i + 1];
+    }
+  xy = up;
+  n = m;
   int closed = n > 2 && xy[0] == xy[2 * n - 2] && xy[1] == xy[2 * n - 1];
+  wdash d0;
+  wdash_init(&d0, g);
   if (n == 1) {
-    wide_segment(&k, xy[0], xy[1], xy[0], xy[1], hw, cap, cap);
+    int on = g->line_style == 0 || !(d0.idx & 1);
+    k.v = on ? 1 : 2;
+    if (on || g->line_style == 2)
+      wide_segment(&k, xy[0], xy[1], xy[0], xy[1], hw, cap, cap);
   } else if (g->line_style != 0) {
-    /* the dash pattern runs on across the joints; every dash gets the caps */
+    /* the pattern runs on across the joints: a dash that goes round one is
+     * joined there, the others get caps */
     wdash d;
     wdash_init(&d, g);
-    for (int i = 0; i + 1 < n; i++)
-      wide_dashed(&k, &kb, xy[2 * i], xy[2 * i + 1], xy[2 * i + 2], xy[2 * i + 3], hw, cap, &d);
+    int in = g->line_style == 2 ? 1 : cap;   /* the dashes of DoubleDash meet with CapButt */
+    int first = d.idx & 1, fresh = 0, joint = -1;   /* the parity of the dash round the joint before */
+    for (int i = 0; i + 1 < n; i++) {
+      const int *p = xy + 2 * i;
+      int last = i + 2 == n;
+      int next = wide_dashed(&k, p[0], p[1], p[2], p[3], hw, in, (i == 0 && !closed) || fresh ? cap : 1,
+                             last && !closed ? cap : 1, &d);
+      fresh = next == -2 && in == 2;   /* only round caps, as on the reference server */
+      pt a = {p[0], p[1]}, b = {p[2], p[3]};
+      if (joint >= 0) {   /* over both of its segments */
+        pt z = {p[-2], p[-1]};
+        k.v = joint ? 2 : 1;
+        wide_join(&k, z, a, b, hw, g->join_style);
+      }
+      joint = g->line_style == 2 ? d.idx & 1 : next == 0 ? 0 : -1;
+      if (last && closed && joint >= 0 && (next == first || g->line_style == 2)) {
+        pt c = {xy[2], xy[3]};
+        k.v = joint ? 2 : 1;
+        wide_join(&k, a, b, c, hw, g->join_style);
+      }
+    }
   } else {
     for (int i = 0; i + 1 < n; i++) {
       int c1 = i == 0 && !closed ? cap : 1, c2 = i + 2 == n && !closed ? cap : 1;
@@ -1256,7 +1340,8 @@ static void draw_polyline(target *t, const int *xy, int n, int segments_only) {
       wide_join(&k, a, b, c, hw, g->join_style);
     }
   }
-  mask_draw_dd(t, &k, &kb);
+  free(up);
+  mask_draw(t, &k);
 }
 
 /* reads n points (relative when mode 1) */
@@ -1468,7 +1553,69 @@ static void arc_fill(mask *k, int x, int y, int w, int h, int a1, int a2, int mo
 
 /* the nearest value of the form base + n (n an integer) to v, the smaller
  * one (nearer the centre) on a tie */
-static double grid_nearest(double v, double base) { return base + ceil(v - base - 0.5); }
+static double grid_nearest(double v, double base) { return base + fmax(0, ceil(v - base - 0.5)); }
+
+/* The pixel of a quadrant's path (qx, qy: from the top to the horizontal axis)
+ * at which an arc begins or ends: by column where the ellipse is flat, by row
+ * where it is steep, -1 before the first. Measured on the reference server. */
+static void thin_event(const double *qx, const double *qy, int n, int w, int h, double fx, double fy, int angle,
+                       int *out) {
+  int a = angle % (180 * 64);
+  if (a < 0)
+    a += 180 * 64;
+  double t = a / 64.0 * PI / 180.0;
+  int i = 0;
+  if (a >= 45 * 64 && a < 135 * 64) {
+    double c = floor((w + 1) / 2.0 * fabs(cos(t))) - fx;
+    if (c < 0) {
+      *out = -1;
+      return;
+    }
+    while (i < n - 1 && qx[i] < c)
+      i++;
+  } else {
+    double c = floor(h / 2.0 * sin(t)) + fy;
+    while (i < n - 1 && qy[i] > c)
+      i++;
+  }
+  *out = i;
+}
+
+/* the point (dx, dy) of the first quadrant, mirrored into quadrant m */
+static void thin_put(mask *k, double cx, double cy, double dx, double dy, int m) {
+  int px = (int)lround(m == 1 || m == 2 ? cx - dx : cx + dx), py = (int)lround(m < 2 ? cy - dy : cy + dy);
+  emit_mask(k, py, px, px + 1);
+}
+
+/* An arc of no width or no height: a line (or a strip lw wide) as far as the
+ * angles reach. */
+static void arc_flat(mask *k, int x, int y, int w, int h, int a1, int a2, int lw) {
+  double lo = 1, hi = -1;
+  int s = a2 < 0 ? a1 + a2 : a1, e = a2 < 0 ? a1 : a1 + a2;
+  for (int a = s;; a = (int)floor(a / 5760.0 + 1) * 5760) {   /* the ends and the axes between */
+    if (a > e)
+      a = e;
+    double t = a / 64.0 * PI / 180.0, v = h ? -sin(t) : cos(t);
+    lo = fmin(lo, v);
+    hi = fmax(hi, v);
+    if (a == e)
+      break;
+  }
+  double half = (h ? h : w) / 2.0, mid = (h ? y : x) + half;
+  int from = (int)ceil(mid + lo * half - 1e-6), to = (int)floor(mid + hi * half + 1e-6);
+  if (lw && to > from)
+    to--;   /* a strip ends before its last pixel, as wide lines do */
+  if (!w && !h)
+    from = to = y;
+  int c0 = (h ? x : y) - lw / 2, c1 = c0 + (lw ? lw : 1);
+  for (int v = from; v <= to; v++) {
+    if (h || !w)
+      emit_mask(k, v, c0, c1);
+    else
+      for (int c = c0; c < c1; c++)
+        emit_mask(k, c, v, v + 1);
+  }
+}
 
 /* A thin (zero-width) arc: per quadrant, one pixel per column while the
  * curve is flatter than 45 degrees, then one pixel per row down to the
@@ -1476,10 +1623,7 @@ static double grid_nearest(double v, double base) { return base + ceil(v - base 
 static void arc_thin(mask *k, int x, int y, int w, int h, int a1, int a2) {
   double cx = x + w / 2.0, cy = y + h / 2.0, rx = w / 2.0, ry = h / 2.0;
   if (w == 0 || h == 0) {
-    for (int yy = y; yy <= y + h; yy++)
-      for (int xx = x; xx <= x + w; xx++)
-        if (in_angle(xx - cx, yy - cy, rx, ry, a1, a2))
-          emit_mask(k, yy, xx, xx + 1);
+    arc_flat(k, x, y, w, h, a1, a2, 0);
     return;
   }
   double fx = (w & 1) ? 0.5 : 0, fy = (h & 1) ? 0.5 : 0;
@@ -1497,11 +1641,15 @@ static void arc_thin(mask *k, int x, int y, int w, int h, int a1, int a2) {
     qx[n] = dx;
     qy[n++] = last = grid_nearest(yi, fy);
   }
-  double start = last >= 0 ? last : grid_nearest(ry, fy);
+  double start = last >= 0 ? last : grid_nearest(ry, fy), least = fx;
+  if (n == 1 && fx == 0 && rx >= 1) {   /* steep from the start: the top is three pixels wide */
+    qx[n] = least = 1;
+    qy[n++] = start;
+  }
   for (double dy = start; dy >= fy - 1e-9 && n < cap; dy -= 1) {
     double t = 1 - dy * dy / (ry * ry);
     double xi = rx * sqrt(t > 0 ? t : 0);
-    double gx = grid_nearest(xi, fx);
+    double gx = fmax(grid_nearest(xi, fx), least);
     int dup = 0;
     for (int i = 0; i < n; i++)
       if (qx[i] == gx && qy[i] == dy)
@@ -1510,38 +1658,95 @@ static void arc_thin(mask *k, int x, int y, int w, int h, int a1, int a2) {
       qx[n] = gx;
       qy[n++] = dy;
     }
+    if (dy == 0.5)   /* a flat one reaches its full width in the last row */
+      for (gx += 1; gx <= rx + 1e-9 && n < cap; gx += 1) {
+        qx[n] = gx;
+        qy[n++] = dy;
+      }
   }
-  for (int i = 0; i < n; i++)
+  /* The path runs from the top to the axis in every quadrant; [from, to] is
+   * the part of it that is drawn. */
+  int full = a2 >= 360 * 64 || a2 <= -360 * 64, lo = a2 < 0 ? a1 + a2 : a1, hi = a2 < 0 ? a1 : a1 + a2;
+  for (int turn = -3; !full && turn <= 3; turn++)
     for (int m = 0; m < 4; m++) {
-      double ddx = m & 1 ? -qx[i] : qx[i], ddy = m & 2 ? -qy[i] : qy[i];
-      if ((m & 1 && qx[i] == 0) || (m & 2 && qy[i] == 0))
+      /* the quadrant's angles, [q0, q0 + 90 degrees) */
+      int q0 = (turn * 4 + m) * 5760, from = 0, to = n - 1;
+      if (hi < q0 || lo >= q0 + 5760)
         continue;
-      if (!in_angle(ddx, ddy, rx, ry, a1, a2))
-        continue;
-      int px = (int)lround(cx + ddx), py = (int)lround(cy + ddy);
-      emit_mask(k, py, px, px + 1);
+      int up = !(m & 1);   /* the angle grows towards the top */
+      if (lo > q0)
+        thin_event(qx, qy, n, w, h, fx, fy, lo, up ? &to : &from);
+      if (hi < q0 + 5760)
+        thin_event(qx, qy, n, w, h, fx, fy, hi, up ? &from : &to);
+      for (int i = from < 0 ? 0 : from; i <= to; i++)
+        if (up ? qx[i] > 0 : qy[i] > 0)   /* a pixel on an axis belongs to the quadrant after it */
+          thin_put(k, cx, cy, qx[i], qy[i], m);
     }
+  for (int i = 0; full && i < n; i++)
+    for (int m = 0; m < 4; m++)
+      thin_put(k, cx, cy, qx[i], qy[i], m);
   free(qx);
 }
 
+/* The parameter of the point of the ellipse nearest to (px, py), both >= 0,
+ * and the distance to it. */
+static double ellipse_near(double px, double py, double rx, double ry, double *dist) {
+  double lo = 0, hi = PI / 2, t = atan2(py * rx, px * ry);
+  for (int i = 0; i < 40; i++) {
+    double c = cos(t), n = sin(t);
+    double ex = px - rx * c, ey = py - ry * n;
+    double f = -ex * rx * n + ey * ry * c;   /* along the tangent: 0 at the foot */
+    if (f > 0)
+      lo = t;
+    else
+      hi = t;
+    double df = -rx * rx * n * n - ry * ry * c * c - ex * rx * c - ey * ry * n;
+    double u = df < 0 ? t - f / df : -1;
+    if (!(u > lo && u < hi))
+      u = (lo + hi) / 2;
+    if (fabs(u - t) < 1e-10) {
+      t = u;
+      break;
+    }
+    t = u;
+  }
+  *dist = hypot(px - rx * cos(t), py - ry * sin(t));
+  return t;
+}
+
+/* A wide arc is everything within half a line width of the ellipse, along its
+ * normals. */
 static void arc_outline(mask *k, int x, int y, int w, int h, int a1, int a2, int lw) {
   double cx = x + w / 2.0, cy = y + h / 2.0, rx = w / 2.0, ry = h / 2.0;
-  if (lw <= 1) {
+  if (lw < 1) {
     arc_thin(k, x, y, w, h, a1, a2);
     return;
   }
-  double hw = lw / 2.0;
-  double ox = rx + hw, oy = ry + hw, ix = rx - hw, iy = ry - hw;
-  for (int yy = (int)floor(cy - oy) - 1; yy <= (int)ceil(cy + oy) + 1; yy++) {
+  if (w == 0 || h == 0) {
+    arc_flat(k, x, y, w, h, a1, a2, lw);
+    return;
+  }
+  double hw = lw / 2.0, rmin = fmin(rx, ry);
+  int full = a2 >= 360 * 64 || a2 <= -360 * 64;
+  for (int yy = (int)floor(cy - ry - hw) - 1; yy <= (int)ceil(cy + ry + hw) + 1; yy++) {
     double py = yy - cy;
-    for (int xx = (int)floor(cx - ox) - 1; xx <= (int)ceil(cx + ox) + 1; xx++) {
-      double px = xx - cx;
-      double o = (px * px) / (ox * ox) + (py * py) / (oy * oy);
-      if (o > 1)
+    for (int xx = (int)floor(cx - rx - hw) - 1; xx <= (int)ceil(cx + rx + hw) + 1; xx++) {
+      double px = xx - cx, dist;
+      if (rmin > 0) {
+        double f = sqrt(px * px / (rx * rx) + py * py / (ry * ry));
+        if (fabs(f - 1) * rmin > hw + 1e-6)
+          continue;
+      }
+      double t = ellipse_near(fabs(px), fabs(py), rx, ry, &dist);
+      if (dist > hw + 1e-9)
         continue;
-      if (ix > 0 && iy > 0 && (px * px) / (ix * ix) + (py * py) / (iy * iy) < 1)
-        continue;
-      if (in_angle(px, py, rx, ry, a1, a2))
+      if (dist > hw - 1e-9) {   /* on the edge: left and top edges belong to the arc */
+        int out = px * px / (rx * rx) + py * py / (ry * ry) > 1;
+        int before = fabs(px) > 1e-9 ? px < 0 : py < 0;
+        if (out != before)
+          continue;
+      }
+      if (full || in_angle(rx * cos(t) * (px < 0 ? -1 : 1), ry * sin(t) * (py < 0 ? -1 : 1), rx, ry, a1, a2))
         emit_mask(k, yy, xx, xx + 1);
     }
   }
@@ -1772,7 +1977,78 @@ int __bx_CopyPlane(bx_req *r, uint32_t *bad) { return copy_common(r, bad, 1); }
 
 /* ---- images ---- */
 
-static int bits_per_pixel(int depth) { return depth == 1 ? 1 : 32; }
+int __bx_image_bpp(int depth) { return depth == 1 ? 1 : depth <= 8 ? 8 : 32; }
+
+/* bytes of one scanline of a w-pixel image (scanline pad 32) */
+size_t __bx_image_stride(int format, int depth, int w) {
+  return ((size_t)w * (size_t)(format == 2 ? __bx_image_bpp(depth) : 1) + 31) / 32 * 4;
+}
+
+/* Draws the w x h part at (sx,sy) of an image of `rows` scanlines (per plane
+ * for XY formats) at (dx,dy) with the target's GC. The caller has checked
+ * that the data is all there. */
+void __bx_put_image(bx_target *tp, int format, int depth, const unsigned char *data, size_t stride, int rows, int sx,
+                    int sy, int w, int h, int dx, int dy) {
+  target t = *tp;
+  const bx_gc *g = t.gc;
+  uint32_t pm = g->plane_mask & t.dmask;
+  int fast = g->function == 3 && pm == t.dmask;
+  int bpp = __bx_image_bpp(depth);
+  for (int i = 0; t.px && i < t.clip.n; i++) {
+    const bx_rect *c = &t.clip.r[i];
+    int x1 = dx > c->x1 ? dx : c->x1, x2 = dx + w < c->x2 ? dx + w : c->x2;
+    int y1 = dy > c->y1 ? dy : c->y1, y2 = dy + h < c->y2 ? dy + h : c->y2;
+    if (x1 >= x2 || y1 >= y2)
+      continue;
+    bbox(&t, x1, y1, x2, y2);
+    for (int y = y1; y < y2; y++) {
+      uint32_t *row = t.px + (ptrdiff_t)y * t.stride;
+      const unsigned char *line = data + (size_t)(y - dy + sy) * stride;
+      int ix = x1 - dx + sx;   /* image column of x1 */
+      if (format == 2 && bpp == 32) {
+        const unsigned char *src = line + (size_t)ix * 4;
+        if (fast && t.dmask == 0xffffffffu) {
+          memcpy(row + x1, src, (size_t)(x2 - x1) * 4);
+        } else if (fast) {
+          uint32_t m = t.dmask;
+          for (int x = x1; x < x2; x++, src += 4)
+            row[x] = bx_le32(src) & m;
+        } else {
+          for (int x = x1; x < x2; x++, src += 4)
+            put_px(&t, &row[x], bx_le32(src));
+        }
+      } else if (format == 2 && bpp == 8) {
+        const unsigned char *src = line + ix;
+        for (int x = x1; x < x2; x++)
+          put_px(&t, &row[x], *src++);
+      } else if (format == 2 || format == 0) {
+        /* one bit per pixel, LSB first within each 32-bit unit (byte order LSB) */
+        for (int x = x1; x < x2; x++, ix++) {
+          int v = (line[ix >> 3] >> (ix & 7)) & 1;
+          put_px(&t, &row[x], format == 0 ? (v ? g->fg : g->bg) : (uint32_t)v);
+        }
+      } else {
+        /* XYPixmap: depth planes, most significant first */
+        for (int x = x1; x < x2; x++, ix++) {
+          uint32_t v = 0;
+          for (int p = 0; p < depth; p++) {
+            const unsigned char *src = line + (size_t)p * (size_t)rows * stride;
+            v |= (uint32_t)((src[ix >> 3] >> (ix & 7)) & 1) << (depth - 1 - p);
+          }
+          put_px(&t, &row[x], v);
+        }
+      }
+    }
+  }
+  *tp = t;
+}
+
+/* BadMatch unless an image of this format and depth can go to d */
+int __bx_image_match(const bx_drawable *d, int format, int depth, int left) {
+  if (format == 2 ? depth != d->depth || left != 0 : format == 0 ? depth != 1 : depth != d->depth)
+    return BX_BadMatch;
+  return left >= 32 ? BX_BadMatch : 0;
+}
 
 int __bx_PutImage(bx_req *r, uint32_t *bad) {
   if (r->len < 24)
@@ -1789,99 +2065,23 @@ int __bx_PutImage(bx_req *r, uint32_t *bad) {
   int err = draw_begin(r, &t, bad, 24);
   if (err)
     return err;
-  bx_drawable *d = t.d;
-  size_t need;
-  size_t stride;
-  int planes = 1;
-  if (format == 2) {
-    if (depth != d->depth || left != 0) {
-      target_done(&t);
-      return BX_BadMatch;
-    }
-    stride = ((size_t)w * bits_per_pixel(depth) + 31) / 32 * 4;
-  } else {
-    if (format == 0 && depth != 1) {
-      target_done(&t);
-      return BX_BadMatch;
-    }
-    if (format == 1 && depth != d->depth) {
-      target_done(&t);
-      return BX_BadMatch;
-    }
-    if (left >= 32) {
-      target_done(&t);
-      return BX_BadMatch;
-    }
-    stride = ((size_t)(w + left) + 31) / 32 * 4;
-    planes = format == 0 ? 1 : depth;
-  }
-  need = stride * (size_t)h * (size_t)planes;
-  if (r->len != ((24 + need + 3) & ~(size_t)3)) {
-    target_done(&t);
-    return BX_BadLength;
-  }
-  const unsigned char *data = r->p + 24;
-  const bx_gc *g = t.gc;
-  uint32_t pm = g->plane_mask & t.dmask;
-  int fast = g->function == 3 && pm == t.dmask;
-  for (int i = 0; t.px && i < t.clip.n; i++) {
-    const bx_rect *c = &t.clip.r[i];
-    int x1 = dx > c->x1 ? dx : c->x1, x2 = dx + w < c->x2 ? dx + w : c->x2;
-    int y1 = dy > c->y1 ? dy : c->y1, y2 = dy + h < c->y2 ? dy + h : c->y2;
-    if (x1 >= x2 || y1 >= y2)
-      continue;
-    bbox(&t, x1, y1, x2, y2);
-    for (int y = y1; y < y2; y++) {
-      uint32_t *row = t.px + (ptrdiff_t)y * t.stride;
-      if (format == 2 && depth != 1) {
-        const unsigned char *src = data + (size_t)(y - dy) * stride + (size_t)(x1 - dx) * 4;
-        if (fast && t.dmask == 0xffffffffu) {
-          memcpy(row + x1, src, (size_t)(x2 - x1) * 4);
-        } else if (fast) {
-          uint32_t m = t.dmask;
-          for (int x = x1; x < x2; x++, src += 4)
-            row[x] = bx_le32(src) & m;
-        } else {
-          for (int x = x1; x < x2; x++, src += 4)
-            put_px(&t, &row[x], bx_le32(src));
-        }
-      } else if (format == 2 || format == 0) {
-        /* one bit per pixel, LSB first within each 32-bit unit (byte order LSB) */
-        const unsigned char *src = data + (size_t)(y - dy) * stride;
-        for (int x = x1; x < x2; x++) {
-          int bit = x - dx + (format == 0 ? left : 0);
-          int v = (src[bit >> 3] >> (bit & 7)) & 1;
-          if (format == 0) {
-            put_px(&t, &row[x], v ? g->fg : g->bg);
-          } else {
-            put_px(&t, &row[x], (uint32_t)v);
-          }
-        }
-      } else {
-        /* XYPixmap: depth planes, most significant first */
-        for (int x = x1; x < x2; x++) {
-          uint32_t v = 0;
-          int bit = x - dx + left;
-          for (int p = 0; p < planes; p++) {
-            const unsigned char *src = data + ((size_t)p * h + (size_t)(y - dy)) * stride;
-            v |= (uint32_t)((src[bit >> 3] >> (bit & 7)) & 1) << (planes - 1 - p);
-          }
-          put_px(&t, &row[x], v);
-        }
-      }
-    }
+  err = __bx_image_match(t.d, format, depth, left);
+  if (!err) {
+    size_t stride = __bx_image_stride(format, depth, w + left);
+    size_t need = stride * (size_t)h * (size_t)(format == 1 ? depth : 1);
+    if (r->len != 24 + need)
+      err = BX_BadLength;
+    else
+      __bx_put_image(&t, format, depth, r->p + 24, stride, h, left, 0, w, h, dx, dy);
   }
   target_done(&t);
-  return 0;
+  return err;
 }
 
-int __bx_GetImage(bx_req *r, uint32_t *bad) {
-  if (r->len != 20)
-    return BX_BadLength;
-  int format = R8(r, 1);
-  uint32_t did = R32(r, 4);
-  int x = (int16_t)R16(r, 8), y = (int16_t)R16(r, 10), w = R16(r, 12), h = R16(r, 14);
-  uint32_t pm = R32(r, 16);
+/* The checks of GetImage: 0 or an error. *visual gets the window's visual, 0
+ * for a pixmap; *size the bytes of the image. */
+int __bx_get_image_check(bx_req *r, uint32_t did, int format, int x, int y, int w, int h, uint32_t pm, bx_drawable **dp,
+                         uint32_t *visual, size_t *size, uint32_t *bad) {
   if (format != 1 && format != 2) {
     *bad = (uint32_t)format;
     return BX_BadValue;
@@ -1892,100 +2092,206 @@ int __bx_GetImage(bx_req *r, uint32_t *bad) {
     *bad = did;
     return err;
   }
-  uint32_t *px = NULL;
-  int stride = 0;
-  uint32_t visual = 0;
+  *visual = 0;
   if (d->is_window) {
     bx_window *win = (bx_window *)d;
     if (!__bx_viewable(win) || win->cls == 2)
       return BX_BadMatch;
     if (x < -win->bw || y < -win->bw || x + w > win->d.width + win->bw || y + h > win->d.height + win->bw)
       return BX_BadMatch;
-    visual = win->visual;
-    bx_window *top = __bx_toplevel(win);
-    if (top && top->host && top->host->px) {
-      int hx, hy;
-      __bx_host_offset(win, &hx, &hy);
-      stride = top->host->pw;
-      px = top->host->px + (ptrdiff_t)hy * stride + hx;
-      /* the part outside the surface reads as 0 */
-      if (hx + x < 0 || hy + y < 0 || hx + x + w > top->host->pw || hy + y + h > top->host->ph) {
-        int ox = hx, oy = hy;
-        (void)ox;
-        (void)oy;
-      }
-    }
-  } else {
-    if (x < 0 || y < 0 || x + w > d->width || y + h > d->height)
-      return BX_BadMatch;
-    px = ((bx_pixmap *)d)->px;
-    stride = d->width;
+    *visual = win->visual;
+  } else if (x < 0 || y < 0 || x + w > d->width || y + h > d->height) {
+    return BX_BadMatch;
   }
-  int depth = d->depth;
-  uint32_t dm = depth_mask(depth);
-  size_t len;
-  if (format == 2) {
-    size_t rs = ((size_t)w * bits_per_pixel(depth) + 31) / 32 * 4;
-    len = rs * (size_t)h;
-    unsigned char *p = __bx_reply(r->c, len);
-    if (!p)
-      return 0;
-    p[1] = (unsigned char)depth;
-    bx_wr32(r->c, p + 8, visual);
-    unsigned char *o = p + 32;
-    for (int yy = 0; yy < h; yy++, o += rs) {
-      for (int xx = 0; xx < w; xx++) {
-        uint32_t v = 0;
-        if (px)
-          v = px[(ptrdiff_t)(y + yy) * stride + (x + xx)] & pm & dm;
-        if (depth == 1) {
-          if (v & 1)
-            o[xx >> 3] |= (unsigned char)(1u << (xx & 7));
-        } else {
-          bx_put32le(o + 4 * xx, v);
-        }
-      }
-    }
-    return 0;
-  }
-  /* XYPixmap: the planes in pm, most significant first */
-  int planes = 0;
-  for (int b = depth - 1; b >= 0; b--)
-    if (pm & (1u << b))
-      planes++;
-  size_t rs = ((size_t)w + 31) / 32 * 4;
-  len = rs * (size_t)h * (size_t)planes;
-  unsigned char *p = __bx_reply(r->c, len);
-  if (!p)
-    return 0;
-  p[1] = (unsigned char)depth;
-  bx_wr32(r->c, p + 8, visual);
-  unsigned char *o = p + 32;
-  for (int b = depth - 1; b >= 0; b--) {
-    if (!(pm & (1u << b)))
-      continue;
-    for (int yy = 0; yy < h; yy++, o += rs)
-      for (int xx = 0; xx < w; xx++)
-        if (px && (px[(ptrdiff_t)(y + yy) * stride + (x + xx)] >> b & 1))
-          o[xx >> 3] |= (unsigned char)(1u << (xx & 7));
-  }
+  *dp = d;
+  *size = __bx_image_stride(format, d->depth, w) * (size_t)h;
+  if (format == 1)
+    *size *= (size_t)popc(pm & depth_mask(d->depth));
   return 0;
 }
 
-/* ---- text: only the cursor font exists in BX-1 ---- */
+/* Stores the image (every byte of it) at o; the arguments have passed
+ * __bx_get_image_check. */
+void __bx_get_image(bx_drawable *d, int format, int x, int y, int w, int h, uint32_t pm, unsigned char *o) {
+  uint32_t *px = NULL;
+  int stride = 0;
+  /* the part of a window outside its surface reads as 0 */
+  int lx = x, ly = y, hx = x + w, hy = y + h;
+  if (d->is_window) {
+    bx_window *top = __bx_toplevel((bx_window *)d);
+    if (top && top->host && top->host->px) {
+      int ox, oy;
+      __bx_host_offset((bx_window *)d, &ox, &oy);
+      stride = top->host->pw;
+      px = top->host->px + (ptrdiff_t)oy * stride + ox;
+      if (lx < -ox)
+        lx = -ox;
+      if (ly < -oy)
+        ly = -oy;
+      if (hx > top->host->pw - ox)
+        hx = top->host->pw - ox;
+      if (hy > top->host->ph - oy)
+        hy = top->host->ph - oy;
+    }
+  } else {
+    px = ((bx_pixmap *)d)->px;
+    stride = d->width;
+  }
+  int depth = d->depth, bpp = __bx_image_bpp(depth);
+  uint32_t dm = depth_mask(depth) & pm;
+  size_t rs = __bx_image_stride(format, depth, w);
+  if (!px || bpp != 32 || format != 2 || lx != x || ly != y || hx != x + w || hy != y + h)
+    memset(o, 0, rs * (size_t)h * (size_t)(format == 1 ? popc(dm) : 1));
+  if (!px)
+    return;
+  if (format == 2) {
+    for (int yy = ly; yy < hy; yy++) {
+      const uint32_t *s = px + (ptrdiff_t)yy * stride;
+      unsigned char *q = o + (size_t)(yy - y) * rs;
+      if (bpp == 32)
+        for (int xx = lx; xx < hx; xx++)
+          bx_put32le(q + 4 * (xx - x), s[xx] & dm);
+      else if (bpp == 8)
+        for (int xx = lx; xx < hx; xx++)
+          q[xx - x] = (unsigned char)(s[xx] & dm);
+      else
+        for (int xx = lx; xx < hx; xx++)
+          if (s[xx] & dm)
+            q[(xx - x) >> 3] |= (unsigned char)(1u << ((xx - x) & 7));
+    }
+    return;
+  }
+  /* XYPixmap: the planes in pm, most significant first */
+  for (int b = depth - 1; b >= 0; b--) {
+    if (!(dm & (1u << b)))
+      continue;
+    for (int yy = ly; yy < hy; yy++)
+      for (int xx = lx; xx < hx; xx++)
+        if (px[(ptrdiff_t)yy * stride + xx] >> b & 1)
+          o[(size_t)(yy - y) * rs + ((xx - x) >> 3)] |= (unsigned char)(1u << ((xx - x) & 7));
+    o += rs * (size_t)h;
+  }
+}
+
+int __bx_GetImage(bx_req *r, uint32_t *bad) {
+  if (r->len != 20)
+    return BX_BadLength;
+  int format = R8(r, 1);
+  int x = (int16_t)R16(r, 8), y = (int16_t)R16(r, 10), w = R16(r, 12), h = R16(r, 14);
+  uint32_t pm = R32(r, 16), visual;
+  bx_drawable *d;
+  size_t size;
+  int err = __bx_get_image_check(r, R32(r, 4), format, x, y, w, h, pm, &d, &visual, &size, bad);
+  if (err)
+    return err;
+  unsigned char *p = __bx_reply(r->c, size);
+  if (!p)
+    return 0;
+  p[1] = d->depth;
+  bx_wr32(r->c, p + 8, visual);
+  __bx_get_image(d, format, x, y, w, h, pm, p + 32);
+  return 0;
+}
+
+/* ---- for the extensions ---- */
+
+int __bx_target_init(bx_target *t, bx_drawable *d, bx_gc *gc) { return target_init(t, d, gc); }
+void __bx_target_done(bx_target *t) { target_done(t); }
+void __bx_target_bbox(bx_target *t, int x1, int y1, int x2, int y2) { bbox(t, x1, y1, x2, y2); }
+void __bx_bitmap_region(bx_pixmap *m, int ox, int oy, bx_region *g) { bitmap_region(m, ox, oy, g); }
+int __bx_draw_begin(bx_req *r, bx_target *t, uint32_t did, uint32_t gid, uint32_t *bad) {
+  int err = 0;
+  bx_drawable *d = __bx_drawable_get(r, did, &err);
+  if (!d) {
+    *bad = did;
+    return err;
+  }
+  bx_gc *g = __bx_lookup(gid, BX_RES_GC);
+  if (!g) {
+    *bad = gid;
+    return BX_BadGC;
+  }
+  if (g->depth != (d->depth ? d->depth : 24))
+    return BX_BadMatch;
+  return target_init(t, d, g);
+}
+
+/* ---- text ---- */
+
+static void draw_glyph(target *t, const bx_glyph *g, int x, int y) {
+  int w = g->rsb - g->lsb, h = g->ascent + g->descent;
+  x += g->lsb;
+  y -= g->ascent;
+  for (int gy = 0; gy < h; gy++) {
+    const uint8_t *row = g->bits + (size_t)gy * g->stride;
+    int gx = 0;
+    while (gx < w) {
+      while (gx < w && !(row[gx >> 3] >> (7 - (gx & 7)) & 1))
+        gx++;
+      int s = gx;
+      while (gx < w && (row[gx >> 3] >> (7 - (gx & 7)) & 1))
+        gx++;
+      if (gx > s)
+        span(t, y + gy, x + s, x + gx, 0);
+    }
+  }
+}
+
+/* n characters (1 or 2 bytes each, 2-byte ones big-endian) at (x,y);
+ * returns the x after them. Nothing is drawn with t NULL. */
+static int draw_chars(target *t, bx_font *f, const unsigned char *s, int n, int two, int x, int y) {
+  for (int i = 0; i < n; i++) {
+    const bx_glyph *g = __bx_font_glyph(f, two ? (unsigned)s[2 * i] << 8 | s[2 * i + 1] : s[i]);
+    if (!g)
+      continue;
+    if (t && g->bits)
+      draw_glyph(t, g, x, y);
+    x += g->width;
+  }
+  return x;
+}
 
 int __bx_PolyText(bx_req *r, uint32_t *bad) {
   target t;
   int err = draw_begin(r, &t, bad, 16);
   if (err)
     return err;
-  bx_gc *g = t.gc;
-  target_done(&t);
-  if (!__bx_lookup(g->font, BX_RES_FONT)) {
-    *bad = g->font;
-    return BX_BadFont;
+  int two = r->op == 75, y = (int16_t)R16(r, 14);
+  int x = (int16_t)R16(r, 12);
+  bx_font *f = t.gc->font ? t.gc->font : __bx_font_default();
+  /* the items: a length, a delta, the characters; or 255 and a font id in
+   * big-endian order, which also changes the GC's font */
+  size_t o = 16;
+  while (o + 2 <= r->len) {
+    int n = r->p[o];
+    if (n == 255) {
+      if (o + 5 > r->len)
+        break;
+      uint32_t id = (uint32_t)r->p[o + 1] << 24 | (uint32_t)r->p[o + 2] << 16 | (uint32_t)r->p[o + 3] << 8 | r->p[o + 4];
+      bx_font *nf = __bx_lookup(id, BX_RES_FONT);
+      if (!nf) {
+        *bad = id;
+        err = BX_BadFont;
+        break;
+      }
+      nf->refs++;
+      __bx_font_unref(t.gc->font);
+      t.gc->font = f = nf;
+      o += 5;
+      continue;
+    }
+    size_t bytes = (size_t)n << two;
+    if (o + 2 + bytes > r->len) {
+      if (n && o + 4 < r->len)
+        err = BX_BadLength;
+      break;   /* else: padding */
+    }
+    x += (int8_t)r->p[o + 1];
+    x = draw_chars(&t, f, r->p + o + 2, n, two, x, y);
+    o += 2 + bytes;
   }
-  return 0;   /* the cursor font has no drawable text glyphs in BX-1 */
+  target_done(&t);
+  return err;
 }
 
 int __bx_ImageText(bx_req *r, uint32_t *bad) {
@@ -1993,17 +2299,28 @@ int __bx_ImageText(bx_req *r, uint32_t *bad) {
   int err = draw_begin(r, &t, bad, 16);
   if (err)
     return err;
-  int n = R8(r, 1);
-  size_t unit = r->op == 77 ? 2 : 1;
-  if (r->len != ((16 + (size_t)n * unit + 3) & ~(size_t)3)) {
+  int n = R8(r, 1), two = r->op == 77;
+  if (r->len != ((16 + ((size_t)n << two) + 3) & ~(size_t)3)) {
     target_done(&t);
     return BX_BadLength;
   }
-  bx_gc *g = t.gc;
+  int x = (int16_t)R16(r, 12), y = (int16_t)R16(r, 14), asc, desc;
+  bx_font *f = t.gc->font ? t.gc->font : __bx_font_default();
+  __bx_font_extents(f, &asc, &desc);
+  /* the background box, then the characters, with GXcopy and solid fill */
+  bx_gc *g = t.gc, g2 = *g;
+  g2.function = 3;
+  g2.fill_style = 0;
+  g2.fg = g->bg;
+  t.gc = &g2;
+  int x2 = draw_chars(NULL, f, r->p + 16, n, two, x, y);
+  if (x2 >= x)
+    fill_rect(&t, x, y - asc, x2 - x, asc + desc);
+  else
+    fill_rect(&t, x2, y - asc, x - x2, asc + desc);
+  g2.fg = g->fg;
+  draw_chars(&t, f, r->p + 16, n, two, x, y);
+  t.gc = g;
   target_done(&t);
-  if (!__bx_lookup(g->font, BX_RES_FONT)) {
-    *bad = g->font;
-    return BX_BadFont;
-  }
   return 0;
 }

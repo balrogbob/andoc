@@ -830,7 +830,7 @@ static void split_loops(IrFunc *f, const bool *remat) {
       IrBlock *bl = f->blocks[b];
       for (int s2 = 0; s2 < bl->nsuccs; s2++) {
         int x = bl->succs[s2]->id;
-        if (L[x])
+        if (x < nb && L[x])   // blocks added for earlier loops (>= nb) are outside
           continue;
         bool dup = false;
         for (int e = 0; e < nex; e++)
@@ -847,7 +847,7 @@ static void split_loops(IrFunc *f, const bool *remat) {
     int npre = 0;
     IrBlock **pre = malloc(sizeof(IrBlock *) * (hb->npreds + 1));
     for (int p = 0; p < hb->npreds; p++)
-      if (!L[hb->preds[p]->id])
+      if (hb->preds[p]->id >= nb || !L[hb->preds[p]->id])
         pre[npre++] = hb->preds[p];
     // Rename inside the loop (before adding copies, which are outside it).
     for (int b = 0; b < nb; b++) {
@@ -885,9 +885,14 @@ static void split_loops(IrFunc *f, const bool *remat) {
     for (int e = 0; e < nex; e++) {
       IrBlock *xb = f->blocks[exx[e]];
       IrBlock *E = edge_block(f, xb);
-      bool any = false;
+      // An earlier loop's new block (no entry in lin) needs what the block it
+      // leads to needs.
+      IrBlock *lb = xb;
+      while (lb->id >= nb)
+        lb = lb->succs[0];
+      const uint64_t *live = lin + (size_t)lb->id * W;
       for (int v = 0; v < nv; v++)
-        if (map[v] >= 0 && bit_get(lin + (size_t)exx[e] * W, v)) {
+        if (map[v] >= 0 && bit_get(live, v)) {
           IrInst m;
           memset(&m, 0, sizeof m);
           m.op = IR_MOV;
@@ -897,9 +902,7 @@ static void split_loops(IrFunc *f, const bool *remat) {
           m.a = ir_vreg_op(f, map[v]);
           m.split_copy = true;
           insert_before_term(E, m);
-          any = true;
         }
-      (void)any;
       IrBlock *bb = f->blocks[exb[e]];
       retarget(&bb->insts[bb->ninsts - 1], xb, E);
     }

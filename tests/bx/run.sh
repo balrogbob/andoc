@@ -10,13 +10,25 @@
 # BX in the same process, not to Xvfb.
 #
 #   proto.c   protocol checks, both byte orders ('l' and 'B')
+#   ext.c     the extensions other than RENDER
+#   render.c  RENDER: replies, errors, and about 700 small scenes
+#   look.c    a shaped window with an ARGB cursor, inspected from outside
 #   stress.c  robustness: many clients, garbage, unread replies, threads
-#   perf.c    PutImage throughput, 1280x800 frames (printed, not checked)
+#   font.c    core fonts: what a font's description says is what is drawn
+#   wm.c      the window manager side: states, hints, messages, move/size;
+#             once more under openbox (Wine differs a little) if it is installed
+#   clip.c    the clipboard both ways (text, HTML, files, images, INCR,
+#             MULTIPLE, SAVE_TARGETS) and OLE drops as XDND
+#   share.c   ANDOC_BX=shared: several processes on one server
+#   perf.c    throughput of PutImage and MIT-SHM (1280x800 frames), of RENDER
+#             composites and glyphs (printed, not checked)
 #
-# With a host C compiler, proto.c is also built for Linux and run against a
+# With a host C compiler, proto.c, ext.c and render.c are also built for Linux and run against a
 # second private Xvfb (B, the reference); every "REF" line (event traces,
 # drawing hashes, colours) must be the same as BX's, except the scenes listed
-# in KNOWN_DIFF below. Without Xvfb the test is skipped (exit 0, "bx: SKIP").
+# in KNOWN_DIFF below. render.c's scenes are compared pixel by pixel: channels
+# may differ by 1 (the protocol leaves rounding open; the exceptions are in
+# render.c, known[]). Without Xvfb the test is skipped (exit 0, "bx: SKIP").
 #
 # With PRETTYSUITE=<prettysuite checkout>, mdpretty is built both ways and its
 # window under Wine+BX must be pixel-identical to the native one on Xvfb B
@@ -35,7 +47,7 @@ SRC="$ROOT/tests/bx"
 export ANDOC_RESOURCE_DIR=${ANDOC_RESOURCE_DIR:-$ROOT}
 # Known differences from the reference server (see docs/BX.md, "Gaps"):
 # joins of wide dashed lines, the end pixel of some partial thin arcs.
-KNOWN_DIFF="draw.dashes draw.arcs"
+KNOWN_DIFF=""
 
 command -v Xvfb >/dev/null 2>&1 || { echo "bx: SKIP (no Xvfb)"; exit 0; }
 [ -f "$ROOT/lib/x86_64-windows-posix/libandoc_posix.a" ] ||
@@ -71,8 +83,15 @@ build() { # name extra-flags...
   fi
 }
 build proto
+build ext
+build render
+build font
+build wm
+build clip -lpthread
 build stress -lpthread
+build share
 build perf
+build look
 
 # run NAME LOG TIMEOUT ARGS...: under Wine with BX; passes on exit 0 and a
 # "N passed, 0 failed" summary
@@ -88,32 +107,110 @@ run() {
   return 1
 }
 [ -f "$OUT/proto.exe" ] && { run proto "$OUT/proto-l.txt" 120 l; run proto "$OUT/proto-B.txt" 120 B; }
+[ -f "$OUT/ext.exe" ] && { run ext "$OUT/ext-l.txt" 120 l; run ext "$OUT/ext-B.txt" 120 B; }
+[ -f "$OUT/render.exe" ] && for o in l B; do   # .img names relative: a Windows program
+  (cd "$OUT" && run render "render-$o.txt" 120 $o "render-$o.img") || fail=1
+done
+[ -f "$OUT/font.exe" ] && { run font "$OUT/font-l.txt" 120 l; run font "$OUT/font-B.txt" 120 B; }
+[ -f "$OUT/wm.exe" ] && {
+  run wm "$OUT/wm-l.txt" 120 l
+  if command -v openbox >/dev/null 2>&1; then
+    DC=$(free_display $((DB + 1)))
+    if start_xvfb "$DC"; then
+      DISPLAY=:$DC setsid openbox > "$OUT/openbox.log" 2>&1 < /dev/null &
+      pids="$pids $!"
+      sleep 1
+      saved=$DA DA=$DC
+      BX_TEST_WM=1; export BX_TEST_WM
+      run wm "$OUT/wm-B.txt" 120 B
+      unset BX_TEST_WM
+      DA=$saved
+    fi
+  fi
+}
+[ -f "$OUT/clip.exe" ] && {
+  run clip "$OUT/clip-l.txt" 120 l
+  run clip "$OUT/clip-B.txt" 120 B
+}
+[ -f "$OUT/share.exe" ] && { run share "$OUT/share.txt" 120 30; grep "^PutImage from" "$OUT/share.txt"; }
 [ -f "$OUT/stress.exe" ] && run stress "$OUT/stress.txt" 300
 
-# reference comparison
-if command -v "$HOSTCC" >/dev/null 2>&1 && [ -f "$OUT/proto.exe" ]; then
-  if "$HOSTCC" -O2 -o "$OUT/proto-native" "$SRC/proto.c" > "$OUT/proto-native.build.log" 2>&1; then
-    for o in l B; do
-      DISPLAY=:$DB timeout 120 "$OUT/proto-native" $o > "$OUT/ref-$o.txt" 2>&1
-      grep '^REF ' "$OUT/ref-$o.txt" > "$OUT/ref-$o.ref"
-      grep '^REF ' "$OUT/proto-$o.txt" > "$OUT/bx-$o.ref"
-      nref=$(wc -l < "$OUT/ref-$o.ref")
-      [ "$nref" -gt 0 ] || { echo "FAIL reference run ($o) printed no REF lines"; fail=1; continue; }
-      diffs=$(diff "$OUT/ref-$o.ref" "$OUT/bx-$o.ref" | sed -n 's/^[<>] REF \([^ ]*\).*/\1/p' | sort -u)
-      bad=""
-      for d in $diffs; do
-        case " $KNOWN_DIFF " in *" $d "*) ;; *) bad="$bad $d" ;; esac
-      done
-      same=$((nref - $(echo "$diffs" | grep -c .)))
-      echo "reference ($o): $same of $nref REF lines identical${diffs:+, differing: $(echo $diffs)}"
-      [ -z "$bad" ] || { echo "FAIL reference ($o): unexpected differences:$bad"; fail=1; }
+# reference comparison: reference PROGRAM KNOWN-DIFFERENCES
+reference() {
+  n=$1 known=$2
+  [ -f "$OUT/$n.exe" ] || return
+  if ! "$HOSTCC" -O2 -o "$OUT/$n-native" "$SRC/$n.c" -lm > "$OUT/$n-native.build.log" 2>&1; then
+    echo "bx: no reference comparison (host build of $n.c failed)"
+    return
+  fi
+  for o in l B; do
+    DISPLAY=:$DB timeout 120 "$OUT/$n-native" $o > "$OUT/ref-$n-$o.txt" 2>&1
+    grep '^FAIL' "$OUT/ref-$n-$o.txt" | sed 's/^/  reference: /'
+    grep '^REF ' "$OUT/ref-$n-$o.txt" > "$OUT/ref-$n-$o.ref"
+    grep '^REF ' "$OUT/$n-$o.txt" > "$OUT/bx-$n-$o.ref"
+    nref=$(wc -l < "$OUT/ref-$n-$o.ref")
+    [ "$nref" -gt 0 ] || { echo "FAIL reference run ($n $o) printed no REF lines"; fail=1; continue; }
+    diffs=$(diff "$OUT/ref-$n-$o.ref" "$OUT/bx-$n-$o.ref" | sed -n 's/^[<>] REF \([^ ]*\).*/\1/p' | sort -u)
+    bad=""
+    for d in $diffs; do
+      case " $known " in *" $d "*) ;; *) bad="$bad $d" ;; esac
     done
+    same=$((nref - $(echo "$diffs" | grep -c .)))
+    echo "reference ($n $o): $same of $nref REF lines identical${diffs:+, differing: $(echo $diffs)}"
+    [ -z "$bad" ] || { echo "FAIL reference ($n $o): unexpected differences:$bad"; fail=1; }
+  done
+}
+if command -v "$HOSTCC" >/dev/null 2>&1; then
+  reference proto "$KNOWN_DIFF"
+  reference ext ""
+  if "$HOSTCC" -O1 -w -o "$OUT/render-native" "$SRC/render.c" -lpthread > "$OUT/render-native.build.log" 2>&1; then
+    for o in l B; do
+      (cd "$OUT" && DISPLAY=:$DB timeout 120 ./render-native $o "ref-render-$o.img" | grep '^FAIL' | sed 's/^/  reference: /'
+        ./render-native cmp "ref-render-$o.img" "render-$o.img" 1) || { echo "FAIL reference (render $o)"; fail=1; }
+    done
+    # font.c on the reference server: its own checks hold there too, and the
+    # "fixed" font must have the same description
+    if "$HOSTCC" -O2 -o "$OUT/font-native" "$SRC/font.c" >> "$OUT/proto-native.build.log" 2>&1; then
+      DISPLAY=:$DB timeout 60 "$OUT/font-native" l > "$OUT/font-ref.txt" 2>&1
+      if [ "$(grep '^REF ' "$OUT/font-ref.txt")" = "$(grep '^REF ' "$OUT/font-l.txt")" ]; then
+        echo "reference font: identical"
+      else
+        echo "FAIL reference font: the description of \"fixed\" differs"; fail=1
+      fi
+    fi
   else
-    echo "bx: no reference comparison (host build of proto.c failed)"
+    echo "bx: no reference comparison (host build of render.c failed)"
   fi
 fi
 
-[ -f "$OUT/perf.exe" ] && DISPLAY=:$DA timeout 60 "$WINE" "$OUT/perf.exe" 2>&1 | grep '^perf' | head -1
+if [ -f "$OUT/perf.exe" ]; then
+  DISPLAY=:$DA timeout 60 "$WINE" "$OUT/perf.exe" 60 2>&1 | grep '^perf' | head -1
+  DISPLAY=:$DA timeout 60 "$WINE" "$OUT/perf.exe" 60 shm 2>&1 | grep '^perf' | head -1
+  DISPLAY=:$DA timeout 60 "$WINE" "$OUT/perf.exe" 200 render 2>&1 | grep '^perf'
+fi
+
+# a shaped top-level and an ARGB cursor, seen by the display Wine uses
+if [ -f "$OUT/look.exe" ] && command -v xdotool >/dev/null 2>&1 && command -v xwininfo >/dev/null 2>&1 &&
+   "$HOSTCC" -w -o "$OUT/look-native" "$SRC/look.c" 2>/dev/null; then
+  export DISPLAY=":$DA"
+  timeout 30 "$WINE" "$OUT/look.exe" show 6 > "$OUT/look.txt" 2>&1 &
+  lp=$! w="" i=0
+  while [ -z "$w" ] && [ $i -lt 50 ]; do sleep 0.1; w=$(xdotool search --name '^bxlook$' 2>/dev/null | tail -1); i=$((i + 1)); done
+  sleep 1
+  look_ok=1
+  xwininfo -id "$w" -shape 2>/dev/null | grep -q "shape extents: *200x150" || { echo "FAIL look: no window shape"; look_ok=0; }
+  xdotool mousemove 200 175 click 1 mousemove 120 110 mousemove 121 111 sleep 0.4
+  cur=$("$OUT/look-native" cursor)
+  case "$cur" in "cursor hot 5,7 pixels ffff0000 8000"*) ;; *) echo "FAIL look: $cur"; look_ok=0 ;; esac
+  xdotool click 1 sleep 0.3 windowfocus "$w" sleep 0.3 keydown a sleep 1 keyup a keydown shift sleep 0.1 keyup shift
+  wait $lp
+  keys=$(grep '^key\|^state' "$OUT/look.txt" | tr '\n' ' ')
+  [ "$keys" = "key a pressed repeatedly, released once state 1 state 0 " ] || { echo "FAIL look: keys: $keys"; look_ok=0; }
+  presses=$(grep '^press' "$OUT/look.txt" | tr '\n' ' ')
+  [ "$presses" = "press 21 11 " ] || { echo "FAIL look: presses: $presses"; look_ok=0; }
+  unset DISPLAY
+  if [ $look_ok = 1 ]; then echo "look: window shape, click through its hole, ARGB cursor, detectable autorepeat, XKB state OK"; else fail=1; fi
+fi
 
 # mdpretty end to end
 if [ -n "$PRETTYSUITE" ]; then
@@ -142,6 +239,11 @@ EOF
     geo=$(DISPLAY=:$DB xwininfo -id "$N" 2>/dev/null | awk '/Width:/{w=$2}/Height:/{h=$2}END{print w "x" h}')
     W=$(DISPLAY=:$DA xwininfo -root -tree 2>/dev/null | awk -v g=" $geo+" 'index($0, g){print $1; exit}')
     if [ -n "$N" ] && [ -n "$W" ]; then
+      # the "Opened" message fades out with the clock, and its last frame stays
+      # until something repaints the window: make both repaint now
+      DISPLAY=:$DA xdotool windowfocus --sync "$W" key Home 2>/dev/null
+      DISPLAY=:$DB xdotool windowfocus --sync "$N" key Home 2>/dev/null
+      sleep 1
       DISPLAY=:$DB import -window "$N" "$OUT/mdpretty-native.png"
       DISPLAY=:$DA import -window "$W" "$OUT/mdpretty-bx.png"
       ae=$(compare -metric AE "$OUT/mdpretty-native.png" "$OUT/mdpretty-bx.png" "$OUT/mdpretty-diff.png" 2>&1)

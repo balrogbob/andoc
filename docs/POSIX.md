@@ -1,5 +1,6 @@
-# The POSIX layer (`--target=x86_64-windows-posix`)
+# BP, the POSIX layer (`--target=x86_64-windows-posix`)
 
+BP ("Balrog POSIX") is AndoC's POSIX layer for Windows:
 `--target=x86_64-windows-posix` builds Windows x64 executables from POSIX C
 code. The programs are ordinary PE files. They use the Microsoft x64 calling
 convention, so they can call Win32 directly. The C environment they see is
@@ -235,7 +236,12 @@ is 34), glibc layouts for `sigset_t` (1024 bits), `siginfo_t`,
 - **Between processes.** Each process has a named shared mailbox
   (`Local\andoc-sig-<pid>`, with event `Local\andoc-sigev-<pid>`). `kill` and
   `sigqueue` put the signal (with sender pid/uid and value) in it and the
-  target's signal thread delivers it. A process that has no signal thread
+  target's signal thread delivers it. The mailbox counts as served from the
+  moment `sigaction` (or anything else that starts the signal thread)
+  returns, so a signal sent after that waits for the handler. The block
+  records its process's creation time, so a block left open after its
+  process ended is not mistaken for that of a new process with the same pid.
+  A process that has no signal thread
   running (no handler installed, nothing to wait for) gets the default action
   directly: ignored if the signal is ignored there, `TerminateProcess` with
   the signal's exit code otherwise. `SIGKILL` always terminates. Processes not
@@ -292,6 +298,13 @@ is 34), glibc layouts for `sigset_t` (1024 bits), `siginfo_t`,
   - `munmap` unmaps whole mappings only.
   - `mprotect`, `msync` and `mremap` are supported.
   - `shm_open` uses files in `/tmp/.px_shm/`.
+- **System V shared memory** (`<sys/shm.h>`, `<sys/ipc.h>`): `shmget`,
+  `shmat`, `shmdt`, `shmctl` and `ftok`, working between processes. A segment
+  is a named file mapping object backed by the page file, so it disappears
+  when the last process that created, looked up or attached it ends; on Linux
+  it would stay until `IPC_RMID`. `SHMLBA` is 64 KiB. Processes that died do
+  not count in `shm_nattch`. Permissions are recorded, not enforced. There
+  are no System V semaphores or message queues.
 - **Clocks.** `CLOCK_REALTIME` uses the precise system time and
   `CLOCK_MONOTONIC` uses `QueryPerformanceCounter`. The process and thread CPU
   clocks are supported. The sleep functions loop until the monotonic deadline

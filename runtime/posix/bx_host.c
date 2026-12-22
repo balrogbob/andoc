@@ -12,22 +12,14 @@
  * events by bx_window.c. Keycodes are the scan code plus 8 for the main
  * block, with the evdev numbers for the extended keys, so a key keeps its
  * keycode whatever the layout; keysyms come from the current Windows layout
- * (ToUnicodeEx). The clipboard bridge connects the X CLIPBOARD selection
- * (and PRIMARY when ANDOC_BX_PRIMARY=1) with the Windows clipboard. */
+ * (ToUnicodeEx). */
 #include <stdlib.h>
 #include <string.h>
 #include "bx_internal.h"
-#include <stdio.h>
-#define DBG(...) do { if (getenv("BX_TRACE")) { fprintf(stderr, "bx: " __VA_ARGS__); fflush(stderr); } } while (0)
 
 #define BX_CLASS u"AndoCBXWindow"
 #define BX_CLIP_CLASS u"AndoCBXClipboard"
-#define CLIP_WIN_ID 0x201u
-#define SWP_FRAMECHANGED_ 0x0020
-#define SWP_NOOWNERZORDER_ 0x0200
-#define MA_NOACTIVATE_ 3
 #define SC_KEYMENU_ 0xF100
-#define GWLP_HWNDPARENT_ (-8)
 #define VK_SNAPSHOT_ 0x2C
 #define VK_CANCEL_ 0x03
 #define VK_F4_ 0x73
@@ -43,15 +35,8 @@ static bx_window *input_top;   /* top-level of the message being handled */
 
 /* ---- small helpers ---- */
 
-static void put_le32(unsigned char *p, uint32_t v) {
-  p[0] = (unsigned char)v;
-  p[1] = (unsigned char)(v >> 8);
-  p[2] = (unsigned char)(v >> 16);
-  p[3] = (unsigned char)(v >> 24);
-}
-
 /* UTF-8 (or Latin-1 when latin1) to a malloc'd NUL-terminated UTF-16 string */
-static uint16_t *to_utf16(const unsigned char *s, size_t n, int latin1) {
+uint16_t *__bx_to_utf16(const unsigned char *s, size_t n, int latin1) {
   uint16_t *w = malloc((n + 1) * sizeof *w);
   if (!w)
     return NULL;
@@ -99,7 +84,7 @@ static uint16_t *to_utf16(const unsigned char *s, size_t n, int latin1) {
 
 /* UTF-16 (n units) to UTF-8 (latin1: Latin-1, '?' for the rest); malloc'd;
  * CR LF becomes LF */
-static unsigned char *from_utf16(const uint16_t *w, size_t n, int latin1, size_t *outlen) {
+unsigned char *__bx_from_utf16(const uint16_t *w, size_t n, int latin1, size_t *outlen) {
   unsigned char *s = malloc(n * 3 + 1);
   if (!s)
     return NULL;
@@ -141,6 +126,8 @@ static bx_host *host_of(HWND hwnd) {
 
 /* ---- screen ---- */
 
+BOOL UpdateLayeredWindow(HWND h, HDC dst, POINT *at, void *size, HDC src, POINT *from, COLORREF key, void *blend,
+                         DWORD flags);
 typedef BOOL (*dpi_ctx_fn)(HANDLE);
 
 int __bx_host_init(void) {
@@ -186,7 +173,14 @@ static void thread_init(void) {
   if (clip_class_ok)
     clip_hwnd = CreateWindowExW(0, (LPCWSTR)BX_CLIP_CLASS, (LPCWSTR)u"BX clipboard", 0, 0, 0, 0, 0, HWND_MESSAGE,
                                 NULL, inst, NULL);
+  if (clip_hwnd)
+    AddClipboardFormatListener(clip_hwnd);   /* WM_CLIPBOARDUPDATE, for XFIXES */
   kbd_layout = GetKeyboardLayout(0);
+}
+
+HWND __bx_clip_hwnd(void) {
+  thread_init();
+  return clip_hwnd;
 }
 
 void __bx_host_screen(int *w, int *h, int *mmw, int *mmh, int *vx, int *vy) {
@@ -201,18 +195,27 @@ void __bx_host_screen(int *w, int *h, int *mmw, int *mmh, int *vx, int *vy) {
     cw = 1280;
     ch = 1024;
   }
-  int dpi = 96;
-  HDC dc = GetDC(NULL);
-  if (dc) {
-    int d = GetDeviceCaps(dc, LOGPIXELSX);
-    if (d > 0)
-      dpi = d;
-    ReleaseDC(NULL, dc);
-  }
   *w = cw;
   *h = ch;
-  *mmw = (int)((cw * 254L + dpi * 5L) / (dpi * 10L));
-  *mmh = (int)((ch * 254L + dpi * 5L) / (dpi * 10L));
+  /* the size in millimetres the primary monitor reports, scaled to the whole
+   * screen; one that cannot be true gives way to the logical resolution */
+  int dpi = __bx_desk_dpi(), pw = 0, ph = 0, mw = 0, mh = 0;
+  HDC dc = GetDC(NULL);
+  if (dc) {
+    pw = GetDeviceCaps(dc, HORZRES);
+    ph = GetDeviceCaps(dc, VERTRES);
+    mw = GetDeviceCaps(dc, HORZSIZE);
+    mh = GetDeviceCaps(dc, VERTSIZE);
+    ReleaseDC(NULL, dc);
+  }
+  int rx = mw > 0 ? (int)(pw * 254L / (mw * 10L)) : 0, ry = mh > 0 ? (int)(ph * 254L / (mh * 10L)) : 0;
+  if (rx < 40 || rx > 600 || ry < 40 || ry > 600 || rx > ry * 5 / 4 || ry > rx * 5 / 4) {
+    *mmw = (int)((cw * 254L + dpi * 5L) / (dpi * 10L));
+    *mmh = (int)((ch * 254L + dpi * 5L) / (dpi * 10L));
+  } else {
+    *mmw = (int)(((long)cw * mw + pw / 2) / pw);
+    *mmh = (int)(((long)ch * mh + ph / 2) / ph);
+  }
   *vx = x;
   *vy = y;
 }
@@ -292,6 +295,8 @@ void __bx_host_destroy(bx_window *w) {
   if (input_top == w)
     input_top = NULL;
   if (h->hwnd) {
+    if (h->drops)
+      __bx_clip_drop_revoke(h->hwnd);
     SetWindowLongPtrW(h->hwnd, GWLP_USERDATA, 0);
     DestroyWindow(h->hwnd);
   }
@@ -302,6 +307,10 @@ void __bx_host_destroy(bx_window *w) {
   }
   if (h->dib)
     DeleteObject(h->dib);
+  if (h->pdc)
+    DeleteDC(h->pdc);
+  if (h->pdib)
+    DeleteObject(h->pdib);
   if (h->icon_big)
     DestroyIcon(h->icon_big);
   if (h->icon_small)
@@ -327,6 +336,10 @@ void __bx_host_resize(bx_window *w) {
 void __bx_host_damage(bx_host *h, int x1, int y1, int x2, int y2) {
   if (!h || x1 >= x2 || y1 >= y2)
     return;
+  if (__bx_ndamage) {
+    bx_rect r = {x1, y1, x2, y2};
+    __bx_damage_host(h->w, &r);
+  }
   if (h->dirty.x1 >= h->dirty.x2) {
     h->dirty.x1 = x1;
     h->dirty.y1 = y1;
@@ -348,7 +361,9 @@ void __bx_host_flush(void) {
   for (bx_host *h = hosts; h; h = h->hnext) {
     if (h->dirty.x1 >= h->dirty.x2)
       continue;
-    if (h->hwnd && h->shown) {
+    if (h->hwnd && h->shown && h->wm.argb) {
+      __bx_host_present(h);
+    } else if (h->hwnd && h->shown) {
       RECT r = {h->dirty.x1, h->dirty.y1, h->dirty.x2, h->dirty.y2};
       InvalidateRect(h->hwnd, &r, FALSE);
       UpdateWindow(h->hwnd);
@@ -359,29 +374,16 @@ void __bx_host_flush(void) {
 
 /* ---- the HWND ---- */
 
-static void styles_for(bx_window *w, DWORD *style, DWORD *ex) {
-  bx_host *h = w->host;
-  if (w->override_redirect) {
-    *style = WS_POPUP | WS_CLIPCHILDREN;
-    *ex = WS_EX_TOOLWINDOW | WS_EX_TOPMOST;
-    return;
-  }
-  *style = WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN;
-  *ex = WS_EX_APPWINDOW;
-  if (h && h->min_w && h->max_w && h->min_w == h->max_w && h->min_h == h->max_h)
-    *style &= ~(DWORD)(WS_THICKFRAME | WS_MAXIMIZEBOX);
-}
-
 static void outer_rect(bx_window *w, DWORD style, DWORD ex, RECT *r) {
   r->left = w->x + w->bw + __bx.vx;
   r->top = w->y + w->bw + __bx.vy;
   r->right = r->left + w->d.width;
   r->bottom = r->top + w->d.height;
-  AdjustWindowRectEx(r, style, FALSE, ex);
+  __bx_wm_adjust(w->host, r, style, ex);
 }
 
 /* the X window follows the HWND (moved or resized by the user) */
-static void sync_from_hwnd(bx_host *h) {
+void __bx_host_sync(bx_host *h) {
   if (!h->hwnd || h->updating || IsIconic(h->hwnd) || !h->w)
     return;
   RECT cr;
@@ -396,6 +398,43 @@ static void sync_from_hwnd(bx_host *h) {
   __bx_host_moved(w, o.x - __bx.vx - w->bw, o.y - __bx.vy - w->bw, cw, ch);
 }
 
+void __bx_host_shape(bx_window *w) {
+  bx_host *h = w->host;
+  if (!h || !h->hwnd)
+    return;
+  HRGN rgn = NULL;
+  if (w->shape && w->shape->set[BX_SHAPE_BOUNDING]) {
+    const bx_region *g = &w->shape->g[BX_SHAPE_BOUNDING];
+    size_t size = sizeof(RGNDATAHEADER) + sizeof(RECT) * (size_t)g->n;
+    RGNDATA *d = calloc(1, size + sizeof(RECT));
+    if (!d)
+      return;
+    /* the client area's place in the window */
+    RECT wr = {0, 0, 0, 0};
+    POINT o = {0, 0};
+    GetWindowRect(h->hwnd, &wr);
+    ClientToScreen(h->hwnd, &o);
+    int dx = o.x - wr.left, dy = o.y - wr.top;
+    RECT *q = (RECT *)d->Buffer;
+    for (int i = 0; i < g->n; i++)
+      q[i] = (RECT){g->r[i].x1 + dx, g->r[i].y1 + dy, g->r[i].x2 + dx, g->r[i].y2 + dy};
+    bx_rect e = __bx_region_extents(g);
+    d->rdh.dwSize = sizeof(RGNDATAHEADER);
+    d->rdh.iType = 1;   /* RDH_RECTANGLES */
+    d->rdh.nCount = (DWORD)g->n;
+    d->rdh.nRgnSize = (DWORD)(sizeof(RECT) * (size_t)g->n);
+    d->rdh.rcBound = (RECT){e.x1 + dx, e.y1 + dy, e.x2 + dx, e.y2 + dy};
+    rgn = g->n ? ExtCreateRegion(NULL, (DWORD)size, d) : CreateRectRgn(0, 0, 0, 0);
+    free(d);
+    if (!rgn)
+      return;
+  }
+  h->updating++;
+  if (!SetWindowRgn(h->hwnd, rgn, TRUE) && rgn)   /* on success the system owns rgn */
+    DeleteObject(rgn);
+  h->updating--;
+}
+
 static uint16_t *prop_text(bx_window *w, const char *name, int len, int *ok) {
   uint32_t a = __bx_atom(name, len, 1);
   *ok = 0;
@@ -406,7 +445,7 @@ static uint16_t *prop_text(bx_window *w, const char *name, int len, int *ok) {
     return NULL;
   uint32_t utf8 = __bx_atom("UTF8_STRING", 11, 1);
   *ok = 1;
-  return to_utf16(p->data, p->nbytes, utf8 == 0 || p->type != utf8);
+  return __bx_to_utf16(p->data, p->nbytes, utf8 == 0 || p->type != utf8);
 }
 
 static void apply_title(bx_host *h) {
@@ -423,27 +462,21 @@ static void apply_title(bx_host *h) {
 static void create_hwnd(bx_window *w) {
   bx_host *h = w->host;
   DWORD style, ex;
-  styles_for(w, &style, &ex);
+  HWND owner = __bx_wm_owner(w);
+  __bx_wm_styles(w, &style, &ex);
   RECT r;
   outer_rect(w, style, ex, &r);
   int x = r.left, y = r.top;
-  if (!w->override_redirect && !h->user_pos && w->x == 0 && w->y == 0)
+  if (!w->override_redirect && h->wm.no_place)
     x = y = CW_USEDEFAULT;   /* no position asked for: Windows places it */
-  HWND owner = NULL;
-  uint32_t tf = BX_ATOM_WM_TRANSIENT_FOR;
-  bx_prop *p = __bx_prop_find(w, tf);
-  if (p && p->format == 32 && p->nbytes >= 4) {
-    bx_window *o = __bx_lookup(bx_le32(p->data), BX_RES_WINDOW);
-    o = o ? __bx_toplevel(o) : NULL;
-    if (o && o->host && o->host->hwnd)
-      owner = o->host->hwnd;
-  }
-  h->updating = 1;
+  h->updating++;
   h->hwnd = CreateWindowExW(ex, (LPCWSTR)BX_CLASS, (LPCWSTR)u"", style, x, y, r.right - r.left, r.bottom - r.top,
                             owner, NULL, inst, h);
-  h->updating = 0;
+  h->updating--;
   if (!h->hwnd)
     return;
+  if (w->shape)
+    __bx_host_shape(w);
   apply_title(h);
   if (h->icon_big)
     SendMessageW(h->hwnd, WM_SETICON, ICON_BIG, (LPARAM)h->icon_big);
@@ -456,27 +489,93 @@ void __bx_host_map(bx_window *w, int map) {
   if (!h || w->cls != 1)
     return;
   if (map) {
+    __bx_wm_premap(w);
     if (!h->hwnd)
       create_hwnd(w);
+    else
+      __bx_host_configure(w);
     if (!h->hwnd)
       return;
-    h->updating = 1;
-    ShowWindow(h->hwnd, w->override_redirect ? SW_SHOWNOACTIVATE : SW_SHOW);
+    h->updating++;
+    if (h->wm.argb)
+      __bx_host_present(h);
+    ShowWindow(h->hwnd, __bx_wm_showcmd(w));
     if (w->override_redirect)
       SetWindowPos(h->hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-    h->updating = 0;
+    h->updating--;
     h->shown = 1;
-    sync_from_hwnd(h);
+    __bx_wm_mapped(w);
+    __bx_clip_mapped(w);
+    __bx_host_sync(h);
     RECT all = {0, 0, h->pw, h->ph};
     InvalidateRect(h->hwnd, &all, FALSE);
   } else {
+    if (h->hwnd)
+      __bx_wm_unmapped(w);
     h->shown = 0;
     if (h->hwnd) {
-      h->updating = 1;
+      h->updating++;
       ShowWindow(h->hwnd, SW_HIDE);
-      h->updating = 0;
+      h->updating--;
     }
   }
+}
+
+/* An ARGB window is shown with per-pixel alpha: X's pixels are premultiplied,
+ * as UpdateLayeredWindow wants them. Windows lets clicks through where alpha
+ * is 0 but X does not, so those pixels get alpha 1 in the copy presented. */
+void __bx_host_present(bx_host *h) {
+  if (!h->hwnd || !h->px)
+    return;
+  int w = h->pw, hh = h->ph;
+  RECT now;
+  /* UpdateLayeredWindow also sets the size: not to one that is out of date */
+  if (h->shown && (IsIconic(h->hwnd) || !GetWindowRect(h->hwnd, &now) || now.right - now.left != w ||
+                   now.bottom - now.top != hh))
+    return;
+  if (!h->pdc)
+    h->pdc = CreateCompatibleDC(NULL);
+  if (!h->pdc)
+    return;
+  bx_rect d = h->dirty;
+  if (h->ppw != w || h->pph != hh) {
+    BITMAPINFO bi;
+    memset(&bi, 0, sizeof bi);
+    bi.bmiHeader.biSize = sizeof bi.bmiHeader;
+    bi.bmiHeader.biWidth = w;
+    bi.bmiHeader.biHeight = -hh;
+    bi.bmiHeader.biPlanes = 1;
+    bi.bmiHeader.biBitCount = 32;
+    bi.bmiHeader.biCompression = BI_RGB;
+    void *bits = NULL;
+    HBITMAP dib = CreateDIBSection(NULL, &bi, DIB_RGB_COLORS, &bits, NULL, 0);
+    if (!dib)
+      return;
+    SelectObject(h->pdc, dib);
+    if (h->pdib)
+      DeleteObject(h->pdib);
+    h->pdib = dib;
+    h->ppx = bits;
+    h->ppw = w;
+    h->pph = hh;
+    d.x1 = d.x2 = 0;
+  }
+  if (d.x1 >= d.x2)
+    d = (bx_rect){0, 0, w, hh};
+  for (int y = d.y1 < 0 ? 0 : d.y1; y < d.y2 && y < hh; y++) {
+    const uint32_t *s = h->px + (size_t)y * w;
+    uint32_t *t = h->ppx + (size_t)y * w;
+    for (int x = d.x1 < 0 ? 0 : d.x1; x < d.x2 && x < w; x++)
+      t[x] = s[x] >> 24 ? s[x] : 0x01000000u;
+  }
+  struct {
+    LONG cx, cy;
+  } size = {w, hh};
+  POINT src = {0, 0};
+  struct {
+    BYTE op, flags, alpha, format;
+  } blend = {0, 0, h->wm.opacity, 1};
+  UpdateLayeredWindow(h->hwnd, NULL, NULL, &size, h->pdc, &src, 0, &blend, 2);
 }
 
 void __bx_host_configure(bx_window *w) {
@@ -486,9 +585,9 @@ void __bx_host_configure(bx_window *w) {
   DWORD style = (DWORD)GetWindowLongPtrW(h->hwnd, GWL_STYLE), ex = (DWORD)GetWindowLongPtrW(h->hwnd, GWL_EXSTYLE);
   RECT r;
   outer_rect(w, style, ex, &r);
-  h->updating = 1;
+  h->updating++;
   SetWindowPos(h->hwnd, NULL, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
-  h->updating = 0;
+  h->updating--;
 }
 
 void __bx_host_title(bx_window *w) {
@@ -518,21 +617,21 @@ void __bx_host_hints(bx_window *w) {
       h->max_w = (int)v[7] > 0 ? (int)v[7] : 0;
       h->max_h = (int)v[8] > 0 ? (int)v[8] : 0;
     }
-  }
-  if (h->hwnd && !w->override_redirect) {
-    DWORD style, ex;
-    styles_for(w, &style, &ex);
-    DWORD cur = (DWORD)GetWindowLongPtrW(h->hwnd, GWL_STYLE);
-    DWORD want = (cur & ~(DWORD)(WS_THICKFRAME | WS_MAXIMIZEBOX)) | (style & (WS_THICKFRAME | WS_MAXIMIZEBOX));
-    if (want != cur) {
-      SetWindowLongPtrW(h->hwnd, GWL_STYLE, (LONG_PTR)want);
-      RECT r;
-      outer_rect(w, want, (DWORD)GetWindowLongPtrW(h->hwnd, GWL_EXSTYLE), &r);
-      h->updating = 1;
-      SetWindowPos(h->hwnd, NULL, r.left, r.top, r.right - r.left, r.bottom - r.top,
-                   SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED_);
-      h->updating = 0;
+    bx_wm *m = &h->wm;
+    m->inc_w = flags & 64 ? (int)v[9] : 0;   /* PResizeInc */
+    m->inc_h = flags & 64 ? (int)v[10] : 0;
+    /* the base size and the minimum size stand in for each other */
+    m->base_w = flags & 256 ? (int)v[15] : h->min_w;
+    m->base_h = flags & 256 ? (int)v[16] : h->min_h;
+    if (!(flags & 16) && (flags & 256)) {
+      h->min_w = m->base_w > 0 ? m->base_w : 0;
+      h->min_h = m->base_h > 0 ? m->base_h : 0;
     }
+    for (int i = 0; i < 4; i++)
+      m->asp[i] = flags & 128 && (int)v[11 + i] < 32768 ? (int)v[11 + i] : 0;
+    m->abase_w = flags & 256 ? m->base_w : 0;
+    m->abase_h = flags & 256 ? m->base_h : 0;
+    m->gravity = flags & 512 && v[17] <= 10 ? (uint8_t)v[17] : 1;
   }
 }
 
@@ -563,6 +662,19 @@ static HICON make_icon(const uint32_t *argb, int w, int hh) {
   }
   DeleteObject(color);
   return ic;
+}
+
+static void use_icons(bx_host *h, HICON big, HICON small_) {
+  if (h->icon_big)
+    DestroyIcon(h->icon_big);
+  if (h->icon_small)
+    DestroyIcon(h->icon_small);
+  h->icon_big = big;
+  h->icon_small = small_;
+  if (h->hwnd) {
+    SendMessageW(h->hwnd, WM_SETICON, ICON_BIG, (LPARAM)h->icon_big);
+    SendMessageW(h->hwnd, WM_SETICON, ICON_SMALL, (LPARAM)h->icon_small);
+  }
 }
 
 void __bx_host_icon(bx_window *w) {
@@ -602,26 +714,22 @@ void __bx_host_icon(bx_window *w) {
       got[k] = make_icon(v + best + 2, (int)v[best], (int)v[best + 1]);
   }
   free(v);
-  if (h->icon_big)
-    DestroyIcon(h->icon_big);
-  if (h->icon_small)
-    DestroyIcon(h->icon_small);
-  h->icon_big = got[0];
-  h->icon_small = got[1];
-  if (h->hwnd) {
-    SendMessageW(h->hwnd, WM_SETICON, ICON_BIG, (LPARAM)h->icon_big);
-    SendMessageW(h->hwnd, WM_SETICON, ICON_SMALL, (LPARAM)h->icon_small);
-  }
+  use_icons(h, got[0], got[1]);
+}
+
+void __bx_host_set_icon(bx_window *w, const uint32_t *argb, int iw, int ih) {
+  if (w->host)
+    use_icons(w->host, make_icon(argb, iw, ih), make_icon(argb, iw, ih));
 }
 
 void __bx_host_raise(bx_window *w, int above) {
   bx_host *h = w->host;
   if (!h || !h->hwnd)
     return;
-  h->updating = 1;
+  h->updating++;
   SetWindowPos(h->hwnd, above ? (w->override_redirect ? HWND_TOPMOST : HWND_TOP) : HWND_BOTTOM, 0, 0, 0, 0,
                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-  h->updating = 0;
+  h->updating--;
 }
 
 void __bx_host_focus(bx_window *w) {
@@ -637,12 +745,23 @@ void __bx_host_focus(bx_window *w) {
 /* ---- cursors ---- */
 
 static HCURSOR effective_cursor(bx_window *w) {
+  bx_cursor *cu = NULL;
   if (__bx.pgrab_client && __bx.pgrab_cursor && __bx.pgrab_cursor->hc)
-    return __bx.pgrab_cursor->hc;
-  for (; w; w = w->parent)
+    cu = __bx.pgrab_cursor;
+  for (; w && !cu; w = w->parent)
     if (w->cursor && w->cursor->hc)
-      return w->cursor->hc;
-  return arrow_cursor;
+      cu = w->cursor;
+  __bx_cursor_shown(cu);
+  return cu ? cu->hc : arrow_cursor;
+}
+
+uint32_t __bx_host_subpixel(void) {
+  UINT type = 0, order = 0;
+  if (!SystemParametersInfoW(0x200A /* SPI_GETFONTSMOOTHINGTYPE */, 0, &type, 0) || type != 2 /* ClearType */)
+    return 0;
+  if (!SystemParametersInfoW(0x2012 /* SPI_GETFONTSMOOTHINGORIENTATION */, 0, &order, 0))
+    return 0;
+  return order == 1 ? 1 : 2;   /* HorizontalRGB, HorizontalBGR */
 }
 
 void __bx_host_cursor(bx_window *w) {
@@ -650,6 +769,8 @@ void __bx_host_cursor(bx_window *w) {
   if (!t || !t->host)
     return;
   HCURSOR hc = effective_cursor(w);
+  if (__bx_cursor_hidden())
+    hc = NULL;
   t->host->cursor = hc;
   if (!t->host->hwnd)
     return;
@@ -1043,6 +1164,8 @@ LRESULT __bx_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
   bx_window *w = h->w;
   bx_window *saved_top = input_top;
   LRESULT res = 0;
+  if (__bx_wm_msg(h, hwnd, msg, wp, lp, &res))
+    return res;
   input_top = w;
   switch (msg) {
   case WM_PAINT: {
@@ -1069,8 +1192,10 @@ LRESULT __bx_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     res = 1;
     break;
   case WM_WINDOWPOSCHANGED:
-    if (!h->updating)
-      sync_from_hwnd(h);
+    if (!h->updating) {
+      __bx_wm_sync(h);
+      __bx_host_sync(h);
+    }
     break;
   case WM_ENTERSIZEMOVE:
     h->in_sizemove = 1;
@@ -1079,7 +1204,7 @@ LRESULT __bx_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
   case WM_EXITSIZEMOVE:
     h->in_sizemove = 0;
     KillTimer(hwnd, TIMER_SIZEMOVE);
-    sync_from_hwnd(h);
+    __bx_host_sync(h);
     break;
   case WM_TIMER:
     /* the modal move/size loop owns the thread: keep serving the clients */
@@ -1091,7 +1216,7 @@ LRESULT __bx_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     DWORD style = (DWORD)GetWindowLongPtrW(hwnd, GWL_STYLE), ex = (DWORD)GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
     if (h->min_w || h->min_h) {
       RECT r = {0, 0, h->min_w ? h->min_w : 1, h->min_h ? h->min_h : 1};
-      AdjustWindowRectEx(&r, style, FALSE, ex);
+      __bx_wm_adjust(h, &r, style, ex);
       if (h->min_w)
         mm->ptMinTrackSize.x = r.right - r.left;
       if (h->min_h)
@@ -1099,7 +1224,7 @@ LRESULT __bx_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     }
     if (h->max_w || h->max_h) {
       RECT r = {0, 0, h->max_w ? h->max_w : 30000, h->max_h ? h->max_h : 30000};
-      AdjustWindowRectEx(&r, style, FALSE, ex);
+      __bx_wm_adjust(h, &r, style, ex);
       if (h->max_w)
         mm->ptMaxTrackSize.x = mm->ptMaxSize.x = r.right - r.left;
       if (h->max_h)
@@ -1108,20 +1233,17 @@ LRESULT __bx_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     break;
   }
   case WM_CLOSE:
-    __bx_host_close(w);
+    __bx_wm_close(h);
     break;
   case WM_SETFOCUS:
-    __bx_input_focus(w, 1);
+    __bx_wm_focus(h, 1);
     break;
   case WM_KILLFOCUS:
-    __bx_input_focus(w, 0);
-    break;
-  case WM_MOUSEACTIVATE:
-    res = w->override_redirect ? MA_NOACTIVATE_ : DefWindowProcW(hwnd, msg, wp, lp);
+    __bx_wm_focus(h, 0);
     break;
   case WM_SETCURSOR:
     if ((lp & 0xffff) == HTCLIENT) {
-      SetCursor(h->cursor ? h->cursor : arrow_cursor);
+      SetCursor(h->cursor || __bx_cursor_hidden() ? h->cursor : arrow_cursor);
       res = TRUE;
     } else {
       res = DefWindowProcW(hwnd, msg, wp, lp);
@@ -1183,8 +1305,13 @@ LRESULT __bx_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     if (kc < 8 || kc > 255)
       break;
     uint32_t t = __bx_time();
-    if (press && (lp & (1L << 30)))
-      __bx_input_key(w, kc, 0, 0, t);   /* autorepeat: Release + Press with the same time */
+    if (press && (lp & (1L << 30))) {   /* autorepeat: Release + Press with the same time */
+      if (!__bx_xkb_repeats())
+        break;
+      __bx_key_repeat = 1;
+      __bx_input_key(w, kc, 0, 0, t);
+      __bx_key_repeat = 0;
+    }
     __bx_input_key(w, kc, press, 0, t);
     break;
   }
@@ -1201,8 +1328,10 @@ LRESULT __bx_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     break;
   case WM_DPICHANGED:
     /* X clients draw in pixels: the window keeps its size */
+    __bx_desk_changed((int)(wp & 0xffff));
     break;
   case WM_DISPLAYCHANGE:
+    __bx_randr_changed();
     res = DefWindowProcW(hwnd, msg, wp, lp);
     break;
   default:
@@ -1223,330 +1352,6 @@ int __bx_host_pump(void) {
       continue;
     DispatchMessageW(&m);
   }
+  __bx_clip_poll();
   return n;
-}
-
-/* ---- the clipboard bridge ---- */
-
-static bx_window *clipwin;
-static struct {
-  bx_client *client;
-  uint32_t window;
-} owners[2];          /* 0 CLIPBOARD, 1 PRIMARY: the X owners */
-static int we_own;    /* BX holds the Windows clipboard for an X owner */
-static int asserting;
-static int primary_mode = -1;
-static struct {
-  int waiting, done;
-  uint32_t prop;
-} fetch;
-
-static uint32_t atom_of(const char *s) { return __bx_atom(s, (int)strlen(s), 0); }
-
-static int sel_index(uint32_t sel) {
-  if (sel == atom_of("CLIPBOARD"))
-    return 0;
-  if (sel == BX_ATOM_PRIMARY)
-    return 1;
-  return -1;
-}
-
-static int primary_bridged(void) {
-  if (primary_mode < 0) {
-    const char *e = getenv("ANDOC_BX_PRIMARY");
-    primary_mode = e && *e == '1';
-  }
-  return primary_mode;
-}
-
-static bx_window *ensure_clipwin(void) {
-  if (clipwin || !__bx.root)
-    return clipwin;
-  bx_window *w = calloc(1, sizeof *w);
-  if (!w)
-    return NULL;
-  bx_window *root = __bx.root;
-  w->d.r.id = CLIP_WIN_ID;
-  w->d.r.type = BX_RES_WINDOW;
-  w->d.depth = 0;
-  w->d.is_window = 1;
-  w->d.width = w->d.height = 1;
-  w->x = w->y = -1;
-  w->cls = 2;
-  w->visual = __bx.root_visual;
-  w->parent = root;
-  w->override_redirect = 1;
-  w->win_gravity = 1;
-  if (__bx_add(&w->d.r) < 0) {
-    free(w);
-    return NULL;
-  }
-  /* at the bottom of the root's children */
-  w->next = root->first;
-  if (root->first)
-    root->first->prev = w;
-  else
-    root->last = w;
-  root->first = w;
-  clipwin = w;
-  return w;
-}
-
-uint32_t __bx_clip_window(void) {
-  ensure_clipwin();
-  return clipwin ? clipwin->d.r.id : 0;
-}
-
-static void take_windows_clipboard(void) {
-  thread_init();
-  DBG("take clipboard hwnd=%p\n", (void *)clip_hwnd);
-  if (!clip_hwnd || !OpenClipboard(clip_hwnd)) {
-    DBG("OpenClipboard failed %lu\n", (unsigned long)GetLastError());
-    return;
-  }
-  asserting = 1;
-  EmptyClipboard();
-  SetClipboardData(CF_UNICODETEXT, NULL);   /* delayed rendering: WM_RENDERFORMAT */
-  asserting = 0;
-  CloseClipboard();
-  we_own = 1;
-}
-
-void __bx_clip_owner_changed(uint32_t selection, bx_client *owner_client, uint32_t owner_win) {
-  int i = sel_index(selection);
-  DBG("owner changed sel=%u idx=%d client=%p\n", selection, i, (void *)owner_client);
-  if (i < 0)
-    return;
-  owners[i].client = owner_client;
-  owners[i].window = owner_win;
-  if (i == 1 && !primary_bridged())
-    return;
-  if (owner_client && owner_client->index != 0) {
-    take_windows_clipboard();
-  } else if (we_own && !(owners[0].client || (primary_bridged() && owners[1].client))) {
-    /* the X owner is gone: nothing left to render */
-    if (clip_hwnd && OpenClipboard(clip_hwnd)) {
-      asserting = 1;
-      if (GetClipboardOwner() == clip_hwnd)
-        EmptyClipboard();
-      asserting = 0;
-      CloseClipboard();
-    }
-    we_own = 0;
-  }
-}
-
-/* the X owner's text as UTF-16, asked for with SelectionRequest and waited
- * for (up to a second) while serving the clients */
-static uint16_t *fetch_from_x(size_t *nunits) {
-  int i = owners[0].client ? 0 : (primary_bridged() && owners[1].client ? 1 : -1);
-  if (i < 0 || nested || !ensure_clipwin())
-    return NULL;
-  bx_client *c = owners[i].client;
-  uint32_t sel = i == 0 ? atom_of("CLIPBOARD") : BX_ATOM_PRIMARY;
-  uint32_t prop = atom_of("_BX_CLIPBOARD");
-  uint32_t utf8 = atom_of("UTF8_STRING");
-  uint32_t targets[2] = {utf8, BX_ATOM_STRING};
-  for (int k = 0; k < 2; k++) {
-    if (owners[i].client != c || !c || c->state != 1)
-      return NULL;
-    unsigned char ev[32];
-    memset(ev, 0, sizeof ev);
-    ev[0] = BX_SelectionRequest;
-    put_le32(ev + 4, __bx_time());
-    put_le32(ev + 8, owners[i].window);
-    put_le32(ev + 12, clipwin->d.r.id);
-    put_le32(ev + 16, sel);
-    put_le32(ev + 20, targets[k]);
-    put_le32(ev + 24, prop);
-    fetch.waiting = 1;
-    fetch.done = 0;
-    fetch.prop = 0;
-    __bx_event(c, ev);
-    nested = 1;
-    DWORD start = GetTickCount();
-    while (!fetch.done && GetTickCount() - start < 1000) {
-      __bx_flush_all();
-      WaitForSingleObject(__bx_wake, 10);
-      __bx_serve();
-      if (owners[i].client != c)
-        break;
-    }
-    nested = 0;
-    fetch.waiting = 0;
-    if (!fetch.done)
-      return NULL;
-    if (!fetch.prop)
-      continue;
-    bx_prop *p = __bx_prop_find(clipwin, fetch.prop);
-    if (!p || p->format != 8)
-      return NULL;
-    uint16_t *w = to_utf16(p->data, p->nbytes, p->type != utf8);
-    if (!w)
-      return NULL;
-    size_t n = 0;
-    while (w[n])
-      n++;
-    __bx_prop_set(clipwin, fetch.prop, p->type, 8, "", 0, 0);
-    *nunits = n;
-    return w;
-  }
-  return NULL;
-}
-
-void __bx_clip_selection_notify(const unsigned char *ev) {
-  if (!fetch.waiting)
-    return;
-  fetch.prop = bx_le32(ev + 20);
-  fetch.done = 1;
-}
-
-/* CF_UNICODETEXT for Windows: LF becomes CR LF */
-static HGLOBAL make_global_text(const uint16_t *w, size_t n) {
-  size_t lf = 0;
-  for (size_t i = 0; i < n; i++)
-    lf += w[i] == '\n' && (i == 0 || w[i - 1] != '\r');
-  HGLOBAL g = GlobalAlloc(GMEM_MOVEABLE, (n + lf + 1) * 2);
-  if (!g)
-    return NULL;
-  uint16_t *d = GlobalLock(g);
-  if (!d) {
-    GlobalFree(g);
-    return NULL;
-  }
-  size_t o = 0;
-  for (size_t i = 0; i < n; i++) {
-    if (w[i] == '\n' && (i == 0 || w[i - 1] != '\r'))
-      d[o++] = '\r';
-    d[o++] = w[i];
-  }
-  d[o] = 0;
-  GlobalUnlock(g);
-  return g;
-}
-
-LRESULT __bx_clip_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
-  DBG("clip msg %x %lx\n", msg, (unsigned long)wp);
-  switch (msg) {
-  case WM_RENDERFORMAT:
-    if (wp == CF_UNICODETEXT) {
-      size_t n = 0;
-      uint16_t *w = fetch_from_x(&n);
-      HGLOBAL g = make_global_text(w ? w : (const uint16_t *)u"", w ? n : 0);
-      free(w);
-      if (g && !SetClipboardData(CF_UNICODETEXT, g))
-        GlobalFree(g);
-    }
-    return 0;
-  case WM_RENDERALLFORMATS:
-    if (OpenClipboard(hwnd)) {
-      if (GetClipboardOwner() == hwnd) {
-        size_t n = 0;
-        uint16_t *w = fetch_from_x(&n);
-        if (w) {
-          HGLOBAL g = make_global_text(w, n);
-          if (g && !SetClipboardData(CF_UNICODETEXT, g))
-            GlobalFree(g);
-          free(w);
-        }
-      }
-      CloseClipboard();
-    }
-    return 0;
-  case WM_DESTROYCLIPBOARD:
-    if (!asserting && we_own) {
-      /* a Windows program took the clipboard */
-      we_own = 0;
-      if (owners[0].client)
-        __bx_selection_lost(atom_of("CLIPBOARD"));
-      if (primary_bridged() && owners[1].client)
-        __bx_selection_lost(BX_ATOM_PRIMARY);
-      owners[0].client = NULL;
-      if (primary_bridged())
-        owners[1].client = NULL;
-    }
-    return 0;
-  default:
-    return DefWindowProcW(hwnd, msg, wp, lp);
-  }
-}
-
-/* the Windows clipboard's text (UTF-16, without the NUL), malloc'd */
-static uint16_t *windows_text(size_t *n) {
-  thread_init();
-  if (!clip_hwnd || !IsClipboardFormatAvailable(CF_UNICODETEXT) || !OpenClipboard(clip_hwnd))
-    return NULL;
-  uint16_t *res = NULL;
-  HANDLE g = GetClipboardData(CF_UNICODETEXT);
-  if (g) {
-    const uint16_t *p = GlobalLock((HGLOBAL)g);
-    if (p) {
-      size_t max = GlobalSize((HGLOBAL)g) / 2, len = 0;
-      while (len < max && p[len])
-        len++;
-      res = malloc((len + 1) * 2);
-      if (res) {
-        memcpy(res, p, len * 2);
-        res[len] = 0;
-        *n = len;
-      }
-      GlobalUnlock((HGLOBAL)g);
-    }
-  }
-  CloseClipboard();
-  return res;
-}
-
-int __bx_clip_convert(bx_client *requestor, uint32_t selection, uint32_t target, uint32_t property, uint32_t win,
-                      uint32_t time) {
-  if (sel_index(selection) < 0 || we_own)
-    return 0;
-  bx_window *w = __bx_lookup(win, BX_RES_WINDOW);
-  if (!w)
-    return 0;
-  size_t n = 0;
-  uint16_t *text = windows_text(&n);
-  if (!text)
-    return 0;
-  uint32_t utf8 = atom_of("UTF8_STRING"), a_text = atom_of("TEXT"), a_targets = atom_of("TARGETS");
-  uint32_t a_ts = atom_of("TIMESTAMP"), mime_utf8 = atom_of("text/plain;charset=utf-8");
-  uint32_t mime = atom_of("text/plain");
-  if (!property)
-    property = target;   /* obsolete clients */
-  int ok = 1;
-  if (target == a_targets) {
-    uint32_t list[7] = {a_targets, a_ts, utf8, BX_ATOM_STRING, a_text, mime_utf8, mime};
-    unsigned char buf[28];
-    for (int i = 0; i < 7; i++)
-      put_le32(buf + i * 4, list[i]);
-    __bx_prop_set(w, property, BX_ATOM_ATOM, 32, buf, 7, 1);
-  } else if (target == a_ts) {
-    unsigned char buf[4];
-    put_le32(buf, __bx_time());
-    __bx_prop_set(w, property, BX_ATOM_INTEGER, 32, buf, 1, 1);
-  } else if (target == utf8 || target == a_text || target == mime_utf8 || target == BX_ATOM_STRING ||
-             target == mime) {
-    int latin1 = target == BX_ATOM_STRING || target == mime;
-    size_t len;
-    unsigned char *s = from_utf16(text, n, latin1, &len);
-    if (s) {
-      __bx_prop_set(w, property, latin1 ? BX_ATOM_STRING : utf8, 8, s, (uint32_t)len, 1);
-      free(s);
-    } else {
-      ok = 0;
-    }
-  } else {
-    ok = 0;
-  }
-  free(text);
-  unsigned char ev[32];
-  memset(ev, 0, sizeof ev);
-  ev[0] = BX_SelectionNotify;
-  put_le32(ev + 4, time);
-  put_le32(ev + 8, win);
-  put_le32(ev + 12, selection);
-  put_le32(ev + 16, target);
-  put_le32(ev + 20, ok ? property : 0);
-  __bx_event(requestor, ev);
-  return 1;
 }

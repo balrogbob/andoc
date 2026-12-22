@@ -323,6 +323,7 @@ struct Obj {
   Obj *locals;         // all locals including params (parser order; params first is not guaranteed)
   Obj *va_area;        // NULL; backends allocate their own register save area
   Obj *alloca_bottom;  // NULL unless the function calls alloca or has a VLA
+  bool calls_alloca;   // __builtin_alloca is used: that storage lasts until the return
   int stack_size;      // set by codegen
   int constructor_prio; // >0: __attribute__((constructor[(prio)])) ; 65535 when no prio given
   int destructor_prio;  // likewise for destructor
@@ -498,6 +499,7 @@ struct Node {
   StringArray asm_input_constraints;
   StringArray asm_clobbers;
   bool asm_volatile;
+  bool vla_storage;    // ND_ALLOCA of a VLA declaration, freed with its block
 
   // Atomic operation
   Node *cas_addr;

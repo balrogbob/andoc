@@ -247,10 +247,13 @@ static px_sigthr *attach(void) {
   t->nointr = &__px_sig_nointr;
   t->attached = 1;
   __px_sig_update_events();
+  int deliverable = t->ev_on;
   U();
   cur = t;
   if (fls_idx != 0xFFFFFFFFu)
     FlsSetValue(fls_idx, t);
+  if (deliverable)
+    __px_sig_wake();   /* it did not count while no thread could take it */
   return t;
 }
 
@@ -271,8 +274,12 @@ void __px_sig_thread_prep(unsigned int tid) {
   U();
 }
 
-/* The new thread's first action. */
-void __px_sig_attach(void) { (void)__px_sig_self(); }
+/* The new thread's first action. Signals may have been sent to it already;
+ * the signal thread passed them over, and more of the same do not wake it. */
+void __px_sig_attach(void) {
+  (void)__px_sig_self();
+  __px_sig_check();
+}
 
 /* ---- pending sets ---- */
 
@@ -801,8 +808,15 @@ void __px_sig_start_thread(void) {
   sig_once_init();
   st_ctx = (px_context *)(((uintptr_t)malloc(sizeof(px_context) + 16) + 15) & ~(uintptr_t)15);
   HANDLE h = CreateThread(NULL, 65536, sig_thread_main, NULL, 0, NULL);
-  if (h)
+  if (h) {
     CloseHandle(h);
+    /* Mark the mailbox running now, not when the thread gets to run:
+     * sigaction() returns here, and a kill() sent after that (say once the
+     * process has told its parent it is ready) must be queued for the
+     * handler, not take the default action. The thread drains the ring
+     * first thing. */
+    __px_sig_mbox_set_running();
+  }
 }
 
 void __px_sig_wake(void) {

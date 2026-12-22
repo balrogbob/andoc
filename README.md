@@ -19,14 +19,21 @@ on the device with AndoC.
 | Android x86_64 | `x86_64-linux-android24` (API 24+) | System V |
 | Linux x86_64 (host) | default when running on x86_64 Linux | System V |
 | Windows x86_64 | `x86_64-windows` (also `x86_64-w64-mingw32`) | Microsoft x64, LLP64 |
+| Windows x86_64, POSIX | `x86_64-windows-posix` | Microsoft x64, LP64 |
 
 AndoC builds 64-bit code only. It produces executables, shared objects (`-shared`,
 position-independent code) and relocatable objects. For Windows it writes PE
 `.exe` and `.dll` files with its own linker and links against the C runtime
 that ships with Windows 10 and 11 (`ucrtbase.dll`); no Windows SDK, import
 libraries or other toolchain are needed, and it cross-compiles from any host.
-A `x86_64-windows-posix` flavour (LP64, with a POSIX compatibility DLL) is in
-progress.
+
+POSIX programs can be built for Windows too, with `--target=x86_64-windows-posix`
+(LP64). This links in **BP** (Balrog POSIX), a static library with a Linux-like C
+library, files, processes, signals, threads, sockets and terminals. BP contains
+**BX** (Balrog X), an X11 server that shows X programs' windows as ordinary
+Windows windows, so X11 programs need no separate X server. Both are tested under
+Wine; on real Windows only a small BP smoke test has run so far. See `docs/POSIX.md` and
+`docs/BX.md`.
 
 **Language**
 
@@ -199,8 +206,8 @@ The `ANDOC_IR_*` switches are for bisecting optimizer problems.
 - `docs/DESIGN.md`: the architecture, from the front end and the IR pipeline
   to the emitters and the linker.
 - `docs/components/`: specifications for each component.
-- `docs/POSIX.md`: the POSIX layer (`--target=x86_64-windows-posix`).
-- `docs/BX.md`: BX, the X11 server built into the POSIX layer, which shows X
+- `docs/POSIX.md`: BP (Balrog POSIX), the POSIX layer for Windows (`--target=x86_64-windows-posix`).
+- `docs/BX.md`: BX (Balrog X), the X11 server built into BP, which shows X
   programs' windows as Win32 windows.
 
 ## License

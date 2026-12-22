@@ -111,6 +111,12 @@ void __bx_remove(uint32_t id) {
   }
 }
 
+void __bx_each_resource(void (*fn)(bx_res *r, void *arg), void *arg) {
+  for (size_t i = 0; i < rcap; i++)
+    if (rtab[i] && rtab[i] != RES_TOMB)
+      fn(rtab[i], arg);
+}
+
 int __bx_id_ok(bx_client *c, uint32_t id) {
   if ((id & ~c->mask) != c->base || id == 0)
     return 0;
@@ -139,11 +145,16 @@ static void free_res(bx_res *r) {
     break;
   case BX_RES_FONT:
     __bx_remove(r->id);
-    free(r);
+    r->owner = NULL;
+    __bx_font_unref((bx_font *)r);
     break;
   case BX_RES_COLORMAP:
     __bx_remove(r->id);
     free(r);
+    break;
+  default:
+    if (r->type >= BX_RES_EXT)
+      __bx_xres_free((bx_xres *)r);
     break;
   }
 }
@@ -166,8 +177,7 @@ void __bx_free_client_resources(bx_client *c) {
         if (p)
           continue;
       }
-      free_res(e);
-      i = (size_t)-1;   /* the table changed: rescan */
+      free_res(e);   /* leaves tombstones only: the table does not move */
     }
   }
 }
@@ -255,9 +265,9 @@ static void swap4(unsigned char *p) {
 
 void __bx_swap_event(unsigned char *ev) {
   int type = ev[0] & 0x7f;
-  if (type == BX_KeymapNotify || type >= 35 || !ev_layout[type])
+  const char *l = type >= 35 ? __bx_ext_event_layout(ev) : ev_layout[type];
+  if (type == BX_KeymapNotify || !l)
     return;
-  const char *l = ev_layout[type];
   int off = 4;
   for (; *l && off < 32; l++) {
     int w = *l - '0';
@@ -280,6 +290,8 @@ void __bx_swap_event(unsigned char *ev) {
 void __bx_event(bx_client *c, const unsigned char *ev) {
   unsigned char e[32];
   if (!c || c->gone || c->state != 1)
+    return;
+  if (__bx_key_repeat && ev[0] == BX_KeyRelease && __bx_xkb_skips_release(c))
     return;
   memcpy(e, ev, 32);
   if ((e[0] & 0x7f) != BX_KeymapNotify) {
@@ -312,6 +324,7 @@ void __bx_kill_client(bx_client *c) {
   if (was_running) {
     __bx_selection_client_gone(c);
     __bx_window_client_gone(c);
+    __bx_ext_client_gone(c);
     if (c->closedown == 0)
       __bx_free_client_resources(c);
   }
@@ -398,11 +411,11 @@ static void setup_failed(bx_client *c, const char *why) {
 static void setup_reply(bx_client *c) {
   static const struct {
     uint8_t depth, bpp, pad;
-  } formats[] = {{1, 1, 32}, {24, 32, 32}, {32, 32, 32}};
+  } formats[] = {{1, 1, 32}, {4, 8, 32}, {8, 8, 32}, {24, 32, 32}, {32, 32, 32}};
   size_t vlen = sizeof BX_VENDOR - 1;
   size_t vpad = (vlen + 3) & ~(size_t)3;
-  /* screen: 40 + depth 24 (8 + 24) + depth 32 (8 + 24) + depth 1 (8) */
-  size_t screen = 40 + 32 + 32 + 8;
+  /* screen: 40 + depths 24 and 32 (8 + 24 each) + depths 1, 4 and 8 (8 each) */
+  size_t screen = 40 + 32 + 32 + 3 * 8;
   size_t total = 8 + 32 + vpad + 8 * (sizeof formats / sizeof formats[0]) + screen;
   unsigned char *p = calloc(1, total);
   if (!p) {
@@ -453,13 +466,13 @@ static void setup_reply(bx_client *c) {
   q[36] = 0;   /* backing stores: Never */
   q[37] = 0;   /* save unders */
   q[38] = 24;
-  q[39] = 3;   /* allowed depths */
+  q[39] = 5;   /* allowed depths */
   q += 40;
   static const struct {
     uint8_t depth;
     int nvis;
-  } depths[3] = {{24, 1}, {32, 1}, {1, 0}};
-  for (int d = 0; d < 3; d++) {
+  } depths[5] = {{24, 1}, {1, 0}, {4, 0}, {8, 0}, {32, 1}};
+  for (int d = 0; d < 5; d++) {
     q[0] = depths[d].depth;
     bx_wr16(c, q + 2, (uint32_t)depths[d].nvis);
     q += 8;
@@ -901,6 +914,8 @@ static const bx_handler handlers[128] = {
   [127] = req_nop,
 };
 
+static int in_request;   /* a handler is running: its client's buffer is in use */
+
 /* Processes complete requests from c's buffer, up to a budget of bytes.
  * Returns 1 if requests remain. */
 static int serve_client(bx_client *c, size_t budget) {
@@ -916,7 +931,7 @@ static int serve_client(bx_client *c, size_t budget) {
       pos += k;
       continue;
     }
-    if (__bx.grab_client && __bx.grab_client != c->index)
+    if (c->waiting || (__bx.grab_client && __bx.grab_client != c->index))
       break;
     if (avail < 4)
       break;
@@ -968,12 +983,14 @@ static int serve_client(bx_client *c, size_t budget) {
     }
     uint32_t bad = 0;
     int err;
+    in_request = 1;
     if (rq.op >= 128)
       err = __bx_Extension(&rq, &bad);
     else if (handlers[rq.op])
       err = handlers[rq.op](&rq, &bad);
     else
       err = BX_BadRequest;
+    in_request = 0;
     if (err)
       __bx_error(c, err, bad, rq.op, rq.op >= 128 ? rq.data : 0);
     free(tmp);
@@ -1022,7 +1039,12 @@ static int serve_pass(void) {
   return more;
 }
 
-void __bx_serve(void) { serve_pass(); }
+/* Also called from window messages; one that arrives while a request is being
+ * handled (a Win32 call in a handler can dispatch them) must not serve. */
+void __bx_serve(void) {
+  if (!in_request)
+    serve_pass();
+}
 
 /* ---- the thread ---- */
 
@@ -1085,6 +1107,9 @@ static BOOL __stdcall start_cb(PINIT_ONCE o, PVOID p, PVOID *ctx) {
     return TRUE;
   __bx_atoms_init();
   __bx_windows_init();
+  __bx_wm_init();
+  __bx_clip_init();
+  __bx_desk_init();
   __bx.started = 1;
   start_ok = 1;
   atexit(bx_atexit);
