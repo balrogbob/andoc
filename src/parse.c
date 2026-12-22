@@ -3756,6 +3756,20 @@ static u128 quad_of_literal(Token *t, Type *ty) {
   return literal_round(t->loc, t->len, BIN128_PREC, BIN128_EMIN, BIN128_EMAX);
 }
 
+void literal_bytes(char *text, int len, int size, uint8_t out[16]) {
+  static const struct { int size, prec, emax; } formats[] = {{2, 11, 15}, {4, 24, 127}, {8, 53, 1023}, {10, 64, BIN128_EMAX}, {16, BIN128_PREC, BIN128_EMAX}};
+  int i = 0;
+  while (formats[i].size != size)
+    i++;
+  u128 m = literal_round(text, len, formats[i].prec, 1 - formats[i].emax, formats[i].emax);
+  if (size == 10) {   // the leading bit is stored
+    uint64_t be = m.hi << 1 | m.lo >> 63;
+    m = mk(be, (be ? 1ULL << 63 : 0) | m.lo << 1 >> 1);
+  }
+  for (int k = 0; k < size; k++)
+    out[k] = (uint8_t)((k < 8 ? m.lo : m.hi) >> (8 * (k % 8)));
+}
+
 // For code generators: the exact bits of a long double literal in the target's
 // format, where the host's long double may not hold them. Returns false (use node->fval) otherwise.
 bool ldouble_literal_bits(Node *node, uint64_t *lo, uint64_t *hi) {

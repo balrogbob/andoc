@@ -56,6 +56,7 @@ typedef struct {
 } AsmExpr;
 
 noreturn void asm_error(Asm *as, char *fmt, ...);
+void asm_warn(Asm *as, char *fmt, ...);
 
 // The operands of the current instruction are read from as text: *p points into
 // a line without comments that ends in '\0'. Blanks are skipped before a token.
@@ -63,6 +64,8 @@ bool asm_eat(char **p, char *punct);                  // consumes punct if it is
 char *asm_ident(char **p);                            // a name, or NULL
 AsmExpr asm_expr(Asm *as, char **p);                  // operators, symbols, 1f/1b, '.'
 bool asm_is_const(AsmExpr *e, int64_t *val);          // known now (also a difference that is)
+bool asm_add(AsmExpr *a, AsmExpr b, bool minus);      // a += b or a -= b; false if that is no AsmExpr
+char *asm_sym_name(AsmSym *sym);                      // or NULL
 
 void asm_bytes(Asm *as, void *p, size_t n);           // appends to the current section
 void asm_u8(Asm *as, uint8_t v);
@@ -82,6 +85,7 @@ AsmSym *asm_temp(Asm *as);
 void asm_define(Asm *as, AsmSym *sym);
 void asm_data(Asm *as, int size, AsmExpr e);          // as .byte ... .quad
 void asm_align(Asm *as, uint64_t align);              // filled with nops in code
+bool asm_float(char **p, int size, uint8_t out[16]);  // a floating number, as .float
 ObjSection *asm_section(Asm *as);                     // the current section
 void asm_set_section(Asm *as, ObjSection *sec);       // goes to the end of sec
 ObjFile *asm_obj(Asm *as);
