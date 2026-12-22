@@ -1362,10 +1362,10 @@ static void member_addr(Node *node) {
 
 // Bytes a bit-field occupies from its unit address. A packed field can
 // overhang its declared type (e.g. unsigned b:30 at bit 4), so this can exceed
-// sizeof(type); such fields are accessed byte by byte over exactly this span.
+// sizeof(type) or reach past the structure; such fields are accessed byte by byte over exactly this span.
 static int bf_span(Member *m) { return (m->bit_offset + m->bit_width + 7) / 8; }
 
-static bool bf_overhangs(Member *m) { return m->bit_offset + m->bit_width > m->ty->size * 8; }
+static bool bf_overhangs(Member *m) { return !m->bf_unit; }
 
 // Loads a bitfield (address in x0) and extracts it into x0.
 static void load_bitfield(Member *m) {
@@ -1397,7 +1397,7 @@ static void load_bitfield(Member *m) {
       E(a64_bfm(BF_SBFM, true, 0, 2, 0, w - 1));
     return;
   }
-  ld_gp(m->ty->size, false, 0, 0, 0);
+  ld_gp(m->bf_unit, false, 0, 0, 0);
   if (m->ty->is_unsigned)
     E(a64_bfm(BF_UBFM, true, 0, 0, bo, bo + w - 1));
   else
@@ -1432,7 +1432,7 @@ static void store_bitfield(Member *m) {
     }
   } else {
     uint64_t mask = (w >= 64 ? ~0ull : ((1ull << w) - 1)) << bo;
-    int unit = m->ty->size;
+    int unit = m->bf_unit;
     ld_gp(unit, false, 2, 1, 0);                    // x2 = storage unit
     mov_imm(4, (int64_t)mask);
     // x5 = (value << bo) & mask   (LSL #bo is UBFM #((64 - bo) % 64), #(63 - bo))
@@ -2582,7 +2582,7 @@ static void gen_va_arg(Node *node) {
   int hfa = hfa_count(T, &elt);
   bool fp_class = is_fp_ty(T) || hfa;
   bool byref = is_agg(T) && size > 16 && !hfa;
-  bool align16 = arg_align(T) >= 16;
+  bool align16 = arg_align(T) >= 16 && !byref;   // a pointer is aligned as one
   char *end = new_label_name("va.end");
   char *stk = new_label_name("va.stack");
 
@@ -2927,6 +2927,14 @@ static void gen_builtin(Node *node) {
   case BI_TRAP:
   case BI_UNREACHABLE:
     E(a64_brk(1000));
+    return;
+  case BI_UMULH:
+    gen_expr(node->lhs);
+    push_gp();
+    gen_expr(node->rhs);
+    E(a64_logic_reg(LOG_ORR, true, 1, XZR, 0));   // x1 = rhs
+    pop_gp(0);
+    E(a64_umulh(0, 0, 1));
     return;
   case BI_CLZ:
     gen_expr(node->lhs);

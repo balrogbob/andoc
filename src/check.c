@@ -30,6 +30,7 @@ static char *base_name(Type *ty) {
   case TY_LONG: return ty->is_unsigned ? "unsigned long" : "long";
   case TY_LLONG: return ty->is_unsigned ? "unsigned long long" : "long long";
   case TY_INT128: return ty->is_unsigned ? "unsigned __int128" : "__int128";
+  case TY_BITINT: return format("%s_BitInt(%d)", ty->is_unsigned ? "unsigned " : "", ty->bit_width);
   case TY_FLOAT: return "float";
   case TY_DOUBLE: return "double";
   case TY_LDOUBLE: return "long double";
@@ -108,7 +109,7 @@ static Conv pointee_conv(Type *a, Type *b) {
       a->kind != TY_BOOL && b->kind != TY_BOOL) {
     Type *x = a->kind == TY_ENUM && a->enum_base ? a->enum_base : a;
     Type *y = b->kind == TY_ENUM && b->enum_base ? b->enum_base : b;
-    if (x->kind == y->kind)
+    if (x->kind == y->kind && x->bit_width == y->bit_width)
       return CV_PTR_SIGN;
   }
   return CV_PTR_MISMATCH;

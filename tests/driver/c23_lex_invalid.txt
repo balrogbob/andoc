@@ -68,3 +68,7 @@ int a[] = { @@ #embed "c23line.c" prefix( @@ };
 #include <stdbool.h> @@ #ifndef bool @@ #error @@ #endif
 #include <stdatomic.h> @@ _Atomic int x = ATOMIC_VAR_INIT(1);
 #include <stdarg.h> @@ void f(int a, ...) { va_list b; va_start(); }
+int a = 1''0wb;
+int a = 10'wb;
+int a = 0x'1wb;
+int a = 1'0Wb;

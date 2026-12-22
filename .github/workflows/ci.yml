@@ -41,6 +41,8 @@ jobs:
           tests/ir/build_check.sh
           ANDOC_OPT_LEVEL=2 tests/run_c_tests.sh --arch all
           ANDOC_OPT_LEVEL=2 tests/abi/run.sh --arch all
+      - name: _BitInt against Python integers
+        run: tests/bitint/run.sh
       - name: Memory errors in the compiler (sanitizer build)
         run: tests/ir/san_check.sh
       - name: Keep ABI test objects on failure

@@ -90,6 +90,8 @@ run_one_arch() {
     local mode="andoc"
     local rtlib="$ROOT/lib/$arch/libandoc_c23_gnu.a"
     [ -f "$rtlib" ] || rtlib=""
+    local rt="$ROOT/lib/$arch/libandoc_rt.a"   # _BitInt code may call it
+    [ -f "$rt" ] || rt=
     [ $self_check -eq 1 ] && mode="self-check"
 
     mkdir -p "$outdir"
@@ -142,7 +144,7 @@ run_one_arch() {
         fi
         if [ $ok -eq 1 ]; then
             $hostcc -o "$exe" "$obj" "$outdir/common.o" "$outdir/abi_helper.o" \
-                $rtlib -lm -lpthread >> "$log" 2>&1 || ok=0
+                $rtlib $rt -lm -lpthread >> "$log" 2>&1 || ok=0
         fi
         if [ $ok -eq 1 ]; then
             local last

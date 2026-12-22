@@ -57,6 +57,15 @@ andoc_obj() {
         python3 "$ROOT/tests/win/elf2coff.py" "$obj.o" "$obj" >> "$obj.log" 2>&1
 }
 
+# andoc's _BitInt code may call its runtime library.
+rt=()
+for o in bitint bitint_fp; do
+    if python3 "$ROOT/tests/win/elf2coff.py" "$ROOT/lib/x86_64-windows/rt-obj/$o.o" "$OUT/rt_$o.obj" \
+            > /dev/null 2>&1; then
+        rt+=("$OUT/rt_$o.obj")
+    fi
+done
+
 for name in "${names[@]}"; do
     src="$SRC/$name.c"
     [ -f "$src" ] || { echo "[$name] no such case"; fail=$((fail + 1)); continue; }
@@ -128,7 +137,7 @@ for name in "${names[@]}"; do
         ew=${pair##*:}
         exe="$base.$cw-$ew.exe"
         out="$base.$cw-$ew.out"
-        if ! "$CC" -o "$exe" "$base.$cw.caller.obj" "$base.$ew.callee.obj" "${extra[@]}" \
+        if ! "$CC" -o "$exe" "$base.$cw.caller.obj" "$base.$ew.callee.obj" "${extra[@]}" "${rt[@]}" \
                 > "$base.$cw-$ew.link.log" 2>&1; then
             echo "[$name] caller=$cw callee=$ew LINK FAILED:"; head -c 800 "$base.$cw-$ew.link.log"
             ok=0; continue

@@ -523,6 +523,10 @@ static void convert_number(Token *tok) {
     base = 8;
   }
 
+  if ((end[-1] | 32) == 'b' || (end[-1] | 32) == 'u')
+    if (convert_bitint_constant(tok, p, end, base))   // wb, uwb, wbu
+      return;
+
   uint64_t v = 0;
   bool overflow = false;
   while (p < end) {
@@ -1065,7 +1069,7 @@ Token *tokenize_string_literal(Token *tok, Type *basety) {
 
 static char *keyword_names[] = {
   "return", "if", "else", "for", "while", "int", "sizeof", "char", "struct",
-  "union", "short", "long", "void", "typedef", "_Bool", "enum",
+  "union", "short", "long", "void", "typedef", "_Bool", "_BitInt", "enum",
   "static", "goto", "break", "continue", "switch", "case", "default", "extern",
   "_Alignof", "_Alignas", "do", "signed", "unsigned",
   "const", "volatile", "auto", "register", "restrict", "__restrict",
