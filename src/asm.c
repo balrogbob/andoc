@@ -13,6 +13,7 @@
 //   3. The bytes go to the ObjSections and the fixups are applied or become
 //      relocations. What refers to undefined symbols waits for asm_finish.
 #include "asm.h"
+#include <setjmp.h>
 
 typedef struct Frag Frag;
 typedef struct Sub Sub;
@@ -202,6 +203,9 @@ struct Asm {
   int nconds, cap_conds;
   AsmLabels *labels;
   bool ended;            // .end
+  bool reading;          // an error does not end the program yet
+  int nerrors;
+  jmp_buf next_stmt;     // where it goes on
   bool altmacro;
   bool in_proc;          // .cfi_startproc
   char *def_name;        // .def ... .endef
@@ -256,6 +260,8 @@ noreturn void asm_error(Asm *as, char *fmt, ...) {
   if (!as)
     as = cur_as;
   report(&as->loc, "error", msg);
+  if (as->reading && ++as->nerrors < 1000)
+    longjmp(as->next_stmt, 1);
   exit(1);
 }
 
@@ -1057,7 +1063,7 @@ static void layout(Asm *as) {
       for (Sub *s = sec->subs; s; s = s->next)
         for (Frag *f = s->first; f; f = f->next) {
           f->addr = addr;
-          if (f->kind == FR_ALIGN)
+          if (f->kind == FR_ALIGN || f->kind == FR_ORG)
             grow_frag(f);
           addr += f->len + f->size;
         }
@@ -1270,7 +1276,7 @@ static bool apply_fixup(Asm *as, Fixup *fx, bool last) {
     as->labels->refer(as->labels->ctx, o, at, reloc, s->name, e.add);
     return true;
   }
-  if (s->kind == SY_UNDEF && !s->common) {
+  if (s->kind == SY_UNDEF && (!s->common || s->local)) {
     if (!last)
       return false;
     if (!s->name)
@@ -1568,6 +1574,8 @@ static bool read_stmt(Asm *as, Src *s, ByteBuf *b, char **start) {
 
 // Assembles what has been read since src was `until`.
 static void run(Asm *as, Src *until) {
+  as->reading = !as->src->tok;
+  setjmp(as->next_stmt);   // no local variable changes after this
   while (as->src != until) {
     char *start;
     if (!as->ended && read_stmt(as, as->src, &as->line, &start)) {
@@ -1576,12 +1584,15 @@ static void run(Asm *as, Src *until) {
     }
     if (as->src->nconds != as->nconds) {
       as->loc = as->conds[as->nconds - 1].loc;
+      as->nconds = as->src->nconds;
       if (!as->ended)
         asm_error(as, "this conditional has no .endif");
-      as->nconds = as->src->nconds;
     }
     as->src = as->src->up;
   }
+  as->reading = false;
+  if (as->nerrors)
+    exit(1);
 }
 
 static char *lower(char *s) {
@@ -2700,7 +2711,7 @@ static void d_attr(Asm *as, char *p, int attr) {
       s->loc = as->loc;
     switch (attr) {
     case A_GLOBAL: if (s->bind != SB_WEAK) s->bind = SB_GLOBAL; break;
-    case A_LOCAL: if (s->bind < 0) s->local = true; break;
+    case A_LOCAL: s->local = true; break;
     case A_WEAK: s->bind = SB_WEAK; break;
     case A_HIDDEN: s->vis = SV_HIDDEN; break;
     case A_INTERNAL: s->vis = SV_INTERNAL; break;
@@ -2750,6 +2761,22 @@ static void d_size(Asm *as, char *p, int arg) {
   at_end(as, p);
 }
 
+static void put_in_bss(Asm *as, AsmSym *s, uint64_t size, uint64_t align) {
+  Place cur = as->cur, prev = as->prev;
+  bool is_new;
+  change_section(as, find_section(as, ".bss", NULL, 0, &is_new), 0);
+  align_to_(as, align, 1, 0, 0);
+  s->common = false;
+  define_here(as, s);
+  if (s->type < 0)
+    s->type = ST_OBJECT;
+  s->has_size = true;
+  s->size = (AsmExpr){.add = size};
+  fill(as, s->size, 0, 1);
+  as->prev = prev;
+  go_to(as, cur);
+}
+
 static void d_comm(Asm *as, char *p, int lcomm) {
   AsmSym *s = own_sym(as, &p);
   need_comma(as, &p);
@@ -2772,27 +2799,16 @@ static void d_comm(Asm *as, char *p, int lcomm) {
   }
   if (is_defined(s))
     asm_error(as, "symbol '%s' is already defined", s->name);
-  if (!lcomm && !s->local) {
+  if (!lcomm) {   // .local ones get their place at the end
     s->loc = as->loc;
     s->common = true;
     s->csize = size;
     s->calign = MAX(align, 1);
-    if (s->bind < 0)
+    if (s->bind < 0 && !s->local)
       s->bind = SB_GLOBAL;
     return;
   }
-  Place cur = as->cur, prev = as->prev;
-  bool is_new;
-  change_section(as, find_section(as, ".bss", NULL, 0, &is_new), 0);
-  align_to_(as, MAX(align, 1), 1, 0, 0);
-  define_here(as, s);
-  if (s->type < 0)
-    s->type = ST_OBJECT;
-  s->has_size = true;
-  s->size = (AsmExpr){.add = size};
-  fill(as, s->size, 0, 1);
-  as->prev = prev;
-  go_to(as, cur);
+  put_in_bss(as, s, size, MAX(align, 1));
 }
 
 static void d_weakref(Asm *as, char *p, int arg) {
@@ -2834,12 +2850,15 @@ static void d_message(Asm *as, char *p, int kind) {
     asm_error(as, "%s", s ? s : ".error");
 }
 
+StringArray asm_include_paths;
+
 static char *find_file(char *name) {
   if (file_exists(name))
     return name;
-  if (name[0] != '/')
-    for (int i = 0; i < include_paths.len; i++) {
-      char *path = format("%s/%s", include_paths.data[i], name);
+  StringArray *lists[] = {&asm_include_paths, &include_paths};
+  for (int k = 0; k < 2 && name[0] != '/'; k++)
+    for (int i = 0; i < lists[k]->len; i++) {
+      char *path = format("%s/%s", lists[k]->data[i], name);
       if (file_exists(path))
         return path;
     }
@@ -3116,5 +3135,10 @@ void asm_finish(Asm *as) {
     as->target->finish(as);
   if (as->in_proc)
     asm_error(as, "the last .cfi_startproc has no .cfi_endproc");
+  for (int i = 0; i < as->nsyms; i++) {
+    AsmSym *s = as->order[i];
+    if (s->common && s->local)
+      put_in_bss(as, s, s->csize, s->calign);
+  }
   flush(as, true);
 }
