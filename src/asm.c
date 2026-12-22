@@ -1321,7 +1321,7 @@ static bool apply_fixup(Asm *as, Fixup *fx, bool last) {
   // for GOT and TLS entries, and in sections whose parts the linker moves.
   bool keep = !local || s->type == ST_GNU_IFUNC || (e.modifier && strcasecmp(e.modifier, "PLT")) ||
               (in_merge_section(s) && (e.add || rel == reloc));
-  if (!keep && as->obj->machine == EM_X86_64 && reloc == R_X86_64_PLT32)
+  if (local && as->obj->machine == EM_X86_64 && reloc == R_X86_64_PLT32)
     reloc = R_X86_64_PC32;
   if (keep)
     obj_reloc(o, at, reloc, obj_sym(as, s), e.add);
@@ -1349,7 +1349,7 @@ static void publish(Asm *as, AsmSym *s) {
     return;
   }
   bool attrs = s->bind >= 0 || s->type >= 0 || s->vis >= 0 || s->weakref;
-  if (!is_defined(s) && !s->used && !attrs)
+  if (!is_defined(s) && !s->used && (!attrs || (s->bind == SB_WEAK && !s->weakref)))
     return;
   as->loc = s->loc;
   AsmExpr e = {.sym = s};
@@ -2183,6 +2183,8 @@ void asm_data(Asm *as, int size, AsmExpr e) {
 }
 
 static void d_data(Asm *as, char *p, int size) {
+  if (!size)   // .word
+    size = as->obj->machine == EM_X86_64 ? 2 : 4;
   if (!*skip_blanks(p))
     return;
   do {
@@ -2289,7 +2291,7 @@ static void d_float(Asm *as, char *p, int size) {
     uint8_t b[16];
     if (!asm_float(&p, size, b))
       asm_error(as, "invalid number '%s'", p);
-    asm_bytes(as, b, size == 10 ? 16 : size);
+    asm_bytes(as, b, size);
   } while (asm_eat(&p, ","));
   at_end(as, p);
 }
@@ -2329,7 +2331,7 @@ static void d_string(Asm *as, char *p, int arg) {
       }
       asm_error(as, "expected a string");
     }
-    if (arg & 8)
+    if (arg & 8 && *skip_blanks(p) != '"')   // strings side by side are one
       n++;
     if (size == 1)
       asm_bytes(as, s, n);
@@ -2621,7 +2623,7 @@ static void d_section(Asm *as, char *p, int push) {
     }
     if (type)
       set_kind(sec->obj, type);
-    sec->obj->entsize = entsize;
+    sec->obj->entsize = !entsize && strstr(name, "_array") ? 8 : entsize;
   }
   if (group)
     find_sym(as, group)->group = true;
@@ -2987,7 +2989,7 @@ static const struct {
   int arg;
 } directives[] = {
   {".byte", d_data, 1},        {".2byte", d_data, 2},       {".short", d_data, 2},     {".hword", d_data, 2},
-  {".value", d_data, 2},       {".long", d_data, 4},        {".int", d_data, 4},       {".4byte", d_data, 4},
+  {".word", d_data, 0},        {".value", d_data, 2},       {".long", d_data, 4},        {".int", d_data, 4},       {".4byte", d_data, 4},
   {".quad", d_data, 8},        {".8byte", d_data, 8},       {".octa", d_octa, 0},      {".16byte", d_octa, 0},
   {".float", d_float, 4},      {".single", d_float, 4},     {".double", d_float, 8},   {".tfloat", d_float, 10},
   {".float16", d_float, 2},
@@ -3020,13 +3022,43 @@ static const struct {
   {".gnu_attribute", ignore, 0}, {".att_mnemonic", ignore, 0},
 };
 
+// .dc.w VALUES; .dcb.w COUNT, VALUE; .ds.w COUNT
+static bool m68k_data(Asm *as, char *name, char *p) {
+  static const struct { char c; uint8_t size; bool is_float; } sizes[] = {
+    {'b', 1, false}, {'w', 2, false}, {'l', 4, false}, {'a', 8, false}, {'s', 4, true}, {'d', 8, true}, {'x', 10, true},
+  };
+  int size = 2;
+  bool is_float = false;
+  char *dot = strchr(name + 1, '.');
+  if (dot) {
+    size = 0;
+    for (size_t i = 0; i < sizeof(sizes) / sizeof(*sizes); i++)
+      if (dot[1] == sizes[i].c && !dot[2])
+        size = sizes[i].size, is_float = sizes[i].is_float;
+  }
+  int len = dot ? dot - name : (int)strlen(name);
+  if (!size || is_float != (!strncmp(name, ".dc", len) && is_float))
+    return false;
+  if (!strncmp(name, ".dc", len) && len == 3) {
+    (is_float ? d_float : d_data)(as, p, size);
+    return true;
+  }
+  if (strncmp(name, ".ds", len) && strncmp(name, ".dcb", len))
+    return false;
+  AsmExpr n = asm_expr(as, &p);
+  uint64_t v = asm_eat(&p, ",") ? constant(as, &p) : 0;
+  at_end(as, p);
+  fill(as, n, v, size);
+  return true;
+}
+
 static void directive(Asm *as, char *name, char *p) {
   for (size_t i = 0; i < sizeof(directives) / sizeof(*directives); i++)
     if (!strcmp(directives[i].name, name)) {
       directives[i].fn(as, p, directives[i].arg);
       return;
     }
-  if (startswith(name, ".cfi_") && cfi(as, name))
+  if ((startswith(name, ".cfi_") && cfi(as, name)) || (startswith(name, ".d") && m68k_data(as, name, p)))
     return;
   if (!as->target->directive(as, name, p))
     asm_error(as, "unknown directive '%s'", name);
