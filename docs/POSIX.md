@@ -1,5 +1,6 @@
-# The POSIX layer (`--target=x86_64-windows-posix`)
+# BP, the POSIX layer (`--target=x86_64-windows-posix`)
 
+BP ("Balrog POSIX") is AndoC's POSIX layer for Windows:
 `--target=x86_64-windows-posix` builds Windows x64 executables from POSIX C
 code. The programs are ordinary PE files. They use the Microsoft x64 calling
 convention, so they can call Win32 directly. The C environment they see is

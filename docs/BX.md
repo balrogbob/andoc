@@ -1,7 +1,7 @@
 # BX, the built-in X server
 
-BX ("Balrog X") is an X11 server built into the POSIX layer
-(`--target=x86_64-windows-posix`). A POSIX program that talks X11 (through
+BX ("Balrog X") is an X11 server built into BP, the POSIX
+layer (`--target=x86_64-windows-posix`, see `docs/POSIX.md`). A POSIX program that talks X11 (through
 Xlib, XCB, or its own code speaking the wire protocol) gets a working display
 on Windows without an X server installed: BX runs inside the program and
 shows each top-level X window as a Win32 window.
@@ -14,10 +14,10 @@ protocol and the specifications of the extensions listed under
 
 Nothing has to be configured:
 
-- The POSIX layer's `connect()` on an `AF_UNIX` socket asks BX first. BX takes
+- BP's `connect()` on an `AF_UNIX` socket asks BX first. BX takes
   connections to `/tmp/.X11-unix/X<n>` (and the abstract name
   `@/tmp/.X11-unix/X<n>`), for any display number, unless that path is a real
-  emulated AF_UNIX socket file (a POSIX-layer program that bound it, for
+  emulated AF_UNIX socket file (a BP program that bound it, for
   example another X server built with AndoC), which then wins.
 - TCP connections (`DISPLAY=host:0`, `localhost:0`) are never intercepted, so
   a real X server on the network can still be used.
@@ -56,7 +56,7 @@ imported, so programs without BX do not import `gdi32.dll`.
 | `bx_xkb.c` | XKEYBOARD |
 | `bx_randr.c` | RANDR and XINERAMA |
 | `bx_sync.c` | SYNC |
-| `bx_win32.h` | the few Win32 declarations BX needs beyond the POSIX layer's |
+| `bx_win32.h` | the few Win32 declarations BX needs beyond BP's |
 
 - **One server per process, one thread.** The first connection starts the
   BX thread; every connection of the process (from any thread) is a client of
@@ -135,7 +135,7 @@ In random scenes a few edge pixels of wide lines and arcs can still differ
 
 ## Extensions
 
-- **MIT-SHM 1.1** works with the POSIX layer's System V shared memory
+- **MIT-SHM 1.1** works with BP's System V shared memory
   (`shmget`, `shmat`, ...; see `docs/POSIX.md`): Attach, Detach, PutImage with
   completion events, GetImage, shared pixmaps of depths 24 and 32. No fd
   passing (1.2).
@@ -278,7 +278,7 @@ Windows knows a plausible one.
 
 ## Shared display
 
-With `ANDOC_BX=shared` in the environment of all of them, POSIX-layer
+With `ANDOC_BX=shared` in the environment of all of them, BP
 programs share one display: the first that connects serves the emulated
 socket `/tmp/.X11-unix/X<n>` (n from `DISPLAY`) for the others, whose
 windows, properties and selections are then on its server.
