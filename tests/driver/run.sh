@@ -200,6 +200,10 @@ expect "-Wno-NAME silences it" sh -c "test -z \"\$('$ANDOC' -std=c23 -Wno-discar
 echo 'int *p; void f(int x) { p = x; }' > sev2.c
 expect_fail "an integer for a pointer is an error" "-Wint-conversion" "$ANDOC" -c sev2.c -o sev.o
 expect "-fpermissive accepts an integer for a pointer" "$ANDOC" -fpermissive -c sev2.c -o sev.o
+echo 'int size(void) { return sizeof(void); }' > sev3.c
+"$ANDOC" -pedantic -c sev3.c -o sev.o 2> sev3.err
+expect "-pedantic warns about an extension" grep -q "Wpedantic" sev3.err
+expect "it is quiet by default" "$ANDOC" -Werror -c sev3.c -o sev.o
 printf '#pragma GCC diagnostic ignored "-Wint-conversion"\n' | cat - sev2.c > sev3.c
 expect "#pragma GCC diagnostic ignored" "$ANDOC" -c sev3.c -o sev.o
 

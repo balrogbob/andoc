@@ -1275,7 +1275,6 @@ static void cc_parse(StringArray *args) {
     else if (startswith(a, "--embed-dir=")) strarray_push(&embed_paths, norm_dir(a + 12));
     else if (startswith(a, "-std=")) opt_std = a + 5;
     else if (!strcmp(a, "-ansi")) opt_std = "c90";
-    else if (startswith(a, "-pedantic")) ;  // accepted, not enforced
 
     // Target
     else if (!strcmp(a, "--target") || !strcmp(a, "-target")) target_opt = next_value(args, &i);
