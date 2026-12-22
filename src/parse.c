@@ -3357,12 +3357,18 @@ static void put_bits(char *buf, int64_t pos, int64_t width, uint64_t val) {
 // rounding float and double intermediates to their own precision as C requires
 // (113 bits is enough for that to match direct rounding for + - * /), and
 // floating literals are converted from their text exactly (literal_round).
-// x86_64 Linux, whose long double is x87, keeps eval_fp: there the host
-// arithmetic is the target's.
+// x86_64 Linux, whose long double is x87, keeps eval_fp on a host that has the
+// same format: there the host arithmetic is the target's. Other hosts (ARM
+// ones, or built with MSVC's 64-bit long double) compute it here as well, with
+// long double results rounded to 64 bits.
 // Still host precision: the comparisons in eval_rel.
 
+#ifndef HOST_LDBL_IS_X87   // 0 on an x86_64 host tests the other hosts' path
+#define HOST_LDBL_IS_X87 (LDBL_MANT_DIG == 64)
+#endif
+
 static bool exact_fp_consts(void) {
-  return target.long_double_is_quad;
+  return target.long_double_is_quad || (!HOST_LDBL_IS_X87 && !target.long_double_is_double);
 }
 
 // ---- Exact floating literals ----------------------------------------------
@@ -3575,6 +3581,35 @@ static Token *literal_token(Node *node) {
   return t;
 }
 
+// binary128 bits -> x87 bits (rounded to nearest even) and back (exact). Both
+// have the same exponent range; x87 stores the leading significand bit.
+static u128 x87_from_quad(u128 q) {
+  uint64_t se = q.hi >> 48, frac = q.hi & 0xffffffffffffULL;
+  if ((se & 0x7fff) == 0x7fff)
+    return mk(se, 1ULL << 63 | frac << 15 | q.lo >> 49);
+  uint64_t m = ((se & 0x7fff) != 0 ? 1ULL << 63 : 0) | frac << 15 | q.lo >> 49;
+  uint64_t rest = q.lo & ((1ULL << 49) - 1), half = 1ULL << 48;
+  if (rest > half || (rest == half && (m & 1))) {
+    if (++m == 0) {
+      m = 1ULL << 63;
+      se++;
+    }
+  }
+  if ((se & 0x7fff) == 0 && m >> 63)
+    se++;   // the largest subnormal rounded up to the smallest normal number
+  return mk(se, m);
+}
+
+static u128 quad_from_x87(u128 x) {
+  uint64_t f = x.lo << 1;   // without the leading bit
+  return mk((x.hi & 0xffff) << 48 | f >> 16, f << 48);
+}
+
+// A long double in the target's format (see load_u128) -> binary128.
+static u128 quad_from_target(u128 v) {
+  return target.long_double_is_quad ? v : quad_from_x87(v);
+}
+
 // Binary128 value of a floating literal node of type ty, exactly rounded to
 // ty's own precision.
 static u128 quad_of_literal(Token *t, Type *ty) {
@@ -3586,18 +3621,25 @@ static u128 quad_of_literal(Token *t, Type *ty) {
     u128 m = literal_round(t->loc, t->len, 53, -1022, 1023);
     return quad_from_ieee(m.lo, 52, 11);
   }
+  if (!target.long_double_is_quad) {
+    u128 m = literal_round(t->loc, t->len, 64, BIN128_EMIN, BIN128_EMAX);
+    uint64_t be = m.hi << 1 | m.lo >> 63;
+    return quad_from_x87(mk(be, (be ? 1ULL << 63 : 0) | m.lo << 1 >> 1));
+  }
   return literal_round(t->loc, t->len, BIN128_PREC, BIN128_EMIN, BIN128_EMAX);
 }
 
-// For code generators: the exact binary128 bits of a long double literal on a
-// binary128 target. Returns false (use node->fval) otherwise.
+// For code generators: the exact bits of a long double literal in the target's
+// format, where the host's long double may not hold them. Returns false (use node->fval) otherwise.
 bool ldouble_literal_bits(Node *node, uint64_t *lo, uint64_t *hi) {
-  if (!target.long_double_is_quad || node->ty->kind != TY_LDOUBLE)
+  if (!exact_fp_consts() || node->ty->kind != TY_LDOUBLE)
     return false;
   Token *t = literal_token(node);
   if (!t)
     return false;
   u128 q = quad_of_literal(t, node->ty);
+  if (!target.long_double_is_quad)
+    q = x87_from_quad(q);
   *lo = q.lo;
   *hi = q.hi;
   return true;
@@ -3612,7 +3654,7 @@ static u128 quad_of_host(long double v) {
     q.lo = (q.lo << 8) | b[i];
     q.hi = (q.hi << 8) | b[8 + i];
   }
-  return q;
+  return quad_from_target(q);
 }
 
 // Binary128 value of an integer (exact for 64-bit values, which fit 113 bits).
@@ -3672,13 +3714,13 @@ static u128 quad_from_ieee(uint64_t bits, int fbits, int ebits) {
   return mk((sign << 63) | (be << 48) | (f.hi & M48), f.lo);
 }
 
-// Rounds a binary128 value to the precision of ty (float or double).
+// Rounds a binary128 value to the precision of ty.
 static u128 quad_fit(u128 q, Type *ty) {
   if (ty->kind == TY_FLOAT)
     return quad_from_ieee(quad_to_ieee(q, 23, 8), 23, 8);
   if (ty->kind == TY_DOUBLE)
     return quad_from_ieee(quad_to_ieee(q, 52, 11), 52, 11);
-  return q;
+  return target.long_double_is_quad ? q : quad_from_x87(x87_from_quad(q));
 }
 
 // Binary128 value of a wide integer constant, rounded once to ty's precision.
@@ -3722,7 +3764,7 @@ static u128 eval_quad(Node *node) {
   case ND_CAST: {
     Type *src = node->lhs->ty;
     if (is_wide_int(src))
-      return quad_of_wide(node->lhs, ty);
+      return quad_fit(quad_of_wide(node->lhs, ty), ty);
     u128 x = is_flonum(src) ? eval_quad(node->lhs)
                             : quad_of_int(eval_rel(node->lhs, NULL), src->is_unsigned);
     return quad_fit(x, ty);
@@ -3759,7 +3801,7 @@ static u128 eval_quad(Node *node) {
   case ND_MEMBER:
   case ND_DEREF:
     if (ty->kind == TY_LDOUBLE && is_const_subobject(node))
-      return load_u128(const_subobject(node));
+      return quad_from_target(load_u128(const_subobject(node)));
     return quad_fit(quad_of_host(eval_fp(node)), ty);
   default:
     // Other forms (named constants, ...) take the host value.
@@ -3792,6 +3834,8 @@ static void write_scalar(Node *expr, Type *ty, int64_t off) {
   if (is_flonum(ty) && exact_fp_consts()) {
     u128 q = eval_quad(new_cast(expr, ty));
     if (ty->kind == TY_LDOUBLE) {
+      if (!target.long_double_is_quad)
+        q = x87_from_quad(q);
       put_le(gbuf + off, q.lo, 8);
       put_le(gbuf + off + 8, q.hi, 8);
     } else if (ty->kind == TY_FLOAT) {
