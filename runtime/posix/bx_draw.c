@@ -985,10 +985,14 @@ static void emit_target(void *ctx, int y, int x1, int x2) { span((target *)ctx, 
  * wide line or arc are drawn once) */
 typedef struct mask {
   int x0, y0, w, h;
+  uint8_t parts;   /* DoubleDash: round caps are half discs, leaving the dash before alone */
+  uint8_t v;       /* what is written: 1 foreground, 2 background (DoubleDash) */
   uint8_t *m;
 } mask;
 
 static int mask_init(mask *k, int x0, int y0, int x1, int y1) {
+  k->v = 1;
+  k->parts = 0;
   if (x0 < -32768)
     x0 = -32768;
   if (y0 < -32768)
@@ -1022,25 +1026,35 @@ static void emit_mask(void *ctx, int y, int x1, int x2) {
   if (x2 > k->x0 + k->w)
     x2 = k->x0 + k->w;
   if (x1 < x2)
-    memset(k->m + (size_t)(y - k->y0) * k->w + (x1 - k->x0), 1, (size_t)(x2 - x1));
+    memset(k->m + (size_t)(y - k->y0) * k->w + (x1 - k->x0), k->v, (size_t)(x2 - x1));
 }
 
-static void mask_draw(target *t, mask *k) {
-  if (!k->m)
-    return;
+static void mask_spans(target *t, const mask *k, uint8_t v) {
   for (int y = 0; y < k->h; y++) {
     const uint8_t *row = k->m + (size_t)y * k->w;
     int x = 0;
     while (x < k->w) {
-      while (x < k->w && !row[x])
+      while (x < k->w && row[x] != v)
         x++;
       int s = x;
-      while (x < k->w && row[x])
+      while (x < k->w && row[x] == v)
         x++;
       if (x > s)
         span(t, y + k->y0, s + k->x0, x + k->x0, 0);
     }
   }
+}
+
+static void mask_draw(target *t, mask *k) {
+  if (!k->m)
+    return;
+  if (t->gc->line_style == 2) {   /* DoubleDash: what was drawn last is on top */
+    uint32_t fg = t->gc->fg;
+    t->gc->fg = t->gc->bg;
+    mask_spans(t, k, 2);
+    t->gc->fg = fg;
+  }
+  mask_spans(t, k, 1);
   free(k->m);
   k->m = NULL;
 }
@@ -1069,6 +1083,30 @@ static void fill_circle(mask *k, double cx, double cy, double rad) {
   }
 }
 
+/* the part of a disc within up to two half planes through its centre, given
+ * by the directions into them */
+static void fill_sector(mask *k, double cx, double cy, double rad, pt a, pt b) {
+  int y0 = (int)floor(cy - rad - 1), y1 = (int)ceil(cy + rad + 1);
+  for (int y = y0; y <= y1; y++) {
+    double dy = y - cy, h = rad * rad - dy * dy;
+    if (h < 0)
+      continue;
+    double lo = -sqrt(h), hi = -lo;
+    for (int i = 0; i < 2; i++) {
+      pt n = i ? b : a;
+      if (n.x > 0)
+        lo = fmax(lo, -n.y * dy / n.x);
+      else if (n.x < 0)
+        hi = fmin(hi, -n.y * dy / n.x);
+      else if (n.y * dy < 0)
+        hi = lo;
+    }
+    int xa = (int)ceil(cx + lo), xb = (int)ceil(cx + hi);
+    if (xa < xb)
+      emit_mask(k, y, xa, xb);
+  }
+}
+
 /* one wide segment with its caps (cap: 1 Butt, 2 Round, 3 Projecting;
  * CapNotLast acts as Butt for wide lines) */
 static void wide_segment(mask *k, double x1, double y1, double x2, double y2, double hw, int cap1, int cap2) {
@@ -1089,9 +1127,15 @@ static void wide_segment(mask *k, double x1, double y1, double x2, double y2, do
   double ax = x1 - ux * e1, ay = y1 - uy * e1, bx = x2 + ux * e2, by = y2 + uy * e2;
   pt a = {ax + nx, ay + ny}, b = {bx + nx, by + ny}, c = {bx - nx, by - ny}, d = {ax - nx, ay - ny};
   fill_quad(k, a, b, c, d);
-  if (cap1 == 2)
+  /* only the outer half, not to paint over the dash before */
+  pt back = {-ux, -uy}, ahead = {ux, uy};
+  if (cap1 == 2 && k->parts)
+    fill_sector(k, x1, y1, hw, back, back);
+  else if (cap1 == 2)
     fill_circle(k, x1, y1, hw);
-  if (cap2 == 2)
+  if (cap2 == 2 && k->parts)
+    fill_sector(k, x2, y2, hw, ahead, ahead);
+  else if (cap2 == 2)
     fill_circle(k, x2, y2, hw);
 }
 
@@ -1146,9 +1190,14 @@ static void wdash_init(wdash *d, const bx_gc *g) {
   d->left = w.left;
 }
 
-static void wide_dashed(mask *k, mask *kb, double x1, double y1, double x2, double y2, double hw, int cap, wdash *d) {
+/* One segment; cap for the ends of dashes inside it, cap1 and cap2 for a dash
+ * that runs into its first or last point. Returns the parity of the dash that
+ * goes on past the end, -1 when a dash ends there, -2 when less than a unit
+ * was left of it. */
+static int wide_dashed(mask *k, double x1, double y1, double x2, double y2, double hw, int cap, int cap1,
+                        int cap2, wdash *d) {
   double len = sqrt((x2 - x1) * (x2 - x1) + (y2 - y1) * (y2 - y1));
-  int nd = d->g->ndashes ? d->g->ndashes : 1;
+  int nd = d->g->ndashes ? d->g->ndashes : 1, ended = 0;
   for (double s = 0; s < len;) {
     double run = d->left;
     if (run <= 0)
@@ -1156,29 +1205,28 @@ static void wide_dashed(mask *k, mask *kb, double x1, double y1, double x2, doub
     if (s + run > len)
       run = len - s;
     int on = (d->idx & 1) == 0;
-    if (on || kb->m) {
+    if (on || d->g->line_style == 2) {
+      k->v = on ? 1 : 2;
       double a = s / len, b = (s + run) / len;
-      wide_segment(on ? k : kb, x1 + (x2 - x1) * a, y1 + (y2 - y1) * a, x1 + (x2 - x1) * b, y1 + (y2 - y1) * b, hw,
-                   cap, cap);
+      wide_segment(k, x1 + (x2 - x1) * a, y1 + (y2 - y1) * a, x1 + (x2 - x1) * b, y1 + (y2 - y1) * b, hw,
+                   s == 0 ? cap1 : cap, s + run >= len ? cap2 : cap);
     }
     s += run;
     d->left -= run;
-    if (d->left <= 1e-9) {
+    ended = d->left <= 1e-9;
+    if (ended) {
       d->idx++;
       d->left = d->g->dashes ? d->g->dashes[d->idx % nd] : 4;
     }
   }
-}
-
-/* DoubleDash: the odd dashes in the background colour, under the even ones */
-static void mask_draw_dd(target *t, mask *k, mask *kb) {
-  if (kb->m) {
-    uint32_t fg = t->gc->fg;
-    t->gc->fg = t->gc->bg;
-    mask_draw(t, kb);
-    t->gc->fg = fg;
+  /* the reference server counts the dash used up in whole units, rounded up */
+  d->left = floor(d->left + 1e-9);
+  if (d->left <= 0) {
+    d->idx++;
+    d->left = d->g->dashes ? d->g->dashes[d->idx % nd] : 4;
+    return -2;
   }
-  mask_draw(t, k);
+  return ended ? -1 : d->idx & 1;
 }
 
 /* draws a polyline of n points (closed when first == last) with the GC's
@@ -1222,38 +1270,73 @@ static void draw_polyline(target *t, const int *xy, int n, int segments_only) {
     if (xy[2 * i + 1] > maxy)
       maxy = xy[2 * i + 1];
   }
-  int pad = g->line_width * 2 + 2;
+  int pad = g->line_width * (g->join_style == 0 ? 6 : 2) + 2;   /* a miter reaches 5.2 widths out */
   mask k;
   if (mask_init(&k, minx - pad, miny - pad, maxx + pad + 1, maxy + pad + 1) < 0 || !k.m)
     return;
   int cap = g->cap_style == 0 ? 1 : g->cap_style;
-  mask kb = {0, 0, 0, 0, NULL};   /* the odd dashes of DoubleDash */
-  if (g->line_style == 2 && mask_init(&kb, minx - pad, miny - pad, maxx + pad + 1, maxy + pad + 1) < 0) {
-    free(k.m);
-    return;
-  }
+  k.parts = g->line_style == 2;
   if (segments_only) {
     for (int i = 0; i + 1 < n; i += 2) {
       if (g->line_style != 0) {
         wdash d;
         wdash_init(&d, g);
-        wide_dashed(&k, &kb, xy[2 * i], xy[2 * i + 1], xy[2 * i + 2], xy[2 * i + 3], hw, cap, &d);
+        wide_dashed(&k, xy[2 * i], xy[2 * i + 1], xy[2 * i + 2], xy[2 * i + 3], hw, g->line_style == 2 ? 1 : cap,
+                    cap, cap, &d);
       } else {
         wide_segment(&k, xy[2 * i], xy[2 * i + 1], xy[2 * i + 2], xy[2 * i + 3], hw, cap, cap);
       }
     }
-    mask_draw_dd(t, &k, &kb);
+    mask_draw(t, &k);
     return;
   }
+  /* repeated points have no direction: they neither end nor join anything */
+  int *up = malloc(sizeof(int) * 2 * (size_t)n), m = 0;
+  if (!up) {
+    free(k.m);
+    return;
+  }
+  for (int i = 0; i < n; i++)
+    if (!m || xy[2 * i] != up[2 * m - 2] || xy[2 * i + 1] != up[2 * m - 1]) {
+      up[2 * m] = xy[2 * i];
+      up[2 * m++ + 1] = xy[2 * i + 1];
+    }
+  xy = up;
+  n = m;
   int closed = n > 2 && xy[0] == xy[2 * n - 2] && xy[1] == xy[2 * n - 1];
+  wdash d0;
+  wdash_init(&d0, g);
   if (n == 1) {
-    wide_segment(&k, xy[0], xy[1], xy[0], xy[1], hw, cap, cap);
+    int on = g->line_style == 0 || !(d0.idx & 1);
+    k.v = on ? 1 : 2;
+    if (on || g->line_style == 2)
+      wide_segment(&k, xy[0], xy[1], xy[0], xy[1], hw, cap, cap);
   } else if (g->line_style != 0) {
-    /* the dash pattern runs on across the joints; every dash gets the caps */
+    /* the pattern runs on across the joints: a dash that goes round one is
+     * joined there, the others get caps */
     wdash d;
     wdash_init(&d, g);
-    for (int i = 0; i + 1 < n; i++)
-      wide_dashed(&k, &kb, xy[2 * i], xy[2 * i + 1], xy[2 * i + 2], xy[2 * i + 3], hw, cap, &d);
+    int in = g->line_style == 2 ? 1 : cap;   /* the dashes of DoubleDash meet with CapButt */
+    int first = d.idx & 1, fresh = 0, joint = -1;   /* the parity of the dash round the joint before */
+    for (int i = 0; i + 1 < n; i++) {
+      const int *p = xy + 2 * i;
+      int last = i + 2 == n;
+      int next = wide_dashed(&k, p[0], p[1], p[2], p[3], hw, in, (i == 0 && !closed) || fresh ? cap : 1,
+                             last && !closed ? cap : 1, &d);
+      fresh = next == -2 && in == 2;   /* only round caps, as on the reference server */
+      pt a = {p[0], p[1]}, b = {p[2], p[3]};
+      if (joint >= 0) {   /* over both of its segments */
+        pt z = {p[-2], p[-1]};
+        k.v = joint ? 2 : 1;
+        wide_join(&k, z, a, b, hw, g->join_style);
+      }
+      joint = g->line_style == 2 ? d.idx & 1 : next == 0 ? 0 : -1;
+      if (last && closed && joint >= 0 && (next == first || g->line_style == 2)) {
+        pt c = {xy[2], xy[3]};
+        k.v = joint ? 2 : 1;
+        wide_join(&k, a, b, c, hw, g->join_style);
+      }
+    }
   } else {
     for (int i = 0; i + 1 < n; i++) {
       int c1 = i == 0 && !closed ? cap : 1, c2 = i + 2 == n && !closed ? cap : 1;
@@ -1268,7 +1351,8 @@ static void draw_polyline(target *t, const int *xy, int n, int segments_only) {
       wide_join(&k, a, b, c, hw, g->join_style);
     }
   }
-  mask_draw_dd(t, &k, &kb);
+  free(up);
+  mask_draw(t, &k);
 }
 
 /* reads n points (relative when mode 1) */
