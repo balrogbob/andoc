@@ -31,6 +31,8 @@ Type *bitint_types;
 static Type *small_bitint[2][65];
 static Type **wide_bitint;
 static int nwide_bitint;
+Type *complex_types;
+static Type *complex_of[TY_LDOUBLE + 1][2];   // by component kind and signedness
 
 Type *ty_nullptr;    // nullptr_t
 static Type *va_list_ty;
@@ -60,6 +62,8 @@ void init_types(void) {
   bitint_types = NULL;
   nwide_bitint = 0;
   memset(small_bitint, 0, sizeof(small_bitint));
+  complex_types = NULL;
+  memset(complex_of, 0, sizeof(complex_of));
   ty_void = new_type(TY_VOID, 1, 1);
   ty_bool = new_unsigned(TY_BOOL, 1);
 
@@ -113,6 +117,10 @@ bool is_flonum(Type *ty) {
 }
 
 bool is_numeric(Type *ty) {
+  return is_integer(ty) || is_flonum(ty) || ty->kind == TY_COMPLEX;
+}
+
+bool is_real(Type *ty) {
   return is_integer(ty) || is_flonum(ty);
 }
 
@@ -127,6 +135,9 @@ Type *copy_type(Type *ty) {
   if (t->kind == TY_BITINT) {
     t->next_bitint = bitint_types;
     bitint_types = t;
+  } else if (t->kind == TY_COMPLEX) {
+    t->next_complex = complex_types;
+    complex_types = t;
   }
   t->copies = NULL;
   if (ty->array_len == INCOMPLETE_TAG) {
@@ -265,6 +276,28 @@ static Member *builtin_member(char *name, Type *ty, int offset, int idx) {
   m->offset = offset;
   m->idx = idx;
   return m;
+}
+
+// The complex type whose parts have type `base`: a real floating type, or a
+// standard integer type (GNU). It has the representation of an array of two
+// parts (C11 6.2.5p13) and carries them as members, which is how the rest of
+// the compiler reaches them.
+Type *complex_type(Type *base) {
+  base = canonical(base);
+  bool plain_char = base == ty_char;
+  Type **slot = &complex_of[base->kind][base->is_unsigned];
+  if (*slot && !plain_char)
+    return *slot;
+  Type *ty = new_type(TY_COMPLEX, base->size * 2, base->align);
+  ty->is_complex = true;
+  ty->base = base;
+  ty->members = builtin_member("__real__", base, 0, 0);
+  ty->members->next = builtin_member("__imag__", base, base->size, 1);
+  ty->next_complex = complex_types;
+  complex_types = ty;
+  if (!plain_char)
+    *slot = ty;
+  return ty;
 }
 
 // Target-specific __builtin_va_list. See docs/DESIGN.md ("ABI notes").
@@ -452,6 +485,8 @@ static bool compatible(Type *t1, Type *t2, bool top) {
   case TY_DOUBLE:
   case TY_LDOUBLE:
     return t1->is_unsigned == t2->is_unsigned && t1->bit_width == t2->bit_width;
+  case TY_COMPLEX:
+    return compatible(t1->base, t2->base, true);
   case TY_PTR:
     return t1->is_nullptr == t2->is_nullptr && compatible(t1->base, t2->base, false);
   case TY_ARRAY:
@@ -537,8 +572,11 @@ static Type *integer_of(int rank, bool is_unsigned) {
   }
 }
 
-// Usual arithmetic conversions (C11 6.3.1.8): the common real type of a and b.
+// Usual arithmetic conversions (C11 6.3.1.8): the common type of a and b,
+// which is complex when one of them is.
 static Type *arith_common(Type *a, Type *b) {
+  if (a->kind == TY_COMPLEX || b->kind == TY_COMPLEX)
+    return complex_type(arith_common(a->kind == TY_COMPLEX ? a->base : a, b->kind == TY_COMPLEX ? b->base : b));
   if (a->kind == TY_LDOUBLE || b->kind == TY_LDOUBLE)
     return ty_ldouble;
   if (a->kind == TY_DOUBLE || b->kind == TY_DOUBLE)
@@ -621,6 +659,25 @@ static Node *scale_index(Node *idx, Node *from, Type *base) {
   Node *m = new_binop(ND_MUL, i, sz, ty_intptr);
   m->tok = from->tok;
   return m;
+}
+
+// Converts the operands of + - * / == != to their common type and returns it.
+// A real operand next to a complex one is converted to the real type of the
+// parts only (6.3.1.8): x * (a + bi) is (x*a) + (x*b)i, without the products
+// by a zero imaginary part that would turn infinities into NaNs and lose the
+// signs of zeros (Annex G).
+static Type *convert_operands(Node *node) {
+  Type *t = arith_common(node->lhs->ty, node->rhs->ty);
+  if (t->kind != TY_COMPLEX) {
+    node->lhs = cast_to(node->lhs, t);
+    node->rhs = cast_to(node->rhs, t);
+    return t;
+  }
+  if (!is_flonum(t->base) && !(is_integer(t->base) && t->base->kind <= TY_LLONG))
+    error_tok(node->tok, "complex numbers with parts of type '%s' are not supported", type_str(t->base));
+  node->lhs = cast_to(node->lhs, node->lhs->ty->kind == TY_COMPLEX ? t : t->base);
+  node->rhs = cast_to(node->rhs, node->rhs->ty->kind == TY_COMPLEX ? t : t->base);
+  return t;
 }
 
 static Type *ptr_base(Type *ty) {
@@ -754,11 +811,7 @@ void add_type(Node *node) {
       else if (is_integer(b))
         node->rhs = cast_to(node->rhs, decayed(a));
     } else if (is_numeric(a) && is_numeric(b)) {
-      Type *t = arith_common(a, b);
-      if (node->lhs->ty != t)
-        node->lhs = cast_to(node->lhs, t);
-      if (node->rhs->ty != t)
-        node->rhs = cast_to(node->rhs, t);
+      convert_operands(node);
     }
     node->ty = ty_int;
     return;
@@ -822,10 +875,7 @@ void add_type(Node *node) {
     add_type(node->rhs);
     Type *a = node->lhs->ty, *b = node->rhs->ty;
     if (is_numeric(a) && is_numeric(b)) {
-      Type *t = arith_common(a, b);
-      node->lhs = cast_to(node->lhs, t);
-      node->rhs = cast_to(node->rhs, t);
-      node->ty = t;
+      node->ty = convert_operands(node);
       return;
     }
     if (is_ptr_like(a) && is_integer(b)) {
@@ -851,10 +901,7 @@ void add_type(Node *node) {
     add_type(node->rhs);
     Type *a = node->lhs->ty, *b = node->rhs->ty;
     if (is_numeric(a) && is_numeric(b)) {
-      Type *t = arith_common(a, b);
-      node->lhs = cast_to(node->lhs, t);
-      node->rhs = cast_to(node->rhs, t);
-      node->ty = t;
+      node->ty = convert_operands(node);
       return;
     }
     if (is_ptr_like(a) && is_integer(b)) {
@@ -897,11 +944,12 @@ void add_type(Node *node) {
         node->kind == ND_BITXOR) {
       if (is_flonum(a) || is_flonum(b))
         error_tok(node->tok, "invalid operands: floating-point operand");
+      if (a->kind == TY_COMPLEX || b->kind == TY_COMPLEX)
+        error_tok(node->tok, "invalid operands: complex operand");
     }
-    Type *t = arith_common(a, b);
-    node->lhs = cast_to(node->lhs, t);
-    node->rhs = cast_to(node->rhs, t);
-    node->ty = t;
+    node->ty = convert_operands(node);
+    if (node->kind == ND_DIV && is_complex(node->rhs->ty) && is_integer(node->ty->base))
+      error_tok(node->tok, "division of complex integers is not supported");
     return;
   }
 

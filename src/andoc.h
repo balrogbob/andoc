@@ -451,6 +451,7 @@ typedef enum {
   ND_VA_COPY,   // va_copy(lhs dst, rhs src) both pointers to va_list objects
   ND_ALLOCA,    // __builtin_alloca(lhs size) -> void*
   ND_BUILTIN,   // other builtins, see BuiltinKind; operands in args/lhs/rhs
+  ND_COMPLEX,   // the complex value with the parts lhs and rhs; complex.c replaces it
 } NodeKind;
 
 typedef enum {
@@ -497,6 +498,8 @@ struct Node {
   Type *ty;      // Type, e.g. int or pointer to int
   Token *tok;    // Representative token
   Node *lowered; // bitint.c: this node's replacement, once made
+  Node *cx;      // complex.c: likewise
+  bool cx_limited; // * and / of complex numbers under CX_LIMITED_RANGE ON
   int8_t expect; // __builtin_expect(this, c): 1 expected zero, 2 nonzero
 
   Node *lhs;
@@ -607,6 +610,7 @@ typedef enum {
   TY_FLOAT,
   TY_DOUBLE,
   TY_LDOUBLE,
+  TY_COMPLEX, // `base` _Complex; parse() replaces the kind before code generation (see complex.c)
   TY_ENUM,
   TY_PTR,
   TY_FUNC,
@@ -660,10 +664,14 @@ struct Type {
   Member *members;
   bool is_flexible;
   bool is_packed;
+  bool is_complex;          // `_Complex` base; stays set when the kind has become TY_STRUCT
 
   // Bit-precise integer: the N of _BitInt(N), else 0
   int bit_width;
   Type *next_bitint; // list of every TY_BITINT type
+
+  // Complex type: `base` is the type of the parts, `members` are the parts.
+  Type *next_complex; // list of every TY_COMPLEX type
 
   // Function type
   Type *return_ty;
@@ -728,7 +736,8 @@ extern Type *ty_nullptr;   // nullptr_t (C23)
 void init_types(void);   // must run after `target` is set (char signedness)
 bool is_integer(Type *ty);
 bool is_flonum(Type *ty);
-bool is_numeric(Type *ty);
+bool is_numeric(Type *ty);   // arithmetic: integer, floating or complex
+bool is_real(Type *ty);      // arithmetic, but not complex
 bool is_compatible(Type *t1, Type *t2);
 bool same_quals(Type *t1, Type *t2);           // const/volatile/restrict/_Atomic, array elements' for arrays
 bool same_definition(Type *t1, Type *t2);      // two definitions of one tag are compatible (C23 6.2.7)
@@ -748,6 +757,9 @@ extern Type *bitint_types;                        // every TY_BITINT type made s
 int int_width(Type *ty);                          // width in bits of an integer type
 static inline bool is_bitint(Type *ty) { return ty && ty->kind == TY_BITINT; }
 static inline bool is_wide_bitint(Type *ty) { return is_bitint(ty) && ty->bit_width > 64; }
+Type *complex_type(Type *base);                   // one object per component type
+extern Type *complex_types;                       // every TY_COMPLEX type made so far
+static inline bool is_complex(Type *ty) { return ty && ty->kind == TY_COMPLEX; }
 Type *va_list_type(void);  // target-specific __builtin_va_list
 void add_type(Node *node);
 
@@ -773,11 +785,25 @@ int wide_round(Node *node, int prec, uint64_t m[2], int *exp);
 // when the file has any.
 void lower_bitints(Obj *prog);
 
-// parse.c, used by bitint.c
+//
+// complex.c - complex numbers: lowering to operations on their parts
+//
+
+// Rewrites every use of complex values in prog's functions into operations on
+// the parts and runtime calls (runtime/complex.c), and turns the TY_COMPLEX
+// types into structures of two members. Called by parse() when the file has
+// any, after lower_bitints().
+void lower_complex(Obj *prog);
+extern bool opt_cx_limited_range;   // -fcx-limited-range, -ffast-math: textbook * and /
+extern bool opt_cx_fortran_rules;   // -fcx-fortran-rules: textbook *
+
+// parse.c, used by bitint.c and complex.c
 int64_t eval_int(Node *node);                    // constant expression of at most 64 bits
 long double eval_float(Node *node);
 bool is_constant(Node *node);
 bool constant_limbs(Node *node, uint64_t *out, int n); // constexpr object or part of one, of wide type
+bool complex_constant(Node *n, char *out);       // the bytes of a complex constant, or false
+long double constant_part(char *bytes, Type *base);
 Obj *new_local_in(Obj *fn, Type *ty, Token *tok);
 Obj *new_const_object(Type *ty, char *data, Obj *fn, Token *tok);
 Obj *runtime_function(char *name, Type *fty, Obj *fn, Token *tok);

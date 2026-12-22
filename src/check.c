@@ -34,6 +34,7 @@ static char *base_name(Type *ty) {
   case TY_FLOAT: return "float";
   case TY_DOUBLE: return "double";
   case TY_LDOUBLE: return "long double";
+  case TY_COMPLEX: return format("%s _Complex", base_name(ty->base));
   case TY_ENUM:
   case TY_STRUCT:
   case TY_UNION: {
@@ -224,6 +225,11 @@ void check_scalar(Node *e, Token *tok) {
 // Operands of == and != (eq) or of the relational operators.
 void check_comparison(Node *l, Node *r, bool eq, Token *tok) {
   Type *a = l->ty, *b = r->ty;
+  if (is_complex(a) || is_complex(b)) {
+    if (!is_numeric(a) || !is_numeric(b) || !eq)
+      error_tok(tok, "invalid operands to a comparison ('%s' and '%s')", type_str(a), type_str(b));
+    return;
+  }
   if (is_numeric(a) && is_numeric(b))
     return;
   a = decay_type(a);

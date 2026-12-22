@@ -89,7 +89,7 @@ int ir_inst_uses(IrInst *in, int **out, int max) {
     USE(&in->addr.vreg);
   if (ir_op_has_addr(in->op) && in->addr.has_index)
     USE(&in->addr.index);
-  if (in->op == IR_CALL)
+  if (in->op == IR_CALL || in->op == IR_CXMUL)
     for (int i = 0; i < in->nargs; i++)
       if (in->args[i].kind == IRO_VREG)
         USE(&in->args[i].vreg);
@@ -265,6 +265,7 @@ static const char *op_names[IR_NUM_OPS] = {
   [IR_CLZ] = "clz", [IR_CTZ] = "ctz", [IR_POPCNT] = "popcnt", [IR_BSWAP] = "bswap",
   [IR_VLOAD] = "vload", [IR_VSTORE] = "vstore", [IR_VSPLAT] = "vsplat", [IR_VBIN] = "vbin",
   [IR_VEXTRACT] = "vextract",
+  [IR_RES2] = "res2", [IR_CXMUL] = "cxmul", [IR_FPAIR] = "fpair", [IR_FPART] = "fpart",
 };
 
 static const char *cond_names[] = {
@@ -374,6 +375,12 @@ static void print_inst(IrFunc *f, IrInst *in, FILE *out) {
     if (in->aggr)
       fprintf(out, " agg%d", in->aggr->size);
     break;
+  case IR_FPART:
+    fprintf(out, " part %d", (int)in->imm);
+    break;
+  case IR_CXMUL:
+    fprintf(out, " part %d", (int)in->imm);
+    // fallthrough
   case IR_CALL:
     fprintf(out, " %s%s(", in->callee ? "@" : "*", in->callee ? in->callee->name : "");
     for (int i = 0; i < in->nargs; i++) {
@@ -383,6 +390,8 @@ static void print_inst(IrFunc *f, IrInst *in, FILE *out) {
         fprintf(out, "... ");
       if (in->args[i].aggr)
         fprintf(out, "agg%d ", in->args[i].aggr->size);
+      if (in->args[i].cx)
+        fprintf(out, "cx ");
       print_operand(f, &in->args[i], out);
     }
     fprintf(out, ")");
@@ -682,7 +691,34 @@ void ir_verify(IrFunc *f, const char *when) {
           } else if (o->kind != IRO_IMM || irt_is_fp(o->type)) {
             vfail(b, k, "bad call argument");
           }
+          if (o->cx) {
+            if (j + 1 >= in->nargs || !o[1].cx || o[1].type != o->type || !irt_is_fp(o->type))
+              vfail(b, k, "complex argument without its imaginary part");
+            j++;
+          }
         }
+        break;
+      case IR_RES2:
+        if (k == 0 || b->insts[k - 1].op != IR_CALL || b->insts[k - 1].type != in->type ||
+            !b->insts[k - 1].has_dst || !in->has_dst || !irt_is_fp(in->type))
+          vfail(b, k, "second result without a call that returns it");
+        break;
+      case IR_CXMUL:
+        if (!in->callee || in->nargs != 4 || !in->has_dst || !irt_is_fp(in->type))
+          vfail(b, k, "bad complex multiplication");
+        for (int j = 0; j < in->nargs; j++)
+          check_operand(b, k, &in->args[j], in->type, false);
+        break;
+      case IR_FPAIR:
+        if (in->type != IRT_F64)
+          vfail(b, k, "fpair must define an f64");
+        check_operand(b, k, &in->a, IRT_F32, false);
+        check_operand(b, k, &in->b, IRT_F32, false);
+        break;
+      case IR_FPART:
+        if (in->type != IRT_F32)
+          vfail(b, k, "fpart must define an f32");
+        check_operand(b, k, &in->a, IRT_F64, false);
         break;
       case IR_RET:
         if (in->aggr != f->ret_aggr)
@@ -697,6 +733,8 @@ void ir_verify(IrFunc *f, const char *when) {
           vfail(b, k, "return value presence differs from the function's");
         if (in->has_a)
           check_operand(b, k, &in->a, f->ret_type, false);
+        if (f->ret_cx)
+          check_operand(b, k, &in->b, f->ret_type, false);
         break;
       case IR_JMP:
         if (!in->target[0])
@@ -830,6 +868,10 @@ IrFunc *ir_clone(IrFunc *src) {
       f->param_aggr = calloc(src->nparams, sizeof(Type *));
       memcpy(f->param_aggr, src->param_aggr, sizeof(Type *) * src->nparams);
     }
+    if (src->param_cx) {
+      f->param_cx = calloc(src->nparams, sizeof(bool));
+      memcpy(f->param_cx, src->param_cx, sizeof(bool) * src->nparams);
+    }
   }
   ir_compute_cfg(f);
   return f;
@@ -936,7 +978,7 @@ static void mark_called_once(Obj *prog, Obj **fns, IrFunc **inl, int nf) {
       for (int k = 0; k < f->blocks[b]->ninsts; k++) {
         IrInst *in = &f->blocks[b]->insts[k];
         Obj *ref = NULL;
-        if (in->op == IR_CALL && in->callee) {
+        if ((in->op == IR_CALL || in->op == IR_CXMUL) && in->callee) {
           ref = in->callee;
           intptr_t c = (intptr_t)hashmap_get(&sites, ref->name);
           hashmap_put(&sites, ref->name, (void *)(c + 1));
@@ -1007,6 +1049,8 @@ void ir_compile_module(Obj *prog, ObjFile *out) {
     ir_verify(f, "after ir_inline_once");
     ir_optimize(f, opt_level);
     ir_verify(f, "after ir_optimize");
+    ir_lower_complex_abi(f);
+    ir_verify(f, "after ir_lower_complex_abi");
     irs[i] = f;
   }
 
@@ -1031,7 +1075,7 @@ void ir_compile_module(Obj *prog, ObjFile *out) {
       for (int b = 0; b < f->nblocks; b++)
         for (int k = 0; k < f->blocks[b]->ninsts; k++) {
           IrInst *in = &f->blocks[b]->insts[k];
-          if (in->op == IR_CALL && in->callee)
+          if ((in->op == IR_CALL || in->op == IR_CXMUL) && in->callee)
             mark_kept(&kept, in->callee->name);
           if (ir_op_has_addr(in->op) &&
               in->addr.kind == IRA_SYM && in->addr.sym)
@@ -1094,6 +1138,7 @@ bool ir_compile_function(Obj *fn, ObjFile *out) {
   ir_verify(f, "after ir_build");
   ir_optimize(f, opt_level);
   ir_verify(f, "after ir_optimize");
+  ir_lower_complex_abi(f);
   if (opt_dump_ir)
     ir_print(f, stderr);
   return emit_ir(f, out);

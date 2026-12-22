@@ -11,7 +11,9 @@
 //    narrowing to char/short re-extends the low bits (normalize() there);
 //  - the rhs of a binary operator or comparison is evaluated before the lhs,
 //    and an assignment evaluates its address before its value;
-//  - a struct value is its address.
+//  - a struct value is its address;
+//  - a complex number with float or double parts (a structure for the other
+//    back ends) is two values: gen_pair.
 //
 // Layout: blocks are numbered in the order they are placed in the function,
 // and a block is placed when code starts filling it, so loops are contiguous
@@ -25,7 +27,8 @@ static const bool lower_overflow = true;
 
 typedef struct {
   bool promoted;   // true: the variable lives in `vreg`; false: in `slot`
-  int vreg;
+  int vreg;        // (a complex variable: its real part)
+  int im;          // a promoted complex variable: its imaginary part
   int slot;
 } VarInfo;
 
@@ -44,6 +47,9 @@ typedef struct {
   HashMap cases;         // ND_CASE node * -> IrBlock *
   IrInst *last_cbr;      // the IR_CBR emit_cbr made last (gen_cond_br_h sets its hint)
 } Ctx;
+
+// The two parts of a complex value.
+typedef struct { int re, im; } Pair;
 
 static noreturn void bail(Ctx *c, const char *why) {
   c->why = why;
@@ -74,6 +80,9 @@ static TypeKind fpk(Type *t) {
 }
 static bool is_fp_ty(Type *t) { return t->kind == TY_FLOAT || fpk(t) == TY_DOUBLE; }
 static bool is_agg_ty(Type *t) { return t->kind == TY_STRUCT || t->kind == TY_UNION; }
+
+// A complex type whose values are two vregs. Integer parts stay structures.
+static bool is_pair_ty(Type *t) { return t->is_complex && is_fp_ty(t->base); }
 
 // Pointers, arrays and bool count as unsigned (as in codegen_x86_64.c).
 static bool is_uns(Type *t) {
@@ -337,7 +346,8 @@ static void scan(Ctx *c, Node *n) {
     case ND_MEMBER:
       if (n->member->is_bitfield && !n->member->bf_unit)
         bail(c, "packed bit-field accessed byte by byte");
-      mark_root(c, n->lhs);
+      if (!is_pair_ty(n->lhs->ty))   // a part of a pair needs no address
+        mark_root(c, n->lhs);
       break;
     case ND_ADDR:
       mark_root(c, n->lhs);
@@ -470,6 +480,23 @@ static int zero_vreg(Ctx *c, IrType t) {
   return d;
 }
 
+static void emit_mov(Ctx *c, int dst, int src);
+
+static Pair new_pair(Ctx *c, IrType t) {
+  int re = new_vreg(c, t);
+  return (Pair){re, new_vreg(c, t)};
+}
+
+static Pair zero_pair(Ctx *c, IrType t) {
+  int re = zero_vreg(c, t);
+  return (Pair){re, zero_vreg(c, t)};
+}
+
+static void mov_pair(Ctx *c, Pair dst, Pair src) {
+  emit_mov(c, dst.re, src.re);
+  emit_mov(c, dst.im, src.im);
+}
+
 static void emit_mov(Ctx *c, int dst, int src) {
   if (vtype(c, dst) != vtype(c, src))
     bail(c, "internal: move between different types");
@@ -512,6 +539,12 @@ static void emit_ret(Ctx *c, int v) {
     in->a = vop(c, v);
   }
   c->cur = NULL;
+}
+
+static void emit_ret_pair(Ctx *c, Pair p) {
+  emit_ret(c, p.re);
+  IrBlock *b = c->f->blocks[c->f->nblocks - 1];
+  b->insts[b->ninsts - 1].b = vop(c, p.im);
 }
 
 // Extends or truncates an I32 value to the canonical form of integer type t
@@ -573,8 +606,20 @@ static VarInfo *var_info(Ctx *c, Obj *v) {
   return vi;
 }
 
+// Sets promoted variable v to zero.
+static void zero_var(Ctx *c, Obj *v, VarInfo *vi) {
+  if (is_pair_ty(v->ty)) {
+    fconst_into(c, vi->vreg, 0);
+    fconst_into(c, vi->im, 0);
+  } else if (is_fp_ty(v->ty)) {
+    fconst_into(c, vi->vreg, 0);
+  } else {
+    const_into(c, vi->vreg, 0);
+  }
+}
+
 static bool promotable(Ctx *c, Obj *v) {
-  return is_scalar_ty(v->ty) && !v->ty->is_volatile && !ptr_get(&c->addr_taken, v);
+  return (is_scalar_ty(v->ty) || is_pair_ty(v->ty)) && !v->ty->is_volatile && !ptr_get(&c->addr_taken, v);
 }
 
 // Address of a variable's memory: a frame slot or a global symbol.
@@ -690,6 +735,8 @@ static int agg_zero_temp(Ctx *c, Type *t) {
 }
 
 static IrAddr gen_addr(Ctx *c, Node *n);
+static Pair gen_pair(Ctx *c, Node *n);
+static void gen_effects(Ctx *c, Node *n);
 static int gen_expr(Ctx *c, Node *n);
 static void gen_stmt(Ctx *c, Node *n);
 
@@ -706,7 +753,7 @@ static IrAddr gen_addr(Ctx *c, Node *n) {
     return a;
   }
   case ND_COMMA:
-    gen_expr(c, n->lhs);
+    gen_effects(c, n->lhs);
     return gen_addr(c, n->rhs);
   default:
     if (is_agg_ty(n->ty) || n->ty->kind == TY_FUNC || n->ty->kind == TY_ARRAY)
@@ -860,7 +907,7 @@ static void gen_cond_br_h(Ctx *c, Node *n, IrBlock *yes, IrBlock *no, int hint) 
     gen_cond_br_h(c, n->lhs, no, yes, -hint);
     return;
   case ND_COMMA:
-    gen_expr(c, n->lhs);
+    gen_effects(c, n->lhs);
     gen_cond_br_h(c, n->rhs, yes, no, hint);
     return;
   case ND_EQ: case ND_NE: case ND_LT: case ND_LE: {
@@ -961,11 +1008,56 @@ static int gen_binop(Ctx *c, Node *n) {
   return emit_bin(c, op, it, a, vop(c, b));
 }
 
+// The variable of n when n is a complex variable held in two vregs.
+static VarInfo *pair_var(Ctx *c, Node *n) {
+  if (n->kind != ND_VAR || !n->var->is_local || !is_pair_ty(n->ty))
+    return NULL;
+  VarInfo *vi = var_info(c, n->var);
+  return vi->promoted ? vi : NULL;
+}
+
+// Whether the complex expression n designates an object in memory.
+static bool pair_in_memory(Ctx *c, Node *n) {
+  return n->kind == ND_DEREF || n->kind == ND_MEMBER || (n->kind == ND_VAR && !pair_var(c, n));
+}
+
+// The vreg of member access n when it is a part of a variable in vregs, or -1.
+static int part_vreg(Ctx *c, Node *n) {
+  VarInfo *vi = pair_var(c, n->lhs);
+  return !vi ? -1 : n->member->offset ? vi->im : vi->vreg;
+}
+
+static void store_pair(Ctx *c, IrAddr a, Type *t, Pair v, bool vol) {
+  store_value(c, a, t->base, v.re, vol);
+  a.offset += t->base->size;
+  store_value(c, a, t->base, v.im, vol);
+}
+
+static Pair assign_pair(Ctx *c, Node *n) {
+  Node *l = n->lhs;
+  VarInfo *vi = pair_var(c, l);
+  if (vi) {
+    Pair d = {vi->vreg, vi->im};
+    mov_pair(c, d, gen_pair(c, n->rhs));
+    return d;
+  }
+  IrAddr a = gen_addr(c, l);
+  Pair v = gen_pair(c, n->rhs);
+  store_pair(c, a, l->ty, v, vol_node(l));
+  return v;
+}
+
 // Mirrors gen_assign and gen_bitfield_assign.
 static int gen_assign(Ctx *c, Node *n) {
   Node *l = n->lhs;
   if (l->kind == ND_MEMBER && l->member->is_bitfield)
     return gen_bitfield_assign(c, n);
+  int part = l->kind == ND_MEMBER ? part_vreg(c, l) : -1;
+  if (part >= 0) {
+    int v = gen_expr(c, n->rhs);
+    emit_mov(c, part, conv(c, v, n->rhs->ty, l->ty));
+    return part;
+  }
   if (is_agg_ty(l->ty)) {
     if (vol_node(l))
       bail(c, "volatile aggregate assignment");
@@ -995,9 +1087,23 @@ static int gen_assign(Ctx *c, Node *n) {
   return v;
 }
 
-// Mirrors gen_funcall for scalar arguments and results. The callee is
+// The runtime functions that a complex multiplication calls when its result
+// is NaN: IR_CXMUL, so that the loop around it can keep its values in
+// registers.
+static bool is_cxmul(Obj *fn, IrOperand *args, int nargs) {
+  if (nargs != 4 || fn->is_definition)
+    return false;
+  IrType t = !strcmp(fn->name, "__mulsc3") ? IRT_F32 : !strcmp(fn->name, "__muldc3") ? IRT_F64 : IRT_I32;
+  for (int i = 0; i < 4; i++)
+    if (args[i].type != t || args[i].cx)
+      return false;
+  return true;
+}
+
+// Mirrors gen_funcall for scalar arguments and results. With pair, the result
+// is complex and goes there; the function then returns -1. The callee is
 // evaluated first, then the arguments left to right.
-static int gen_call(Ctx *c, Node *n) {
+static int gen_call(Ctx *c, Node *n, Pair *pair) {
   Type *rty = n->ty;
   Type *ft = n->func_ty;
   bool direct = n->lhs->kind == ND_VAR && n->lhs->var->ty->kind == TY_FUNC;
@@ -1005,12 +1111,21 @@ static int gen_call(Ctx *c, Node *n) {
   int fp = direct ? -1 : gen_expr(c, n->lhs);
   int nargs = 0;
   for (Node *a = n->args; a; a = a->next)
-    nargs++;
+    nargs += is_pair_ty(a->ty) ? 2 : 1;
   IrOperand *args = calloc(nargs ? nargs : 1, sizeof(IrOperand));
   int i = 0;
   // An aggregate argument is the address of its value: the emitter copies
   // the memory at the call, after every argument has been evaluated.
   for (Node *a = n->args; a; a = a->next, i++) {
+    if (is_pair_ty(a->ty)) {
+      Pair p = gen_pair(c, a);
+      ir_complex_seen(vtype(c, p.re), a->ty);
+      args[i] = vop(c, p.re);
+      args[i + 1] = vop(c, p.im);
+      args[i].cx = args[i + 1].cx = true;
+      i++;
+      continue;
+    }
     int v = gen_expr(c, a);
     if (v < 0)
       bail(c, "void argument");
@@ -1021,13 +1136,29 @@ static int gen_call(Ctx *c, Node *n) {
   bool variadic = ft->is_variadic;
   int nfixed = 0;
   for (Type *p = ft->params; p; p = p->next)
-    nfixed++;
+    nfixed += is_pair_ty(p) ? 2 : 1;
   if (!variadic)
     nfixed = nargs;
+  if (pair && callee && is_cxmul(callee, args, nargs)) {
+    int part[2];
+    for (int k = 0; k < 2; k++) {
+      part[k] = new_vreg(c, args[0].type);
+      IrInst *in = emit(c, IR_CXMUL, args[0].type);
+      in->has_dst = true;
+      in->dst = part[k];
+      in->imm = k;
+      in->callee = callee;
+      in->nargs = nargs;
+      in->args = calloc(nargs, sizeof(IrOperand));
+      memcpy(in->args, args, sizeof(IrOperand) * nargs);
+    }
+    *pair = (Pair){part[0], part[1]};
+    return -1;
+  }
 
   bool ret_void = rty->kind == TY_VOID;
-  bool ret_agg = is_agg_ty(rty);
-  IrType rt = ret_void ? IRT_I32 : ir_type(c, rty);
+  bool ret_agg = is_agg_ty(rty) && !pair;
+  IrType rt = ret_void ? IRT_I32 : ir_type(c, pair ? rty->base : rty);
   // An aggregate result is written to a new temporary, whose address is
   // passed in b (the temporary must be set up before the call).
   int agg_addr = ret_agg ? agg_temp_addr(c, rty) : -1;
@@ -1051,24 +1182,37 @@ static int gen_call(Ctx *c, Node *n) {
     in->has_dst = true;
     in->dst = dst;
   }
+  if (pair) {
+    *pair = (Pair){dst, new_vreg(c, rt)};
+    in = emit(c, IR_RES2, rt);
+    in->has_dst = true;
+    in->dst = pair->im;
+    ir_complex_seen(rt, rty);
+  }
   if (noret) {
     emit(c, IR_UNREACHABLE, IRT_I32);
     c->cur = NULL;
   }
   if (ret_agg)
     return agg_addr;
+  if (pair)
+    return -1;
   // The callee may leave the upper bits of a narrow result undefined.
   if (dst >= 0)
     dst = narrow(c, dst, rty);
   return dst;
 }
 
-static int gen_stmt_expr(Ctx *c, Node *n) {
+static int gen_stmt_expr(Ctx *c, Node *n, Pair *pair) {
   Node *b = n->body;
   Node *list = (b && b->kind == ND_BLOCK) ? b->body : b;
   int res = -1;
   Type *last = NULL;
   for (Node *s = list; s; s = s->next) {
+    if (pair && !s->next && s->kind == ND_EXPR_STMT && s->lhs && is_pair_ty(s->lhs->ty)) {
+      *pair = gen_pair(c, s->lhs);
+      return -1;
+    }
     if (!s->next && s->kind == ND_EXPR_STMT && s->lhs) {
       res = gen_expr(c, s->lhs);
       last = s->lhs->ty;
@@ -1076,11 +1220,72 @@ static int gen_stmt_expr(Ctx *c, Node *n) {
       gen_stmt(c, s);
     }
   }
+  if (pair)
+    bail(c, "complex statement expression without a value");
   if (n->ty->kind == TY_VOID)
     return -1;
   if (res < 0 || !last)
     return zero_vreg(c, ir_type(c, n->ty));
   return conv(c, res, last, n->ty);
+}
+
+// The parts of the complex expression n, which has float or double parts.
+static Pair gen_pair(Ctx *c, Node *n) {
+  VarInfo *vi = pair_var(c, n);
+  if (vi)
+    return (Pair){vi->vreg, vi->im};
+  Type *t = n->ty->base;
+  if (pair_in_memory(c, n)) {
+    IrAddr a = gen_addr(c, n);
+    bool vol = vol_node(n);
+    Pair p;
+    p.re = load_value(c, a, t, vol);
+    a.offset += t->size;
+    p.im = load_value(c, a, t, vol);
+    return p;
+  }
+  Pair p = {-1, -1};
+  switch (n->kind) {
+  case ND_ASSIGN:
+    return assign_pair(c, n);
+  case ND_FUNCALL:
+    gen_call(c, n, &p);
+    return p;
+  case ND_CAST:   // of the qualifiers only
+    if (!is_pair_ty(n->lhs->ty) || fpk(n->lhs->ty->base) != fpk(t))
+      break;
+    return gen_pair(c, n->lhs);
+  case ND_COMMA:
+    gen_effects(c, n->lhs);
+    return gen_pair(c, n->rhs);
+  case ND_COND: {
+    Pair res = new_pair(c, ir_type(c, t));
+    IrBlock *tb = alloc_block(c), *eb = alloc_block(c), *end = alloc_block(c);
+    gen_cond_br(c, n->cond, tb, eb);
+    place(c, tb);
+    mov_pair(c, res, gen_pair(c, n->then));
+    jump(c, end);
+    place(c, eb);
+    mov_pair(c, res, gen_pair(c, n->els));
+    jump(c, end);
+    place(c, end);
+    return res;
+  }
+  case ND_STMT_EXPR:
+    gen_stmt_expr(c, n, &p);
+    return p;
+  default:
+    break;
+  }
+  bail(c, "unsupported complex expression");
+}
+
+// Evaluates n for its side effects.
+static void gen_effects(Ctx *c, Node *n) {
+  if (is_pair_ty(n->ty))
+    gen_pair(c, n);
+  else
+    gen_expr(c, n);
 }
 
 static void gen_memzero(Ctx *c, Node *n) {
@@ -1089,10 +1294,7 @@ static void gen_memzero(Ctx *c, Node *n) {
     bail(c, "internal: zeroing a non-local");
   VarInfo *vi = var_info(c, v);
   if (vi->promoted) {
-    if (is_fp_ty(v->ty))
-      fconst_into(c, vi->vreg, 0);
-    else
-      const_into(c, vi->vreg, 0);
+    zero_var(c, v, vi);
     return;
   }
   if (v->ty->size > 0) {
@@ -1248,6 +1450,13 @@ static int gen_builtin(Ctx *c, Node *n) {
 }
 
 static int gen_expr(Ctx *c, Node *n) {
+  if (n->ty && is_pair_ty(n->ty) && !pair_in_memory(c, n)) {
+    // Like any structure, the value is its address where one is needed.
+    Pair p = gen_pair(c, n);
+    int a = agg_temp_addr(c, n->ty);
+    store_pair(c, (IrAddr){.kind = IRA_VREG, .vreg = a}, n->ty, p, false);
+    return a;
+  }
   switch (n->kind) {
   case ND_NULL_EXPR:
     return -1;
@@ -1263,6 +1472,10 @@ static int gen_expr(Ctx *c, Node *n) {
   case ND_MEMBER:
     if (n->member->is_bitfield)
       return gen_bitfield_load(c, n);
+    if (is_pair_ty(n->lhs->ty) && !pair_in_memory(c, n->lhs)) {
+      Pair p = gen_pair(c, n->lhs);
+      return n->member->offset ? p.im : p.re;
+    }
     return load_value(c, gen_addr(c, n), n->ty, vol_node(n));
   case ND_DEREF:
     return load_value(c, gen_addr(c, n), n->ty, vol_node(n));
@@ -1275,7 +1488,7 @@ static int gen_expr(Ctx *c, Node *n) {
   case ND_ASSIGN:
     return gen_assign(c, n);
   case ND_COMMA:
-    gen_expr(c, n->lhs);
+    gen_effects(c, n->lhs);
     return gen_expr(c, n->rhs);
   case ND_COND:
     return gen_cond_expr(c, n);
@@ -1302,12 +1515,12 @@ static int gen_expr(Ctx *c, Node *n) {
   case ND_EQ: case ND_NE: case ND_LT: case ND_LE:
     return gen_compare(c, n);
   case ND_FUNCALL:
-    return gen_call(c, n);
+    return gen_call(c, n, NULL);
   case ND_STMT_EXPR:
-    return gen_stmt_expr(c, n);
+    return gen_stmt_expr(c, n, NULL);
   case ND_EXPR_STMT:
     if (n->lhs)
-      gen_expr(c, n->lhs);
+      gen_effects(c, n->lhs);
     return -1;
   case ND_MEMZERO:
     gen_memzero(c, n);
@@ -1344,6 +1557,10 @@ static IrBlock *case_block(Ctx *c, Node *cs) {
 
 static void gen_return(Ctx *c, Node *n) {
   Type *rt = c->fn->ty->return_ty;
+  if (c->f->ret_cx) {
+    emit_ret_pair(c, n->lhs ? gen_pair(c, n->lhs) : zero_pair(c, c->f->ret_type));
+    return;
+  }
   if (c->f->ret_aggr) {
     // The value of an aggregate expression is its address.
     int a = n->lhs ? gen_expr(c, n->lhs) : -1;
@@ -1460,10 +1677,13 @@ static void gen_stmt(Ctx *c, Node *n) {
     return;
   case ND_EXPR_STMT:
     if (n->lhs)
-      gen_expr(c, n->lhs);
+      gen_effects(c, n->lhs);
     return;
   default:
-    gen_expr(c, n);
+    if (n->ty)
+      gen_effects(c, n);
+    else
+      gen_expr(c, n);
     return;
   }
 }
@@ -1499,11 +1719,12 @@ static void define_local(Ctx *c, Obj *v) {
   ptr_put(&c->vars, v, vi);
   if (promotable(c, v)) {
     vi->promoted = true;
-    vi->vreg = ir_new_vreg(c->f, ir_type(c, v->ty), v->name);
-    if (is_fp_ty(v->ty))
-      fconst_into(c, vi->vreg, 0);
-    else
-      const_into(c, vi->vreg, 0);
+    bool pair = is_pair_ty(v->ty);
+    IrType t = ir_type(c, pair ? v->ty->base : v->ty);
+    vi->vreg = ir_new_vreg(c->f, t, v->name);
+    if (pair)
+      vi->im = ir_new_vreg(c->f, t, v->name);
+    zero_var(c, v, vi);
   } else {
     vi->slot = ir_new_slot(c->f, v->ty->size, MAX(v->ty->align, v->align), v);
   }
@@ -1540,12 +1761,16 @@ static void build(Ctx *c) {
   if (rt->kind != TY_VOID && !is_scalar_ty(rt) && !is_agg_ty(rt))
     bail(c, "unsupported return type");
   int np = 0;
-  bool any_agg_param = false;
+  bool any_agg_param = false, any_pair_param = false;
   for (Obj *v = fn->params; v; v = v->next) {
     const char *tp = type_problem(v->ty, 0);
     if (tp)
       bail(c, tp);
-    if (is_agg_ty(v->ty)) {
+    if (is_pair_ty(v->ty)) {
+      ir_complex_seen(ir_type(c, v->ty->base), v->ty);
+      any_pair_param = true;
+      np++;
+    } else if (is_agg_ty(v->ty)) {
       if (!agg_ok)
         bail(c, "struct or union parameter");
       const char *ap = agg_value_problem(v->ty);
@@ -1565,7 +1790,11 @@ static void build(Ctx *c) {
 
   IrFunc *f = ir_new_func(fn);
   c->f = f;
-  if (is_agg_ty(rt)) {
+  if (is_pair_ty(rt)) {
+    f->has_ret = f->ret_cx = true;
+    f->ret_type = ir_type(c, rt->base);
+    ir_complex_seen(f->ret_type, rt);
+  } else if (is_agg_ty(rt)) {
     // The result is returned through an address (IR_RET with aggr).
     f->has_ret = false;
     f->ret_type = IRT_I64;
@@ -1578,6 +1807,8 @@ static void build(Ctx *c) {
   f->param_types = calloc(np ? np : 1, sizeof(IrType));
   if (any_agg_param)
     f->param_aggr = calloc(np, sizeof(Type *));
+  if (any_pair_param)
+    f->param_cx = calloc(np, sizeof(bool));
 
   IrBlock *entry = alloc_block(c);
   place(c, entry);
@@ -1590,6 +1821,27 @@ static void build(Ctx *c) {
   int *ptmp = calloc(np ? np : 1, sizeof(int));
   int i = 0;
   for (Obj *v = fn->params; v; v = v->next, i++) {
+    if (is_pair_ty(v->ty)) {
+      IrType t = ir_type(c, v->ty->base);
+      VarInfo *vi = calloc(1, sizeof(VarInfo));
+      ptr_put(&c->vars, v, vi);
+      vi->promoted = promotable(c, v);
+      for (int k = 0; k < 2; k++) {
+        ptmp[i + k] = ir_new_vreg(f, t, vi->promoted ? v->name : NULL);
+        f->param_types[i + k] = t;
+        f->param_cx[i + k] = true;
+        IrInst *in = emit(c, IR_PARAM, t);
+        in->has_dst = true;
+        in->dst = ptmp[i + k];
+        in->imm = i + k;
+      }
+      if (vi->promoted) {
+        vi->vreg = ptmp[i];
+        vi->im = ptmp[i + 1];
+      }
+      i++;
+      continue;
+    }
     IrType t = ir_type(c, v->ty);
     f->param_types[i] = t;
     VarInfo *vi = calloc(1, sizeof(VarInfo));
@@ -1625,6 +1877,15 @@ static void build(Ctx *c) {
   i = 0;
   for (Obj *v = fn->params; v; v = v->next, i++) {
     VarInfo *vi = var_info(c, v);
+    if (is_pair_ty(v->ty)) {
+      if (!vi->promoted) {
+        vi->slot = ir_new_slot(f, v->ty->size, MAX(v->ty->align, v->align), v);
+        store_pair(c, (IrAddr){.kind = IRA_SLOT, .slot = vi->slot}, v->ty,
+                   (Pair){ptmp[i], ptmp[i + 1]}, v->ty->is_volatile);
+      }
+      i++;
+      continue;
+    }
     if (extend_params && vi->promoted && is_intlike(v->ty) && v->ty->size < 4) {
       IrInst *in = emit(c, is_uns(v->ty) ? IR_ZEXT : IR_SEXT, IRT_I32);
       in->has_dst = true;
@@ -1654,12 +1915,15 @@ static void build(Ctx *c) {
   // return an unspecified value, which is zero here.
   if (c->cur) {
     int v = -1;
-    if (f->ret_aggr)
+    if (f->ret_cx)
+      emit_ret_pair(c, zero_pair(c, f->ret_type));
+    else if (f->ret_aggr)
       v = agg_zero_temp(c, rt);
     else if (f->has_ret)
       v = (!strcmp(fn->name, "main") && rt->kind == TY_INT) ? zero_vreg(c, IRT_I32)
                                                             : zero_vreg(c, f->ret_type);
-    emit_ret(c, v);
+    if (!f->ret_cx)
+      emit_ret(c, v);
   }
 
   validate(c);

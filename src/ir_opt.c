@@ -1306,7 +1306,7 @@ static bool walk_inst(Opt *o, IrBlock *b, int k, IrInst *in, int g) {
   }
 
   // Uses: copies and constants (immediates where the slot allows them).
-  if (in->op == IR_CALL) {
+  if (in->op == IR_CALL || in->op == IR_CXMUL) {
     for (int i = 0; i < in->nargs; i++)
       rewrite_val(o, &in->args[i], !irt_is_fp(in->args[i].type) && !in->args[i].aggr);
     if (!in->callee)
@@ -1667,7 +1667,7 @@ static void jump_thread(Opt *o) {
       continue;
     bool ok = true;
     for (int k = 0; k < j->ninsts - 1 && ok; k++)
-      ok = removable(&j->insts[k]) && j->insts[k].op != IR_CALL;
+      ok = removable(&j->insts[k]) && j->insts[k].op != IR_CALL && j->insts[k].op != IR_CXMUL;
     if (!ok)
       continue;
     int np = j->npreds;
@@ -1791,7 +1791,7 @@ static bool removable(IrInst *in) {
   case IR_FADD: case IR_FSUB: case IR_FMUL: case IR_FDIV: case IR_FNEG: case IR_CMP:
   case IR_SEXT: case IR_ZEXT: case IR_TRUNC: case IR_SITOF: case IR_UITOF:
   case IR_FTOSI: case IR_FTOUI: case IR_FEXT: case IR_FTRUNC: case IR_BITCAST:
-  case IR_ADDR:
+  case IR_ADDR: case IR_CXMUL:
     return true;
   default:
     return false;

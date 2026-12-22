@@ -31,6 +31,7 @@ source --tokenize.c--> tokens --preprocess.c--> tokens --parse.c/type.c--> typed
                                             redundant loads; IV strength reduction;
                                             division by constants; loop rotation;
                                             outer-loop and inner-loop vectorizers
+        ir_complex.c                        complex arguments and results
         ir_regalloc.c                       webs, loop splitting, linear scan
         ir_emit_{x86_64,arm64}.c            declined -> codegen_*.c (old backend) --+
                                                                                     |
@@ -51,6 +52,7 @@ backends are in `src/andoc.h`. The optimizing backend has its own interface in
 | `preprocess.c` | full C preprocessor with GNU/Clang extensions, predefined macros |
 | `type.c` | types, `add_type`, usual arithmetic conversions |
 | `parse.c` | recursive-descent parser, constant folding, initializers, builtins |
+| `bitint.c`, `complex.c` | rewrite `_BitInt` and complex arithmetic into what the backends know |
 | `codegen_common.c` | backend dispatch (`ANDOC_OPT_LEVEL`), global data emission |
 | `codegen_x86_64.c` | SysV AMD64 code generation straight to machine code (-O0, fallback) |
 | `codegen_arm64.c` | AAPCS64 code generation straight to machine code (-O0, fallback) |
@@ -59,6 +61,7 @@ backends are in `src/andoc.h`. The optimizing backend has its own interface in
 | `ir_inline.c` | tail-recursion elimination and inlining |
 | `ir_opt.c` | scalar optimizer, LICM, IV strength reduction, division lowering, loop rotation |
 | `ir_vec.c` | inner-loop and outer-loop vectorizers |
+| `ir_complex.c` | complex arguments and results as the ABI passes them |
 | `ir_regalloc.c` | liveness, webs, loop splitting, linear-scan register allocation |
 | `ir_emit_x86_64.c`, `ir_emit_arm64.c` | allocated IR to machine code |
 | `obj.c` | in-memory object file model |
@@ -725,6 +728,51 @@ expressions use the same limb routines in the compiler.
 * A `_BitInt` has no integer promotion; between types of one width the
   standard integer type wins. The checked arithmetic of `<stdckdint.h>` is
   computed exactly in a wider `_BitInt`.
+
+### Complex numbers (`src/complex.c`, `src/ir_complex.c`)
+
+`float`, `double` and `long double _Complex`, and GNU's complex integers, are
+`TY_COMPLEX` while a file is parsed. At the end of `parse()`, and only if the
+file used such a type, `lower_complex` rewrites every operation into operations
+on the two parts, kept in temporaries, and turns the types into structures of
+two members (`Type.is_complex` stays set). Constant expressions are computed in
+binary128, whatever the host's `long double` is, and rounded to the type.
+
+* In the IR, a complex value of `float` or `double` parts is two vregs. A local
+  variable, an argument, a parameter and a result are such pairs too, not
+  aggregates in memory, so functions with them are inlined. The imaginary part
+  of a result is the `IR_RES2` after the call. After `ir_optimize`,
+  `ir_lower_complex_abi` replaces the pairs at calls, parameters and returns by
+  the form below. `long double _Complex` is left to the direct backend, like
+  `long double`.
+* An operand of real type is not converted to a complex one: `x * z` is two
+  multiplications, and `x + z` leaves the imaginary part alone. `x - z` negates it.
+* Multiplication is done in place: `(ac - bd) + (ad + bc)i`. Only if both parts
+  are NaN is `__mulsc3` (`__muldc3`, `__mulxc3`, `__multc3`) called, which finds the
+  infinities that Annex G asks for. In the IR this is `IR_CXMUL`: a call of a
+  local function of the object file that saves every register a vreg may be in,
+  since a real call would force the values of a loop out of the registers
+  (SysV has no callee-saved xmm registers).
+* Division calls `__divsc3`, `__divdc3`, `__divxc3` or `__divtc3`, which scale
+  the operands so that no intermediate result overflows. Division by a real
+  number is done in place.
+* `-ffast-math`, `-fcx-limited-range` and `#pragma STDC CX_LIMITED_RANGE ON` use
+  the textbook formulas for both, without a check or a call;
+  `-fcx-fortran-rules` for multiplication only.
+* The functions are in `runtime/complex.c`, the x87 ones in
+  `runtime/c23/complex_x87.c`.
+
+How they are passed and returned; when the registers have run out, both parts
+are in memory:
+
+| | x86_64 SysV | AArch64 | Windows x64 |
+| --- | --- | --- | --- |
+| `float` | one SSE register, two parts | two SIMD registers | 8 bytes in an integer register |
+| `double` | two SSE registers | two SIMD registers | by reference |
+| `long double` | x87: in memory, returned in `st(0)` and `st(1)`; binary128 (Android): in memory, returned through a hidden pointer | two SIMD registers | as `double` |
+
+`_Atomic` complex types are rejected, and so are complex `_BitInt` and
+`__int128`. There are no imaginary types; `1.0i` is a complex constant.
 
 ### Windows x64 (Microsoft calling convention, `target.ms_abi`)
 
