@@ -1,0 +1,94 @@
+.bss type 8 flags 3 align 8 entsize 0 size 24
+.data type 1 flags 3 align 8 entsize 0 size 590
+  01ffff61 620a5c22 7f7f050e 3412feff 05000600 07000800 07000000 03000000
+  fdffffff 03000000 11000000 ffffffff 00000000 03000000 ffffffff 00000000
+  ffffffff 00000000 01000000 05000000 ffffffff 09000000 ffffffff ffffffff
+  f0debc9a 78563412 00000000 00000000 00000000 00000000 01010000 00000000
+  00000000 00000000 03000000 00000000 100f0e0d 0c0b0a09 08070605 04030201
+  ffffffff ffffffff ffffffff ffffffff 00000000 04000000 0b000000 61096222
+  5c41420d 74776f00 7a006f6e 6574776f 00730a00 61006200 00006300 00000000
+  00000000 c03fcdcc ccbdf902 15500000 20400000 40400000 00000000 f83f182d
+  4454fb21 09402be6 708b6812 00000000 00000000 00a0ff3f 007f8001 e58e26f8
+  01007f3f c00040bf 7fc0bb78 00000007 07003412 34120000 00050000 00000000
+  00eeeeee eeeeeeee eeeeeeee eeeeeeee eeeeeeee eeeeeeee eeeeeeee eeeeeeee
+  eeeeeeee eeeeeeee eeeeeeee eeeeeeee eeeeeeee eeeeeeee eeeeeeee eeeeeeee
+  eeeeeeee eeeeeeee eeeeeeee eeeeeeee eeeeeeee eeeeeeee eeeeeeee eeeeeeee
+  eeeeeeee eeeeeeee eeeeeeee eeeeeeee eeeeeeee eeeeeeee eeeeeeee eeeeeeee
+  eeeeeeee eeeeeeee eeeeeeee eeeeeeee eeeeeeee eeeeeeee eeeeeeee 0001a55a
+  01020003 00000004 00000000 00000009 09000005 0000000a 0000000b 00000004
+  00000006 0000000a 00000000 00000001 00000002 00000000 00000000 00000000
+  00000000 00000001 07010204 03030901 02030408 010901ab abab0204 06010203
+  03020101 03030507 08090a0b 0c0d
+relocations of .data
+  000068 1 start+0
+  000070 1 start+4
+  000080 1 outside-8
+  000217 1 undefw+0
+  00021f 1 target_of_wr+0
+.group type 17 flags 0 align 4 entsize 4 size 8
+  once flags 1: .text.once
+.init_array type 14 flags 3 align 1 entsize 8 size 16
+  00000000 00000000 00000000 00000000
+relocations of .init_array
+  000000 1 start+0
+  000008 1 stop+0
+.rodata.cst8 type 1 flags 12 align 1 entsize 8 size 8
+  00000000 00000440
+.rodata.str1.1 type 1 flags 32 align 1 entsize 1 size 7
+  6d657267 656400
+.tbss type 8 flags 403 align 1 entsize 0 size 8
+.tdata type 1 flags 403 align 1 entsize 0 size 4
+  01000000
+.text type 1 flags 6 align 32 entsize 0 size 276
+  9090ebfe eb03cccc cc75f70f 84e70000 00e80000 0000e80a 000000e8 00000000
+  e9000000 00c3662e 0f1f8400 00000000 90909090 90909090 90909090 90909090
+  90909090 90909090 90909090 90909090 90909090 90909090 90909090 90909090
+  90909090 90909090 90909090 90909090 90909090 90909090 90909090 90909090
+  90909090 90909090 90909090 90909090 90909090 90909090 90909090 90909090
+  90909090 90909090 90909090 90909090 90909090 90909090 90909090 90909090
+  90909090 90909090 90909090 90909090 90909090 90909090 90909090 90909090
+  90909090 90909090 90909090 90909090 90909090 90909090 900f1f80 00000000
+  c3ccc3e8 00000000 4889d048 c7c30300 00000f0b
+relocations of .text
+  000012 4 start-4
+  00001c 4 outside-4
+  000021 4 outside-4
+  000104 2 ifn-4
+.text.once type 1 flags 206 align 1 entsize 0 size 1
+  c3
+custom type 1 flags 2 align 1 entsize 0 size 30
+  00000000 00000000 00000000 00000000 00000000 00000000 02000000 2211
+relocations of custom
+  000000 2 .LC0+0
+  000004 2 .LC1+0
+  000008 1 .rodata.str1.1+0
+  000010 1 .rodata.cst8+0
+symbols
+  .LC0 bind 0 type 0 vis 0 .rodata.str1.1 value 0 size 0
+  .LC1 bind 0 type 0 vis 0 .rodata.cst8 value 0 size 0
+  alias bind 1 type 1 vis 0 .data value 20b size 4
+  b1 bind 0 type 0 vis 0 .bss value 0 size 0
+  c1 bind 0 type 0 vis 0 absolute value 6 size 0
+  c2 bind 0 type 0 vis 0 absolute value a size 0
+  c3 bind 1 type 0 vis 0 absolute value b size 0
+  c4 bind 0 type 0 vis 0 absolute value 4 size 0
+  far bind 0 type 0 vis 0 .text value f8 size 0
+  here bind 0 type 0 vis 0 .data value b0 size 0
+  ifn bind 0 type 10 vis 0 .text value 102 size 0
+  inner bind 1 type 0 vis 1 .data value 213 size 0
+  lc bind 0 type 1 vis 0 .bss value 8 size 10
+  local bind 0 type 0 vis 0 .text value 25 size 0
+  never_used bind 1 type 0 vis 0 undefined value 0 size 0
+  once bind 2 type 2 vis 0 .text.once value 0 size 0
+  outside bind 1 type 0 vis 0 undefined value 0 size 0
+  priv bind 0 type 1 vis 0 .bss value 14 size 4
+  prot bind 1 type 0 vis 3 .data value 20f size 0
+  rdx_const bind 0 type 0 vis 0 absolute value 3 size 0
+  shared bind 1 type 1 vis 0 common value 10 size 24
+  start bind 1 type 2 vis 0 .text value 0 size 38
+  stop bind 1 type 0 vis 0 .text value 101 size 0
+  target_of_wr bind 2 type 0 vis 0 undefined value 0 size 0
+  tv bind 0 type 6 vis 0 .tdata value 0 size 0
+  tz bind 0 type 6 vis 0 .tbss value 0 size 0
+  undefw bind 2 type 0 vis 0 undefined value 0 size 0
+  v bind 1 type 1 vis 2 .data value 20b size 4

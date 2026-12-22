@@ -32,6 +32,8 @@ jobs:
         run: tests/link/run.sh
       - name: Assembler tests (aarch64)
         run: sh tests/asm/arm64.sh
+      - name: Assembler tests (all targets, x86_64)
+        run: tests/asm/x86_64.sh
       - name: C test suite
         run: tests/run_c_tests.sh --arch all
       - name: ABI tests (andoc and gcc objects calling each other)

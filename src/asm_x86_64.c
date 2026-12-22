@@ -30,15 +30,16 @@
 //     L register (in an immediate)       T memory with a vector index
 //     P, Q, N MMX: ModRM.reg, ModRM.rm or memory, ModRM.rm
 //     0 %xmm0
+//   masks (AVX-512): k ModRM.reg, h VEX.vvvv, r ModRM.rm
 // Sizes of general registers, memory and immediates:
-//     b w d q    8, 16, 32, 64 bits      t 80 bits        n any
+//     b w d q    8, 16, 32, 64 bits      f 48 bits   t 80 bits   n any
 //     v 16, 32 or 64 (with flag 6: 16 or 64)    y 32 or 64    u 16 or 32
 //     a 8, 16, 32 or 64; the opcode grows by 1 if it is not 8
 //     e 32 or 64 without difference
 //     s (immediate) 8 bits, sign-extended to the operand size
 //     z (immediate) as the operand size, 32 bits sign-extended for 64
 // Sizes of vectors: o xmm, h ymm, x either; b w d q: xmm, memory of this
-//     size; H, Q, E: a half, a quarter, an eighth of x.
+//     size; H, Q, E: a half, a quarter, an eighth of x; Z zmm.
 //
 // Flags:
 //     0-3   opcode map: none, 0f, 0f38, 0f3a
@@ -51,6 +52,14 @@
 //     a     the same with another source in VEX.vvvv
 //     y     x may be ymm in those
 //     m     also MMX, without the prefix
+//
+// evex_forms has the same shape for AVX-512. There x may be zmm, 5 and 6 are
+// maps as well, and these flags have another meaning:
+//     k     takes a mask and {z}         m  takes a mask only
+//     b     {1toN} of 4 bytes, 8 with W  w  {1toN} of 2 bytes
+//     R     {rn-sae} ... and             Q  {sae} for registers, zmm or scalar
+//     G     x is not xmm                 V  VEX after all, if {vex} asks for it
+// The scale of an 8-bit displacement follows from the size of the operand.
 //
 // '?' in a name stands for a condition, '#' for 132, 213 and 231 (FMA). An
 // opcode of several bytes includes a fixed ModRM byte; /n is ModRM.reg.
@@ -120,6 +129,7 @@ static const char x86_forms[] =
   "J 1|j?:80\n"
   "j 0|loop:E2 loope:E1 loopz:E1 loopne:E0 loopnz:E0 jrcxz:E3 jecxz:E3\n"
   "iv 06s|jmp:FF/4 call:FF/2\n"
+  "if 0|jmp:FF/5 call:FF/3\n"
   "id 0|ljmp:FF/5 lcall:FF/3 ljmpl:FF/5 lcalll:FF/3\n"
   "iq 0W|ljmpq:FF/5 lcallq:FF/3\n"
   "iw 0p|ljmpw:FF/5 lcallw:FF/3\n"
@@ -128,6 +138,7 @@ static const char x86_forms[] =
   " 0p|retw:C3 lretw:CB iretw:CF leavew:C9\n"
   "Iw 0|ret:C2 retq:C2 lret:CA lretl:CA retf:CA\n"
   "Iw 0W|lretq:CA retfq:CA\n"
+  "Iw 0p|retw:C2 lretw:CA\n"
   "Iw,Ib 0|enter:C8 enterq:C8\n"
   "Ib 0|int:CD xabort:C6F8\n"
   "J 0|xbegin:C7F8\n"
@@ -200,6 +211,12 @@ static const char x86_forms[] =
   "Mq,Gq 2W|wrssq:F6\n"
   "Md,Gd 2p|wrussd:F5\n"
   "Mq,Gq 2pW|wrussq:F5\n"
+  "Gv,Mn 1s|lss:B2 lfs:B4 lgs:B5\n"
+  "Mn 1|prefetchit1:18/6 prefetchit0:18/7\n"
+  " 1r|uiret:01EC testui:01ED clui:01EE stui:01EF vmgexit:01D9\n"
+  " 1|wrmsrns:01C6\n"
+  "Rq 1r|senduipi:C7/6\n"
+  "My,Gy,By 2pV|cmp?xadd:E0\n"
   "Gq,Mn 2p|invept:80 invvpid:81 invpcid:82 movdir64b:F8\n"
   "Gq,Mn 2f|enqcmd:F8\n"
   "Gq,Mn 2r|enqcmds:F8\n"
@@ -271,6 +288,10 @@ static const char x86_forms[] =
   "Mx,Vx 1Ay|movntps:2B\n"
   "Mx,Vx 1pAy|movntpd:2B movntdq:E7\n"
   "Mq,Pq 1|movntq:E7\n"
+  "Md,Vo 1r|movntss:2B\n"
+  "Mq,Vo 1f|movntsd:2B\n"
+  "Vo,Uo 1p|extrq:79\n"
+  "Vo,Uo 1f|insertq:79\n"
   "Vx,Mx 2pAy|movntdqa:2A\n"
   "Vx,Mx 1fAy|lddqu:F0\n"
   "Vo,Wq 1rA|movq:7E\n"
@@ -416,19 +437,413 @@ static const char x86_forms[] =
   "Vx,Hx,Wx 2pV|vfmaddsub#ps:96 vfmsubadd#ps:97 vfmadd#ps:98 vfmsub#ps:9A vfnmadd#ps:9C vfnmsub#ps:9E\n"
   "Vx,Hx,Wx 2pVW|vfmaddsub#pd:96 vfmsubadd#pd:97 vfmadd#pd:98 vfmsub#pd:9A vfnmadd#pd:9C vfnmsub#pd:9E\n"
   "Vo,Ho,Wd 2pV|vfmadd#ss:99 vfmsub#ss:9B vfnmadd#ss:9D vfnmsub#ss:9F\n"
-  "Vo,Ho,Wq 2pVW|vfmadd#sd:99 vfmsub#sd:9B vfnmadd#sd:9D vfnmsub#sd:9F\n";
+  "Vo,Ho,Wq 2pVW|vfmadd#sd:99 vfmsub#sd:9B vfnmadd#sd:9D vfnmsub#sd:9F\n"
+  // FMA4
+  "Vx,Hx,Lx,Wx 3pVW|vfmaddsubps:5C vfmaddsubpd:5D vfmsubaddps:5E vfmsubaddpd:5F vfmaddps:68 vfmaddpd:69 vfmsubps:6C vfmsubpd:6D vfnmaddps:78 vfnmaddpd:79 "
+  "vfnmsubps:7C vfnmsubpd:7D\n"
+  "Vo,Ho,Lo,Wd 3pVW|vfmaddss:6A vfmsubss:6E vfnmaddss:7A vfnmsubss:7E\n"
+  "Vo,Ho,Lo,Wq 3pVW|vfmaddsd:6B vfmsubsd:6F vfnmaddsd:7B vfnmsubsd:7F\n"
+  "Vx,Hx,Wx,Lx 3pV|vfmaddsubps:5C vfmaddsubpd:5D vfmsubaddps:5E vfmsubaddpd:5F vfmaddps:68 vfmaddpd:69 vfmsubps:6C vfmsubpd:6D vfnmaddps:78 vfnmaddpd:79 "
+  "vfnmsubps:7C vfnmsubpd:7D\n"
+  "Vo,Ho,Wd,Lo 3pV|vfmaddss:6A vfmsubss:6E vfnmaddss:7A vfnmsubss:7E\n"
+  "Vo,Ho,Wq,Lo 3pV|vfmaddsd:6B vfmsubsd:6F vfnmaddsd:7B vfnmsubsd:7F\n"
+  // masks
+  "k,h,r 1Vl|kandw:41 kandnw:42 korw:45 kxnorw:46 kxorw:47 kaddw:4A kunpckwd:4B\n"
+  "k,h,r 1Vlp|kandb:41 kandnb:42 korb:45 kxnorb:46 kxorb:47 kaddb:4A kunpckbw:4B\n"
+  "k,h,r 1VlW|kandq:41 kandnq:42 korq:45 kxnorq:46 kxorq:47 kaddq:4A kunpckdq:4B\n"
+  "k,h,r 1VlpW|kandd:41 kandnd:42 kord:45 kxnord:46 kxord:47 kaddd:4A\n"
+  "k,r 1V|kmovw:90 knotw:44 kortestw:98 ktestw:99\n"
+  "k,r 1Vp|kmovb:90 knotb:44 kortestb:98 ktestb:99\n"
+  "k,r 1VW|kmovq:90 knotq:44 kortestq:98 ktestq:99\n"
+  "k,r 1VpW|kmovd:90 knotd:44 kortestd:98 ktestd:99\n"
+  "k,r,Ib 3Vp|kshiftrb:30 kshiftrd:31 kshiftlb:32 kshiftld:33\n"
+  "k,r,Ib 3VpW|kshiftrw:30 kshiftrq:31 kshiftlw:32 kshiftlq:33\n"
+  "k,Mw 1V|kmovw:90\n"
+  "k,Mb 1Vp|kmovb:90\n"
+  "k,Mq 1VW|kmovq:90\n"
+  "k,Md 1VpW|kmovd:90\n"
+  "Mw,k 1V|kmovw:91\n"
+  "Mb,k 1Vp|kmovb:91\n"
+  "Mq,k 1VW|kmovq:91\n"
+  "Md,k 1VpW|kmovd:91\n"
+  "k,Rd 1V|kmovw:92\n"
+  "k,Rd 1Vp|kmovb:92\n"
+  "k,Rd 1Vf|kmovd:92\n"
+  "k,Rq 1VfW|kmovq:92\n"
+  "Gd,r 1V|kmovw:93\n"
+  "Gd,r 1Vp|kmovb:93\n"
+  "Gd,r 1Vf|kmovd:93\n"
+  "Gq,r 1VfW|kmovq:93\n";
+
+static const char evex_forms[] =
+  // moves
+  "Vx,Wx 1k|vmovups:10 vmovaps:28\n"
+  "Wx,Vx 1k|vmovups:11 vmovaps:29\n"
+  "Vx,Wx 1pWk|vmovupd:10 vmovapd:28 vmovdqa64:6F\n"
+  "Wx,Vx 1pWk|vmovupd:11 vmovapd:29 vmovdqa64:7F\n"
+  "Vx,Wx 1pk|vmovdqa32:6F\n"
+  "Wx,Vx 1pk|vmovdqa32:7F\n"
+  "Vx,Wx 1rk|vmovdqu32:6F vmovsldup:12 vmovshdup:16\n"
+  "Wx,Vx 1rk|vmovdqu32:7F\n"
+  "Vx,Wx 1rWk|vmovdqu64:6F\n"
+  "Wx,Vx 1rWk|vmovdqu64:7F\n"
+  "Vx,Wx 1fk|vmovdqu8:6F\n"
+  "Wx,Vx 1fk|vmovdqu8:7F\n"
+  "Vx,Wx 1fWk|vmovdqu16:6F\n"
+  "Wx,Vx 1fWk|vmovdqu16:7F\n"
+  "Vo,Md 1rk|vmovss:10\n"
+  "Md,Vo 1rm|vmovss:11\n"
+  "Vo,Ho,Uo 1rk|vmovss:10\n"
+  "Vo,Mq 1fWk|vmovsd:10\n"
+  "Mq,Vo 1fWm|vmovsd:11\n"
+  "Vo,Ho,Uo 1fWk|vmovsd:10\n"
+  "Vo,Ho,Mq 1|vmovlps:12 vmovhps:16\n"
+  "Mq,Vo 1|vmovlps:13 vmovhps:17\n"
+  "Vo,Ho,Mq 1pW|vmovlpd:12 vmovhpd:16\n"
+  "Mq,Vo 1pW|vmovlpd:13 vmovhpd:17\n"
+  "Vo,Ho,Uo 1|vmovhlps:12 vmovlhps:16\n"
+  "Mx,Vx 1|vmovntps:2B\n"
+  "Mx,Vx 1pW|vmovntpd:2B\n"
+  "Mx,Vx 1p|vmovntdq:E7\n"
+  "Vx,Mx 2p|vmovntdqa:2A\n"
+  "Vo,Ed 1p|vmovd:6E\n"
+  "Ed,Vo 1p|vmovd:7E\n"
+  "Vo,Eq 1pW|vmovq:6E\n"
+  "Eq,Vo 1pW|vmovq:7E\n"
+  "Vo,Wq 1rW|vmovq:7E\n"
+  "Wq,Vo 1pW|vmovq:D6\n"
+  "Vo,Wq 1fWk|vmovddup:12\n"
+  "Vx,Wx 1fWkG|vmovddup:12\n"
+  // floating point
+  "Vx,Hx,Wx 1kbR|vaddps:58 vmulps:59 vsubps:5C vdivps:5E\n"
+  "Vx,Hx,Wx 1pWkbR|vaddpd:58 vmulpd:59 vsubpd:5C vdivpd:5E\n"
+  "Vx,Hx,Wx 1kbQ|vminps:5D vmaxps:5F\n"
+  "Vx,Hx,Wx 1pWkbQ|vminpd:5D vmaxpd:5F\n"
+  "Vx,Hx,Wx 1kb|vunpcklps:14 vunpckhps:15 vandps:54 vandnps:55 vorps:56 vxorps:57\n"
+  "Vx,Hx,Wx 1pWkb|vunpcklpd:14 vunpckhpd:15 vandpd:54 vandnpd:55 vorpd:56 vxorpd:57\n"
+  "Vo,Ho,Wd 1rkR|vsqrtss:51 vaddss:58 vmulss:59 vsubss:5C vdivss:5E\n"
+  "Vo,Ho,Wd 1rkQ|vcvtss2sd:5A vminss:5D vmaxss:5F\n"
+  "Vo,Ho,Wq 1fWkR|vsqrtsd:51 vaddsd:58 vmulsd:59 vcvtsd2ss:5A vsubsd:5C vdivsd:5E\n"
+  "Vo,Ho,Wq 1fWkQ|vminsd:5D vmaxsd:5F\n"
+  "Vx,Wx 1kbR|vsqrtps:51 vcvtdq2ps:5B vcvtps2udq:79\n"
+  "Vx,Wx 1pWkbR|vsqrtpd:51 vcvtpd2qq:7B vcvtpd2uqq:79\n"
+  "Vx,Wx 1pkbR|vcvtps2dq:5B\n"
+  "Vx,Wx 1rkbQ|vcvttps2dq:5B\n"
+  "Vx,Wx 1kbQ|vcvttps2udq:78\n"
+  "Vx,Wx 1pWkbQ|vcvttpd2qq:7A vcvttpd2uqq:78\n"
+  "Vx,Wx 1rWkbR|vcvtqq2pd:E6 vcvtuqq2pd:7A\n"
+  "Vx,Wx 1fkbR|vcvtudq2ps:7A\n"
+  "Vx,WH 1kbQ|vcvtps2pd:5A\n"
+  "Vx,WH 1rkb|vcvtdq2pd:E6 vcvtudq2pd:7A\n"
+  "Vx,WH 1pkbR|vcvtps2qq:7B vcvtps2uqq:79\n"
+  "Vx,WH 1pkbQ|vcvttps2qq:7A vcvttps2uqq:78\n"
+  "Vh,WZ 1pWkbR|vcvtpd2ps:5A\n"
+  "Vh,WZ 1fWkbR|vcvtpd2dq:E6 vcvtuqq2ps:7A\n"
+  "Vh,WZ 1WkbR|vcvtpd2udq:79 vcvtqq2ps:5B\n"
+  "Vh,WZ 1pWkbQ|vcvttpd2dq:E6\n"
+  "Vh,WZ 1WkbQ|vcvttpd2udq:78\n"
+  "Vo,Wh 1pWkb|vcvtpd2ps:5A vcvtpd2psy:5A vcvttpd2dq:E6 vcvttpd2dqy:E6\n"
+  "Vo,Wh 1fWkb|vcvtpd2dq:E6 vcvtpd2dqy:E6 vcvtuqq2ps:7A vcvtuqq2psy:7A\n"
+  "Vo,Wh 1Wkb|vcvtpd2udq:79 vcvtpd2udqy:79 vcvttpd2udq:78 vcvttpd2udqy:78 vcvtqq2ps:5B vcvtqq2psy:5B\n"
+  "Vo,Wo 1pWkb|vcvtpd2ps:5A vcvtpd2psx:5A vcvttpd2dq:E6 vcvttpd2dqx:E6\n"
+  "Vo,Wo 1fWkb|vcvtpd2dq:E6 vcvtpd2dqx:E6 vcvtuqq2ps:7A vcvtuqq2psx:7A\n"
+  "Vo,Wo 1Wkb|vcvtpd2udq:79 vcvtpd2udqx:79 vcvttpd2udq:78 vcvttpd2udqx:78 vcvtqq2ps:5B vcvtqq2psx:5B\n"
+  "Vo,Ho,Ey 1rsR|vcvtsi2ss:2A vcvtusi2ss:7B\n"
+  "Vo,Ho,Ey 1fsR|vcvtsi2sd:2A vcvtusi2sd:7B\n"
+  "Gy,Wd 1rR|vcvtss2si:2D vcvtss2usi:79\n"
+  "Gy,Wd 1rQ|vcvttss2si:2C vcvttss2usi:78\n"
+  "Gy,Wq 1fR|vcvtsd2si:2D vcvtsd2usi:79\n"
+  "Gy,Wq 1fQ|vcvttsd2si:2C vcvttsd2usi:78\n"
+  "Vo,Wd 1Q|vucomiss:2E vcomiss:2F\n"
+  "Vo,Wq 1pWQ|vucomisd:2E vcomisd:2F\n"
+  "Vx,WH 2pkQ|vcvtph2ps:13\n"
+  "WH,Vx,Ib 3pkQ|vcvtps2ph:1D\n"
+  "Vx,Hx,Wx,Ib 1kb|vshufps:C6\n"
+  "Vx,Hx,Wx,Ib 1pWkb|vshufpd:C6\n"
+  "k,Hx,Wx,Ib 1mbQ|vcmpps:C2\n"
+  "k,Hx,Wx,Ib 1pWmbQ|vcmppd:C2\n"
+  "k,Ho,Wd,Ib 1rmQ|vcmpss:C2\n"
+  "k,Ho,Wq,Ib 1fWmQ|vcmpsd:C2\n"
+  "Vx,Hx,Wx 2pkbR|vfmaddsub#ps:96 vfmsubadd#ps:97 vfmadd#ps:98 vfmsub#ps:9A vfnmadd#ps:9C vfnmsub#ps:9E vscalefps:2C\n"
+  "Vx,Hx,Wx 2pWkbR|vfmaddsub#pd:96 vfmsubadd#pd:97 vfmadd#pd:98 vfmsub#pd:9A vfnmadd#pd:9C vfnmsub#pd:9E vscalefpd:2C\n"
+  "Vo,Ho,Wd 2pkR|vfmadd#ss:99 vfmsub#ss:9B vfnmadd#ss:9D vfnmsub#ss:9F vscalefss:2D\n"
+  "Vo,Ho,Wq 2pWkR|vfmadd#sd:99 vfmsub#sd:9B vfnmadd#sd:9D vfnmsub#sd:9F vscalefsd:2D\n"
+  "Vx,Wx 2pkbQ|vgetexpps:42\n"
+  "Vx,Wx 2pWkbQ|vgetexppd:42\n"
+  "Vo,Ho,Wd 2pkQ|vgetexpss:43\n"
+  "Vo,Ho,Wq 2pWkQ|vgetexpsd:43\n"
+  "Vx,Wx 2pkb|vrcp14ps:4C vrsqrt14ps:4E\n"
+  "Vx,Wx 2pWkb|vrcp14pd:4C vrsqrt14pd:4E\n"
+  "Vo,Ho,Wd 2pk|vrcp14ss:4D vrsqrt14ss:4F\n"
+  "Vo,Ho,Wq 2pWk|vrcp14sd:4D vrsqrt14sd:4F\n"
+  "Vx,Wx,Ib 3pkbQ|vrndscaleps:08 vgetmantps:26 vreduceps:56\n"
+  "Vx,Wx,Ib 3pWkbQ|vrndscalepd:09 vgetmantpd:26 vreducepd:56\n"
+  "Vx,Hx,Wx,Ib 3pkbQ|vrangeps:50 vfixupimmps:54\n"
+  "Vx,Hx,Wx,Ib 3pWkbQ|vrangepd:50 vfixupimmpd:54\n"
+  "Vo,Ho,Wd,Ib 3pkQ|vrndscaless:0A vgetmantss:27 vrangess:51 vfixupimmss:55 vreducess:57\n"
+  "Vo,Ho,Wq,Ib 3pWkQ|vrndscalesd:0B vgetmantsd:27 vrangesd:51 vfixupimmsd:55 vreducesd:57\n"
+  "k,Wx,Ib 3pmb|vfpclassps:66\n"
+  "k,Wx,Ib 3pWmb|vfpclasspd:66\n"
+  "k,Wo,Ib 3pmb|vfpclasspsx:66\n"
+  "k,Wo,Ib 3pWmb|vfpclasspdx:66\n"
+  "k,Wh,Ib 3pmb|vfpclasspsy:66\n"
+  "k,Wh,Ib 3pWmb|vfpclasspdy:66\n"
+  "k,WZ,Ib 3pmb|vfpclasspsz:66\n"
+  "k,WZ,Ib 3pWmb|vfpclasspdz:66\n"
+  "k,Wd,Ib 3pm|vfpclassss:67\n"
+  "k,Wq,Ib 3pWm|vfpclasssd:67\n"
+  // integers
+  "Vx,Hx,Wx 1pk|vpunpcklbw:60 vpunpcklwd:61 vpacksswb:63 vpackuswb:67 vpunpckhbw:68 vpunpckhwd:69 vpmullw:D5 vpsubusb:D8 "
+  "vpsubusw:D9 vpminub:DA vpaddusb:DC vpaddusw:DD vpmaxub:DE vpavgb:E0 vpavgw:E3 vpmulhuw:E4 vpmulhw:E5 vpsubsb:E8 "
+  "vpsubsw:E9 vpminsw:EA vpaddsb:EC vpaddsw:ED vpmaxsw:EE vpmaddwd:F5 vpsubb:F8 vpsubw:F9 vpaddb:FC vpaddw:FD\n"
+  "Vx,Hx,Wx 1p|vpsadbw:F6\n"
+  "Vx,Hx,Wx 1pkb|vpunpckldq:62 vpunpckhdq:6A vpackssdw:6B vpandd:DB vpandnd:DF vpord:EB vpxord:EF vpsubd:FA vpaddd:FE\n"
+  "Vx,Hx,Wx 1pWkb|vpunpcklqdq:6C vpunpckhqdq:6D vpaddq:D4 vpandq:DB vpandnq:DF vporq:EB vpxorq:EF vpmuludq:F4 vpsubq:FB\n"
+  "Vx,Hx,Wx 2pk|vpshufb:00 vpmaddubsw:04 vpmulhrsw:0B vpminsb:38 vpminuw:3A vpmaxsb:3C vpmaxuw:3E vpblendmb:66 "
+  "vpermi2b:75 vpermt2b:7D vpermb:8D vgf2p8mulb:CF\n"
+  "Vx,Hx,Wx 2pWk|vpsrlvw:10 vpsravw:11 vpsllvw:12 vpblendmw:66 vpshldvw:70 vpshrdvw:72 vpermi2w:75 vpermt2w:7D vpermw:8D\n"
+  "Vx,Hx,Wx 2pkb|vpermilps:0C vprorvd:14 vprolvd:15 vpackusdw:2B vpminsd:39 vpminud:3B vpmaxsd:3D vpmaxud:3F vpmulld:40 "
+  "vpsrlvd:45 vpsravd:46 vpsllvd:47 vpdpbusd:50 vpdpbusds:51 vpdpwssd:52 vpdpwssds:53 vpblendmd:64 vblendmps:65 "
+  "vpshldvd:71 vpshrdvd:73 vpermi2d:76 vpermi2ps:77 vpermt2d:7E vpermt2ps:7F\n"
+  "Vx,Hx,Wx 2pWkb|vpermilpd:0D vprorvq:14 vprolvq:15 vpmuldq:28 vpminsq:39 vpminuq:3B vpmaxsq:3D vpmaxuq:3F vpmullq:40 "
+  "vpsrlvq:45 vpsravq:46 vpsllvq:47 vpblendmq:64 vblendmpd:65 vpshldvq:71 vpshrdvq:73 vpermi2q:76 vpermi2pd:77 vpermt2q:7E "
+  "vpermt2pd:7F vpmultishiftqb:83 vpmadd52luq:B4 vpmadd52huq:B5\n"
+  "Vx,Hx,Wx 2pkbG|vpermps:16 vpermd:36\n"
+  "Vx,Hx,Wx 2pWkbG|vpermpd:16 vpermq:36\n"
+  "Vx,Hx,Wx 2p|vaesenc:DC vaesenclast:DD vaesdec:DE vaesdeclast:DF\n"
+  "Vx,Wx 2pk|vpabsb:1C vpabsw:1D vpopcntb:54\n"
+  "Vx,Wx 2pWk|vpopcntw:54\n"
+  "Vx,Wx 2pkb|vpabsd:1E vplzcntd:44 vpopcntd:55 vpconflictd:C4\n"
+  "Vx,Wx 2pWkb|vpabsq:1F vplzcntq:44 vpopcntq:55 vpconflictq:C4\n"
+  "Vx,Hx,Wo 1pk|vpsrlw:D1 vpsrld:D2 vpsraw:E1 vpsrad:E2 vpsllw:F1 vpslld:F2\n"
+  "Vx,Hx,Wo 1pWk|vpsrlq:D3 vpsraq:E2 vpsllq:F3\n"
+  "Hx,Wx,Ib 1pk|vpsrlw:71/2 vpsraw:71/4 vpsllw:71/6\n"
+  "Hx,Wx,Ib 1pkb|vprord:72/0 vprold:72/1 vpsrld:72/2 vpsrad:72/4 vpslld:72/6\n"
+  "Hx,Wx,Ib 1pWkb|vprorq:72/0 vprolq:72/1 vpsraq:72/4 vpsrlq:73/2 vpsllq:73/6\n"
+  "Hx,Wx,Ib 1p|vpsrldq:73/3 vpslldq:73/7\n"
+  "Vx,Wx,Ib 1pkb|vpshufd:70\n"
+  "Vx,Wx,Ib 1rk|vpshufhw:70\n"
+  "Vx,Wx,Ib 1fk|vpshuflw:70\n"
+  "Vx,Hx,Wx,Ib 3pk|vpalignr:0F vdbpsadbw:42\n"
+  "Vx,Hx,Wx,Ib 3p|vpclmulqdq:44\n"
+  "Vx,Hx,Wx,Ib 3pkb|valignd:03 vpternlogd:25 vpshldd:71 vpshrdd:73\n"
+  "Vx,Hx,Wx,Ib 3pWkb|valignq:03 vpternlogq:25 vpshldq:71 vpshrdq:73 vgf2p8affineqb:CE vgf2p8affineinvqb:CF\n"
+  "Vx,Hx,Wx,Ib 3pWk|vpshldw:70 vpshrdw:72\n"
+  "Vx,Hx,Wx,Ib 3pkbG|vshuff32x4:23 vshufi32x4:43\n"
+  "Vx,Hx,Wx,Ib 3pWkbG|vshuff64x2:23 vshufi64x2:43\n"
+  "Vx,Wx,Ib 3pkb|vpermilps:04\n"
+  "Vx,Wx,Ib 3pWkb|vpermilpd:05\n"
+  "Vx,Wx,Ib 3pWkbG|vpermq:00 vpermpd:01\n"
+  "k,Hx,Wx 1pm|vpcmpgtb:64 vpcmpgtw:65 vpcmpeqb:74 vpcmpeqw:75\n"
+  "k,Hx,Wx 1pmb|vpcmpgtd:66 vpcmpeqd:76\n"
+  "k,Hx,Wx 2pWmb|vptestmq:27 vpcmpeqq:29 vpcmpgtq:37\n"
+  "k,Hx,Wx 2pm|vptestmb:26 vpshufbitqmb:8F\n"
+  "k,Hx,Wx 2pWm|vptestmw:26\n"
+  "k,Hx,Wx 2pmb|vptestmd:27\n"
+  "k,Hx,Wx 2rm|vptestnmb:26\n"
+  "k,Hx,Wx 2rWm|vptestnmw:26\n"
+  "k,Hx,Wx 2rmb|vptestnmd:27\n"
+  "k,Hx,Wx 2rWmb|vptestnmq:27\n"
+  "k,Hx,Wx 2fb|vp2intersectd:68\n"
+  "k,Hx,Wx 2fWb|vp2intersectq:68\n"
+  "k,Hx,Wx,Ib 3pm|vpcmpub:3E vpcmpb:3F\n"
+  "k,Hx,Wx,Ib 3pWm|vpcmpuw:3E vpcmpw:3F\n"
+  "k,Hx,Wx,Ib 3pmb|vpcmpud:1E vpcmpd:1F\n"
+  "k,Hx,Wx,Ib 3pWmb|vpcmpuq:1E vpcmpq:1F\n"
+  "Vo,Ho,Re,Ib 1p|vpinsrw:C4\n"
+  "Vo,Ho,Mw,Ib 1p|vpinsrw:C4\n"
+  "Vo,Ho,Re,Ib 3p|vpinsrb:20\n"
+  "Vo,Ho,Mb,Ib 3p|vpinsrb:20\n"
+  "Vo,Ho,Ed,Ib 3p|vpinsrd:22\n"
+  "Vo,Ho,Eq,Ib 3pW|vpinsrq:22\n"
+  "Vo,Ho,Wd,Ib 3p|vinsertps:21\n"
+  "Ge,Uo,Ib 1p|vpextrw:C5\n"
+  "Mw,Vo,Ib 3p|vpextrw:15\n"
+  "Re,Vo,Ib 3p|vpextrb:14 vextractps:17\n"
+  "Mb,Vo,Ib 3p|vpextrb:14\n"
+  "Md,Vo,Ib 3p|vextractps:17\n"
+  "Ed,Vo,Ib 3p|vpextrd:16\n"
+  "Eq,Vo,Ib 3pW|vpextrq:16\n"
+  // parts of vectors, other sizes, other places
+  "Vx,Wb 2pk|vpbroadcastb:78\n"
+  "Vx,Ww 2pk|vpbroadcastw:79\n"
+  "Vx,Wd 2pk|vbroadcastss:18 vpbroadcastd:58\n"
+  "Vx,Wq 2pWk|vpbroadcastq:59\n"
+  "Vx,Wq 2pk|vbroadcasti32x2:59\n"
+  "Vx,Wq 2pWkG|vbroadcastsd:19\n"
+  "Vx,Wq 2pkG|vbroadcastf32x2:19\n"
+  "Vx,Re 2pk|vpbroadcastb:7A vpbroadcastw:7B\n"
+  "Vx,Rd 2pk|vpbroadcastd:7C\n"
+  "Vx,Rq 2pWk|vpbroadcastq:7C\n"
+  "Vx,Mo 2pkG|vbroadcastf32x4:1A vbroadcasti32x4:5A\n"
+  "Vx,Mo 2pWkG|vbroadcastf64x2:1A vbroadcasti64x2:5A\n"
+  "VZ,Mh 2pk|vbroadcastf32x8:1B vbroadcasti32x8:5B\n"
+  "VZ,Mh 2pWk|vbroadcastf64x4:1B vbroadcasti64x4:5B\n"
+  "Vx,r 2rW|vpbroadcastmb2q:2A vpmovm2w:28 vpmovm2q:38\n"
+  "Vx,r 2r|vpbroadcastmw2d:3A vpmovm2b:28 vpmovm2d:38\n"
+  "k,Ux 2r|vpmovb2m:29 vpmovd2m:39\n"
+  "k,Ux 2rW|vpmovw2m:29 vpmovq2m:39\n"
+  "Wo,Vx,Ib 3pkG|vextractf32x4:19 vextracti32x4:39\n"
+  "Wo,Vx,Ib 3pWkG|vextractf64x2:19 vextracti64x2:39\n"
+  "Wh,VZ,Ib 3pk|vextractf32x8:1B vextracti32x8:3B\n"
+  "Wh,VZ,Ib 3pWk|vextractf64x4:1B vextracti64x4:3B\n"
+  "Vx,Hx,Wo,Ib 3pkG|vinsertf32x4:18 vinserti32x4:38\n"
+  "Vx,Hx,Wo,Ib 3pWkG|vinsertf64x2:18 vinserti64x2:38\n"
+  "VZ,HZ,Wh,Ib 3pk|vinsertf32x8:1A vinserti32x8:3A\n"
+  "VZ,HZ,Wh,Ib 3pWk|vinsertf64x4:1A vinserti64x4:3A\n"
+  "Vx,WH 2pk|vpmovsxbw:20 vpmovsxwd:23 vpmovsxdq:25 vpmovzxbw:30 vpmovzxwd:33 vpmovzxdq:35\n"
+  "Vx,WQ 2pk|vpmovsxbd:21 vpmovsxwq:24 vpmovzxbd:31 vpmovzxwq:34\n"
+  "Vx,WE 2pk|vpmovsxbq:22 vpmovzxbq:32\n"
+  "WH,Vx 2rk|vpmovuswb:10 vpmovusdw:13 vpmovusqd:15 vpmovswb:20 vpmovsdw:23 vpmovsqd:25 vpmovwb:30 vpmovdw:33 vpmovqd:35\n"
+  "WQ,Vx 2rk|vpmovusdb:11 vpmovusqw:14 vpmovsdb:21 vpmovsqw:24 vpmovdb:31 vpmovqw:34\n"
+  "WE,Vx 2rk|vpmovusqb:12 vpmovsqb:22 vpmovqb:32\n"
+  "Ux,Vx 2pk|vcompressps:8A vpcompressd:8B vpcompressb:63\n"
+  "Ux,Vx 2pWk|vcompresspd:8A vpcompressq:8B vpcompressw:63\n"
+  "Mb,Vx 2pk|vpcompressb:63\n"
+  "Mw,Vx 2pWk|vpcompressw:63\n"
+  "Md,Vx 2pk|vcompressps:8A vpcompressd:8B\n"
+  "Mq,Vx 2pWk|vcompresspd:8A vpcompressq:8B\n"
+  "Vx,Ux 2pk|vexpandps:88 vpexpandd:89 vpexpandb:62\n"
+  "Vx,Ux 2pWk|vexpandpd:88 vpexpandq:89 vpexpandw:62\n"
+  "Vx,Mb 2pk|vpexpandb:62\n"
+  "Vx,Mw 2pWk|vpexpandw:62\n"
+  "Vx,Md 2pk|vexpandps:88 vpexpandd:89\n"
+  "Vx,Mq 2pWk|vexpandpd:88 vpexpandq:89\n"
+  "Vx,Tx 2pm|vpgatherdd:90 vgatherdps:92\n"
+  "Vx,Tx 2pWm|vpgatherqq:91 vgatherqpd:93\n"
+  "Vx,TH 2pWm|vpgatherdq:90 vgatherdpd:92\n"
+  "VH,Tx 2pm|vpgatherqd:91 vgatherqps:93\n"
+  "Tx,Vx 2pm|vpscatterdd:A0 vscatterdps:A2\n"
+  "Tx,Vx 2pWm|vpscatterqq:A1 vscatterqpd:A3\n"
+  "TH,Vx 2pWm|vpscatterdq:A0 vscatterdpd:A2\n"
+  "Tx,VH 2pm|vpscatterqd:A1 vscatterqps:A3\n"
+  // half precision and bfloat16
+  "Vx,Hx,Wx 5kwR|vaddph:58 vmulph:59 vsubph:5C vdivph:5E\n"
+  "Vx,Hx,Wx 5kwQ|vminph:5D vmaxph:5F\n"
+  "Vo,Ho,Ww 5rkR|vsqrtsh:51 vaddsh:58 vmulsh:59 vsubsh:5C vdivsh:5E\n"
+  "Vo,Ho,Ww 5rkQ|vcvtsh2sd:5A vminsh:5D vmaxsh:5F\n"
+  "Vx,Wx 5kwR|vsqrtph:51 vcvtph2uw:7D\n"
+  "Vx,Wx 5pkwR|vcvtph2w:7D\n"
+  "Vx,Wx 5rkwR|vcvtw2ph:7D\n"
+  "Vx,Wx 5fkwR|vcvtuw2ph:7D\n"
+  "Vx,Wx 5pkwQ|vcvttph2w:7C\n"
+  "Vx,Wx 5kwQ|vcvttph2uw:7C\n"
+  "Vx,WH 5pkwR|vcvtph2dq:5B\n"
+  "Vx,WH 5kwR|vcvtph2udq:79\n"
+  "Vx,WH 5rkwQ|vcvttph2dq:5B\n"
+  "Vx,WH 5kwQ|vcvttph2udq:78\n"
+  "Vx,WH 6pkwQ|vcvtph2psx:13\n"
+  "Vx,WQ 5pkwR|vcvtph2uqq:79 vcvtph2qq:7B\n"
+  "Vx,WQ 5pkwQ|vcvttph2uqq:78 vcvttph2qq:7A\n"
+  "Vx,WQ 5kwQ|vcvtph2pd:5A\n"
+  "Vh,WZ 5kbR|vcvtdq2ph:5B\n"
+  "Vh,WZ 5fkbR|vcvtudq2ph:7A\n"
+  "Vh,WZ 5pkbR|vcvtps2phx:1D\n"
+  "Vh,WZ 2rkb|vcvtneps2bf16:72\n"
+  "Vo,Wh 5kb|vcvtdq2ph:5B vcvtdq2phy:5B\n"
+  "Vo,Wh 5fkb|vcvtudq2ph:7A vcvtudq2phy:7A\n"
+  "Vo,Wh 5pkb|vcvtps2phx:1D vcvtps2phxy:1D\n"
+  "Vo,Wh 2rkb|vcvtneps2bf16:72 vcvtneps2bf16y:72\n"
+  "Vo,Wo 5kb|vcvtdq2ph:5B vcvtdq2phx:5B\n"
+  "Vo,Wo 5fkb|vcvtudq2ph:7A vcvtudq2phx:7A\n"
+  "Vo,Wo 5pkb|vcvtps2phx:1D vcvtps2phxx:1D\n"
+  "Vo,Wo 2rkb|vcvtneps2bf16:72 vcvtneps2bf16x:72\n"
+  "Vo,WZ 5WkbR|vcvtqq2ph:5B vcvtqq2phz:5B\n"
+  "Vo,WZ 5fWkbR|vcvtuqq2ph:7A vcvtuqq2phz:7A\n"
+  "Vo,WZ 5pWkbR|vcvtpd2ph:5A vcvtpd2phz:5A\n"
+  "Vo,Wh 5Wkb|vcvtqq2ph:5B vcvtqq2phy:5B\n"
+  "Vo,Wh 5fWkb|vcvtuqq2ph:7A vcvtuqq2phy:7A\n"
+  "Vo,Wh 5pWkb|vcvtpd2ph:5A vcvtpd2phy:5A\n"
+  "Vo,Wo 5Wkb|vcvtqq2ph:5B vcvtqq2phx:5B\n"
+  "Vo,Wo 5fWkb|vcvtuqq2ph:7A vcvtuqq2phx:7A\n"
+  "Vo,Wo 5pWkb|vcvtpd2ph:5A vcvtpd2phx:5A\n"
+  "Vo,Ho,Ww 6kQ|vcvtsh2ss:13\n"
+  "Vo,Ho,Wd 5kR|vcvtss2sh:1D\n"
+  "Vo,Ho,Wq 5fWkR|vcvtsd2sh:5A\n"
+  "Vo,Ho,Ey 5rsR|vcvtsi2sh:2A vcvtusi2sh:7B\n"
+  "Gy,Ww 5rR|vcvtsh2si:2D vcvtsh2usi:79\n"
+  "Gy,Ww 5rQ|vcvttsh2si:2C vcvttsh2usi:78\n"
+  "Vo,Ww 5Q|vucomish:2E vcomish:2F\n"
+  "Vo,Mw 5rk|vmovsh:10\n"
+  "Mw,Vo 5rm|vmovsh:11\n"
+  "Vo,Ho,Uo 5rk|vmovsh:10\n"
+  "Vo,Re 5p|vmovw:6E\n"
+  "Vo,Mw 5p|vmovw:6E\n"
+  "Re,Vo 5p|vmovw:7E\n"
+  "Mw,Vo 5p|vmovw:7E\n"
+  "k,Hx,Wx,Ib 3mwQ|vcmpph:C2\n"
+  "k,Ho,Ww,Ib 3rmQ|vcmpsh:C2\n"
+  "k,Wx,Ib 3mw|vfpclassph:66\n"
+  "k,Wo,Ib 3mw|vfpclassphx:66\n"
+  "k,Wh,Ib 3mw|vfpclassphy:66\n"
+  "k,WZ,Ib 3mw|vfpclassphz:66\n"
+  "k,Ww,Ib 3m|vfpclasssh:67\n"
+  "Vx,Wx,Ib 3kwQ|vrndscaleph:08 vgetmantph:26 vreduceph:56\n"
+  "Vo,Ho,Ww,Ib 3kQ|vrndscalesh:0A vgetmantsh:27 vreducesh:57\n"
+  "Vx,Hx,Wx 6pkwR|vfmaddsub#ph:96 vfmsubadd#ph:97 vfmadd#ph:98 vfmsub#ph:9A vfnmadd#ph:9C vfnmsub#ph:9E vscalefph:2C\n"
+  "Vo,Ho,Ww 6pkR|vfmadd#sh:99 vfmsub#sh:9B vfnmadd#sh:9D vfnmsub#sh:9F vscalefsh:2D\n"
+  "Vx,Wx 6pkwQ|vgetexpph:42\n"
+  "Vo,Ho,Ww 6pkQ|vgetexpsh:43\n"
+  "Vx,Wx 6pkw|vrcpph:4C vrsqrtph:4E\n"
+  "Vo,Ho,Ww 6pk|vrcpsh:4D vrsqrtsh:4F\n"
+  "Vx,Hx,Wx 6rkbR|vfmaddcph:56 vfmulcph:D6\n"
+  "Vx,Hx,Wx 6fkbR|vfcmaddcph:56 vfcmulcph:D6\n"
+  "Vo,Ho,Wd 6rkR|vfmaddcsh:57 vfmulcsh:D7\n"
+  "Vo,Ho,Wd 6fkR|vfcmaddcsh:57 vfcmulcsh:D7\n"
+  "Vx,Hx,Wx 2rkb|vdpbf16ps:52\n"
+  "Vx,Hx,Wx 2fkb|vcvtne2ps2bf16:72\n"
+  // AVX instructions that came after those of AVX-512
+  "Vx,Hx,Wx 2pV|vpdpbusd:50 vpdpbusds:51 vpdpwssd:52 vpdpwssds:53\n"
+  "Vx,Hx,Wx 2fV|vpdpbssd:50 vpdpbssds:51\n"
+  "Vx,Hx,Wx 2rV|vpdpbsud:50 vpdpbsuds:51\n"
+  "Vx,Hx,Wx 2V|vpdpbuud:50 vpdpbuuds:51\n"
+  "Vx,Hx,Wx 2pWV|vpmadd52luq:B4 vpmadd52huq:B5\n"
+  "Vx,Hx,Wx 2pV|vpdpwusd:D2 vpdpwusds:D3\n"
+  "Vx,Hx,Wx 2rV|vpdpwsud:D2 vpdpwsuds:D3 vsm4key4:DA\n"
+  "Vx,Hx,Wx 2V|vpdpwuud:D2 vpdpwuuds:D3\n"
+  "Vx,Hx,Wx 2fV|vsm4rnds4:DA\n"
+  "Vo,Ho,Wo 2V|vsm3msg1:DA\n"
+  "Vo,Ho,Wo 2pV|vsm3msg2:DA\n"
+  "Vo,Ho,Wo,Ib 3pV|vsm3rnds2:DE\n"
+  "Vh,Uo 2fV|vsha512msg1:CC\n"
+  "Vh,Uh 2fV|vsha512msg2:CD\n"
+  "Vh,Hh,Uo 2fV|vsha512rnds2:CB\n"
+  "Vx,Mw 2rV|vbcstnebf162ps:B1\n"
+  "Vx,Mw 2pV|vbcstnesh2ps:B1\n"
+  "Vx,Mx 2rV|vcvtneebf162ps:B0\n"
+  "Vx,Mx 2pV|vcvtneeph2ps:B0\n"
+  "Vx,Mx 2fV|vcvtneobf162ps:B0\n"
+  "Vx,Mx 2V|vcvtneoph2ps:B0\n";
 
 enum {
   F_P = 1, F_R = 2, F_F = 4, F_W = 8, F_SUFFIX = 16, F_64 = 32, F_FLT = 64, F_INT = 128, F_SWAP = 256,
   F_VEX = 512, F_L = 1024, F_AVX = 2048, F_NDS = 4096, F_YMM = 8192, F_MMX = 16384,
+  F_EVEX = 1 << 15, F_ZMASK = 1 << 16, F_MASK = 1 << 17, F_BCST = 1 << 18, F_BCST2 = 1 << 19, F_ROUND = 1 << 20,
+  F_SAE = 1 << 21, F_NOXMM = 1 << 22,
 };
-static const char flag_chars[] = "prfWs6XiSVlAaym";
+static const struct { char c; uint32_t flag; } flag_chars[] = {
+  {'p', F_P}, {'r', F_R}, {'f', F_F}, {'W', F_W}, {'s', F_SUFFIX}, {'6', F_64}, {'X', F_FLT}, {'i', F_INT}, {'S', F_SWAP},
+  {'V', F_VEX}, {'l', F_L}, {'A', F_AVX}, {'a', F_NDS}, {'y', F_YMM}, {'m', F_MMX},
+  // evex_forms: from here first
+  {'k', F_ZMASK}, {'m', F_MASK}, {'b', F_BCST}, {'w', F_BCST2}, {'R', F_ROUND}, {'Q', F_SAE}, {'G', F_NOXMM},
+};
+enum { EVEX_FLAGS = 15, NFLAGS = sizeof(flag_chars) / sizeof(*flag_chars) };
+
+static uint32_t flag_of(char c, bool evex) {
+  for (int i = evex ? EVEX_FLAGS : 0; i < NFLAGS; i++)
+    if (flag_chars[i].c == c)
+      return flag_chars[i].flag;
+  for (int i = 0; i < EVEX_FLAGS; i++)
+    if (flag_chars[i].c == c)
+      return flag_chars[i].flag;
+  return 0;
+}
 
 #define MAX_OPS 5
 
 typedef struct {
   uint8_t nops, map;
-  uint16_t flags;
+  uint32_t flags;
   char kind[MAX_OPS], size[MAX_OPS];
 } Group;
 
@@ -479,12 +894,14 @@ static void add_entry(Entry e) {
 
 static int hex_digit(int c) { return c <= '9' ? c - '0' : c - 'A' + 10; }
 
-static void read_table(void) {
-  int ngroups = 0, n = 0;
-  for (const char *p = x86_forms; *p; p++)
+static void read_table(const char *table, bool evex) {
+  static int ngroups;
+  int n = ngroups;
+  for (const char *p = table; *p; p++)
     n += *p == '\n';
-  groups = xcalloc(n, sizeof(Group));
-  for (const char *p = x86_forms; *p; p++) {
+  groups = realloc(groups, n * sizeof(Group));
+  memset(groups + ngroups, 0, (n - ngroups) * sizeof(Group));
+  for (const char *p = table; *p; p++) {
     Group *g = &groups[ngroups];
     for (; *p != ' '; p += *p == ',') {
       g->kind[g->nops] = *p++;
@@ -493,11 +910,13 @@ static void read_table(void) {
       g->nops++;
     }
     for (p++; *p != '|'; p++) {
-      if (*p <= '3')
+      if (*p <= (evex ? '9' : '3'))
         g->map = *p - '0';
       else
-        g->flags |= 1 << (strchr(flag_chars, *p) - flag_chars);
+        g->flags |= flag_of(*p, evex);
     }
+    if (evex && !(g->flags & F_VEX))
+      g->flags |= F_EVEX;
     while (*p != '\n') {
       Entry e = {.name = ++p, .digit = -1, .group = ngroups};
       const char *wild = NULL;
@@ -562,6 +981,9 @@ typedef struct {
   bool has_disp;
   AsmExpr e;
   int msize;             // bytes in memory if given, else 0
+  int mask;              // AVX-512: {%k1}, 0: none
+  bool zero;             // {z}
+  int bcst;              // {1toN}: N; -1: an element of msize bytes, as many as fit
 } Operand;
 
 static bool intel;       // .intel_syntax
@@ -676,6 +1098,34 @@ static int parse_scale(Asm *as, char **p) {
   if (!asm_is_const(&e, &v) || (v != 1 && v != 2 && v != 4 && v != 8))
     asm_error(as, "the scale must be 1, 2, 4 or 8");
   return v;
+}
+
+// What AVX-512 adds in { } after an operand, or as one (a rounding mode).
+static void decoration(Asm *as, char **p, Operand *o, int *round) {
+  static const char rounds[][8] = {"rn-sae", "rd-sae", "ru-sae", "rz-sae", "sae"};
+  char *end = strchr(*p, '}');
+  if (!end)
+    asm_error(as, "expected '}'");
+  char *w = xstrndup(*p, end - *p);
+  *p = end + 1;
+  for (int i = 0; i < 5; i++)
+    if (!strcasecmp(w, rounds[i])) {
+      *round = i + 1;
+      return;
+    }
+  char *text = w;
+  Reg k;
+  if (o && !strcasecmp(w, "z")) {
+    o->zero = true;
+  } else if (o && !strncasecmp(w, "1to", 3) && isdigit((unsigned char)w[3])) {
+    o->bcst = atoi(w + 3);
+  } else if (o && parse_reg(as, &text, &k, NULL) && k.cls == RC_K && !*blanks(text)) {
+    if (!k.num)
+      asm_error(as, "%%k0 cannot be a write mask");
+    o->mask = k.num;
+  } else {
+    asm_error(as, "unexpected {%s}", w);
+  }
 }
 
 static Operand att_operand(Asm *as, char **p) {
@@ -809,6 +1259,11 @@ static Operand intel_operand(Asm *as, char **p) {
     {"xmmword", 16}, {"ymmword", 32}, {"zmmword", 64},
   };
   Operand o = {.kind = O_MEM, .seg = -1, .scale = 1};
+  for (size_t i = 1; i < 5; i++) {
+    char *q = *p;
+    if (eat_word(&q, (char *)sizes[i].name) && eat_word(&q, "bcst"))
+      o.bcst = -1, o.msize = sizes[i].size, *p = q;
+  }
   for (size_t i = 0; i < sizeof(sizes) / sizeof(*sizes); i++) {
     char *q = *p;
     if (eat_word(&q, (char *)sizes[i].name) && (eat_word(&q, "ptr") || *blanks(q) == '[')) {
@@ -849,8 +1304,11 @@ static Operand intel_operand(Asm *as, char **p) {
 // Matching and encoding
 //
 
+enum { ROUND_SAE = 5 };
+
 typedef struct {
   uint8_t seg, addr, data, rep, lock, rex, vex;   // prefixes that were written
+  uint8_t round;         // {rn-sae} ...: number + 1; ROUND_SAE: {sae}
 } Prefixes;
 
 typedef struct {
@@ -870,11 +1328,12 @@ typedef struct {
 } Insn;
 
 typedef struct {
-  char kind[MAX_OPS + 1], size[MAX_OPS + 1];
+  char kind[MAX_OPS + 2], size[MAX_OPS + 2];
   int n;
   bool vex, mmx;
   int osz;               // operand size, 0: not known
   int vsz;               // size of x
+  int bcst;              // size of a {1toN} element
 } Form;
 
 static int fixed_size(char c) {
@@ -883,6 +1342,7 @@ static int fixed_size(char c) {
   case 'w': return 2;
   case 'd': return 4;
   case 'q': return 8;
+  case 'f': return 6;
   case 't': return 10;
   case 'o': return 16;
   case 'h': return 32;
@@ -926,6 +1386,7 @@ static bool match_size(Form *f, char c, int size, bool def64) {
 
 static int vector_size(Form *f, char c) {
   switch (c) {
+  case 'Z': return 64;
   case 'x': return f->vsz;
   case 'h': return 32;
   case 'H': return f->vsz == 64 ? 32 : 16;
@@ -933,14 +1394,21 @@ static int vector_size(Form *f, char c) {
   return 16;
 }
 
+static int memory_size(Form *f, char c) {
+  return c == 'x' ? f->vsz : c == 'H' ? f->vsz / 2 : c == 'Q' ? f->vsz / 4 : c == 'E' ? f->vsz / 8
+         : c == 'Z' ? 64 : fixed_size(c);
+}
+
 static bool match_vector(Form *f, char c, Operand *o) {
   int size = vector_size(f, c);
   if (o->kind == O_REG)
-    return o->reg.cls >= RC_X && o->reg.cls <= RC_Z && reg_size(o->reg) == size && o->reg.num < 16;
-  if (o->kind != O_MEM || !o->msize || c == 'n')
+    return o->reg.cls >= RC_X && o->reg.cls <= RC_Z && reg_size(o->reg) == size;
+  if (o->kind != O_MEM || c == 'n')
     return o->kind == O_MEM;
-  int m = c == 'x' ? f->vsz : c == 'H' ? f->vsz / 2 : c == 'Q' ? f->vsz / 4 : c == 'E' ? f->vsz / 8 : fixed_size(c);
-  return o->msize == m;
+  int m = memory_size(f, c);
+  if (o->bcst)
+    return (!o->msize || o->msize == f->bcst) && (o->bcst < 0 || o->bcst * f->bcst == m);
+  return !o->msize || o->msize == m;
 }
 
 // A plain address: a jump target, or a place given by its number.
@@ -953,7 +1421,7 @@ static bool is_string_mem(Operand *o, int base) {
          o->base.num == base;
 }
 
-static bool match_operand(Form *f, int i, Operand *o, int flags) {
+static bool match_operand(Form *f, int i, Operand *o, uint32_t flags) {
   char c = f->size[i];
   bool def64 = flags & F_64;
   bool reg = o->kind == O_REG, mem = o->kind == O_MEM;
@@ -963,7 +1431,7 @@ static bool match_operand(Form *f, int i, Operand *o, int flags) {
   case 'M':
     if (!mem)
       return false;
-    if (c == 'x' || c == 'h' || c == 'o')
+    if (c == 'x' || c == 'h' || c == 'o' || c == 'Z')
       return match_vector(f, c, o);
     return match_size(f, c, o->msize, def64);
   case 'E':
@@ -997,13 +1465,13 @@ static bool match_operand(Form *f, int i, Operand *o, int flags) {
   case 'F': return reg && o->reg.cls == RC_ST;
   case 'f': return reg && o->reg.cls == RC_ST && o->reg.num == 0;
   case 'P': case 'N': return reg && o->reg.cls == RC_MM;
-  case 'Q': return (reg && o->reg.cls == RC_MM) || (mem && (!o->msize || o->msize == 8));
+  case 'Q': return (reg && o->reg.cls == RC_MM) || (mem && (!o->msize || o->msize == 8 || o->msize == 4));
   case '0': return reg && o->reg.cls == RC_X && o->reg.num == 0;
+  case 'k': case 'h': case 'r': return reg && o->reg.cls == RC_K;
   case 'V': case 'H': case 'U': case 'L': return reg && match_vector(f, c, o);
   case 'W': return match_vector(f, c, o);
   case 'T':
-    return mem && o->index.cls >= RC_X && o->index.cls <= RC_Z && reg_size(o->index) == vector_size(f, c) &&
-           o->index.num < 16;
+    return mem && o->index.cls >= RC_X && o->index.cls <= RC_Z && reg_size(o->index) == vector_size(f, c);
   }
   return false;
 }
@@ -1060,8 +1528,38 @@ static int imm_size(Form *f, char c) {
   return fixed_size(c) ? fixed_size(c) : MIN(f->osz, 4);
 }
 
+// What only EVEX can encode, and what an EVEX form allows of it.
+static bool match_evex(Form *f, uint32_t flags, Operand *ops, int nops, int round) {
+  bool regs = true, wide = false, scalar = true;
+  for (int i = 0; i < nops; i++) {
+    Operand *o = &ops[i];
+    if (!(flags & F_EVEX) && (o->mask || o->bcst || o->reg.num > 15 || o->index.num > 15))
+      return false;
+    if (o->mask && (i || !(flags & (F_ZMASK | F_MASK))))
+      return false;
+    if (o->zero && (!(flags & F_ZMASK) || o->kind == O_MEM))
+      return false;
+    if (o->bcst && !(flags & (F_BCST | F_BCST2)))
+      return false;
+    regs &= o->kind != O_MEM;
+    wide |= o->kind == O_REG && o->reg.cls == RC_Z;
+    scalar &= o->kind != O_REG || o->reg.cls != RC_Y;
+    if (f->kind[i] == 'T' && flags & F_EVEX && !ops[0].mask)
+      return false;
+  }
+  if (flags & F_NOXMM && f->vsz == 16)
+    return false;
+  if (!round)
+    return true;
+  // Of the packed instructions only those for zmm can do this.
+  for (int i = 0; i < f->n; i++)
+    if (strchr("xHQE", f->size[i]) && f->size[i] && !wide)
+      scalar = false;
+  return regs && (wide || scalar) && flags & (round == ROUND_SAE ? F_SAE : F_ROUND);
+}
+
 // Fits the operands to a form. The flags are the group's.
-static bool match_form(Form *f, int flags, Operand *ops, int suffix) {
+static bool match_form(Form *f, uint32_t flags, Operand *ops, int nops, int suffix, int round) {
   bool var = false, sized = suffix == 0;
   for (int i = 0; i < f->n; i++)
     if (is_var_size(f->size[i]) && !(f->kind[i] == 'I' && f->size[i] == 's' && !(flags & F_64)))
@@ -1083,9 +1581,21 @@ static bool match_form(Form *f, int flags, Operand *ops, int suffix) {
     else if (r.cls >= RC_X && r.cls <= RC_Z && !f->vsz)
       f->vsz = reg_size(r);
   }
+  for (int i = 0; i < f->n && i < nops && !f->vsz; i++) {   // no register gives the size
+    Operand *o = &ops[i];
+    if (f->kind[i] != 'W' || !f->size[i] || !strchr("xHQE", f->size[i]))
+      continue;
+    int part = f->size[i] == 'x' ? 1 : f->size[i] == 'H' ? 2 : f->size[i] == 'Q' ? 4 : 8;
+    if (o->kind == O_MEM && (o->bcst > 0 || (o->msize && !o->bcst)))
+      f->vsz = (o->bcst ? o->bcst * f->bcst : o->msize) * part;
+  }
+  for (int i = 0; i < nops && !f->vsz; i++)
+    f->vsz = ops[i].bcst < 0 ? 32 : 0;   // as gas
   if (!f->vsz)
     f->vsz = 16;
-  if (f->vsz == 64 || (f->vsz == 32 && !(f->vex && flags & (F_YMM | F_VEX))))
+  if ((f->vsz == 64 && !(flags & F_EVEX)) || (f->vsz == 32 && !(f->vex && flags & (F_YMM | F_VEX | F_EVEX))))
+    return false;
+  if (!match_evex(f, flags, ops, nops, round))
     return false;
   for (int i = 0, k = 0; i < f->n; i++) {
     if (f->kind[i] == '*') {
@@ -1166,6 +1676,7 @@ typedef struct {
   int is4;               // register in the immediate, or -1
   int add;               // to the last byte of the opcode
   Operand *rm;           // ModRM.rm, or NULL
+  int scale;             // of an 8-bit displacement
 } Fields;
 
 static void check_byte_reg(Fields *x, Reg r) {
@@ -1210,21 +1721,23 @@ static void put_modrm(Asm *as, Insn *in, Fields *x, int gotpcrelx) {
   if (known && (v != (int32_t)v))
     asm_error(as, "the displacement does not fit in 32 bits");
   bool sib = o->sib || o->index.cls || !o->base.cls || (o->base.num & 7) == 4;
-  int mod = !o->base.cls ? 0 : !known ? 2 : v != (int8_t)v ? 2 : v || (o->base.num & 7) == 5 ? 1 : 0;
+  int64_t small = v / x->scale;
+  int mod = !o->base.cls ? 0 : !known || small * x->scale != v || small != (int8_t)small ? 2
+            : v || (o->base.num & 7) == 5 ? 1 : 0;
   put(in, mod << 6 | reg | (sib ? 4 : o->base.num & 7));
   if (sib) {
     int scale = o->scale == 8 ? 3 : o->scale >> 1;
     put(in, scale << 6 | (o->index.cls ? o->index.num & 7 : 4) << 3 | (o->base.cls ? o->base.num & 7 : 5));
   }
   if (mod == 1)
-    put(in, (uint8_t)v);
+    put(in, (uint8_t)small);
   else if (mod == 2 || !o->base.cls)
     put_value(in, known ? (AsmExpr){.add = v} : e, 4, reloc, false);
 }
 
-static void encode(Asm *as, Insn *in, Form *f, int flags, int map, Entry *en, Operand *ops, Prefixes *pre) {
+static void encode(Asm *as, Insn *in, Form *f, uint32_t flags, int map, Entry *en, Operand *ops, Prefixes *pre) {
   *in = (Insn){0};
-  Fields x = {.is4 = -1};
+  Fields x = {.is4 = -1, .scale = 1};
   uint32_t op = en->op;
   int seg = pre->seg;
   bool addr32 = pre->addr, wide = false, small16 = false;
@@ -1259,7 +1772,7 @@ static void encode(Asm *as, Insn *in, Form *f, int flags, int map, Entry *en, Op
       if (o->seg >= 0 && !(kind == 'Y') &&
           o->seg != (o->base.cls && o->base.cls != RC_RIP && (o->base.num == 4 || o->base.num == 5) ? 2 : 3))
         seg = segs[o->seg];
-      addr32 |= o->base.cls == RC_32 || o->index.cls == RC_32;
+      addr32 |= o->base.cls == RC_32 || o->index.cls == RC_32 || (o->base.cls == RC_RIP && o->base.num);
       if (o->base.cls && !is_gpr(o->base) && o->base.cls != RC_RIP)
         asm_error(as, "invalid base register");
       if (kind != 'D' && ((o->base.cls && o->base.cls < RC_32) || (o->index.cls && o->index.cls < RC_32)))
@@ -1273,21 +1786,24 @@ static void encode(Asm *as, Insn *in, Form *f, int flags, int map, Entry *en, Op
         asm_error(as, "an address relative to %%rip has no index");
     }
     switch (kind) {
-    case 'G': case 'V': case 'P': case 'S': case 'c': case 'd':
+    case 'G': case 'V': case 'P': case 'S': case 'c': case 'd': case 'k':
       x.reg = n;
       break;
     case 'g':
       x.reg = n;
       x.rm = o;
       break;
-    case 'B': case 'H':
+    case 'B': case 'H': case 'h':
       x.vvvv = n;
       break;
     case 'L':
       x.is4 = n;
       break;
-    case 'E': case 'R': case 'M': case 'W': case 'U': case 'Q': case 'N': case 'i': case 'T':
+    case 'E': case 'R': case 'M': case 'W': case 'U': case 'Q': case 'N': case 'i': case 'T': case 'r':
       x.rm = o;
+      if (flags & F_EVEX && o->kind == O_MEM)
+        x.scale = o->bcst ? f->bcst : kind == 'T' ? (flags & F_W ? 8 : 4) : memory_size(f, c) ? memory_size(f, c)
+                  : f->osz ? f->osz : 1;
       break;
     case 'O': case 'F':
       x.add += n & 7;
@@ -1303,14 +1819,14 @@ static void encode(Asm *as, Insn *in, Form *f, int flags, int map, Entry *en, Op
       break;
     }
   }
-  if (x.reg >= 8)
+  if (x.reg & 8)
     x.rex |= 4;
-  if (x.rm && x.rm->kind == O_REG && x.rm->reg.num >= 8)
+  if (x.rm && x.rm->kind == O_REG && x.rm->reg.num & 8)
     x.rex |= 1;
   if (x.rm && x.rm->kind == O_MEM) {
     if (x.rm->base.num >= 8)
       x.rex |= 1;
-    if (x.rm->index.num >= 8)
+    if (x.rm->index.num & 8)
       x.rex |= 2;
   }
   if (flags & F_W || (wide && !(flags & F_64)))
@@ -1349,7 +1865,21 @@ static void encode(Asm *as, Insn *in, Form *f, int flags, int map, Entry *en, Op
       l = true;
     int pp = flags & F_P ? 1 : flags & F_R ? 2 : flags & F_F ? 3 : 0;
     int tail = (~x.vvvv & 15) << 3 | l << 2 | pp;
-    if (map == 1 && !(x.rex & 11) && pre->vex != 3) {
+    if (flags & F_EVEX) {
+      Operand *o = x.rm;
+      int length = l;
+      for (int i = 0; i < f->n; i++)
+        if (f->size[i] == 'Z' || f->vsz == 64)
+          length = 2;
+      if (pre->round)
+        length = pre->round == ROUND_SAE ? 0 : pre->round - 1;
+      int high = (o->kind == O_REG ? o->reg.num : 0) >> 4;
+      int v = x.vvvv | (o->kind == O_MEM && o->index.cls >= RC_X ? o->index.num & 16 : 0);
+      put(in, 0x62);
+      put(in, ((~x.rex & 7) << 5 ^ high << 6) | (~x.reg & 16) | map);
+      put(in, (x.rex & 8 ? 0x80 : 0) | (~v & 15) << 3 | 4 | pp);
+      put(in, ops[0].zero << 7 | length << 5 | (pre->round || o->bcst) << 4 | (~v & 16) >> 1 | ops[0].mask);
+    } else if (map == 1 && !(x.rex & 11) && pre->vex != 3) {
       put(in, 0xc5);
       put(in, (x.rex & 4 ? 0 : 0x80) | tail);
     } else {
@@ -1438,7 +1968,7 @@ static void emit(Asm *as, Insn *in) {
 // The operands for an entry of the table, as VEX or not; false if they do not fit.
 static bool try_entry(Asm *as, Insn *in, Entry *en, bool vex, Operand *ops, int nops, int suffix, Prefixes *pre) {
   Group *g = &groups[en->group];
-  int flags = g->flags;
+  uint32_t flags = g->flags;
   int size = 0;
   if (suffix) {
     char c = suffix;
@@ -1452,7 +1982,8 @@ static bool try_entry(Asm *as, Insn *in, Entry *en, bool vex, Operand *ops, int 
       return false;
   }
   for (int mmx = 0; mmx <= (flags & F_MMX && !vex); mmx++) {
-    Form f = {.n = 0, .vex = vex || flags & F_VEX, .mmx = mmx};
+    Form f = {.n = 0, .vex = vex || flags & (F_VEX | F_EVEX), .mmx = mmx,
+              .bcst = flags & F_BCST2 ? 2 : flags & F_W ? 8 : 4};
     for (int i = 0; i < g->nops; i++) {
       char kind = g->kind[i], c = g->size[i];
       if (mmx && strchr("VWU", kind))
@@ -1469,12 +2000,12 @@ static bool try_entry(Asm *as, Insn *in, Entry *en, bool vex, Operand *ops, int 
       }
     }
     int want = f.n - (f.n && f.kind[0] == '*');
-    if (want != nops || !match_form(&f, flags, ops, size))
+    if (want != nops || !match_form(&f, flags, ops, nops, size, pre->round))
       continue;
     if (en->op == 0x90 && f.n == 2 && f.osz == 4 && g->map == 0 && ops[0].reg.num == 0 && ops[1].reg.num == 0)
       continue;   // xchg %eax,%eax is no nop: it clears the upper half
     // As gas: a size that nothing gives is 32 bits.
-    if (!size && f.osz == 4 && nops && !(flags & (F_64 | F_VEX | F_AVX | F_NDS)) && en->op != 0x1f) {
+    if (!size && f.osz == 4 && nops && !(flags & (F_64 | F_VEX | F_EVEX | F_AVX | F_NDS)) && en->op != 0x1f) {
       bool given = false, mem = false;
       for (int i = 0; i < f.n && i < nops; i++) {
         given |= (is_var_size(f.size[i]) && ops[i].kind == O_REG) || ops[i].msize;
@@ -1487,9 +2018,14 @@ static bool try_entry(Asm *as, Insn *in, Entry *en, bool vex, Operand *ops, int 
       }
     }
     Entry e = *en;
+    int64_t v;
+    if (e.op == 0xcd && g->map == 0 && asm_is_const(&ops[0].e, &v) && v == 3) {   // int $3
+      e.op = 0xcc;
+      f.n = 0;
+    }
     if (flags & F_SWAP && !intel)
       e.op ^= 8;
-    if (!vex && !(flags & F_VEX) && pre->vex)
+    if (pre->vex && (pre->vex == 4 ? !(flags & F_EVEX) : !vex && !(flags & F_VEX)))
       return false;
     encode(as, in, &f, flags, g->map, &e, ops, pre);
     return true;
@@ -1509,12 +2045,22 @@ static char *split_name(char *name, int *imm) {
   bool v = *name == 'v';
   char *s = name + v;
   size_t n = strlen(s);
-  if (startswith(s, "cmp") && n > 5 && (s[n - 2] == 'p' || s[n - 2] == 's') && (s[n - 1] == 's' || s[n - 1] == 'd')) {
+  if (startswith(s, "cmp") && n > 5 && (s[n - 2] == 'p' || s[n - 2] == 's') && (s[n - 1] == 's' || s[n - 1] == 'd' || (v && s[n - 1] == 'h'))) {
     for (int i = 0; i < (v ? 48 : 8); i++)
       if (strlen(fp_preds[i]) == n - 5 && !strncmp(s + 3, fp_preds[i], n - 5)) {
         *imm = i % 32;
         return format("%scmp%s", v ? "v" : "", s + n - 2);
       }
+  }
+  if (v && startswith(s, "pcmp")) {   // vpcmpltud
+    static const char preds[][4] = {"eq", "lt", "le", "", "neq", "nlt", "nle"};
+    for (int i = 0; i < 7; i++) {
+      int k = strlen(preds[i]);
+      if (k && !strncmp(s + 4, preds[i], k) && s[4 + k]) {
+        *imm = i;
+        return format("vpcmp%s", s + 4 + k);
+      }
+    }
   }
   if (startswith(s, "pclmul") && n == 12 && !strcmp(s + 10, "dq") && s[7] == 'q' && s[9] == 'q') {
     *imm = (s[6] == 'h') | (s[8] == 'h') << 4;
@@ -1608,7 +2154,7 @@ static void put_prefixes(Asm *as, Prefixes *p) {
 
 static void insn(Asm *as, char *name, char *p) {
   if (!groups)
-    read_table();
+    read_table(x86_forms, false), read_table(evex_forms, true);
   Prefixes pre = {0};
   for (;;) {
     if (*name && !prefix(as, name, &pre))
@@ -1625,6 +2171,8 @@ static void insn(Asm *as, char *name, char *p) {
       char *w = xstrndup(p + 1, end - p - 1);
       if (!strcmp(w, "vex") || !strcmp(w, "vex2") || !strcmp(w, "vex3"))
         pre.vex = w[3] == '3' ? 3 : 2;
+      else if (!strcmp(w, "evex"))
+        pre.vex = 4;
       else if (strcmp(w, "nooptimize") && strcmp(w, "load"))
         asm_error(as, "the encoding {%s} is not supported", w);
       p = end + 1;
@@ -1652,9 +2200,18 @@ static void insn(Asm *as, char *name, char *p) {
   }
   if (*blanks(p)) {
     do {
-      if (nops == MAX_OPS)
-        asm_error(as, "too many operands for '%s'", name);
-      ops[nops++] = intel ? intel_operand(as, &p) : att_operand(as, &p);
+      int round = 0;
+      if (!asm_eat(&p, "{")) {
+        if (nops == MAX_OPS)
+          asm_error(as, "too many operands for '%s'", name);
+        ops[nops++] = intel ? intel_operand(as, &p) : att_operand(as, &p);
+        while (asm_eat(&p, "{"))
+          decoration(as, &p, &ops[nops - 1], &round);
+      } else {
+        decoration(as, &p, NULL, &round);
+      }
+      if (round)
+        pre.round = round;
     } while (asm_eat(&p, ","));
     if (*blanks(p))
       asm_error(as, "unexpected '%s' after the operands", blanks(p));
@@ -1686,7 +2243,106 @@ static void insn(Asm *as, char *name, char *p) {
 // Directives, relocations, padding
 //
 
+// Unwind tables of Windows: .seh_proc ... .seh_endproc. They are written at the
+// end, when the offsets are known.
+typedef struct SehProc {
+  struct SehProc *next;
+  ObjSection *sec;
+  AsmSym *start, *end;
+  AsmSym *after[40];     // the instruction of each operation
+  WinUnwind u;
+} SehProc;
+static SehProc *seh_procs, *seh_cur, **seh_end = &seh_procs;
+
+static int seh_reg(Asm *as, char **p, RegClass cls) {
+  Reg r;
+  if (!parse_reg(as, p, &r, NULL) || r.cls != cls)
+    asm_error(as, "expected a register of %d bits", cls == RC_X ? 128 : 64);
+  return r.num;
+}
+
+static int64_t seh_number(Asm *as, char **p, int64_t max, int unit) {
+  int64_t v;
+  AsmExpr e = asm_expr(as, p);
+  if (!asm_is_const(&e, &v) || v < 0 || v > max || v % unit)
+    asm_error(as, "expected a multiple of %d up to %lld", unit, (long long)max);
+  return v;
+}
+
+static AsmSym *label_here(Asm *as) {
+  AsmSym *s = asm_temp(as);
+  asm_define(as, s);
+  return s;
+}
+
+static bool seh(Asm *as, char *name, char *p) {
+  char *what = name + 5;
+  if (!strcmp(what, "proc")) {
+    if (seh_cur)
+      asm_error(as, "the .seh_proc before this has no .seh_endproc");
+    seh_cur = *seh_end = xcalloc(1, sizeof(SehProc));
+    seh_end = &seh_cur->next;
+    seh_cur->sec = asm_section(as);
+    seh_cur->start = label_here(as);
+    return true;
+  }
+  if (!seh_cur || seh_cur->sec != asm_section(as))
+    asm_error(as, "%s without .seh_proc in this section", name);
+  WinUnwind *u = &seh_cur->u;
+  if (!strcmp(what, "endproc")) {
+    seh_cur->end = label_here(as);
+    seh_cur = NULL;
+    return true;
+  }
+  if (!strcmp(what, "endprologue"))
+    return true;
+  if (u->nops == 40)
+    asm_error(as, "too many unwind operations in this function");
+  AsmSym **after = &seh_cur->after[u->nops];
+  int reg = 0;
+  if (!strcmp(what, "pushreg")) {
+    win_unwind_op(u, WU_PUSH, 0, seh_reg(as, &p, RC_64), 0);
+  } else if (!strcmp(what, "stackalloc")) {
+    int64_t n = seh_number(as, &p, 0xfffffff8, 8);
+    if (n)
+      win_unwind_op(u, WU_ALLOC, 0, 0, n);
+  } else if (!strcmp(what, "setframe") || !strcmp(what, "savereg") || !strcmp(what, "savexmm")) {
+    bool frame = what[2] == 't', xmm = what[4] == 'x';
+    reg = seh_reg(as, &p, xmm ? RC_X : RC_64);
+    if (!asm_eat(&p, ","))
+      asm_error(as, "expected ','");
+    int64_t v = seh_number(as, &p, frame ? 240 : 0xfffffff0, frame || xmm ? 16 : 8);
+    win_unwind_op(u, frame ? WU_SET_FPREG : xmm ? WU_SAVE_XMM : WU_SAVE, 0, reg, v);
+    if (frame)
+      u->frame_reg = reg, u->frame_off = v;
+  } else {
+    asm_error(as, "%s is not supported", name);
+  }
+  if (*blanks(p))
+    asm_error(as, "unexpected '%s'", blanks(p));
+  *after = label_here(as);
+  return true;
+}
+
+static void finish(Asm *as) {
+  if (seh_cur)
+    asm_error(as, "the last .seh_proc has no .seh_endproc");
+  for (SehProc *f = seh_procs; f; f = f->next) {
+    uint64_t start = asm_address(f->start);
+    for (int i = 0; i < f->u.nops; i++) {
+      f->u.ops[i].end = asm_address(f->after[i]) - start;
+      if (f->u.ops[i].end > 255)
+        asm_error(as, "a function with .seh_proc has a prologue of more than 255 bytes");
+    }
+    win_unwind_emit(asm_obj(as), f->sec, start, asm_address(f->end), &f->u);
+  }
+  seh_procs = NULL;
+  seh_end = &seh_procs;
+}
+
 static bool directive(Asm *as, char *name, char *p) {
+  if (startswith(name, ".seh_") && target.os == OS_WINDOWS)
+    return seh(as, name, p);
   if (!strcmp(name, ".intel_syntax") || !strcmp(name, ".att_syntax")) {
     intel = name[1] == 'i';
     noprefix = eat_word(&p, "noprefix");
@@ -1700,9 +2356,8 @@ static bool directive(Asm *as, char *name, char *p) {
     return true;
   if (!strcmp(name, ".code32") || !strcmp(name, ".code16"))
     asm_error(as, "only 64-bit code is supported");
-  if (!strcmp(name, ".secrel32")) {
-    asm_error(as, "relocations relative to a section are not supported");
-  }
+  if (!strcmp(name, ".secrel32"))
+    asm_error(as, "offsets in a section of the program (.secrel32) are not supported");
   if (!strcmp(name, ".rva")) {
     do {
       char *sec = asm_section(as)->name;
@@ -1801,5 +2456,6 @@ const AsmTarget asm_x86_64 = {
   .pcrel = pcrel,
   .data_reloc = data_reloc,
   .fill_nops = fill_nops,
+  .finish = finish,
   .comment = "#",
 };
