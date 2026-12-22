@@ -803,6 +803,251 @@ static void t_xkb(xc *c) {
   CHECK("xkb.err.device", e == XK.error || (!is_bx && e), "error %d, not BadKeyboard", e);
 }
 
+/* ---- RANDR and XINERAMA ---- */
+
+static unsigned char *simple(xc *c, int op, int minor, int n, uint32_t a, uint32_t b) {
+  rq_begin(c, (uint8_t)op, (uint8_t)minor);
+  if (n > 0)
+    rq32(c, a);
+  if (n > 1)
+    rq32(c, b);
+  return xc_reply(c, rq_send(c));
+}
+
+static void t_randr(xc *c) {
+  xext R;
+  if (!xt_ext(c, "RANDR", &R)) {
+    CHECK("randr.present", 0, "no RANDR");
+    return;
+  }
+  unsigned char *r = simple(c, R.op, 0, 2, 1, 3);
+  CHECK("randr.version", r && x32(c, r + 8) == 1 && x32(c, r + 12) >= 3, "bad QueryVersion");
+  free(r);
+  int sw = 0, sh = 0;
+  rq_begin(c, 14, 0);        /* GetGeometry of the root */
+  rq32(c, c->root);
+  r = xc_reply(c, rq_send(c));
+  if (r) {
+    sw = x16(c, r + 16);
+    sh = x16(c, r + 18);
+  }
+  free(r);
+  r = simple(c, R.op, 5, 1, c->root, 0);
+  CHECK("randr.info", (c->msb && !is_bx) || (r && x32(c, r + 8) == c->root && x16(c, r + 20) >= 1 &&
+        x16(c, r + 32) == sw), "bad GetScreenInfo");
+  free(r);
+  r = simple(c, R.op, 6, 1, c->root, 0);
+  CHECK("randr.range", r && x16(c, r + 8) <= sw && x16(c, r + 12) >= sw && x16(c, r + 14) >= sh, "bad GetScreenSizeRange");
+  free(r);
+  uint32_t crtc = 0, out = 0, time = 0;
+  for (int minor = 8; minor <= 25; minor += 17) {
+    r = simple(c, R.op, minor, 1, c->root, 0);
+    CHECK("randr.resources", r != NULL, "no reply to %d", minor);
+    if (!r)
+      return;
+    int nc = x16(c, r + 16), no = x16(c, r + 18), nm = x16(c, r + 20), nb = x16(c, r + 22), sum = 0;
+    unsigned char *m = r + 32 + 4 * (nc + no);
+    for (int i = 0; i < nm; i++)
+      sum += x16(c, m + 32 * i + 26);
+    CHECK("randr.resources.layout", nc >= 1 && no >= 1 && nm >= 1 && sum == nb &&
+          x32(c, r + 4) == (uint32_t)(nc + no + 8 * nm + (nb + 3) / 4), "crtcs %d outputs %d modes %d names %d/%d", nc, no, nm, sum, nb);
+    time = x32(c, r + 12);
+    crtc = x32(c, r + 32);
+    out = x32(c, r + 32 + 4 * nc);
+    free(r);
+  }
+  r = simple(c, R.op, 9, 2, out, time);
+  int nm = 0;
+  if (r) {
+    nm = 36 + 4 * (x16(c, r + 26) + x16(c, r + 28) + x16(c, r + 32));
+    CHECK("randr.output", x32(c, r + 12) == crtc && r[24] == 0 && x16(c, r + 34) > 0 &&
+          32 + 4 * x32(c, r + 4) == (uint32_t)((nm + x16(c, r + 34) + 3) & ~3), "bad GetOutputInfo");
+  } else {
+    CHECK("randr.output", 0, "no reply");
+  }
+  free(r);
+  r = simple(c, R.op, 20, 2, crtc, time);
+  CHECK("randr.crtc", r && x16(c, r + 16) > 0 && x16(c, r + 16) <= sw && x32(c, r + 20) && x32(c, r + 32) == out, "bad GetCrtcInfo");
+  free(r);
+  r = simple(c, R.op, 31, 1, c->root, 0);
+  CHECK("randr.primary", r && (!x32(c, r + 8) || x32(c, r + 8) == out), "bad GetOutputPrimary");
+  free(r);
+  r = simple(c, R.op, 10, 1, out, 0);
+  CHECK("randr.properties", r != NULL, "no ListOutputProperties");
+  free(r);
+  rq_begin(c, R.op, 4);
+  rq32(c, c->root);
+  rq16(c, 7);
+  rq16(c, 0);
+  rq_send(c);
+  CHECK("randr.select", xt_clean(c), "errors");
+  rq_begin(c, R.op, 9);
+  rq32(c, 0x123);
+  rq32(c, 0);
+  printf("REF randr.err.output %d\n", xt_err(c, rq_send(c)) - R.error);
+  rq_begin(c, R.op, 20);
+  rq32(c, 0x123);
+  rq32(c, 0);
+  printf("REF randr.err.crtc %d\n", xt_err(c, rq_send(c)) - R.error);
+  if (is_bx) {               /* the configuration cannot be changed */
+    rq_begin(c, R.op, 7);
+    rq32(c, c->root);
+    rq16(c, 640);
+    rq16(c, 480);
+    rq32(c, 200);
+    rq32(c, 150);
+    CHECK("randr.set", xt_err(c, rq_send(c)) == 10, "SetScreenSize did not fail");
+  }
+}
+
+static void t_xinerama(xc *c) {
+  xext X;
+  if (!xt_ext(c, "XINERAMA", &X)) {
+    CHECK("xinerama.present", 0, "no XINERAMA");
+    return;
+  }
+  unsigned char *r = simple(c, X.op, 0, 1, 0x01010101, 0);
+  CHECK("xinerama.version", r && x16(c, r + 8) == 1, "bad QueryVersion");
+  free(r);
+  r = simple(c, X.op, 4, 0, 0, 0);
+  CHECK("xinerama.active", r && x32(c, r + 8) == 1, "not active");
+  free(r);
+  r = simple(c, X.op, 5, 0, 0, 0);
+  printf("REF xinerama %u screens, first %d %d %d %d\n", r ? x32(c, r + 8) : 0, r ? x16(c, r + 32) : 0, r ? x16(c, r + 34) : 0,
+         r ? x16(c, r + 36) : 0, r ? x16(c, r + 38) : 0);
+  free(r);
+}
+
+/* ---- SYNC ---- */
+
+static xext SY;
+
+static void s64(xc *c, int64_t v) {
+  rq32(c, (uint32_t)((uint64_t)v >> 32));
+  rq32(c, (uint32_t)v);
+}
+static void sync_counter(xc *c, int minor, uint32_t id, int64_t v) {   /* CreateCounter, SetCounter, ChangeCounter */
+  rq_begin(c, SY.op, (uint8_t)minor);
+  rq32(c, id);
+  s64(c, v);
+  rq_send(c);
+}
+static void sync_value(xc *c, const char *what, uint32_t id) {
+  unsigned char *r = simple(c, SY.op, 5, 1, id, 0);
+  printf("REF sync.%s value %d:%u\n", what, r ? (int)x32(c, r + 8) : -1, r ? x32(c, r + 12) : 0);
+  free(r);
+}
+static void sync_alarm(xc *c, uint32_t id, uint32_t ctr, int relative, int64_t v, int test, int64_t delta) {
+  rq_begin(c, SY.op, 8);
+  rq32(c, id);
+  rq32(c, 0x3f);
+  rq32(c, ctr);
+  rq32(c, (uint32_t)relative);
+  s64(c, v);
+  rq32(c, (uint32_t)test);
+  s64(c, delta);
+  rq32(c, 1);
+  rq_send(c);
+}
+/* prints what an alarm reported and how it stands now */
+static void sync_alarm_ref(xc *c, const char *what, uint32_t id) {
+  unsigned char ev[32];
+  xc_sync(c);
+  while (xc_event(c, SY.event + 1, ev, 0))
+    printf("REF sync.%s alarm event: counter %d wanted %d state %d mine %d\n", what, (int)x32(c, ev + 12), (int)x32(c, ev + 20), ev[28],
+           x32(c, ev + 4) == id);
+  unsigned char *r = simple(c, SY.op, 10, 1, id, 0);
+  if (r)
+    printf("REF sync.%s alarm now: wait %d test %u delta %d events %d state %d\n", what, (int)x32(c, r + 20), x32(c, r + 24),
+           (int)x32(c, r + 32), r[36], r[37]);
+  free(r);
+}
+
+static void t_sync(xc *c) {
+  if (!xt_ext(c, "SYNC", &SY)) {
+    CHECK("sync.present", 0, "no SYNC");
+    return;
+  }
+  rq_begin(c, SY.op, 0);
+  rq8(c, 3);
+  rq8(c, 0);
+  rq16(c, 0);
+  unsigned char *r = xc_reply(c, rq_send(c));
+  CHECK("sync.version", r && r[8] == 3, "bad Initialize");
+  free(r);
+  uint32_t k = xc_id(c), a = xc_id(c), b = xc_id(c), d = xc_id(c);
+  sync_counter(c, 2, k, 5);
+  sync_value(c, "create", k);
+  sync_counter(c, 4, k, -7);
+  sync_value(c, "change", k);
+  sync_counter(c, 3, k, ((int64_t)3 << 32) | 9);
+  sync_value(c, "set", k);
+  sync_counter(c, 3, k, 0);
+  /* comparison with a step, relative, transition */
+  sync_alarm(c, a, k, 0, 10, 2, 5);
+  sync_counter(c, 3, k, 9);
+  sync_alarm_ref(c, "below", a);
+  sync_counter(c, 3, k, 17);
+  sync_alarm_ref(c, "passed", a);
+  sync_alarm(c, b, k, 1, 3, 2, 0);
+  sync_counter(c, 4, k, 2);
+  sync_counter(c, 4, k, 1);
+  sync_alarm_ref(c, "relative", b);
+  sync_alarm(c, d, k, 0, 15, 1, 0);
+  sync_counter(c, 3, k, 15);
+  sync_counter(c, 3, k, 30);
+  sync_counter(c, 3, k, 14);
+  sync_alarm_ref(c, "transition", d);
+  /* a true condition: Await returns at once, with its event */
+  rq_begin(c, SY.op, 7);
+  rq32(c, k);
+  rq32(c, 0);
+  s64(c, 14);
+  rq32(c, 2);
+  s64(c, 0);
+  rq_send(c);
+  xc_sync(c);
+  unsigned char ev[32];
+  int got = xc_event(c, SY.event, ev, 0);
+  printf("REF sync.await.true event %d wait %d counter %d count %d destroyed %d\n", got, got ? (int)x32(c, ev + 12) : 0,
+         got ? (int)x32(c, ev + 20) : 0, got ? x16(c, ev + 28) : 0, got ? ev[30] : 0);
+  /* blocked until another client changes the counter */
+  xc *o = calloc(1, sizeof *o);
+  if (o && xc_open(o, c->msb) == 0) {
+    rq_begin(c, SY.op, 7);
+    rq32(c, k);
+    rq32(c, 0);
+    s64(c, 100);
+    rq32(c, 0);              /* PositiveTransition */
+    s64(c, 0);
+    rq_send(c);
+    sync_counter(c, 4, k, 1000);   /* waits behind the Await */
+    sync_counter(o, 3, k, 50);
+    xc_sync(o);
+    sync_value(o, "blocked", k);
+    sync_counter(o, 3, k, 100);
+    xc_sync(o);
+    xc_sync(c);
+    sync_value(o, "released", k);
+    got = xc_event(c, SY.event, ev, 0);
+    printf("REF sync.await.block event %d wait %d counter %d\n", got, got ? (int)x32(c, ev + 12) : 0, got ? (int)x32(c, ev + 20) : 0);
+    xc_close(o);
+  }
+  free(o);
+  CHECK("sync.requests", xt_clean(c), "errors");
+  rq_begin(c, SY.op, 5);
+  rq32(c, 0x77);
+  printf("REF sync.err.counter %d\n", xt_err(c, rq_send(c)) - SY.error);
+  rq_begin(c, SY.op, 10);
+  rq32(c, 0x77);
+  printf("REF sync.err.alarm %d\n", xt_err(c, rq_send(c)) - SY.error);
+  rq_begin(c, SY.op, 6);
+  rq32(c, k);
+  rq_send(c);
+  sync_alarm_ref(c, "destroyed", a);
+  xc_drop_events(c);
+}
+
 /* ---- main ---- */
 
 static const struct {
@@ -814,6 +1059,9 @@ static const struct {
   {"damage", t_damage},
   {"shape", t_shape},
   {"xkb", t_xkb},
+  {"randr", t_randr},
+  {"xinerama", t_xinerama},
+  {"sync", t_sync},
 };
 
 int main(int argc, char **argv) {

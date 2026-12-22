@@ -928,7 +928,7 @@ static int serve_client(bx_client *c, size_t budget) {
       pos += k;
       continue;
     }
-    if (__bx.grab_client && __bx.grab_client != c->index)
+    if (c->waiting || (__bx.grab_client && __bx.grab_client != c->index))
       break;
     if (avail < 4)
       break;

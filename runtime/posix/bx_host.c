@@ -1264,6 +1264,7 @@ LRESULT __bx_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     /* X clients draw in pixels: the window keeps its size */
     break;
   case WM_DISPLAYCHANGE:
+    __bx_randr_changed();
     res = DefWindowProcW(hwnd, msg, wp, lp);
     break;
   default:

@@ -908,6 +908,8 @@ static const char *const layouts[] = {"4" "11111111" "2",                 /* New
                                       "4" "112" "444",                    /* ControlsNotify */
                                       "4" "112" "44"};                    /* IndicatorStateNotify */
 
+static const char *layout_of(const unsigned char *ev) { return ev[1] < 5 ? layouts[ev[1]] : NULL; }
+
 const bx_ext __bx_ext_xkb = {.name = "XKEYBOARD", .major = 136, .first_event = XKB_EVENT, .nevents = 1,
-                             .nsubtypes = 5, .first_error = XKB_ERROR, .dispatch = dispatch, .client_gone = client_gone,
-                             .ev_layout = layouts};
+                             .first_error = XKB_ERROR, .dispatch = dispatch, .client_gone = client_gone,
+                             .layout_of = layout_of};

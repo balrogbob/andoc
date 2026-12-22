@@ -295,6 +295,15 @@ BOOL SystemParametersInfoW(UINT uiAction, UINT uiParam, PVOID pvParam, UINT fWin
 UINT GetDoubleClickTime(void);
 LONG GetMessageTime(void);
 BOOL SetProcessDPIAware(void);
+typedef struct tagMONITORINFOEXW {
+  DWORD cbSize;
+  RECT rcMonitor, rcWork;
+  DWORD dwFlags;
+  WCHAR szDevice[32];
+} MONITORINFOEXW;
+typedef BOOL (*MONITORENUMPROC)(HMONITOR, HDC, RECT *, LPARAM);
+BOOL EnumDisplayMonitors(HDC hdc, const RECT *lprcClip, MONITORENUMPROC lpfnEnum, LPARAM dwData);
+BOOL GetMonitorInfoW(HMONITOR hMonitor, MONITORINFOEXW *lpmi);
 
 /* ---- gdi32 ---- */
 HBITMAP CreateBitmap(int nWidth, int nHeight, UINT nPlanes, UINT nBitCount, const void *lpBits);
@@ -307,6 +316,7 @@ typedef struct _RGNDATA {
   char Buffer[1];
 } RGNDATA;
 HRGN ExtCreateRegion(const void *lpx, DWORD nCount, const RGNDATA *lpData);
+HDC CreateDCW(LPCWSTR pwszDriver, LPCWSTR pwszDevice, LPCWSTR pszPort, const void *pdm);
 HRGN CreateRectRgn(int x1, int y1, int x2, int y2);
 
 /* ---- kernel32 ---- */

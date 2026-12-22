@@ -270,6 +270,7 @@ struct bx_client {
   int gone;
   int nres;                 /* resources owned */
   int xcmisc_next;          /* XC-MISC GetXIDRange cursor */
+  int waiting;              /* blocked by SYNC's Await: its requests wait */
 };
 
 /* the server state */
@@ -456,12 +457,12 @@ typedef struct bx_ext {
   const char *name;
   uint8_t major;                      /* 128-255 */
   uint8_t first_event, nevents;       /* 64-127, 0 = no events */
-  uint8_t nsubtypes;                  /* not 0: one event code, ev_layout goes by the event's second byte */
   uint8_t first_error;                /* 128-255, 0 = no errors */
   bx_handler dispatch;                /* every request; r->data is the minor opcode */
   void (*client_gone)(bx_client *c);  /* before its resources are freed */
   void (*window_gone)(bx_window *w);
   const char *const *ev_layout;       /* per event: field widths, as ev_layout in bx_server.c */
+  const char *(*layout_of)(const unsigned char *ev);   /* instead, if one code has events of several forms */
 } bx_ext;
 /* the common start of the extensions' resources (type >= BX_RES_EXT) */
 typedef struct bx_xres {
@@ -476,6 +477,9 @@ extern const bx_ext __bx_ext_xfixes;   /* bx_xfixes.c */
 extern const bx_ext __bx_ext_damage;   /* bx_damage.c */
 extern const bx_ext __bx_ext_shape;    /* bx_shape.c */
 extern const bx_ext __bx_ext_xkb;      /* bx_xkb.c */
+extern const bx_ext __bx_ext_randr, __bx_ext_xinerama;   /* bx_randr.c */
+extern const bx_ext __bx_ext_sync;     /* bx_sync.c */
+void __bx_randr_changed(void);         /* the monitors may have changed */
 int __bx_QueryExtension(bx_req *r, uint32_t *bad);
 int __bx_ListExtensions(bx_req *r, uint32_t *bad);
 int __bx_Extension(bx_req *r, uint32_t *bad);   /* major opcodes >= 128 */
