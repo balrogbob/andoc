@@ -1793,7 +1793,7 @@ static int64_t eval_rel(Node *node, char ***label) {
       error_tok(node->tok, "initializer element is not a compile-time constant");
     if (label)
       *label = l1 ? l1 : l2;
-    return truncate_int(a + b, ty);
+    return truncate_int((int64_t)((uint64_t)a + (uint64_t)b), ty);
   }
   case ND_SUB: {
     char **l1 = NULL;
@@ -1801,7 +1801,7 @@ static int64_t eval_rel(Node *node, char ***label) {
     int64_t b = eval_rel(node->rhs, NULL);
     if (label)
       *label = l1;
-    return truncate_int(a - b, ty);
+    return truncate_int((int64_t)((uint64_t)a - (uint64_t)b), ty);
   }
   case ND_MUL:
     return truncate_int((int64_t)((uint64_t)eval_rel(node->lhs, NULL) * (uint64_t)eval_rel(node->rhs, NULL)), ty);
