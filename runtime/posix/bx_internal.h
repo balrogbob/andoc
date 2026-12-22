@@ -11,9 +11,14 @@
  *   bx_server.c  the BX thread, clients, connection setup, request dispatch,
  *                replies, errors and events, resource ids
  *   bx_atom.c    atoms, properties, selections, colours and colormaps,
- *                fonts/cursors, extensions and the small requests
+ *                cursors, extensions and the small requests
+ *   bx_font.c    core fonts from the installed Windows fonts, XLFD names
  *   bx_window.c  the window tree, configuration, mapping, exposures, event
  *                selection and propagation, grabs, focus
+ *   bx_clip.c    the clipboard bridge, XDND from Windows; bx_image.c: PNG
+ *   bx_share.c   ANDOC_BX=shared: other processes on this server
+ *   bx_desk.c    fonts' DPI, antialiasing, cursor size as X resources
+ *   bx_wm.c      the window manager: styles, states, hints, client messages
  *   bx_draw.c    GCs, pixmaps, clipping and all drawing, images
  *   bx_host.c    the Win32 side: top-level windows, painting, input,
  *                keyboard mapping, cursors, the clipboard bridge
@@ -89,7 +94,7 @@ enum {
 /* predefined atoms used by the server itself */
 enum {
   BX_ATOM_PRIMARY = 1, BX_ATOM_SECONDARY = 2, BX_ATOM_ATOM = 4, BX_ATOM_CARDINAL = 6,
-  BX_ATOM_INTEGER = 19, BX_ATOM_STRING = 31, BX_ATOM_WINDOW = 33, BX_ATOM_WM_HINTS = 35,
+  BX_ATOM_INTEGER = 19, BX_ATOM_RESOURCE_MANAGER = 23, BX_ATOM_STRING = 31, BX_ATOM_WINDOW = 33, BX_ATOM_WM_HINTS = 35,
   BX_ATOM_WM_CLASS = 67, BX_ATOM_WM_ICON_NAME = 37, BX_ATOM_WM_NAME = 39,
   BX_ATOM_WM_NORMAL_HINTS = 40, BX_ATOM_WM_SIZE_HINTS = 41, BX_ATOM_WM_TRANSIENT_FOR = 68,
   BX_ATOM_LAST_PREDEFINED = 68
@@ -110,6 +115,10 @@ int __bx_chan_take(bx_chan *ch, unsigned char **buf, size_t *len, size_t *cap, i
 int __bx_chan_put(bx_chan *ch, const void *p, size_t n);
 /* The server is done with the connection: the client sees end of file. */
 void __bx_chan_close(bx_chan *ch);
+void __bx_chan_hangup(bx_chan *ch);
+/* bx_share.c */
+int __bx_share_connect(const char *path, int display);
+int __bx_share_join(const char *path);
 /* Bytes queued for the client and not yet read. */
 size_t __bx_chan_backlog(bx_chan *ch);
 /* Waits on the server's wake event, used by the clients' ends. */
@@ -225,7 +234,7 @@ typedef struct bx_gc {
   uint16_t line_width;
   bx_pixmap *tile, *stipple;
   int ts_x, ts_y;
-  uint32_t font;
+  struct bx_font *font;             /* counted; NULL: the default font */
   int clip_x, clip_y;
   bx_pixmap *clip_mask;
   bx_rect *clip_rects;              /* NULL with nclip < 0: no clip rectangles */
@@ -244,8 +253,10 @@ typedef struct bx_colormap {
 
 typedef struct bx_font {
   bx_res r;
-  int refs;
+  int refs;           /* the id (until CloseFont) and every GC using it */
   int is_cursor_font;
+  struct bx_face *face;   /* NULL for the cursor font */
+  char *name;             /* the full XLFD */
 } bx_font;
 
 /* ---- clients (bx_server.c) ---- */
@@ -375,6 +386,7 @@ typedef int (*bx_handler)(bx_req *r, uint32_t *bad);
 
 /* ---- bx_server.c ---- */
 void __bx_start(void);
+void __bx_server_connect(bx_chan *ch);
 uint32_t __bx_time(void);
 /* resource table */
 void *__bx_lookup(uint32_t id, int type);       /* NULL if missing or of another type */
@@ -407,6 +419,8 @@ void __bx_props_free(bx_window *w);
 /* Replaces a property as ChangeProperty Replace from the server itself. */
 int __bx_prop_set(bx_window *w, uint32_t name, uint32_t type, int format, const void *data, uint32_t nitems,
                   int notify);
+void __bx_prop_delete(bx_window *w, uint32_t name);
+void __bx_selection_own(uint32_t atom, uint32_t win);
 void __bx_selection_window_gone(bx_window *w);
 void __bx_selection_client_gone(bx_client *c);
 void __bx_selection_lost(uint32_t atom);   /* the clipboard bridge lost it to Windows */
@@ -423,14 +437,6 @@ int __bx_RotateProperties(bx_req *r, uint32_t *bad);
 int __bx_SetSelectionOwner(bx_req *r, uint32_t *bad);
 int __bx_GetSelectionOwner(bx_req *r, uint32_t *bad);
 int __bx_ConvertSelection(bx_req *r, uint32_t *bad);
-int __bx_OpenFont(bx_req *r, uint32_t *bad);
-int __bx_CloseFont(bx_req *r, uint32_t *bad);
-int __bx_QueryFont(bx_req *r, uint32_t *bad);
-int __bx_QueryTextExtents(bx_req *r, uint32_t *bad);
-int __bx_ListFonts(bx_req *r, uint32_t *bad);
-int __bx_ListFontsWithInfo(bx_req *r, uint32_t *bad);
-int __bx_SetFontPath(bx_req *r, uint32_t *bad);
-int __bx_GetFontPath(bx_req *r, uint32_t *bad);
 int __bx_CreateColormap(bx_req *r, uint32_t *bad);
 int __bx_FreeColormap(bx_req *r, uint32_t *bad);
 int __bx_CopyColormapAndFree(bx_req *r, uint32_t *bad);
@@ -486,6 +492,34 @@ int __bx_Extension(bx_req *r, uint32_t *bad);   /* major opcodes >= 128 */
 const char *__bx_ext_event_layout(const unsigned char *ev);   /* NULL if no extension has this event */
 void __bx_ext_client_gone(bx_client *c);
 void __bx_ext_window_gone(bx_window *w);
+
+/* ---- bx_font.c ---- */
+#define BX_CURSOR_GLYPHS 154
+/* one rasterised character: its ink is rsb-lsb wide and ascent+descent high
+ * (bits: rows of stride bytes, the leftmost pixel in the high bit) */
+typedef struct bx_glyph {
+  int16_t lsb, rsb, width, ascent, descent;
+  uint8_t loaded, exists;
+  int stride;
+  uint8_t *bits;
+} bx_glyph;
+static inline int __bx_glyph_bit(const bx_glyph *g, int x, int y) {
+  return x >= 0 && y >= 0 && x < g->rsb - g->lsb && y < g->ascent + g->descent &&
+         (g->bits[y * g->stride + (x >> 3)] >> (7 - (x & 7)) & 1);
+}
+const bx_glyph *__bx_face_glyph(struct bx_face *f, unsigned code);   /* NULL: no such character */
+const bx_glyph *__bx_font_glyph(bx_font *f, unsigned code);          /* the default character instead */
+void __bx_font_extents(bx_font *f, int *ascent, int *descent);
+bx_font *__bx_font_default(void);
+void __bx_font_unref(bx_font *f);
+int __bx_OpenFont(bx_req *r, uint32_t *bad);
+int __bx_CloseFont(bx_req *r, uint32_t *bad);
+int __bx_QueryFont(bx_req *r, uint32_t *bad);
+int __bx_QueryTextExtents(bx_req *r, uint32_t *bad);
+int __bx_ListFonts(bx_req *r, uint32_t *bad);
+int __bx_ListFontsWithInfo(bx_req *r, uint32_t *bad);
+int __bx_SetFontPath(bx_req *r, uint32_t *bad);
+int __bx_GetFontPath(bx_req *r, uint32_t *bad);
 
 /* ---- regions (bx_window.c): lists of rectangles; canonical form is the
  * y-x banded one (bands top to bottom, rectangles left to right, maximal
@@ -558,6 +592,9 @@ void __bx_input_focus(bx_window *top, int in);
 void __bx_host_moved(bx_window *top, int x, int y, int w, int h);   /* root coordinates of the interior */
 void __bx_host_close(bx_window *top);
 void __bx_mapping_notify(int request, int first, int count);
+void __bx_configure_top(bx_window *top, int x, int y, int w, int h);   /* as if by ConfigureWindow */
+void __bx_input_cancel_grab(void);
+void __bx_input_outside_click(void);
 void __bx_window_client_gone(bx_client *c);
 int __bx_CreateWindow(bx_req *r, uint32_t *bad);
 int __bx_ChangeWindowAttributes(bx_req *r, uint32_t *bad);
@@ -650,6 +687,52 @@ int __bx_GetImage(bx_req *r, uint32_t *bad);
 int __bx_PolyText(bx_req *r, uint32_t *bad);
 int __bx_ImageText(bx_req *r, uint32_t *bad);
 
+/* ---- bx_wm.c: window management ---- */
+
+/* what the window manager knows about a top-level */
+typedef struct bx_wm {
+  uint8_t type;              /* T_ in bx_wm.c, from _NET_WM_WINDOW_TYPE */
+  uint8_t managed;           /* mapped and not override-redirect */
+  uint8_t undecorated, no_resize, no_min, no_max, no_close;
+  uint8_t borderless, was_borderless;   /* the client area is the whole HWND */
+  uint8_t was_argb;
+  uint8_t argb;              /* shown with per-pixel alpha (UpdateLayeredWindow) */
+  uint8_t owned;             /* has an owner window: no taskbar button */
+  uint8_t input, iconic, urgent, noactivate;
+  uint8_t opacity;
+  uint8_t gravity;           /* WM_NORMAL_HINTS win_gravity, 0 = NorthWest */
+  uint8_t placed, no_place, moved_unmapped;
+  uint8_t fs_zoomed, in_moveresize;
+  int applying;
+  uint32_t state, want;      /* _NET_WM_STATE bits; wanted at map time */
+  uint32_t order;            /* of the first map */
+  uint32_t ping_time;        /* _NET_WM_PING sent and not answered */
+  int frame[4];              /* left, right, top, bottom */
+  int base_w, base_h, inc_w, inc_h, asp[4], abase_w, abase_h;
+  int drag_x, drag_y;        /* a sizing drag's start */
+  bx_rect drag_rect;
+  bx_rect restore, fs_rect;  /* before one-way maximizing; before fullscreen (HWND) */
+} bx_wm;
+
+struct bx_host;
+void __bx_wm_init(void);
+void __bx_wm_styles(bx_window *w, DWORD *style, DWORD *ex);
+void __bx_wm_adjust(struct bx_host *h, RECT *r, DWORD style, DWORD ex);
+HWND __bx_wm_owner(bx_window *w);
+void __bx_wm_premap(bx_window *w);
+int __bx_wm_showcmd(bx_window *w);
+void __bx_wm_mapped(bx_window *w);
+void __bx_wm_unmapped(bx_window *w);
+void __bx_wm_remap(bx_window *w);
+void __bx_wm_client_list(void);
+void __bx_wm_sync(struct bx_host *h);
+void __bx_wm_configure(bx_window *w, uint32_t mask, int *x, int *y, int *ww, int *hh);
+void __bx_wm_property(bx_window *w, uint32_t name);
+void __bx_wm_client_message(const unsigned char *ev);
+void __bx_wm_focus(struct bx_host *h, int in);
+void __bx_wm_close(struct bx_host *h);
+int __bx_wm_msg(struct bx_host *h, HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, LRESULT *res);
+
 /* ---- bx_host.c ---- */
 typedef struct bx_host {
   HWND hwnd;
@@ -670,6 +753,12 @@ typedef struct bx_host {
   int updating;          /* BX itself is moving/resizing the HWND */
   int min_w, min_h, max_w, max_h;   /* WM_NORMAL_HINTS, 0 = none */
   int user_pos;          /* USPosition/PPosition given */
+  bx_wm wm;
+  int drops;             /* an OLE drop target */
+  HBITMAP pdib;          /* ARGB windows: the pixels presented (see __bx_host_present) */
+  HDC pdc;
+  uint32_t *ppx;
+  int ppw, pph;
   int wheel, hwheel;     /* wheel deltas not yet turned into buttons */
   struct bx_host *hprev, *hnext;
 } bx_host;
@@ -682,6 +771,9 @@ void __bx_host_resize(bx_window *w);               /* backing store follows w's 
 void __bx_host_configure(bx_window *w);           /* the HWND follows w's position and size */
 void __bx_host_damage(bx_host *h, int x1, int y1, int x2, int y2);
 void __bx_host_flush(void);                       /* InvalidateRect the damaged areas */
+void __bx_host_sync(bx_host *h);                  /* the X window follows the HWND */
+void __bx_host_present(bx_host *h);               /* shows an ARGB window's pixels */
+void __bx_host_set_icon(bx_window *w, const uint32_t *argb, int iw, int ih);
 void __bx_host_title(bx_window *w);
 void __bx_host_hints(bx_window *w);
 void __bx_host_icon(bx_window *w);
@@ -701,11 +793,34 @@ uint32_t __bx_keymap_keysym(int keycode, int col);
 HCURSOR __bx_glyph_cursor(int glyph);
 HCURSOR __bx_pixmap_cursor(bx_pixmap *src, bx_pixmap *mask, uint16_t fg[3], uint16_t bg[3], int hx, int hy);
 /* clipboard bridge */
+void __bx_clip_init(void);
+HWND __bx_clip_hwnd(void);
+void __bx_clip_poll(void);                        /* advances the transfers; once per turn of the loop */
 void __bx_clip_owner_changed(uint32_t selection, bx_client *owner_client, uint32_t owner_win);
+void __bx_clip_owner_gone(uint32_t selection);    /* its window or connection ended */
+int __bx_clip_has_windows(uint32_t selection);
 int __bx_clip_convert(bx_client *requestor, uint32_t selection, uint32_t target, uint32_t property,
-                      uint32_t win, uint32_t time);   /* 1 if served from the Windows clipboard */
-void __bx_clip_selection_notify(const unsigned char *ev);   /* SelectionNotify sent to BX's own window */
-uint32_t __bx_clip_window(void);
+                      uint32_t win, uint32_t time);   /* 1 if it answered */
+void __bx_clip_selection_notify(const unsigned char *ev);   /* events sent to BX's own window */
+void __bx_clip_client_message(const unsigned char *ev);
+void __bx_clip_prop_deleted(bx_window *w, uint32_t name);
+void __bx_clip_prop_set(bx_window *w, uint32_t name);
+void __bx_clip_mapped(bx_window *top);
+void __bx_clip_drop_target(bx_window *top);
+void __bx_clip_drop_revoke(HWND hwnd);
+#define BX_CLIP_WINDOW 0x201u
+uint16_t *__bx_to_utf16(const unsigned char *s, size_t n, int latin1);
+unsigned char *__bx_from_utf16(const uint16_t *w, size_t n, int latin1, size_t *outlen);
+
+/* ---- bx_desk.c: RESOURCE_MANAGER from the Windows settings ---- */
+int __bx_desk_dpi(void);
+void __bx_desk_init(void);
+void __bx_desk_changed(int dpi);   /* dpi 0: as before */
+
+/* ---- bx_image.c: PNG, pixels 0xAARRGGBB ---- */
+uint32_t *__bx_png_decode(const unsigned char *in, size_t n, int *pw, int *ph);
+unsigned char *__bx_png_encode(const uint32_t *argb, int w, int h, int alpha, size_t *len);
+
 uint32_t __bx_host_subpixel(void);                 /* RENDER's subpixel order, 0 unknown */
 
 /* ---- bx_cursor.c ---- */

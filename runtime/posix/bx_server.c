@@ -145,7 +145,8 @@ static void free_res(bx_res *r) {
     break;
   case BX_RES_FONT:
     __bx_remove(r->id);
-    free(r);
+    r->owner = NULL;
+    __bx_font_unref((bx_font *)r);
     break;
   case BX_RES_COLORMAP:
     __bx_remove(r->id);
@@ -913,6 +914,8 @@ static const bx_handler handlers[128] = {
   [127] = req_nop,
 };
 
+static int in_request;   /* a handler is running: its client's buffer is in use */
+
 /* Processes complete requests from c's buffer, up to a budget of bytes.
  * Returns 1 if requests remain. */
 static int serve_client(bx_client *c, size_t budget) {
@@ -980,12 +983,14 @@ static int serve_client(bx_client *c, size_t budget) {
     }
     uint32_t bad = 0;
     int err;
+    in_request = 1;
     if (rq.op >= 128)
       err = __bx_Extension(&rq, &bad);
     else if (handlers[rq.op])
       err = handlers[rq.op](&rq, &bad);
     else
       err = BX_BadRequest;
+    in_request = 0;
     if (err)
       __bx_error(c, err, bad, rq.op, rq.op >= 128 ? rq.data : 0);
     free(tmp);
@@ -1034,7 +1039,12 @@ static int serve_pass(void) {
   return more;
 }
 
-void __bx_serve(void) { serve_pass(); }
+/* Also called from window messages; one that arrives while a request is being
+ * handled (a Win32 call in a handler can dispatch them) must not serve. */
+void __bx_serve(void) {
+  if (!in_request)
+    serve_pass();
+}
 
 /* ---- the thread ---- */
 
@@ -1097,6 +1107,9 @@ static BOOL __stdcall start_cb(PINIT_ONCE o, PVOID p, PVOID *ctx) {
     return TRUE;
   __bx_atoms_init();
   __bx_windows_init();
+  __bx_wm_init();
+  __bx_clip_init();
+  __bx_desk_init();
   __bx.started = 1;
   start_ok = 1;
   atexit(bx_atexit);

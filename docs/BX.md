@@ -24,6 +24,8 @@ Nothing has to be configured:
 - If `DISPLAY` is unset or empty at startup it is set to `:0`.
 - `ANDOC_BX=0` turns BX off: connections go the normal way (and fail with
   `ENOENT` when no emulated socket exists).
+- `ANDOC_BX=shared` puts several processes on one display (see "Shared
+  display").
 
 BX is in `libandoc_posix.a` and is linked only into programs that use
 sockets (`net_sock.c` references it). The driver adds `gdi32` to the import
@@ -37,11 +39,16 @@ imported, so programs without BX do not import `gdi32.dll`.
 | `runtime/posix/bx_internal.h` | shared types: clients, resources, windows, GCs, hosts |
 | `bx_chan.c` | the in-process transport (a px_fdops fd kind) and the connect hook |
 | `bx_server.c` | the BX thread, connection setup, request dispatch, replies, errors, events, resource ids |
-| `bx_atom.c` | atoms, properties, selections, colormaps and colour names, fonts (cursor font), cursors |
+| `bx_atom.c` | atoms, properties, selections, colormaps and colour names, the cursor font, cursors |
 | `bx_ext.c` | the extension registry (name, opcode, event and error numbers, handler, clean-up hooks) and the small extensions: BIG-REQUESTS, XC-MISC, Generic Event |
 | `bx_window.c` | the window tree, mapping and configuration, exposures, input events, grabs, focus |
 | `bx_draw.c` | GCs, pixmaps and all rendering (lines, arcs, polygons, images, CopyArea/CopyPlane) |
-| `bx_host.c` | the Win32 side: host windows, backing stores, the keyboard map, input messages, the clipboard bridge |
+| `bx_host.c` | the Win32 side: host windows, backing stores, the keyboard map, input messages, layered (ARGB) windows |
+| `bx_font.c` | core fonts, rasterised by GDI from the installed Windows fonts |
+| `bx_wm.c` | the window manager: EWMH, ICCCM and Motif hints to and from Win32 |
+| `bx_clip.c`, `bx_image.c` | the clipboard bridge and drops from Windows; the PNG and BMP conversion it needs |
+| `bx_desk.c` | the desktop settings as X resources |
+| `bx_share.c` | `ANDOC_BX=shared`: other processes on this server |
 | `bx_shm.c` | MIT-SHM |
 | `bx_render.c`, `bx_pix.c`, `bx_render.h` | RENDER: pictures, glyph sets and requests; the pixel engine (operators, sampling, gradients, trapezoid coverage) |
 | `bx_cursor.c` | colour and animated cursors, cursor images |
@@ -66,7 +73,7 @@ imported, so programs without BX do not import `gdi32.dll`.
   through the layer's `socketpair` (loopback TCP).
 - **Setup.** Both byte orders (`'l'` and `'B'`); no authorization is
   required (any protocol name is accepted). One screen whose size is the
-  Windows virtual screen, with millimetres from the primary monitor's DPI.
+  Windows virtual screen, with the size in millimetres of the primary monitor.
 - **Visuals.** The root visual is 24-bit TrueColor (masks ff0000, 00ff00,
   0000ff); a 32-bit TrueColor visual for ARGB windows; pixmap depths 1, 24 and
   32. Pixel data in LSBFirst order is exactly Windows' BGRX, so drawing goes
@@ -96,21 +103,35 @@ imported, so programs without BX do not import `gdi32.dll`.
 | Core requests 1-119, 127 | all implemented, with argument checks and errors |
 | Windows | InputOutput/InputOnly, all attributes, gravity, backing-store hints accepted, save-set, reparenting, circulation, QueryTree, TranslateCoordinates |
 | Properties | all requests incl. RotateProperties, delete-on-read, PropertyNotify |
-| Selections | SetSelectionOwner/ConvertSelection/SelectionClear between clients; CLIPBOARD bridged to Windows |
+| Selections | SetSelectionOwner/ConvertSelection/SelectionClear between clients; CLIPBOARD and PRIMARY bridged to Windows |
 | Events | all core events, SendEvent with propagation, event masks per client, do-not-propagate |
 | Input | pointer and keyboard events, active and passive grabs (GrabButton/GrabKey with modifiers and AnyModifier), AllowEvents modes, focus (PointerRoot/None/window, revert-to), QueryPointer, WarpPointer, motion hints |
 | Drawing | all GC functions, plane masks, fill styles (solid, tiled, stippled, opaque stippled), clip masks and rectangles, subwindow mode, graphics exposures; points, lines (thin and wide, all cap/join styles, dashes incl. DoubleDash), segments, rectangles, arcs (thin and wide, chord/pie fills), polygons (both fill rules, Complex/Nonconvex/Convex), CopyArea, CopyPlane |
 | Images | PutImage/GetImage in Bitmap, XYPixmap and ZPixmap, both byte and bit orders, depths 1, 4, 8, 24 and 32 |
-| Colours | TrueColor colormaps: AllocColor, AllocNamedColor, LookupColor (152 X colour names), QueryColors; AllocColorCells/Planes and StoreColors fail with BadAlloc/BadAccess as on a static visual |
-| Fonts | only the `cursor` font (glyph cursors become Windows cursors); OpenFont of any other name fails with BadName, ListFonts returns only `cursor`; PolyText/ImageText draw nothing |
+| Colours | TrueColor colormaps: AllocColor, AllocNamedColor, LookupColor (every name of `rgb.txt`, with the shades 1-4 and gray0-100), QueryColors; AllocColorCells/Planes and StoreColors fail with BadAlloc/BadAccess as on a static visual |
+| Fonts | OpenFont, ListFonts, ListFontsWithInfo, QueryFont, QueryTextExtents, PolyText8/16, ImageText8/16, font paths; XLFD names with wildcards; see "Core fonts" |
 | Cursors | glyph cursors mapped to standard Windows cursors; pixmap cursors (CreateCursor) converted to Windows cursors with mask; ARGB and animated cursors through RENDER |
 | Keyboard | GetKeyboardMapping from the Windows layout, GetModifierMapping; Change/Set requests fail as the Windows layout is authoritative |
 | Extensions | BIG-REQUESTS, XC-MISC, Generic Event, MIT-SHM 1.1, RENDER 0.11, XFIXES 4.0, DAMAGE 1.1, SHAPE 1.1, XKEYBOARD 1.0, RANDR 1.3 (read-only), XINERAMA 1.1, SYNC 3.0; see [Extensions](#extensions) |
 | Other | GrabServer, Bell (MessageBeep), keyboard/pointer control and screen saver values stored, access control and hosts accepted, SetCloseDownMode (retained resources outlive the connection) and KillClient (including AllTemporary) |
 
 The reference for exactness is Xvfb (see "How to test"): event traces,
-colours and 10 of the 12 drawing scenes of `tests/bx/proto.c` give the same
-results; the two others differ in a few pixels (see Gaps).
+colours and all drawing scenes of `tests/bx/proto.c` give the same results.
+In random scenes a few edge pixels of wide lines and arcs can still differ
+(see Gaps).
+
+## Core fonts
+
+- Every glyph is rasterised once by GDI (monochrome) and kept as a bitmap; the
+  metrics a client is told are taken from those bitmaps, so they match what is
+  drawn.
+- `fixed`, `6x13`, `7x13`, `8x13`, `9x15`, `10x20` and the like (also under
+  their `-misc-fixed-...` names) have exactly the cell sizes, ascents and
+  descents of the X fonts, with the shapes of a Windows monospace font.
+- `-adobe-helvetica`, `-times`, `-courier` and the related families are mapped
+  to the Windows counterparts, at the usual sizes and scalable. Every
+  installed TrueType family is there too, under the foundry `windows`.
+- Encodings: `iso8859-1` and `iso10646-1`.
 
 ## Extensions
 
@@ -177,13 +198,34 @@ results; the two others differ in a few pixels (see Gaps).
 BX is its own window manager; windows are not reparented, and clients see
 their top-level windows at their position on the screen.
 
+- BX announces itself with `_NET_SUPPORTING_WM_CHECK` and `_NET_SUPPORTED`,
+  and keeps `_NET_CLIENT_LIST`(`_STACKING`), `_NET_ACTIVE_WINDOW`,
+  `_NET_WORKAREA`, `_NET_FRAME_EXTENTS`, `_NET_WM_ALLOWED_ACTIONS`,
+  `_NET_WM_STATE` and `WM_STATE` current. There is one desktop.
 - Top-level windows get a normal Windows frame (`WS_OVERLAPPEDWINDOW`);
   override-redirect windows (menus, tooltips) are frameless topmost tool
-  windows that do not take focus.
+  windows that do not take focus. `_NET_WM_WINDOW_TYPE` and
+  `_MOTIF_WM_HINTS` change the frame: menus, tooltips and splash screens have
+  none, utility windows are tool windows; a client can ask for no decorations
+  at all, or for no resizing, minimizing or maximizing.
+- `_NET_WM_STATE`, as an initial property or by ClientMessage: maximized
+  (one direction alone fills that direction), fullscreen, hidden,
+  above, below, skip taskbar, modal, demands attention. `WM_CHANGE_STATE`
+  and the `WM_HINTS` initial state minimize.
+- `_NET_WM_MOVERESIZE` starts Windows' own move or size loop (client-side
+  title bars and borders); `_NET_ACTIVE_WINDOW`, `_NET_CLOSE_WINDOW`,
+  `_NET_MOVERESIZE_WINDOW` and `_NET_REQUEST_FRAME_EXTENTS` work as well.
+- `_NET_WM_WINDOW_OPACITY` makes the window translucent. `_NET_WM_PING` is
+  sent when the close button is pressed.
+- **ARGB windows:** a top-level of depth 32 without a frame is a layered
+  window shown with its own (premultiplied) alpha; a compositing manager
+  selection (`_NET_WM_CM_S0`) is owned, so toolkits use it. A framed one lets
+  the desktop show through by way of DWM.
 - Title from `_NET_WM_NAME` (UTF-8) or `WM_NAME`; icon from `_NET_WM_ICON`
   (the sizes closest to the small and large icon).
 - `WM_NORMAL_HINTS` minimum and maximum sizes are enforced; when they are
-  equal the window cannot be resized or maximized. A window with no
+  equal the window cannot be resized or maximized. Resize increments, aspect
+  ratios and the window gravity are respected. A window with no
   user/program position is placed by Windows (`CW_USEDEFAULT`).
 - `WM_TRANSIENT_FOR` makes the window owned by its parent's host window
   (stays above it, minimizes with it).
@@ -191,25 +233,65 @@ their top-level windows at their position on the screen.
   the new parts) as a window manager would.
 - The close button sends `WM_DELETE_WINDOW` when the client lists it in
   `WM_PROTOCOLS`; otherwise the client is disconnected. Alt+F4 does the same.
-- Activation sets the X input focus to the window (FocusIn/FocusOut);
+- Activation sets the X input focus to the window (FocusIn/FocusOut), or
+  sends `WM_TAKE_FOCUS`, as the client's `WM_HINTS` and `WM_PROTOCOLS` say;
   SetInputFocus on another top-level activates its host window.
 
 ## Clipboard bridge
 
 The X `CLIPBOARD` selection and the Windows clipboard are one:
 
-- When an X client becomes the owner of `CLIPBOARD`, BX takes the Windows
-  clipboard with delayed rendering. When a Windows program pastes, BX asks
-  the owner for `UTF8_STRING` (then `STRING`), waits for it (at most 1 s,
-  serving the clients meanwhile) and gives Windows `CF_UNICODETEXT`.
+| X target | Windows format |
+| --- | --- |
+| `UTF8_STRING`, `STRING`, `TEXT`, `text/plain` (`;charset=utf-8`) | `CF_UNICODETEXT` |
+| `text/html` | `HTML Format` |
+| `text/uri-list`, `x-special/gnome-copied-files` | `CF_HDROP` |
+| `image/png`, `image/bmp` | `PNG`, `CF_DIBV5`, `CF_DIB` |
+
+- When an X client becomes the owner of `CLIPBOARD`, BX fetches its text, HTML
+  and file list at once and puts them on the Windows clipboard, where they
+  stay when the program has ended. An image is promised and converted when a
+  program pastes it, or at exit when the client asks for `SAVE_TARGETS`
+  (BX is the `CLIPBOARD_MANAGER`); a client that exits without doing so takes
+  its image with it.
 - When a Windows program takes the clipboard, the X owner gets SelectionClear.
 - A ConvertSelection of `CLIPBOARD` with no X owner reads the Windows
-  clipboard: targets `TARGETS`, `TIMESTAMP`, `UTF8_STRING`, `STRING` (Latin-1),
-  `TEXT`, `text/plain` and `text/plain;charset=utf-8`.
+  clipboard; `TARGETS`, `TIMESTAMP` and `MULTIPLE` are answered too.
+- Contents over 1 MiB go by `INCR`, in both directions.
 - `PRIMARY` with no X owner reads the Windows clipboard too; an X owner of
   `PRIMARY` is exported only with `ANDOC_BX_PRIMARY=1` (otherwise every text
   selection would replace the Windows clipboard).
 - Line ends are converted (LF in X, CRLF in Windows).
+- What password managers mark as not for clipboard histories stays marked.
+
+**Drag and drop.** Files, text and HTML dragged from a Windows program over a
+window with `XdndAware` are offered with XDND version 5.
+
+## Desktop settings
+
+BX sets `RESOURCE_MANAGER` on the root window from the Windows settings, as a
+session's `xrdb` would: `Xft.dpi`, `Xft.antialias`, `Xft.hinting`,
+`Xft.hintstyle`, `Xft.rgba` and `Xcursor.size`. It is updated (with
+PropertyNotify) when the settings or the monitor's DPI change. Lines a client
+adds are kept. The screen's size in millimetres is the monitor's own when
+Windows knows a plausible one.
+
+## Shared display
+
+With `ANDOC_BX=shared` in the environment of all of them, POSIX-layer
+programs share one display: the first that connects serves the emulated
+socket `/tmp/.X11-unix/X<n>` (n from `DISPLAY`) for the others, whose
+windows, properties and selections are then on its server.
+
+- **The server lives in the first process.** When that exits, the display ends:
+  the windows of the other programs close and they lose their connection, as
+  when an X server exits. Start a program that stays first.
+- A program started without `ANDOC_BX` joins a shared display that exists; a
+  socket file that a crashed process left behind is ignored (and replaced by
+  the next `shared` one).
+- The other processes are connected through loopback TCP, with the secret of
+  the emulated socket (only who can read the user's socket file gets in).
+  Uploads are slower than in process: 200-500 MB/s instead of 1400.
 
 ## Performance
 
@@ -226,26 +308,27 @@ Each frame is also blitted to the screen by Windows.
 
 ## Gaps
 
-- Core fonts and text: only the `cursor` font exists; PolyText and ImageText
-  draw nothing, OpenFont of other names fails. Clients that render text
-  client-side (Xft, Cairo, prettysuite) are unaffected.
+- Core fonts: the shapes of the fixed-cell fonts are those of a Windows font,
+  not of the X bitmap fonts; no character sets besides `iso8859-1` and
+  `iso10646-1`.
 - No XInput 2, Composite, Present, DRI or GLX; what the extensions lack is
-  listed under [Extensions](#extensions). ARGB (depth 32) windows are drawn opaque.
-- Wide dashed lines can differ from Xvfb at joins and in the dash phase
-  across a join; some partial thin arcs differ by one pixel at an end point.
-- Colour names: 152 names, without the numbered variants (`red1` ... `red4`,
-  `gray0` ... `gray100`). `#rrggbb` is parsed by Xlib, not the server, as on
-  X.Org.
-- No window manager protocols beyond the ICCCM basics above: `_NET_WM_STATE`
-  (maximized, fullscreen), `_NET_ACTIVE_WINDOW`, `_NET_SUPPORTED` and
-  `_MOTIF_WM_HINTS` (borderless windows) are not interpreted.
-- Clipboard: no INCR transfers (large selections are sent whole); only text;
-  what an X owner put on the clipboard is lost when the program exits.
+  listed under [Extensions](#extensions).
+- Arcs are always drawn solid (no dashes) with butt ends and without joins
+  between them. Wide lines, dashes and arcs of random shapes can differ from
+  Xvfb in single edge pixels; thin arcs of very narrow ellipses too.
+- `#rrggbb` is parsed by Xlib, not the server, as on X.Org.
+- Window management: one desktop; no `_NET_WM_SYNC_REQUEST`, struts or
+  XSETTINGS (toolkits read the X resources instead).
+- SHAPE input regions are not applied to layered (frameless ARGB) windows.
+- Clipboard: nothing can be dragged from an X window to a Windows program.
+- Not tested on real Windows so far, only written for it (Wine cannot show
+  them): framed ARGB windows, the flashing taskbar button, taskbar visibility,
+  a DPI change by moving to another monitor.
 - Change/SetKeyboardMapping and SetModifierMapping are refused; the key state
   field of events for modifier keys themselves follows Windows' key state.
 - Only top-level windows have HWNDs; a client that embeds foreign windows
   (XEmbed) or another process's windows cannot do so.
-- One server per process: two AndoC programs do not share a display.
+- One server per process, unless `ANDOC_BX=shared`.
 
 ## How to test
 
@@ -265,7 +348,7 @@ and run under Wine) talk to BX:
   cursors, focus, pointer, GrabServer. It runs in both byte orders.
 - The same `proto.c` built with the host compiler runs against the reference
   Xvfb; its `REF` lines (event traces, drawing hashes, colours) must equal
-  BX's, apart from the known differences listed in `run.sh`. `BX_DUMP=dir`
+  BX's (`KNOWN_DIFF` in `run.sh` could except some; it is empty). `BX_DUMP=dir`
   writes each drawing scene as a PPM file.
 - `ext.c` (MIT-SHM, XFIXES, DAMAGE, SHAPE, XKEYBOARD, RANDR, XINERAMA, SYNC)
   works the same way. `render.c` draws some 700 small scenes with RENDER; the
@@ -273,6 +356,13 @@ and run under Wine) talk to BX:
   modes, and a few pixels at the hard edges of gradients).
 - `look.c` with xdotool and xwininfo: a shaped top-level, a click through its
   hole, an ARGB cursor, a held key with detectable autorepeat, XKB state.
+- `font.c`: 109 checks of the core fonts; the description of `fixed` must be
+  the same as Xvfb's.
+- `wm.c`: 63 checks of the window manager; once more with openbox managing
+  Wine's windows when it is installed.
+- `clip.c`: 34 checks of the clipboard formats, INCR, SAVE_TARGETS and OLE
+  drops.
+- `share.c`: 16 checks with several processes on a shared display.
 - `stress.c`: 100 simultaneous connections, a wrong byte order byte, random
   garbage requests, a zero-length request, 20000 unread replies while another
   client works, 8 threads with their own connections, 50 reconnect cycles,

@@ -14,6 +14,12 @@
 #   render.c  RENDER: replies, errors, and about 700 small scenes
 #   look.c    a shaped window with an ARGB cursor, inspected from outside
 #   stress.c  robustness: many clients, garbage, unread replies, threads
+#   font.c    core fonts: what a font's description says is what is drawn
+#   wm.c      the window manager side: states, hints, messages, move/size;
+#             once more under openbox (Wine differs a little) if it is installed
+#   clip.c    the clipboard both ways (text, HTML, files, images, INCR,
+#             MULTIPLE, SAVE_TARGETS) and OLE drops as XDND
+#   share.c   ANDOC_BX=shared: several processes on one server
 #   perf.c    throughput of PutImage and MIT-SHM (1280x800 frames), of RENDER
 #             composites and glyphs (printed, not checked)
 #
@@ -41,7 +47,7 @@ SRC="$ROOT/tests/bx"
 export ANDOC_RESOURCE_DIR=${ANDOC_RESOURCE_DIR:-$ROOT}
 # Known differences from the reference server (see docs/BX.md, "Gaps"):
 # joins of wide dashed lines, the end pixel of some partial thin arcs.
-KNOWN_DIFF="draw.dashes draw.arcs"
+KNOWN_DIFF=""
 
 command -v Xvfb >/dev/null 2>&1 || { echo "bx: SKIP (no Xvfb)"; exit 0; }
 [ -f "$ROOT/lib/x86_64-windows-posix/libandoc_posix.a" ] ||
@@ -79,7 +85,11 @@ build() { # name extra-flags...
 build proto
 build ext
 build render
+build font
+build wm
+build clip -lpthread
 build stress -lpthread
+build share
 build perf
 build look
 
@@ -101,6 +111,28 @@ run() {
 [ -f "$OUT/render.exe" ] && for o in l B; do   # .img names relative: a Windows program
   (cd "$OUT" && run render "render-$o.txt" 120 $o "render-$o.img") || fail=1
 done
+[ -f "$OUT/font.exe" ] && { run font "$OUT/font-l.txt" 120 l; run font "$OUT/font-B.txt" 120 B; }
+[ -f "$OUT/wm.exe" ] && {
+  run wm "$OUT/wm-l.txt" 120 l
+  if command -v openbox >/dev/null 2>&1; then
+    DC=$(free_display $((DB + 1)))
+    if start_xvfb "$DC"; then
+      DISPLAY=:$DC setsid openbox > "$OUT/openbox.log" 2>&1 < /dev/null &
+      pids="$pids $!"
+      sleep 1
+      saved=$DA DA=$DC
+      BX_TEST_WM=1; export BX_TEST_WM
+      run wm "$OUT/wm-B.txt" 120 B
+      unset BX_TEST_WM
+      DA=$saved
+    fi
+  fi
+}
+[ -f "$OUT/clip.exe" ] && {
+  run clip "$OUT/clip-l.txt" 120 l
+  run clip "$OUT/clip-B.txt" 120 B
+}
+[ -f "$OUT/share.exe" ] && { run share "$OUT/share.txt" 120 30; grep "^PutImage from" "$OUT/share.txt"; }
 [ -f "$OUT/stress.exe" ] && run stress "$OUT/stress.txt" 300
 
 # reference comparison: reference PROGRAM KNOWN-DIFFERENCES
@@ -136,6 +168,16 @@ if command -v "$HOSTCC" >/dev/null 2>&1; then
       (cd "$OUT" && DISPLAY=:$DB timeout 120 ./render-native $o "ref-render-$o.img" | grep '^FAIL' | sed 's/^/  reference: /'
         ./render-native cmp "ref-render-$o.img" "render-$o.img" 1) || { echo "FAIL reference (render $o)"; fail=1; }
     done
+    # font.c on the reference server: its own checks hold there too, and the
+    # "fixed" font must have the same description
+    if "$HOSTCC" -O2 -o "$OUT/font-native" "$SRC/font.c" >> "$OUT/proto-native.build.log" 2>&1; then
+      DISPLAY=:$DB timeout 60 "$OUT/font-native" l > "$OUT/font-ref.txt" 2>&1
+      if [ "$(grep '^REF ' "$OUT/font-ref.txt")" = "$(grep '^REF ' "$OUT/font-l.txt")" ]; then
+        echo "reference font: identical"
+      else
+        echo "FAIL reference font: the description of \"fixed\" differs"; fail=1
+      fi
+    fi
   else
     echo "bx: no reference comparison (host build of render.c failed)"
   fi

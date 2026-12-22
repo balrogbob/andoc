@@ -191,6 +191,7 @@ static void prop_notify(bx_window *w, uint32_t name, int deleted) {
 }
 
 static void prop_changed(bx_window *w, uint32_t name) {
+  __bx_clip_prop_set(w, name);
   if (!w->parent || w->parent != __bx.root || !w->host)
     return;
   static uint32_t net_wm_name, net_wm_icon, wm_protocols;
@@ -205,6 +206,7 @@ static void prop_changed(bx_window *w, uint32_t name) {
     __bx_host_hints(w);
   else if (name == net_wm_icon)
     __bx_host_icon(w);
+  __bx_wm_property(w, name);
 }
 
 /* store data (client order) into host order */
@@ -321,7 +323,7 @@ int __bx_ChangeProperty(bx_req *r, uint32_t *bad) {
   return prop_change(r->c, w, name, type, format, mode, r->p + 24, (uint32_t)nbytes, 1);
 }
 
-static void prop_delete(bx_window *w, uint32_t name) {
+void __bx_prop_delete(bx_window *w, uint32_t name) {
   for (bx_prop **pp = &w->props; *pp; pp = &(*pp)->next)
     if ((*pp)->name == name) {
       bx_prop *p = *pp;
@@ -329,6 +331,7 @@ static void prop_delete(bx_window *w, uint32_t name) {
       free(p->data);
       free(p);
       prop_notify(w, name, 1);
+      __bx_clip_prop_deleted(w, name);
       prop_changed(w, name);
       return;
     }
@@ -347,7 +350,7 @@ int __bx_DeleteProperty(bx_req *r, uint32_t *bad) {
     *bad = name;
     return BX_BadAtom;
   }
-  prop_delete(w, name);
+  __bx_prop_delete(w, name);
   return 0;
 }
 
@@ -408,7 +411,7 @@ int __bx_GetProperty(bx_req *r, uint32_t *bad) {
   uint8_t format = p->format;
   uint32_t ptype = p->type;
   if (delete_now)
-    prop_delete(w, name);
+    __bx_prop_delete(w, name);
   unsigned char *q = __bx_reply(r->c, l);
   if (q) {
     q[1] = format;
@@ -609,7 +612,7 @@ int __bx_GetSelectionOwner(bx_req *r, uint32_t *bad) {
   sel *s = sel_find(atom, 0);
   unsigned char *p = __bx_reply(r->c, 0);
   if (p)
-    bx_wr32(r->c, p + 8, s ? s->window : 0);
+    bx_wr32(r->c, p + 8, s && s->window ? s->window : __bx_clip_has_windows(atom) ? BX_CLIP_WINDOW : 0);
   return 0;
 }
 
@@ -673,13 +676,23 @@ void __bx_selection_lost(uint32_t atom) {
   }
 }
 
+/* a selection BX's own window holds (it converts to nothing) */
+void __bx_selection_own(uint32_t atom, uint32_t win) {
+  sel *s = sel_find(atom, 1);
+  if (s) {
+    s->client = NULL;
+    s->window = win;
+    s->time = __bx_time();
+  }
+}
+
 void __bx_selection_window_gone(bx_window *w) {
   for (sel *s = sels; s; s = s->next)
     if (s->window == w->d.r.id) {
       s->window = 0;
       s->client = NULL;
-      __bx_clip_owner_changed(s->atom, NULL, 0);
       __bx_xfixes_selection(s->atom, 0, 1, s->time);
+      __bx_clip_owner_gone(s->atom);
     }
 }
 
@@ -688,169 +701,114 @@ void __bx_selection_client_gone(bx_client *c) {
     if (s->client == c) {
       s->window = 0;
       s->client = NULL;
-      __bx_clip_owner_changed(s->atom, NULL, 0);
       __bx_xfixes_selection(s->atom, 0, 2, s->time);
+      __bx_clip_owner_gone(s->atom);
     }
 }
 
 /* ---- colours ---- */
 
+/* The names of the X11 colour list (rgb.txt), without the greys by number,
+ * which are computed, and the shades 1 to 4, which follow. Both sorted. */
 static const struct {
   const char *name;
-  uint8_t r, g, b;
+  uint32_t rgb;
 } colors[] = {
-    {"aliceblue", 240, 248, 255},
-    {"antiquewhite", 250, 235, 215},
-    {"aqua", 0, 255, 255},
-    {"aquamarine", 127, 255, 212},
-    {"azure", 240, 255, 255},
-    {"beige", 245, 245, 220},
-    {"bisque", 255, 228, 196},
-    {"black", 0, 0, 0},
-    {"blanchedalmond", 255, 235, 205},
-    {"blue", 0, 0, 255},
-    {"blueviolet", 138, 43, 226},
-    {"brown", 165, 42, 42},
-    {"burlywood", 222, 184, 135},
-    {"cadetblue", 95, 158, 160},
-    {"chartreuse", 127, 255, 0},
-    {"chocolate", 210, 105, 30},
-    {"coral", 255, 127, 80},
-    {"cornflowerblue", 100, 149, 237},
-    {"cornsilk", 255, 248, 220},
-    {"crimson", 220, 20, 60},
-    {"cyan", 0, 255, 255},
-    {"darkblue", 0, 0, 139},
-    {"darkcyan", 0, 139, 139},
-    {"darkgoldenrod", 184, 134, 11},
-    {"darkgray", 169, 169, 169},
-    {"darkgreen", 0, 100, 0},
-    {"darkgrey", 169, 169, 169},
-    {"darkkhaki", 189, 183, 107},
-    {"darkmagenta", 139, 0, 139},
-    {"darkolivegreen", 85, 107, 47},
-    {"darkorange", 255, 140, 0},
-    {"darkorchid", 153, 50, 204},
-    {"darkred", 139, 0, 0},
-    {"darksalmon", 233, 150, 122},
-    {"darkseagreen", 143, 188, 143},
-    {"darkslateblue", 72, 61, 139},
-    {"darkslategray", 47, 79, 79},
-    {"darkslategrey", 47, 79, 79},
-    {"darkturquoise", 0, 206, 209},
-    {"darkviolet", 148, 0, 211},
-    {"deeppink", 255, 20, 147},
-    {"deepskyblue", 0, 191, 255},
-    {"dimgray", 105, 105, 105},
-    {"dimgrey", 105, 105, 105},
-    {"dodgerblue", 30, 144, 255},
-    {"firebrick", 178, 34, 34},
-    {"floralwhite", 255, 250, 240},
-    {"forestgreen", 34, 139, 34},
-    {"fuchsia", 255, 0, 255},
-    {"gainsboro", 220, 220, 220},
-    {"ghostwhite", 248, 248, 255},
-    {"gold", 255, 215, 0},
-    {"goldenrod", 218, 165, 32},
-    {"gray", 190, 190, 190},
-    {"green", 0, 255, 0},
-    {"greenyellow", 173, 255, 47},
-    {"grey", 190, 190, 190},
-    {"honeydew", 240, 255, 240},
-    {"hotpink", 255, 105, 180},
-    {"indianred", 205, 92, 92},
-    {"indigo", 75, 0, 130},
-    {"ivory", 255, 255, 240},
-    {"khaki", 240, 230, 140},
-    {"lavender", 230, 230, 250},
-    {"lavenderblush", 255, 240, 245},
-    {"lawngreen", 124, 252, 0},
-    {"lemonchiffon", 255, 250, 205},
-    {"lightblue", 173, 216, 230},
-    {"lightcoral", 240, 128, 128},
-    {"lightcyan", 224, 255, 255},
-    {"lightgoldenrod", 238, 221, 130},
-    {"lightgoldenrodyellow", 250, 250, 210},
-    {"lightgray", 211, 211, 211},
-    {"lightgreen", 144, 238, 144},
-    {"lightgrey", 211, 211, 211},
-    {"lightpink", 255, 182, 193},
-    {"lightsalmon", 255, 160, 122},
-    {"lightseagreen", 32, 178, 170},
-    {"lightskyblue", 135, 206, 250},
-    {"lightslateblue", 132, 112, 255},
-    {"lightslategray", 119, 136, 153},
-    {"lightslategrey", 119, 136, 153},
-    {"lightsteelblue", 176, 196, 222},
-    {"lightyellow", 255, 255, 224},
-    {"lime", 0, 255, 0},
-    {"limegreen", 50, 205, 50},
-    {"linen", 250, 240, 230},
-    {"magenta", 255, 0, 255},
-    {"maroon", 176, 48, 96},
-    {"mediumaquamarine", 102, 205, 170},
-    {"mediumblue", 0, 0, 205},
-    {"mediumorchid", 186, 85, 211},
-    {"mediumpurple", 147, 112, 219},
-    {"mediumseagreen", 60, 179, 113},
-    {"mediumslateblue", 123, 104, 238},
-    {"mediumspringgreen", 0, 250, 154},
-    {"mediumturquoise", 72, 209, 204},
-    {"mediumvioletred", 199, 21, 133},
-    {"midnightblue", 25, 25, 112},
-    {"mintcream", 245, 255, 250},
-    {"mistyrose", 255, 228, 225},
-    {"moccasin", 255, 228, 181},
-    {"navajowhite", 255, 222, 173},
-    {"navy", 0, 0, 128},
-    {"navyblue", 0, 0, 128},
-    {"oldlace", 253, 245, 230},
-    {"olive", 128, 128, 0},
-    {"olivedrab", 107, 142, 35},
-    {"orange", 255, 165, 0},
-    {"orangered", 255, 69, 0},
-    {"orchid", 218, 112, 214},
-    {"palegoldenrod", 238, 232, 170},
-    {"palegreen", 152, 251, 152},
-    {"paleturquoise", 175, 238, 238},
-    {"palevioletred", 219, 112, 147},
-    {"papayawhip", 255, 239, 213},
-    {"peachpuff", 255, 218, 185},
-    {"peru", 205, 133, 63},
-    {"pink", 255, 192, 203},
-    {"plum", 221, 160, 221},
-    {"powderblue", 176, 224, 230},
-    {"purple", 160, 32, 240},
-    {"rebeccapurple", 102, 51, 153},
-    {"red", 255, 0, 0},
-    {"rosybrown", 188, 143, 143},
-    {"royalblue", 65, 105, 225},
-    {"saddlebrown", 139, 69, 19},
-    {"salmon", 250, 128, 114},
-    {"sandybrown", 244, 164, 96},
-    {"seagreen", 46, 139, 87},
-    {"seashell", 255, 245, 238},
-    {"sienna", 160, 82, 45},
-    {"silver", 192, 192, 192},
-    {"skyblue", 135, 206, 235},
-    {"slateblue", 106, 90, 205},
-    {"slategray", 112, 128, 144},
-    {"slategrey", 112, 128, 144},
-    {"snow", 255, 250, 250},
-    {"springgreen", 0, 255, 127},
-    {"steelblue", 70, 130, 180},
-    {"tan", 210, 180, 140},
-    {"teal", 0, 128, 128},
-    {"thistle", 216, 191, 216},
-    {"tomato", 255, 99, 71},
-    {"turquoise", 64, 224, 208},
-    {"violet", 238, 130, 238},
-    {"violetred", 208, 32, 144},
-    {"wheat", 245, 222, 179},
-    {"white", 255, 255, 255},
-    {"whitesmoke", 245, 245, 245},
-    {"yellow", 255, 255, 0},
-    {"yellowgreen", 154, 205, 50},
+    {"aliceblue", 0xf0f8ff}, {"antiquewhite", 0xfaebd7}, {"aqua", 0x00ffff}, {"aquamarine", 0x7fffd4},
+    {"azure", 0xf0ffff}, {"beige", 0xf5f5dc}, {"bisque", 0xffe4c4}, {"black", 0x000000}, {"blanchedalmond", 0xffebcd},
+    {"blue", 0x0000ff}, {"blueviolet", 0x8a2be2}, {"brown", 0xa52a2a}, {"burlywood", 0xdeb887},
+    {"cadetblue", 0x5f9ea0}, {"chartreuse", 0x7fff00}, {"chocolate", 0xd2691e}, {"coral", 0xff7f50},
+    {"cornflowerblue", 0x6495ed}, {"cornsilk", 0xfff8dc}, {"crimson", 0xdc143c}, {"cyan", 0x00ffff},
+    {"darkblue", 0x00008b}, {"darkcyan", 0x008b8b}, {"darkgoldenrod", 0xb8860b}, {"darkgray", 0xa9a9a9},
+    {"darkgreen", 0x006400}, {"darkgrey", 0xa9a9a9}, {"darkkhaki", 0xbdb76b}, {"darkmagenta", 0x8b008b},
+    {"darkolivegreen", 0x556b2f}, {"darkorange", 0xff8c00}, {"darkorchid", 0x9932cc}, {"darkred", 0x8b0000},
+    {"darksalmon", 0xe9967a}, {"darkseagreen", 0x8fbc8f}, {"darkslateblue", 0x483d8b}, {"darkslategray", 0x2f4f4f},
+    {"darkslategrey", 0x2f4f4f}, {"darkturquoise", 0x00ced1}, {"darkviolet", 0x9400d3}, {"deeppink", 0xff1493},
+    {"deepskyblue", 0x00bfff}, {"dimgray", 0x696969}, {"dimgrey", 0x696969}, {"dodgerblue", 0x1e90ff},
+    {"firebrick", 0xb22222}, {"floralwhite", 0xfffaf0}, {"forestgreen", 0x228b22}, {"fuchsia", 0xff00ff},
+    {"gainsboro", 0xdcdcdc}, {"ghostwhite", 0xf8f8ff}, {"gold", 0xffd700}, {"goldenrod", 0xdaa520},
+    {"gray", 0xbebebe}, {"green", 0x00ff00}, {"greenyellow", 0xadff2f}, {"grey", 0xbebebe}, {"honeydew", 0xf0fff0},
+    {"hotpink", 0xff69b4}, {"indianred", 0xcd5c5c}, {"indigo", 0x4b0082}, {"ivory", 0xfffff0}, {"khaki", 0xf0e68c},
+    {"lavender", 0xe6e6fa}, {"lavenderblush", 0xfff0f5}, {"lawngreen", 0x7cfc00}, {"lemonchiffon", 0xfffacd},
+    {"lightblue", 0xadd8e6}, {"lightcoral", 0xf08080}, {"lightcyan", 0xe0ffff}, {"lightgoldenrod", 0xeedd82},
+    {"lightgoldenrodyellow", 0xfafad2}, {"lightgray", 0xd3d3d3}, {"lightgreen", 0x90ee90}, {"lightgrey", 0xd3d3d3},
+    {"lightpink", 0xffb6c1}, {"lightsalmon", 0xffa07a}, {"lightseagreen", 0x20b2aa}, {"lightskyblue", 0x87cefa},
+    {"lightslateblue", 0x8470ff}, {"lightslategray", 0x778899}, {"lightslategrey", 0x778899},
+    {"lightsteelblue", 0xb0c4de}, {"lightyellow", 0xffffe0}, {"lime", 0x00ff00}, {"limegreen", 0x32cd32},
+    {"linen", 0xfaf0e6}, {"magenta", 0xff00ff}, {"maroon", 0xb03060}, {"mediumaquamarine", 0x66cdaa},
+    {"mediumblue", 0x0000cd}, {"mediumorchid", 0xba55d3}, {"mediumpurple", 0x9370db}, {"mediumseagreen", 0x3cb371},
+    {"mediumslateblue", 0x7b68ee}, {"mediumspringgreen", 0x00fa9a}, {"mediumturquoise", 0x48d1cc},
+    {"mediumvioletred", 0xc71585}, {"midnightblue", 0x191970}, {"mintcream", 0xf5fffa}, {"mistyrose", 0xffe4e1},
+    {"moccasin", 0xffe4b5}, {"navajowhite", 0xffdead}, {"navy", 0x000080}, {"navyblue", 0x000080},
+    {"oldlace", 0xfdf5e6}, {"olive", 0x808000}, {"olivedrab", 0x6b8e23}, {"orange", 0xffa500},
+    {"orangered", 0xff4500}, {"orchid", 0xda70d6}, {"palegoldenrod", 0xeee8aa}, {"palegreen", 0x98fb98},
+    {"paleturquoise", 0xafeeee}, {"palevioletred", 0xdb7093}, {"papayawhip", 0xffefd5}, {"peachpuff", 0xffdab9},
+    {"peru", 0xcd853f}, {"pink", 0xffc0cb}, {"plum", 0xdda0dd}, {"powderblue", 0xb0e0e6}, {"purple", 0xa020f0},
+    {"rebeccapurple", 0x663399}, {"red", 0xff0000}, {"rosybrown", 0xbc8f8f}, {"royalblue", 0x4169e1},
+    {"saddlebrown", 0x8b4513}, {"salmon", 0xfa8072}, {"sandybrown", 0xf4a460}, {"seagreen", 0x2e8b57},
+    {"seashell", 0xfff5ee}, {"sienna", 0xa0522d}, {"silver", 0xc0c0c0}, {"skyblue", 0x87ceeb},
+    {"slateblue", 0x6a5acd}, {"slategray", 0x708090}, {"slategrey", 0x708090}, {"snow", 0xfffafa},
+    {"springgreen", 0x00ff7f}, {"steelblue", 0x4682b4}, {"tan", 0xd2b48c}, {"teal", 0x008080}, {"thistle", 0xd8bfd8},
+    {"tomato", 0xff6347}, {"turquoise", 0x40e0d0}, {"violet", 0xee82ee}, {"violetred", 0xd02090},
+    {"webgray", 0x808080}, {"webgreen", 0x008000}, {"webgrey", 0x808080}, {"webmaroon", 0x800000},
+    {"webpurple", 0x800080}, {"wheat", 0xf5deb3}, {"white", 0xffffff}, {"whitesmoke", 0xf5f5f5},
+    {"x11gray", 0xbebebe}, {"x11green", 0x00ff00}, {"x11grey", 0xbebebe}, {"x11maroon", 0xb03060},
+    {"x11purple", 0xa020f0}, {"yellow", 0xffff00}, {"yellowgreen", 0x9acd32},
+};
+
+static const struct {
+  const char *name;
+  uint32_t rgb[4];
+} shades[] = {
+    {"antiquewhite", {0xffefdb, 0xeedfcc, 0xcdc0b0, 0x8b8378}},
+    {"aquamarine", {0x7fffd4, 0x76eec6, 0x66cdaa, 0x458b74}}, {"azure", {0xf0ffff, 0xe0eeee, 0xc1cdcd, 0x838b8b}},
+    {"bisque", {0xffe4c4, 0xeed5b7, 0xcdb79e, 0x8b7d6b}}, {"blue", {0x0000ff, 0x0000ee, 0x0000cd, 0x00008b}},
+    {"brown", {0xff4040, 0xee3b3b, 0xcd3333, 0x8b2323}}, {"burlywood", {0xffd39b, 0xeec591, 0xcdaa7d, 0x8b7355}},
+    {"cadetblue", {0x98f5ff, 0x8ee5ee, 0x7ac5cd, 0x53868b}}, {"chartreuse", {0x7fff00, 0x76ee00, 0x66cd00, 0x458b00}},
+    {"chocolate", {0xff7f24, 0xee7621, 0xcd661d, 0x8b4513}}, {"coral", {0xff7256, 0xee6a50, 0xcd5b45, 0x8b3e2f}},
+    {"cornsilk", {0xfff8dc, 0xeee8cd, 0xcdc8b1, 0x8b8878}}, {"cyan", {0x00ffff, 0x00eeee, 0x00cdcd, 0x008b8b}},
+    {"darkgoldenrod", {0xffb90f, 0xeead0e, 0xcd950c, 0x8b6508}},
+    {"darkolivegreen", {0xcaff70, 0xbcee68, 0xa2cd5a, 0x6e8b3d}},
+    {"darkorange", {0xff7f00, 0xee7600, 0xcd6600, 0x8b4500}},
+    {"darkorchid", {0xbf3eff, 0xb23aee, 0x9a32cd, 0x68228b}},
+    {"darkseagreen", {0xc1ffc1, 0xb4eeb4, 0x9bcd9b, 0x698b69}},
+    {"darkslategray", {0x97ffff, 0x8deeee, 0x79cdcd, 0x528b8b}},
+    {"deeppink", {0xff1493, 0xee1289, 0xcd1076, 0x8b0a50}}, {"deepskyblue", {0x00bfff, 0x00b2ee, 0x009acd, 0x00688b}},
+    {"dodgerblue", {0x1e90ff, 0x1c86ee, 0x1874cd, 0x104e8b}}, {"firebrick", {0xff3030, 0xee2c2c, 0xcd2626, 0x8b1a1a}},
+    {"gold", {0xffd700, 0xeec900, 0xcdad00, 0x8b7500}}, {"goldenrod", {0xffc125, 0xeeb422, 0xcd9b1d, 0x8b6914}},
+    {"green", {0x00ff00, 0x00ee00, 0x00cd00, 0x008b00}}, {"honeydew", {0xf0fff0, 0xe0eee0, 0xc1cdc1, 0x838b83}},
+    {"hotpink", {0xff6eb4, 0xee6aa7, 0xcd6090, 0x8b3a62}}, {"indianred", {0xff6a6a, 0xee6363, 0xcd5555, 0x8b3a3a}},
+    {"ivory", {0xfffff0, 0xeeeee0, 0xcdcdc1, 0x8b8b83}}, {"khaki", {0xfff68f, 0xeee685, 0xcdc673, 0x8b864e}},
+    {"lavenderblush", {0xfff0f5, 0xeee0e5, 0xcdc1c5, 0x8b8386}},
+    {"lemonchiffon", {0xfffacd, 0xeee9bf, 0xcdc9a5, 0x8b8970}},
+    {"lightblue", {0xbfefff, 0xb2dfee, 0x9ac0cd, 0x68838b}}, {"lightcyan", {0xe0ffff, 0xd1eeee, 0xb4cdcd, 0x7a8b8b}},
+    {"lightgoldenrod", {0xffec8b, 0xeedc82, 0xcdbe70, 0x8b814c}},
+    {"lightpink", {0xffaeb9, 0xeea2ad, 0xcd8c95, 0x8b5f65}},
+    {"lightsalmon", {0xffa07a, 0xee9572, 0xcd8162, 0x8b5742}},
+    {"lightskyblue", {0xb0e2ff, 0xa4d3ee, 0x8db6cd, 0x607b8b}},
+    {"lightsteelblue", {0xcae1ff, 0xbcd2ee, 0xa2b5cd, 0x6e7b8b}},
+    {"lightyellow", {0xffffe0, 0xeeeed1, 0xcdcdb4, 0x8b8b7a}}, {"magenta", {0xff00ff, 0xee00ee, 0xcd00cd, 0x8b008b}},
+    {"maroon", {0xff34b3, 0xee30a7, 0xcd2990, 0x8b1c62}}, {"mediumorchid", {0xe066ff, 0xd15fee, 0xb452cd, 0x7a378b}},
+    {"mediumpurple", {0xab82ff, 0x9f79ee, 0x8968cd, 0x5d478b}},
+    {"mistyrose", {0xffe4e1, 0xeed5d2, 0xcdb7b5, 0x8b7d7b}},
+    {"navajowhite", {0xffdead, 0xeecfa1, 0xcdb38b, 0x8b795e}},
+    {"olivedrab", {0xc0ff3e, 0xb3ee3a, 0x9acd32, 0x698b22}}, {"orange", {0xffa500, 0xee9a00, 0xcd8500, 0x8b5a00}},
+    {"orangered", {0xff4500, 0xee4000, 0xcd3700, 0x8b2500}}, {"orchid", {0xff83fa, 0xee7ae9, 0xcd69c9, 0x8b4789}},
+    {"palegreen", {0x9aff9a, 0x90ee90, 0x7ccd7c, 0x548b54}},
+    {"paleturquoise", {0xbbffff, 0xaeeeee, 0x96cdcd, 0x668b8b}},
+    {"palevioletred", {0xff82ab, 0xee799f, 0xcd6889, 0x8b475d}},
+    {"peachpuff", {0xffdab9, 0xeecbad, 0xcdaf95, 0x8b7765}}, {"pink", {0xffb5c5, 0xeea9b8, 0xcd919e, 0x8b636c}},
+    {"plum", {0xffbbff, 0xeeaeee, 0xcd96cd, 0x8b668b}}, {"purple", {0x9b30ff, 0x912cee, 0x7d26cd, 0x551a8b}},
+    {"red", {0xff0000, 0xee0000, 0xcd0000, 0x8b0000}}, {"rosybrown", {0xffc1c1, 0xeeb4b4, 0xcd9b9b, 0x8b6969}},
+    {"royalblue", {0x4876ff, 0x436eee, 0x3a5fcd, 0x27408b}}, {"salmon", {0xff8c69, 0xee8262, 0xcd7054, 0x8b4c39}},
+    {"seagreen", {0x54ff9f, 0x4eee94, 0x43cd80, 0x2e8b57}}, {"seashell", {0xfff5ee, 0xeee5de, 0xcdc5bf, 0x8b8682}},
+    {"sienna", {0xff8247, 0xee7942, 0xcd6839, 0x8b4726}}, {"skyblue", {0x87ceff, 0x7ec0ee, 0x6ca6cd, 0x4a708b}},
+    {"slateblue", {0x836fff, 0x7a67ee, 0x6959cd, 0x473c8b}}, {"slategray", {0xc6e2ff, 0xb9d3ee, 0x9fb6cd, 0x6c7b8b}},
+    {"snow", {0xfffafa, 0xeee9e9, 0xcdc9c9, 0x8b8989}}, {"springgreen", {0x00ff7f, 0x00ee76, 0x00cd66, 0x008b45}},
+    {"steelblue", {0x63b8ff, 0x5cacee, 0x4f94cd, 0x36648b}}, {"tan", {0xffa54f, 0xee9a49, 0xcd853f, 0x8b5a2b}},
+    {"thistle", {0xffe1ff, 0xeed2ee, 0xcdb5cd, 0x8b7b8b}}, {"tomato", {0xff6347, 0xee5c42, 0xcd4f39, 0x8b3626}},
+    {"turquoise", {0x00f5ff, 0x00e5ee, 0x00c5cd, 0x00868b}}, {"violetred", {0xff3e96, 0xee3a8c, 0xcd3278, 0x8b2252}},
+    {"wheat", {0xffe7ba, 0xeed8ae, 0xcdba96, 0x8b7e66}}, {"yellow", {0xffff00, 0xeeee00, 0xcdcd00, 0x8b8b00}},
 };
 
 /* case-insensitive, spaces ignored ("Light Gray" = "lightgray") */
@@ -891,14 +849,16 @@ int __bx_named_color(const char *name, int len, uint16_t rgb[3]) {
       return 1;
     }
   }
-  int lo = 0, hi = (int)(sizeof colors / sizeof colors[0]) - 1;
+  int shade = n[k - 1] >= '1' && n[k - 1] <= '4' ? n[--k] - '0' : 0;
+  n[k] = 0;
+  int lo = 0, hi = (int)(shade ? sizeof shades / sizeof shades[0] : sizeof colors / sizeof colors[0]) - 1;
   while (lo <= hi) {
     int mid = (lo + hi) / 2;
-    int c = strcmp(n, colors[mid].name);
+    int c = strcmp(n, shade ? shades[mid].name : colors[mid].name);
     if (!c) {
-      rgb[0] = (uint16_t)(colors[mid].r * 257);
-      rgb[1] = (uint16_t)(colors[mid].g * 257);
-      rgb[2] = (uint16_t)(colors[mid].b * 257);
+      uint32_t v = shade ? shades[mid].rgb[shade - 1] : colors[mid].rgb;
+      for (int i = 0; i < 3; i++)
+        rgb[i] = (uint16_t)((v >> (16 - 8 * i) & 255) * 257);
       return 1;
     }
     if (c < 0)
@@ -1209,236 +1169,6 @@ int __bx_QueryColors(bx_req *r, uint32_t *bad) {
   return 0;
 }
 
-/* ---- fonts: the cursor font only (text fonts come in a later phase) ---- */
-
-#define CURSOR_GLYPHS 154
-
-static int pattern_match(const char *pat, int pn, const char *s, int sn) {
-  /* '*' and '?' wildcards, case-insensitive */
-  int pi = 0, si = 0, star = -1, mark = 0;
-  while (si < sn) {
-    char a = pi < pn ? pat[pi] : 0, b = s[si];
-    if (a >= 'A' && a <= 'Z')
-      a = (char)(a - 'A' + 'a');
-    if (b >= 'A' && b <= 'Z')
-      b = (char)(b - 'A' + 'a');
-    if (pi < pn && (a == '?' || a == b)) {
-      pi++;
-      si++;
-    } else if (pi < pn && a == '*') {
-      star = pi++;
-      mark = si;
-    } else if (star >= 0) {
-      pi = star + 1;
-      si = ++mark;
-    } else {
-      return 0;
-    }
-  }
-  while (pi < pn && pat[pi] == '*')
-    pi++;
-  return pi == pn;
-}
-
-int __bx_OpenFont(bx_req *r, uint32_t *bad) {
-  if (r->len < 12)
-    return BX_BadLength;
-  uint32_t fid = R32(r, 4);
-  size_t n = R16(r, 8);
-  if (r->len != ((12 + n + 3) & ~(size_t)3))
-    return BX_BadLength;
-  if (!__bx_id_ok(r->c, fid)) {
-    *bad = fid;
-    return BX_BadIDChoice;
-  }
-  if (!pattern_match((const char *)r->p + 12, (int)n, "cursor", 6))
-    return BX_BadName;
-  bx_font *f = calloc(1, sizeof *f);
-  if (!f)
-    return BX_BadAlloc;
-  f->r.id = fid;
-  f->r.type = BX_RES_FONT;
-  f->r.owner = r->c;
-  f->is_cursor_font = 1;
-  if (__bx_add(&f->r) < 0) {
-    free(f);
-    return BX_BadAlloc;
-  }
-  return 0;
-}
-
-int __bx_CloseFont(bx_req *r, uint32_t *bad) {
-  if (r->len != 8)
-    return BX_BadLength;
-  uint32_t fid = R32(r, 4);
-  bx_font *f = __bx_lookup(fid, BX_RES_FONT);
-  if (!f) {
-    *bad = fid;
-    return BX_BadFont;
-  }
-  __bx_remove(fid);
-  free(f);
-  return 0;
-}
-
-/* font info of the cursor font (cell 16x16, as the standard cursor font) */
-static void cursor_font_info(bx_client *c, unsigned char *q) {
-  /* min-bounds, max-bounds: lsb, rsb, width, ascent, descent, attributes */
-  static const int16_t minb[6] = {-8, 1, 3, 1, -7, 0};
-  static const int16_t maxb[6] = {0, 16, 17, 16, 16, 0};
-  for (int i = 0; i < 6; i++) {
-    bx_wr16(c, q + 2 * i, (uint16_t)minb[i]);
-    bx_wr16(c, q + 16 + 2 * i, (uint16_t)maxb[i]);
-  }
-  bx_wr16(c, q + 32, 0);                    /* min-char */
-  bx_wr16(c, q + 34, CURSOR_GLYPHS - 1);    /* max-char */
-  bx_wr16(c, q + 36, 0);                    /* default char */
-  bx_wr16(c, q + 38, 0);                    /* properties */
-  q[40] = 0;                                /* LeftToRight */
-  q[41] = 0;
-  q[42] = 0;
-  q[43] = 1;                                /* all chars exist */
-  bx_wr16(c, q + 44, 16);
-  bx_wr16(c, q + 46, 0);
-}
-
-int __bx_QueryFont(bx_req *r, uint32_t *bad) {
-  if (r->len != 8)
-    return BX_BadLength;
-  uint32_t fid = R32(r, 4);
-  bx_font *f = __bx_lookup(fid, BX_RES_FONT);
-  if (!f) {
-    bx_gc *g = __bx_lookup(fid, BX_RES_GC);
-    if (g)
-      f = __bx_lookup(g->font, BX_RES_FONT);
-  }
-  if (!f) {
-    *bad = fid;
-    return BX_BadFont;
-  }
-  unsigned char *p = __bx_reply(r->c, 28);
-  if (p) {
-    cursor_font_info(r->c, p + 8);
-    bx_wr32(r->c, p + 56, 0);   /* no per-char info */
-  }
-  return 0;
-}
-
-int __bx_QueryTextExtents(bx_req *r, uint32_t *bad) {
-  if (r->len < 8)
-    return BX_BadLength;
-  uint32_t fid = R32(r, 4);
-  bx_font *f = __bx_lookup(fid, BX_RES_FONT);
-  if (!f) {
-    bx_gc *g = __bx_lookup(fid, BX_RES_GC);
-    if (g)
-      f = __bx_lookup(g->font, BX_RES_FONT);
-  }
-  if (!f) {
-    *bad = fid;
-    return BX_BadFont;
-  }
-  size_t n = (r->len - 8) / 2;
-  if (R8(r, 1) && n)
-    n--;
-  unsigned char *p = __bx_reply(r->c, 0);
-  if (p) {
-    bx_wr16(r->c, p + 8, 16);
-    bx_wr16(r->c, p + 10, 0);
-    bx_wr16(r->c, p + 12, 16);
-    bx_wr16(r->c, p + 14, 0);
-    bx_wr32(r->c, p + 16, (uint32_t)(17 * n));
-    bx_wr32(r->c, p + 20, 0);
-    bx_wr32(r->c, p + 24, (uint32_t)(17 * n));
-  }
-  return 0;
-}
-
-int __bx_ListFonts(bx_req *r, uint32_t *bad) {
-  (void)bad;
-  if (r->len < 8)
-    return BX_BadLength;
-  size_t n = R16(r, 6);
-  if (r->len != ((8 + n + 3) & ~(size_t)3))
-    return BX_BadLength;
-  int max = R16(r, 4);
-  int m = max > 0 && pattern_match((const char *)r->p + 8, (int)n, "cursor", 6);
-  unsigned char *p = __bx_reply(r->c, m ? 7 : 0);
-  if (p) {
-    bx_wr16(r->c, p + 8, (uint32_t)m);
-    if (m) {
-      p[32] = 6;
-      memcpy(p + 33, "cursor", 6);
-    }
-  }
-  return 0;
-}
-
-int __bx_ListFontsWithInfo(bx_req *r, uint32_t *bad) {
-  (void)bad;
-  if (r->len < 8)
-    return BX_BadLength;
-  size_t n = R16(r, 6);
-  if (r->len != ((8 + n + 3) & ~(size_t)3))
-    return BX_BadLength;
-  int max = R16(r, 4);
-  if (max > 0 && pattern_match((const char *)r->p + 8, (int)n, "cursor", 6)) {
-    unsigned char *p = __bx_reply(r->c, 28 + 8);
-    if (p) {
-      p[1] = 6;
-      cursor_font_info(r->c, p + 8);
-      bx_wr32(r->c, p + 56, 0);   /* replies hint */
-      memcpy(p + 60, "cursor", 6);
-    }
-  }
-  unsigned char *p = __bx_reply(r->c, 28);
-  (void)p;   /* the last reply: name length 0 */
-  return 0;
-}
-
-static char *font_path;
-static size_t font_path_len;
-
-int __bx_SetFontPath(bx_req *r, uint32_t *bad) {
-  (void)bad;
-  if (r->len < 8)
-    return BX_BadLength;
-  size_t n = R16(r, 4), off = 8;
-  for (size_t i = 0; i < n; i++) {
-    if (off >= r->len)
-      return BX_BadLength;
-    off += 1 + r->p[off];
-  }
-  if (r->len != ((off + 3) & ~(size_t)3))
-    return BX_BadLength;
-  char *c = malloc(off - 8 + 2);
-  if (!c)
-    return BX_BadAlloc;
-  memcpy(c, r->p + 8, off - 8);
-  free(font_path);
-  font_path = n ? c : NULL;
-  font_path_len = n ? off - 8 : 0;
-  if (!n)
-    free(c);
-  return 0;
-}
-
-int __bx_GetFontPath(bx_req *r, uint32_t *bad) {
-  (void)bad;
-  static const char def[] = "\x09" "built-ins";
-  const char *src = font_path ? font_path : def;
-  size_t len = font_path ? font_path_len : sizeof def - 1;
-  int n = 0;
-  for (size_t o = 0; o < len; o += 1 + (unsigned char)src[o])
-    n++;
-  unsigned char *p = __bx_reply(r->c, len);
-  if (p) {
-    bx_wr16(r->c, p + 8, (uint32_t)n);
-    memcpy(p + 32, src, len);
-  }
-  return 0;
-}
-
 /* ---- cursors ---- */
 
 void __bx_cursor_unref(bx_cursor *cu) {
@@ -1471,6 +1201,49 @@ static int cursor_add(bx_req *r, uint32_t cid, int shape, HCURSOR hc, int owned)
   return 0;
 }
 
+/* a cursor from the glyphs of a text font: source and mask bitmaps aligned at
+ * their origins, which are the hotspot */
+static int text_glyph_cursor(bx_req *r, uint32_t cid, bx_font *f, bx_font *m, int sc, int mc, uint32_t *bad) {
+  if (f->is_cursor_font || (m && m->is_cursor_font))
+    return cursor_add(r, cid, -1, __bx_glyph_cursor(68), 0);   /* mixed: the arrow */
+  const bx_glyph *s = __bx_face_glyph(f->face, (unsigned)sc), *k = m ? __bx_face_glyph(m->face, (unsigned)mc) : NULL;
+  if (!s || (m && !k)) {
+    *bad = (uint32_t)(s ? mc : sc);
+    return BX_BadValue;
+  }
+  const bx_glyph *e = k ? k : s;   /* the mask decides the size */
+  int w = e->rsb - e->lsb, h = e->ascent + e->descent;
+  if (w < 1 || h < 1)
+    w = h = 1;
+  bx_pixmap ps, pm;
+  memset(&ps, 0, sizeof ps);
+  ps.d.depth = 1;
+  ps.d.width = w;
+  ps.d.height = h;
+  pm = ps;
+  ps.px = calloc((size_t)w * h, 4);
+  pm.px = calloc((size_t)w * h, 4);
+  if (!ps.px || !pm.px) {
+    free(ps.px);
+    free(pm.px);
+    return BX_BadAlloc;
+  }
+  for (int y = 0; y < h; y++)
+    for (int x = 0; x < w; x++) {
+      int gx = x + e->lsb, gy = e->ascent - y;   /* glyph coordinates, y up */
+      ps.px[(size_t)y * w + x] = (uint32_t)__bx_glyph_bit(s, gx - s->lsb, s->ascent - gy);
+      pm.px[(size_t)y * w + x] = k ? (uint32_t)__bx_glyph_bit(k, x, y) : 1u;
+    }
+  uint16_t fg[3] = {R16(r, 20), R16(r, 22), R16(r, 24)}, bg[3] = {R16(r, 26), R16(r, 28), R16(r, 30)};
+  int hx = -e->lsb, hy = e->ascent;
+  hx = hx < 0 ? 0 : hx >= w ? w - 1 : hx;
+  hy = hy < 0 ? 0 : hy >= h ? h - 1 : hy;
+  HCURSOR hc = __bx_pixmap_cursor(&ps, &pm, fg, bg, hx, hy);
+  free(ps.px);
+  free(pm.px);
+  return cursor_add(r, cid, -1, hc, hc != NULL);
+}
+
 int __bx_CreateGlyphCursor(bx_req *r, uint32_t *bad) {
   if (r->len != 32)
     return BX_BadLength;
@@ -1485,15 +1258,18 @@ int __bx_CreateGlyphCursor(bx_req *r, uint32_t *bad) {
     *bad = sf;
     return BX_BadFont;
   }
-  if (mf && !__bx_lookup(mf, BX_RES_FONT)) {
+  bx_font *m = mf ? __bx_lookup(mf, BX_RES_FONT) : NULL;
+  if (mf && !m) {
     *bad = mf;
     return BX_BadFont;
   }
-  if (sc >= CURSOR_GLYPHS) {
+  if (!f->is_cursor_font || (m && !m->is_cursor_font))
+    return text_glyph_cursor(r, cid, f, m, sc, mc, bad);
+  if (sc >= BX_CURSOR_GLYPHS) {
     *bad = (uint32_t)sc;
     return BX_BadValue;
   }
-  if (mf && mc >= CURSOR_GLYPHS) {
+  if (mf && mc >= BX_CURSOR_GLYPHS) {
     *bad = (uint32_t)mc;
     return BX_BadValue;
   }

@@ -24,6 +24,10 @@ static void show(xc *c, int secs) {
   rq32(c, 6);
   rqbytes(c, "bxlook", 6);
   rq_send(c);
+  /* static gravity: the window itself, not its frame, goes to 100,100 */
+  uint32_t hints[18] = {4 | 512};
+  hints[17] = 10;
+  xc_change_property(c, 0, w, 40, 41, 32, hints, 18);
   rq_begin(c, s.op, 1);   /* a frame with a 100x50 hole */
   rq32(c, 0);
   rq32(c, w);
