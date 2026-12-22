@@ -213,16 +213,16 @@ expect "_BitInt in every language mode" sh -c \
 # breaks a constraint) must be rejected with one, and c23_warn.txt must compile
 # with a warning. " @@ " in a line starts a new line.
 c23_lines() {
-  local file=$1 want=$2 bad=0 n=0 line err status
+  local file=$1 want=$2 bad=0 n=0 line status
   while IFS= read -r line; do
     n=$((n + 1))
-    printf '%s\n' "${line// @@ /$'\n'}" > c23line.c
-    err=$("$ANDOC" -std=c23 -O2 -c c23line.c -o c23line.o 2>&1)
+    printf '%s\n' "$line" | awk '{ gsub(/ @@ /, "\n"); print }' > c23line.c
+    "$ANDOC" -std=c23 -O2 -c c23line.c -o c23line.o > c23line.err 2>&1
     status=$?
     case $want in
     valid) [ $status -eq 0 ] ;;
-    invalid) [ $status -eq 1 ] && [[ $err == *": error: "* ]] ;;
-    warn) [ $status -eq 0 ] && [[ $err == *": warning: "* ]] ;;
+    invalid) [ $status -eq 1 ] && grep -q ": error: " c23line.err ;;
+    warn) [ $status -eq 0 ] && grep -q ": warning: " c23line.err ;;
     esac || { echo "  $(basename "$file"):$n: $line"; bad=1; }
   done < "$file"
   return $bad
@@ -261,6 +261,22 @@ void k(int x) { auto int y = x; switch (y) { case 1: bool = 2; } }
 EOF
 expect "C23 keywords are ordinary names in gnu11" "$ANDOC" -std=gnu11 -c old.c -o old.o
 expect_fail "and keywords in C23" "error" "$ANDOC" -std=c23 -c old.c -o old.o
+
+# --- output that is not a regular file --------------------------------------
+
+# A pipe stands for /dev/null here: it must be written to, not replaced.
+echo 'int main(void) { return 0; }' > dev.c
+mkfifo dev.pipe
+mkdir want   # the same name: a linked file holds its own
+for how in "-c dev.c" "dev.c" "-shared -fPIC dev.c" "--target=x86_64-windows -nostdlib -Wl,-e,main dev.c"; do
+  # shellcheck disable=SC2086
+  "$ANDOC" $how -o want/dev.pipe > dev.log 2>&1
+  timeout 20 cat dev.pipe > dev.got &
+  # shellcheck disable=SC2086
+  expect "-o PIPE writes to it ($how)" timeout 20 "$ANDOC" $how -o dev.pipe
+  wait $!
+  expect "and leaves it in place" sh -c "[ -p dev.pipe ] && cmp want/dev.pipe dev.got"
+done
 
 # --- ar personality ---------------------------------------------------------
 

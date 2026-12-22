@@ -1,5 +1,6 @@
 // util.c - strings, buffers, hash map and diagnostics shared by all modules.
 #include "andoc.h"
+#include <fcntl.h>
 
 bool opt_quiet_warnings;
 
@@ -164,13 +165,49 @@ bool glob_match(const char *p, const char *s) {
   }
 }
 
-// rename(tmp, path) that replaces an existing path on every host (Windows'
-// rename fails when the target exists). 0 on success.
-int replace_file(const char *tmp, const char *path) {
+// Writes a finished output file. It goes through a temporary file renamed into
+// place, so an interrupted run never leaves a truncated file behind. Something
+// that is not a regular file, such as /dev/null or a pipe, is written to
+// directly: a rename would replace the device itself.
+void write_output_file(const char *path, const void *data, size_t len, bool executable) {
+  struct stat st;
+  bool direct = !stat(path, &st) && !S_ISREG(st.st_mode);
 #ifdef _WIN32
-  remove(path);
+  direct = direct || !_stricmp(path, "NUL");   // stat does not know it
 #endif
-  return rename(tmp, path);
+  const char *tmp = direct ? path : format("%s.tmp%d", path, (int)getpid());
+  int fd = direct ? open(tmp, O_WRONLY | O_BINARY)
+                  : open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_BINARY, 0666);
+  if (fd < 0)
+    error("cannot open '%s': %s", tmp, strerror(errno));
+  bool ok = true;
+  for (size_t done = 0; ok && done < len;) {
+    size_t k = len - done < (1 << 30) ? len - done : 1 << 30;
+    ssize_t n = write(fd, (const char *)data + done, k);
+    if (n > 0)
+      done += (size_t)n;
+    else if (n == 0 || errno != EINTR)
+      ok = false;
+  }
+  if (close(fd) != 0)
+    ok = false;
+  if (!ok) {
+    if (!direct)
+      unlink(tmp);
+    error("cannot write '%s'", path);
+  }
+  if (direct)
+    return;
+  if (executable)
+    chmod(tmp, 0755);
+#ifdef _WIN32
+  remove(path);   // rename fails there when the target exists
+#endif
+  if (rename(tmp, path) != 0) {
+    int e = errno;
+    unlink(tmp);
+    error("cannot rename '%s' to '%s': %s", tmp, path, strerror(e));
+  }
 }
 
 bool file_exists(char *path) {

@@ -111,7 +111,7 @@ uint64_t align_to(uint64_t n, uint64_t align);   // align must be a power of 2 (
 char *read_file_contents(char *path, size_t *len); // NULL if unreadable; "-" = stdin
 bool file_exists(char *path);
 bool glob_match(const char *pat, const char *s);
-int replace_file(const char *tmp, const char *path);
+void write_output_file(const char *path, const void *data, size_t len, bool executable);
 
 // Growable byte buffer used for section contents and output files.
 typedef struct {
