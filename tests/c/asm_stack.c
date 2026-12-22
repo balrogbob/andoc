@@ -5,16 +5,10 @@
  * in the frame from the start of the function to its end, also those of an
  * empty statement. */
 #include "test.h"
-#include <stdlib.h>
-#include <string.h>
 
-#if defined _WIN32
-/* The system keeps the bounds of the stack itself. */
-int main(void) {
-    printf("OK\n");
-    return 0;
-}
-#else
+void *malloc(__SIZE_TYPE__);
+void free(void *);
+void abort(void);
 
 typedef long long i64;
 #define NOINLINE __attribute__((noinline))
@@ -50,7 +44,12 @@ static void enter(void) {
 /* Continues next where it called this function; that call returns 0. If next
  * is new, returns 1 at once. */
 #if defined __x86_64__
+#if defined _WIN32 || defined __ANDOC_WINDOWS__
+#define KEEP "r12", "r13", "r14", "r15", "rsi", "rdi", "xmm6", "xmm7", "xmm8", "xmm9", "xmm10", \
+             "xmm11", "xmm12", "xmm13", "xmm14", "xmm15"
+#else
 #define KEEP "r12", "r13", "r14", "r15"
+#endif
 NOINLINE static int swap(void) {
     void *frame, *bx;
     char *sp;
@@ -182,4 +181,3 @@ int main(void) {
     printf("OK\n");
     return 0;
 }
-#endif
