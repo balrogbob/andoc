@@ -356,6 +356,38 @@ for a in aarch64 x86_64; do
     "! grep -q 'clog\|cexpl' cl.so"
 done
 
+# --- Assembly files ---------------------------------------------------------
+
+mkdir asmdir
+printf '.set value, 41\n' > asmdir/value.inc
+printf '#define NAME answer\n' > asmdir/name.h
+printf '.include "value.inc"\n.data\n.globl answer\nanswer: .long value + 1\n' > plain.s
+printf '#include "name.h"\n#ifndef __ASSEMBLER__\n#error no\n#endif\n# not a directive: don'"'"'t\n.data\n.globl NAME\nNAME: .long EXTRA + 1 // 42\n' > pp.S
+printf 'extern int answer; int main(void) { return answer != 42; }\n' > useasm.c
+printf 'int f(void);\n__asm__(".data\\n" ".globl answer\\nanswer: .long 42\\n");\nint main(void) { extern int answer; return answer != 42; }\n' > topasm.c
+run() { [ "$(uname -s)" = Linux ] || return 0; "$@"; }
+expect ".s is assembled and linked, -Wa,-I" "$ANDOC" -Wa,-I,asmdir,--noexecstack useasm.c plain.s -o t1
+expect "that program works" run ./t1
+expect ".S is preprocessed" "$ANDOC" -Iasmdir -DEXTRA=41 -c pp.S -MD
+expect "-MD of a .S file" grep -q 'asmdir/name.h' pp.d
+expect ".S object links" "$ANDOC" useasm.c pp.o -o t2
+expect "that program works too" run ./t2
+expect "-E of a .S file" sh -c "'$ANDOC' -Iasmdir -DEXTRA=41 -E pp.S | grep -qx 'answer: .long 41 + 1'"
+expect "-x assembler from stdin" sh -c "'$ANDOC' -Iasmdir -x assembler -c - -o in.o < plain.s"
+expect "-x assembler-with-cpp" "$ANDOC" -x assembler-with-cpp -Iasmdir -DEXTRA=1 -c pp.S -o x.o
+expect "-Wa,--defsym" sh -c "printf '.long outer\n.ifndef outer\n.error \"no\"\n.endif\n' > d.s && '$ANDOC' -Wa,--defsym,outer=5 -c d.s"
+expect "-Xassembler" "$ANDOC" -Xassembler -Iasmdir -c plain.s
+expect "top-level asm" "$ANDOC" topasm.c -o t3
+expect "that program works as well" run ./t3
+printf 'nop\nfrobnicate\n' > bad.s
+expect_fail "an error names file and line" "bad.s:2: error: unknown instruction 'frobnicate'" "$ANDOC" -c bad.s
+printf '\n#include "bad.inc"\n' > bad2.S
+printf 'nop\n\nfrobnicate\n' > bad.inc
+expect_fail "also in included files" "bad.inc:3: error" "$ANDOC" -c bad2.S
+printf 'int x;\nasm("nop\\n"\n    "frobnicate");\n' > bad3.c
+expect_fail "and in top-level asm" "bad3.c:2:5: error: unknown instruction 'frobnicate'" "$ANDOC" -c bad3.c
+expect_fail "top-level asm has no operands" "cannot have operands" sh -c "echo 'asm(\"nop\" : : );' | '$ANDOC' -x c -c - -o y.o"
+
 # --- ar personality ---------------------------------------------------------
 
 printf 'AAAA' > a.o
