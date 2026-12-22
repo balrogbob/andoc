@@ -637,12 +637,23 @@ void __bx_host_focus(bx_window *w) {
 /* ---- cursors ---- */
 
 static HCURSOR effective_cursor(bx_window *w) {
+  bx_cursor *cu = NULL;
   if (__bx.pgrab_client && __bx.pgrab_cursor && __bx.pgrab_cursor->hc)
-    return __bx.pgrab_cursor->hc;
-  for (; w; w = w->parent)
+    cu = __bx.pgrab_cursor;
+  for (; w && !cu; w = w->parent)
     if (w->cursor && w->cursor->hc)
-      return w->cursor->hc;
-  return arrow_cursor;
+      cu = w->cursor;
+  __bx_cursor_shown(cu);
+  return cu ? cu->hc : arrow_cursor;
+}
+
+uint32_t __bx_host_subpixel(void) {
+  UINT type = 0, order = 0;
+  if (!SystemParametersInfoW(0x200A /* SPI_GETFONTSMOOTHINGTYPE */, 0, &type, 0) || type != 2 /* ClearType */)
+    return 0;
+  if (!SystemParametersInfoW(0x2012 /* SPI_GETFONTSMOOTHINGORIENTATION */, 0, &order, 0))
+    return 0;
+  return order == 1 ? 1 : 2;   /* HorizontalRGB, HorizontalBGR */
 }
 
 void __bx_host_cursor(bx_window *w) {

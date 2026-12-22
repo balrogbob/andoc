@@ -11,13 +11,17 @@
 #
 #   proto.c   protocol checks, both byte orders ('l' and 'B')
 #   ext.c     the extensions other than RENDER
+#   render.c  RENDER: replies, errors, and about 700 small scenes
 #   stress.c  robustness: many clients, garbage, unread replies, threads
-#   perf.c    PutImage throughput, 1280x800 frames (printed, not checked)
+#   perf.c    throughput of PutImage and MIT-SHM (1280x800 frames), of RENDER
+#             composites and glyphs (printed, not checked)
 #
-# With a host C compiler, proto.c and ext.c are also built for Linux and run against a
+# With a host C compiler, proto.c, ext.c and render.c are also built for Linux and run against a
 # second private Xvfb (B, the reference); every "REF" line (event traces,
 # drawing hashes, colours) must be the same as BX's, except the scenes listed
-# in KNOWN_DIFF below. Without Xvfb the test is skipped (exit 0, "bx: SKIP").
+# in KNOWN_DIFF below. render.c's scenes are compared pixel by pixel: channels
+# may differ by 1 (the protocol leaves rounding open; the exceptions are in
+# render.c, known[]). Without Xvfb the test is skipped (exit 0, "bx: SKIP").
 #
 # With PRETTYSUITE=<prettysuite checkout>, mdpretty is built both ways and its
 # window under Wine+BX must be pixel-identical to the native one on Xvfb B
@@ -73,6 +77,7 @@ build() { # name extra-flags...
 }
 build proto
 build ext
+build render
 build stress -lpthread
 build perf
 
@@ -91,6 +96,9 @@ run() {
 }
 [ -f "$OUT/proto.exe" ] && { run proto "$OUT/proto-l.txt" 120 l; run proto "$OUT/proto-B.txt" 120 B; }
 [ -f "$OUT/ext.exe" ] && { run ext "$OUT/ext-l.txt" 120 l; run ext "$OUT/ext-B.txt" 120 B; }
+[ -f "$OUT/render.exe" ] && for o in l B; do   # .img names relative: a Windows program
+  (cd "$OUT" && run render "render-$o.txt" 120 $o "render-$o.img") || fail=1
+done
 [ -f "$OUT/stress.exe" ] && run stress "$OUT/stress.txt" 300
 
 # reference comparison: reference PROGRAM KNOWN-DIFFERENCES
@@ -121,11 +129,20 @@ reference() {
 if command -v "$HOSTCC" >/dev/null 2>&1; then
   reference proto "$KNOWN_DIFF"
   reference ext ""
+  if "$HOSTCC" -O1 -w -o "$OUT/render-native" "$SRC/render.c" -lpthread > "$OUT/render-native.build.log" 2>&1; then
+    for o in l B; do
+      (cd "$OUT" && DISPLAY=:$DB timeout 120 ./render-native $o "ref-render-$o.img" | grep '^FAIL' | sed 's/^/  reference: /'
+        ./render-native cmp "ref-render-$o.img" "render-$o.img" 1) || { echo "FAIL reference (render $o)"; fail=1; }
+    done
+  else
+    echo "bx: no reference comparison (host build of render.c failed)"
+  fi
 fi
 
 if [ -f "$OUT/perf.exe" ]; then
   DISPLAY=:$DA timeout 60 "$WINE" "$OUT/perf.exe" 60 2>&1 | grep '^perf' | head -1
   DISPLAY=:$DA timeout 60 "$WINE" "$OUT/perf.exe" 60 shm 2>&1 | grep '^perf' | head -1
+  DISPLAY=:$DA timeout 60 "$WINE" "$OUT/perf.exe" 200 render 2>&1 | grep '^perf'
 fi
 
 # mdpretty end to end

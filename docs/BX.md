@@ -43,6 +43,8 @@ imported, so programs without BX do not import `gdi32.dll`.
 | `bx_draw.c` | GCs, pixmaps and all rendering (lines, arcs, polygons, images, CopyArea/CopyPlane) |
 | `bx_host.c` | the Win32 side: host windows, backing stores, the keyboard map, input messages, the clipboard bridge |
 | `bx_shm.c` | MIT-SHM |
+| `bx_render.c`, `bx_pix.c`, `bx_render.h` | RENDER: pictures, glyph sets and requests; the pixel engine (operators, sampling, gradients, trapezoid coverage) |
+| `bx_cursor.c` | colour and animated cursors, cursor images |
 | `bx_win32.h` | the few Win32 declarations BX needs beyond the POSIX layer's |
 
 - **One server per process, one thread.** The first connection starts the

@@ -1440,6 +1440,7 @@ int __bx_GetFontPath(bx_req *r, uint32_t *bad) {
 void __bx_cursor_unref(bx_cursor *cu) {
   if (!cu || --cu->refs > 0)
     return;
+  __bx_cursor_release(cu);
   if (cu->owned && cu->hc)
     DestroyCursor(cu->hc);
   free(cu);

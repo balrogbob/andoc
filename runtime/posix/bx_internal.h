@@ -167,6 +167,11 @@ typedef struct bx_cursor {
   int shape;         /* glyph index of the cursor font, or -1 for a pixmap cursor */
   HCURSOR hc;        /* system cursor or created cursor */
   int owned;         /* hc was created (DestroyCursor) */
+  uint32_t *argb;    /* RENDER cursors: the premultiplied image */
+  int w, h, hx, hy;
+  int nframes;       /* > 0: animated; hc is that of the frame shown */
+  struct bx_cursor **frames;
+  uint32_t *delays;  /* ms */
 } bx_cursor;
 
 struct bx_host;
@@ -190,6 +195,7 @@ typedef struct bx_window {
   bx_evsel *sel;
   bx_prop *props;
   struct bx_host *host;             /* top-levels (children of the root) only */
+  struct bx_picture *pictures;      /* RENDER pictures on this window (bx_render.c) */
 } bx_window;
 
 typedef struct bx_rect {
@@ -449,6 +455,7 @@ typedef struct bx_xres {
 int __bx_xres_add(bx_client *c, bx_xres *x, uint32_t id, int type, void (*destroy)(bx_xres *));   /* 0 or -1 */
 void __bx_xres_free(bx_xres *x);       /* removes the id and calls destroy */
 extern const bx_ext __bx_ext_shm;      /* bx_shm.c */
+extern const bx_ext __bx_ext_render;   /* bx_render.c */
 int __bx_QueryExtension(bx_req *r, uint32_t *bad);
 int __bx_ListExtensions(bx_req *r, uint32_t *bad);
 int __bx_Extension(bx_req *r, uint32_t *bad);   /* major opcodes >= 128 */
@@ -646,5 +653,14 @@ int __bx_clip_convert(bx_client *requestor, uint32_t selection, uint32_t target,
                       uint32_t win, uint32_t time);   /* 1 if served from the Windows clipboard */
 void __bx_clip_selection_notify(const unsigned char *ev);   /* SelectionNotify sent to BX's own window */
 uint32_t __bx_clip_window(void);
+uint32_t __bx_host_subpixel(void);                 /* RENDER's subpixel order, 0 unknown */
+
+/* ---- bx_cursor.c ---- */
+/* Both add the cursor resource; 0 or an error. px (malloc'd, premultiplied
+ * ARGB) is taken over. */
+int __bx_cursor_new_argb(bx_client *c, uint32_t cid, uint32_t *px, int w, int h, int hx, int hy);
+int __bx_cursor_new_anim(bx_client *c, uint32_t cid, bx_cursor **frames, const uint32_t *ms, int n);
+void __bx_cursor_shown(bx_cursor *cu);    /* cu (NULL: another) is now the displayed cursor */
+void __bx_cursor_release(bx_cursor *cu);
 
 #endif
