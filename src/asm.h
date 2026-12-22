@@ -12,6 +12,8 @@ typedef struct AsmSym AsmSym;    // a symbol or local label, defined or not
 // ---- For the users ---------------------------------------------------------
 
 Asm *asm_new(ObjFile *obj);
+Asm *asm_of(ObjFile *obj);       // the one of this object file, made on first use
+bool asm_used(ObjFile *obj);     // whether asm_of was called for it
 
 // Where source text comes from, for error messages. An asm statement has the
 // token of its template; the message then also shows the line of the template.
@@ -31,11 +33,12 @@ void asm_text(Asm *as, char *text, AsmWhere where);
 // Symbols stay known to later statements of the same Asm.
 // label() is asked first for each symbol name: it returns true if the name is a
 // label of the function (asm goto), and refer() is then called with the place
-// that must hold its address, as for obj_reloc. Both may be NULL.
+// that must hold its address, as for obj_reloc; sec differs from the function's
+// for tables in other sections. labels may be NULL.
 typedef struct {
   void *ctx;
   bool (*label)(void *ctx, char *name);
-  void (*refer)(void *ctx, uint64_t offset, int reloc_type, char *name, int64_t addend);
+  void (*refer)(void *ctx, ObjSection *sec, uint64_t offset, int reloc_type, char *name, int64_t addend);
 } AsmLabels;
 void asm_statement(Asm *as, ObjSection *sec, char *text, AsmWhere where, AsmLabels *labels);
 
@@ -74,18 +77,33 @@ void asm_fixup(Asm *as, int offset, int reloc, AsmExpr e);
 // target is in reach (x86 rel8). Each form ends in its displacement.
 void asm_jump(Asm *as, uint8_t *small, int nsmall, uint8_t *big, int nbig, int big_reloc, AsmExpr target);
 
+// A symbol without a name (a literal, say), and its definition here.
+AsmSym *asm_temp(Asm *as);
+void asm_define(Asm *as, AsmSym *sym);
+void asm_data(Asm *as, int size, AsmExpr e);          // as .byte ... .quad
+void asm_align(Asm *as, uint64_t align);              // filled with nops in code
+ObjSection *asm_section(Asm *as);                     // the current section
+void asm_set_section(Asm *as, ObjSection *sec);       // goes to the end of sec
+ObjFile *asm_obj(Asm *as);
+
 typedef struct {
-  // Assembles one instruction; ops is the text after the mnemonic.
+  // Assembles one instruction; ops is the text after the mnemonic. The core
+  // keeps nothing of the line: names that stay must be copied (asm_ident does).
   void (*insn)(Asm *as, char *mnemonic, char *ops);
   // Target directives (.intel_syntax, .arch, .inst, ...); false if unknown.
   bool (*directive)(Asm *as, char *name, char *ops);
   // Puts the value of a relocation of this type at p, whose address is pc.
   // False if it does not fit or the linker must do it.
   bool (*patch)(uint8_t *p, int reloc, uint64_t value, uint64_t pc);
+  // The relocation type itself if its field is relative to its own address, else
+  // the type for the same field that is (for sym - label), or -1.
+  int (*pcrel)(int reloc);
   // The relocation type of a data item of size bytes (.long sym), pc relative
   // or not; -1 if there is none.
   int (*data_reloc)(int size, bool pcrel, char *modifier);
   void (*fill_nops)(uint8_t *p, size_t n);            // .align in code
+  // At the end of the file, before the last layout (literal pools); or NULL.
+  void (*finish)(Asm *as);
   char *comment;                                      // starts a comment anywhere: "#", "//"
 } AsmTarget;
 extern const AsmTarget asm_x86_64, asm_arm64;
