@@ -673,7 +673,8 @@ is out of range.
   binary128; x86_64 Linux uses x87 80-bit. Arithmetic on binary128 is done by
   calls to the compiler-rt/libgcc soft-float routines (`__addtf3`, ...), which
   AndoC provides in its runtime library `libandoc_rt.a`, linked into every
-  output. `long double` functions are always compiled by the direct backend.
+  output. The C23 functions that a C library lacks are in `libandoc_c23.a` and
+  `libandoc_c23_gnu.a` (docs/C23.md). `long double` functions are always compiled by the direct backend.
 * `va_list`: x86_64 `struct { unsigned gp_offset, fp_offset; void *overflow_arg_area, *reg_save_area; }[1]`;
   aarch64 `struct { void *__stack, *__gr_top, *__vr_top; int __gr_offs, __vr_offs; }`.
 * Struct passing/returning follows the psABI classification (x86_64:
