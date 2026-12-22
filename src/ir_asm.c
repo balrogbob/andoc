@@ -196,6 +196,20 @@ static bool direct_symbol(Obj *v) {
          (v->is_definition && (v->is_static || v->is_hidden || v->is_protected));
 }
 
+// The furthest offset from the frame register for a memory operand on
+// aarch64, that of a scaled load or store of its size, or of a pair.
+static int64_t arm_reach(AsmOperand *op) {
+  int size = MIN(MAX(op->size, 1), 8);
+  return (strstr(op->constraint, "Ump") ? 63 : 4095) * size;
+}
+
+static int64_t slots_size(IrFunc *f) {
+  int64_t total = 0;
+  for (int i = 0; i < f->nslots; i++)
+    total += f->slots[i].size + 16;
+  return total;
+}
+
 static void prep_inst(Prep *p, IrBlock *b, int k) {
   IrInst *in = &b->insts[k];
   AsmStmt *s = in->as->s;
@@ -221,10 +235,21 @@ static void prep_inst(Prep *p, IrBlock *b, int k) {
       address(p, b, k, &w);
       if (w.off != (int32_t)w.off || labs((long)w.off) > 0x7FFF0000)
         continue;
-      if (is_arm() ? w.base < 0 || op->base_only || w.off < 0 || w.off > 63 * MIN(MAX(op->size, 1), 8) ||
-                         w.off % MIN(MAX(op->size, 1), 8)
-                   : w.base < 0 && w.sym && !direct_symbol(w.sym))
+      if (!is_arm()) {
+        if (w.base < 0 && w.sym && !direct_symbol(w.sym))
+          continue;
+      } else if (op->base_only) {
         continue;
+      } else if (w.slot >= 0) {
+        // Not through a register even if one had the address: a statement
+        // before this one may have moved the stack with its frame register
+        // (stack switching). The frame may still grow by spill slots.
+        if (w.off < 0 || w.off + slots_size(p->f) + 256 > arm_reach(op))
+          continue;
+      } else if (w.base < 0 || w.off < 0 || w.off > 63 * MIN(MAX(op->size, 1), 8) ||
+                 w.off % MIN(MAX(op->size, 1), 8)) {
+        continue;
+      }
       if (w.base >= 0)
         a->vreg = w.base;
       else
@@ -328,8 +353,8 @@ static uint32_t fixed_regs(AsmOperand *op) {
 // The registers that no value should be in that lives across the statement.
 void ir_asm_avoid(IrInst *in, uint32_t avoid[2]) {
   AsmStmt *s = in->as->s;
-  avoid[0] = blank(s) ? 0 : s->clobber[AC_INT];
-  avoid[1] = blank(s) ? 0 : s->clobber[AC_FP];
+  avoid[0] = s->clobber[AC_INT];
+  avoid[1] = s->clobber[AC_FP];
   for (int i = 0; i < s->nops; i++)
     if (s->ops[i].kind == AO_REG && s->ops[i].cls <= AC_FP)
       avoid[s->ops[i].cls] |= fixed_regs(&s->ops[i]);
@@ -383,23 +408,19 @@ void ir_asm_assign(IrFunc *f, IrInst *in, int nout, const uint32_t busy[2], uint
   AsmStmt *s = in->as->s;
   struct IrAsmPlan *pl = in->as->plan;
   uint32_t clobber[AC_NUM] = {0}, bz[AC_NUM] = {busy[0], busy[1]}, own[AC_NUM] = {owned[0], owned[1]}, save[AC_NUM];
-  if (!blank(s)) {
-    clobber[AC_INT] = s->clobber[AC_INT];
-    clobber[AC_FP] = s->clobber[AC_FP];
-  }
+  // Also of an empty statement: such ones make a function save registers.
+  clobber[AC_INT] = s->clobber[AC_INT];
+  clobber[AC_FP] = s->clobber[AC_FP];
   if (is_arm()) {
     // x17 and x16 reach far frame slots in the moves around the statement. An
     // operand that must be in one of them can have it: after() stores it first,
     // with the help of the other.
-    int64_t total = 0;
-    for (int i = 0; i < f->nslots; i++)
-      total += f->slots[i].size + 16;
     uint32_t keep = 3u << 16;
     for (int i = 0; i < s->nops; i++)
       if (s->ops[i].kind == AO_REG && s->ops[i].cls == AC_INT && keep == 3u << 16 &&
           (s->ops[i].regs == 1u << 16 || s->ops[i].regs == 1u << 17))
         keep &= ~s->ops[i].regs;
-    if (total > 16000)
+    if (slots_size(f) > 16000)
       clobber[AC_INT] |= keep;
   }
   pl->pick = calloc(2 * s->nops + 1, sizeof(AsmPick));
@@ -456,10 +477,8 @@ void ir_asm_assign(IrFunc *f, IrInst *in, int nout, const uint32_t busy[2], uint
     if (tries)
       error_tok(s->tok, "'asm' operand has impossible constraints or there are not enough registers");
   }
-  if (!blank(s)) {
-    pl->used[0] = s->clobber[AC_INT];
-    pl->used[1] = s->clobber[AC_FP];
-  }
+  pl->used[0] = s->clobber[AC_INT];
+  pl->used[1] = s->clobber[AC_FP];
   for (int i = 0; i < pl->npick; i++)
     pl->used[pl->pick[i].cls] |= pick_regs(&pl->pick[i]);
   for (int c = 0; c < 2; c++) {
@@ -638,6 +657,20 @@ static void find_direct(IrFunc *f, IrBlock *b, int k, int nout, Pending *p) {
   }
 }
 
+// A frame place out of reach of a load: its address in a register that no vreg
+// can have and the statement does not touch.
+static void far_slot(IrAsmEnv *e, ByteBuf *b, IrInst *in, AsmLoc *l) {
+  uint32_t *used = in->as->plan->used;
+  int r = !(used[AC_INT] >> 17 & 1) ? 17 : 16;
+  if (used[AC_INT] >> r & 1)
+    error_tok(in->as->s->tok, "not enough registers for an operand of 'asm' in the large frame");
+  used[AC_INT] |= (uint32_t)1 << r;
+  asm_const(b, r, l->val);
+  asm_outf(b, l->base == 31 ? "add x%d, sp, x%d\n" : "add x%d, x%d, x%d\n", r, l->base == 31 ? r : l->base, r);
+  l->base = r;
+  l->val = 0;
+}
+
 void ir_asm_emit(IrAsmEnv *e, IrBlock *blk, int k) {
   IrInst *in = &blk->insts[k];
   AsmStmt *s = in->as->s;
@@ -706,6 +739,8 @@ void ir_asm_emit(IrAsmEnv *e, IrBlock *blk, int k) {
       if (o->slot >= 0) {
         l->base = e->base;
         l->val += e->slot(o->slot);
+        if (is_arm() && (l->val > arm_reach(op) || (l->val > 255 && l->val % MIN(MAX(op->size, 1), 8))))
+          far_slot(e, &b, in, l);
       }
       if (o->ipick >= 0) {
         l->index = pl->pick[o->ipick].reg;

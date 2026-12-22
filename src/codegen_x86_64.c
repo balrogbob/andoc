@@ -3799,12 +3799,19 @@ static void gen_function(Obj *fn) {
   if (uses_dynamic_stack())
     enc_store(code, 8, rm_mem(RBP, base_sp_off), RSP);
 
+  int nsaves = asm_fn_saves(fn);
+  int64_t *saves = xcalloc(nsaves + 1, sizeof(int64_t));
+  for (int k = 0; k < nsaves; k++)
+    saves[k] = alloc_frame(16, 16);
+  asm_fn_save(out_obj, text_sec, fn, saves, false);
+
   gen_stmt(fn->body);
 
   // Falling off the end of main returns 0 (C99 5.1.2.2.3).
   if (!strcmp(fn->name, "main") && rt->kind == TY_INT)
     enc_mov_imm(code, RAX, 0);
   define_label(ret_label);
+  asm_fn_save(out_obj, text_sec, fn, saves, true);
   if (target.ms_abi) {
     // The canonical x64 epilogue: lea rsp, [rbp+0]; pops; ret (`leave` and
     // `mov rsp, rbp` are not forms the unwinder recognises).

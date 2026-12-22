@@ -311,13 +311,6 @@ static bool builtin_in_ir(BuiltinKind k) {
   }
 }
 
-// A memory operand that is a whole scalar variable: the variable, which may
-// still be promoted then (gen_asm lends it a frame slot).
-static Obj *asm_mem_var(Node *addr) {
-  Node *v = addr->kind == ND_ADDR ? addr->lhs : NULL;
-  return v && v->kind == ND_VAR && v->var->is_local && !v->var->asm_reg && is_scalar_ty(v->var->ty) ? v->var : NULL;
-}
-
 static void scan(Ctx *c, Node *n);
 
 static void scan_asm(Ctx *c, Node *n) {
@@ -329,21 +322,9 @@ static void scan_asm(Ctx *c, Node *n) {
   }
   if (target.arch == ARCH_ARM64 && s->clobber[AC_INT] >> 29 & 1)
     bail(c, "asm statement that changes the frame pointer");
-  int k = 0;
-  for (Node *e = n->asm_inputs; e; e = e->next, k++) {
-    int i = 0;
-    while (s->ops[i].input != k)
-      i++;
-    Obj *v = s->ops[i].kind == AO_MEM ? asm_mem_var(e) : NULL;
-    if (v) {
-      note_local(c, v);
-      continue;
-    }
-    Node *next = e->next;    // scan goes on along the list
-    e->next = NULL;
-    scan(c, e);
-    e->next = next;
-  }
+  // A variable that is a memory operand stays in memory (its address is
+  // taken). Code that switches stacks relies on that.
+  scan(c, n->asm_inputs);
   scan(c, n->asm_outputs);
 }
 
@@ -1661,8 +1642,7 @@ static void gen_asm(Ctx *c, Node *n) {
   as->s = s;
   as->arg = malloc(sizeof(int) * (s->nops + 1));
   IrOperand *args = calloc(s->nops + 1, sizeof(IrOperand));
-  Obj **lent = calloc(s->nops + 1, sizeof(Obj *));   // promoted variables that are memory operands
-  int *lent_slot = calloc(s->nops + 1, sizeof(int)), nargs = 0;
+  int nargs = 0;
   for (int i = 0; i < s->nops; i++) {
     AsmOperand *op = &s->ops[i];
     as->arg[i] = -1;
@@ -1671,29 +1651,9 @@ static void gen_asm(Ctx *c, Node *n) {
     Node *e = n->asm_inputs;
     for (int j = 0; j < op->input; j++)
       e = e->next;
-    Obj *v = op->kind == AO_MEM ? asm_mem_var(e) : NULL;
-    int val;
-    if (v && var_info(c, v)->promoted) {
-      int slot = -1;
-      for (int j = 0; j < i; j++)
-        if (lent[j] == v)
-          slot = lent_slot[j];
-      if (slot < 0)
-        slot = ir_new_slot(c->f, v->ty->size, v->ty->align, NULL);
-      lent[i] = v;
-      lent_slot[i] = slot;
-      IrAddr a = {.kind = IRA_SLOT, .slot = slot};
-      bool in = op->is_in;
-      for (int j = 0; j < s->nops; j++)
-        in |= s->ops[j].match == i;
-      if (in)
-        store_value(c, a, v->ty, var_info(c, v)->vreg, false);
-      val = addr_vreg(c, a);
-    } else {
-      val = gen_expr(c, e);
-      if (op->kind == AO_REG)
-        val = asm_class(c, val, asm_type(op, vtype(c, val)));
-    }
+    int val = gen_expr(c, e);
+    if (op->kind == AO_REG)
+      val = asm_class(c, val, asm_type(op, vtype(c, val)));
     as->arg[i] = nargs;
     args[nargs++] = vop(c, val);
   }
@@ -1728,13 +1688,6 @@ static void gen_asm(Ctx *c, Node *n) {
   }
   o = n->asm_outputs;
   for (int i = 0; i < s->nout; i++) {
-    if (lent[i]) {
-      int v = load_value(c, (IrAddr){.kind = IRA_SLOT, .slot = lent_slot[i]}, lent[i]->ty, false);
-      IrInst *l = emit(c, IR_MOV, vtype(c, v));
-      l->has_dst = true;
-      l->dst = var_info(c, lent[i])->vreg;
-      l->a = vop(c, v);
-    }
     if (out[i] < 0)
       continue;
     Obj *v = o->var;
@@ -1767,8 +1720,6 @@ static void gen_asm(Ctx *c, Node *n) {
     c->cur = NULL;
     place(c, next);
   }
-  free(lent);
-  free(lent_slot);
   free(out);
 }
 

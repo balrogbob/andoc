@@ -7242,6 +7242,8 @@ static Node *asm_node(Token **rest, Token *tok) {
     }
   }
   asm_check_fixed(s);
+  cur_fn->asm_clobber[0] |= s->clobber[AC_INT];
+  cur_fn->asm_clobber[1] |= s->clobber[AC_FP];
   if (!pre && !post)
     return n;
 

@@ -353,6 +353,7 @@ struct Obj {
                        // the first real declaration replaces the type
   bool is_register;    // declared with `register`: has no address
   char *asm_reg;       // register long x asm("r10"): the register, for asm operands
+  uint32_t asm_clobber[2];   // function: integer and vector registers in the clobber lists of its asm statements
   bool is_literal;     // the object of a compound literal
   bool is_auto_literal;// a compound literal with automatic storage duration, kept static
                        // because it is a static object's initializer: no address constant

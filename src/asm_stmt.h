@@ -132,9 +132,15 @@ void asm_bind_label(ObjFile *o, AsmRefs *refs, int id, int label, ObjSection *se
 typedef struct {
   AsmPick *pick;     // per operand
   AsmLoc *loc;
-  uint32_t save[AC_NUM];   // callee-saved registers to save
+  uint32_t save[2];  // callee-saved registers of operands, saved around the statement
   int nsave;
 } AsmPlan;
+// The callee-saved registers in the clobber lists of fn, which it saves at its
+// start and restores at its end, not just around the statements: code that
+// switches stacks names them all to have them in the frame. The number of
+// 16-byte places, and the code.
+int asm_fn_saves(Obj *fn);
+void asm_fn_save(ObjFile *o, ObjSection *sec, Obj *fn, int64_t *save, bool restore);
 AsmPlan asm_direct_plan(AsmStmt *s, Node *inputs);
 // Whether memory operand i is (a part of) a local variable that is addressed
 // from the frame register. in[] then has the offset of the variable.

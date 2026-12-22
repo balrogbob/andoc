@@ -2767,11 +2767,18 @@ static void gen_function(Obj *fn) {
     VA_STACK = ast.nsaa;
   }
 
+  int nsaves = asm_fn_saves(fn);
+  int64_t *saves = xcalloc(nsaves + 1, sizeof(int64_t));
+  for (int i = 0; i < nsaves; i++)
+    saves[i] = alloc_frame(16, 16);
+  asm_fn_save(OUT, TEXT, fn, saves, false);
+
   if (fn->body)
     gen_stmt(fn->body);
   if (!strcmp(obj_symbol_name(fn), "main"))
     E(a64_movz(true, 0, 0, 0));
   define_label(CUR_RET_LABEL);
+  asm_fn_save(OUT, TEXT, fn, saves, true);
   E(a64_addsub_imm(true, false, false, SP, FP, 0, false));   // mov sp, x29
   E(a64_pair(true, 2, FP, LR, SP, 16));                       // ldp x29, x30, [sp], #16
   E(a64_ret(LR));

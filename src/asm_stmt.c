@@ -1110,7 +1110,8 @@ void asm_bind_label(ObjFile *o, AsmRefs *refs, int id, int label, ObjSection *se
 // --- Statements in functions of the direct back ends -------------------------
 //
 // Between statements nothing is in registers, so all are free; the callee-saved
-// ones that a statement changes are saved around it. The frame pointer stays the
+// ones of operands are saved around the statement, those of the clobber lists
+// for the whole function. The frame pointer stays the
 // base of all places in the frame. When it is in the clobber list it is pushed.
 
 static int frame_reg(void) { return is_arm() ? 29 : RBP; }
@@ -1130,6 +1131,20 @@ static Obj *local_place(Node *n, int64_t *off) {
 
 bool asm_in_frame(AsmPlan *p, AsmStmt *s, int i) {
   return s->ops[i].kind == AO_MEM && s->ops[i].match < 0 && p->loc[i].base == frame_reg();
+}
+
+// Which registers of used a function must save; returns how many.
+static int callee_saved(const uint32_t used[2], uint32_t save[2]) {
+  int n = 0;
+  for (int c = 0; c < 2; c++) {
+    save[c] = 0;
+    for (int r = 0; r < 32; r++)
+      if (used[c] >> r & 1 && asm_callee_saved(c, r) && !(c == AC_INT && r == frame_reg())) {
+        save[c] |= B(r);
+        n++;
+      }
+  }
+  return n;
 }
 
 AsmPlan asm_direct_plan(AsmStmt *s, Node *inputs) {
@@ -1212,40 +1227,44 @@ AsmPlan asm_direct_plan(AsmStmt *s, Node *inputs) {
     if (tries || fp_lost)
       error_tok(s->tok, "'asm' operand has impossible constraints or there are not enough registers");
   }
-  // Callee-saved registers that the statement changes.
-  for (int c = 0; c < AC_NUM; c++) {
-    uint32_t used = s->clobber[c];
-    for (int i = 0; i < n; i++)
-      if (p.pick[i].reg >= 0 && p.pick[i].cls == c)
-        used |= reg_mask(&p.pick[i], p.pick[i].reg);
-    for (int r = 0; r < 32; r++)
-      if (used >> r & 1 && asm_callee_saved(c, r) && !(c == AC_INT && r == fp)) {
-        p.save[c] |= B(r);
-        p.nsave++;
-      }
-  }
+  uint32_t used[2] = {0};
+  for (int i = 0; i < n; i++)
+    if (p.pick[i].reg >= 0 && p.pick[i].cls <= AC_FP)
+      used[p.pick[i].cls] |= reg_mask(&p.pick[i], p.pick[i].reg);
+  p.nsave = callee_saved(used, p.save);
   return p;
 }
 
-static void save_regs(ByteBuf *b, AsmPlan *p, int64_t *save, bool restore) {
-  int k = 0;
-  for (int c = 0; c < AC_NUM; c++)
+static void save_regs(ByteBuf *b, uint32_t mask[2], int64_t *save, bool restore) {
+  for (int c = 0; c < 2; c++)
     for (int r = 0; r < 32; r++)
-      if (p->save[c] >> r & 1) {
+      if (mask[c] >> r & 1) {
         int size = c == AC_INT ? 8 : 16;
         if (restore)
-          asm_load(b, c, r, size, frame_reg(), save[k]);
+          asm_load(b, c, r, size, frame_reg(), *save++);
         else
-          asm_store(b, c, r, size, frame_reg(), save[k]);
-        k++;
+          asm_store(b, c, r, size, frame_reg(), *save++);
       }
+}
+
+int asm_fn_saves(Obj *fn) {
+  uint32_t save[2];
+  return callee_saved(fn->asm_clobber, save);
+}
+
+void asm_fn_save(ObjFile *o, ObjSection *sec, Obj *fn, int64_t *save, bool restore) {
+  uint32_t mask[2];
+  callee_saved(fn->asm_clobber, mask);
+  ByteBuf b = {0};
+  save_regs(&b, mask, save, restore);
+  asm_emit_buf(o, sec, &b, NULL);
 }
 
 void asm_direct(ObjFile *o, ObjSection *sec, AsmStmt *s, AsmPlan *p, int64_t *in, int64_t *save,
                 AsmRefs *refs, int id) {
   ByteBuf b = {0};
   int fp = frame_reg(), n = s->nops;
-  save_regs(&b, p, save, false);
+  save_regs(&b, p->save, save, false);
   // Places in the frame, now that the offsets are known.
   for (int i = 0; i < n; i++) {
     AsmOperand *op = &s->ops[i];
@@ -1339,6 +1358,6 @@ void asm_direct_after(ObjFile *o, ObjSection *sec, AsmStmt *s, AsmPlan *p, int64
     if (op->pair)
       store_tmp(&b, q->cls, is_arm() ? reg + 1 : RDX, 8, fp, op->var->offset + 8, tmp);
   }
-  save_regs(&b, p, save, true);
+  save_regs(&b, p->save, save, true);
   asm_emit_buf(o, sec, &b, s->tok);
 }
