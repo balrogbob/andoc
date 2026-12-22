@@ -13,6 +13,7 @@
 //   3. The bytes go to the ObjSections and the fixups are applied or become
 //      relocations. What refers to undefined symbols waits for asm_finish.
 #include "asm.h"
+#include <setjmp.h>
 
 typedef struct Frag Frag;
 typedef struct Sub Sub;
@@ -36,6 +37,7 @@ struct Frag {
   Sec *sec;
   uint64_t start, len;   // the known bytes, in the buffer of the subsection
   uint64_t addr;         // offset in the section
+  int pass, region;      // see layout
   uint32_t run;          // fragments of one run have a known distance; 0: addr is final
   uint64_t run_off;      // offset in the run
   // The part after the known bytes
@@ -202,6 +204,9 @@ struct Asm {
   int nconds, cap_conds;
   AsmLabels *labels;
   bool ended;            // .end
+  bool reading;          // an error does not end the program yet
+  int nerrors;
+  jmp_buf next_stmt;     // where it goes on
   bool altmacro;
   bool in_proc;          // .cfi_startproc
   char *def_name;        // .def ... .endef
@@ -256,6 +261,8 @@ noreturn void asm_error(Asm *as, char *fmt, ...) {
   if (!as)
     as = cur_as;
   report(&as->loc, "error", msg);
+  if (as->reading && ++as->nerrors < 1000)
+    longjmp(as->next_stmt, 1);
   exit(1);
 }
 
@@ -431,6 +438,9 @@ static void align_to_(Asm *as, uint64_t align, int fill_size, uint64_t fill, uin
     sec->obj->align = align;
   if (align <= 1)
     return;
+  // As gas: asking for one-byte nops gives long ones too.
+  if (as->obj->machine == EM_X86_64 && (sec->obj->flags & SECF_EXEC) && fill_size == 1 && fill == 0x90)
+    fill_size = 0;
   Frag *f = end_frag(as, FR_ALIGN);
   f->align = align;
   f->max = max;
@@ -986,17 +996,22 @@ static int64_t frag_value(Frag *f) {
 
 // A jump that may be short: to a place in this section. As in gas, jumps (not
 // calls) to a global symbol go to the definition in this file.
+// With @PLT they go where the linker says if other files can see the symbol.
 static bool jump_is_near(Frag *f, AsmExpr *e) {
   *e = f->e;
-  return reduce(e) && e->sym && !e->sub && !e->modifier && e->sym->kind == SY_LABEL &&
+  if (!reduce(e) || !e->sym)
+    return false;
+  if (e->modifier && !strcasecmp(e->modifier, "PLT") && (e->sym->bind != SB_GLOBAL || e->sym->vis > SV_DEFAULT))
+    e->modifier = NULL;
+  return !e->sub && !e->modifier && e->sym->kind == SY_LABEL &&
          e->sym->frag->sec == f->sec && e->sym->bind != SB_WEAK && e->sym->type != ST_GNU_IFUNC;
 }
 
-static bool grow_frag(Frag *f) {
-  uint64_t at = f->addr + f->len, size = f->size;
+static void grow_frag(Frag *f, int64_t shift) {
+  uint64_t at = f->addr + f->len;
   switch (f->kind) {
   case FR_NONE:
-    return false;
+    break;
   case FR_ALIGN:
     f->size = -at & (f->align - 1);
     if (f->max && f->size > f->max)
@@ -1025,12 +1040,18 @@ static bool grow_frag(Frag *f) {
     break;
   }
   case FR_LEB:
-    f->size = MAX(f->size, (uint64_t)leb_size(frag_value(f), f->is_signed));
+    f->size = leb_size(frag_value(f), f->is_signed);
     break;
   case FR_JUMP: {
     AsmExpr e;
     if (!f->big && jump_is_near(f, &e)) {
-      int64_t d = e.sym->frag->addr + e.sym->off + e.add - (at + f->nsmall);
+      Frag *to = e.sym->frag;
+      int64_t d = to->addr + e.sym->off + e.add - (at + f->nsmall);
+      bool ahead = shift && to->run && to->pass != f->pass;   // its address is of the last pass
+      if (ahead && (shift < 0 || to->region == f->region))
+        d += shift;
+      else if (ahead && d < -f->nsmall)
+        break;   // it only seems to be behind; the next pass knows
       f->big = d != (int8_t)d;
     } else {
       f->big = true;
@@ -1039,39 +1060,51 @@ static bool grow_frag(Frag *f) {
     break;
   }
   }
-  return f->size != size;
 }
 
+// Jumps start short and only grow. Each pass moves the pieces by what those
+// before them have grown (shift). To get the same bytes as gas where paddings
+// and jumps depend on each other, a jump forward counts the shift of the pass
+// for its target only if no padding between them may take it up.
 static void layout(Asm *as) {
   for (int i = 0; i < as->ntouched; i++) {
     Sec *sec = as->touched[i];
+    uint64_t addr = obj_sec_size(sec->obj);
+    int region = 0;
     for (Sub *s = sec->subs; s; s = s->next)
-      for (Frag *f = s->first; f; f = f->next)
+      for (Frag *f = s->first; f; f = f->next) {
         f->size = f->kind == FR_JUMP ? f->nsmall : f->kind == FR_LEB;
+        f->addr = addr;
+        f->pass = -1;
+        f->region = region;
+        if (f->kind == FR_ALIGN || f->kind == FR_ORG)
+          region++;
+        if (f->kind == FR_ALIGN)
+          grow_frag(f, 0);
+        addr += f->len + f->size;
+      }
   }
   laid_out = true;
-  for (int pass = 0;; pass++) {
+  bool again = true;
+  for (int pass = 0; again; pass++) {
+    again = false;
     for (int i = 0; i < as->ntouched; i++) {
-      Sec *sec = as->touched[i];
-      uint64_t addr = obj_sec_size(sec->obj);
-      for (Sub *s = sec->subs; s; s = s->next)
-        for (Frag *f = s->first; f; f = f->next) {
-          f->addr = addr;
-          if (f->kind == FR_ALIGN)
-            grow_frag(f);
-          addr += f->len + f->size;
-        }
-    }
-    bool again = false;
-    for (int i = 0; i < as->ntouched; i++)
+      int64_t shift = 0;
       for (Sub *s = as->touched[i]->subs; s; s = s->next)
-        for (Frag *f = s->first; f; f = f->next)
-          if (f->kind != FR_NONE && f->kind != FR_ALIGN && grow_frag(f)) {
+        for (Frag *f = s->first; f; f = f->next) {
+          f->addr += shift;
+          f->pass = pass;
+          if (f->kind == FR_NONE)
+            continue;
+          uint64_t old = f->size;
+          grow_frag(f, shift);
+          shift += f->size - old;
+          if (f->size != old) {
             again = true;
             as->loc = f->loc;
           }
-    if (!again)
-      break;
+        }
+    }
     if (pass > 1000)
       asm_error(as, "the size of this depends on itself");
   }
@@ -1129,9 +1162,9 @@ static void write_var(Asm *as, Frag *f, ByteBuf *b) {
   case FR_JUMP:
     if (f->big) {
       buf_write(b, f->bytes + 8, f->nbig);
-      AsmExpr e = f->e;
+      AsmExpr e = f->e, near;
       e.add -= 4;
-      add_fixup(&as->fix, (Fixup){f, f->len + f->nbig - 4, f->reloc, e, f->loc, true});
+      add_fixup(&as->fix, (Fixup){f, f->len + f->nbig - 4, f->reloc, e, f->loc, jump_is_near(f, &near)});
     } else {
       buf_write(b, f->bytes, f->nsmall);
       AsmExpr e;
@@ -1270,7 +1303,7 @@ static bool apply_fixup(Asm *as, Fixup *fx, bool last) {
     as->labels->refer(as->labels->ctx, o, at, reloc, s->name, e.add);
     return true;
   }
-  if (s->kind == SY_UNDEF && !s->common) {
+  if (s->kind == SY_UNDEF && (!s->common || s->local)) {
     if (!last)
       return false;
     if (!s->name)
@@ -1279,7 +1312,7 @@ static bool apply_fixup(Asm *as, Fixup *fx, bool last) {
       asm_error(as, "the local symbol '%s' is not defined", s->name);
   }
   bool local = s->kind == SY_LABEL && s->bind != SB_GLOBAL && s->bind != SB_WEAK;
-  if ((local || (fx->jump && s->kind == SY_LABEL && s->bind != SB_WEAK)) && s->frag->sec == sec && rel == reloc && s->type != ST_GNU_IFUNC) {
+  if ((local || fx->jump) && s->frag->sec == sec && rel == reloc && s->type != ST_GNU_IFUNC) {
     uint64_t v = s->frag->addr + s->off + e.add;
     if (as->target->patch(o->data.data + at, reloc, v, at))
       return true;
@@ -1570,6 +1603,8 @@ static bool read_stmt(Asm *as, Src *s, ByteBuf *b, char **start) {
 
 // Assembles what has been read since src was `until`.
 static void run(Asm *as, Src *until) {
+  as->reading = !as->src->tok;
+  setjmp(as->next_stmt);   // no local variable changes after this
   while (as->src != until) {
     char *start;
     if (!as->ended && read_stmt(as, as->src, &as->line, &start)) {
@@ -1578,12 +1613,15 @@ static void run(Asm *as, Src *until) {
     }
     if (as->src->nconds != as->nconds) {
       as->loc = as->conds[as->nconds - 1].loc;
+      as->nconds = as->src->nconds;
       if (!as->ended)
         asm_error(as, "this conditional has no .endif");
-      as->nconds = as->src->nconds;
     }
     as->src = as->src->up;
   }
+  as->reading = false;
+  if (as->nerrors)
+    exit(1);
 }
 
 static char *lower(char *s) {
@@ -2702,7 +2740,7 @@ static void d_attr(Asm *as, char *p, int attr) {
       s->loc = as->loc;
     switch (attr) {
     case A_GLOBAL: if (s->bind != SB_WEAK) s->bind = SB_GLOBAL; break;
-    case A_LOCAL: if (s->bind < 0) s->local = true; break;
+    case A_LOCAL: s->local = true; break;
     case A_WEAK: s->bind = SB_WEAK; break;
     case A_HIDDEN: s->vis = SV_HIDDEN; break;
     case A_INTERNAL: s->vis = SV_INTERNAL; break;
@@ -2752,6 +2790,23 @@ static void d_size(Asm *as, char *p, int arg) {
   at_end(as, p);
 }
 
+// These come after the rest of .bss, in subsection 1, as in gas.
+static void put_in_bss(Asm *as, AsmSym *s, uint64_t size, uint64_t align) {
+  Place cur = as->cur, prev = as->prev;
+  bool is_new;
+  change_section(as, find_section(as, ".bss", NULL, 0, &is_new), 1);
+  align_to_(as, align, 1, 0, 0);
+  s->common = false;
+  define_here(as, s);
+  if (s->type < 0)
+    s->type = ST_OBJECT;
+  s->has_size = true;
+  s->size = (AsmExpr){.add = size};
+  fill(as, s->size, 0, 1);
+  as->prev = prev;
+  go_to(as, cur);
+}
+
 static void d_comm(Asm *as, char *p, int lcomm) {
   AsmSym *s = own_sym(as, &p);
   need_comma(as, &p);
@@ -2783,18 +2838,7 @@ static void d_comm(Asm *as, char *p, int lcomm) {
       s->bind = SB_GLOBAL;
     return;
   }
-  Place cur = as->cur, prev = as->prev;
-  bool is_new;
-  change_section(as, find_section(as, ".bss", NULL, 0, &is_new), 0);
-  align_to_(as, MAX(align, 1), 1, 0, 0);
-  define_here(as, s);
-  if (s->type < 0)
-    s->type = ST_OBJECT;
-  s->has_size = true;
-  s->size = (AsmExpr){.add = size};
-  fill(as, s->size, 0, 1);
-  as->prev = prev;
-  go_to(as, cur);
+  put_in_bss(as, s, size, MAX(align, 1));
 }
 
 static void d_weakref(Asm *as, char *p, int arg) {
@@ -2836,12 +2880,15 @@ static void d_message(Asm *as, char *p, int kind) {
     asm_error(as, "%s", s ? s : ".error");
 }
 
+StringArray asm_include_paths;
+
 static char *find_file(char *name) {
   if (file_exists(name))
     return name;
-  if (name[0] != '/')
-    for (int i = 0; i < include_paths.len; i++) {
-      char *path = format("%s/%s", include_paths.data[i], name);
+  StringArray *lists[] = {&asm_include_paths, &include_paths};
+  for (int k = 0; k < 2 && name[0] != '/'; k++)
+    for (int i = 0; i < lists[k]->len; i++) {
+      char *path = format("%s/%s", lists[k]->data[i], name);
       if (file_exists(path))
         return path;
     }
@@ -3118,5 +3165,10 @@ void asm_finish(Asm *as) {
     as->target->finish(as);
   if (as->in_proc)
     asm_error(as, "the last .cfi_startproc has no .cfi_endproc");
+  for (int i = 0; i < as->nsyms; i++) {
+    AsmSym *s = as->order[i];
+    if (s->common && s->local)
+      put_in_bss(as, s, s->csize, s->calign);
+  }
   flush(as, true);
 }
