@@ -2586,7 +2586,7 @@ static void gen_va_arg(Node *node) {
   int hfa = hfa_count(T, &elt);
   bool fp_class = is_fp_ty(T) || hfa;
   bool byref = is_agg(T) && size > 16 && !hfa;
-  bool align16 = arg_align(T) >= 16;
+  bool align16 = arg_align(T) >= 16 && !byref;   // a pointer is aligned as one
   char *end = new_label_name("va.end");
   char *stk = new_label_name("va.stack");
 

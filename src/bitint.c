@@ -387,6 +387,13 @@ static bool is_whole(Type *ty) {
   return ty->bit_width == ty->size * 8;
 }
 
+// Whether the ABI defines every register bit that code for a value of the
+// type's size relies on. Below 32 bits it does not: a callee or caller may
+// leave anything above _BitInt(8), where char is extended in practice.
+static bool is_whole_register(Type *ty) {
+  return is_whole(ty) && ty->size >= 4;
+}
+
 // The type that operations on a small _BitInt are done in.
 static Type *work_type(Type *ty) {
   if (ty->bit_width <= 32)
@@ -1377,7 +1384,10 @@ static Node *lower_small_value(Node *n) {
       return extend_small(low_bits(n->lhs, w, ty->bit_width), ty);
     return extend_small(cast(lower(n->lhs), w), ty);
   }
-  case ND_FUNCALL: case ND_ATOMIC_RMW: case ND_ATOMIC_LOAD: case ND_EXCH:
+  case ND_FUNCALL:
+    lower_children(n);
+    return is_whole_register(ty) ? n : extend_small(cast(n, w), ty);
+  case ND_ATOMIC_RMW: case ND_ATOMIC_LOAD: case ND_EXCH:
     lower_children(n);
     return is_whole(ty) ? n : extend_small(cast(n, w), ty);
   default:
@@ -1484,7 +1494,7 @@ static void lower_function(Obj *f) {
   // The caller leaves the unused bits of an argument unspecified.
   Node *pre = NULL, **tail = &pre;
   for (Obj *p = f->params; p; p = p->next) {
-    if (!is_small(p->ty) || is_whole(p->ty) || p->addr_taken || p->ty->is_volatile)
+    if (!is_small(p->ty) || is_whole_register(p->ty) || p->addr_taken || p->ty->is_volatile)
       continue;
     Node *v = var(p, p->tok);
     Node *s = mk(ND_EXPR_STMT, NULL, p->tok, NULL, NULL);

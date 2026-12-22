@@ -1158,8 +1158,13 @@ static Type *struct_decl(Token **rest, Token *tok, bool is_union) {
         // begin at any aligned address from which it fits in the type.
         int64_t step = is_bitint(mty) ? (int64_t)mty->align * 8 : unit;
         if (width == 0) {
+          step = max_i64(step, (int64_t)ma.align * 8);
           if (!is_union)
             bits = align_to(bits, step);
+          // AAPCS64 10.1.8.2: the container counts for the structure's
+          // alignment, packed or not. In the x86-64 psABI it does not.
+          if (target.arch == ARCH_ARM64)
+            struct_align = max_i64(struct_align, max_i64(ma_val, mty->align));
           goto next_declarator;   // zero-width bit-fields have no member
         }
         m->is_bitfield = true;
@@ -1167,7 +1172,7 @@ static Type *struct_decl(Token **rest, Token *tok, bool is_union) {
         if (is_union) {
           m->offset = 0;
           m->bit_offset = 0;
-          union_bytes = max_i64(union_bytes, mty->size);
+          union_bytes = max_i64(union_bytes, (width + 7) / 8);
         } else if (member_packed || pack_cur) {
           m->offset = (int)(bits / 8);
           m->bit_offset = (int)(bits % 8);
@@ -1180,7 +1185,7 @@ static Type *struct_decl(Token **rest, Token *tok, bool is_union) {
           bits += width;
         }
         m->align = (int)ma_val;
-        if (name)
+        if (name || target.arch == ARCH_ARM64)
           struct_align = max_i64(struct_align, ma_val);
       } else {
         m->align = (int)ma_val;

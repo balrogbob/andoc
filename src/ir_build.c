@@ -1617,9 +1617,21 @@ static void build(Ctx *c) {
     in->dst = d;
     in->imm = i;
   }
+  // AAPCS64 and the Windows x64 convention leave the bits above a char or
+  // short argument unspecified, so the callee extends it. x86-64 callers do
+  // it on the other systems (GCC and Clang agree, and Clang relies on it).
+  bool extend_params = target.arch == ARCH_ARM64 || target.os == OS_WINDOWS;
   i = 0;
   for (Obj *v = fn->params; v; v = v->next, i++) {
     VarInfo *vi = var_info(c, v);
+    if (extend_params && vi->promoted && is_intlike(v->ty) && v->ty->size < 4) {
+      IrInst *in = emit(c, is_uns(v->ty) ? IR_ZEXT : IR_SEXT, IRT_I32);
+      in->has_dst = true;
+      in->dst = ptmp[i];
+      in->a = vop(c, ptmp[i]);
+      in->from_type = IRT_I32;
+      in->bits = v->ty->size * 8;
+    }
     if (vi->promoted || is_agg_ty(v->ty))
       continue;
     vi->slot = ir_new_slot(f, v->ty->size, MAX(v->ty->align, v->align), v);

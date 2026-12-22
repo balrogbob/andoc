@@ -88,6 +88,8 @@ run_one_arch() {
     local tgt="${arch}-linux-gnu"
     local cflags="-std=gnu11 -O0 -w"
     local mode="andoc"
+    local rt="$ROOT/lib/$arch/libandoc_rt.a"   # _BitInt code may call it
+    [ -f "$rt" ] || rt=
     [ $self_check -eq 1 ] && mode="self-check"
 
     mkdir -p "$outdir"
@@ -127,7 +129,7 @@ run_one_arch() {
             "$ANDOC" --target="$tgt" -c -O0 -o "$obj" "$src" > "$log" 2>&1 || ok=0
         fi
         if [ $ok -eq 1 ]; then
-            $hostcc -o "$exe" "$obj" "$outdir/common.o" "$outdir/abi_helper.o" \
+            $hostcc -o "$exe" "$obj" "$outdir/common.o" "$outdir/abi_helper.o" $rt \
                 -lm -lpthread >> "$log" 2>&1 || ok=0
         fi
         if [ $ok -eq 1 ]; then
