@@ -13,8 +13,9 @@
  *   server -> client: `sc`, unbounded up to BX_SC_MAX; beyond that the client
  *     is considered stuck and is disconnected (the server never blocks).
  *
- * Two manual-reset events per connection tell the client when it can read
- * (`ev_rd`) and write (`ev_wr`); blocking waits also wait for the signal
+ * Manual-reset events per connection tell the client when it can read
+ * (`ev_rd`) and write (`ev_wr`), a third (`ev_any`) when either is true, for
+ * a poll() that asks for both; blocking waits also wait for the signal
  * event, so signals interrupt them as on a socket. */
 #include <stdlib.h>
 #include <string.h>
@@ -37,7 +38,7 @@ struct bx_chan {
   size_t cs_len, cs_cap;
   unsigned char *sc;
   size_t sc_pos, sc_len, sc_cap;
-  HANDLE ev_rd, ev_wr;
+  HANDLE ev_rd, ev_wr, ev_any;
   int client_closed, server_closed;
 };
 
@@ -46,10 +47,20 @@ HANDLE __bx_wake;
 /* the linker pulls this file in through net_sock.c's reference */
 char __bx_link_anchor;
 
+/* lock held, after any change of what the client can do */
+static void set_events(bx_chan *ch) {
+  int rd = ch->sc_len > ch->sc_pos || ch->server_closed;
+  int wr = ch->cs_len < BX_CS_MAX || ch->server_closed;
+  (rd ? SetEvent : ResetEvent)(ch->ev_rd);
+  (wr ? SetEvent : ResetEvent)(ch->ev_wr);
+  (rd || wr ? SetEvent : ResetEvent)(ch->ev_any);
+}
+
 static void chan_unref(bx_chan *ch) {
   if (InterlockedDecrement(&ch->refs) == 0) {
     CloseHandle(ch->ev_rd);
     CloseHandle(ch->ev_wr);
+    CloseHandle(ch->ev_any);
     free(ch->cs);
     free(ch->sc);
     free(ch);
@@ -74,8 +85,7 @@ static long ch_recv(px_file *f, void *buf, size_t n, int flags) {
         ch->sc_pos += k;
         if (ch->sc_pos == ch->sc_len) {
           ch->sc_pos = ch->sc_len = 0;
-          if (!ch->server_closed)
-            ResetEvent(ch->ev_rd);
+          set_events(ch);
         }
       }
       got += k;
@@ -140,7 +150,7 @@ static long ch_send(px_file *f, const void *buf, size_t n, int flags) {
       ch->cs_len += k;
       done += k;
       if (ch->cs_len >= BX_CS_MAX)
-        ResetEvent(ch->ev_wr);
+        set_events(ch);
     }
     ReleaseSRWLockExclusive(&ch->lock);
     if (k)
@@ -202,7 +212,8 @@ static int ch_poll(px_file *f, int events, HANDLE *wh) {
   else if (ch->cs_len < BX_CS_MAX)
     rev |= POLLOUT | POLLWRNORM;
   ReleaseSRWLockExclusive(&ch->lock);
-  *wh = (events & (POLLIN | POLLRDNORM)) || !(events & (POLLOUT | POLLWRNORM)) ? ch->ev_rd : ch->ev_wr;
+  int in = (events & (POLLIN | POLLRDNORM)) != 0, out = (events & (POLLOUT | POLLWRNORM)) != 0;
+  *wh = in && out ? ch->ev_any : out ? ch->ev_wr : ch->ev_rd;
   return rev & (events | POLLHUP | POLLERR);
 }
 
@@ -248,12 +259,15 @@ bx_chan *__bx_chan_new(int *client_fd) {
   ch->refs = 2;
   ch->ev_rd = CreateEventW(NULL, TRUE, FALSE, NULL);
   ch->ev_wr = CreateEventW(NULL, TRUE, TRUE, NULL);
-  px_file *f = ch->ev_rd && ch->ev_wr ? __px_fdesc_new(PX_FD_SOCKET, INVALID_HANDLE_VALUE, O_RDWR) : NULL;
+  ch->ev_any = CreateEventW(NULL, TRUE, TRUE, NULL);
+  px_file *f = ch->ev_rd && ch->ev_wr && ch->ev_any ? __px_fdesc_new(PX_FD_SOCKET, INVALID_HANDLE_VALUE, O_RDWR) : NULL;
   if (!f) {
     if (ch->ev_rd)
       CloseHandle(ch->ev_rd);
     if (ch->ev_wr)
       CloseHandle(ch->ev_wr);
+    if (ch->ev_any)
+      CloseHandle(ch->ev_any);
     free(ch);
     errno = ENOMEM;
     return NULL;
@@ -306,8 +320,7 @@ int __bx_chan_take(bx_chan *ch, unsigned char **buf, size_t *len, size_t *cap, i
         moved = 1;
       }
     }
-    if (ch->cs_len < BX_CS_MAX)
-      SetEvent(ch->ev_wr);
+    set_events(ch);
   }
   *client_gone = ch->client_closed;
   ReleaseSRWLockExclusive(&ch->lock);
@@ -346,7 +359,7 @@ int __bx_chan_put(bx_chan *ch, const void *p, size_t n) {
   }
   memcpy(ch->sc + ch->sc_len, p, n);
   ch->sc_len += n;
-  SetEvent(ch->ev_rd);
+  set_events(ch);
 out:
   ReleaseSRWLockExclusive(&ch->lock);
   return r;
@@ -362,8 +375,7 @@ size_t __bx_chan_backlog(bx_chan *ch) {
 void __bx_chan_close(bx_chan *ch) {
   AcquireSRWLockExclusive(&ch->lock);
   ch->server_closed = 1;
-  SetEvent(ch->ev_rd);
-  SetEvent(ch->ev_wr);
+  set_events(ch);
   ReleaseSRWLockExclusive(&ch->lock);
   chan_unref(ch);
 }

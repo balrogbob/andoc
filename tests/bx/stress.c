@@ -5,6 +5,8 @@
  * the server must still answer a fresh client. Also run natively against
  * the reference server. Prints "ok"/"FAIL" lines and "stress: N passed,
  * M failed". */
+#include <fcntl.h>
+#include <poll.h>
 #include <pthread.h>
 #include "xproto.h"
 
@@ -196,6 +198,54 @@ int main(void) {
       xc_close(&c);
     }
     CHECK("stress.unread_replies", ok && alive(), "server stuck");
+  }
+
+  /* a stream of slow requests without replies, written as libxcb does it:
+   * non-blocking, and poll() for both directions when the queue is full */
+  {
+    xc c;
+    int ok = 0, full = 0;
+    if (xc_open(&c, 0) == 0) {
+      uint32_t pm = xc_id(&c), gc = xc_id(&c);
+      rq_begin(&c, 53, 24);
+      rq32(&c, pm);
+      rq32(&c, c.root);
+      rq16(&c, 512);
+      rq16(&c, 512);
+      rq_send(&c);
+      xc_create_gc(&c, gc, pm, 0, NULL);
+      ok = xc_sync(&c) == 0;
+      static unsigned char rects[12 + 8 * 2000];   /* PolyFillRectangle, 60x60 each */
+      rects[0] = 70;
+      w16(&c, rects + 2, sizeof rects / 4);
+      w32(&c, rects + 4, pm);
+      w32(&c, rects + 8, gc);
+      for (int i = 0; i < 2000; i++) {
+        w16(&c, rects + 12 + 8 * i, (uint32_t)(i % 400));
+        w16(&c, rects + 14 + 8 * i, (uint32_t)(i % 300));
+        w16(&c, rects + 16 + 8 * i, 60);
+        w16(&c, rects + 18 + 8 * i, 60);
+      }
+      fcntl(c.fd, F_SETFL, O_NONBLOCK);
+      for (int i = 0; i < 1000 && ok; i++)
+        for (size_t o = 0; o < sizeof rects && ok;) {
+          long k = write(c.fd, rects + o, sizeof rects - o);
+          if (k > 0) {
+            o += (size_t)k;
+          } else {
+            struct pollfd pf = {c.fd, POLLIN | POLLOUT, 0};
+            full++;
+            /* a wake-up that is missed shows as a wait for the whole time */
+            double t0 = xc_now();
+            ok = errno == EAGAIN && poll(&pf, 1, 10000) > 0 && xc_now() - t0 < 9;
+          }
+        }
+      fcntl(c.fd, F_SETFL, 0);
+      c.seq = (uint16_t)(c.seq + 1000);
+      ok = ok && xc_sync(&c) == 0;
+      xc_close(&c);
+    }
+    CHECK("stress.full_queue", ok, "stuck after the queue was full %d times", full);
   }
 
   /* connections from 8 threads at once */
