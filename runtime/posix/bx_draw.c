@@ -103,6 +103,7 @@ void __bx_gc_free(bx_gc *g) {
     __bx_pixmap_unref(g->stipple);
   if (g->clip_mask)
     __bx_pixmap_unref(g->clip_mask);
+  __bx_font_unref(g->font);
   free(g->clip_rects);
   free(g->dashes);
   free(g);
@@ -226,7 +227,13 @@ static int gc_change(bx_req *r, bx_gc *g, uint32_t mask, const unsigned char *v,
       break;
     case 12: g->ts_x = (int16_t)val; break;
     case 13: g->ts_y = (int16_t)val; break;
-    case 14: g->font = val; break;
+    case 14: {
+      bx_font *f = __bx_lookup(val, BX_RES_FONT);
+      f->refs++;
+      __bx_font_unref(g->font);
+      g->font = f;
+      break;
+    }
     case 15: g->subwindow_mode = (uint8_t)val; break;
     case 16: g->graphics_exposures = (uint8_t)val; break;
     case 17: g->clip_x = (int16_t)val; break;
@@ -370,7 +377,12 @@ int __bx_CopyGC(bx_req *r, uint32_t *bad) {
       break;
     case 12: d->ts_x = s->ts_x; break;
     case 13: d->ts_y = s->ts_y; break;
-    case 14: d->font = s->font; break;
+    case 14:
+      if (s->font)
+        s->font->refs++;
+      __bx_font_unref(d->font);
+      d->font = s->font;
+      break;
     case 15: d->subwindow_mode = s->subwindow_mode; break;
     case 16: d->graphics_exposures = s->graphics_exposures; break;
     case 17: d->clip_x = s->clip_x; break;
@@ -1972,20 +1984,82 @@ int __bx_GetImage(bx_req *r, uint32_t *bad) {
   return 0;
 }
 
-/* ---- text: only the cursor font exists in BX-1 ---- */
+/* ---- text ---- */
+
+static void draw_glyph(target *t, const bx_glyph *g, int x, int y) {
+  int w = g->rsb - g->lsb, h = g->ascent + g->descent;
+  x += g->lsb;
+  y -= g->ascent;
+  for (int gy = 0; gy < h; gy++) {
+    const uint8_t *row = g->bits + (size_t)gy * g->stride;
+    int gx = 0;
+    while (gx < w) {
+      while (gx < w && !(row[gx >> 3] >> (7 - (gx & 7)) & 1))
+        gx++;
+      int s = gx;
+      while (gx < w && (row[gx >> 3] >> (7 - (gx & 7)) & 1))
+        gx++;
+      if (gx > s)
+        span(t, y + gy, x + s, x + gx, 0);
+    }
+  }
+}
+
+/* n characters (1 or 2 bytes each, 2-byte ones big-endian) at (x,y);
+ * returns the x after them. Nothing is drawn with t NULL. */
+static int draw_chars(target *t, bx_font *f, const unsigned char *s, int n, int two, int x, int y) {
+  for (int i = 0; i < n; i++) {
+    const bx_glyph *g = __bx_font_glyph(f, two ? (unsigned)s[2 * i] << 8 | s[2 * i + 1] : s[i]);
+    if (!g)
+      continue;
+    if (t && g->bits)
+      draw_glyph(t, g, x, y);
+    x += g->width;
+  }
+  return x;
+}
 
 int __bx_PolyText(bx_req *r, uint32_t *bad) {
   target t;
   int err = draw_begin(r, &t, bad, 16);
   if (err)
     return err;
-  bx_gc *g = t.gc;
-  target_done(&t);
-  if (!__bx_lookup(g->font, BX_RES_FONT)) {
-    *bad = g->font;
-    return BX_BadFont;
+  int two = r->op == 75, y = (int16_t)R16(r, 14);
+  int x = (int16_t)R16(r, 12);
+  bx_font *f = t.gc->font ? t.gc->font : __bx_font_default();
+  /* the items: a length, a delta, the characters; or 255 and a font id in
+   * big-endian order, which also changes the GC's font */
+  size_t o = 16;
+  while (o + 2 <= r->len) {
+    int n = r->p[o];
+    if (n == 255) {
+      if (o + 5 > r->len)
+        break;
+      uint32_t id = (uint32_t)r->p[o + 1] << 24 | (uint32_t)r->p[o + 2] << 16 | (uint32_t)r->p[o + 3] << 8 | r->p[o + 4];
+      bx_font *nf = __bx_lookup(id, BX_RES_FONT);
+      if (!nf) {
+        *bad = id;
+        err = BX_BadFont;
+        break;
+      }
+      nf->refs++;
+      __bx_font_unref(t.gc->font);
+      t.gc->font = f = nf;
+      o += 5;
+      continue;
+    }
+    size_t bytes = (size_t)n << two;
+    if (o + 2 + bytes > r->len) {
+      if (n && o + 4 < r->len)
+        err = BX_BadLength;
+      break;   /* else: padding */
+    }
+    x += (int8_t)r->p[o + 1];
+    x = draw_chars(&t, f, r->p + o + 2, n, two, x, y);
+    o += 2 + bytes;
   }
-  return 0;   /* the cursor font has no drawable text glyphs in BX-1 */
+  target_done(&t);
+  return err;
 }
 
 int __bx_ImageText(bx_req *r, uint32_t *bad) {
@@ -1993,17 +2067,28 @@ int __bx_ImageText(bx_req *r, uint32_t *bad) {
   int err = draw_begin(r, &t, bad, 16);
   if (err)
     return err;
-  int n = R8(r, 1);
-  size_t unit = r->op == 77 ? 2 : 1;
-  if (r->len != ((16 + (size_t)n * unit + 3) & ~(size_t)3)) {
+  int n = R8(r, 1), two = r->op == 77;
+  if (r->len != ((16 + ((size_t)n << two) + 3) & ~(size_t)3)) {
     target_done(&t);
     return BX_BadLength;
   }
-  bx_gc *g = t.gc;
+  int x = (int16_t)R16(r, 12), y = (int16_t)R16(r, 14), asc, desc;
+  bx_font *f = t.gc->font ? t.gc->font : __bx_font_default();
+  __bx_font_extents(f, &asc, &desc);
+  /* the background box, then the characters, with GXcopy and solid fill */
+  bx_gc *g = t.gc, g2 = *g;
+  g2.function = 3;
+  g2.fill_style = 0;
+  g2.fg = g->bg;
+  t.gc = &g2;
+  int x2 = draw_chars(NULL, f, r->p + 16, n, two, x, y);
+  if (x2 >= x)
+    fill_rect(&t, x, y - asc, x2 - x, asc + desc);
+  else
+    fill_rect(&t, x2, y - asc, x - x2, asc + desc);
+  g2.fg = g->fg;
+  draw_chars(&t, f, r->p + 16, n, two, x, y);
+  t.gc = g;
   target_done(&t);
-  if (!__bx_lookup(g->font, BX_RES_FONT)) {
-    *bad = g->font;
-    return BX_BadFont;
-  }
   return 0;
 }

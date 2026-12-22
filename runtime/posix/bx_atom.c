@@ -1205,236 +1205,6 @@ int __bx_QueryColors(bx_req *r, uint32_t *bad) {
   return 0;
 }
 
-/* ---- fonts: the cursor font only (text fonts come in a later phase) ---- */
-
-#define CURSOR_GLYPHS 154
-
-static int pattern_match(const char *pat, int pn, const char *s, int sn) {
-  /* '*' and '?' wildcards, case-insensitive */
-  int pi = 0, si = 0, star = -1, mark = 0;
-  while (si < sn) {
-    char a = pi < pn ? pat[pi] : 0, b = s[si];
-    if (a >= 'A' && a <= 'Z')
-      a = (char)(a - 'A' + 'a');
-    if (b >= 'A' && b <= 'Z')
-      b = (char)(b - 'A' + 'a');
-    if (pi < pn && (a == '?' || a == b)) {
-      pi++;
-      si++;
-    } else if (pi < pn && a == '*') {
-      star = pi++;
-      mark = si;
-    } else if (star >= 0) {
-      pi = star + 1;
-      si = ++mark;
-    } else {
-      return 0;
-    }
-  }
-  while (pi < pn && pat[pi] == '*')
-    pi++;
-  return pi == pn;
-}
-
-int __bx_OpenFont(bx_req *r, uint32_t *bad) {
-  if (r->len < 12)
-    return BX_BadLength;
-  uint32_t fid = R32(r, 4);
-  size_t n = R16(r, 8);
-  if (r->len != ((12 + n + 3) & ~(size_t)3))
-    return BX_BadLength;
-  if (!__bx_id_ok(r->c, fid)) {
-    *bad = fid;
-    return BX_BadIDChoice;
-  }
-  if (!pattern_match((const char *)r->p + 12, (int)n, "cursor", 6))
-    return BX_BadName;
-  bx_font *f = calloc(1, sizeof *f);
-  if (!f)
-    return BX_BadAlloc;
-  f->r.id = fid;
-  f->r.type = BX_RES_FONT;
-  f->r.owner = r->c;
-  f->is_cursor_font = 1;
-  if (__bx_add(&f->r) < 0) {
-    free(f);
-    return BX_BadAlloc;
-  }
-  return 0;
-}
-
-int __bx_CloseFont(bx_req *r, uint32_t *bad) {
-  if (r->len != 8)
-    return BX_BadLength;
-  uint32_t fid = R32(r, 4);
-  bx_font *f = __bx_lookup(fid, BX_RES_FONT);
-  if (!f) {
-    *bad = fid;
-    return BX_BadFont;
-  }
-  __bx_remove(fid);
-  free(f);
-  return 0;
-}
-
-/* font info of the cursor font (cell 16x16, as the standard cursor font) */
-static void cursor_font_info(bx_client *c, unsigned char *q) {
-  /* min-bounds, max-bounds: lsb, rsb, width, ascent, descent, attributes */
-  static const int16_t minb[6] = {-8, 1, 3, 1, -7, 0};
-  static const int16_t maxb[6] = {0, 16, 17, 16, 16, 0};
-  for (int i = 0; i < 6; i++) {
-    bx_wr16(c, q + 2 * i, (uint16_t)minb[i]);
-    bx_wr16(c, q + 16 + 2 * i, (uint16_t)maxb[i]);
-  }
-  bx_wr16(c, q + 32, 0);                    /* min-char */
-  bx_wr16(c, q + 34, CURSOR_GLYPHS - 1);    /* max-char */
-  bx_wr16(c, q + 36, 0);                    /* default char */
-  bx_wr16(c, q + 38, 0);                    /* properties */
-  q[40] = 0;                                /* LeftToRight */
-  q[41] = 0;
-  q[42] = 0;
-  q[43] = 1;                                /* all chars exist */
-  bx_wr16(c, q + 44, 16);
-  bx_wr16(c, q + 46, 0);
-}
-
-int __bx_QueryFont(bx_req *r, uint32_t *bad) {
-  if (r->len != 8)
-    return BX_BadLength;
-  uint32_t fid = R32(r, 4);
-  bx_font *f = __bx_lookup(fid, BX_RES_FONT);
-  if (!f) {
-    bx_gc *g = __bx_lookup(fid, BX_RES_GC);
-    if (g)
-      f = __bx_lookup(g->font, BX_RES_FONT);
-  }
-  if (!f) {
-    *bad = fid;
-    return BX_BadFont;
-  }
-  unsigned char *p = __bx_reply(r->c, 28);
-  if (p) {
-    cursor_font_info(r->c, p + 8);
-    bx_wr32(r->c, p + 56, 0);   /* no per-char info */
-  }
-  return 0;
-}
-
-int __bx_QueryTextExtents(bx_req *r, uint32_t *bad) {
-  if (r->len < 8)
-    return BX_BadLength;
-  uint32_t fid = R32(r, 4);
-  bx_font *f = __bx_lookup(fid, BX_RES_FONT);
-  if (!f) {
-    bx_gc *g = __bx_lookup(fid, BX_RES_GC);
-    if (g)
-      f = __bx_lookup(g->font, BX_RES_FONT);
-  }
-  if (!f) {
-    *bad = fid;
-    return BX_BadFont;
-  }
-  size_t n = (r->len - 8) / 2;
-  if (R8(r, 1) && n)
-    n--;
-  unsigned char *p = __bx_reply(r->c, 0);
-  if (p) {
-    bx_wr16(r->c, p + 8, 16);
-    bx_wr16(r->c, p + 10, 0);
-    bx_wr16(r->c, p + 12, 16);
-    bx_wr16(r->c, p + 14, 0);
-    bx_wr32(r->c, p + 16, (uint32_t)(17 * n));
-    bx_wr32(r->c, p + 20, 0);
-    bx_wr32(r->c, p + 24, (uint32_t)(17 * n));
-  }
-  return 0;
-}
-
-int __bx_ListFonts(bx_req *r, uint32_t *bad) {
-  (void)bad;
-  if (r->len < 8)
-    return BX_BadLength;
-  size_t n = R16(r, 6);
-  if (r->len != ((8 + n + 3) & ~(size_t)3))
-    return BX_BadLength;
-  int max = R16(r, 4);
-  int m = max > 0 && pattern_match((const char *)r->p + 8, (int)n, "cursor", 6);
-  unsigned char *p = __bx_reply(r->c, m ? 7 : 0);
-  if (p) {
-    bx_wr16(r->c, p + 8, (uint32_t)m);
-    if (m) {
-      p[32] = 6;
-      memcpy(p + 33, "cursor", 6);
-    }
-  }
-  return 0;
-}
-
-int __bx_ListFontsWithInfo(bx_req *r, uint32_t *bad) {
-  (void)bad;
-  if (r->len < 8)
-    return BX_BadLength;
-  size_t n = R16(r, 6);
-  if (r->len != ((8 + n + 3) & ~(size_t)3))
-    return BX_BadLength;
-  int max = R16(r, 4);
-  if (max > 0 && pattern_match((const char *)r->p + 8, (int)n, "cursor", 6)) {
-    unsigned char *p = __bx_reply(r->c, 28 + 8);
-    if (p) {
-      p[1] = 6;
-      cursor_font_info(r->c, p + 8);
-      bx_wr32(r->c, p + 56, 0);   /* replies hint */
-      memcpy(p + 60, "cursor", 6);
-    }
-  }
-  unsigned char *p = __bx_reply(r->c, 28);
-  (void)p;   /* the last reply: name length 0 */
-  return 0;
-}
-
-static char *font_path;
-static size_t font_path_len;
-
-int __bx_SetFontPath(bx_req *r, uint32_t *bad) {
-  (void)bad;
-  if (r->len < 8)
-    return BX_BadLength;
-  size_t n = R16(r, 4), off = 8;
-  for (size_t i = 0; i < n; i++) {
-    if (off >= r->len)
-      return BX_BadLength;
-    off += 1 + r->p[off];
-  }
-  if (r->len != ((off + 3) & ~(size_t)3))
-    return BX_BadLength;
-  char *c = malloc(off - 8 + 2);
-  if (!c)
-    return BX_BadAlloc;
-  memcpy(c, r->p + 8, off - 8);
-  free(font_path);
-  font_path = n ? c : NULL;
-  font_path_len = n ? off - 8 : 0;
-  if (!n)
-    free(c);
-  return 0;
-}
-
-int __bx_GetFontPath(bx_req *r, uint32_t *bad) {
-  (void)bad;
-  static const char def[] = "\x09" "built-ins";
-  const char *src = font_path ? font_path : def;
-  size_t len = font_path ? font_path_len : sizeof def - 1;
-  int n = 0;
-  for (size_t o = 0; o < len; o += 1 + (unsigned char)src[o])
-    n++;
-  unsigned char *p = __bx_reply(r->c, len);
-  if (p) {
-    bx_wr16(r->c, p + 8, (uint32_t)n);
-    memcpy(p + 32, src, len);
-  }
-  return 0;
-}
-
 /* ---- cursors ---- */
 
 void __bx_cursor_unref(bx_cursor *cu) {
@@ -1466,6 +1236,49 @@ static int cursor_add(bx_req *r, uint32_t cid, int shape, HCURSOR hc, int owned)
   return 0;
 }
 
+/* a cursor from the glyphs of a text font: source and mask bitmaps aligned at
+ * their origins, which are the hotspot */
+static int text_glyph_cursor(bx_req *r, uint32_t cid, bx_font *f, bx_font *m, int sc, int mc, uint32_t *bad) {
+  if (f->is_cursor_font || (m && m->is_cursor_font))
+    return cursor_add(r, cid, -1, __bx_glyph_cursor(68), 0);   /* mixed: the arrow */
+  const bx_glyph *s = __bx_face_glyph(f->face, (unsigned)sc), *k = m ? __bx_face_glyph(m->face, (unsigned)mc) : NULL;
+  if (!s || (m && !k)) {
+    *bad = (uint32_t)(s ? mc : sc);
+    return BX_BadValue;
+  }
+  const bx_glyph *e = k ? k : s;   /* the mask decides the size */
+  int w = e->rsb - e->lsb, h = e->ascent + e->descent;
+  if (w < 1 || h < 1)
+    w = h = 1;
+  bx_pixmap ps, pm;
+  memset(&ps, 0, sizeof ps);
+  ps.d.depth = 1;
+  ps.d.width = w;
+  ps.d.height = h;
+  pm = ps;
+  ps.px = calloc((size_t)w * h, 4);
+  pm.px = calloc((size_t)w * h, 4);
+  if (!ps.px || !pm.px) {
+    free(ps.px);
+    free(pm.px);
+    return BX_BadAlloc;
+  }
+  for (int y = 0; y < h; y++)
+    for (int x = 0; x < w; x++) {
+      int gx = x + e->lsb, gy = e->ascent - y;   /* glyph coordinates, y up */
+      ps.px[(size_t)y * w + x] = (uint32_t)__bx_glyph_bit(s, gx - s->lsb, s->ascent - gy);
+      pm.px[(size_t)y * w + x] = k ? (uint32_t)__bx_glyph_bit(k, x, y) : 1u;
+    }
+  uint16_t fg[3] = {R16(r, 20), R16(r, 22), R16(r, 24)}, bg[3] = {R16(r, 26), R16(r, 28), R16(r, 30)};
+  int hx = -e->lsb, hy = e->ascent;
+  hx = hx < 0 ? 0 : hx >= w ? w - 1 : hx;
+  hy = hy < 0 ? 0 : hy >= h ? h - 1 : hy;
+  HCURSOR hc = __bx_pixmap_cursor(&ps, &pm, fg, bg, hx, hy);
+  free(ps.px);
+  free(pm.px);
+  return cursor_add(r, cid, -1, hc, hc != NULL);
+}
+
 int __bx_CreateGlyphCursor(bx_req *r, uint32_t *bad) {
   if (r->len != 32)
     return BX_BadLength;
@@ -1480,15 +1293,18 @@ int __bx_CreateGlyphCursor(bx_req *r, uint32_t *bad) {
     *bad = sf;
     return BX_BadFont;
   }
-  if (mf && !__bx_lookup(mf, BX_RES_FONT)) {
+  bx_font *m = mf ? __bx_lookup(mf, BX_RES_FONT) : NULL;
+  if (mf && !m) {
     *bad = mf;
     return BX_BadFont;
   }
-  if (sc >= CURSOR_GLYPHS) {
+  if (!f->is_cursor_font || (m && !m->is_cursor_font))
+    return text_glyph_cursor(r, cid, f, m, sc, mc, bad);
+  if (sc >= BX_CURSOR_GLYPHS) {
     *bad = (uint32_t)sc;
     return BX_BadValue;
   }
-  if (mf && mc >= CURSOR_GLYPHS) {
+  if (mf && mc >= BX_CURSOR_GLYPHS) {
     *bad = (uint32_t)mc;
     return BX_BadValue;
   }

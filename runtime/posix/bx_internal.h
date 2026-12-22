@@ -11,7 +11,8 @@
  *   bx_server.c  the BX thread, clients, connection setup, request dispatch,
  *                replies, errors and events, resource ids
  *   bx_atom.c    atoms, properties, selections, colours and colormaps,
- *                fonts/cursors, extensions and the small requests
+ *                cursors, extensions and the small requests
+ *   bx_font.c    core fonts from the installed Windows fonts, XLFD names
  *   bx_window.c  the window tree, configuration, mapping, exposures, event
  *                selection and propagation, grabs, focus
  *   bx_draw.c    GCs, pixmaps, clipping and all drawing, images
@@ -196,7 +197,7 @@ typedef struct bx_gc {
   uint16_t line_width;
   bx_pixmap *tile, *stipple;
   int ts_x, ts_y;
-  uint32_t font;
+  struct bx_font *font;             /* counted; NULL: the default font */
   int clip_x, clip_y;
   bx_pixmap *clip_mask;
   bx_rect *clip_rects;              /* NULL with nclip < 0: no clip rectangles */
@@ -215,8 +216,10 @@ typedef struct bx_colormap {
 
 typedef struct bx_font {
   bx_res r;
-  int refs;
+  int refs;           /* the id (until CloseFont) and every GC using it */
   int is_cursor_font;
+  struct bx_face *face;   /* NULL for the cursor font */
+  char *name;             /* the full XLFD */
 } bx_font;
 
 /* ---- clients (bx_server.c) ---- */
@@ -392,14 +395,6 @@ int __bx_RotateProperties(bx_req *r, uint32_t *bad);
 int __bx_SetSelectionOwner(bx_req *r, uint32_t *bad);
 int __bx_GetSelectionOwner(bx_req *r, uint32_t *bad);
 int __bx_ConvertSelection(bx_req *r, uint32_t *bad);
-int __bx_OpenFont(bx_req *r, uint32_t *bad);
-int __bx_CloseFont(bx_req *r, uint32_t *bad);
-int __bx_QueryFont(bx_req *r, uint32_t *bad);
-int __bx_QueryTextExtents(bx_req *r, uint32_t *bad);
-int __bx_ListFonts(bx_req *r, uint32_t *bad);
-int __bx_ListFontsWithInfo(bx_req *r, uint32_t *bad);
-int __bx_SetFontPath(bx_req *r, uint32_t *bad);
-int __bx_GetFontPath(bx_req *r, uint32_t *bad);
 int __bx_CreateColormap(bx_req *r, uint32_t *bad);
 int __bx_FreeColormap(bx_req *r, uint32_t *bad);
 int __bx_CopyColormapAndFree(bx_req *r, uint32_t *bad);
@@ -423,6 +418,34 @@ int __bx_QueryBestSize(bx_req *r, uint32_t *bad);
 int __bx_QueryExtension(bx_req *r, uint32_t *bad);
 int __bx_ListExtensions(bx_req *r, uint32_t *bad);
 int __bx_Extension(bx_req *r, uint32_t *bad);   /* major opcodes >= 128 */
+
+/* ---- bx_font.c ---- */
+#define BX_CURSOR_GLYPHS 154
+/* one rasterised character: its ink is rsb-lsb wide and ascent+descent high
+ * (bits: rows of stride bytes, the leftmost pixel in the high bit) */
+typedef struct bx_glyph {
+  int16_t lsb, rsb, width, ascent, descent;
+  uint8_t loaded, exists;
+  int stride;
+  uint8_t *bits;
+} bx_glyph;
+static inline int __bx_glyph_bit(const bx_glyph *g, int x, int y) {
+  return x >= 0 && y >= 0 && x < g->rsb - g->lsb && y < g->ascent + g->descent &&
+         (g->bits[y * g->stride + (x >> 3)] >> (7 - (x & 7)) & 1);
+}
+const bx_glyph *__bx_face_glyph(struct bx_face *f, unsigned code);   /* NULL: no such character */
+const bx_glyph *__bx_font_glyph(bx_font *f, unsigned code);          /* the default character instead */
+void __bx_font_extents(bx_font *f, int *ascent, int *descent);
+bx_font *__bx_font_default(void);
+void __bx_font_unref(bx_font *f);
+int __bx_OpenFont(bx_req *r, uint32_t *bad);
+int __bx_CloseFont(bx_req *r, uint32_t *bad);
+int __bx_QueryFont(bx_req *r, uint32_t *bad);
+int __bx_QueryTextExtents(bx_req *r, uint32_t *bad);
+int __bx_ListFonts(bx_req *r, uint32_t *bad);
+int __bx_ListFontsWithInfo(bx_req *r, uint32_t *bad);
+int __bx_SetFontPath(bx_req *r, uint32_t *bad);
+int __bx_GetFontPath(bx_req *r, uint32_t *bad);
 
 /* ---- regions (bx_window.c): lists of rectangles; canonical form is the
  * y-x banded one (bands top to bottom, rectangles left to right, maximal

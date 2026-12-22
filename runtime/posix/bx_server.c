@@ -139,7 +139,8 @@ static void free_res(bx_res *r) {
     break;
   case BX_RES_FONT:
     __bx_remove(r->id);
-    free(r);
+    r->owner = NULL;
+    __bx_font_unref((bx_font *)r);
     break;
   case BX_RES_COLORMAP:
     __bx_remove(r->id);

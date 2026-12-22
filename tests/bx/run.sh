@@ -11,6 +11,7 @@
 #
 #   proto.c   protocol checks, both byte orders ('l' and 'B')
 #   stress.c  robustness: many clients, garbage, unread replies, threads
+#   font.c    core fonts: what a font's description says is what is drawn
 #   perf.c    PutImage throughput, 1280x800 frames (printed, not checked)
 #
 # With a host C compiler, proto.c is also built for Linux and run against a
@@ -71,6 +72,7 @@ build() { # name extra-flags...
   fi
 }
 build proto
+build font
 build stress -lpthread
 build perf
 
@@ -88,6 +90,7 @@ run() {
   return 1
 }
 [ -f "$OUT/proto.exe" ] && { run proto "$OUT/proto-l.txt" 120 l; run proto "$OUT/proto-B.txt" 120 B; }
+[ -f "$OUT/font.exe" ] && { run font "$OUT/font-l.txt" 120 l; run font "$OUT/font-B.txt" 120 B; }
 [ -f "$OUT/stress.exe" ] && run stress "$OUT/stress.txt" 300
 
 # reference comparison
@@ -108,6 +111,16 @@ if command -v "$HOSTCC" >/dev/null 2>&1 && [ -f "$OUT/proto.exe" ]; then
       echo "reference ($o): $same of $nref REF lines identical${diffs:+, differing: $(echo $diffs)}"
       [ -z "$bad" ] || { echo "FAIL reference ($o): unexpected differences:$bad"; fail=1; }
     done
+    # font.c on the reference server: its own checks hold there too, and the
+    # "fixed" font must have the same description
+    if "$HOSTCC" -O2 -o "$OUT/font-native" "$SRC/font.c" >> "$OUT/proto-native.build.log" 2>&1; then
+      DISPLAY=:$DB timeout 60 "$OUT/font-native" l > "$OUT/font-ref.txt" 2>&1
+      if [ "$(grep '^REF ' "$OUT/font-ref.txt")" = "$(grep '^REF ' "$OUT/font-l.txt")" ]; then
+        echo "reference font: identical"
+      else
+        echo "FAIL reference font: the description of \"fixed\" differs"; fail=1
+      fi
+    fi
   else
     echo "bx: no reference comparison (host build of proto.c failed)"
   fi
