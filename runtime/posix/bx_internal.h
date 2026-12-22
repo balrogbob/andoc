@@ -172,6 +172,7 @@ typedef struct bx_cursor {
   int nframes;       /* > 0: animated; hc is that of the frame shown */
   struct bx_cursor **frames;
   uint32_t *delays;  /* ms */
+  uint32_t serial, name;   /* XFIXES: a number set when first shown, an atom */
 } bx_cursor;
 
 struct bx_host;
@@ -196,11 +197,24 @@ typedef struct bx_window {
   bx_prop *props;
   struct bx_host *host;             /* top-levels (children of the root) only */
   struct bx_picture *pictures;      /* RENDER pictures on this window (bx_render.c) */
+  struct bx_shape *shape;           /* NULL: never shaped (bx_shape.c) */
 } bx_window;
 
 typedef struct bx_rect {
   int x1, y1, x2, y2;               /* half-open */
 } bx_rect;
+
+typedef struct bx_region {
+  bx_rect *r;
+  int n, cap;
+} bx_region;
+
+enum { BX_SHAPE_BOUNDING, BX_SHAPE_CLIP, BX_SHAPE_INPUT };
+typedef struct bx_shape {
+  uint8_t set[3];
+  bx_region g[3];                   /* interior coordinates, canonical */
+  bx_evsel *sel;                    /* ShapeNotify wanted */
+} bx_shape;
 
 typedef struct bx_gc {
   bx_res r;
@@ -366,6 +380,7 @@ void *__bx_lookup(uint32_t id, int type);       /* NULL if missing or of another
 bx_res *__bx_lookup_any(uint32_t id);
 int __bx_add(bx_res *r);                         /* 0, or -1 (out of memory) */
 void __bx_remove(uint32_t id);
+void __bx_each_resource(void (*fn)(bx_res *r, void *arg), void *arg);   /* fn must not add or remove any */
 int __bx_id_ok(bx_client *c, uint32_t id);       /* a fresh id in the client's range */
 void __bx_free_client_resources(bx_client *c);
 /* output: a reply of 32 bytes plus extra (extra padded by the caller to 4) */
@@ -456,6 +471,9 @@ int __bx_xres_add(bx_client *c, bx_xres *x, uint32_t id, int type, void (*destro
 void __bx_xres_free(bx_xres *x);       /* removes the id and calls destroy */
 extern const bx_ext __bx_ext_shm;      /* bx_shm.c */
 extern const bx_ext __bx_ext_render;   /* bx_render.c */
+extern const bx_ext __bx_ext_xfixes;   /* bx_xfixes.c */
+extern const bx_ext __bx_ext_damage;   /* bx_damage.c */
+extern const bx_ext __bx_ext_shape;    /* bx_shape.c */
 int __bx_QueryExtension(bx_req *r, uint32_t *bad);
 int __bx_ListExtensions(bx_req *r, uint32_t *bad);
 int __bx_Extension(bx_req *r, uint32_t *bad);   /* major opcodes >= 128 */
@@ -467,10 +485,6 @@ void __bx_ext_window_gone(bx_window *w);
  * y-x banded one (bands top to bottom, rectangles left to right, maximal
  * horizontally, identical adjacent bands merged), as the sample server's
  * regions, so exposure rectangles come out in the same order ---- */
-typedef struct bx_region {
-  bx_rect *r;
-  int n, cap;
-} bx_region;
 void __bx_region_init(bx_region *g);
 void __bx_region_free(bx_region *g);
 int __bx_region_add(bx_region *g, const bx_rect *r);       /* appends (no merge) */
@@ -479,9 +493,31 @@ void __bx_region_intersect(bx_region *g, const bx_rect *r);
 void __bx_region_intersect_region(bx_region *g, const bx_region *h);
 void __bx_region_translate(bx_region *g, int dx, int dy);
 void __bx_region_canon(bx_region *g);
+bx_rect __bx_region_extents(const bx_region *g);   /* all 0 when empty */
+
+/* ---- bx_shape.c ---- */
+int __bx_shape_get(const bx_window *w, int kind, bx_region *out);   /* the default without one; 0 or -1 */
+int __bx_shape_set(bx_window *w, int kind, bx_region *g);   /* g is taken over, NULL: none; 0 or an error */
+int __bx_shape_contains(const bx_window *w, int kind, int x, int y);
+
+/* ---- bx_damage.c ---- */
+extern int __bx_ndamage;                                       /* call the next three only when not 0 */
+void __bx_damage_host(bx_window *top, const bx_rect *r);       /* r of a backing store was drawn */
+void __bx_damage_pixmap(bx_drawable *d, const bx_rect *r);
+void __bx_damage_drawable_gone(bx_drawable *d);
+
+/* ---- bx_xfixes.c ---- */
+bx_region *__bx_xfixes_region(uint32_t id, uint32_t *bad, int *err);
+/* a selection's owner changed: why is 0 set, 1 window destroyed, 2 client closed */
+void __bx_xfixes_selection(uint32_t atom, uint32_t owner, int why, uint32_t seltime);
+void __bx_xfixes_cursor(const bx_cursor *cu);                  /* the displayed cursor changed */
+int __bx_cursor_hidden(void);
 
 /* ---- bx_window.c ---- */
 void __bx_windows_init(void);
+/* brackets a change of w's shape: exposures follow */
+void *__bx_tree_change_begin(bx_window *w);
+void __bx_tree_change_end(void *s);
 bx_window *__bx_window_get(bx_req *r, uint32_t id);
 void __bx_window_destroy(bx_window *w, int send_events);
 bx_window *__bx_toplevel(bx_window *w);           /* the root's child above w (or NULL for the root) */
@@ -573,6 +609,8 @@ void __bx_get_image(bx_drawable *d, int format, int x, int y, int w, int h, uint
 bx_drawable *__bx_drawable_get(bx_req *r, uint32_t id, int *err);
 void __bx_pixmap_unref(bx_pixmap *p);
 void __bx_gc_free(bx_gc *g);
+/* sets the clip to rects (malloc'd, taken over; n < 0: no clip) */
+void __bx_gc_set_clip(bx_gc *g, bx_rect *rects, int n, int x, int y);
 /* Fills rects (window coordinates, already clipped to w's area) with pixel. */
 void __bx_fill_window(bx_window *w, const bx_rect *r, int n, uint32_t pixel, bx_pixmap *tile, int tx, int ty);
 int __bx_CreatePixmap(bx_req *r, uint32_t *bad);
@@ -634,6 +672,7 @@ void __bx_host_title(bx_window *w);
 void __bx_host_hints(bx_window *w);
 void __bx_host_icon(bx_window *w);
 void __bx_host_cursor(bx_window *w);              /* the pointer is in w: show its cursor */
+void __bx_host_shape(bx_window *w);               /* the HWND's region follows w's bounding shape */
 void __bx_host_raise(bx_window *w, int above);
 void __bx_host_focus(bx_window *w);
 void __bx_host_capture(int on);
@@ -662,5 +701,9 @@ int __bx_cursor_new_argb(bx_client *c, uint32_t cid, uint32_t *px, int w, int h,
 int __bx_cursor_new_anim(bx_client *c, uint32_t cid, bx_cursor **frames, const uint32_t *ms, int n);
 void __bx_cursor_shown(bx_cursor *cu);    /* cu (NULL: another) is now the displayed cursor */
 void __bx_cursor_release(bx_cursor *cu);
+bx_cursor *__bx_cursor_current(void);     /* the displayed cursor; NULL: the default arrow */
+/* its image, malloc'd premultiplied ARGB; NULL if there is none */
+uint32_t *__bx_cursor_image(bx_cursor *cu, int *w, int *h, int *hx, int *hy);
+void __bx_cursor_become(bx_cursor *d, bx_cursor *s);   /* every use of d shows s from now on */
 
 #endif

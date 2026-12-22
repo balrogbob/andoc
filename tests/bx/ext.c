@@ -156,6 +156,480 @@ static void t_shm(xc *c) {
   xc_simple(c, 54, p8);
 }
 
+/* ---- helpers for the areas below ---- */
+
+/* prints the queued events of type t (after a round trip) as one REF line
+ * and drops all events; fmt: a letter per field from byte 4 on: 2 16-bit, 4
+ * 32-bit, i id (relative to the client's), t skipped time, 1 byte. For a
+ * client of the other byte order the detail byte and ids are left out: the
+ * reference does not fill the byte in, and the areas before used other ids. */
+static void ev_ref(xc *c, const char *name, int t, const char *fmt) {
+  xc_sync(c);
+  printf("REF %s", name);
+  unsigned char ev[32];
+  while (xc_event(c, t, ev, 0)) {
+    printf(" [%d", c->msb ? -1 : ev[1]);
+    size_t o = 4;
+    for (const char *f = fmt; *f; f++) {
+      if (*f == '2') {
+        printf(" %d", (int16_t)x16(c, ev + o));
+        o += 2;
+      } else if (*f == '1') {
+        printf(" %d", ev[o++]);
+      } else {
+        uint32_t v = x32(c, ev + o);
+        if (*f == '4')
+          printf(" %u", v);
+        else if (*f == 'i' && !c->msb)
+          printf(" %x", v >= c->base && v <= (c->base | c->mask) ? v - c->base : v);
+        o += 4;
+      }
+    }
+    printf("]");
+  }
+  printf("\n");
+  xc_drop_events(c);
+}
+
+static uint32_t top_window(xc *c, int w, int h, uint32_t bg) {
+  uint32_t id = xc_id(c), v[] = {bg, 1};
+  xc_create_window(c, id, c->root, 40, 30, w, h, 0, 1, 0x2 | 0x200, v);
+  return id;
+}
+
+static uint32_t child_window(xc *c, uint32_t p, int x, int y, int w, int h, int bw, uint32_t bg) {
+  uint32_t id = xc_id(c), v[] = {bg};
+  xc_create_window(c, id, p, x, y, w, h, bw, 1, 0x2, v);
+  return id;
+}
+
+static void rects(xc *c, const int16_t *r, int n) {
+  for (int i = 0; i < 4 * n; i++)
+    rq16(c, (uint32_t)r[i]);
+}
+
+/* ---- XFIXES ---- */
+
+static xext XF;
+
+static uint32_t region(xc *c, const int16_t *r, int n) {
+  uint32_t id = xc_id(c);
+  rq_begin(c, XF.op, 5);
+  rq32(c, id);
+  rects(c, r, n);
+  rq_send(c);
+  return id;
+}
+
+static void region_ref(xc *c, const char *name, uint32_t id) {
+  rq_begin(c, XF.op, 19);
+  rq32(c, id);
+  unsigned char *r = xc_reply(c, rq_send(c));
+  printf("REF %s", name);
+  if (r) {
+    int n = (int)x32(c, r + 4) / 2;
+    for (int i = -1; i < n; i++) {
+      unsigned char *p = i < 0 ? r + 8 : r + 32 + 8 * i;
+      printf(" %d,%d,%d,%d%s", (int16_t)x16(c, p), (int16_t)x16(c, p + 2), x16(c, p + 4), x16(c, p + 6), i < 0 ? ":" : "");
+    }
+  }
+  printf("\n");
+  free(r);
+}
+
+static void xf4(xc *c, int minor, int n, uint32_t a, uint32_t b, uint32_t d, uint32_t e) {
+  uint32_t v[4] = {a, b, d, e};
+  rq_begin(c, XF.op, (uint8_t)minor);
+  for (int i = 0; i < n; i++)
+    rq32(c, v[i]);
+  rq_send(c);
+}
+
+static int xf_open(xc *c) {
+  if (!xt_ext(c, "XFIXES", &XF)) {
+    CHECK("xfixes.present", 0, "no XFIXES");
+    return 0;
+  }
+  rq_begin(c, XF.op, 0);
+  rq32(c, 4);
+  rq32(c, 0);
+  unsigned char *r = xc_reply(c, rq_send(c));
+  CHECK("xfixes.version", r && x32(c, r + 8) == 4, "bad version");
+  free(r);
+  return 1;
+}
+
+static void t_xfixes(xc *c) {
+  if (!xf_open(c))
+    return;
+  static const int16_t ra[] = {0, 0, 20, 10, 10, 5, 30, 20, 60, 40, 5, 5}, rb[] = {15, 8, 10, 30, 0, 0, 4, 4};
+  uint32_t a = region(c, ra, 3), b = region(c, rb, 2), d = region(c, NULL, 0);
+  region_ref(c, "xfixes.create", a);
+  static const char *n[] = {"union", "intersect", "subtract"};
+  for (int i = 0; i < 3; i++) {
+    char nm[40];
+    xf4(c, 13 + i, 3, a, b, d, 0);
+    snprintf(nm, sizeof nm, "xfixes.%s", n[i]);
+    region_ref(c, nm, d);
+  }
+  rq_begin(c, XF.op, 16);
+  static const int16_t inv[] = {-5, -5, 50, 50};
+  rq32(c, a);
+  rects(c, inv, 1);
+  rq32(c, d);
+  rq_send(c);
+  region_ref(c, "xfixes.invert", d);
+  rq_begin(c, XF.op, 28);
+  rq32(c, a);
+  rq32(c, d);
+  rq16(c, 1);
+  rq16(c, 2);
+  rq16(c, 3);
+  rq16(c, 4);
+  rq_send(c);
+  region_ref(c, "xfixes.expand", d);
+  xf4(c, 18, 2, a, d, 0, 0);
+  region_ref(c, "xfixes.extents", d);
+  xf4(c, 12, 2, b, d, 0, 0);
+  xf4(c, 17, 2, d, c->msb ? 7u << 16 | 0xfffd : 7 | 0xfffd0000u, 0, 0);
+  region_ref(c, "xfixes.translate", d);
+  xf4(c, 10, 1, d, 0, 0, 0);
+  xf4(c, 18, 2, a, d, 0, 0);
+  CHECK("xfixes.err.region", xt_err(c, c->seq) == XF.error, "no BadRegion");
+  /* from a bitmap, a window, a GC and a picture; clips from regions */
+  uint32_t bm = xt_pixmap(c, 1, 16, 8), f = xc_id(c), gc = xc_id(c), pm = xt_pixmap(c, 24, 64, 48);
+  xt_fill(c, bm, 0, 0, 0, 16, 8);
+  xt_fill(c, bm, 1, 2, 1, 5, 4);
+  xt_fill(c, bm, 1, 5, 3, 9, 3);
+  xf4(c, 6, 2, f, bm, 0, 0);
+  region_ref(c, "xfixes.bitmap", f);
+  uint32_t v[] = {0xff0000};
+  xc_create_gc(c, gc, pm, 4, v);
+  xf4(c, 8, 2, xc_id(c), gc, 0, 0);
+  CHECK("xfixes.gc.noclip", xt_err(c, c->seq) == 8, "no BadMatch");
+  xt_fill(c, pm, 0, 0, 0, 64, 48);
+  rq_begin(c, XF.op, 20);
+  rq32(c, gc);
+  rq32(c, a);
+  rq16(c, 3);
+  rq16(c, 4);
+  rq_send(c);
+  rq_begin(c, 70, 0);
+  rq32(c, pm);
+  rq32(c, gc);
+  static const int16_t all[] = {0, 0, 64, 48};
+  rects(c, all, 1);
+  rq_send(c);
+  printf("REF xfixes.gcclip %08x\n", hash_image(c, pm, 64, 48));
+  uint32_t g = xc_id(c);
+  xf4(c, 8, 2, g, gc, 0, 0);
+  region_ref(c, "xfixes.fromgc", g);
+  CHECK("xfixes.regions", xt_clean(c), "errors");
+  /* selections */
+  uint32_t w = top_window(c, 50, 50, 0), sel = xc_intern(c, "BX_TEST_SELECTION", 0), w2 = child_window(c, w, 0, 0, 5, 5, 0, 0);
+  xf4(c, 2, 3, w, sel, 7, 0);
+  for (int i = 0; i < 3; i++) {
+    rq_begin(c, 22, 0);
+    rq32(c, i == 1 ? 0 : w2);
+    rq32(c, sel);
+    rq32(c, 0);
+    rq_send(c);
+  }
+  xc_simple(c, 4, w2);
+  /* the reference garbles the subtype for a client of the other byte order,
+   * and exits when one asks about cursor names */
+  int refbug = c->msb && !is_bx;
+  if (c->msb) {
+    xc_sync(c);
+    xc_drop_events(c);
+  }
+  else
+    ev_ref(c, "xfixes.selection", XF.event, "iit");
+  xc o;
+  if (xc_open(&o, 0) == 0) {
+    uint32_t ow = xc_id(&o);
+    xc_create_window(&o, ow, o.root, 0, 0, 5, 5, 0, 1, 0, NULL);
+    rq_begin(&o, 22, 0);
+    rq32(&o, ow);
+    rq32(&o, sel);
+    rq32(&o, 0);
+    rq_send(&o);
+    xc_sync(&o);
+    xc_close(&o);
+    unsigned char ev[32];
+    int ok = xc_event(c, XF.event, ev, 3000) && ev[1] == 0;
+    ok = ok && xc_event(c, XF.event, ev, 3000) && ev[1] == 2 && x32(c, ev + 8) == 0;
+    CHECK("xfixes.selection.closed", ok || refbug, "no event when the owner went away");
+  }
+  /* cursors */
+  rq_begin(c, XF.op, 4);
+  unsigned char *r = xc_reply(c, rq_send(c));
+  CHECK("xfixes.cursor.image", r && x32(c, r + 4) == (uint32_t)x16(c, r + 12) * x16(c, r + 14), "bad GetCursorImage");
+  free(r);
+  if (refbug)
+    return;
+  uint32_t src = xt_pixmap(c, 1, 8, 8), cu = xc_id(c);
+  xt_fill(c, src, 1, 0, 0, 8, 8);
+  rq_begin(c, 93, 0);
+  rq32(c, cu);
+  rq32(c, src);
+  rq32(c, 0);
+  for (int i = 0; i < 6; i++)
+    rq16(c, i < 3 ? 0xffff : 0);
+  rq32(c, 0);
+  rq_send(c);
+  rq_begin(c, XF.op, 23);
+  rq32(c, cu);
+  rq16(c, 7);
+  rq16(c, 0);
+  rqbytes(c, "bx_test", 7);
+  rq_send(c);
+  rq_begin(c, XF.op, 24);
+  rq32(c, cu);
+  r = xc_reply(c, rq_send(c));
+  CHECK("xfixes.cursor.name", r && x16(c, r + 12) == 7 && !memcmp(r + 32, "bx_test", 7), "bad GetCursorName");
+  free(r);
+  xf4(c, 30, 1, w, 0, 0, 0);
+  CHECK("xfixes.err.show", xt_err(c, c->seq) == 8, "no BadMatch");
+  xf4(c, 29, 1, w, 0, 0, 0);
+  xf4(c, 30, 1, w, 0, 0, 0);
+  xc_simple(c, 4, w);
+}
+
+/* ---- DAMAGE ---- */
+
+static void t_damage(xc *c) {
+  xext e;
+  if (!xf_open(c) || !xt_ext(c, "DAMAGE", &e)) {
+    CHECK("damage.present", 0, "no DAMAGE");
+    return;
+  }
+  rq_begin(c, e.op, 0);
+  rq32(c, 1);
+  rq32(c, 1);
+  unsigned char *r = xc_reply(c, rq_send(c));
+  CHECK("damage.version", r && x32(c, r + 8) == 1 && x32(c, r + 12) == 1, "not 1.1");
+  free(r);
+  static const char *ln[] = {"raw", "delta", "bbox", "nonempty"};
+  for (int k = 0; k < 2; k++)
+    for (int l = 0; l < 4; l++) {
+      char n[48];
+      uint32_t d, ch = 0, dm = xc_id(c), parts = region(c, NULL, 0);
+      if (k) {
+        d = top_window(c, 100, 80, 0x404040);
+        ch = child_window(c, d, 20, 10, 30, 30, 0, 0x808080);
+        xc_simple(c, 8, ch);
+        xc_simple(c, 8, d);
+      } else {
+        d = xt_pixmap(c, 24, 100, 80);
+      }
+      xc_sync(c);
+      rq_begin(c, e.op, 1);
+      rq32(c, dm);
+      rq32(c, d);
+      rq8(c, (uint32_t)l);
+      rqpad(c);
+      rq_send(c);
+#define SUB(rep, prt)      \
+  do {                     \
+    rq_begin(c, e.op, 3);  \
+    rq32(c, dm);           \
+    rq32(c, rep);          \
+    rq32(c, prt);          \
+    rq_send(c);            \
+  } while (0)
+      snprintf(n, sizeof n, "damage.%s.%s.create", k ? "window" : "pixmap", ln[l]);
+      ev_ref(c, n, e.event, "iit22222222");
+      SUB(0, 0);
+      xt_fill(c, d, 1, 10, 10, 20, 20);
+      xt_fill(c, d, 2, 15, 15, 5, 5);     /* inside the first */
+      xt_fill(c, d, 3, 25, 25, 20, 10);   /* overlapping it */
+      xt_fill(c, d, 4, 90, 70, 50, 50);   /* clipped */
+      if (k)
+        xt_fill(c, ch, 5, 5, 5, 60, 60);  /* an inferior */
+      snprintf(n, sizeof n, "damage.%s.%s.draw", k ? "window" : "pixmap", ln[l]);
+      ev_ref(c, n, e.event, "iit22222222");
+      static const int16_t rp[] = {0, 0, 30, 30};
+      uint32_t rep = region(c, rp, 1);
+      SUB(rep, parts);
+      snprintf(n, sizeof n, "damage.%s.%s.subtract", k ? "window" : "pixmap", ln[l]);
+      ev_ref(c, n, e.event, "iit22222222");
+      if (l) {
+        snprintf(n, sizeof n, "damage.%s.%s.parts", k ? "window" : "pixmap", ln[l]);
+        region_ref(c, n, parts);
+      }
+      SUB(0, parts);
+      if (l) {
+        snprintf(n, sizeof n, "damage.%s.%s.rest", k ? "window" : "pixmap", ln[l]);
+        region_ref(c, n, parts);
+      }
+      if (!c->msb) {   /* the reference finds a swapped length wrong */
+        rq_begin(c, e.op, 4);
+        rq32(c, d);
+        rq32(c, rep);
+        rq_send(c);
+        snprintf(n, sizeof n, "damage.%s.%s.add", k ? "window" : "pixmap", ln[l]);
+        ev_ref(c, n, e.event, "iit22222222");
+      }
+      xc_simple(c, k ? 4 : 54, d);
+      xc_sync(c);
+      xc_drop_events(c);
+      if (k) {   /* the damage went with its window */
+        rq_begin(c, e.op, 2);
+        rq32(c, dm);
+        rq_send(c);
+        CHECK("damage.gone", xt_err(c, c->seq) == e.error, "no BadDamage");
+      }
+    }
+}
+
+/* ---- SHAPE ---- */
+
+static xext SH;
+
+static void shape_rects(xc *c, uint32_t w, int op, int kind, int x, int y, const int16_t *r, int n) {
+  rq_begin(c, SH.op, 1);
+  rq8(c, (uint32_t)op);
+  rq8(c, (uint32_t)kind);
+  rq8(c, 0);
+  rq8(c, 0);
+  rq32(c, w);
+  rq16(c, (uint32_t)x);
+  rq16(c, (uint32_t)y);
+  rects(c, r, n);
+  rq_send(c);
+}
+
+static void shape_ref(xc *c, const char *name, uint32_t w) {
+  rq_begin(c, SH.op, 5);
+  rq32(c, w);
+  unsigned char *r = xc_reply(c, rq_send(c));
+  printf("REF %s", name);
+  if (r) {
+    printf(" %d %d", r[8], r[9]);
+    for (int i = 12; i < 28; i += 2)
+      printf(" %d", (int16_t)x16(c, r + i));
+  }
+  free(r);
+  for (int k = 0; k < 3; k++) {
+    rq_begin(c, SH.op, 8);
+    rq32(c, w);
+    rq32(c, c->msb ? (uint32_t)k << 24 : (uint32_t)k);
+    r = xc_reply(c, rq_send(c));
+    printf(" /");
+    /* the reference gives an unshaped window with a border too small a size */
+    if (r && x32(c, r + 8) == 1 && (int16_t)x16(c, r + 32) == -4 && x16(c, r + 36) == (is_bx ? 68 : 64))
+      printf(" all");
+    else
+      for (uint32_t i = 0; r && i < x32(c, r + 8); i++)
+        printf(" %d,%d,%d,%d", (int16_t)x16(c, r + 32 + 8 * i), (int16_t)x16(c, r + 34 + 8 * i), x16(c, r + 36 + 8 * i),
+             x16(c, r + 38 + 8 * i));
+    free(r);
+  }
+  printf("\n");
+}
+
+static void t_shape(xc *c) {
+  if (!xt_ext(c, "SHAPE", &SH)) {
+    CHECK("shape.present", 0, "no SHAPE");
+    return;
+  }
+  uint32_t top = top_window(c, 120, 90, 0x202020), w = child_window(c, top, 10, 10, 60, 50, 4, 0xffffff);
+  uint32_t u = child_window(c, top, 40, 30, 50, 50, 0, 0x00ff00), v[] = {0x8000}, bc[] = {0xff0000};
+  rq_begin(c, 2, 0);
+  rq32(c, w);
+  rq32(c, 1u << 3);
+  rq32(c, bc[0]);
+  rq_send(c);
+  for (int i = 0; i < 3; i++) {
+    rq_begin(c, 2, 0);
+    rq32(c, i == 0 ? top : i == 1 ? w : u);
+    rq32(c, 1u << 11);
+    rq32(c, v[0]);
+    rq_send(c);
+  }
+  xc_simple(c, 9, top);
+  xc_simple(c, 8, top);
+  shape_ref(c, "shape.default", w);
+  xc_sync(c);
+  xc_drop_events(c);
+  rq_begin(c, SH.op, 6);
+  rq32(c, w);
+  rq8(c, 1);
+  rqpad(c);
+  rq_send(c);
+  static const int16_t r1[] = {-4, -4, 40, 20, 10, 10, 50, 30}, r2[] = {0, 0, 30, 30}, r3[] = {5, 5, 20, 100};
+  shape_rects(c, u, 0, 0, 3, 2, r1, 2);
+  ev_ref(c, "shape.expose.upper", 12, "i22222");
+  shape_rects(c, w, 0, 0, 0, 0, r1, 2);
+  rq_begin(c, SH.op, 5);
+  rq32(c, w);
+  free(xc_reply(c, rq_send(c)));
+  {
+    unsigned char keep[32];
+    int got = xc_event(c, SH.event, keep, 1000);
+    CHECK("shape.notify", got && keep[1] == 0 && x32(c, keep + 4) == w && keep[20] == 1, "no ShapeNotify");
+    if (got)
+      printf("REF shape.notify %d %d %d %d\n", (int16_t)x16(c, keep + 8), (int16_t)x16(c, keep + 10), x16(c, keep + 12),
+             x16(c, keep + 14));
+  }
+  xc_drop_events(c);
+  printf("REF shape.pixels.bounding %08x\n", hash_image(c, top, 120, 90));
+  shape_rects(c, w, 0, 1, 2, 1, r2, 1);
+  printf("REF shape.pixels.clip %08x\n", hash_image(c, top, 120, 90));
+  shape_ref(c, "shape.set", w);
+  static const char *on[] = {"set", "union", "intersect", "subtract", "invert"};
+  for (int op = 1; op < 5; op++)
+    for (int k = 0; k < 2; k++) {
+      char n[40];
+      if (k) {   /* from an unshaped destination: None first */
+        rq_begin(c, SH.op, 2);
+        rq32(c, 0);
+        rq32(c, w);
+        rq32(c, 0);
+        rq32(c, 0);
+        rq_send(c);
+      } else {
+        shape_rects(c, w, 0, 0, 0, 0, r1, 2);
+      }
+      shape_rects(c, w, op, 0, 1, 1, r3, 1);
+      snprintf(n, sizeof n, "shape.%s.%s", on[op], k ? "unshaped" : "shaped");
+      shape_ref(c, n, w);
+      printf("REF shape.pixels.%s%d %08x\n", on[op], k, hash_image(c, top, 120, 90));
+    }
+  shape_rects(c, w, 0, 2, 0, 0, r2, 1);
+  rq_begin(c, SH.op, 4);   /* Offset */
+  rq32(c, c->msb ? 2u << 24 : 2);
+  rq32(c, w);
+  rq16(c, 5);
+  rq16(c, (uint32_t)-3);
+  rq_send(c);
+  rq_begin(c, SH.op, 3);   /* Combine: u's bounding = w's input */
+  rq8(c, 0);
+  rq8(c, 0);
+  rq8(c, 2);
+  rq8(c, 0);
+  rq32(c, u);
+  rq16(c, 1);
+  rq16(c, 2);
+  rq32(c, w);
+  rq_send(c);
+  shape_ref(c, "shape.offset", w);
+  shape_ref(c, "shape.combine", u);
+  printf("REF shape.pixels.combine %08x\n", hash_image(c, top, 120, 90));
+  /* a shaped top-level: contents still drawn inside the shape */
+  shape_rects(c, top, 0, 0, 0, 0, r1, 2);
+  shape_rects(c, w, 0, 2, 0, 0, NULL, 0);
+  CHECK("shape.requests", xt_clean(c), "errors");
+  rq_begin(c, SH.op, 1);
+  rq32(c, c->msb ? 9u << 24 : 9);
+  rq32(c, w);
+  rq32(c, 0);
+  rq_send(c);
+  CHECK("shape.err.op", xt_err(c, c->seq) == 2, "no BadValue");
+  xc_simple(c, 4, top);
+}
+
 /* ---- main ---- */
 
 static const struct {
@@ -163,6 +637,9 @@ static const struct {
   void (*fn)(xc *c);
 } areas[] = {
   {"shm", t_shm},
+  {"xfixes", t_xfixes},
+  {"damage", t_damage},
+  {"shape", t_shape},
 };
 
 int main(int argc, char **argv) {

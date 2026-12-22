@@ -263,20 +263,8 @@ static int set_clip_rectangles(bx_req *r, uint32_t *bad) {
     if (w && h)
       rs[k++] = (bx_rect){x, y, x + w, y + h};
   }
-  __bx_picture_clip(p, rs, k, (int16_t)R16(r, 8), (int16_t)R16(r, 10));
+  __bx_gc_set_clip(&p->clip, rs, k, (int16_t)R16(r, 8), (int16_t)R16(r, 10));
   return 0;
-}
-
-/* takes over rects (malloc'd; NULL with n < 0: no clip) */
-void __bx_picture_clip(bx_picture *p, bx_rect *rects, int n, int x, int y) {
-  if (p->clip.clip_mask)
-    __bx_pixmap_unref(p->clip.clip_mask);
-  p->clip.clip_mask = NULL;
-  free(p->clip.clip_rects);
-  p->clip.clip_rects = rects;
-  p->clip.nclip = n;
-  p->clip.clip_x = x;
-  p->clip.clip_y = y;
 }
 
 static int set_transform(bx_req *r, uint32_t *bad) {
@@ -1197,8 +1185,10 @@ static int create_anim_cursor(bx_req *r, uint32_t *bad) {
     if (!f[i]) {
       *bad = R32(r, 8 + 8 * i);
       err = BX_BadCursor;
-    } else if (f[i]->nframes) {
+    } else if (f[i]->nframes > 1) {
       err = BX_BadMatch;   /* animations do not nest */
+    } else if (f[i]->nframes == 1) {
+      f[i] = f[i]->frames[0];
     }
   }
   if (!err)

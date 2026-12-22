@@ -569,6 +569,7 @@ static void sel_set(sel *s, bx_client *c, uint32_t win, uint32_t time) {
   s->window = win;
   s->time = time;
   __bx_clip_owner_changed(s->atom, s->client, s->window);
+  __bx_xfixes_selection(s->atom, win, 0, time);
 }
 
 int __bx_SetSelectionOwner(bx_req *r, uint32_t *bad) {
@@ -668,6 +669,7 @@ void __bx_selection_lost(uint32_t atom) {
     s->client = NULL;
     s->window = 0;
     s->time = __bx_time();
+    __bx_xfixes_selection(atom, 0, 0, s->time);
   }
 }
 
@@ -677,6 +679,7 @@ void __bx_selection_window_gone(bx_window *w) {
       s->window = 0;
       s->client = NULL;
       __bx_clip_owner_changed(s->atom, NULL, 0);
+      __bx_xfixes_selection(s->atom, 0, 1, s->time);
     }
 }
 
@@ -686,6 +689,7 @@ void __bx_selection_client_gone(bx_client *c) {
       s->window = 0;
       s->client = NULL;
       __bx_clip_owner_changed(s->atom, NULL, 0);
+      __bx_xfixes_selection(s->atom, 0, 2, s->time);
     }
 }
 

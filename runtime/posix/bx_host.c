@@ -327,6 +327,10 @@ void __bx_host_resize(bx_window *w) {
 void __bx_host_damage(bx_host *h, int x1, int y1, int x2, int y2) {
   if (!h || x1 >= x2 || y1 >= y2)
     return;
+  if (__bx_ndamage) {
+    bx_rect r = {x1, y1, x2, y2};
+    __bx_damage_host(h->w, &r);
+  }
   if (h->dirty.x1 >= h->dirty.x2) {
     h->dirty.x1 = x1;
     h->dirty.y1 = y1;
@@ -396,6 +400,43 @@ static void sync_from_hwnd(bx_host *h) {
   __bx_host_moved(w, o.x - __bx.vx - w->bw, o.y - __bx.vy - w->bw, cw, ch);
 }
 
+void __bx_host_shape(bx_window *w) {
+  bx_host *h = w->host;
+  if (!h || !h->hwnd)
+    return;
+  HRGN rgn = NULL;
+  if (w->shape && w->shape->set[BX_SHAPE_BOUNDING]) {
+    const bx_region *g = &w->shape->g[BX_SHAPE_BOUNDING];
+    size_t size = sizeof(RGNDATAHEADER) + sizeof(RECT) * (size_t)g->n;
+    RGNDATA *d = calloc(1, size + sizeof(RECT));
+    if (!d)
+      return;
+    /* the client area's place in the window */
+    RECT wr = {0, 0, 0, 0};
+    POINT o = {0, 0};
+    GetWindowRect(h->hwnd, &wr);
+    ClientToScreen(h->hwnd, &o);
+    int dx = o.x - wr.left, dy = o.y - wr.top;
+    RECT *q = (RECT *)d->Buffer;
+    for (int i = 0; i < g->n; i++)
+      q[i] = (RECT){g->r[i].x1 + dx, g->r[i].y1 + dy, g->r[i].x2 + dx, g->r[i].y2 + dy};
+    bx_rect e = __bx_region_extents(g);
+    d->rdh.dwSize = sizeof(RGNDATAHEADER);
+    d->rdh.iType = 1;   /* RDH_RECTANGLES */
+    d->rdh.nCount = (DWORD)g->n;
+    d->rdh.nRgnSize = (DWORD)(sizeof(RECT) * (size_t)g->n);
+    d->rdh.rcBound = (RECT){e.x1 + dx, e.y1 + dy, e.x2 + dx, e.y2 + dy};
+    rgn = g->n ? ExtCreateRegion(NULL, (DWORD)size, d) : CreateRectRgn(0, 0, 0, 0);
+    free(d);
+    if (!rgn)
+      return;
+  }
+  h->updating++;
+  if (!SetWindowRgn(h->hwnd, rgn, TRUE) && rgn)   /* on success the system owns rgn */
+    DeleteObject(rgn);
+  h->updating--;
+}
+
 static uint16_t *prop_text(bx_window *w, const char *name, int len, int *ok) {
   uint32_t a = __bx_atom(name, len, 1);
   *ok = 0;
@@ -444,6 +485,8 @@ static void create_hwnd(bx_window *w) {
   h->updating = 0;
   if (!h->hwnd)
     return;
+  if (w->shape)
+    __bx_host_shape(w);
   apply_title(h);
   if (h->icon_big)
     SendMessageW(h->hwnd, WM_SETICON, ICON_BIG, (LPARAM)h->icon_big);
@@ -661,6 +704,8 @@ void __bx_host_cursor(bx_window *w) {
   if (!t || !t->host)
     return;
   HCURSOR hc = effective_cursor(w);
+  if (__bx_cursor_hidden())
+    hc = NULL;
   t->host->cursor = hc;
   if (!t->host->hwnd)
     return;
@@ -1132,7 +1177,7 @@ LRESULT __bx_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     break;
   case WM_SETCURSOR:
     if ((lp & 0xffff) == HTCLIENT) {
-      SetCursor(h->cursor ? h->cursor : arrow_cursor);
+      SetCursor(h->cursor || __bx_cursor_hidden() ? h->cursor : arrow_cursor);
       res = TRUE;
     } else {
       res = DefWindowProcW(hwnd, msg, wp, lp);

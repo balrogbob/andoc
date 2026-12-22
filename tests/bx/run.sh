@@ -12,6 +12,7 @@
 #   proto.c   protocol checks, both byte orders ('l' and 'B')
 #   ext.c     the extensions other than RENDER
 #   render.c  RENDER: replies, errors, and about 700 small scenes
+#   look.c    a shaped window with an ARGB cursor, inspected from outside
 #   stress.c  robustness: many clients, garbage, unread replies, threads
 #   perf.c    throughput of PutImage and MIT-SHM (1280x800 frames), of RENDER
 #             composites and glyphs (printed, not checked)
@@ -80,6 +81,7 @@ build ext
 build render
 build stress -lpthread
 build perf
+build look
 
 # run NAME LOG TIMEOUT ARGS...: under Wine with BX; passes on exit 0 and a
 # "N passed, 0 failed" summary
@@ -143,6 +145,27 @@ if [ -f "$OUT/perf.exe" ]; then
   DISPLAY=:$DA timeout 60 "$WINE" "$OUT/perf.exe" 60 2>&1 | grep '^perf' | head -1
   DISPLAY=:$DA timeout 60 "$WINE" "$OUT/perf.exe" 60 shm 2>&1 | grep '^perf' | head -1
   DISPLAY=:$DA timeout 60 "$WINE" "$OUT/perf.exe" 200 render 2>&1 | grep '^perf'
+fi
+
+# a shaped top-level and an ARGB cursor, seen by the display Wine uses
+if [ -f "$OUT/look.exe" ] && command -v xdotool >/dev/null 2>&1 && command -v xwininfo >/dev/null 2>&1 &&
+   "$HOSTCC" -w -o "$OUT/look-native" "$SRC/look.c" 2>/dev/null; then
+  export DISPLAY=":$DA"
+  timeout 30 "$WINE" "$OUT/look.exe" show 6 > "$OUT/look.txt" 2>&1 &
+  lp=$! w="" i=0
+  while [ -z "$w" ] && [ $i -lt 50 ]; do sleep 0.1; w=$(xdotool search --name '^bxlook$' 2>/dev/null | tail -1); i=$((i + 1)); done
+  sleep 1
+  look_ok=1
+  xwininfo -id "$w" -shape 2>/dev/null | grep -q "shape extents: *200x150" || { echo "FAIL look: no window shape"; look_ok=0; }
+  xdotool mousemove 200 175 click 1 mousemove 120 110 mousemove 121 111 sleep 0.4
+  cur=$("$OUT/look-native" cursor)
+  case "$cur" in "cursor hot 5,7 pixels ffff0000 8000"*) ;; *) echo "FAIL look: $cur"; look_ok=0 ;; esac
+  xdotool click 1 sleep 0.3
+  wait $lp
+  presses=$(grep '^press' "$OUT/look.txt" | tr '\n' ' ')
+  [ "$presses" = "press 21 11 " ] || { echo "FAIL look: presses: $presses"; look_ok=0; }
+  unset DISPLAY
+  if [ $look_ok = 1 ]; then echo "look: window shape, click through its hole, ARGB cursor OK"; else fail=1; fi
 fi
 
 # mdpretty end to end

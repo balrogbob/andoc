@@ -78,6 +78,4 @@ void __bx_picture_read(bx_picture *p, int x, int y, int n, uint32_t *out);
 
 /* ---- bx_render.c ---- */
 bx_picture *__bx_picture_get(uint32_t id, uint32_t *bad, int *err);
-/* sets the clip to rects (malloc'd, taken over; n < 0: no clip) at (x, y) */
-void __bx_picture_clip(bx_picture *p, bx_rect *rects, int n, int x, int y);
 #endif

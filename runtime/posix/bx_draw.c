@@ -19,6 +19,8 @@
 void __bx_pixmap_unref(bx_pixmap *p) {
   if (!p || --p->refs > 0)
     return;
+  if (__bx_ndamage)
+    __bx_damage_drawable_gone(&p->d);
   if (p->shared)
     p->release(p);
   else
@@ -479,15 +481,19 @@ int __bx_SetClipRectangles(bx_req *r, uint32_t *bad) {
     if (w && h)
       rs[k++] = (bx_rect){x, y, x + w, y + h};
   }
+  __bx_gc_set_clip(g, rs, k, (int16_t)R16(r, 8), (int16_t)R16(r, 10));
+  return 0;
+}
+
+void __bx_gc_set_clip(bx_gc *g, bx_rect *rects, int n, int x, int y) {
   free(g->clip_rects);
   if (g->clip_mask)
     __bx_pixmap_unref(g->clip_mask);
   g->clip_mask = NULL;
-  g->clip_rects = rs;
-  g->nclip = k;
-  g->clip_x = (int16_t)R16(r, 8);
-  g->clip_y = (int16_t)R16(r, 10);
-  return 0;
+  g->clip_rects = rects;
+  g->nclip = n;
+  g->clip_x = x;
+  g->clip_y = y;
 }
 
 int __bx_FreeGC(bx_req *r, uint32_t *bad) {
@@ -589,6 +595,10 @@ static int target_init(target *t, bx_drawable *d, bx_gc *gc) {
 static void target_done(target *t) {
   if (t->host && t->bx1 < t->bx2 && t->by1 < t->by2)
     __bx_host_damage(t->host, t->bx1 + t->hx, t->by1 + t->hy, t->bx2 + t->hx, t->by2 + t->hy);
+  if (__bx_ndamage && !t->d->is_window && t->bx1 < t->bx2 && t->by1 < t->by2) {
+    bx_rect r = {t->bx1, t->by1, t->bx2, t->by2};
+    __bx_damage_pixmap(t->d, &r);
+  }
   __bx_region_free(&t->clip);
 }
 

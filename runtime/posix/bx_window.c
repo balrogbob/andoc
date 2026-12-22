@@ -296,6 +296,37 @@ static bx_rect outer_rect(bx_window *w) {
   return r;
 }
 
+/* takes w's outer area, at (dx, dy) + its place in the parent, out of g */
+static void subtract_outer(bx_region *g, bx_window *w, int dx, int dy) {
+  bx_rect r = outer_rect(w);
+  r = (bx_rect){r.x1 + dx, r.y1 + dy, r.x2 + dx, r.y2 + dy};
+  if (!w->shape || !w->shape->set[BX_SHAPE_BOUNDING]) {
+    __bx_region_subtract(g, &r);
+    return;
+  }
+  const bx_region *s = &w->shape->g[BX_SHAPE_BOUNDING];
+  int ox = dx + w->x + w->bw, oy = dy + w->y + w->bw;
+  for (int i = 0; i < s->n; i++) {
+    bx_rect q = {s->r[i].x1 + ox, s->r[i].y1 + oy, s->r[i].x2 + ox, s->r[i].y2 + oy};
+    if (q.x1 < r.x1) q.x1 = r.x1;
+    if (q.y1 < r.y1) q.y1 = r.y1;
+    if (q.x2 > r.x2) q.x2 = r.x2;
+    if (q.y2 > r.y2) q.y2 = r.y2;
+    __bx_region_subtract(g, &q);
+  }
+}
+
+/* restricts g to w's bounding shape, and its clip shape if clip; w's
+ * interior is at (ox, oy) */
+static void clip_to_shape(bx_region *g, bx_window *w, int clip, int ox, int oy) {
+  for (int k = 0; k <= clip && w->shape; k++)
+    if (w->shape->set[k]) {
+      __bx_region_translate(g, -ox, -oy);
+      __bx_region_intersect_region(g, &w->shape->g[k]);
+      __bx_region_translate(g, ox, oy);
+    }
+}
+
 int __bx_visible_region(bx_window *w, int include_inferiors, bx_region *out) {
   __bx_region_init(out);
   if (!w || w == root || !__bx_viewable(w))
@@ -305,6 +336,7 @@ int __bx_visible_region(bx_window *w, int include_inferiors, bx_region *out) {
   bx_rect r = {ox, oy, ox + w->d.width, oy + w->d.height};
   if (__bx_region_add(out, &r) < 0)
     return -1;
+  clip_to_shape(out, w, 1, ox, oy);
   /* clip by every ancestor's interior and by mapped siblings above each level */
   for (bx_window *x = w; x->parent; x = x->parent) {
     bx_window *p = x->parent;
@@ -313,29 +345,18 @@ int __bx_visible_region(bx_window *w, int include_inferiors, bx_region *out) {
       __bx_host_offset(p, &px, &py);
       bx_rect pr = {px, py, px + p->d.width, py + p->d.height};
       __bx_region_intersect(out, &pr);
+      clip_to_shape(out, p, 1, px, py);
     } else {
       break;   /* top-levels do not clip each other: each has its own surface */
     }
     for (bx_window *s = x->next; s; s = s->next)
-      if (s->mapped && s->cls == 1) {
-        bx_rect sr = outer_rect(s);
-        sr.x1 += px;
-        sr.x2 += px;
-        sr.y1 += py;
-        sr.y2 += py;
-        __bx_region_subtract(out, &sr);
-      }
+      if (s->mapped && s->cls == 1)
+        subtract_outer(out, s, px, py);
   }
   if (!include_inferiors)
     for (bx_window *c = w->first; c; c = c->next)
-      if (c->mapped && c->cls == 1) {
-        bx_rect cr = outer_rect(c);
-        cr.x1 += ox;
-        cr.x2 += ox;
-        cr.y1 += oy;
-        cr.y2 += oy;
-        __bx_region_subtract(out, &cr);
-      }
+      if (c->mapped && c->cls == 1)
+        subtract_outer(out, c, ox, oy);
   __bx_region_translate(out, -ox, -oy);
   __bx_region_canon(out);
   return 0;
@@ -419,7 +440,7 @@ void __bx_paint_background(bx_window *w, const bx_rect *r) {
 
 /* paints the border of w (all of it that is visible at the parent's level) */
 static void paint_border(bx_window *w) {
-  if (!w->bw || w->cls != 1 || !w->parent || w->parent == root || !__bx_viewable(w))
+  if ((!w->bw && !w->shape) || w->cls != 1 || !w->parent || w->parent == root || !__bx_viewable(w))
     return;
   bx_region g;
   /* the parent's visible region including inferiors, restricted to w's
@@ -429,12 +450,22 @@ static void paint_border(bx_window *w) {
   bx_rect o = outer_rect(w);
   __bx_region_intersect(&g, &o);
   bx_rect in = {w->x + w->bw, w->y + w->bw, w->x + w->bw + w->d.width, w->y + w->bw + w->d.height};
-  __bx_region_subtract(&g, &in);
+  if (w->shape && (w->shape->set[BX_SHAPE_BOUNDING] || w->shape->set[BX_SHAPE_CLIP])) {
+    /* the border is what is in the bounding shape but not in the clip shape */
+    bx_region c;
+    __bx_region_init(&c);
+    __bx_region_add(&c, &in);
+    clip_to_shape(&c, w, 1, in.x1, in.y1);
+    clip_to_shape(&g, w, 0, in.x1, in.y1);
+    for (int i = 0; i < c.n; i++)
+      __bx_region_subtract(&g, &c.r[i]);
+    __bx_region_free(&c);
+  } else {
+    __bx_region_subtract(&g, &in);
+  }
   for (bx_window *s = w->next; s; s = s->next)
-    if (s->mapped && s->cls == 1) {
-      bx_rect sr = outer_rect(s);
-      __bx_region_subtract(&g, &sr);
-    }
+    if (s->mapped && s->cls == 1)
+      subtract_outer(&g, s, 0, 0);
   /* the region is in parent coordinates: fill via the parent with the
    * border colour (parent clip already applied) */
   if (g.n) {
@@ -754,7 +785,9 @@ static bx_window *window_at(bx_window *w, int x, int y) {
     if (w == root && !c->host)
       continue;
     int cx = ox + c->x, cy = oy + c->y;
-    if (x >= cx && y >= cy && x < cx + c->d.width + 2 * c->bw && y < cy + c->d.height + 2 * c->bw)
+    if (x >= cx && y >= cy && x < cx + c->d.width + 2 * c->bw && y < cy + c->d.height + 2 * c->bw &&
+        __bx_shape_contains(c, BX_SHAPE_BOUNDING, x - cx - c->bw, y - cy - c->bw) &&
+        __bx_shape_contains(c, BX_SHAPE_INPUT, x - cx - c->bw, y - cy - c->bw))
       return window_at(c, x, y);
   }
   return w;
@@ -1630,6 +1663,9 @@ static snap *configure_snap(bx_window *w) {
     return NULL;
   return snap_begin(w->parent == root ? w : w->parent);
 }
+
+void *__bx_tree_change_begin(bx_window *w) { return w == root ? NULL : configure_snap(w); }
+void __bx_tree_change_end(void *s) { snap_end(s, NULL, 0, 0); }
 
 static void do_configure(bx_window *w, int x, int y, int ww, int hh, int bw, int restacked, int from_host, snap *sn) {
   int moved = x != w->x || y != w->y || bw != w->bw;

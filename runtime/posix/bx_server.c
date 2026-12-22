@@ -111,6 +111,12 @@ void __bx_remove(uint32_t id) {
   }
 }
 
+void __bx_each_resource(void (*fn)(bx_res *r, void *arg), void *arg) {
+  for (size_t i = 0; i < rcap; i++)
+    if (rtab[i] && rtab[i] != RES_TOMB)
+      fn(rtab[i], arg);
+}
+
 int __bx_id_ok(bx_client *c, uint32_t id) {
   if ((id & ~c->mask) != c->base || id == 0)
     return 0;

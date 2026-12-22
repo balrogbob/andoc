@@ -282,6 +282,8 @@ HWND GetAncestor(HWND hwnd, UINT gaFlags);
 HICON CreateIconIndirect(ICONINFO *piconinfo);
 BOOL DestroyIcon(HICON hIcon);
 BOOL DestroyCursor(HCURSOR hCursor);
+BOOL GetIconInfo(HICON hIcon, ICONINFO *piconinfo);
+int SetWindowRgn(HWND hWnd, HRGN hRgn, BOOL bRedraw);
 HWND GetCapture(void);
 BOOL AddClipboardFormatListener(HWND hwnd);
 BOOL RemoveClipboardFormatListener(HWND hwnd);
@@ -296,6 +298,16 @@ BOOL SetProcessDPIAware(void);
 
 /* ---- gdi32 ---- */
 HBITMAP CreateBitmap(int nWidth, int nHeight, UINT nPlanes, UINT nBitCount, const void *lpBits);
+typedef struct _RGNDATAHEADER {
+  DWORD dwSize, iType, nCount, nRgnSize;
+  RECT rcBound;
+} RGNDATAHEADER;
+typedef struct _RGNDATA {
+  RGNDATAHEADER rdh;
+  char Buffer[1];
+} RGNDATA;
+HRGN ExtCreateRegion(const void *lpx, DWORD nCount, const RGNDATA *lpData);
+HRGN CreateRectRgn(int x1, int y1, int x2, int y2);
 
 /* ---- kernel32 ---- */
 HGLOBAL GlobalAlloc(UINT uFlags, SIZE_T dwBytes);

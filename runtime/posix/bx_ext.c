@@ -115,6 +115,9 @@ static const bx_ext *const exts[] = {
   &ext_ge,
   &__bx_ext_shm,
   &__bx_ext_render,
+  &__bx_ext_xfixes,
+  &__bx_ext_damage,
+  &__bx_ext_shape,
 };
 #define NEXT (sizeof exts / sizeof exts[0])
 
