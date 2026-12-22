@@ -223,7 +223,24 @@ static void t_atomic_cas_loop(void) {
     ASSERT(300, v);
 }
 
+/* ++ and -- access exactly the object. */
+static void t_incdec_sizes(void) {
+    static struct { _Atomic unsigned char c; unsigned char after[3]; _Atomic long long l; } s;
+    s.c = 255;
+    s.l = 0xffffffffLL;
+    s.c++;
+    s.l++;
+    ASSERT(0, s.c);
+    ASSERT(0, s.after[0]);
+    ASSERT(1, s.l == 0x100000000LL);
+    ASSERT(1, --s.l == 0xffffffffLL);
+    s.c--;
+    ASSERT(255, s.c);
+    ASSERT(0, s.after[0]);
+}
+
 int main(void) {
+    t_incdec_sizes();
     t_load_store();
     t_exchange();
     t_compare_exchange();

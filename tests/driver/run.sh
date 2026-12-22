@@ -163,6 +163,43 @@ expect "-E without -P keeps line markers" sh -c \
 expect "-I DIR/ is listed without its trailing slash" sh -c \
   "'$ANDOC' -v -fsyntax-only -I$WORK/ dep.c 2>&1 | grep -qx ' $WORK'"
 
+# --- _BitInt constraints ----------------------------------------------------
+
+# rejects DESC WANT CODE: compiling CODE must fail with WANT in the message
+rejects() {
+  printf '%s\n' "$3" > reject.c
+  expect_fail "$1" "$2" "$ANDOC" -std=c23 -fsyntax-only reject.c
+}
+rejects "_BitInt(0)" "must be positive" '_BitInt(0) x;'
+rejects "unsigned _BitInt(-1)" "must be positive" 'unsigned _BitInt(-1) x;'
+rejects "signed _BitInt(1)" "at least 2 bits" '_BitInt(1) x;'
+rejects "_BitInt(65536)" "at most 65535" '_BitInt(65536) x;'
+rejects "_BitInt with a variable width" "constant" 'int n; _BitInt(n) x;'
+rejects "_BitInt without a width" "expected" '_BitInt x;'
+rejects "long _BitInt" "invalid type" 'long _BitInt(9) x;'
+rejects "_BitInt int" "invalid type" '_BitInt(9) int x;'
+rejects "signed unsigned _BitInt" "invalid type" 'signed _BitInt(9) unsigned x;'
+rejects "_Complex _BitInt" "invalid type\|not supported" '_Complex _BitInt(9) x;'
+rejects "a bit-field wider than its _BitInt" "width" 'struct s { _BitInt(9) f : 10; };'
+rejects "an enumeration over _BitInt" "underlying type" 'enum e : _BitInt(9) { A };'
+rejects "duplicate wide case" "duplicate case" \
+  'int f(_BitInt(99) x) { switch (x) { case 1wb: case 0 ... 3: return 1; } return 0; }'
+rejects "wide case range the wrong way round" "empty range" \
+  'int f(_BitInt(99) x) { switch (x) { case 3 ... 1: return 1; } return 0; }'
+rejects "% on a floating operand" "invalid operands" 'double f(_BitInt(99) x) { return x % 2.0; }'
+rejects "constexpr value out of range" "representable" 'constexpr _BitInt(99) x = 1ull << 63, y = (_BitInt(200))1 << 98;'
+rejects "small constexpr value out of range" "representable" 'constexpr _BitInt(5) x = 16;'
+rejects "a constant divided by zero" "zero" 'static _BitInt(99) x = 1wb / 0;'
+rejects "wbl suffix" "suffix\|constant" 'int x = 1wbl;'
+rejects "wB suffix" "suffix\|constant" 'int x = 1wB;'
+rejects "1.0wb" "suffix\|constant" 'int x = 1.0wb;'
+rejects "an atomic wide _BitInt" "not supported" '_Atomic _BitInt(65) x;'
+rejects "an atomic wide _BitInt, specifier form" "not supported" '_Atomic(_BitInt(65)) x;'
+expect "wb constants in #if" sh -c \
+  "printf '#if 5wb != 5 || -1wb >= 0 || 18446744073709551615uwb != ~0ull\n#error no\n#endif\n' > pp.c && '$ANDOC' -std=c23 -fsyntax-only pp.c"
+expect "_BitInt in every language mode" sh -c \
+  "echo 'unsigned _BitInt(77) x = 3uwb;' > modes.c && for s in c99 gnu11 c17 gnu23; do '$ANDOC' -std=\$s -fsyntax-only modes.c || exit 1; done"
+
 # --- ar personality ---------------------------------------------------------
 
 printf 'AAAA' > a.o

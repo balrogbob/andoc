@@ -3302,7 +3302,7 @@ static Node *incdec(Node *lhs, bool inc, bool is_post, Token *tok) {
   if (lhs->ty->is_atomic && is_integer(lhs->ty)) {
     Node *r = new_node(ND_ATOMIC_RMW, tok);
     r->lhs = new_unary_node(ND_ADDR, lhs, tok);
-    r->rhs = new_int_node(1, ty_int, tok);
+    r->rhs = new_cast(new_int_node(1, ty_int, tok), unqualified(lhs->ty));   // its size is the access size
     r->atomic_op = inc ? AT_ADD : AT_SUB;
     r->atomic_fetch_first = is_post;
     r->ty = unqualified(lhs->ty);
