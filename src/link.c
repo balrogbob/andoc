@@ -1578,6 +1578,11 @@ static void layout(void) {
   uint64_t hdr_size = 64 + 56 * nphdr;
   uint64_t off = hdr_size, delta = 0, maxaddr = hdr_size;
   int cur = -1;
+  // The TLS segment must start at a multiple of its alignment, which is that
+  // of the strictest part: local-exec offsets are counted from there.
+  OSec *tdata = os_find(".tdata"), *tbss = os_find(".tbss");
+  if (tdata && tbss && tdata->align < tbss->align)
+    tdata->align = tbss->align;
   for (int s = 0; s < LK_NSEG; s++)
     seg_present[s] = false;
   for (int i = 0; i < nosecs; i++)

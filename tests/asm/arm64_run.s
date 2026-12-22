@@ -82,6 +82,13 @@ peek:	mrs x1, tpidr_el0
 	ldr w0, [x1, :tprel_lo12_nc:counter]
 	ret
 
+	.globl zeros
+	.type zeros, %function
+zeros:	mrs x0, tpidr_el0
+	add x0, x0, :tprel_hi12:zeroed
+	add x0, x0, :tprel_lo12_nc:zeroed
+	ret
+
 	.globl dispatch
 	.type dispatch, %function
 dispatch:				// a table of byte offsets, as gcc makes them
@@ -126,5 +133,9 @@ local_data:
 	.skip 8
 counter:
 	.word 41
+
+	.section .tbss,"awT",@nobits
+	.balign 64			// more than .tdata
+zeroed:	.skip 64
 
 	.section .note.GNU-stack,"",@progbits

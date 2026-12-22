@@ -7,6 +7,7 @@ long tail(long x);
 int get_data(void);
 int bump(void);
 int peek(void);
+long *zeros(void);
 int dispatch(unsigned i);
 void vadd(float *a, float *b);
 
@@ -28,6 +29,7 @@ int main(void) {
   CHECK(bump() == 42);
   CHECK(bump() == 43);
   CHECK(peek() == 43);
+  CHECK((long)zeros() % 64 == 0 && *zeros() == 0);
   CHECK(dispatch(0) == 10 && dispatch(1) == 20 && dispatch(2) == 30);
   vadd(a, b);
   CHECK(a[0] == 3 && a[1] == 6 && a[2] == 9 && a[3] == 12);
