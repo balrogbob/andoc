@@ -819,8 +819,9 @@ static bool is_ident_start(unsigned char c) {
   return isalpha(c) || c == '_' || c == '$';
 }
 
-static bool is_ident_char(unsigned char c) {
-  return isalnum(c) || c == '_' || c == '$';
+// Called for every character of an identifier: no table, no call.
+static inline bool is_ident_char(unsigned char c) {
+  return (unsigned)((c | 32) - 'a') < 26 || (unsigned)(c - '0') < 10 || c == '_' || c == '$';
 }
 
 // Whether p starts an extended character: a UTF-8 sequence or a universal
