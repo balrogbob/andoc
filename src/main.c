@@ -1343,13 +1343,23 @@ static void cc_parse(StringArray *args) {
     else if (!strcmp(a, "-fdelete-null-pointer-checks")) opt_delete_null_checks = true;
     else if (!strcmp(a, "-fno-delete-null-pointer-checks")) opt_delete_null_checks = false;
     else if (!strcmp(a, "-fdump-ir")) opt_dump_ir = true;
-    else if (!strcmp(a, "-ffast-math") || !strcmp(a, "-fassociative-math")) opt_fast_math = true;
-    else if (!strcmp(a, "-fno-fast-math") || !strcmp(a, "-fno-associative-math")) opt_fast_math = false;
+    else if (!strcmp(a, "-ffast-math") || !strcmp(a, "-fassociative-math")) {
+      opt_fast_math = true;
+      opt_cx_limited_range |= !strcmp(a, "-ffast-math");
+    }
+    else if (!strcmp(a, "-fno-fast-math") || !strcmp(a, "-fno-associative-math")) {
+      opt_fast_math = false;
+      opt_cx_limited_range &= strcmp(a, "-fno-fast-math") != 0;
+    }
+    else if (!strcmp(a, "-fcx-limited-range")) opt_cx_limited_range = true;
+    else if (!strcmp(a, "-fno-cx-limited-range")) opt_cx_limited_range = false;
+    else if (!strcmp(a, "-fcx-fortran-rules")) opt_cx_fortran_rules = true;
+    else if (!strcmp(a, "-fno-cx-fortran-rules")) opt_cx_fortran_rules = false;
     else if (startswith(a, "-O")) {
       char *l = a + 2;
       if (!*l) opt_level = 1;
       else if (!strcmp(l, "s") || !strcmp(l, "z")) opt_level = 2;
-      else if (!strcmp(l, "fast")) opt_level = 3, opt_fast_math = true;
+      else if (!strcmp(l, "fast")) opt_level = 3, opt_fast_math = opt_cx_limited_range = true;
       else if (!strcmp(l, "g")) opt_level = 1;
       else if (isdigit((unsigned char)*l)) opt_level = MIN(atoi(l), 3);
     }
