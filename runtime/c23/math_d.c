@@ -3,6 +3,9 @@
 #include "c23.h"
 #include "math_decl.h"
 
+#ifdef __ANDOC_POSIX__
+#define HAVE_EXP10    /* libc_math.c has exp10 and exp10f */
+#endif
 #define T double
 #define F(n) n
 #define BIG 0x1p511

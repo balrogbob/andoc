@@ -2708,7 +2708,7 @@ void init_macros(void) {
   define_macro("__UINT_LEAST16_TYPE__", "unsigned short");
   define_macro("__UINT_LEAST32_TYPE__", "unsigned int");
   define_macro("__UINT_LEAST64_TYPE__", "unsigned long");
-  define_macro("__INT_FAST8_TYPE__", "char");
+  define_macro("__INT_FAST8_TYPE__", "signed char");
   define_macro("__INT_FAST16_TYPE__", "long");
   define_macro("__INT_FAST32_TYPE__", "long");
   define_macro("__INT_FAST64_TYPE__", "long");

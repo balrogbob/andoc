@@ -11,7 +11,8 @@
 
 /* A value of the type that x counts as. */
 #define __ANDOC_TG(x) _Generic((x), float: 0.0f, long double: 0.0L, default: 0.0)
-#define __ANDOC_TG_CALL(f, type) _Generic((type), float: f##f, long double: f##l, default: f)
+#define __ANDOC_TG_CALL(fn, type) \
+  _Generic((type), float: fn##f, long double: fn##l, default: fn)
 
 #define __ANDOC_TG1(f, x) __ANDOC_TG_CALL(f, x)(x)
 #define __ANDOC_TG2(f, x, y) __ANDOC_TG_CALL(f, __ANDOC_TG(x) + __ANDOC_TG(y))(x, y)
@@ -199,7 +200,7 @@
 #define ufromfp(x, r, w) _Generic((x), float: __ANDOC_ufromfp(f), long double: __ANDOC_ufromfp(l), default: __ANDOC_ufromfp())(x, r, w)
 #undef ufromfpx
 #define ufromfpx(x, r, w) _Generic((x), float: __ANDOC_ufromfpx(f), long double: __ANDOC_ufromfpx(l), default: __ANDOC_ufromfpx())(x, r, w)
-#ifdef __GLIBC__    /* the names <math.h> gives them */
+#if defined(__GLIBC__) && !defined(__ANDOC_POSIX__)    /* the names <math.h> gives them */
 #define __ANDOC_fromfp(s) __andoc_c23_fromfp##s
 #define __ANDOC_fromfpx(s) __andoc_c23_fromfpx##s
 #define __ANDOC_ufromfp(s) __andoc_c23_ufromfp##s

@@ -1,6 +1,11 @@
 /* math.h - the C library's header and what C23 adds to it. */
 #include_next <math.h>
 
+#if defined(__GLIBC__) && !defined(__ANDOC_POSIX__)    /* its macro takes __builtin_signbitf for a function */
+#undef signbit
+#define signbit(x) (__builtin_signbit(x))
+#endif
+
 #if defined(__STDC_VERSION__) && __STDC_VERSION__ > 201710L && !defined(_ANDOC_C23_MATH_H)
 #define _ANDOC_C23_MATH_H
 #ifndef __STDC_VERSION_MATH_H__
@@ -74,7 +79,7 @@ double (dfmal)(long double, long double, long double);
 
 /* glibc has had fromfp and its variants with the integer result of an earlier
  * specification. */
-#ifdef __GLIBC__
+#if defined(__GLIBC__) && !defined(__ANDOC_POSIX__)
 #undef fromfp
 #define fromfp __andoc_c23_fromfp
 #undef fromfpf

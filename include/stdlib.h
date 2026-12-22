@@ -24,7 +24,7 @@ int strfroml(char *restrict, size_t, const char *restrict, long double);
 #if defined(__ANDOC_WINDOWS__) && !defined(__ANDOC_POSIX__)
 #define ONCE_FLAG_INIT {0}
 typedef struct { void *__state; } once_flag;
-#elif defined(__GLIBC__)
+#elif defined(__GLIBC__) && !defined(__ANDOC_POSIX__)
 #include <bits/pthreadtypes.h>
 #define ONCE_FLAG_INIT __ONCE_FLAG_INIT
 typedef __once_flag once_flag;

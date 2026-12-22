@@ -1,8 +1,8 @@
 /* stdlib.h - general utilities (C11 7.22) over ucrt.
  *
- * Not provided: aligned_alloc. ucrt's aligned memory comes from
- * _aligned_malloc, which must be released with _aligned_free, so plain free()
- * cannot release it. Use _aligned_malloc/_aligned_free from malloc.h. */
+ * ucrt has no aligned_alloc: its aligned memory comes from _aligned_malloc,
+ * which must be released with _aligned_free (malloc.h). C23 programs get one
+ * for the alignments malloc has, up to 16 (runtime/c23/aligned_alloc.c). */
 #ifndef _ANDOC_WIN_STDLIB_H
 #define _ANDOC_WIN_STDLIB_H
 

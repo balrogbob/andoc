@@ -10,7 +10,10 @@
 F1(roundeven)
 F2(fmaximum) F2(fminimum) F2(fmaximum_mag) F2(fminimum_mag)
 F2(fmaximum_num) F2(fminimum_num) F2(fmaximum_mag_num) F2(fminimum_mag_num)
-F1(exp10) F1(exp2m1) F1(exp10m1) F1(logp1) F1(log2p1) F1(log10p1) F1(rsqrt)
+#ifndef __ANDOC_POSIX__
+F1(exp10)
+#endif
+F1(exp2m1) F1(exp10m1) F1(logp1) F1(log2p1) F1(log10p1) F1(rsqrt)
 F1(sinpi) F1(cospi) F1(tanpi) F1(asinpi) F1(acospi) F1(atanpi) F2(atan2pi)
 F2(powr) FN(pown) FN(rootn) FN(compoundn)
 

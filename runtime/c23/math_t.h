@@ -151,7 +151,9 @@ T F(fminimum_mag_num)(T x, T y) {
 
 /* ---- exponentials and logarithms ---- */
 
+#ifndef HAVE_EXP10
 T F(exp10)(T x) { return F(pow)(10, x); }
+#endif
 
 /* e to the power x * (hi + lo), less 1, for a product that is not large */
 static T expm1_mul(T x, T hi, T lo) {
