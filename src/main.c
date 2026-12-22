@@ -1015,8 +1015,7 @@ static void compile_now(Job *j) {
   setup_compiler();
 
   if (j->lang == LANG_ASM) {
-    size_t len = 0;
-    char *text = read_file_contents(j->src, &len);
+    char *text = asm_read_file(j->src);
     if (!text)
       drv_error("%s: cannot read file", j->src);
     assemble_now(j, text, strcmp(j->src, "-") ? j->src : "<stdin>");

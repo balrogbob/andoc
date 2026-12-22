@@ -2898,6 +2898,16 @@ static char *find_file(char *name) {
   return NULL;
 }
 
+// clang writes comments with '\0' in them.
+char *asm_read_file(char *path) {
+  size_t len = 0;
+  char *s = read_file_contents(path, &len);
+  for (size_t i = strnlen(s ? s : "", len); i < len; i++)
+    if (!s[i])
+      s[i] = ' ';
+  return s;
+}
+
 static char *read_named_file(Asm *as, char **p, size_t *len, char **path) {
   size_t n;
   char *name = string_lit(as, p, &n);
@@ -2915,8 +2925,8 @@ static void d_include(Asm *as, char *p, int arg) {
   (void)arg;
   size_t len;
   char *path;
-  char *text = read_named_file(as, &p, &len, &path);
-  push_src(as, text, path, 1, format("%s", path), false);
+  read_named_file(as, &p, &len, &path);
+  push_src(as, asm_read_file(path), path, 1, format("%s", path), false);
 }
 
 static void d_incbin(Asm *as, char *p, int arg) {
