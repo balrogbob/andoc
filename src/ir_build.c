@@ -19,6 +19,7 @@
 // and a block is placed when code starts filling it, so loops are contiguous
 // (ir_compute_cfg estimates loop depth from layout order).
 #include <setjmp.h>
+#include "asm_stmt.h"
 #include "ir.h"
 
 // Overflow builtins are lowered to IR_ADDO/SUBO/MULO. Set to false to leave
@@ -310,6 +311,23 @@ static bool builtin_in_ir(BuiltinKind k) {
   }
 }
 
+static void scan(Ctx *c, Node *n);
+
+static void scan_asm(Ctx *c, Node *n) {
+  AsmStmt *s = n->asm_stmt;
+  for (int i = 0; i < s->nops; i++) {
+    AsmOperand *op = &s->ops[i];
+    if (op->kind == AO_REG && (op->cls > AC_FP || op->pair))
+      bail(c, "asm operand on the x87 stack, in an mmx register or a register pair");
+  }
+  if (target.arch == ARCH_ARM64 && s->clobber[AC_INT] >> 29 & 1)
+    bail(c, "asm statement that changes the frame pointer");
+  // A variable that is a memory operand stays in memory (its address is
+  // taken). Code that switches stacks relies on that.
+  scan(c, n->asm_inputs);
+  scan(c, n->asm_outputs);
+}
+
 static void scan(Ctx *c, Node *n) {
   for (; n; n = n->next) {
     const char *p = type_problem(n->ty, 0);
@@ -317,7 +335,8 @@ static void scan(Ctx *c, Node *n) {
       bail(c, p);
     switch (n->kind) {
     case ND_ASM:
-      bail(c, "inline assembly");
+      scan_asm(c, n);
+      break;
     case ND_CAS: case ND_EXCH: case ND_ATOMIC_RMW: case ND_ATOMIC_LOAD: case ND_ATOMIC_STORE:
     case ND_FENCE:
       bail(c, "atomic operation");
@@ -1604,6 +1623,106 @@ static void gen_switch(Ctx *c, Node *n) {
   place(c, brk);
 }
 
+// The value v in a vreg of a class that suits operand op, or back again
+// (to type t).
+static int asm_class(Ctx *c, int v, IrType t) {
+  return vtype(c, v) == t ? v : emit_cvt(c, IR_BITCAST, t, v, 0);
+}
+
+static IrType asm_type(AsmOperand *op, IrType t) {
+  bool fp = op->kind == AO_REG && op->cls == AC_FP;
+  if (fp == irt_is_fp(t))
+    return t;
+  return t == IRT_I32 ? IRT_F32 : t == IRT_I64 ? IRT_F64 : t == IRT_F32 ? IRT_I32 : IRT_I64;
+}
+
+static void gen_asm(Ctx *c, Node *n) {
+  AsmStmt *s = n->asm_stmt;
+  IrAsm *as = calloc(1, sizeof(IrAsm));
+  as->s = s;
+  as->arg = malloc(sizeof(int) * (s->nops + 1));
+  IrOperand *args = calloc(s->nops + 1, sizeof(IrOperand));
+  int nargs = 0;
+  for (int i = 0; i < s->nops; i++) {
+    AsmOperand *op = &s->ops[i];
+    as->arg[i] = -1;
+    if (op->input < 0)
+      continue;
+    Node *e = n->asm_inputs;
+    for (int j = 0; j < op->input; j++)
+      e = e->next;
+    int val = gen_expr(c, e);
+    if (op->kind == AO_REG)
+      val = asm_class(c, val, asm_type(op, vtype(c, val)));
+    as->arg[i] = nargs;
+    args[nargs++] = vop(c, val);
+  }
+  IrInst *in = emit(c, IR_ASM, IRT_I32);
+  in->as = as;
+  in->args = args;
+  in->nargs = nargs;
+  in->tok = s->tok;
+
+  int *out = malloc(sizeof(int) * (s->nops + s->nlabels + 1));
+  Node *o = n->asm_outputs;
+  for (int i = 0; i < s->nops + s->nlabels; i++) {
+    out[i] = -1;
+    IrType t = IRT_I32;
+    if (i < s->nops) {
+      if (i >= s->nout || s->ops[i].kind == AO_MEM || !s->ops[i].var)
+        continue;
+      if (s->ops[i].kind == AO_REG)
+        t = asm_type(&s->ops[i], ir_type(c, o->var->ty));
+      VarInfo *vi = var_info(c, o->var);
+      if (vi->promoted && vtype(c, vi->vreg) == t && (irt_is_fp(t) || o->var->ty->size >= 4))
+        out[i] = vi->vreg;
+      o = o->next;
+    }
+    if (out[i] < 0)
+      out[i] = new_vreg(c, t);
+    IrInst *r = emit(c, IR_ASMOUT, t);
+    r->has_dst = true;
+    r->dst = out[i];
+    r->imm = i;
+    r->bits = i >= s->nops || s->ops[i].kind == AO_FLAG;
+  }
+  o = n->asm_outputs;
+  for (int i = 0; i < s->nout; i++) {
+    if (out[i] < 0)
+      continue;
+    Obj *v = o->var;
+    o = o->next;
+    VarInfo *vi = var_info(c, v);
+    if (vi->promoted && vi->vreg == out[i])
+      continue;
+    int r = asm_class(c, out[i], ir_type(c, v->ty));
+    if (!vi->promoted) {
+      store_value(c, (IrAddr){.kind = IRA_SLOT, .slot = vi->slot}, v->ty, r, v->ty->is_volatile);
+      continue;
+    }
+    bool narrow = is_intlike(v->ty) && v->ty->size < 4;
+    IrInst *m = emit(c, !narrow ? IR_MOV : is_uns(v->ty) ? IR_ZEXT : IR_SEXT, vtype(c, vi->vreg));
+    m->has_dst = true;
+    m->dst = vi->vreg;
+    m->a = vop(c, r);
+    if (narrow) {
+      m->from_type = IRT_I32;
+      m->bits = v->ty->size * 8;
+    }
+  }
+  int k = s->nops;
+  for (Node *g = n->asm_labels; g; g = g->next) {
+    IrBlock *next = alloc_block(c);
+    IrInst *br = emit(c, IR_BR, IRT_I32);
+    br->a = vop(c, out[k++]);
+    br->target[0] = named_block(c, g->unique_label);
+    br->target[1] = next;
+    c->cur = NULL;
+    place(c, next);
+  }
+  free(out);
+}
+
 static void gen_stmt(Ctx *c, Node *n) {
   if (!n)
     return;
@@ -1667,6 +1786,9 @@ static void gen_stmt(Ctx *c, Node *n) {
     return;
   case ND_RETURN:
     gen_return(c, n);
+    return;
+  case ND_ASM:
+    gen_asm(c, n);
     return;
   case ND_GOTO:
     jump(c, named_block(c, n->unique_label));

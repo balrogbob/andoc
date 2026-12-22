@@ -7,6 +7,7 @@ OUT=${OUT:-tests/out/unit}
 mkdir -p "$OUT"
 CC=${CC:-cc}
 CF="-std=c11 -g -Wall -Wno-switch -Isrc"
+ASM="src/asm_stmt.c tests/unit/asm_stubs.c"
 fail=0
 build() { name=$1; shift; $CC $CF -o "$OUT/$name" "$@"; }
 run() { echo "== $*"; "$@" || fail=1; }
@@ -14,20 +15,21 @@ run() { echo "== $*"; "$@" || fail=1; }
 build test_pp tests/unit/test_pp.c tests/unit/pp_stubs.c \
   src/tokenize.c src/unicode_id.c src/preprocess.c src/util.c src/target.c
 build test_parse tests/unit/test_parse.c src/type.c src/check.c src/bitint.c src/complex.c src/parse.c \
-  src/tokenize.c src/unicode_id.c src/preprocess.c src/util.c src/target.c src/obj.c
+  src/tokenize.c src/unicode_id.c src/preprocess.c src/util.c src/target.c src/obj.c $ASM
 build test_elf tests/unit/test_elf.c src/elf_write.c src/elf_read.c \
   src/util.c src/obj.c src/target.c tests/unit/elf_stubs.c
 build test_x86_64_enc tests/unit/test_x86_64_enc.c src/util.c src/obj.c \
-  src/target.c src/codegen_common.c tests/unit/cg_stubs_x86_64.c
+  src/target.c src/codegen_common.c $ASM tests/unit/cg_stubs_x86_64.c
 build test_arm64_enc tests/unit/test_arm64_enc.c tests/unit/cg_stubs_arm64.c \
-  src/util.c src/obj.c src/target.c src/codegen_common.c
+  src/util.c src/obj.c src/target.c src/codegen_common.c $ASM
 build test_ir_emit_arm64 tests/unit/test_ir_emit_arm64.c tests/unit/ir_arm64_stubs.c \
-  src/ir.c src/ir_regalloc.c src/ir_layout.c src/ir_complex.c src/ir_emit_arm64.c src/type.c src/check.c src/bitint.c src/complex.c src/parse.c src/tokenize.c src/unicode_id.c \
+  src/ir.c src/ir_regalloc.c src/ir_layout.c src/ir_complex.c src/ir_emit_arm64.c src/ir_asm.c $ASM src/type.c src/check.c src/bitint.c src/complex.c src/parse.c src/tokenize.c src/unicode_id.c \
   src/preprocess.c src/util.c src/target.c src/obj.c src/elf_write.c src/codegen_common.c -lm
-build test_ir_emit_x86_64 tests/unit/test_ir_emit_x86_64.c src/ir.c src/ir_emit_x86_64.c \
+build test_ir_emit_x86_64 tests/unit/test_ir_emit_x86_64.c src/ir.c src/ir_emit_x86_64.c src/ir_asm.c $ASM \
   src/ir_regalloc.c src/ir_layout.c src/ir_complex.c src/obj.c src/util.c src/target.c src/elf_write.c src/codegen_common.c \
   tests/unit/ir_stubs_x86_64.c
-build test_ir_regalloc tests/unit/test_ir_regalloc.c src/util.c src/ir.c src/ir_regalloc.c src/ir_layout.c src/ir_complex.c
+build test_ir_regalloc tests/unit/test_ir_regalloc.c src/util.c src/ir.c src/ir_regalloc.c src/ir_layout.c src/ir_complex.c src/ir_asm.c \
+  $ASM src/obj.c
 
 run "$OUT/test_pp"
 run "$OUT/test_parse"

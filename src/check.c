@@ -10,6 +10,7 @@
 
 Type *decay_type(Type *ty);                 // type.c
 Type *usual_arith_type(Type *a, Type *b);   // type.c
+Type *value_type(Node *n);                  // type.c
 
 //
 // Type names for messages
@@ -279,7 +280,7 @@ static Type *merge_pointee(Type *base, Type *q1, Type *q2) {
 Type *conditional_type(Node *then, Node *els, Token *tok) {
   Type *a = then->ty, *b = els->ty;
   if (is_numeric(a) && is_numeric(b))
-    return usual_arith_type(a, b);
+    return usual_arith_type(value_type(then), value_type(els));
   if (a->kind == TY_VOID || b->kind == TY_VOID)
     return ty_void;
   if (is_struct_or_union(a) && is_struct_or_union(b) && is_compatible(a, b))

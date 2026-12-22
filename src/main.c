@@ -5,7 +5,7 @@
 //   ranlib, andoc ranlib            archive indexer
 // See docs/components/driver.md.
 
-#include "andoc.h"
+#include "asm.h"
 #include <fcntl.h>
 #include <limits.h>
 #ifdef _WIN32
@@ -39,9 +39,12 @@ typedef struct {
   char *value;  // replacement text (MO_DEFINE, MO_RAW)
 } MacroOp;
 
+typedef enum { LANG_C, LANG_ASM, LANG_ASM_CPP } Lang;   // .c, .s, .S
+
 // One translation unit to compile (run in a forked child).
 typedef struct {
   char *src;        // source path, or "-" for stdin
+  Lang lang;
   Stage stage;
   char *out;        // object file, preprocessed output, or NULL (stdout / none)
   bool dep;         // write a make-style dependency file
@@ -69,13 +72,16 @@ static bool opt_dep_only, opt_dep_md, opt_dep_nosys, opt_dep_phony;
 static char *opt_output;
 static char *opt_dep_file;
 static char *opt_std;       // -std= (or c90 for -ansi)
-static char *opt_lang;      // -x language for following inputs, NULL = by extension
+static int opt_lang = -1;   // -x language (Lang) for following inputs, -1 = by extension
 
 static bool show_help, show_version, dump_version, dump_machine;
 static bool print_search_dirs, print_libgcc;
 static char *print_file_name, *print_prog_name;
 
-static StringArray sources;         // C inputs, "-" = stdin
+static StringArray sources;         // C and assembly inputs, "-" = stdin
+static StringArray headers;         // those of the sources that are .h files: only for -E and the like
+static Lang *source_langs;
+static StringArray asm_defsyms;     // -Wa,--defsym
 static StringArray link_args;       // linker options and inputs in order; "\001N" = object of sources[N]
 static StringArray forced_includes; // -include
 static StringArray opt_isystem, opt_idirafter;
@@ -988,8 +994,38 @@ static void setup_compiler(void) {
   }
 }
 
+static ObjFile *new_object(Job *j) {
+  return obj_new(target.arch == ARCH_ARM64 ? EM_AARCH64 : EM_X86_64, j->src);
+}
+
+// Assembles text, which is what the file name holds after preprocessing.
+static void assemble_now(Job *j, char *text, char *name) {
+  if (j->stage != STAGE_OBJ && j->stage != STAGE_SYNTAX)
+    return;
+  ObjFile *o = new_object(j);
+  Asm *as = asm_of(o);
+  for (int i = 0; i < asm_defsyms.len; i++)
+    asm_text(as, asm_defsyms.data[i], (AsmWhere){.file = "<command-line>", .line = 1});
+  asm_text(as, text, (AsmWhere){.file = name, .line = 1});
+  asm_finish(as);
+  if (j->stage == STAGE_OBJ)
+    elf_write_object(o, j->out);
+}
+
 static void compile_now(Job *j) {
   setup_compiler();
+
+  if (j->lang == LANG_ASM) {
+    char *text = asm_read_file(j->src);
+    if (!text)
+      drv_error("%s: cannot read file", j->src);
+    assemble_now(j, text, strcmp(j->src, "-") ? j->src : "<stdin>");
+    return;
+  }
+  if (j->lang == LANG_ASM_CPP) {
+    opt_pp_asm = true;
+    define_macro("__ASSEMBLER__", "1");
+  }
 
   Token *tok;
   if (!strcmp(j->src, "-")) {
@@ -1035,12 +1071,24 @@ static void compile_now(Job *j) {
     return;
   }
 
+  if (j->lang == LANG_ASM_CPP) {
+    ByteBuf b = {0};
+    tokens_text(&b, tok, true);
+    buf_u8(&b, 0);
+    assemble_now(j, (char *)b.data, base_file);
+    return;
+  }
+
   Obj *prog = parse(tok);
   if (j->stage == STAGE_SYNTAX)
     return;
 
-  ObjFile *o = obj_new(target.arch == ARCH_ARM64 ? EM_AARCH64 : EM_X86_64, j->src);
+  ObjFile *o = new_object(j);
+  for (TopAsm *a = top_asms; a; a = a->next)
+    asm_text(asm_of(o), a->tok->str, (AsmWhere){.tok = a->tok});
   codegen(prog, o);
+  if (asm_used(o))
+    asm_finish(asm_of(o));
   elf_write_object(o, j->out);
 }
 
@@ -1131,11 +1179,13 @@ static void compile_job(Job *j, int index) {
 
 static void set_lang(char *lang) {
   if (!strcmp(lang, "none")) {
-    opt_lang = NULL;
+    opt_lang = -1;
   } else if (!strcmp(lang, "c")) {
-    opt_lang = "c";
-  } else if (!strcmp(lang, "assembler") || !strcmp(lang, "assembler-with-cpp")) {
-    drv_error("assembly files are not supported yet");
+    opt_lang = LANG_C;
+  } else if (!strcmp(lang, "assembler")) {
+    opt_lang = LANG_ASM;
+  } else if (!strcmp(lang, "assembler-with-cpp")) {
+    opt_lang = LANG_ASM_CPP;
   } else if (!strcmp(lang, "c-header")) {
     drv_error("precompiled headers are not supported");
   } else {
@@ -1144,15 +1194,25 @@ static void set_lang(char *lang) {
 }
 
 static void add_input(char *name) {
-  if (opt_lang || endswith(name, ".c") || endswith(name, ".i") || !strcmp(name, "-")) {
+  int lang = opt_lang >= 0 ? opt_lang : endswith(name, ".s") ? LANG_ASM
+             : endswith(name, ".S") || endswith(name, ".sx") ? LANG_ASM_CPP
+             : endswith(name, ".c") || endswith(name, ".i") || !strcmp(name, "-") ? LANG_C : -1;
+  if (lang >= 0) {
     strarray_push(&sources, name);
+    source_langs = realloc(source_langs, sizeof(Lang) * sources.len);
+    source_langs[sources.len - 1] = lang;
     strarray_push(&link_args, format("\001%d", sources.len - 1));
     return;
   }
-  if (endswith(name, ".h"))
-    drv_error("precompiled headers are not supported (%s)", name);
-  if (endswith(name, ".s") || endswith(name, ".S") || endswith(name, ".asm"))
-    drv_error("assembly files are not supported yet (%s)", name);
+  if (endswith(name, ".h")) {        // -E may still follow
+    strarray_push(&headers, name);
+    strarray_push(&sources, name);
+    source_langs = realloc(source_langs, sizeof(Lang) * sources.len);
+    source_langs[sources.len - 1] = LANG_C;
+    return;
+  }
+  if (endswith(name, ".asm"))
+    drv_error("the syntax of .asm files is not supported (%s)", name);
   if (endswith(name, ".cc") || endswith(name, ".cpp") || endswith(name, ".cxx") ||
       endswith(name, ".C") || endswith(name, ".m") || endswith(name, ".mm"))
     drv_error("C++/Objective-C is not supported by andoc (%s)", name);
@@ -1226,6 +1286,24 @@ static void wp_parse(char *list) {
 }
 
 // Handle one cc-personality option. Returns when the option is handled.
+// -Wa,OPT,...: the options of GNU as that change something here. The others
+// (--noexecstack, -mrelax-relocations=yes, -march=...) ask for what andoc does
+// anyway or are harmless.
+static void wa_parse(char *s) {
+  StringArray items = {0};
+  for (char *p = strtok(xstrndup(s, strlen(s)), ","); p; p = strtok(NULL, ","))
+    strarray_push(&items, p);
+  for (int i = 0; i < items.len; i++) {
+    char *a = items.data[i];
+    if (!strcmp(a, "-I") && i + 1 < items.len)
+      strarray_push(&asm_include_paths, items.data[++i]);
+    else if (startswith(a, "-I"))
+      strarray_push(&asm_include_paths, a + 2);
+    else if (!strcmp(a, "--defsym") && i + 1 < items.len)
+      strarray_push(&asm_defsyms, items.data[++i]);
+  }
+}
+
 static void cc_parse(StringArray *args) {
   for (int i = 0; i < args->len; i++) {
     char *a = args->data[i];
@@ -1320,6 +1398,8 @@ static void cc_parse(StringArray *args) {
     }
     else if (startswith(a, "-L") || startswith(a, "-l")) strarray_push(&link_args, a);
     else if (startswith(a, "-Wp,")) wp_parse(a + 4);
+    else if (startswith(a, "-Wa,")) wa_parse(a + 4);
+    else if (!strcmp(a, "-Xassembler")) wa_parse(next_value(args, &i));
     else if (startswith(a, "-Wl,")) {
       char *p = a + 4;
       while (*p) {
@@ -1363,7 +1443,7 @@ static void cc_parse(StringArray *args) {
       else if (!strcmp(l, "g")) opt_level = 1;
       else if (isdigit((unsigned char)*l)) opt_level = MIN(atoi(l), 3);
     }
-    else if ((startswith(a, "-W") && !startswith(a, "-Wa,")) || startswith(a, "-pedantic") ||
+    else if (startswith(a, "-W") || startswith(a, "-pedantic") ||
              !strcmp(a, "-fpermissive"))
       diag_option(a);
     else if (!strcmp(a, "-m32")) drv_error("-m32 is not supported: andoc only builds 64-bit code");
@@ -1460,6 +1540,8 @@ static int cc_main(StringArray *raw) {
   }
 
   bool compile_only = opt_c || opt_E || opt_syntax || opt_dep_only;
+  if (headers.len && !opt_E && !opt_syntax && !opt_dep_only)
+    drv_error("precompiled headers are not supported (%s)", headers.data[0]);
   bool link = !compile_only;
 
   if (sources.len == 0 && (!link || link_args.len == 0))
@@ -1502,6 +1584,7 @@ static int cc_main(StringArray *raw) {
     char *src = sources.data[i];
     Job j = {0};
     j.src = src;
+    j.lang = source_langs[i];
     j.stage = opt_E ? STAGE_PP : opt_syntax ? STAGE_SYNTAX : STAGE_OBJ;
     j.out = opt_E ? opt_output : (opt_c || link) ? objs[i] : NULL;
     j.dep = opt_dep_only || opt_dep_md;

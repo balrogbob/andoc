@@ -319,11 +319,9 @@ TLS before API 29). Then:
   checks, convert to the result type, compare round-trip; must be correct
   for every signedness/width combination of operands and result),
   PREFETCH (evaluate the operand, emit nothing).
-* `ND_ASM`: an empty template (or only whitespace / `#` comment) compiles to
-  nothing (it is a compiler barrier). The templates `"nop"`, `"pause"`
-  (x86_64; aarch64 use `yield`), `"yield"`, `"isb"`, `"dmb ish"`,
-  `"mfence"`, `"lfence"`, `"sfence"` with no operands emit the instruction.
-  Anything else: `error_tok(node->tok, "inline assembly is not supported")`.
+* `ND_ASM`: `gen_asm` evaluates the inputs into the frame and calls
+  `asm_direct` and `asm_direct_after` (`src/asm_stmt.h`); see "`asm` statements"
+  in `docs/DESIGN.md`.
 
 ## Encoder tests
 

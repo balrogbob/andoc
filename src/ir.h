@@ -151,6 +151,19 @@ typedef enum {
   // just before this instruction.
   IR_RES2,
 
+  // An asm statement (Inst.as; ir_asm.c). args[] are the values of the
+  // operands in registers and the addresses of the operands in memory (I64);
+  // IrAsm.arg has the index for each operand. An integer argument may be an
+  // immediate. The statement reads and writes memory if it has the "memory"
+  // clobber, and else that of its memory operands.
+  IR_ASM,
+  // A result of the IR_ASM before it, with no other instruction than more of
+  // these between: dst = operand Inst.imm of the statement. For
+  // Inst.imm >= nops (asm goto) dst (I32) is whether the statement left by its
+  // label Inst.imm - nops; an IR_BR on it follows. Inst.bits is 1 for a value
+  // that is 0 or 1 (this one, and a condition).
+  IR_ASMOUT,
+
   // Part Inst.imm (0 real, 1 imaginary) of the complex product of args[0..4)
   // = a, b, c, d of Inst.type, as the runtime function Inst.callee (__mulsc3,
   // __muldc3) returns it. This is for the unlikely path of a multiplication:
@@ -262,6 +275,13 @@ typedef struct {
 
 typedef struct IrBlock IrBlock;
 
+// Shared by the copies of an instruction until ir_asm_prep.
+typedef struct IrAsm {
+  struct AsmStmt *s;
+  int *arg;          // per operand: index in Inst.args, or -1
+  struct IrAsmPlan *plan;
+} IrAsm;
+
 typedef struct IrInst {
   IrOp op;
   IrType type;
@@ -280,8 +300,10 @@ typedef struct IrInst {
   bool is_signed;    // IR_ADDO / IR_SUBO / IR_MULO
   IrType lane;       // IR_V*: lane type
   IrOp vop;          // IR_VBIN: the lane-wise operation
-  // IR_CALL
-  Obj *callee;
+  union {
+    Obj *callee;     // IR_CALL, IR_CXMUL
+    struct IrAsm *as;  // IR_ASM
+  };
   IrOperand *args;
   int nargs, nfixed;
   bool variadic;
@@ -415,6 +437,32 @@ IrFunc *ir_build(Obj *fn, const char **why);
 // for the ABI. ir_lower_complex_abi runs after ir_optimize.
 void ir_complex_seen(IrType t, Type *ty);
 void ir_lower_complex_abi(IrFunc *f);
+
+// ir_asm.c: asm statements. See there.
+bool ir_asm_writes_mem(IrInst *in);
+bool ir_asm_removable(IrInst *in);
+void ir_asm_prep(IrFunc *f);
+void ir_asm_avoid(IrInst *in, uint32_t avoid[2]);        // [0] integer, [1] floating registers
+int ir_asm_wants(IrInst *in, int arg, int out);
+int ir_asm_tied(IrInst *in, int out);
+int ir_asm_outs(IrBlock *b, int k);                      // IR_ASMOUTs after instruction k
+void ir_asm_assign(IrFunc *f, IrInst *in, int nout, const uint32_t busy[2], uint32_t owned[2]);
+bool ir_asm_frame(IrInst *in, uint32_t used[2], bool *slot_used);
+bool ir_asm_calls(IrInst *in);
+// What an emitter provides.
+typedef struct {
+  ObjFile *obj;
+  ObjSection *sec;
+  IrFunc *f;
+  int base;                               // the register that slots are relative to
+  int64_t (*slot)(int slot);              // offset of a slot from it
+  void (*remat)(int vreg, int reg);       // reg = the value of an IRL_REMAT vreg
+  void (*jump_block)(IrBlock *b);
+  void (*jump_to)(uint64_t pos);          // to a place before in the section
+  uint64_t (*block_pos)(IrBlock *b);
+} IrAsmEnv;
+void ir_asm_emit(IrAsmEnv *e, IrBlock *b, int k);
+void ir_asm_stubs(IrAsmEnv *e);
 
 // ir_opt.c. level is the -O level (1, 2, 3, or 's'==2).
 void ir_optimize(IrFunc *f, int level);

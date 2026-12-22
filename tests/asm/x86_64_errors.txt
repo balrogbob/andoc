@@ -1,0 +1,45 @@
+# source (\n: a new line), a tab, a part of the message
+nop\n  badop %eax	:2: error: unknown instruction 'badop'
+mov %eax, %rbx	invalid operands for 'mov'
+mov %zax, %rbx	unknown register '%zax'
+mov $5	invalid operands for 'mov'
+addb $300, %al	invalid operands for 'addb'
+mov (%rax, %rsp), %ebx	invalid index register
+mov (%rax,%rbx,3), %ecx	the scale must be 1, 2, 4 or 8
+mov (%rax,%ebx), %ecx	have different sizes
+mov %ah, %r8b	cannot be used in an instruction with a REX prefix
+lea foo@GOTPCRELX(%rip), %rax	@GOTPCRELX is not possible here
+vaddps %zmm0, %zmm1, %zmm2{%k0}	%k0 cannot be a write mask
+vaddps %zmm0, %zmm1, %zmm2{%k1	expected '}'
+jmp 1f	the local label is not defined after this
+jmp 1b	there is no label 1: before this
+jmp .Lnone	the local symbol '.Lnone' is not defined
+a: nop\na: nop	symbol 'a' is already defined
+.foo 1	unknown directive '.foo'
+.byte 1 2	unexpected
+.long 1 +	expected an expression
+.long 5 / 0	division by zero
+.long (1 + 2	expected ')'
+.quad a - b	is undefined, a difference needs its address
+.if 1\n.byte 1	this conditional has no .endif
+.endif	.endif
+.else	.else
+.macro m a\n.byte \\a	there is no .endm for this
+.macro m a:req\n.byte \\a\n.endm\nm	missing value for parameter 'a'
+.rept 3\nnop	there is no .endr for this
+.error "stop here"	stop here
+.include "no/such/file"	cannot read the file 'no/such/file'
+.popsection	.pushsection
+.set x, 5\nx:	symbol 'x' is already defined
+.equiv x, 1\n.equiv x, 2	symbol 'x' is already defined
+.p2align 70	alignment
+.balign 3	alignment is not a power of 2
+.org 5\n.skip 3\n.org 2	.org
+.ascii "abc	string
+.section .x,"q"	flag
+.cfi_endproc	.cfi_endproc
+.cfi_startproc\nret	has no .cfi_endproc
+.macro r\nr\n.endm\nr	nested
+.intel_syntax noprefix\nmov [rax], 5	the operand size is not known
+.intel_syntax noprefix\nmov eax, [rax+rbx+rcx]	too many registers in an address
+.intel_syntax noprefix\nmov eax, [rax	expected ']'

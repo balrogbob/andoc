@@ -541,6 +541,21 @@ static Type *int_promote(Type *ty) {
   return ty;
 }
 
+// The type the value of n has in arithmetic, before the promotion of its type:
+// a bit-field whose values all fit in an int is an int, whatever its declared
+// type (6.3.1.1p2), and so is the result of assigning to one.
+Type *value_type(Node *n) {
+  Node *m = n;
+  while (m->kind == ND_ASSIGN || (m->kind == ND_COMMA && !m->is_literal))
+    m = m->kind == ND_ASSIGN ? m->lhs : m->rhs;
+  if (m->kind != ND_MEMBER || !m->member->is_bitfield || !is_integer(n->ty) || n->ty->kind == TY_BITINT)
+    return n->ty;
+  int width = m->member->bit_width;
+  if (width < 32 || (width == 32 && !n->ty->is_unsigned))
+    return ty_int;
+  return width == 32 ? ty_uint : n->ty;
+}
+
 static int int_rank(Type *ty) {
   switch (ty->kind) {
   case TY_CHAR:
@@ -667,7 +682,7 @@ static Node *scale_index(Node *idx, Node *from, Type *base) {
 // by a zero imaginary part that would turn infinities into NaNs and lose the
 // signs of zeros (Annex G).
 static Type *convert_operands(Node *node) {
-  Type *t = arith_common(node->lhs->ty, node->rhs->ty);
+  Type *t = arith_common(value_type(node->lhs), value_type(node->rhs));
   if (t->kind != TY_COMPLEX) {
     node->lhs = cast_to(node->lhs, t);
     node->rhs = cast_to(node->rhs, t);
@@ -843,7 +858,7 @@ void add_type(Node *node) {
   case ND_NEG:
   case ND_BITNOT: {
     add_type(node->lhs);
-    Type *t = int_promote(node->lhs->ty);
+    Type *t = int_promote(value_type(node->lhs));
     if (!is_numeric(node->lhs->ty))
       error_tok(node->tok, "invalid operand");
     if (is_integer(t) && node->lhs->ty != t)
@@ -858,8 +873,8 @@ void add_type(Node *node) {
   case ND_SHR: {
     add_type(node->lhs);
     add_type(node->rhs);
-    Type *a = int_promote(node->lhs->ty);
-    Type *b = int_promote(node->rhs->ty);
+    Type *a = int_promote(value_type(node->lhs));
+    Type *b = int_promote(value_type(node->rhs));
     if (!is_integer(node->lhs->ty) || !is_integer(node->rhs->ty))
       error_tok(node->tok, "invalid operands to shift");
     if (node->lhs->ty != a)

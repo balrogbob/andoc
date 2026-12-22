@@ -62,6 +62,7 @@
 // (the unit test assigns registers and spill slots by hand). The caller must
 // then create every spill slot itself with ir_new_slot.
 
+#include "asm_stmt.h"
 #include "ir.h"
 #include <string.h>
 
@@ -1037,6 +1038,18 @@ static void layout_frame(void) {
       used_int[l->reg] = true;
     }
   }
+  uint32_t asm_regs[2] = {0};
+  bool has_call = false;
+  for (int b = 0; b < F->nblocks; b++)
+    for (int i = 0; i < F->blocks[b]->ninsts; i++)
+      if (F->blocks[b]->insts[i].op == IR_ASM) {
+        ir_asm_frame(&F->blocks[b]->insts[i], asm_regs, NULL);
+        has_call |= ir_asm_calls(&F->blocks[b]->insts[i]);
+      }
+  for (int r = 0; r < 32; r++) {
+    used_int[r] |= asm_regs[0] >> r & 1 && callee_saved_reg(r, false);
+    used_fp[r] |= asm_regs[1] >> r & 1 && callee_saved_reg(r, true);
+  }
   NSAVED = 0;
   for (int r = 0; r < 32; r++)
     NSAVED += used_int[r] + used_fp[r];
@@ -1049,7 +1062,6 @@ static void layout_frame(void) {
     if (used_fp[r])
       SAVED[k++] = (SavedReg){r, true, 0};
 
-  bool has_call = false;
   int64_t outgoing = 0;
   for (int b = 0; b < F->nblocks; b++)
     for (int i = 0; i < F->blocks[b]->ninsts; i++) {
@@ -2284,7 +2296,17 @@ static void emit_prologue(void) {
   }
 }
 
+// asm statements (ir_asm.c).
+static int64_t asm_slot(int slot) { return slot_off(slot); }
+static void asm_jump_block(IrBlock *b) { b_block(b->id); }
+static uint64_t asm_block_pos(IrBlock *b) { return (uint64_t)BLOCK_POS[b->id]; }
+static void asm_jump_to(uint64_t pos) {
+  E(0x14000000u | ((uint32_t)(((int64_t)pos - here()) / 4) & 0x3FFFFFF));
+}
+
 static bool emit_body(void) {
+  IrAsmEnv env = {.obj = OUT, .sec = SEC, .f = F, .base = BASE, .slot = asm_slot, .remat = remat_into,
+                  .jump_block = asm_jump_block, .jump_to = asm_jump_to, .block_pos = asm_block_pos};
   NFIXUPS = 0;
   emit_prologue();
   for (int b = 0; b < F->nblocks; b++) {
@@ -2296,12 +2318,17 @@ static bool emit_body(void) {
       int d = ir_inst_def(in);
       if (d >= 0)
         ZSTAMP[d] = 0;
+      if (in->op == IR_ASM)
+        ir_asm_emit(&env, blk, k);
+      if (in->op == IR_ASM || in->op == IR_ASMOUT)
+        continue;
       if (ir_is_terminator(in->op))
         emit_terminator(in, b + 1);
       else
         emit_inst(in);
     }
   }
+  ir_asm_stubs(&env);
   return patch_fixups();
 }
 

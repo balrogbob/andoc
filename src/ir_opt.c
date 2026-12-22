@@ -888,6 +888,8 @@ static bool defines_b01(Opt *o, IrInst *in) {
     return in->bits == 1 || op_b01(o, &in->a);   // low bit only, or a 0/1 value
   case IR_SEXT:
     return in->bits >= 2 && op_b01(o, &in->a);   // sign bit clear for a 0/1 value
+  case IR_ASMOUT:
+    return in->bits == 1;
   default:
     return false;
   }
@@ -1306,10 +1308,10 @@ static bool walk_inst(Opt *o, IrBlock *b, int k, IrInst *in, int g) {
   }
 
   // Uses: copies and constants (immediates where the slot allows them).
-  if (in->op == IR_CALL || in->op == IR_CXMUL) {
+  if (in->op == IR_CALL || in->op == IR_CXMUL || in->op == IR_ASM) {
     for (int i = 0; i < in->nargs; i++)
       rewrite_val(o, &in->args[i], !irt_is_fp(in->args[i].type) && !in->args[i].aggr);
-    if (!in->callee)
+    if (in->op == IR_CALL && !in->callee)
       rewrite_val(o, &in->a, false);
   } else {
     bool imm_ok = (is_int_binop(in->op) || in->op == IR_CMP || in->op == IR_CBR) &&
@@ -1667,7 +1669,8 @@ static void jump_thread(Opt *o) {
       continue;
     bool ok = true;
     for (int k = 0; k < j->ninsts - 1 && ok; k++)
-      ok = removable(&j->insts[k]) && j->insts[k].op != IR_CALL && j->insts[k].op != IR_CXMUL;
+      ok = removable(&j->insts[k]) && j->insts[k].op != IR_CALL && j->insts[k].op != IR_CXMUL &&
+           j->insts[k].op != IR_ASMOUT;
     if (!ok)
       continue;
     int np = j->npreds;
@@ -1791,7 +1794,7 @@ static bool removable(IrInst *in) {
   case IR_FADD: case IR_FSUB: case IR_FMUL: case IR_FDIV: case IR_FNEG: case IR_CMP:
   case IR_SEXT: case IR_ZEXT: case IR_TRUNC: case IR_SITOF: case IR_UITOF:
   case IR_FTOSI: case IR_FTOUI: case IR_FEXT: case IR_FTRUNC: case IR_BITCAST:
-  case IR_ADDR: case IR_CXMUL:
+  case IR_ADDR: case IR_CXMUL: case IR_ASMOUT:
     return true;
   default:
     return false;
@@ -1856,9 +1859,17 @@ static void dce(Opt *o) {
         live[q] |= ls[q];
     }
     bool *keep = calloc(b->ninsts + 1, sizeof(bool));
+    bool asm_used = false;    // a result of the next asm statement is read
     for (int k = b->ninsts - 1; k >= 0; k--) {
       IrInst *in = &b->insts[k];
-      if (in->has_dst && !bget(live, in->dst) && removable(in)) {
+      bool dead = in->has_dst && !bget(live, in->dst) && removable(in);
+      if (in->op == IR_ASMOUT)
+        asm_used |= !dead;
+      if (in->op == IR_ASM) {
+        dead = !asm_used && ir_asm_removable(in);
+        asm_used = false;
+      }
+      if (dead) {
         keep[k] = false;
         removed++;
         continue;
@@ -3548,6 +3559,10 @@ static void mem_transfer(MemOpt *m, IrInst *in, int g, uint64_t *s) {
   case IR_COPY:
   case IR_ZERO:
     mem_kill_any(m, s);
+    break;
+  case IR_ASM:
+    if (ir_asm_writes_mem(in))
+      mem_kill_any(m, s);
     break;
   case IR_PARAM:
     if (in->aggr)

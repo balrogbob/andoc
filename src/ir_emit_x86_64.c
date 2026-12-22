@@ -54,6 +54,7 @@
 
 #include <stdlib.h>
 #include <string.h>
+#include "asm_stmt.h"
 #include "ir.h"
 
 // ===========================================================================
@@ -455,6 +456,8 @@ static bool x86_remat_use(const IrInst *in, const int *use) {
       if (use == &in->args[i].vreg)
         return !in->args[i].aggr && !irt_is_fp(in->args[i].type);
     return false;
+  case IR_ASM:
+    return true;
   default:
     return false;
   }
@@ -3146,7 +3149,7 @@ static bool precheck(void) {
         if (in->imm > (1 << 30))
           return false;
       }
-      if (in->op == IR_CALL || in->op == IR_CXMUL) {
+      if (in->op == IR_CALL || in->op == IR_CXMUL || in->op == IR_ASM) {
         for (int j = 0; j < in->nargs; j++) {
           if (!operand_ok(&in->args[j]))
             return false;
@@ -3224,6 +3227,18 @@ static int64_t layout_frame(void) {
     if (l->kind == IRL_REG && x86_callee_saved(l->reg, irt_is_fp(F->vregs[v].type)))
       used[l->reg] = true;
   }
+  uint32_t asm_regs[2] = {0};
+  bool asm_code = false, asm_calls = false;
+  bool *slot_used = calloc(F->nslots ? F->nslots : 1, sizeof(bool));
+  for (int k = 0; k < F->nblocks; k++)
+    for (int i = 0; i < F->blocks[k]->ninsts; i++)
+      if (F->blocks[k]->insts[i].op == IR_ASM) {
+        asm_code |= ir_asm_frame(&F->blocks[k]->insts[i], asm_regs, slot_used);
+        asm_calls |= ir_asm_calls(&F->blocks[k]->insts[i]);
+      }
+  for (int r = 0; r < 16; r++)
+    if (asm_regs[0] >> r & 1 && x86_callee_saved(r, false))
+      used[r] = true;
   nsaved = 0;
   static const int cs[6] = {RBX, RBP, R12, R13, R14, R15};
   for (int i = 0; i < 6; i++)
@@ -3244,6 +3259,8 @@ static int64_t layout_frame(void) {
         xused[l->reg] = true;
     }
     for (int r = 6; r < 16; r++)
+      xused[r] |= asm_regs[1] >> r & 1;
+    for (int r = 6; r < 16; r++)
       if (xused[r])
         saved_xmm[nsaved_xmm++] = r;
   }
@@ -3251,8 +3268,7 @@ static int64_t layout_frame(void) {
   // Slots that something references: spill slots of allocated vregs, slots
   // whose address is taken, and the slots the emitter added. The others get
   // no space.
-  bool *slot_used = calloc(F->nslots ? F->nslots : 1, sizeof(bool));
-  bool has_call = false;
+  bool has_call = asm_calls;
   int64_t maxout = 0;
   for (int v = 0; v < F->nvregs; v++)
     if (F->vregs[v].loc.kind == IRL_SPILL)
@@ -3336,7 +3352,8 @@ static int64_t layout_frame(void) {
       cur = align_up(cur + sl->size, a);
       sl->offset = -cur; // relative to the top of the area for now
     }
-    int64_t top = cur <= 128 ? 0 : align_up(cur, 16);
+    // An asm statement may push something: it gets no red zone.
+    int64_t top = cur <= 128 && !asm_code ? 0 : align_up(cur, 16);
     for (int s = 0; s < F->nslots; s++)
       if (slot_used[s])
         F->slots[s].offset += top;
@@ -3398,6 +3415,16 @@ static void set_func_binding(ObjSymbol *sym, Obj *fn) {
     else if (fn->is_protected)
       sym->vis = SV_PROTECTED;
   }
+}
+
+// asm statements (ir_asm.c).
+static int64_t asm_slot(int slot) { return F->slots[slot].offset; }
+static void asm_jump_block(IrBlock *b) { emit_jmp_l(b->id); }
+static uint64_t asm_block_pos(IrBlock *b) { return (uint64_t)lab_pos[b->id]; }
+static void asm_jump_to(uint64_t pos) {
+  int l = new_label();
+  lab_pos[l] = (int64_t)pos;
+  emit_jmp_l(l);
 }
 
 bool ir_emit_x86_64(IrFunc *f, ObjFile *out) {
@@ -3487,6 +3514,8 @@ bool ir_emit_x86_64(IrFunc *f, ObjFile *out) {
     new_label();
   emit_prologue();
   emit_entry(f->blocks[0]);
+  IrAsmEnv asm_env = {.obj = out, .sec = sec, .f = f, .base = RSP, .slot = asm_slot, .remat = remat_into,
+                      .jump_block = asm_jump_block, .jump_to = asm_jump_to, .block_pos = asm_block_pos};
 
   for (int i = 0; i < f->nblocks; i++) {
     IrBlock *b = f->blocks[i];
@@ -3497,6 +3526,13 @@ bool ir_emit_x86_64(IrFunc *f, ObjFile *out) {
     flags_v = -1;
     flags_cmp = false;
     for (int k = 0; k < b->ninsts; k++) {
+      if (b->insts[k].op == IR_ASM) {
+        ir_asm_emit(&asm_env, b, k);
+        k += ir_asm_outs(b, k);
+        flags_v = -1;
+        flags_cmp = false;
+        continue;
+      }
       if (emit_and_test(b, k)) {
         k++;   // the branch (a terminator) was emitted with the test
         continue;
@@ -3504,6 +3540,8 @@ bool ir_emit_x86_64(IrFunc *f, ObjFile *out) {
       emit_inst(&b->insts[k]);
     }
   }
+
+  ir_asm_stubs(&asm_env);
 
   for (int i = 0; i < nfix; i++) {
     int64_t target = lab_pos[fixups[i].lab];

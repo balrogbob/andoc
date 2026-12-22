@@ -92,3 +92,8 @@ void obj_sec_reserve_bss(ObjSection *sec, uint64_t size, uint64_t align) {
     sec->align = align;
   sec->size = align_to(sec->size, align) + size;
 }
+
+// The name of a variable or function in the object file.
+char *obj_symbol_name(Obj *var) {
+  return var->asm_name ? var->asm_name : var->name;
+}
