@@ -32,7 +32,7 @@
 //     0 %xmm0
 //   masks (AVX-512): k ModRM.reg, h VEX.vvvv, r ModRM.rm
 // Sizes of general registers, memory and immediates:
-//     b w d q    8, 16, 32, 64 bits      t 80 bits        n any
+//     b w d q    8, 16, 32, 64 bits      f 48 bits   t 80 bits   n any
 //     v 16, 32 or 64 (with flag 6: 16 or 64)    y 32 or 64    u 16 or 32
 //     a 8, 16, 32 or 64; the opcode grows by 1 if it is not 8
 //     e 32 or 64 without difference
@@ -129,6 +129,7 @@ static const char x86_forms[] =
   "J 1|j?:80\n"
   "j 0|loop:E2 loope:E1 loopz:E1 loopne:E0 loopnz:E0 jrcxz:E3 jecxz:E3\n"
   "iv 06s|jmp:FF/4 call:FF/2\n"
+  "if 0|jmp:FF/5 call:FF/3\n"
   "id 0|ljmp:FF/5 lcall:FF/3 ljmpl:FF/5 lcalll:FF/3\n"
   "iq 0W|ljmpq:FF/5 lcallq:FF/3\n"
   "iw 0p|ljmpw:FF/5 lcallw:FF/3\n"
@@ -137,6 +138,7 @@ static const char x86_forms[] =
   " 0p|retw:C3 lretw:CB iretw:CF leavew:C9\n"
   "Iw 0|ret:C2 retq:C2 lret:CA lretl:CA retf:CA\n"
   "Iw 0W|lretq:CA retfq:CA\n"
+  "Iw 0p|retw:C2 lretw:CA\n"
   "Iw,Ib 0|enter:C8 enterq:C8\n"
   "Ib 0|int:CD xabort:C6F8\n"
   "J 0|xbegin:C7F8\n"
@@ -436,6 +438,15 @@ static const char x86_forms[] =
   "Vx,Hx,Wx 2pVW|vfmaddsub#pd:96 vfmsubadd#pd:97 vfmadd#pd:98 vfmsub#pd:9A vfnmadd#pd:9C vfnmsub#pd:9E\n"
   "Vo,Ho,Wd 2pV|vfmadd#ss:99 vfmsub#ss:9B vfnmadd#ss:9D vfnmsub#ss:9F\n"
   "Vo,Ho,Wq 2pVW|vfmadd#sd:99 vfmsub#sd:9B vfnmadd#sd:9D vfnmsub#sd:9F\n"
+  // FMA4
+  "Vx,Hx,Lx,Wx 3pVW|vfmaddsubps:5C vfmaddsubpd:5D vfmsubaddps:5E vfmsubaddpd:5F vfmaddps:68 vfmaddpd:69 vfmsubps:6C vfmsubpd:6D vfnmaddps:78 vfnmaddpd:79 "
+  "vfnmsubps:7C vfnmsubpd:7D\n"
+  "Vo,Ho,Lo,Wd 3pVW|vfmaddss:6A vfmsubss:6E vfnmaddss:7A vfnmsubss:7E\n"
+  "Vo,Ho,Lo,Wq 3pVW|vfmaddsd:6B vfmsubsd:6F vfnmaddsd:7B vfnmsubsd:7F\n"
+  "Vx,Hx,Wx,Lx 3pV|vfmaddsubps:5C vfmaddsubpd:5D vfmsubaddps:5E vfmsubaddpd:5F vfmaddps:68 vfmaddpd:69 vfmsubps:6C vfmsubpd:6D vfnmaddps:78 vfnmaddpd:79 "
+  "vfnmsubps:7C vfnmsubpd:7D\n"
+  "Vo,Ho,Wd,Lo 3pV|vfmaddss:6A vfmsubss:6E vfnmaddss:7A vfnmsubss:7E\n"
+  "Vo,Ho,Wq,Lo 3pV|vfmaddsd:6B vfmsubsd:6F vfnmaddsd:7B vfnmsubsd:7F\n"
   // masks
   "k,h,r 1Vl|kandw:41 kandnw:42 korw:45 kxnorw:46 kxorw:47 kaddw:4A kunpckwd:4B\n"
   "k,h,r 1Vlp|kandb:41 kandnb:42 korb:45 kxnorb:46 kxorb:47 kaddb:4A kunpckbw:4B\n"
@@ -1331,6 +1342,7 @@ static int fixed_size(char c) {
   case 'w': return 2;
   case 'd': return 4;
   case 'q': return 8;
+  case 'f': return 6;
   case 't': return 10;
   case 'o': return 16;
   case 'h': return 32;
@@ -1453,7 +1465,7 @@ static bool match_operand(Form *f, int i, Operand *o, uint32_t flags) {
   case 'F': return reg && o->reg.cls == RC_ST;
   case 'f': return reg && o->reg.cls == RC_ST && o->reg.num == 0;
   case 'P': case 'N': return reg && o->reg.cls == RC_MM;
-  case 'Q': return (reg && o->reg.cls == RC_MM) || (mem && (!o->msize || o->msize == 8));
+  case 'Q': return (reg && o->reg.cls == RC_MM) || (mem && (!o->msize || o->msize == 8 || o->msize == 4));
   case '0': return reg && o->reg.cls == RC_X && o->reg.num == 0;
   case 'k': case 'h': case 'r': return reg && o->reg.cls == RC_K;
   case 'V': case 'H': case 'U': case 'L': return reg && match_vector(f, c, o);
@@ -1760,7 +1772,7 @@ static void encode(Asm *as, Insn *in, Form *f, uint32_t flags, int map, Entry *e
       if (o->seg >= 0 && !(kind == 'Y') &&
           o->seg != (o->base.cls && o->base.cls != RC_RIP && (o->base.num == 4 || o->base.num == 5) ? 2 : 3))
         seg = segs[o->seg];
-      addr32 |= o->base.cls == RC_32 || o->index.cls == RC_32;
+      addr32 |= o->base.cls == RC_32 || o->index.cls == RC_32 || (o->base.cls == RC_RIP && o->base.num);
       if (o->base.cls && !is_gpr(o->base) && o->base.cls != RC_RIP)
         asm_error(as, "invalid base register");
       if (kind != 'D' && ((o->base.cls && o->base.cls < RC_32) || (o->index.cls && o->index.cls < RC_32)))
@@ -2006,6 +2018,11 @@ static bool try_entry(Asm *as, Insn *in, Entry *en, bool vex, Operand *ops, int 
       }
     }
     Entry e = *en;
+    int64_t v;
+    if (e.op == 0xcd && g->map == 0 && asm_is_const(&ops[0].e, &v) && v == 3) {   // int $3
+      e.op = 0xcc;
+      f.n = 0;
+    }
     if (flags & F_SWAP && !intel)
       e.op ^= 8;
     if (pre->vex && (pre->vex == 4 ? !(flags & F_EVEX) : !vex && !(flags & F_VEX)))
