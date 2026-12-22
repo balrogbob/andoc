@@ -236,6 +236,43 @@ static void t_string_arrays(void) {
     ASSERT('g', words[2][0]);
 }
 
+/* designators that name members of anonymous structs and unions, and the
+ * items after a designator, which go on behind the subobject it named */
+struct Anon {
+    int a;
+    union {
+        struct { unsigned pad : 31; unsigned leaf : 1; };
+        struct { unsigned pad2 : 31; unsigned leaf2 : 1; int eq; } inner;
+    };
+    struct { int b, c; struct { int d, e; }; };
+    int f;
+};
+struct Path { struct Point p[3]; int q[4]; int r; };
+static struct Anon ganon = { 1, .leaf = 1, .c = 3, 4, 5, 6 };
+static struct Anon ganon2 = { .inner = { .eq = 9 }, .d = 7, 8 };
+static struct Path gpath = { .p[1].x = 1, 2, 3, 4, 5, .q[2] = 6, 7, 8 };
+static struct Path gpath2 = { .q[0 ... 1] = 5, 6, 7, 8 };
+static int gm[3][3] = { [1][1] = 1, 2, 3, [0][2] = 4 };
+
+static void t_nested_designators(void) {
+    int five = 5;
+    ASSERT(1, ganon.a);
+    ASSERT(1, ganon.leaf);
+    ASSERT(0, ganon.b);
+    ASSERT(3456, ganon.c * 1000 + ganon.d * 100 + ganon.e * 10 + ganon.f);
+    ASSERT(9, ganon2.inner.eq);
+    ASSERT(780, ganon2.d * 100 + ganon2.e * 10 + ganon2.f);
+    ASSERT(12345, gpath.p[1].x * 10000 + gpath.p[1].y * 1000 + gpath.p[2].x * 100 + gpath.p[2].y * 10 + gpath.q[0]);
+    ASSERT(678, gpath.q[2] * 100 + gpath.q[3] * 10 + gpath.r);
+    ASSERT(55678, gpath2.q[0] * 10000 + gpath2.q[1] * 1000 + gpath2.q[2] * 100 + gpath2.q[3] * 10 + gpath2.r);
+    ASSERT(4123, gm[0][2] * 1000 + gm[1][1] * 100 + gm[1][2] * 10 + gm[2][0]);
+    struct Anon l = { .e = five, 6, .inner.eq = five };
+    ASSERT(56, l.e * 10 + l.f);
+    ASSERT(5, l.inner.eq);
+    union Un u = { .c = 3, .i = 0x1234 };   /* the last one counts */
+    ASSERT(0x1234, u.i);
+}
+
 int main(void) {
     t_global_scalars();
     t_global_aggregates();
@@ -247,6 +284,7 @@ int main(void) {
     t_strings_local();
     t_compound_literals();
     t_string_arrays();
+    t_nested_designators();
     printf("OK\n");
     return 0;
 }

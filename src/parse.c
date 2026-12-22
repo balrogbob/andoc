@@ -2100,13 +2100,41 @@ static Initializer *child_init(Initializer *init, int idx) {
   return init->children[idx];
 }
 
+// One level of a designator chain: child idx of init was designated.
+typedef struct Designated Designated;
+struct Designated {
+  Designated *up;
+  Initializer *init;
+  int idx;
+};
+
+static Designated *push_designated(Designated *up, Initializer *init, int idx) {
+  Designated *d = xcalloc(1, sizeof(Designated));
+  d->up = up;
+  d->init = init;
+  d->idx = idx;
+  return d;
+}
+
+// Whether ty has a member of this name, also inside anonymous members.
+static bool has_member(Type *ty, Token *name) {
+  for (Member *m = ty->members; m; m = m->next) {
+    if (m->name && m->name->len == name->len && !strncmp(m->name->loc, name->loc, name->len))
+      return true;
+    if (!m->name && is_struct_or_union(m->ty) && has_member(m->ty, name))
+      return true;
+  }
+  return false;
+}
+
 // Parse a designator chain at tok. For a range "[lo ... hi]" returns the
 // array itself and sets *lo/*hi; otherwise returns the designated subobject.
-// *first is the index of the designator at the outermost level.
-static Initializer *designation(Token **rest, Token *tok, Initializer *init, int *first,
+// *path is the chain, innermost level first; anonymous members that a field
+// designator goes through are levels of their own.
+static Initializer *designation(Token **rest, Token *tok, Initializer *init, Designated **path,
                                 int *lo_out, int *hi_out) {
   Initializer *cur = init;
-  *first = -1;
+  *path = NULL;
   *lo_out = -1;
   *hi_out = -1;
   while (is_designator_start(tok)) {
@@ -2125,8 +2153,7 @@ static Initializer *designation(Token **rest, Token *tok, Initializer *init, int
         error_tok(t, "invalid array designator range");
       if (cur->ty->array_len >= 0 && hi >= cur->ty->array_len)
         error_tok(t, "array designator out of bounds");
-      if (*first < 0)
-        *first = (int)lo;
+      *path = push_designated(*path, cur, (int)hi);
       if (hi != lo) {
         *lo_out = (int)lo;
         *hi_out = (int)hi;
@@ -2145,19 +2172,26 @@ static Initializer *designation(Token **rest, Token *tok, Initializer *init, int
       }
       if (!is_struct_or_union(cur->ty))
         error_tok(name, "field designator in non-struct initializer");
-      int found = -1;
-      for (int i = 0; i < cur->nchildren; i++) {
-        Member *m = cur->mems[i];
-        if (m->name && m->name->len == name->len && !strncmp(m->name->loc, name->loc, name->len)) {
-          found = i;
-          break;
+      for (bool found = false; !found;) {
+        int i = 0;
+        for (; i < cur->nchildren; i++) {
+          Member *m = cur->mems[i];
+          if (m->name && m->name->len == name->len && !strncmp(m->name->loc, name->loc, name->len)) {
+            found = true;
+            break;
+          }
+          if (!m->name && is_struct_or_union(m->ty) && has_member(m->ty, name))
+            break;   // look for it in there
         }
+        if (i == cur->nchildren)
+          error_tok(name, "field designator does not name a member");
+        // the member of a union that is designated last is the one that counts
+        for (int k = 0; cur->ty->kind == TY_UNION && k < cur->nchildren; k++)
+          if (k != i)
+            cur->children[k] = NULL;
+        *path = push_designated(*path, cur, i);
+        cur = child_init(cur, i);
       }
-      if (found < 0)
-        error_tok(name, "field designator does not name a member");
-      if (*first < 0)
-        *first = found;
-      cur = child_init(cur, found);
     }
   }
   *rest = tok;
@@ -2166,16 +2200,18 @@ static Initializer *designation(Token **rest, Token *tok, Initializer *init, int
 
 static void initializer(Token **rest, Token *tok, Initializer *init, bool elided);
 
-// Items of a braced list (braced) or of an elided sub-aggregate.
-static void init_items(Token **rest, Token *tok, Initializer *init, bool braced) {
-  bool is_union = init->ty->kind == TY_UNION;
-  int limit;
+// The number of children that initializers without designators can reach.
+static int init_limit(Initializer *init) {
   if (init->ty->kind == TY_ARRAY)
-    limit = init->ty->array_len < 0 ? INT32_MAX : init->ty->array_len;
-  else
-    limit = is_union ? 1 : init->nchildren;
+    return init->ty->array_len < 0 ? INT32_MAX : init->ty->array_len;
+  return init->ty->kind == TY_UNION ? 1 : init->nchildren;
+}
 
-  int idx = 0;
+// Items of a braced list (braced) or of an elided sub-aggregate, from child
+// idx on.
+static void init_items(Token **rest, Token *tok, Initializer *init, bool braced, int idx) {
+  int limit = init_limit(init);
+
   for (;;) {
     if (braced && equal(tok, "}"))
       break;
@@ -2185,8 +2221,9 @@ static void init_items(Token **rest, Token *tok, Initializer *init, bool braced)
     if (is_designator_start(tok)) {
       if (!braced)
         break;
-      int first, lo, hi;
-      Initializer *cur = designation(&tok, tok, init, &first, &lo, &hi);
+      int lo, hi;
+      Designated *path;
+      Initializer *cur = designation(&tok, tok, init, &path, &lo, &hi);
       if (equal(tok, "="))
         tok = tok->next;
       if (lo >= 0) {
@@ -2196,11 +2233,17 @@ static void init_items(Token **rest, Token *tok, Initializer *init, bool braced)
           initializer(&t, start, child_init(cur, i), true);
           tok = t;
         }
-        idx = hi + 1;
       } else {
         initializer(&tok, tok, cur, true);
-        idx = first + 1;
       }
+      // The items that follow go on after the designated subobject, first
+      // within the aggregates the chain went into.
+      for (; path->up; path = path->up) {
+        if (path->idx + 1 < init_limit(path->init) && equal(tok, ",") &&
+            !equal(tok->next, "}") && !is_designator_start(tok->next))
+          init_items(&tok, tok->next, path->init, false, path->idx + 1);
+      }
+      idx = path->idx + 1;
     } else if (idx >= limit) {
       // excess element: check it parses, then discard
       warn_tok(tok, "excess elements in initializer");
@@ -2270,7 +2313,7 @@ static void initializer(Token **rest, Token *tok, Initializer *init, bool elided
   if (is_aggregate(ty)) {
     if (equal(tok, "{")) {
       Token *t = tok->next;
-      init_items(&t, t, init, true);
+      init_items(&t, t, init, true, 0);
       *rest = skip(t, "}");
       return;
     }
@@ -2288,7 +2331,7 @@ static void initializer(Token **rest, Token *tok, Initializer *init, bool elided
     }
     if (!elided)
       error_tok(tok, "invalid initializer for aggregate type");
-    init_items(rest, tok, init, false);
+    init_items(rest, tok, init, false, 0);
     return;
   }
 
