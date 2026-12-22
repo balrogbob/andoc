@@ -1348,6 +1348,18 @@ static void tag_attributes(Type *ty, Attr *attr) {
               "this attribute does not apply to a type");
 }
 
+// How the bit-field m of a structure of `size` bytes is read and written: as
+// one unit of its type or, where that would reach past the end (packed), as a
+// smaller one; 0: byte by byte, when no unit holds the field.
+static int bitfield_unit(Member *m, int size) {
+  if (m->ty->size > 8)
+    return m->ty->size;   // wide _BitInt: accessed in limbs (bitint.c)
+  for (int u = m->ty->size; u; u /= 2)
+    if (m->offset + u <= size && m->bit_offset + m->bit_width <= u * 8)
+      return u;
+  return 0;
+}
+
 static Type *struct_decl(Token **rest, Token *tok, bool is_union) {
   TypeKind kind = is_union ? TY_UNION : TY_STRUCT;
   Attr attr;
@@ -1600,6 +1612,9 @@ static Type *struct_decl(Token **rest, Token *tok, bool is_union) {
   ty->is_packed = packed;
   ty->align = (int)struct_align;
   ty->size = (int)align_to((total_bits + 7) / 8, struct_align);
+  for (Member *m = ty->members; m; m = m->next)
+    if (m->is_bitfield)
+      m->bf_unit = bitfield_unit(m, ty->size);
   complete_copies(ty);
   *rest = tok;
   return prev ? redefined_tag(prev, ty, tag) : ty;

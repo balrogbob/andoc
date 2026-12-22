@@ -67,6 +67,7 @@ for t in "${names[@]}"; do
     case "$t" in
         libc) echo "[$t] skipped (needs Windows C library headers)"; skip=$((skip + 1)); continue ;;
         longdouble) echo "[$t] skipped (long double is double)"; skip=$((skip + 1)); continue ;;
+        bitfield_page_end) echo "[$t] skipped (needs mmap)"; skip=$((skip + 1)); continue ;;
     esac
     case "$t" in c23_*) std=-std=gnu23 ;; *) std= ;; esac
     for opt in O0 O2; do

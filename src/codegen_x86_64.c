@@ -1472,20 +1472,20 @@ static void bf_extend(int reg, int w, bool sign) {
 
 // Bytes a bit-field occupies from its unit address. A packed field can
 // overhang its declared type (e.g. unsigned b:30 at bit 4), so this can exceed
-// sizeof(type); such fields are accessed byte by byte over exactly this span.
+// sizeof(type) or reach past the structure; such fields are accessed byte by byte over exactly this span.
 static int bf_span(Member *m) {
   return (m->bit_offset + m->bit_width + 7) / 8;
 }
 
 static bool bf_overhangs(Member *m) {
-  return m->bit_offset + m->bit_width > m->ty->size * 8;
+  return !m->bf_unit;
 }
 
 static void gen_bitfield_load(Node *n) {
   Member *m = n->member;
   gen_addr(n);
   if (!bf_overhangs(m)) {
-    load_zext(m->ty->size, RAX, rm_mem(RAX, 0));
+    load_zext(m->bf_unit, RAX, rm_mem(RAX, 0));
     if (m->bit_offset)
       enc_shift_imm(code, SHIFT_SHR, true, RAX, (uint8_t)m->bit_offset);
     bf_extend(RAX, m->bit_width, !is_unsigned_ty(m->ty));
@@ -1515,7 +1515,7 @@ static void gen_bitfield_load(Node *n) {
 
 static void gen_bitfield_assign(Node *n) {
   Member *m = n->lhs->member;
-  int sz = m->ty->size, bo = m->bit_offset, w = m->bit_width;
+  int sz = m->bf_unit, bo = m->bit_offset, w = m->bit_width;
   gen_addr(n->lhs);                 // storage unit address
   int ka = push_rax();
   gen_expr(n->rhs);                 // value in rax

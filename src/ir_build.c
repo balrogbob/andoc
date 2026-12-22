@@ -335,9 +335,8 @@ static void scan(Ctx *c, Node *n) {
         note_local(c, n->var);
       break;
     case ND_MEMBER:
-      if (n->member->is_bitfield && n->member->bit_offset + n->member->bit_width >
-                                        n->member->ty->size * 8)
-        bail(c, "packed bit-field overhangs its storage unit");
+      if (n->member->is_bitfield && !n->member->bf_unit)
+        bail(c, "packed bit-field accessed byte by byte");
       mark_root(c, n->lhs);
       break;
     case ND_ADDR:
@@ -725,7 +724,7 @@ static int gen_bitfield_load(Ctx *c, Node *n) {
   IrType t = m->ty->size == 8 ? IRT_I64 : IRT_I32;
   int bits = irt_size(t) * 8;
   int w = m->bit_width;
-  int v = emit_load(c, a, t, m->ty->size, false, vol_node(n));
+  int v = emit_load(c, a, t, m->bf_unit, false, vol_node(n));
   if (m->bit_offset)
     v = emit_bin(c, IR_SHR, t, v, ir_imm_op(m->bit_offset, t));
   if (w < bits) {
@@ -742,7 +741,7 @@ static int gen_bitfield_assign(Ctx *c, Node *n) {
   Member *m = n->lhs->member;
   IrType t = m->ty->size == 8 ? IRT_I64 : IRT_I32;
   int bits = irt_size(t) * 8;
-  int w = m->bit_width, bo = m->bit_offset, sz = m->ty->size;
+  int w = m->bit_width, bo = m->bit_offset, sz = m->bf_unit;
   bool vol = vol_node(n->lhs);
   IrAddr a = gen_addr(c, n->lhs);
   int v = gen_expr(c, n->rhs);

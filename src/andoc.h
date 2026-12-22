@@ -678,6 +678,7 @@ struct Member {
   bool is_bitfield;
   char *deprecated;  // [[deprecated]] message, or NULL
   int bit_offset;  // bit offset inside the storage unit starting at `offset`
+  int bf_unit;     // bytes one access reads or writes; 0: byte by byte
   int bit_width;
   Type *qualified[3];  // ty as a member of a const, volatile or const volatile object
 };

@@ -1077,7 +1077,7 @@ static Node *field_piece(Node *base, int64_t pos, int *width) {
   int unit = base->ty->align >= 8 ? 64 : 8;
   Member *m = xcalloc(1, sizeof(Member));
   m->ty = unit == 64 ? ty_uintptr : ty_uchar;
-  m->align = unit / 8;
+  m->align = m->bf_unit = unit / 8;
   m->is_bitfield = true;
   m->offset = (int)(pos / unit * (unit / 8));
   m->bit_offset = (int)(pos % unit);
