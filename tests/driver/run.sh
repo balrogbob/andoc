@@ -179,7 +179,7 @@ rejects "_BitInt without a width" "expected" '_BitInt x;'
 rejects "long _BitInt" "invalid type" 'long _BitInt(9) x;'
 rejects "_BitInt int" "invalid type" '_BitInt(9) int x;'
 rejects "signed unsigned _BitInt" "invalid type" 'signed _BitInt(9) unsigned x;'
-rejects "_Complex _BitInt" "invalid type\|not supported" '_Complex _BitInt(9) x;'
+rejects "_Complex _BitInt" "cannot be applied" '_Complex _BitInt(9) x;'
 rejects "a bit-field wider than its _BitInt" "width" 'struct s { _BitInt(9) f : 10; };'
 rejects "an enumeration over _BitInt" "underlying type" 'enum e : _BitInt(9) { A };'
 rejects "conflicting _BitInt widths" "conflicting\|different" 'extern _BitInt(9) x; extern _BitInt(10) x;'
@@ -276,6 +276,30 @@ for how in "-c dev.c" "dev.c" "-shared -fPIC dev.c" "--target=x86_64-windows -no
   expect "-o PIPE writes to it ($how)" timeout 20 "$ANDOC" $how -o dev.pipe
   wait $!
   expect "and leaves it in place" sh -c "[ -p dev.pipe ] && cmp want/dev.pipe dev.got"
+done
+
+# --- <complex.h> and <tgmath.h> ----------------------------------------------
+
+for f in 'cbrt(z)' 'floor(z)' 'atan2(1, z)' 'fma(1, z, 2)' 'ldexp(z, 1)'; do
+  printf '%s\n' '#include <tgmath.h>' "double complex z; void f(void) { $f; }" > tg.c
+  expect_fail "<tgmath.h> has no complex $f" "" "$ANDOC" -fsyntax-only tg.c
+done
+printf '%s\n' '#include <complex.h>' \
+  '_Static_assert(__STDC_VERSION_COMPLEX_H__ >= 202311L, "");' \
+  'constexpr double complex z = CMPLX(1, -0.0);' > cx.c
+for t in x86_64-windows x86_64-windows-posix; do
+  expect "<complex.h> in C23 for $t" "$ANDOC" --target=$t -std=c23 -fsyntax-only cx.c
+done
+# What Bionic has only from API level 26 is in the archive for it.
+printf '%s\n' 'double _Complex clog(double _Complex);' \
+  'long double _Complex cexpl(long double _Complex);' \
+  'double _Complex f(double _Complex z) { return clog(z) + cexpl(z); }' > cl.c
+for a in aarch64 x86_64; do
+  [ -f "$ROOT/lib/$a/libandoc_c23.a" ] || continue
+  expect "clog and cexpl for Android on $a" "$ANDOC" --target=$a-linux-android24 -fPIC -shared \
+    -s -nostdlib cl.c "$ROOT/lib/$a/libandoc_c23.a" "$ROOT/lib/$a/libandoc_rt.a" -o cl.so
+  expect "they are not exported from the shared object" sh -c \
+    "! grep -q 'clog\|cexpl' cl.so"
 done
 
 # --- ar personality ---------------------------------------------------------
