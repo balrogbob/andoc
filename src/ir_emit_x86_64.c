@@ -2322,7 +2322,8 @@ static void emit_cxmul_thunk(IrType t, Obj *callee) {
   int ngp = ms ? 4 : 6;
   int first = 2, nxmm = ms ? 3 : 13;                   // caller-saved and allocatable
   int64_t save = ms ? 48 : 0;                          // home area and a fifth argument
-  int64_t frame = save + 16 * nxmm + 8;                // entry rsp is 8 mod 16, ngp is even
+  int64_t gp_at = save + 16 * nxmm;
+  int64_t frame = gp_at + 8 * ngp + 8;                 // entry rsp is 8 mod 16, ngp is even
   int size = irt_size(t), pfx = t == IRT_F32 ? PFX_F3 : PFX_F2;
   WinUnwind unw;
   memset(&unw, 0, sizeof unw);
@@ -2331,12 +2332,10 @@ static void emit_cxmul_thunk(IrType t, Obj *callee) {
   code = &sec->data;
   buf_align(code, 16);
   size_t start = code->len;
-  for (int i = 0; i < ngp; i++) {
-    enc_push(code, gp[i]);
-    win_unwind_op(&unw, WU_ALLOC, (int)(code->len - start), 0, 8);
-  }
   enc_alu_ri(code, ALU_SUB, 8, rm_reg(RSP), frame);
   win_unwind_op(&unw, WU_ALLOC, (int)(code->len - start), 0, (uint32_t)frame);
+  for (int i = 0; i < ngp; i++)
+    enc_store(code, 8, rm_mem(RSP, gp_at + 8 * i), gp[i]);
   for (int i = 0; i < nxmm; i++)
     enc_sse(code, 0, false, 0x11, first + i, rm_mem(RSP, save + 16 * i));   // movups
   if (ref) {
@@ -2349,7 +2348,7 @@ static void emit_cxmul_thunk(IrType t, Obj *callee) {
   size_t at = enc_call(code);
   obj_reloc(sec, at, R_X86_64_PLT32, obj_symbol(O, obj_symbol_name(callee)), -4);
   if (!ref) {
-    enc_load(code, 8, R11, rm_mem(RSP, frame));        // pushed last
+    enc_load(code, 8, R11, rm_mem(RSP, gp_at + 8 * (ngp - 1)));   // the last of gp
     if (ms)
       enc_store(code, 8, rm_mem(R11, 0), RAX);
     else
@@ -2359,9 +2358,9 @@ static void emit_cxmul_thunk(IrType t, Obj *callee) {
   }
   for (int i = 0; i < nxmm; i++)
     enc_sse(code, 0, false, 0x10, first + i, rm_mem(RSP, save + 16 * i));
+  for (int i = 0; i < ngp; i++)
+    enc_load(code, 8, gp[i], rm_mem(RSP, gp_at + 8 * i));
   enc_alu_ri(code, ALU_ADD, 8, rm_reg(RSP), frame);
-  for (int i = ngp - 1; i >= 0; i--)
-    enc_pop(code, gp[i]);
   enc_ret(code);
   ObjSymbol *sym = obj_symbol(O, cxmul_thunk(t));
   obj_define(sym, sec, start, code->len - start, ST_FUNC);
