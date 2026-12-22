@@ -1,0 +1,74 @@
+int a = 1''2;
+int a = 1'2';
+int a = 0x'12;
+int a = 0b'1;
+int a = 0b12;
+int a = 08;
+int a = 1'u;
+int a = '\xq';
+int a = '\400';
+int a = '\x100';
+int a = u8'\x100';
+int a = u'\x10000';
+int a = '';
+int a = u8'ab';
+int a = u8'\u00e9';
+int a = u'\U0001F600';
+int a = U'ab';
+int a = '\ud800';
+int a = '\U00110000';
+int \u0024x@;
+int a\u2028b;
+int \u0301a;
+const char *s = "abc
+unsigned short *s = u"a" U"b";
+const char *s = u8"a" L"b";
+unsigned char s[] = u"a";
+char s[] = L"a";
+double d = 0x1.8;
+double d = 1e;
+double d = 1.0'0'f;
+double d = 1.5ff;
+int a = 1lul;
+int a = 99999999999999999999999;
+#define __VA_ARGS__ 1
+#define __VA_OPT__ 1
+#define f(x) __VA_OPT__(x)
+#define f(...) __VA_OPT__ x
+#define f(...) __VA_OPT__(a
+#define f(...) __VA_OPT__(a __VA_OPT__(b))
+#define f(...) __VA_OPT__(## a)
+#define f(...) __VA_OPT__(a ##)
+#define f(x, x) x
+#define f(x) #y
+#define f(x) ## x
+#define defined 1
+#undef defined
+#define __has_embed 1
+#undef __has_c_attribute
+#ifdef X @@ #else @@ #elifndef X @@ #endif
+#if __has_embed @@ #endif
+#if __has_c_attribute() @@ #endif
+#if 1 + @@ #endif
+#error stop
+#embed "no/such/file"
+#embed
+int a[] = { @@ #embed "c23line.c" limit(-1) @@ };
+int a[] = { @@ #embed "c23line.c" limit(1) limit(2) @@ };
+int a[] = { @@ #embed "c23line.c" limit(1) __limit__(2) @@ };
+int a[] = { @@ #embed "c23line.c" unknown(1) @@ };
+int a[] = { @@ #embed "c23line.c" vendor::unknown @@ };
+int a[] = { @@ #embed "c23line.c" limit(defined X) @@ };
+int a[] = { @@ #embed "c23line.c" limit @@ };
+int a[] = { @@ #embed "c23line.c" prefix( @@ };
+#pragma STDC FENV_ROUND FE_UPWARD
+#include <assert.h> @@ void f(int a, int b) { assert(a, b); }
+#include <string.h> @@ char *f(const char *s) { return strchr(s, 'a'); }
+#include <stdlib.h> @@ int *f(const int *b, int (*c)(const void *, const void *)) { return bsearch(b, b, 1, 4, c); }
+#include <stdbool.h> @@ #ifndef bool @@ #error @@ #endif
+#include <stdatomic.h> @@ _Atomic int x = ATOMIC_VAR_INIT(1);
+#include <stdarg.h> @@ void f(int a, ...) { va_list b; va_start(); }
+int a = 1''0wb;
+int a = 10'wb;
+int a = 0x'1wb;
+int a = 1'0Wb;

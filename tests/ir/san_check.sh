@@ -26,7 +26,17 @@ one() {
   rm -f "$log" "$OUT/o.$$.o"
 }
 export -f one
+# Random _BitInt programs, small enough that the constants dominate.
+for s in 1 2 3; do
+  python3 tests/bitint/gen.py $s 120 > "$OUT/bitint_gen$s.c"
+  python3 tests/bitint/divide.py $s 400 > "$OUT/bitint_div$s.c"
+done
 {
+  for f in tests/c/c23_*.c tests/abi/cases/bitint*.c "$OUT"/bitint_*.c; do
+    for t in aarch64-linux-gnu x86_64-linux-gnu x86_64-windows; do
+      for o in 0 2; do echo "--target=$t -std=gnu23 -O$o -c $f"; done
+    done
+  done
   for f in src/*.c tests/c/*.c; do
     for t in aarch64-linux-android24 x86_64-linux-android24; do echo "--target=$t -O2 -c $f"; done
     echo "-O0 -c $f"

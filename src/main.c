@@ -325,6 +325,8 @@ static void setup_include_paths(void) {
     if (target.os == OS_WINDOWS)
       strarray_push(&system_include_paths,
                     path_join(andoc_resource_dir, target.posix ? "include/posix" : "include/windows"));
+    if (target.os == OS_ANDROID)
+      strarray_push(&system_include_paths, path_join(andoc_resource_dir, "include/android"));
     sysroot_include_dirs(&system_include_paths);
   }
   for (int i = 0; i < opt_idirafter.len; i++)
@@ -757,6 +759,10 @@ static int link_cc(StringArray *resolved) {
     char *rt = path_join(rt_dir, "libandoc_rt.a");
     if (file_exists(rt))
       strarray_push(&inputs, rt);
+    // C23 functions: a member is used only when the C library lacks its names
+    char *c23 = path_join(rt_dir, android ? "libandoc_c23.a" : "libandoc_c23_gnu.a");
+    if (file_exists(c23))
+      strarray_push(&inputs, c23);
   }
 
   if (std_libs && !opt_nodefaultlibs) {
@@ -912,6 +918,7 @@ static Token *join_tokens(Token *first, Token *rest) {
 }
 
 static void apply_std(void) {
+  opt_c_version = 201112;
   if (!opt_std)
     return;
   static struct {
@@ -932,6 +939,13 @@ static void apply_std(void) {
   };
   for (size_t i = 0; i < sizeof(table) / sizeof(table[0]); i++) {
     if (!strcmp(table[i].name, opt_std)) {
+      opt_c_version = table[i].version ? atoi(table[i].version) : 199000;
+      if (opt_c_version >= 202311) {
+        // Annex F conformance is not claimed (docs/C23.md); 0 keeps glibc's
+        // stdc-predef.h from claiming it.
+        undef_macro("__STDC_IEC_559__");
+        define_macro("__GCC_IEC_559", "0");
+      }
       if (table[i].version)
         define_macro("__STDC_VERSION__", table[i].version);
       else
@@ -997,6 +1011,7 @@ static void compile_now(Job *j) {
     tok = join_tokens(inc, tok);
   }
 
+  opt_preprocess_only = j->stage == STAGE_PP;
   tok = preprocess(tok);
   if (j->dep)
     write_deps(j->src, j->dep_path, j->dep_target);
@@ -1256,9 +1271,10 @@ static void cc_parse(StringArray *args) {
     else if (!strcmp(a, "-nostdinc")) opt_nostdinc = true;
     else if (!strcmp(a, "--sysroot") || !strcmp(a, "-isysroot")) sysroot_opt = next_value(args, &i);
     else if (startswith(a, "--sysroot=")) sysroot_opt = a + 10;
+    else if (!strcmp(a, "--embed-dir")) strarray_push(&embed_paths, norm_dir(next_value(args, &i)));
+    else if (startswith(a, "--embed-dir=")) strarray_push(&embed_paths, norm_dir(a + 12));
     else if (startswith(a, "-std=")) opt_std = a + 5;
     else if (!strcmp(a, "-ansi")) opt_std = "c90";
-    else if (startswith(a, "-pedantic")) ;  // accepted, not enforced
 
     // Target
     else if (!strcmp(a, "--target") || !strcmp(a, "-target")) target_opt = next_value(args, &i);
@@ -1337,6 +1353,9 @@ static void cc_parse(StringArray *args) {
       else if (!strcmp(l, "g")) opt_level = 1;
       else if (isdigit((unsigned char)*l)) opt_level = MIN(atoi(l), 3);
     }
+    else if ((startswith(a, "-W") && !startswith(a, "-Wa,")) || startswith(a, "-pedantic") ||
+             !strcmp(a, "-fpermissive"))
+      diag_option(a);
     else if (!strcmp(a, "-m32")) drv_error("-m32 is not supported: andoc only builds 64-bit code");
     else if (startswith(a, "-O") || startswith(a, "-g") || startswith(a, "-W") ||
              startswith(a, "-f") || startswith(a, "-m") || startswith(a, "-pedantic") ||
@@ -1444,6 +1463,7 @@ static int cc_main(StringArray *raw) {
   }
 
   setup_include_paths();
+  system_header_dirs = system_include_paths;
   if (opt_verbose)
     print_verbose();
 

@@ -1,0 +1,20 @@
+[[nodiscard("why")]] int f(void); void g(void){f();}
+struct [[nodiscard]] S{int a;}; struct S f(void); void g(void){f();}
+enum [[nodiscard]] E{A}; enum E f(void); void g(void){f();}
+[[deprecated("old")]] int f(void); void g(void){f();}
+[[deprecated]] typedef int T; T x;
+struct [[deprecated]] S; struct S *p;
+struct S{int a [[deprecated("m")]];}; int f(struct S*s){return s->a;}
+enum E{A [[deprecated]]}; int x=A;
+[[deprecated]] int v; int f(void){return v;}
+[[noreturn]] void f(void){return;}
+[[unknown]] int x;
+struct S{int;};
+int x={{1}};
+void f(void){for(static int i=0;i<1;i++);}
+enum E;
+int a = '\q';
+int a = 'abcde';
+#warning careful
+#define X 1 @@ #define X 2
+#ifdef X extra @@ #endif

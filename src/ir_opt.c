@@ -2045,23 +2045,20 @@ static bool licm_step(IrFunc *f) {
     IrBlock *hb = f->blocks[h];
     // Back edges into h: loop body = h plus the blocks that reach a latch.
     bool has_latch = false;
+    for (int q = 0; q < hb->npreds && !has_latch; q++)
+      has_latch = bget(dom + (size_t)hb->preds[q]->id * w, h);
+    if (!has_latch)
+      continue;
     memset(inloop, 0, nb);
     inloop[h] = true;
     int sp = 0;
-    for (int p = 0; p < nb; p++) {
-      IrBlock *pb = f->blocks[p];
-      for (int s = 0; s < pb->nsuccs; s++) {
-        if (pb->succs[s] != hb || !bget(dom + (size_t)p * w, h))
-          continue;
-        has_latch = true;
-        if (!inloop[p]) {
-          inloop[p] = true;
-          stack[sp++] = p;
-        }
+    for (int q = 0; q < hb->npreds; q++) {
+      int p = hb->preds[q]->id;
+      if (!inloop[p] && bget(dom + (size_t)p * w, h)) {
+        inloop[p] = true;
+        stack[sp++] = p;
       }
     }
-    if (!has_latch)
-      continue;
     while (sp) {
       int x = stack[--sp];
       IrBlock *xb = f->blocks[x];

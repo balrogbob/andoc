@@ -4,7 +4,13 @@
 #define _ANDOC_FLOAT_H
 
 #define FLT_RADIX __FLT_RADIX__
+#if defined(__STDC_VERSION__) && __STDC_VERSION__ > 201710L
+/* the rounding mode in effect (C23 5.3.5.3.3); before C23, the default one */
+extern int __andoc_flt_rounds(void);
+#define FLT_ROUNDS (__andoc_flt_rounds())
+#else
 #define FLT_ROUNDS 1
+#endif
 #define FLT_EVAL_METHOD __FLT_EVAL_METHOD__
 #define DECIMAL_DIG __DECIMAL_DIG__
 #define FLT_HAS_SUBNORM __FLT_HAS_DENORM__
@@ -46,5 +52,22 @@
 #define LDBL_EPSILON __LDBL_EPSILON__
 #define LDBL_MIN __LDBL_MIN__
 #define LDBL_TRUE_MIN __LDBL_DENORM_MIN__
+
+#if defined(__STDC_VERSION__) && __STDC_VERSION__ > 201710L
+#define __STDC_VERSION_FLOAT_H__ 202311L
+#define FLT_NORM_MAX __FLT_MAX__
+#define DBL_NORM_MAX __DBL_MAX__
+#define LDBL_NORM_MAX __LDBL_MAX__
+#define FLT_IS_IEC_60559 1
+#define DBL_IS_IEC_60559 1
+#define LDBL_IS_IEC_60559 1
+#define FLT_SNAN (__builtin_nansf(""))
+#define DBL_SNAN (__builtin_nans(""))
+#define LDBL_SNAN (__builtin_nansl(""))
+#undef INFINITY
+#undef NAN
+#define INFINITY (__builtin_inff())
+#define NAN (__builtin_nanf(""))
+#endif
 
 #endif

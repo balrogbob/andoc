@@ -46,3 +46,9 @@ Type *array_of(Type *base, int len) {
   t->align = base->align;
   return t;
 }
+
+// bitint.c: wb constants are not part of these tests.
+bool convert_bitint_constant(Token *tok, char *p, char *end, int base) {
+  (void)tok, (void)p, (void)end, (void)base;
+  return false;
+}

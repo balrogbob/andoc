@@ -673,13 +673,58 @@ is out of range.
   binary128; x86_64 Linux uses x87 80-bit. Arithmetic on binary128 is done by
   calls to the compiler-rt/libgcc soft-float routines (`__addtf3`, ...), which
   AndoC provides in its runtime library `libandoc_rt.a`, linked into every
-  output. `long double` functions are always compiled by the direct backend.
+  output. The C23 functions that a C library lacks are in `libandoc_c23.a` and
+  `libandoc_c23_gnu.a` (docs/C23.md). `long double` functions are always compiled by the direct backend.
 * `va_list`: x86_64 `struct { unsigned gp_offset, fp_offset; void *overflow_arg_area, *reg_save_area; }[1]`;
   aarch64 `struct { void *__stack, *__gr_top, *__vr_top; int __gr_offs, __vr_offs; }`.
 * Struct passing/returning follows the psABI classification (x86_64:
   INTEGER/SSE eightbytes, memory for > 16 bytes; aarch64: HFAs in SIMD
   registers, composites <= 16 bytes in general registers, larger ones by
   reference, returns > 16 bytes through `x8`). Both backends implement it.
+
+* Char and short parameters: AAPCS64 and the Windows convention leave the
+  register or stack bits above them unspecified, so the callee extends them
+  (the IR builder after its `IR_PARAM`s, the direct backend by storing and
+  reloading them). On x86_64 Linux and Android the caller extends.
+* Unnamed bit-fields: on aarch64 their type counts for the alignment of the
+  structure, for a zero-width one even in a packed structure; on x86_64 not.
+
+### Bit-precise integers (`src/bitint.c`, `src/bitint_limbs.h`)
+
+`_BitInt(N)`, N up to 65535, is `TY_BITINT` while a file is parsed. At the end
+of `parse()`, and only if the file used such a type, `lower_bitints` rewrites
+the function bodies to ordinary integer operations on limbs and calls into the
+runtime library, and turns the types themselves into ordinary ones, so neither
+backend knows about them. Up to 64 bits the type becomes the char, short, int
+or 64-bit type of its size and the operations are done in 32 or 64 bits,
+extended only where the high bits matter. Above, it becomes a structure of
+64-bit limbs, so 65 to 128 bits go through the IR too, which `__int128` does
+not. Short `+ - & | ^ ~`, comparisons and copies are expanded in place;
+multiplication, division, shifts, floating conversions and long operands call
+`runtime/bitint.c` and `runtime/bitint_fp.c` (`__andoc_bi_*`). Constant
+expressions use the same limb routines in the compiler.
+
+* Size and alignment. Up to 64 bits: those of the smallest standard type with
+  N bits. Above: x86_64, 64-bit limbs, alignment 8 (psABI); aarch64, 128-bit
+  limbs, alignment 16 (AAPCS64).
+* Unused high bits are unspecified in both ABIs. AndoC writes them as copies
+  of the sign bit or zeros, and never relies on them in a value read from
+  memory, a parameter, a call result or `va_arg`. A local variable whose
+  address is not taken is known to be extended and is not extended again.
+* Passed and returned like a structure of its limbs above 64 bits, and like
+  the integer type of its size below, without promotion in variadic calls.
+* Windows. Microsoft defines no ABI for the type. AndoC does what Clang does:
+  the x86_64 layout, up to 64 bits in a register, above that by reference to a
+  copy and returned through a hidden pointer. Bit-fields of these types follow
+  the x86_64 psABI rule there too, which Clang 18 does not for wide ones.
+* Bit-fields. A field may begin at any bit from which it fits in the type when
+  the type is placed at a multiple of its alignment.
+* `_Atomic` works up to 64 bits. Wider atomic types are rejected: they would
+  need a lock shared by all code in the process (libatomic), which is not one
+  of Android's system libraries.
+* A `_BitInt` has no integer promotion; between types of one width the
+  standard integer type wins. The checked arithmetic of `<stdckdint.h>` is
+  computed exactly in a wider `_BitInt`.
 
 ### Windows x64 (Microsoft calling convention, `target.ms_abi`)
 
@@ -878,6 +923,12 @@ unchanged.
   the host toolchain (x86_64 natively; aarch64 under `qemu-aarch64` with
   `aarch64-linux-gnu-gcc` for linking). This tests codegen independently of
   our linker.
+* `tests/bitint/` - `run.sh` compiles random `_BitInt` programs and compares
+  them with results computed by Python integers: expressions, conversions,
+  constants and bit-fields (`gen.py`), and multiplication and division over
+  operands that reach the corrections of long division (`divide.py`).
+* `tests/abi/` - every case is built in two halves by andoc and by gcc, and
+  all pairings must print the same. The `_BitInt` cases need gcc 14.
 * `tests/link/` - our linker producing `.so`s loaded by host programs.
 * `tests/ext/` - CPython extension modules built with andoc and imported by
   the host Python (x86_64 Linux) as the end-to-end check.

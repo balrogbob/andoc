@@ -1433,15 +1433,7 @@ static void emit_const(IrInst *in) {
   }
   bool dbl = in->type == IRT_F64;
   uint64_t bits;
-  if (dbl) {
-    double d = in->fimm;
-    memcpy(&bits, &d, 8);
-  } else {
-    float fl = (float)in->fimm;
-    uint32_t b32;
-    memcpy(&b32, &fl, 4);
-    bits = b32;
-  }
+  bits = dbl ? double_const_bits(in->fimm) : float_const_bits(in->fimm);
   int fd = fp_dst(in->dst);
   if (bits == 0) {
     E(a64_fmov_to_fp(dbl, fd, XZR));

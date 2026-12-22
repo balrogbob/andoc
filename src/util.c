@@ -1,5 +1,6 @@
 // util.c - strings, buffers, hash map and diagnostics shared by all modules.
 #include "andoc.h"
+#include <fcntl.h>
 
 bool opt_quiet_warnings;
 
@@ -164,13 +165,49 @@ bool glob_match(const char *p, const char *s) {
   }
 }
 
-// rename(tmp, path) that replaces an existing path on every host (Windows'
-// rename fails when the target exists). 0 on success.
-int replace_file(const char *tmp, const char *path) {
+// Writes a finished output file. It goes through a temporary file renamed into
+// place, so an interrupted run never leaves a truncated file behind. Something
+// that is not a regular file, such as /dev/null or a pipe, is written to
+// directly: a rename would replace the device itself.
+void write_output_file(const char *path, const void *data, size_t len, bool executable) {
+  struct stat st;
+  bool direct = !stat(path, &st) && !S_ISREG(st.st_mode);
 #ifdef _WIN32
-  remove(path);
+  direct = direct || !_stricmp(path, "NUL");   // stat does not know it
 #endif
-  return rename(tmp, path);
+  const char *tmp = direct ? path : format("%s.tmp%d", path, (int)getpid());
+  int fd = direct ? open(tmp, O_WRONLY | O_BINARY)
+                  : open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_BINARY, 0666);
+  if (fd < 0)
+    error("cannot open '%s': %s", tmp, strerror(errno));
+  bool ok = true;
+  for (size_t done = 0; ok && done < len;) {
+    size_t k = len - done < (1 << 30) ? len - done : 1 << 30;
+    ssize_t n = write(fd, (const char *)data + done, k);
+    if (n > 0)
+      done += (size_t)n;
+    else if (n == 0 || errno != EINTR)
+      ok = false;
+  }
+  if (close(fd) != 0)
+    ok = false;
+  if (!ok) {
+    if (!direct)
+      unlink(tmp);
+    error("cannot write '%s'", path);
+  }
+  if (direct)
+    return;
+  if (executable)
+    chmod(tmp, 0755);
+#ifdef _WIN32
+  remove(path);   // rename fails there when the target exists
+#endif
+  if (rename(tmp, path) != 0) {
+    int e = errno;
+    unlink(tmp);
+    error("cannot rename '%s' to '%s': %s", tmp, path, strerror(e));
+  }
 }
 
 bool file_exists(char *path) {
@@ -451,4 +488,119 @@ void warn_tok(Token *tok, char *fmt, ...) {
   va_start(ap, fmt);
   verror_at("warning", tok->filename, tok->file->contents, tok->line_no, tok->loc, fmt, ap);
   va_end(ap);
+}
+
+//
+// Diagnostics with a -W name
+//
+
+StringArray system_header_dirs;
+
+enum { DS_DEFAULT, DS_OFF, DS_ON, DS_ERROR, DS_NO_ERROR };
+static HashMap diag_state;   // option name -> DS_* + 1
+static bool diag_permissive;
+
+// #pragma GCC diagnostic, in the order met. They are looked up only when
+// there is something to report.
+typedef struct DiagPragma DiagPragma;
+struct DiagPragma {
+  DiagPragma *prev;
+  File *file;
+  int line;
+  char *action;
+  char *opt;
+};
+static DiagPragma *diag_pragmas;   // last one first
+
+static void set_diag(char *opt, int state) {
+  hashmap_put(&diag_state, opt, (void *)(intptr_t)(state + 1));
+}
+
+void diag_option(char *a) {
+  if (!strcmp(a, "-fpermissive")) {
+    diag_permissive = true;
+  } else if (!strcmp(a, "-Wall")) {
+    if (!hashmap_get(&diag_state, "pointer-sign"))
+      set_diag("pointer-sign", DS_ON);
+  } else if (startswith(a, "-pedantic") || !strcmp(a, "-Wpedantic")) {
+    int st = !strcmp(a, "-pedantic-errors") ? DS_ERROR : DS_ON;
+    set_diag("pedantic", st);
+    if (!hashmap_get(&diag_state, "pointer-sign"))
+      set_diag("pointer-sign", st);
+  } else if (startswith(a, "-Werror=")) {
+    set_diag(a + 8, DS_ERROR);
+  } else if (startswith(a, "-Wno-error=")) {
+    set_diag(a + 11, DS_NO_ERROR);
+  } else if (startswith(a, "-Wno-")) {
+    set_diag(a + 5, DS_OFF);
+  } else if (startswith(a, "-W") && strcmp(a, "-Werror")) {
+    set_diag(a + 2, DS_ON);
+  }
+}
+
+void diag_pragma(Token *at, char *action, char *opt) {
+  while (at->origin)
+    at = at->origin;           // a _Pragma in a macro counts where the macro is used
+  DiagPragma *p = xcalloc(1, sizeof(DiagPragma));
+  p->prev = diag_pragmas;
+  p->file = at->file;
+  p->line = at->line_no;
+  p->action = action;
+  p->opt = opt;
+  diag_pragmas = p;
+}
+
+// The state a pragma before line `line` of f gives opt, or DS_DEFAULT. On
+// the line itself (a macro with _Pragma) "ignored" counts and "pop" does not.
+static int pragma_state(File *f, int line, char *opt) {
+  int depth = 0;
+  for (DiagPragma *p = diag_pragmas; p; p = p->prev) {
+    if (p->file != f || p->line > line || (p->line == line && !strcmp(p->action, "pop")))
+      continue;
+    if (!strcmp(p->action, "pop"))
+      depth++;
+    else if (!strcmp(p->action, "push"))
+      depth -= depth > 0;
+    else if (depth == 0 && p->opt && !strcmp(p->opt, opt))
+      return !strcmp(p->action, "ignored") ? DS_OFF : !strcmp(p->action, "error") ? DS_ERROR : DS_NO_ERROR;
+  }
+  return DS_DEFAULT;
+}
+
+static bool in_system_header(File *f) {
+  for (int i = 0; f && f->name && i < system_header_dirs.len; i++) {
+    char *d = system_header_dirs.data[i];
+    size_t n = strlen(d);
+    if (n && startswith(f->name, d) && (d[n - 1] == '/' || f->name[n] == '/'))
+      return true;
+  }
+  return false;
+}
+
+void diag_tok(Token *tok, int level, char *opt, char *fmt, ...) {
+  Token *use = tok;            // where the text stands, not the macro body
+  while (use->origin)
+    use = use->origin;
+  int st = pragma_state(use->file, use->line_no, opt);
+  if (st == DS_DEFAULT) {
+    st = (int)(intptr_t)hashmap_get(&diag_state, opt) - 1;
+    if (level == DG_ERROR && diag_permissive && st != DS_ERROR)
+      level = DG_WARN;
+  }
+  if (st == DS_OFF)
+    return;
+  if (st == DS_ERROR)
+    level = DG_ERROR;
+  else if (st == DS_NO_ERROR || (st == DS_ON && level == DG_OFF))
+    level = DG_WARN;
+  if (level == DG_OFF || (level == DG_WARN && opt_quiet_warnings) || in_system_header(use->file))
+    return;
+  va_list ap;
+  va_start(ap, fmt);
+  char *full = format("%s [-W%s]", fmt, opt);
+  verror_at(level == DG_ERROR ? "error" : "warning", tok->filename, tok->file->contents, tok->line_no,
+            tok->loc, full, ap);
+  va_end(ap);
+  if (level == DG_ERROR)
+    exit(1);
 }

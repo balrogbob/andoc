@@ -39,11 +39,22 @@
 #define M_SQRT2 1.41421356237309504880
 #define M_SQRT1_2 0.70710678118654752440
 
-#define isnan(x) ((x) != (x))
-#define isinf(x) ((x) > 1.7976931348623157e308 || (x) < -1.7976931348623157e308)
-#define isfinite(x) (!isnan(x) && !isinf(x))
-#define fpclassify(x) ((x) != (x) ? FP_NAN : isinf(x) ? FP_INFINITE : (x) == 0 ? FP_ZERO : FP_NORMAL)
+typedef float float_t;
+typedef double double_t;
+
+#define isnan(x) (__builtin_isnan(x))
+#define isinf(x) (__builtin_isinf(x))
+#define isfinite(x) (__builtin_isfinite(x))
+#define isnormal(x) (__builtin_isnormal(x))
 #define signbit(x) (__builtin_signbit(x))
+#define fpclassify(x) \
+  (__builtin_fpclassify(FP_NAN, FP_INFINITE, FP_NORMAL, FP_SUBNORMAL, FP_ZERO, (x)))
+#define isgreater(x, y) (__builtin_isgreater(x, y))
+#define isgreaterequal(x, y) (__builtin_isgreaterequal(x, y))
+#define isless(x, y) (__builtin_isless(x, y))
+#define islessequal(x, y) (__builtin_islessequal(x, y))
+#define islessgreater(x, y) (__builtin_islessgreater(x, y))
+#define isunordered(x, y) (__builtin_isunordered(x, y))
 
 #ifdef __cplusplus
 extern "C" {
@@ -162,16 +173,66 @@ float fminf(float x, float y);
 float fmaf(float x, float y, float z);
 
 long double acosl(long double x);
-long double sinl(long double x);
+long double asinl(long double x);
+long double atanl(long double x);
 long double cosl(long double x);
+long double sinl(long double x);
 long double tanl(long double x);
-long double sqrtl(long double x);
-long double powl(long double x, long double y);
+long double acoshl(long double x);
+long double asinhl(long double x);
+long double atanhl(long double x);
+long double coshl(long double x);
+long double sinhl(long double x);
+long double tanhl(long double x);
+long double expl(long double x);
+long double exp2l(long double x);
+long double expm1l(long double x);
+long double logl(long double x);
+long double log10l(long double x);
+long double log2l(long double x);
+long double log1pl(long double x);
+long double logbl(long double x);
+long double cbrtl(long double x);
+long double ceill(long double x);
 long double fabsl(long double x);
 long double floorl(long double x);
-long double ceill(long double x);
-long double expl(long double x);
-long double logl(long double x);
+long double sqrtl(long double x);
+long double erfl(long double x);
+long double erfcl(long double x);
+long double lgammal(long double x);
+long double tgammal(long double x);
+long double nearbyintl(long double x);
+long double rintl(long double x);
+long double roundl(long double x);
+long double truncl(long double x);
+long double atan2l(long double x, long double y);
+long double fmodl(long double x, long double y);
+long double hypotl(long double x, long double y);
+long double powl(long double x, long double y);
+long double remainderl(long double x, long double y);
+long double copysignl(long double x, long double y);
+long double nextafterl(long double x, long double y);
+long double nexttowardl(long double x, long double y);
+long double fdiml(long double x, long double y);
+long double fmaxl(long double x, long double y);
+long double fminl(long double x, long double y);
+long double fmal(long double x, long double y, long double z);
+long double frexpl(long double value, int *exp);
+long double ldexpl(long double x, int exp);
+long double modfl(long double value, long double *iptr);
+long double remquol(long double x, long double y, int *quo);
+long double scalbnl(long double x, int n);
+long double scalblnl(long double x, long n);
+long double nanl(const char *tagp);
+int ilogbl(long double x);
+long lrintl(long double x);
+long long llrintl(long double x);
+long lroundl(long double x);
+long long llroundl(long double x);
+double scalbln(double x, long n);
+float scalblnf(float x, long n);
+float nanf(const char *tagp);
+float nexttowardf(float x, long double y);
 
 #ifdef __cplusplus
 }

@@ -23,6 +23,7 @@ static void handler(int sig) {
 
 static pthread_t main_thread;
 static int use_kill;
+static volatile int waiting;   /* set just before the call to interrupt */
 
 static void *sender(void *arg) {
   long ms = (long)arg;
@@ -32,7 +33,10 @@ static void *sender(void *arg) {
   sigemptyset(&blk);
   sigaddset(&blk, SIGUSR1);
   pthread_sigmask(SIG_BLOCK, &blk, NULL);
-  struct timespec ts = {ms / 1000, (ms % 1000) * 1000000L};
+  struct timespec ts = {0, 1000000L};
+  while (!waiting)   /* on a busy machine the main thread may be late */
+    nanosleep(&ts, NULL);
+  ts = (struct timespec){ms / 1000, (ms % 1000) * 1000000L};
   nanosleep(&ts, NULL);
   if (use_kill)
     kill(getpid(), SIGUSR1);
@@ -67,38 +71,42 @@ static void run_round(const char *how) {
   char b[4];
 
   install(0);
-  hits = 0;
+  hits = waiting = 0;
   struct pollfd pf = {p[0], POLLIN, 0};
   pthread_create(&th, NULL, sender, (void *)100);
   double t0 = now();
+  waiting = 1;
   int r = poll(&pf, 1, 5000);
   snprintf(msg, sizeof msg, "%s: poll is interrupted (r=%d errno=%d)", how, r, errno);
   CHECK(r < 0 && errno == EINTR && hits == 1, msg);
   CHECK(now() - t0 < 2.0, "poll returned promptly");
   pthread_join(th, NULL);
 
-  hits = 0;
+  hits = waiting = 0;
   fd_set rd;
   FD_ZERO(&rd);
   FD_SET(sv[0], &rd);
   pthread_create(&th, NULL, sender, (void *)100);
   struct timeval tv = {5, 0};
+  waiting = 1;
   r = select(sv[0] + 1, &rd, NULL, NULL, &tv);
   snprintf(msg, sizeof msg, "%s: select is interrupted (r=%d errno=%d)", how, r, errno);
   CHECK(r < 0 && errno == EINTR && hits == 1, msg);
   pthread_join(th, NULL);
 
-  hits = 0;
+  hits = waiting = 0;
   pthread_create(&th, NULL, sender, (void *)100);
+  waiting = 1;
   r = (int)recv(sv[0], b, 1, 0);
   snprintf(msg, sizeof msg, "%s: recv is interrupted (r=%d errno=%d)", how, r, errno);
   CHECK(r < 0 && errno == EINTR && hits == 1, msg);
   pthread_join(th, NULL);
 
   int e = eventfd(0, 0);
-  hits = 0;
+  hits = waiting = 0;
   pthread_create(&th, NULL, sender, (void *)100);
   uint64_t v;
+  waiting = 1;
   r = (int)read(e, &v, 8);
   snprintf(msg, sizeof msg, "%s: eventfd read is interrupted (r=%d errno=%d)", how, r, errno);
   CHECK(r < 0 && errno == EINTR && hits == 1, msg);
@@ -107,7 +115,7 @@ static void run_round(const char *how) {
 
   /* SA_RESTART: recv restarts and gets the data written later */
   install(SA_RESTART);
-  hits = 0;
+  hits = waiting = 0;
   pthread_create(&th, NULL, sender, (void *)100);
   pthread_t th2;
   struct timespec dummy;
@@ -115,6 +123,7 @@ static void run_round(const char *how) {
   /* a second thread writes after 400 ms */
   extern void *late_writer(void *);
   pthread_create(&th2, NULL, late_writer, &sv[1]);
+  waiting = 1;
   r = (int)recv(sv[0], b, 1, 0);
   snprintf(msg, sizeof msg, "%s: SA_RESTART recv restarts (r=%d errno=%d hits=%d)", how, r, errno, hits);
   CHECK(r == 1 && hits == 1, msg);
@@ -122,9 +131,10 @@ static void run_round(const char *how) {
   pthread_join(th2, NULL);
 
   /* poll ignores SA_RESTART: still EINTR */
-  hits = 0;
+  hits = waiting = 0;
   pthread_create(&th, NULL, sender, (void *)100);
   pf.revents = 0;
+  waiting = 1;
   r = poll(&pf, 1, 5000);
   snprintf(msg, sizeof msg, "%s: poll with SA_RESTART still EINTR (r=%d errno=%d)", how, r, errno);
   CHECK(r < 0 && errno == EINTR, msg);
@@ -132,7 +142,7 @@ static void run_round(const char *how) {
 
   /* ppoll with the signal blocked is not interrupted; the signal arrives after */
   install(0);
-  hits = 0;
+  hits = waiting = 0;
   sigset_t block, none;
   sigemptyset(&block);
   sigaddset(&block, SIGUSR1);
@@ -141,6 +151,7 @@ static void run_round(const char *how) {
   pthread_create(&th, NULL, sender, (void *)50);
   struct timespec ts = {0, 300 * 1000000L};
   t0 = now();
+  waiting = 1;
   r = ppoll(&pf, 1, &ts, NULL);
   snprintf(msg, sizeof msg, "%s: blocked signal does not interrupt ppoll (r=%d)", how, r);
   CHECK(r == 0 && hits == 0 && now() - t0 >= 0.25, msg);

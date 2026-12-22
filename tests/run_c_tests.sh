@@ -88,6 +88,10 @@ run_one_arch() {
     local tgt="${arch}-linux-gnu"
     local cflags="-std=gnu11 -O0 -w"
     local mode="andoc"
+    local rtlib="$ROOT/lib/$arch/libandoc_c23_gnu.a"
+    [ -f "$rtlib" ] || rtlib=""
+    local rt="$ROOT/lib/$arch/libandoc_rt.a"   # _BitInt code may call it
+    [ -f "$rt" ] || rt=
     [ $self_check -eq 1 ] && mode="self-check"
 
     mkdir -p "$outdir"
@@ -115,20 +119,32 @@ run_one_arch() {
             continue
         fi
 
+        # The host's library need not have what c23_library tests.
+        if [ $self_check -eq 1 ] && [ "$t" = c23_library ]; then
+            echo "SKIP $label (needs andoc's library)"
+            total_skip=$((total_skip + 1))
+            continue
+        fi
+
+        # Tests named c23_* are C23 programs; they may need the functions of
+        # andoc's runtime library that the C library lacks.
+        local std="" hoststd=""
+        case "$t" in c23_*) std="-std=gnu23" hoststd="-std=gnu2x" ;; esac
+
         rm -f "$obj" "$exe" "$log"
         local ok=1
         if [ $self_check -eq 1 ]; then
-            $hostcc $cflags -c -o "$obj" "$src" > "$log" 2>&1 || ok=0
+            $hostcc $cflags $hoststd -c -o "$obj" "$src" > "$log" 2>&1 || ok=0
         else
             if [ ! -x "$ANDOC" ]; then
                 echo "error: andoc binary not found at $ANDOC (set ANDOC=...)" >&2
                 exit 2
             fi
-            "$ANDOC" --target="$tgt" -c -O0 -o "$obj" "$src" > "$log" 2>&1 || ok=0
+            "$ANDOC" --target="$tgt" $std -c -O0 -o "$obj" "$src" > "$log" 2>&1 || ok=0
         fi
         if [ $ok -eq 1 ]; then
             $hostcc -o "$exe" "$obj" "$outdir/common.o" "$outdir/abi_helper.o" \
-                -lm -lpthread >> "$log" 2>&1 || ok=0
+                $rtlib $rt -lm -lpthread >> "$log" 2>&1 || ok=0
         fi
         if [ $ok -eq 1 ]; then
             local last

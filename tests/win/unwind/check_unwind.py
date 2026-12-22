@@ -58,7 +58,7 @@ def canon(reg):
 
 def disasm(objdump, path, extra=()):
     out = subprocess.run([objdump, "-d", "--no-show-raw-insn", "-M", "suffix"] + list(extra) +
-                         [path], capture_output=True, text=True, check=True).stdout
+                         [path], capture_output=True, text=True, errors="replace", check=True).stdout
     insns = []   # (addr, text)
     for line in out.splitlines():
         m = re.match(r"^\s*([0-9a-f]+):\s+(.*)$", line)
@@ -91,7 +91,7 @@ def dest_regs(text):
 
 
 def parse_p(objdump, path):
-    out = subprocess.run([objdump, "-p", path], capture_output=True, text=True, check=True).stdout
+    out = subprocess.run([objdump, "-p", path], capture_output=True, text=True, errors="replace", check=True).stdout
     table = []
     in_table = False
     for line in out.splitlines():
@@ -280,8 +280,8 @@ def check_epilogue(name, insns, j, pushes, alloc, xmm, info):
 
 
 def check_obj(objdump, readelf, path):
-    syms = subprocess.run([readelf, "-sW", path], capture_output=True, text=True, check=True).stdout
-    secs = subprocess.run([readelf, "-SW", path], capture_output=True, text=True, check=True).stdout
+    syms = subprocess.run([readelf, "-sW", path], capture_output=True, text=True, errors="replace", check=True).stdout
+    secs = subprocess.run([readelf, "-SW", path], capture_output=True, text=True, errors="replace", check=True).stdout
     secnames = {}
     for line in secs.splitlines():
         m = re.match(r"^\s*\[\s*(\d+)\]\s+(\S+)", line)
@@ -292,7 +292,7 @@ def check_obj(objdump, readelf, path):
         f = line.split()
         if len(f) >= 8 and f[3] == "FUNC" and f[6].isdigit():
             funcs.append((secnames[int(f[6])], int(f[1], 16), int(f[2], 0), f[7]))
-    rel = subprocess.run([readelf, "-rW", path], capture_output=True, text=True, check=True).stdout
+    rel = subprocess.run([readelf, "-rW", path], capture_output=True, text=True, errors="replace", check=True).stdout
     covered = set()   # (section, offset) of every RUNTIME_FUNCTION begin
     sec = None
     k = 0

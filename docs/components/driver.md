@@ -127,7 +127,9 @@ the NDK at app build time), libraries `/system/lib64` as a fallback.
 * `-shared`: inputs + `-L` paths + default lib dirs + `-lc` (Android: also
   `-lm -ldl`; Linux: `-lc` resolves through the libc.so linker script;
   add `libm`). `<resource>/lib/<arch>/libandoc_rt.a` if it exists (the
-  runtime support library, not yet written: skip silently if absent).
+  runtime support library, not yet written: skip silently if absent), and
+  after it the C23 library functions, `libandoc_c23.a` (Android) or
+  `libandoc_c23_gnu.a` (Linux), see docs/C23.md.
 * executables: Linux: `Scrt1.o crti.o` + inputs + libs + `crtn.o`
   from the sysroot lib dir (`/usr/lib/x86_64-linux-gnu`,
   `/usr/aarch64-linux-gnu/lib`) and `-dynamic-linker` for the arch.

@@ -1,0 +1,167 @@
+[[nodiscard("x")]] int f(void); [[deprecated]] int g(void);
+[[noreturn]] void h(void); struct [[deprecated("no")]] S; struct [[maybe_unused]] T{[[maybe_unused]] int a;};
+[[]]; [[]] [[]] int x; int [[]] y;
+int a[3] [[maybe_unused]]; int *[[]] p; int f(int [[]] , int b [[maybe_unused]]) [[]];
+void f(int x){[[]] if(x) [[]] x=1; [[]] {} l: [[]] x=2; [[]] l2: x=3; [[]] while(x) x--; goto l; goto l2;}
+void f(int x){switch(x){case 1: if(x){[[fallthrough]];} else {[[fallthrough]];} case 2: { [[fallthrough]]; } default: ;}}
+[[__deprecated__("a" "b")]] int f(void); [[_Noreturn]] void g(void); 
+enum E{A [[deprecated]], B [[maybe_unused]]=2};
+enum [[nodiscard]] E{A}; union [[nodiscard("q")]] U{int a;};
+auto x=1; static auto y=2L; const auto z=1.0; auto s="abc"; _Static_assert(_Generic(s,char*:1)); _Static_assert(_Generic(&z,const double*:1));
+void f(void){struct S{int a;} s={1}; auto t=s; t.a=2; auto fp=f; fp(); auto r=&t; r->a=1; register auto q=3; }
+void f(void){for(auto i=0;i<3;i++);}
+void f(void){auto x=1; {auto x=2.0; _Static_assert(_Generic(x,double:1));}}
+_Thread_local static int x; extern thread_local int y; void f(void){static thread_local int z;}
+constexpr int a=3; int b[a]; constexpr struct{int x; int y[2];} s={1,{2,3}}; _Static_assert(s.x==1);
+constexpr float f=1.5; constexpr double d=1.5f; constexpr long double l=1.25L; static_assert(f==d);
+constexpr int a=1; enum{X=a}; struct S{int b:a;}; void f(int x){switch(x){case a:;}}
+constexpr int*p=nullptr; constexpr int*q=0; constexpr void*r=(void*)0;
+constexpr struct S{int a; const char*p;} s={1,0}; constexpr struct S t=s; _Static_assert(t.a==1);
+struct S{int x,y;}; _Static_assert((constexpr struct S){1,2}.y==2); int z=(constexpr int){5}; int w[(constexpr int){3}];
+constexpr char m[]="hi"; int main(void){}
+void f(void){int*p=(static int[]){1,2}; int*q=(register int[2]){1}+0;}
+void f(void){const int*p=&(static const int){1}; int*q=(static thread_local int[]){1};}
+enum E:unsigned char{A,B=255}; _Static_assert(sizeof(enum E)==1);
+enum E:int; enum E:int{A}; enum E:int; enum E x;
+enum E:bool{F,T}; _Static_assert(sizeof(enum E)==1);
+enum E:const short{A=-1};
+enum E{A=0x7fffffff,B}; _Static_assert(_Generic(B,enum E:1)); _Static_assert(_Generic(A,enum E:1));
+enum E{A=1LL<<40}; _Static_assert(sizeof(enum E)==8);
+enum E{A=0xffffffffffffffffu}; _Static_assert(A==-1ULL);
+enum E{A}; _Static_assert(_Generic(A,int:1)); enum E{A}; 
+struct A{int x;}; struct A{int x;}; struct A a;
+struct A{struct A*n; const struct A*m; int (*f)(struct A*);}; struct A{struct A*n; const struct A*m; int (*f)(struct A*);};
+union A{int x; float y;}; union A{float y; int x;};
+struct A{struct {int x;}; union{int a; float b;};}; struct A{struct {int x;}; union{int a; float b;};};
+struct A{int x;} a; void f(void){struct A{int x;} b; b=a; a=b;}
+typedef struct A{int x;} T; typedef struct A{int x;} T;
+struct A{int x;}; _Static_assert(_Generic((struct A*)0, struct A{int x;}*:1, default:0));
+const int a[3]; typeof_unqual(a) b; _Static_assert(_Generic(&b[0],int*:1)); volatile _Atomic int v; typeof_unqual(v) w; _Static_assert(_Generic(&w,int*:1));
+void f(int n){int a[n]; typeof(a) b; _Static_assert(1); (void)sizeof(b); typeof(int[n]) c; typeof(f) *g=f;}
+int*const p; typeof_unqual(p) q; typeof(p) r; void f(void){q=0;}
+void f(void){goto e; l: int y=2; {m:} switch(y){case 1: int z=0; break; default: } e:}
+void f(int x){switch(x){case 1: static_assert(1); case 2: typedef int T; default: struct Q{int a;} q; }}
+void f(int n){{int a[n]; goto l; l:;}}
+void f(...); void f(...){} int g(int,...); int h(int,int){return 1;}
+int f(){return 0;} int g(void){return f();}
+void f(void){int x={}; int*p={}; struct S{int a;} s={}; union U{int a;} u={}; int a[3]={}; double d={}; _Bool b={};}
+void f(int n){int v[n]={}; int w[n][3]={};}
+struct S{int a; int b[];}; struct S s={};
+static_assert(1); struct S{int a; static_assert(1); static_assert(sizeof(int)==4,"x");}; void f(void){static_assert(1);}
+typedef typeof(nullptr) N; N n=nullptr; int*p=nullptr; void(*q)(void)=nullptr; _Bool b=nullptr; N m=0; N k=(void*)0; int*r;void f(N x){r=x; n=x; b=x; if(x);!x; x&&1; (void)(x?1:2); f(nullptr); f(0);}
+typedef typeof(nullptr) N; void f(N n,int*p){(void)(n==n); (void)(n==p); (void)(p!=n); (void)(n==0); (void)(nullptr==(void*)0); (void)(_Bool)n; (void)(int*)n; (void)(N)0; (void)n;}
+static_assert(_Generic(nullptr,void*:0,typeof(nullptr):1)); static_assert(_Generic(1?nullptr:nullptr,typeof(nullptr):1)); static_assert(_Generic(1?nullptr:(int*)0,int*:1)); static_assert(!nullptr); static_assert(nullptr==nullptr);
+static_assert(_Generic(true,bool:1)); static_assert(true==1&&!false); static_assert(_Generic(+true,int:1)); static_assert(_Generic(true+false,int:1));
+bool b=true; int a[true]; enum{A=true}; int noreturn; int unsequenced;
+typedef int T; typedef int T; typedef T T;
+int x; int x; extern int x; int x=1; extern int x;
+void f(int a){{int a;}}
+void f(void){extern int a; extern int a;}
+static int x; extern int x; static int f(void); int f(void); int f(void){return x;}
+const int*p; int*d; void*v; const void*c; void f(void){p=d; v=d; d=v; c=p; p=c; p=0; d=(void*)0;}
+void f(int*p,const void*q){(void)(1?p:q); (void)(1?p:0); static_assert(_Generic(1?p:q,const void*:1)); static_assert(_Generic(1?p:(const int*)0,const int*:1)); static_assert(_Generic(1?(void*)0:p,int*:1)); static_assert(_Generic(1?(void*)p:p,void*:1));}
+alignas(0) int x; alignas(8) alignas(16) int y; alignas(double) char c; struct S{alignas(16) int x;}; static_assert(alignof(struct S)==16);
+void f(int a[static 3],int b[const],int n,int c[restrict n],int d[*],int e[n][n]);
+char s[3]="abc"; char t[]={"abc"}; int x={1}; int y={1,};
+int f(int x){return x;} int (*g)(int)=f; int (*h)(int)=&f; void k(void){(*g)(1); (**h)(1); f(1.5);}
+void f(int x){int *p=&(int){3}; (int){4}=5; (int){1}++; struct S{int a;}; (struct S){1}.a=2; *p=x;}
+struct S{int a;}; struct S g(void); int f(void){return g().a;} const struct S h(void); void k(void){struct S s=h();}
+extern int a[]; int b=sizeof(a[0]); int a[3]; int c=sizeof(a);
+struct S; extern struct S s; struct S*p=&s; struct S{int a;}; int f(void){return s.a+p->a;}
+struct S; typedef const struct S C; int f(C*p); struct S{int a;}; int f(C*p){return p->a;} struct S*g(void);
+void f(void*p){(void)*p; &*p;}
+int f(enum E{A,B} e){return e==B?A:0;} int g(struct Q{int x;}*q){struct Q r=*q; return r.x;}
+int f(int n,int a[n]){return sizeof(a[0])+a[n-1];} int g(int n,int a[n][n]){return a[1][1];}
+int x; int*p=&x+1; int d=!!&x; static int a[3]; int*e=&a[3]; int*q=a+2;
+inline int f(void){return 1;} extern inline int f(void); static inline int g(void){return f();}
+typedef int F(int); F f; int f(int x){return x;} F*g=f; void h(F q,F*r){q=r;}
+void f(void){int x; x=1,x=2; (x)=3; ((x))++; int a[2]; *a=1; a[0]=a[1]=2; 0[a]=1;}
+int f(void){for(int i=0,*p=&i;i<3;++i) if(*p) break; else continue; do; while(0); return 0;}
+struct S{int a;}; void f(void){struct S; struct S*x; {struct S{double q;}y; y.q=1; x=0;}}
+void f(void){a:b:;}
+_Bool b=1.5; _Bool c="x"; int main(int argc,char**argv){return b;}
+[[nodiscard]] int f(void); void g(void){(void)f(); int x=f(); if(f()); f(),(void)0;}
+void f(void){int x [[maybe_unused]]=1; [[maybe_unused]] int y; [[maybe_unused]] l:;}
+[[gnu::aligned(16)]] int x; _Static_assert(alignof(x)==16); struct [[gnu::packed]] P{char a; int b;}; _Static_assert(sizeof(struct P)==5);
+[[gnu::always_inline]] static inline int f(void){return 1;} [[vendor::thing(1,(2),[3])]] int y; [[unknown_attr]] int z;
+int f [[deprecated]] (int a [[maybe_unused]]) [[unsequenced]]; int g(void) [[reproducible]]; typedef int T [[deprecated]];
+struct S{int a [[deprecated]];}; void f(int a, [[maybe_unused]] int b){for([[maybe_unused]] int i=0;i<1;i++) [[unlikely_thing]];}
+int (*fp)(void) [[unsequenced]]; int a [[]] [3] [[]]; int *[[]] const p=0; int x=sizeof(int [[]]); int (f)(void) [[]];
+void f(void){do [[]] ; while(0); [[]]{} [[]] return;} union [[]] U{int a;}; enum [[]] E{A [[]]};
+auto a=(short)1; _Static_assert(_Generic(a,short:1)); const auto b=2u; auto c=&b; _Static_assert(_Generic(c,const unsigned*:1)); auto n=nullptr; _Static_assert(_Generic(n,typeof(nullptr):1));
+void f(int a[3]){auto p=a; _Static_assert(_Generic(p,int*:1)); int m[2][3]; auto q=m; _Static_assert(_Generic(q,int(*)[3]:1)); auto t=true; _Static_assert(_Generic(t,bool:1)); static auto s='a'; constexpr auto k=3; int z[k];}
+enum E{A}; void f(enum E e){auto x=e; _Static_assert(_Generic(x,enum E:1)); auto y=A; _Static_assert(_Generic(y,int:1));}
+void f(int n){int v[n]; auto p=&v; _Static_assert(1); (void)sizeof *p; auto q=v;}
+void f(void){volatile int v=1; auto x=v; _Static_assert(_Generic(&x,int*:1)); _Atomic int a=1; auto y=a; _Static_assert(_Generic(&y,int*:1));}
+auto const volatile x=1; int f(void){auto int y=1; return y;} auto static z=1;
+__auto_type g=1; void f(void){__auto_type x=1.0f;}
+constexpr int a[]={1,2,3}; _Static_assert(a[1]==2); _Static_assert(sizeof a==12); enum{X=a[2]}; int b[a[0]+a[2]];
+struct P{int x,y;}; constexpr struct P p[2]={{1,2},{.y=4}}; _Static_assert(p[1].y==4&&p[1].x==0); constexpr struct P q=p[0]; _Static_assert(q.y==2);
+union U{int a; float f;}; constexpr union U u={.f=1.0f}; _Static_assert(u.f==1.0f);
+constexpr double d[2]={0.5,0.25}; _Static_assert(d[0]+d[1]==0.75); constexpr double e=d[1]*2; _Static_assert(e==0.5);
+constexpr char s[]="abc"; _Static_assert(s[1]=='b'&&sizeof s==4); constexpr bool t=true; _Static_assert(t);
+struct B{unsigned a:3; int b:5; bool c:1;}; constexpr struct B b={5,-3,1}; _Static_assert(b.a==5&&b.b==-3&&b.c);
+void f(void){constexpr int a=1; static int b=a; switch(b){case a:;} constexpr struct{int x[2];} s={{1,2}}; _Static_assert(s.x[1]==2); static const int c=s.x[0]; { constexpr int a=2; _Static_assert(a==2);}}
+constexpr int a=1; static constexpr int b=2; void f(void){static constexpr int c=3; register constexpr int d=4; _Static_assert(a+b+c+d==10); const int*p=&c; p=&a;}
+constexpr typeof(nullptr) n=nullptr; constexpr unsigned long long u=-1ull; _Static_assert(u>0); constexpr int m=-2147483647-1;
+constexpr float f=0.1f; constexpr double g=1; constexpr float h=16777216; constexpr int i='a'; constexpr double inf=1e308*10;
+constexpr void*p=0; constexpr const char*q=nullptr; _Static_assert(q==0);
+constexpr struct{int a,b;} s={}; _Static_assert(s.a==0); constexpr int z={}; constexpr int w[3]={}; _Static_assert(w[2]==0&&z==0);
+enum E:unsigned long long{A=0xffffffffffffffffull}; _Static_assert(_Generic(A,enum E:1)); _Static_assert(_Generic(A+0,unsigned long long:1)); enum F:signed char{B=1}; _Static_assert(_Generic(B+0,int:1)); struct S{enum F f:2;};
+enum E:short; struct S{enum E e;}; _Static_assert(sizeof(struct S)==2); void f(enum E x){int y=x; switch(x){}} enum E:short{A,B}; enum E g(void);
+enum:int{A,B=5}; enum:typeof(1L){C}; _Static_assert(_Generic(C,long:1)); typedef enum:char{D} T;
+enum E{A=-1,B=0x80000000LL}; _Static_assert(sizeof(enum E)==8); _Static_assert(_Generic(B+0,long:1));
+void f(void){enum E:int; {enum E:long; enum E:long{Z};} enum E:int{Y};}
+enum E:int{A}; int x; enum E*p=(enum E*)&x; int*q=0; void f(enum E*r){q=r;}
+enum E:int{A,B,C=sizeof(enum E),D=A+3};
+struct A{int x;} f(void); struct A{int x;} g(void){return f();} union U{struct A{int x;} a;};
+void f(struct P{int a;}*p); void g(struct P{int a;}*q); 
+enum E{A,B}; enum E{B=1,A=0};
+typedef enum {A} T; void f(void){enum E{A}; {enum E{A,B};}}
+struct S{int a:3; int:0; int b;}; struct S{int a:3; int:0; int b;};
+struct N{struct M{int q;} m;}; struct M{int q;}; struct N{struct M{int q;} m;};
+struct A{int x; int f[];}; struct A{int x; int f[];}; struct V{int(*p)[3];}; struct V{int(*p)[3];};
+struct A{int x;}; int f(struct A*); void g(void){struct A{int x;} a; f(&a);}
+int f(int); int f(const int); int f(int x){return x;} void g(int[]); void g(int*); void h(int(void)); void h(int(*)(void)); int k(register int);
+extern int a[]; extern int a[3]; extern int a[]; int (*p)[]=&a; int (*q)[3]=&a;
+typeof(int) x; typeof(x) y; typeof(typeof(x)*) z; typeof_unqual(const int) w; typeof(1+1.0) d; void f(typeof(x) a){} typeof(int[3]) arr; typeof(int(int)) fn;
+const _Atomic int a; typeof_unqual(a) b; void f(void){b=1;} typeof(volatile int*const) p; typeof_unqual(typeof(p)) q; void g(void){q=0;}
+struct S{const int a[2];} s; typeof_unqual(s.a) z; void f(void){z[0]=1;} const struct T{int q;} t; typeof_unqual(t) u; void g(void){u=t;}
+int f(void){typeof(f)*p=f; typeof((int)1) x=2; return p()+x;} void g(int n){typeof(n++) y=n; (void)y;}
+void f(int x){switch(x) case 1: x=1; switch(x){default:} if(x) l: x=2; while(x) k:x--; goto l; goto k;}
+void f(void){l: struct S{int a;} s={1}; m: static_assert(1); n: extern int q; o: typedef int T; p: enum{A}; T z=s.a;}
+void f(void){{a:} {int x; b:} {c: d:} for(;;){e:break;f:}}
+int f(int,int b,char*){return b;} int g(int x){return f(1,x,0);} void h(void(*)(int),...);
+void f(int n){char v[n]={}; struct{int a;} s[n]={}; typedef int T[n]; T x={}; const int c[n]={};}
+int a[2][3]={{},{1}}; struct{int x; struct{int y;}z;}s={{},{}}; int*p[2]={{},{}}; union{int a;}u[2]={{}};
+void f(void){int x={}; _Atomic int a={}; bool b={}; void(*fp)(void)={}; enum{Q}e={}; typeof(nullptr) n={}; int y=(int){};}
+static_assert(sizeof(int)==4); struct S{static_assert(1,"x"); int a;}; void f(void){for(static_assert(1);;)break;}
+_Noreturn void f(void); [[noreturn]] void f(void){for(;;);} [[_Noreturn]] void g(void){f();}
+int x=1; int*p=&(int){1}; struct S{int*q;} s={&(int){2}}; int*a[]={(int[]){1,2},(int[2]){}}; const char*c=(char[]){"abc"};
+void f(void){static int*p=(static int[]){1,2}; const int*r=&(static constexpr int){4};}
+int f(void){return (const struct{int a;}){3}.a+(int[3]){1,2,3}[1]+sizeof(int[]){1,2};}
+void f(int*p,typeof(nullptr) n){if(p==n||n!=p||!n||n==0);p=n?p:n;p=1?p:nullptr;while(n);for(;n;);bool b=(bool)n; void*v=n; n=(typeof(nullptr))0;}
+void f(int,...); void g(void){f(1,nullptr);} static_assert(sizeof(nullptr)==sizeof(void*)&&alignof(typeof(nullptr))==alignof(void*)); int*p=(int*)nullptr; int*q={nullptr};
+typeof(nullptr) f(void){return nullptr;} int*g(void){return nullptr;} bool h(void){return nullptr;} typeof(nullptr) k(void){return 0;}
+void f(void){void*v=0; int*p=v; const void*c=p; char*s=(char*)c; long l=(long)p; p=(int*)l; unsigned u=3.7; float g=u; (void)s;(void)g; v=f==0?v:p;}
+int f(const char*s,...); void g(char**a){f("x",a,1.0f,'c'); f(*a); const char*const*q=(const char*const*)a; (void)q;}
+struct S{int a[3]; struct S*n;}; int f(const struct S*s){const int*p=s->a; return p[0]+s->n->a[1];} int g(struct S s){return f(&s);}
+typedef struct{int a;}T; T f(void){return (T){1};} T a[2]={{1},{2}}; void g(T*p){*p=f(); p[1]=a[0]; T q=*p; (void)q;}
+void f(void){int a[3],*p=a,*q=&a[1]; long d=q-p; p+=d; p-=1; p++; if(p<q&&p!=0&&p)--q; int(*r)[3]=&a; r++; (*r)[0]=1;}
+void f(char*s,signed char c){char x=c; s[0]=x; unsigned char*u=(unsigned char*)s; *u<<=1; *u%=3; s[c]^=1; double d=1; d+=c; d/=2; c+=d; bool b=s; b|=1; b=d;}
+extern void f(void); void g(void){extern void f(void); f();} static int h(void); static int h(void){return 0;} int k(void){return h();}
+volatile int v; int f(void){v++; int*volatile p=0; int*q=p; return q!=0;} void g(volatile int*p){*p=v;} void h(void){int x=0; g(&x);}
+void a(void){return;} void b(void){return a();}
+int main(void){}
+typedef int A[]; A x={1,2}; A y={1}; static_assert(sizeof x==8&&sizeof y==4);
+typedef int V; void f(void){int V=1; V++; } void g(V V){V=1;} struct Q{V V;};
+struct S{int a;}; struct S s; int*p=&s.a; long o=(long)&((struct S*)0)->a; int z=sizeof(((struct S*)0)->a);
+char*s="abc"; const char t[]="x" "y"; unsigned char u[]="abc"; signed char w[4]={"abc"};
+void f(int*restrict a,const int*restrict b); void f(int*a,const int*b){*a=*b;} int*restrict r;
+int x;
+int f(void){__label__ l; goto l; l: return ({int x=1; x+1;});}
+struct S{int:3; int a:4; _Bool b:1; unsigned:0; long c:40;}; union{int:2; int x;}u;
+void f(void){int x=5; x=x?:3; int*p=&x?:0; const int c=1; x=c?:2; struct{const int q;}z={1}; x=z.q?:4;}
+int f(int a,int b){return a<b?a:b,a;} int g(void){return f((1,2),3);}
+void f(void*p){int(*q)(void)=p; p=q; if(p==q);} int h(void); void*v=h;
+int ioctl(int a, int r, ...); int ioctl(int a, unsigned r, ...) __attribute__((overloadable)); int f(void) { return ioctl(1, 2); }

@@ -630,7 +630,7 @@ static int index_names(ObjFile *o, char ***names) {
   return n;
 }
 
-// Writes `out` to path ("-" = stdout) through a temporary file.
+// Writes `out` to path ("-" = stdout).
 static void write_file_atomic(ByteBuf *out, char *path) {
   if (!strcmp(path, "-")) {
     if (fwrite(out->data, 1, out->len, stdout) != out->len)
@@ -638,28 +638,7 @@ static void write_file_atomic(ByteBuf *out, char *path) {
     fflush(stdout);
     return;
   }
-  char *tmp = format("%s.tmp%d", path, (int)getpid());
-  int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_BINARY, 0666);
-  if (fd < 0)
-    error("cannot open '%s': %s", tmp, strerror(errno));
-  size_t done = 0;
-  while (done < out->len) {
-    ssize_t n = write(fd, out->data + done, out->len - done);
-    if (n <= 0) {
-      close(fd);
-      unlink(tmp);
-      error("cannot write '%s'", tmp);
-    }
-    done += n;
-  }
-  if (close(fd) != 0) {
-    unlink(tmp);
-    error("cannot write '%s'", tmp);
-  }
-  if (replace_file(tmp, path) != 0) {
-    unlink(tmp);
-    error("cannot rename '%s' to '%s': %s", tmp, path, strerror(errno));
-  }
+  write_output_file(path, out->data, out->len, false);
 }
 
 void ar_write(char *path, ArchiveMember *members, int n) {
