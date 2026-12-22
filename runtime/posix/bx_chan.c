@@ -368,9 +368,16 @@ void __bx_chan_close(bx_chan *ch) {
   chan_unref(ch);
 }
 
-/* ---- activation ---- */
+/* The client end is finished although its fd is still open (bx_share.c). The
+ * caller holds that fd, so ch is alive. */
+void __bx_chan_hangup(bx_chan *ch) {
+  AcquireSRWLockExclusive(&ch->lock);
+  ch->client_closed = 1;
+  ReleaseSRWLockExclusive(&ch->lock);
+  SetEvent(__bx_wake);
+}
 
-void __bx_server_connect(bx_chan *ch);   /* bx_server.c */
+/* ---- activation ---- */
 
 /* "/tmp/.X11-unix/X<n>" -> n, else -1 */
 static int display_number(const char *path) {
@@ -390,24 +397,31 @@ static int display_number(const char *path) {
 }
 
 static int bx_connect(const char *path, int abstract_ns) {
-  if (display_number(path) < 0) {
+  int display = display_number(path);
+  const char *mode = getenv("ANDOC_BX");
+  if (display < 0 || (mode && !strcmp(mode, "0"))) {
     errno = ENOENT;
     return -1;
   }
-  if (!abstract_ns) {
-    /* a real (emulated) AF_UNIX socket bound at that path wins */
+  if (mode && !strcmp(mode, "shared")) {
+    int s = abstract_ns ? -2 : __bx_share_connect(path, display);
+    if (s == -2)
+      errno = ENOENT;   /* the normal way */
+    if (s != -1)
+      return s;
+  } else if (!abstract_ns) {
+    /* a server that listens on a real (emulated) AF_UNIX socket at that path
+     * wins; a file left behind by one that crashed does not */
     px_wchar *w = __px_path_w(path);
     int real = w && __px_is_unix_socket_file(w);
     free(w);
     if (real) {
-      errno = ENOENT;
-      return -1;
+      int s = __bx_share_join(path);
+      if (s == -2)
+        errno = ENOENT;
+      if (s != -1)
+        return s;
     }
-  }
-  const char *off = getenv("ANDOC_BX");
-  if (off && !strcmp(off, "0")) {
-    errno = ENOENT;
-    return -1;
   }
   int fd;
   bx_chan *ch = __bx_chan_new(&fd);

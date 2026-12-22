@@ -16,6 +16,7 @@
  *   bx_window.c  the window tree, configuration, mapping, exposures, event
  *                selection and propagation, grabs, focus
  *   bx_clip.c    the clipboard bridge, XDND from Windows; bx_image.c: PNG
+ *   bx_share.c   ANDOC_BX=shared: other processes on this server
  *   bx_desk.c    fonts' DPI, antialiasing, cursor size as X resources
  *   bx_wm.c      the window manager: styles, states, hints, client messages
  *   bx_draw.c    GCs, pixmaps, clipping and all drawing, images
@@ -112,6 +113,10 @@ int __bx_chan_take(bx_chan *ch, unsigned char **buf, size_t *len, size_t *cap, i
 int __bx_chan_put(bx_chan *ch, const void *p, size_t n);
 /* The server is done with the connection: the client sees end of file. */
 void __bx_chan_close(bx_chan *ch);
+void __bx_chan_hangup(bx_chan *ch);
+/* bx_share.c */
+int __bx_share_connect(const char *path, int display);
+int __bx_share_join(const char *path);
 /* Bytes queued for the client and not yet read. */
 size_t __bx_chan_backlog(bx_chan *ch);
 /* Waits on the server's wake event, used by the clients' ends. */
@@ -351,6 +356,7 @@ typedef int (*bx_handler)(bx_req *r, uint32_t *bad);
 
 /* ---- bx_server.c ---- */
 void __bx_start(void);
+void __bx_server_connect(bx_chan *ch);
 uint32_t __bx_time(void);
 /* resource table */
 void *__bx_lookup(uint32_t id, int type);       /* NULL if missing or of another type */

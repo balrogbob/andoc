@@ -16,6 +16,7 @@
 #             once more under openbox (Wine differs a little) if it is installed
 #   clip.c    the clipboard both ways (text, HTML, files, images, INCR,
 #             MULTIPLE, SAVE_TARGETS) and OLE drops as XDND
+#   share.c   ANDOC_BX=shared: several processes on one server
 #   perf.c    PutImage throughput, 1280x800 frames (printed, not checked)
 #
 # With a host C compiler, proto.c is also built for Linux and run against a
@@ -80,6 +81,7 @@ build font
 build wm
 build clip -lpthread
 build stress -lpthread
+build share
 build perf
 
 # run NAME LOG TIMEOUT ARGS...: under Wine with BX; passes on exit 0 and a
@@ -117,6 +119,7 @@ run() {
   run clip "$OUT/clip-l.txt" 120 l
   run clip "$OUT/clip-B.txt" 120 B
 }
+[ -f "$OUT/share.exe" ] && { run share "$OUT/share.txt" 120 30; grep "^PutImage from" "$OUT/share.txt"; }
 [ -f "$OUT/stress.exe" ] && run stress "$OUT/stress.txt" 300
 
 # reference comparison
