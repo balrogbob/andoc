@@ -1,56 +1,87 @@
-/* tgmath.h - type-generic math macros (C11 7.25, C23 7.27) for the real types;
- * andoc has no complex types.
+/* tgmath.h - type-generic math macros (C11 7.25, C23 7.27).
  *
- * A generic argument of an integer type counts as double. The functions are
- * chosen with _Generic, so an argument appears more than once in the expansion
- * but is evaluated once. */
+ * A generic argument of an integer type counts as double; if one is complex, the
+ * complex function is meant, and where there is none the call is an error. The
+ * functions are chosen with _Generic, so an argument appears more than once in
+ * the expansion but is evaluated once. */
 #ifndef _ANDOC_TGMATH_H
 #define _ANDOC_TGMATH_H
 
+#include <complex.h>
 #include <math.h>
 
+/* Called for a complex argument of a function that has only real ones. */
+struct __andoc_no_complex_function { int unused; };
+extern struct __andoc_no_complex_function __andoc_no_complex_function;
+
 /* A value of the type that x counts as. */
-#define __ANDOC_TG(x) _Generic((x), float: 0.0f, long double: 0.0L, default: 0.0)
-#define __ANDOC_TG_CALL(fn, type) \
-  _Generic((type), float: fn##f, long double: fn##l, default: fn)
+#define __ANDOC_TG(x)                                                           \
+  _Generic((x), float: 0.0f, long double: 0.0L, float _Complex: (float _Complex)0, \
+           double _Complex: (double _Complex)0,                                 \
+           long double _Complex: (long double _Complex)0, default: 0.0)
+#define __ANDOC_TG_NOT_COMPLEX                                                  \
+  float _Complex: __andoc_no_complex_function,                                  \
+  double _Complex: __andoc_no_complex_function,                                 \
+  long double _Complex: __andoc_no_complex_function
+#define __ANDOC_TG_CALL(fn, type)                                               \
+  _Generic((type), float: fn##f, long double: fn##l, __ANDOC_TG_NOT_COMPLEX, default: fn)
+/* cfn is the function for complex arguments. */
+#define __ANDOC_TGC_CALL(fn, cfn, type)                                         \
+  _Generic((type), float: fn##f, long double: fn##l, float _Complex: cfn##f,    \
+           double _Complex: cfn, long double _Complex: cfn##l, default: fn)
 
 #define __ANDOC_TG1(f, x) __ANDOC_TG_CALL(f, x)(x)
 #define __ANDOC_TG2(f, x, y) __ANDOC_TG_CALL(f, __ANDOC_TG(x) + __ANDOC_TG(y))(x, y)
 #define __ANDOC_TG3(f, x, y, z) \
   __ANDOC_TG_CALL(f, __ANDOC_TG(x) + __ANDOC_TG(y) + __ANDOC_TG(z))(x, y, z)
+#define __ANDOC_TGC1(f, cf, x) __ANDOC_TGC_CALL(f, cf, x)(x)
+/* A real argument here is converted to complex. */
+#define __ANDOC_TGZ1(cf, x)                                                     \
+  _Generic((x), float: cf##f, float _Complex: cf##f, long double: cf##l,        \
+           long double _Complex: cf##l, default: cf)(x)
 
+#undef carg
+#define carg(x) __ANDOC_TGZ1(carg, x)
+#undef cimag
+#define cimag(x) __ANDOC_TGZ1(cimag, x)
+#undef conj
+#define conj(x) __ANDOC_TGZ1(conj, x)
+#undef cproj
+#define cproj(x) __ANDOC_TGZ1(cproj, x)
+#undef creal
+#define creal(x) __ANDOC_TGZ1(creal, x)
 #undef acosh
-#define acosh(x) __ANDOC_TG1(acosh, x)
+#define acosh(x) __ANDOC_TGC1(acosh, cacosh, x)
 #undef asinh
-#define asinh(x) __ANDOC_TG1(asinh, x)
+#define asinh(x) __ANDOC_TGC1(asinh, casinh, x)
 #undef atanh
-#define atanh(x) __ANDOC_TG1(atanh, x)
+#define atanh(x) __ANDOC_TGC1(atanh, catanh, x)
 #undef acos
-#define acos(x) __ANDOC_TG1(acos, x)
+#define acos(x) __ANDOC_TGC1(acos, cacos, x)
 #undef asin
-#define asin(x) __ANDOC_TG1(asin, x)
+#define asin(x) __ANDOC_TGC1(asin, casin, x)
 #undef atan
-#define atan(x) __ANDOC_TG1(atan, x)
+#define atan(x) __ANDOC_TGC1(atan, catan, x)
 #undef cos
-#define cos(x) __ANDOC_TG1(cos, x)
+#define cos(x) __ANDOC_TGC1(cos, ccos, x)
 #undef sin
-#define sin(x) __ANDOC_TG1(sin, x)
+#define sin(x) __ANDOC_TGC1(sin, csin, x)
 #undef tan
-#define tan(x) __ANDOC_TG1(tan, x)
+#define tan(x) __ANDOC_TGC1(tan, ctan, x)
 #undef cosh
-#define cosh(x) __ANDOC_TG1(cosh, x)
+#define cosh(x) __ANDOC_TGC1(cosh, ccosh, x)
 #undef sinh
-#define sinh(x) __ANDOC_TG1(sinh, x)
+#define sinh(x) __ANDOC_TGC1(sinh, csinh, x)
 #undef tanh
-#define tanh(x) __ANDOC_TG1(tanh, x)
+#define tanh(x) __ANDOC_TGC1(tanh, ctanh, x)
 #undef exp
-#define exp(x) __ANDOC_TG1(exp, x)
+#define exp(x) __ANDOC_TGC1(exp, cexp, x)
 #undef log
-#define log(x) __ANDOC_TG1(log, x)
+#define log(x) __ANDOC_TGC1(log, clog, x)
 #undef sqrt
-#define sqrt(x) __ANDOC_TG1(sqrt, x)
+#define sqrt(x) __ANDOC_TGC1(sqrt, csqrt, x)
 #undef fabs
-#define fabs(x) __ANDOC_TG1(fabs, x)
+#define fabs(x) __ANDOC_TGC1(fabs, cabs, x)
 #undef cbrt
 #define cbrt(x) __ANDOC_TG1(cbrt, x)
 #undef ceil
@@ -96,7 +127,8 @@
 #undef trunc
 #define trunc(x) __ANDOC_TG1(trunc, x)
 #undef pow
-#define pow(x, y) __ANDOC_TG2(pow, x, y)
+#define pow(x, y) \
+  __ANDOC_TGC_CALL(pow, cpow, __ANDOC_TG(x) + __ANDOC_TG(y))(x, y)
 #undef atan2
 #define atan2(x, y) __ANDOC_TG2(atan2, x, y)
 #undef copysign
@@ -193,13 +225,21 @@
 #undef rootn
 #define rootn(x, n) __ANDOC_TG_CALL(rootn, x)(x, n)
 #undef fromfp
-#define fromfp(x, r, w) _Generic((x), float: __ANDOC_fromfp(f), long double: __ANDOC_fromfp(l), default: __ANDOC_fromfp())(x, r, w)
+#define fromfp(x, r, w)                                                        \
+  _Generic((x), float: __ANDOC_fromfp(f), long double: __ANDOC_fromfp(l),          \
+           __ANDOC_TG_NOT_COMPLEX, default: __ANDOC_fromfp())(x, r, w)
 #undef fromfpx
-#define fromfpx(x, r, w) _Generic((x), float: __ANDOC_fromfpx(f), long double: __ANDOC_fromfpx(l), default: __ANDOC_fromfpx())(x, r, w)
+#define fromfpx(x, r, w)                                                        \
+  _Generic((x), float: __ANDOC_fromfpx(f), long double: __ANDOC_fromfpx(l),          \
+           __ANDOC_TG_NOT_COMPLEX, default: __ANDOC_fromfpx())(x, r, w)
 #undef ufromfp
-#define ufromfp(x, r, w) _Generic((x), float: __ANDOC_ufromfp(f), long double: __ANDOC_ufromfp(l), default: __ANDOC_ufromfp())(x, r, w)
+#define ufromfp(x, r, w)                                                        \
+  _Generic((x), float: __ANDOC_ufromfp(f), long double: __ANDOC_ufromfp(l),          \
+           __ANDOC_TG_NOT_COMPLEX, default: __ANDOC_ufromfp())(x, r, w)
 #undef ufromfpx
-#define ufromfpx(x, r, w) _Generic((x), float: __ANDOC_ufromfpx(f), long double: __ANDOC_ufromfpx(l), default: __ANDOC_ufromfpx())(x, r, w)
+#define ufromfpx(x, r, w)                                                        \
+  _Generic((x), float: __ANDOC_ufromfpx(f), long double: __ANDOC_ufromfpx(l),          \
+           __ANDOC_TG_NOT_COMPLEX, default: __ANDOC_ufromfpx())(x, r, w)
 #if defined(__GLIBC__) && !defined(__ANDOC_POSIX__)    /* the names <math.h> gives them */
 #define __ANDOC_fromfp(s) __andoc_c23_fromfp##s
 #define __ANDOC_fromfpx(s) __andoc_c23_fromfpx##s
@@ -213,7 +253,8 @@
 #endif
 
 /* The narrowing functions differ only for long double arguments. */
-#define __ANDOC_TG_NARROW(f, type) _Generic((type), long double: f##l, default: f)
+#define __ANDOC_TG_NARROW(f, type) \
+  _Generic((type), long double: f##l, __ANDOC_TG_NOT_COMPLEX, default: f)
 #undef fadd
 #define fadd(x, y) __ANDOC_TG_NARROW(fadd, __ANDOC_TG(x) + __ANDOC_TG(y))(x, y)
 #undef dadd
