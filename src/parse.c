@@ -3233,18 +3233,40 @@ static Node *init_expr(Token **rest, Token *tok) {
   return e;
 }
 
+// Initializes a character array from a string literal, which GNU C also allows
+// in parentheses. Returns false, with nothing done, if the initializer is not
+// just that: in `char a[] = {"abc"[0]}` the literal is part of an expression.
+static bool string_initializer(Token **rest, Token *tok, Initializer *init) {
+  int depth = 0;
+  Token *str = tok;
+  for (; equal(str, "("); str = str->next)
+    depth++;
+  if (str->kind != TK_STR || !is_string_target(init->ty, str))
+    return false;
+  Token *t = str;
+  while (t->kind == TK_STR)
+    t = t->next;
+  for (; depth > 0; depth--, t = t->next)
+    if (!equal(t, ")"))
+      return false;
+  if (equal(t, "[") || equal(t, "+") || equal(t, "-") || equal(t, "?") || equal(t, "=="))
+    return false;
+  string_init(rest, str, init);
+  *rest = t;
+  return true;
+}
+
 static void initializer(Token **rest, Token *tok, Initializer *init, bool elided) {
   Type *ty = init->ty;
 
-  if (tok->kind == TK_STR && is_string_target(ty, tok)) {
-    string_init(rest, tok, init);
+  if (string_initializer(rest, tok, init))
     return;
-  }
-  if (equal(tok, "{") && tok->next->kind == TK_STR && is_string_target(ty, tok->next)) {
+  if (equal(tok, "{")) {
     Token *t;
-    string_init(&t, tok->next, init);
-    *rest = skip(t, "}");
-    return;
+    if (string_initializer(&t, tok->next, init)) {
+      *rest = equal(t, ",") ? skip(t->next, "}") : skip(t, "}");
+      return;
+    }
   }
 
   if (is_aggregate(ty)) {
