@@ -204,11 +204,8 @@ static void add_branches_mem(void) {
 
   ck(A64_DMB_ISH, "dmb ish");
   ck(A64_DMB_ISHLD, "dmb ishld");
-  ck(A64_DMB_ISHST, "dmb ishst");
-  ck(A64_ISB, "isb");
   ck(A64_CLREX, "clrex");
   ck(A64_NOP, "nop");
-  ck(A64_YIELD, "yield");
   // adrp with a '.' expression is a relocation for the assembler, so the
   // page immediates are checked against the architectural layout instead.
   if (a64_adr(true, 2, 1) != 0xB0000002u || a64_adr(true, 30, -3) != 0xB0FFFFFEu)

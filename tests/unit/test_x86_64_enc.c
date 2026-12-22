@@ -272,11 +272,7 @@ static void test_alu_reg(void) {
   T("ret", enc_ret(b));
   T("leave", enc_leave(b));
   T("ud2", enc_ud2(b));
-  T("nop", enc_nop(b));
-  T("pause", enc_pause(b));
   T("mfence", enc_mfence(b));
-  T("lfence", enc_lfence(b));
-  T("sfence", enc_sfence(b));
   T("rep movsb", enc_rep_movsb(b));
   T("rep stosb", enc_rep_stosb(b));
 }

@@ -12,10 +12,6 @@ void codegen(Obj *prog, ObjFile *out) {
     codegen_arm64(prog, out);
 }
 
-char *obj_symbol_name(Obj *var) {
-  return var->asm_name ? var->asm_name : var->name;
-}
-
 int data_reloc_type(void) {
   return target.arch == ARCH_X86_64 ? R_X86_64_64 : R_AARCH64_ABS64;
 }

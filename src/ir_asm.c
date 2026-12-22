@@ -388,12 +388,19 @@ void ir_asm_assign(IrFunc *f, IrInst *in, int nout, const uint32_t busy[2], uint
     clobber[AC_FP] = s->clobber[AC_FP];
   }
   if (is_arm()) {
-    // x17 and x16 reach far frame slots in the moves around the statement.
+    // x17 and x16 reach far frame slots in the moves around the statement. An
+    // operand that must be in one of them can have it: after() stores it first,
+    // with the help of the other.
     int64_t total = 0;
     for (int i = 0; i < f->nslots; i++)
       total += f->slots[i].size + 16;
+    uint32_t keep = 3u << 16;
+    for (int i = 0; i < s->nops; i++)
+      if (s->ops[i].kind == AO_REG && s->ops[i].cls == AC_INT && keep == 3u << 16 &&
+          (s->ops[i].regs == 1u << 16 || s->ops[i].regs == 1u << 17))
+        keep &= ~s->ops[i].regs;
     if (total > 16000)
-      clobber[AC_INT] |= 3u << 16;
+      clobber[AC_INT] |= keep;
   }
   pl->pick = calloc(2 * s->nops + 1, sizeof(AsmPick));
   pl->parg = calloc(2 * s->nops + 1, sizeof(int));
@@ -540,9 +547,10 @@ static void after(IrAsmEnv *e, ByteBuf *b, IrInst *in, int nout) {
   for (int i = 0; i < pl->npick; i++)
     if (pl->pout[i] >= 0 && s->ops[pl->pout[i]].kind == AO_FLAG)
       asm_flag(b, &s->ops[pl->pout[i]], pl->pick[i].reg);
-  for (int i = 0; i < pl->npick; i++) {
-    int op = pl->pout[i], cls = pl->pick[i].cls;
-    if (op < 0)
+  for (int k = 0; k < 2 * pl->npick; k++) {
+    int i = k % pl->npick, op = pl->pout[i], cls = pl->pick[i].cls;
+    bool first = is_arm() && cls == AC_INT && pl->pick[i].reg >= 16 && pl->pick[i].reg <= 17;
+    if (op < 0 || first != (k < pl->npick))
       continue;
     if (s->ops[op].kind == AO_FLAG && !is_arm())
       asm_extend8(b, pl->pick[i].reg);

@@ -1141,8 +1141,6 @@ AsmPlan asm_direct_plan(AsmStmt *s, Node *inputs) {
   uint32_t clobber[AC_NUM], none[AC_NUM] = {0}, owned[AC_NUM], save[AC_NUM];
   memcpy(clobber, s->clobber, sizeof clobber);
   bool fp_lost = clobber[AC_INT] >> fp & 1;
-  if (is_arm())
-    clobber[AC_INT] |= B(16) | B(17);    // for frame offsets out of reach
   clobber[AC_INT] |= B(fp);
   clobber[AC_X87] = 0;                   // popped, not reserved
   memset(owned, 0, sizeof owned);
@@ -1321,6 +1319,14 @@ void asm_direct_after(ObjFile *o, ObjSection *sec, AsmStmt *s, AsmPlan *p, int64
     }
   for (; nin > 0; nin--)
     asm_outf(&b, "fstp %%st(0)\n");
+  // A register without a result holds offsets that are out of reach.
+  uint32_t results = 0;
+  for (int i = 0; i < n; i++)
+    if (s->ops[i].is_out && p->pick[i].reg >= 0 && p->pick[i].cls == AC_INT)
+      results |= reg_mask(&p->pick[i], p->pick[i].reg);
+  int tmp = 17;
+  while (is_arm() && results >> tmp & 1)
+    tmp--;
   for (int i = 0; i < n; i++) {
     AsmOperand *op = &s->ops[i];
     AsmPick *q = &p->pick[i];
@@ -1329,9 +1335,9 @@ void asm_direct_after(ObjFile *o, ObjSection *sec, AsmStmt *s, AsmPlan *p, int64
     int reg = q->reg;
     if (op->kind == AO_FLAG && !is_arm())
       asm_extend8(&b, reg);
-    asm_store(&b, q->cls, reg, op->pair ? 8 : op->size, fp, op->var->offset);
+    store_tmp(&b, q->cls, reg, op->pair ? 8 : op->size, fp, op->var->offset, tmp);
     if (op->pair)
-      asm_store(&b, q->cls, is_arm() ? reg + 1 : RDX, 8, fp, op->var->offset + 8);
+      store_tmp(&b, q->cls, is_arm() ? reg + 1 : RDX, 8, fp, op->var->offset + 8, tmp);
   }
   save_regs(&b, p, save, true);
   asm_emit_buf(o, sec, &b, s->tok);

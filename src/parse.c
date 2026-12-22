@@ -7043,10 +7043,14 @@ static Node *asm_as_int(Node *e, Token *tok) {
 // one of the program if it is one, else to a temporary that is assigned to the
 // lvalue afterwards. So bit-fields, volatile objects and the like need nothing
 // special in the back ends, and a lvalue is evaluated once.
+// Statements seen so far, for branch().
+static int num_labels, num_asms;
+
 static Node *asm_node(Token **rest, Token *tok) {
   Token *start = tok;
   AsmStmt *s = xcalloc(1, sizeof(AsmStmt));
   s->tok = tok;
+  num_asms++;
   Node *n = new_node(ND_ASM, tok);
   n->asm_stmt = s;
   n->ty = ty_void;
@@ -7285,6 +7289,18 @@ static Node *asm_node(Token **rest, Token *tok) {
   return block;
 }
 
+// The statement after if (cond) or its else. An asm statement in a branch that
+// is never taken may have operands that fit no constraint, so it does not reach
+// the back ends at any level; a label could be jumped to and keeps the branch.
+static Node *branch(Token **rest, Token *tok, Node *cond, bool taken_if_zero) {
+  int labels = num_labels, asms = num_asms;
+  Node *n = stmt(rest, tok);
+  if (num_asms != asms && num_labels == labels && is_integer(cond->ty) && cond->ty->size <= 8 &&
+      is_constant(cond) && !eval_int(cond) != taken_if_zero)
+    return new_node(ND_BLOCK, tok);
+  return n;
+}
+
 static Node *stmt(Token **rest, Token *tok) {
   bool in_block = stmt_in_block;
   stmt_in_block = false;
@@ -7322,11 +7338,11 @@ static Node *stmt(Token **rest, Token *tok) {
     tok = skip(tok->next, "(");
     n->cond = condition(&tok, tok);
     tok = skip(tok, ")");
-    n->then = stmt(&tok, tok);
+    n->then = branch(&tok, tok, n->cond, false);
     if (equal(tok, "else")) {
       Token *ft = pending_fallthrough;
       pending_fallthrough = NULL;
-      n->els = stmt(&tok, tok->next);
+      n->els = branch(&tok, tok->next, n->cond, true);
       if (!pending_fallthrough)
         pending_fallthrough = ft;
     }
@@ -7449,6 +7465,7 @@ static Node *stmt(Token **rest, Token *tok) {
     if (!cur_switch)
       error_tok(tok, "stray case");
     Node *c = new_node(ND_CASE, tok);
+    num_labels++;
     Token *t = tok->next;
     Node *lo_node = const_expr_node(&t, t), *hi_node = lo_node;
     if (equal(t, "..."))
@@ -7480,6 +7497,7 @@ static Node *stmt(Token **rest, Token *tok) {
     if (cur_switch->default_case)
       error_tok(tok, "multiple default labels in one switch");
     Node *c = new_node(ND_CASE, tok);
+    num_labels++;
     c->unique_label = new_label();
     cur_switch->default_case = c;
     if (cur_vm != cur_switch->vm_scope)
@@ -7535,6 +7553,7 @@ static Node *stmt(Token **rest, Token *tok) {
 
   if (tok->kind == TK_IDENT && equal(tok->next, ":")) {
     Node *n = new_node(ND_LABEL, tok);
+    num_labels++;
     n->label = tok_name(tok);
     // Symbol name for this label; also the name used by &&label relocations
     // in static initializers, so backends define it as a local symbol here.
