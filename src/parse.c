@@ -2899,6 +2899,21 @@ static void put_le(char *dst, uint64_t v, int n) {
 }
 
 static void write_scalar(Node *expr, Type *ty, int64_t off) {
+  Node *num = expr;
+  while (num->kind == ND_CAST && num->lhs->ty && num->ty->kind == num->lhs->ty->kind)
+    num = num->lhs;
+  if (is_flonum(ty) && num->kind == ND_NUM && num->ty->kind == ty->kind &&
+      is_snan_value(num->fval)) {
+    uint8_t b[16] = {0};
+    if (ty->kind == TY_LDOUBLE)
+      ldouble_target_bytes(num->fval, b);
+    memcpy(gbuf + off, b, ty->size);
+    if (ty->kind == TY_FLOAT)
+      put_le(gbuf + off, float_const_bits(num->fval), 4);
+    else if (ty->kind == TY_DOUBLE)
+      put_le(gbuf + off, double_const_bits(num->fval), 8);
+    return;
+  }
   if (is_flonum(ty) && exact_fp_consts()) {
     u128 q = eval_quad(new_cast(expr, ty));
     if (ty->kind == TY_LDOUBLE) {
@@ -4507,6 +4522,9 @@ static Node *builtin_expr(Token **rest, Token *tok) {
   if (!strcmp(nm, "__builtin_nan")) return new_float_node(NAN, ty_double, tok);
   if (!strcmp(nm, "__builtin_nanf")) return new_float_node(NAN, ty_float, tok);
   if (!strcmp(nm, "__builtin_nanl")) return new_float_node(NAN, ty_ldouble, tok);
+  if (!strcmp(nm, "__builtin_nans")) return new_float_node(snan_value(), ty_double, tok);
+  if (!strcmp(nm, "__builtin_nansf")) return new_float_node(snan_value(), ty_float, tok);
+  if (!strcmp(nm, "__builtin_nansl")) return new_float_node(snan_value(), ty_ldouble, tok);
 
   // Floating classification.
   if (!strcmp(nm, "__builtin_isnan") || !strcmp(nm, "__builtin_isinf") ||

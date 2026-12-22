@@ -91,6 +91,39 @@ void target_set_host_default(Target *out) {
   *out = t;
 }
 
+// The double bits of snan_value(): a payload that a float can hold as well.
+#define SNAN_BITS 0x7ffcb49860000000ULL
+
+long double snan_value(void) {
+  uint64_t b = SNAN_BITS;
+  double d;
+  memcpy(&d, &b, 8);
+  return d;
+}
+
+bool is_snan_value(long double v) {
+  if (v == v)
+    return false;
+  double d = (double)v;
+  uint64_t b;
+  memcpy(&b, &d, 8);
+  return (b & INT64_MAX) == SNAN_BITS;
+}
+
+uint32_t float_const_bits(long double v) {
+  float f = (float)v;
+  uint32_t b;
+  memcpy(&b, &f, 4);
+  return is_snan_value(v) ? (b & 0x80000000u) | 0x7fa00000u : b;
+}
+
+uint64_t double_const_bits(long double v) {
+  double d = (double)v;
+  uint64_t b;
+  memcpy(&b, &d, 8);
+  return is_snan_value(v) ? (b & (1ULL << 63)) | 0x7ff4000000000000ULL : b;
+}
+
 // The target's in-memory bytes of the long double v, as a 16-byte slot. The
 // value is read from the host's own long double format, whatever it is (no
 // libm: frexpl/ldexpl are not in older Bionic). Host formats: binary128
@@ -142,11 +175,15 @@ void ldouble_target_bytes(long double v, uint8_t out[16]) {
     flo = (frac & 0xf) << 60;
   }
 
+  if (is_snan_value(v)) {
+    fhi = 0x400000000000ULL;   // quiet bit clear, the next one set
+    flo = 0;
+  }
   memset(out, 0, 16);
   if (target.long_double_is_double) {
     // Windows: long double is an IEEE binary64 (8 bytes, no padding).
-    double d = (double)v;
-    memcpy(out, &d, 8);
+    uint64_t b = double_const_bits(v);
+    memcpy(out, &b, 8);
     return;
   }
   if (target.long_double_is_quad) {
@@ -160,7 +197,7 @@ void ldouble_target_bytes(long double v, uint8_t out[16]) {
   uint64_t mant = frac63;
   if (bexp != 0)
     mant |= 1ULL << 63;
-  if (bexp == 0x7fff && (fhi | flo))
+  if (bexp == 0x7fff && (fhi | flo) && !is_snan_value(v))
     mant |= 1ULL << 62;                // keep NaNs NaN after truncation
   uint16_t se = (uint16_t)((sign << 15) | bexp);
   memcpy(out, &mant, 8);

@@ -53,6 +53,7 @@ const char *andoc_builtin_names[] = {
   "__builtin_umul_overflow", "__builtin_umull_overflow", "__builtin_umulll_overflow",
   "__builtin_huge_val", "__builtin_huge_valf", "__builtin_huge_vall", "__builtin_inf",
   "__builtin_inff", "__builtin_infl", "__builtin_nan", "__builtin_nanf", "__builtin_nanl",
+  "__builtin_nans", "__builtin_nansf", "__builtin_nansl",
   "__builtin_isnan", "__builtin_isinf", "__builtin_isfinite", "__builtin_isnormal",
   "__builtin_signbit", "__builtin_isinf_sign", "__builtin_fpclassify",
   "__builtin_isgreater", "__builtin_isgreaterequal", "__builtin_isless",

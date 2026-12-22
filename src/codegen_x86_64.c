@@ -1436,16 +1436,10 @@ static void gen_num(Node *n) {
     enc_mov_imm(code, RAX, n->val);
     enc_mov_imm(code, RDX, !is_unsigned_ty(t) && n->val < 0 ? -1 : 0);
   } else if (t->kind == TY_FLOAT) {
-    float f = (float)n->fval;
-    uint32_t bits;
-    memcpy(&bits, &f, 4);
-    enc_mov_imm(code, RAX, bits);
+    enc_mov_imm(code, RAX, float_const_bits(n->fval));
     enc_movq_xg(code, false, 0, RAX);
   } else if (fpk(t) == TY_DOUBLE) {
-    double d = (double)n->fval;
-    uint64_t bits;
-    memcpy(&bits, &d, 8);
-    enc_mov_imm(code, RAX, (int64_t)bits);
+    enc_mov_imm(code, RAX, (int64_t)double_const_bits(n->fval));
     enc_movq_xg(code, true, 0, RAX);
   } else if (fpk(t) == TY_LDOUBLE) {
     uint64_t lo, hi;

@@ -194,6 +194,13 @@ bool target_parse(char *triple, Target *out);
 void target_set_host_default(Target *out);  // the machine andoc itself runs on
 // Bytes of a long double constant in the target's format (see target.c).
 void ldouble_target_bytes(long double v, uint8_t out[16]);
+// Bits of a float or double constant. A signaling NaN (__builtin_nans) cannot
+// be carried by a host value, which a conversion would quiet; snan_value() is
+// a quiet NaN that stands for it and that these functions recognize.
+uint32_t float_const_bits(long double v);
+uint64_t double_const_bits(long double v);
+long double snan_value(void);
+bool is_snan_value(long double v);
 bool ldouble_literal_bits(Node *node, uint64_t *lo, uint64_t *hi); // parse.c: exact literal on binary128 targets
 
 //

@@ -1331,14 +1331,10 @@ static void gen_num(Node *node) {
       if (!ldouble_literal_bits(node, &lo, &hi))
         ldouble_bits(node->fval, &lo, &hi);
     } else if (ty->kind == TY_FLOAT) {
-      float f = (float)node->fval;
-      uint32_t u;
-      memcpy(&u, &f, 4);
-      lo = u;
+      lo = float_const_bits(node->fval);
       hi = 0;
     } else {
-      double d = (double)node->fval;
-      memcpy(&lo, &d, 8);
+      lo = double_const_bits(node->fval);
       hi = 0;
     }
     load_fp_bits(ty, lo, hi);
