@@ -8094,9 +8094,8 @@ static Token *top_level_asm(Token *tok) {
   if (tok->kind != TK_STR || tok->ty->base->size != 1)
     error_tok(tok, "expected a string literal");
   *end = xcalloc(1, sizeof(TopAsm));
-  (*end)->tok = tok;
+  (*end)->tok = concat_strings(&tok, tok);
   end = &(*end)->next;
-  tok = tok->next;
   if (equal(tok, ":"))
     error_tok(tok, "a top-level asm cannot have operands");
   return skip(skip(tok, ")"), ";");

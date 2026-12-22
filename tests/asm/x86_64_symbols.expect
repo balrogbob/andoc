@@ -1,0 +1,59 @@
+.data type 1 flags 3 align 1 entsize 0 size 110
+  ffffffff ffffffff 07000000 ffffffff 01000000 01000000 00000000 ffffffff
+  07000000 ffffffff feffffff feffffff 00000000 00000000 00000000 05000000
+  01000000 61000000 63000000 0a000000 ff010000 03000000 88776655 00000000
+  88776655 00000000 ffffffff ffff
+.group type 17 flags 0 align 4 entsize 4 size 8
+  wmsig flags 1: .grp
+.grp type 1 flags 202 align 1 entsize 0 size 4
+  01000000
+.o type 1 flags 6 align 1 entsize 0 size 1
+  90
+.rodata.str type 1 flags 32 align 1 entsize 1 size 7
+  61626364 656600
+.text type 1 flags 6 align 1 entsize 0 size 162
+  e8000000 00e8f6ff ffffe800 000000e8 00000000 ebeae900 0000000f 84000000
+  000f8400 000000e9 00000000 e8000000 00488d05 00000000 488d0500 00000048
+  8b050000 0000488b 05000000 00e80000 0000b800 00000048 c7c00000 00008b05
+  00000000 8b050000 00008b05 00000000 8b050000 00000000 00000000 00000000
+  00000000 00000000 00000000 00000000 00000000 00000200 00000000 00000000
+  0000
+relocations of .text
+  000001 4 g-4
+  00000b 4 ext-4
+  000010 2 .o-4
+  000017 2 .o-4
+  00001d 2 .o-4
+  000023 4 ext-4
+  000028 4 ext-4
+  00002d 2 .o-4
+  000034 2 .o-4
+  00003b 2 .o-4
+  000042 42 foo2-4
+  000049 42 .Lz-4
+  00004e 2 .o-4
+  000053 10 .o+0
+  00005a 11 .o+0
+  000060 2 .Lstr-2
+  000066 2 lstr-2
+  00006c 2 lstr-4
+  000072 2 .Lstr-4
+  000076 1 .rodata.str+0
+  00007e 1 .Lstr+2
+  000086 1 .o+0
+  00008e 24 .o+0
+  00009e 2 .o+158
+symbols
+  .Lstr bind 0 type 0 vis 0 .rodata.str value 0 size 0
+  .Lz bind 0 type 0 vis 0 .o value 0 size 0
+  abssym bind 0 type 0 vis 0 absolute value 4d size 0
+  abssym2 bind 1 type 0 vis 0 absolute value 4e size 0
+  ext bind 1 type 0 vis 0 undefined value 0 size 0
+  foo bind 0 type 0 vis 0 .text value 0 size 0
+  foo2 bind 0 type 0 vis 0 .o value 0 size 0
+  g bind 1 type 0 vis 0 .text value 0 size 0
+  hidd bind 1 type 0 vis 2 undefined value 0 size 0
+  lstr bind 0 type 0 vis 0 .rodata.str value 0 size 0
+  typd bind 1 type 2 vis 0 undefined value 0 size 0
+  undefd bind 1 type 0 vis 0 undefined value 0 size 0
+  wmsig bind 2 type 0 vis 0 .grp value 0 size 0

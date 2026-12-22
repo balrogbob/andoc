@@ -30,6 +30,8 @@ jobs:
         run: sh tests/driver/run.sh
       - name: Linker tests
         run: tests/link/run.sh
+      - name: Assembler tests (all targets, x86_64)
+        run: tests/asm/x86_64.sh
       - name: C test suite
         run: tests/run_c_tests.sh --arch all
       - name: ABI tests (andoc and gcc objects calling each other)
