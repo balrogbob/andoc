@@ -177,7 +177,7 @@ static void test_if_expressions(void) {
   check_if("__has_attribute(enable_if) == 0", true);
   check_if("__has_attribute(__packed__) && __has_attribute(gnu::aligned)", true);
   check_if("__has_feature(c_static_assert) && !__has_feature(cxx_rtti)", true);
-  check_if("__has_c_attribute(nodiscard) == 0", true);
+  check_if("__has_c_attribute(nodiscard) == 202003L", true);
   check_if("__is_identifier(int) == 0 && __is_identifier(foo) == 1", true);
   check_if("__has_warning(\"-Wfoo\") == 0", true);
   check_if("__has_include(\"does_not_exist.h\") == 0", true);

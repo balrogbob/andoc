@@ -999,6 +999,7 @@ static void compile_now(Job *j) {
     tok = join_tokens(inc, tok);
   }
 
+  opt_preprocess_only = j->stage == STAGE_PP;
   tok = preprocess(tok);
   if (j->dep)
     write_deps(j->src, j->dep_path, j->dep_target);
@@ -1258,6 +1259,8 @@ static void cc_parse(StringArray *args) {
     else if (!strcmp(a, "-nostdinc")) opt_nostdinc = true;
     else if (!strcmp(a, "--sysroot") || !strcmp(a, "-isysroot")) sysroot_opt = next_value(args, &i);
     else if (startswith(a, "--sysroot=")) sysroot_opt = a + 10;
+    else if (!strcmp(a, "--embed-dir")) strarray_push(&embed_paths, norm_dir(next_value(args, &i)));
+    else if (startswith(a, "--embed-dir=")) strarray_push(&embed_paths, norm_dir(a + 12));
     else if (startswith(a, "-std=")) opt_std = a + 5;
     else if (!strcmp(a, "-ansi")) opt_std = "c90";
     else if (startswith(a, "-pedantic")) ;  // accepted, not enforced

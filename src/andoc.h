@@ -208,6 +208,7 @@ typedef enum {
   TK_NUM,     // numeric literals (after convert_pp_tokens)
   TK_PP_NUM,  // preprocessing numbers
   TK_EOF,     // end of file
+  TK_EMBED,   // #embed data: a comma-separated list of the val bytes at str
 } TokenKind;
 
 struct File {
@@ -268,6 +269,12 @@ extern StringArray include_paths;        // -I, then system dirs, searched by <.
 extern StringArray quote_include_paths;  // -iquote dirs, searched first by "..."
 extern StringArray system_include_paths; // -isystem / -idirafter, searched after -I
 extern StringArray included_files;       // every file opened, for -M/-MD output
+
+extern StringArray embed_paths;          // --embed-dir, for #embed after the include dirs
+void split_embed(Token *t, int64_t n);   // t := its first n bytes; ',' and the rest follow
+void embed_first(Token *t);              // t := the number of its first byte; the rest follows
+
+extern bool opt_preprocess_only;         // -E: preprocess() leaves pp-numbers and names alone
 
 void init_macros(void);                  // predefined macros for `target`
 void define_macro(char *name, char *buf);// buf is the replacement text

@@ -67,8 +67,19 @@ struct Initializer {
   Initializer **children;     // array elements or struct members (by index)
   Member **mems;              // struct/union: members that take positional initializers
   int nchildren;
+  int cap;                    // arrays: children[] has this many entries
+  struct InitData *data;      // arrays: elements given as bytes (#embed)
+  struct InitData **data_tail;
   bool is_flexible;           // trailing flexible array member
 };
+
+// Elements idx .. idx+n-1 of an integer array, as the bytes of the object.
+// children[] entries in that range were given later and override them.
+typedef struct InitData {
+  struct InitData *next;
+  int idx, n;
+  char *bytes;
+} InitData;
 
 // A Member-less "incomplete" marker kept in Type.array_len of tagged types.
 #define INCOMPLETE_TAG (-2)
@@ -2067,7 +2078,9 @@ static Initializer *new_initializer(Type *ty, Token *tok) {
     error_tok(tok, "variable-sized object may not be initialized");
   if (ty->kind == TY_ARRAY) {
     init->nchildren = ty->array_len < 0 ? 0 : ty->array_len;
-    init->children = xcalloc(init->nchildren ? init->nchildren : 1, sizeof(Initializer *));
+    // Long arrays get their entries when they are needed (init_child_slot).
+    init->cap = init->nchildren <= 4096 ? init->nchildren : 0;
+    init->children = xcalloc(init->cap ? init->cap : 1, sizeof(Initializer *));
   } else if (is_struct_or_union(ty)) {
     if (ty->array_len == INCOMPLETE_TAG)
       error_tok(tok, "initialization of an incomplete type");
@@ -2091,12 +2104,18 @@ static Initializer *child_init(Initializer *init, int idx) {
     if (idx >= init->nchildren) {
       if (init->ty->array_len >= 0)
         error_tok(init->tok, "array index %d out of bounds", idx);
-      int n = idx + 1;
+      init->nchildren = idx + 1;
+    }
+    if (idx >= init->cap) {
+      int64_t n = MAX((int64_t)idx + 1, (int64_t)init->cap * 2);
+      if (init->ty->array_len >= 0)
+        n = MIN(n, init->nchildren);
+      n = MIN(MAX(n, 8), INT32_MAX);
       Initializer **c = xcalloc(n, sizeof(Initializer *));
-      if (init->nchildren)
-        memcpy(c, init->children, init->nchildren * sizeof(Initializer *));
+      if (init->cap)
+        memcpy(c, init->children, init->cap * sizeof(Initializer *));
       init->children = c;
-      init->nchildren = n;
+      init->cap = (int)n;
     }
     if (!init->children[idx])
       init->children[idx] = new_initializer(init->ty->base, init->tok);
@@ -2207,6 +2226,40 @@ static Initializer *designation(Token **rest, Token *tok, Initializer *init, Des
 
 static void initializer(Token **rest, Token *tok, Initializer *init, bool elided);
 
+// #embed data (a TK_EMBED token) for the elements of an integer array from idx
+// on: they are kept as bytes. Returns the number of elements taken, or 0 when
+// the array's type needs an expression for each element.
+static int embed_init(Token *tok, Initializer *init, int idx, int limit) {
+  Type *base = init->ty->base;
+  if (init->ty->kind != TY_ARRAY || !is_integer(base) || base->kind == TY_BOOL ||
+      base->kind == TY_ENUM || base->size > 8 || !(base->size == 1 || base->size == 2 ||
+      base->size == 4 || base->size == 8) || idx >= limit)
+    return 0;
+  if (constexpr_init_var && base->size == 1 && !base->is_unsigned)
+    return 0;    // each value has to be checked
+  int64_t n = MIN(tok->val, (int64_t)limit - idx);
+  split_embed(tok, n);
+  InitData *d = xcalloc(1, sizeof(InitData));
+  d->idx = idx;
+  d->n = (int)n;
+  d->bytes = tok->str;
+  if (base->size > 1) {
+    d->bytes = xcalloc(n, base->size);
+    for (int64_t i = 0; i < n; i++)
+      d->bytes[i * base->size] = tok->str[i];
+  }
+  // These elements replace earlier initializers of the same ones.
+  for (int64_t i = idx; i < init->cap && i < idx + n; i++)
+    init->children[i] = NULL;
+  if (init->nchildren < idx + n)
+    init->nchildren = (int)(idx + n);
+  if (!init->data)
+    init->data_tail = &init->data;
+  *init->data_tail = d;
+  init->data_tail = &d->next;
+  return (int)n;
+}
+
 // The number of children that initializers without designators can reach.
 static int init_limit(Initializer *init) {
   if (init->ty->kind == TY_ARRAY)
@@ -2218,6 +2271,7 @@ static int init_limit(Initializer *init) {
 // idx on.
 static void init_items(Token **rest, Token *tok, Initializer *init, bool braced, int idx) {
   int limit = init_limit(init);
+  int embedded;
 
   for (;;) {
     if (braced && equal(tok, "}"))
@@ -2254,7 +2308,13 @@ static void init_items(Token **rest, Token *tok, Initializer *init, bool braced,
     } else if (idx >= limit) {
       // excess element: check it parses, then discard
       warn_tok(tok, "excess elements in initializer");
-      assign(&tok, tok);
+      if (tok->kind == TK_EMBED)
+        tok = tok->next;
+      else
+        assign(&tok, tok);
+    } else if (tok->kind == TK_EMBED && (embedded = embed_init(tok, init, idx, limit)) > 0) {
+      tok = tok->next;
+      idx += embedded;
     } else {
       initializer(&tok, tok, child_init(init, idx), true);
       idx++;
@@ -2282,6 +2342,10 @@ static void string_init(Token **rest, Token *tok, Initializer *init) {
   Type *sty = str->ty;
   int total = sty->array_len;
   Type *ty = init->ty;
+  if (sty->base->size != ty->base->size)
+    error_tok(tok, "array initialized from an incompatible string literal");
+  if (ty->array_len >= 0 && total - 1 > ty->array_len)
+    warn_tok(tok, "initializer string is too long for the array");
   if (ty->array_len < 0) {
     init->children = xcalloc(total ? total : 1, sizeof(Initializer *));
     init->nchildren = total;
@@ -2879,7 +2943,9 @@ static void write_init(Initializer *init, int64_t off) {
   }
   if (ty->kind == TY_ARRAY) {
     int64_t esz = ty->base->size;
-    for (int i = 0; i < init->nchildren; i++)
+    for (InitData *d = init->data; d; d = d->next)
+      memcpy(gbuf + off + d->idx * esz, d->bytes, d->n * esz);
+    for (int i = 0; i < init->nchildren && i < init->cap; i++)
       if (init->children[i])
         write_init(init->children[i], off + i * esz);
     return;
@@ -2942,6 +3008,30 @@ static Node *var_ref(Obj *var, Token *tok) {
   return new_var_node(var, tok);
 }
 
+// Assigns the elements d of the local array lhs from a static copy, as a
+// struct holding them.
+static Node *copy_init_data(Node *lhs, InitData *d, Type *base, Token *tok) {
+  Type *arr = array_of(base, d->n);
+  Obj *src = new_anon_gvar(arr, tok);
+  src->init_data = d->bytes;
+  Member *m = xcalloc(1, sizeof(Member));
+  m->ty = arr;
+  m->align = base->align;
+  Type *st = struct_type();
+  st->members = m;
+  st->size = arr->size;
+  st->align = base->align;
+  Node *side[2] = {new_binary(ND_ADD, dup_node(lhs), new_int_node(d->idx, ty_intptr, tok), tok),
+                   new_unary_node(ND_ADDR, new_var_node(src, tok), tok)};
+  for (int i = 0; i < 2; i++)
+    side[i] = new_unary_node(ND_DEREF, new_cast(side[i], pointer_to(st)), tok);
+  Node *a = new_node(ND_ASSIGN, tok);
+  a->lhs = side[0];
+  a->rhs = side[1];
+  add_type(a);
+  return a;
+}
+
 static Node *init_assignments(Node *lhs, Initializer *init, Token *tok) {
   if (init->expr) {
     Node *a = new_node(ND_ASSIGN, tok);
@@ -2953,7 +3043,9 @@ static Node *init_assignments(Node *lhs, Initializer *init, Token *tok) {
   Node *out = NULL;
   Type *ty = init->ty;
   if (ty->kind == TY_ARRAY) {
-    for (int i = 0; i < init->nchildren; i++) {
+    for (InitData *d = init->data; d; d = d->next)
+      out = new_comma(out, copy_init_data(lhs, d, ty->base, tok), tok);
+    for (int i = 0; i < init->nchildren && i < init->cap; i++) {
       if (!init->children[i])
         continue;
       Node *idx = new_binary(ND_ADD, dup_node(lhs), new_int_node(i, ty_intptr, tok), tok);
@@ -3752,6 +3844,8 @@ static Node *generic_selection(Token **rest, Token *tok) {
 }
 
 static Node *primary(Token **rest, Token *tok) {
+  if (tok->kind == TK_EMBED)
+    embed_first(tok);
   if (equal(tok, "(") && equal(tok->next, "{")) {
     // GNU statement expression
     Token *t = tok->next;
