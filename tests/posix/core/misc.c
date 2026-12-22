@@ -70,6 +70,14 @@ int main(void) {
   CHECK(getrusage(RUSAGE_SELF, &ru) == 0, "getrusage");
   unsigned char rnd[32] = {0};
   CHECK(getentropy(rnd, sizeof rnd) == 0, "getentropy");
+  unsigned char many[1000] = {0};
+  int zeros = 0, ok = 1;
+  arc4random_buf(many, sizeof many);
+  for (size_t i = 0; i < sizeof many; i++)
+    zeros += !many[i];
+  for (int i = 0; i < 1000; i++)
+    ok &= arc4random_uniform(7) < 7;
+  CHECK(zeros < 50 && ok && arc4random_uniform(1) == 0 && (arc4random() | arc4random()), "arc4random");
   int nz = 0;
   for (int i = 0; i < 32; i++)
     nz |= rnd[i];

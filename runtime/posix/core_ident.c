@@ -4,7 +4,7 @@
  * getgroups, uname, gethostname, getdomainname, sysconf, confstr,
  * getpagesize, getrlimit/setrlimit/prlimit, getrusage, getpriority/
  * setpriority/nice, ioctl (TIOCGWINSZ, FIONREAD, FIONBIO, FIOCLEX),
- * getentropy, gethostid, process groups/sessions (one per process). */
+ * getentropy, arc4random, gethostid, process groups/sessions (one per process). */
 #include <stdarg.h>
 #include <stdlib.h>
 #include <string.h>
@@ -675,4 +675,32 @@ int getentropy(void *buf, size_t len) {
     return -1;
   }
   return 0;
+}
+
+/* arc4random (glibc 2.36, the BSDs): never fails, as RtlGenRandom does not */
+void arc4random_buf(void *buf, size_t len) {
+  unsigned char *p = buf;
+  while (len) {
+    ULONG n = len > 0x40000000 ? 0x40000000 : (ULONG)len;
+    if (!SystemFunction036(p, n))
+      abort();
+    p += n;
+    len -= n;
+  }
+}
+
+unsigned arc4random(void) {
+  unsigned v;
+  arc4random_buf(&v, sizeof v);
+  return v;
+}
+
+unsigned arc4random_uniform(unsigned bound) {
+  if (bound < 2)
+    return 0;
+  unsigned v, low = -bound % bound;   /* 2^32 mod bound: values below would be too frequent */
+  do
+    v = arc4random();
+  while (v < low);
+  return v % bound;
 }
