@@ -1,5 +1,7 @@
 frob x0, x1 | unknown instruction 'frob'
 add x0, x1 | operand 3
+ubfm x3, x10, #49, #50 ; ubfm x3, x10, #49 | missing, a constant expected
+orr v7.2s, #1, lsl #8 ; orr v7.2s | missing operand
 add x0, x1, #0x5001 | cannot be encoded
 add w0, x1, w2 | cannot be mixed
 add x0, x1, x2, lsl #64 | not in the range 0 to 63
@@ -58,3 +60,4 @@ mov x0, x1 x2 | junk after an operand
 foo .req y1 | is not a register
 tbz x0, #1, 1f; .skip 32768; 1: nop | out of the reach
 mov x0, foo | not a constant
+{ v11.8h } | unknown instruction
