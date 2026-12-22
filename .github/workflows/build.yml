@@ -166,9 +166,14 @@ jobs:
           for p in art/andoc-*; do
             [ "$p" = art/andoc-linux-x86_64 ] && continue
             for a in x86_64 aarch64; do
-              if ! cmp -s art/andoc-linux-x86_64/lib/$a/libandoc_rt.a $p/lib/$a/libandoc_rt.a; then
-                echo "DIFFERENT runtime library: ${p#art/andoc-} $a"; fail=1
-              fi
+              for l in libandoc_rt.a libandoc_c23.a libandoc_c23_gnu.a; do
+                cmp -s art/andoc-linux-x86_64/lib/$a/$l $p/lib/$a/$l && continue
+                echo "DIFFERENT runtime library: ${p#art/andoc-} $a $l"; fail=1
+                rm -rf xa xb && mkdir xa xb
+                (cd xa && ar x ../art/andoc-linux-x86_64/lib/$a/$l && ar t ../art/andoc-linux-x86_64/lib/$a/$l | tr '\n' ' '; echo)
+                (cd xb && ar x ../$p/lib/$a/$l && ar t ../$p/lib/$a/$l | tr '\n' ' '; echo)
+                for o in xa/*.o; do cmp -s $o xb/${o#xa/} || echo "  member differs: ${o#xa/}"; done
+              done
             done
             if ! diff -r art/andoc-linux-x86_64/lib/x86_64-windows $p/lib/x86_64-windows > /dev/null; then
               echo "DIFFERENT Windows runtime: ${p#art/andoc-}"; fail=1

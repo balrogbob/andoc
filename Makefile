@@ -21,11 +21,12 @@ libandoc.a: $(LIB_OBJS)
 
 # Soft-float runtime (binary128 helpers for aarch64 long double), compiled by
 # andoc itself. One archive per arch under lib/, which the driver links.
-RT_SRCS := $(wildcard runtime/*.c)
+# $(sort) puts names in byte order; a shell's *.o depends on the locale.
+RT_SRCS := $(sort $(wildcard runtime/*.c))
 # C23 library functions, for the C libraries without them (libandoc_c23.a for
 # Android, libandoc_c23_gnu.a for Linux with glibc; part of the runtime
 # archives for Windows).
-C23_SRCS := $(wildcard runtime/c23/*.c)
+C23_SRCS := $(sort $(wildcard runtime/c23/*.c))
 
 # Windows runtime (x86_64-windows): the runtime sources that make sense there
 # plus runtime/windows/*.c (the C library pieces) archived into libandoc_rt.a,
@@ -97,7 +98,7 @@ rt: andoc rt-windows rt-posix
 	    ANDOC_RESOURCE_DIR=$(CURDIR) ./andoc --target=$$triple -O1 -fPIC -c $$f \
 	      -o lib/$$arch/rt-obj/$$(basename $$f .c).o || exit 1; \
 	  done; \
-	  $(AR) rcs lib/$$arch/libandoc_rt.a lib/$$arch/rt-obj/*.o || exit 1; \
+	  $(AR) rcs lib/$$arch/libandoc_rt.a $(patsubst runtime/%.c,lib/$$arch/rt-obj/%.o,$(RT_SRCS)) || exit 1; \
 	  $(MAKE) --no-print-directory rt-c23 C23_TRIPLE=$$triple C23_LIB=lib/$$arch/libandoc_c23.a \
 	    C23_OBJ=lib/$$arch/c23-obj || exit 1; \
 	  $(MAKE) --no-print-directory rt-c23 C23_TRIPLE=$$arch-linux-gnu \

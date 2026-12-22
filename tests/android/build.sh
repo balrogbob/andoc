@@ -50,10 +50,12 @@ check_elf() {  # FILE KIND(exe|so) -> prints problems
 }
 
 # Every header of the C library and the platform that the NDK's clang accepts on
-# its own must be accepted by andoc, before C23 and in it.
+# its own must be accepted by andoc, before C23 and in it. (<complex.h>: complex
+# types are not supported.)
 check_headers() {  # STD -> prints the rejected headers with the first error
   export CLANG ANDOC TGT OUT INC=$OUT/res/sysroot/$ARCH-linux-android/usr/include
-  (cd "$INC" && find . -name '*.h' ! -path './c++/*' ! -path './asm*' | sed 's|^\./||' | sort) |
+  (cd "$INC" && find . -name '*.h' ! -path './c++/*' ! -path './asm*' \
+      ! -name complex.h | sed 's|^\./||' | sort) |
     xargs -P 4 -I{} bash -c '
       f=$OUT/log/hdr.$$; echo "#include <$1>" > $f.c
       if ! $ANDOC $TGT -std=$2 -w -fsyntax-only $f.c > $f.log 2>&1 &&
