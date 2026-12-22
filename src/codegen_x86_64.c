@@ -21,6 +21,7 @@
 
 #include <float.h>
 #include "andoc.h"
+#include "asm_stmt.h"
 #include "ir.h"
 
 // ===========================================================================
@@ -319,11 +320,7 @@ static void enc_jmp_r(ByteBuf *b, int reg) {
 static void enc_ret(ByteBuf *b) { buf_u8(b, 0xC3); }
 static void enc_leave(ByteBuf *b) { buf_u8(b, 0xC9); }
 static void enc_ud2(ByteBuf *b) { buf_u8(b, 0x0F); buf_u8(b, 0x0B); }
-static void enc_nop(ByteBuf *b) { buf_u8(b, 0x90); }
-static void enc_pause(ByteBuf *b) { buf_u8(b, 0xF3); buf_u8(b, 0x90); }
 static void enc_mfence(ByteBuf *b) { buf_u8(b, 0x0F); buf_u8(b, 0xAE); buf_u8(b, 0xF0); }
-static void enc_lfence(ByteBuf *b) { buf_u8(b, 0x0F); buf_u8(b, 0xAE); buf_u8(b, 0xE8); }
-static void enc_sfence(ByteBuf *b) { buf_u8(b, 0x0F); buf_u8(b, 0xAE); buf_u8(b, 0xF8); }
 static void enc_rep_movsb(ByteBuf *b) { buf_u8(b, 0xF3); buf_u8(b, 0xA4); }
 static void enc_rep_stosb(ByteBuf *b) { buf_u8(b, 0xF3); buf_u8(b, 0xAA); }
 
@@ -2068,25 +2065,55 @@ static void gen_alloca(Node *n) {
   enc_mov_rr(code, 8, RAX, RSP);
 }
 
-// Inline assembly is limited to operand-free instructions.
+// asm statements (asm_stmt.c): the inputs are evaluated into temporaries, then
+// loaded into the registers that the plan gives them.
 static void gen_asm(Node *n) {
-  if (n->asm_outputs || n->asm_inputs)
-    error_tok(n->tok, "inline assembly is not supported");
-  char *s = n->asm_str ? n->asm_str : "";
-  while (*s == ' ' || *s == '\t' || *s == '\n')
-    s++;
-  if (!*s || *s == '#')
+  AsmStmt *s = n->asm_stmt;
+  int depth0 = depth, nin = 0;
+  AsmPlan plan = asm_direct_plan(s, n->asm_inputs);
+  int64_t *in = xcalloc(s->nops + 1, sizeof(int64_t)), *save = xcalloc(plan.nsave + 1, sizeof(int64_t));
+  for (Node *e = n->asm_inputs; e; e = e->next, nin++) {
+    int i = 0;
+    while (s->ops[i].input != nin)
+      i++;
+    if (asm_in_frame(&plan, s, i)) {
+      Node *v = e->lhs;
+      while (v->kind == ND_MEMBER)
+        v = v->lhs;
+      in[nin] = v->var->offset;
+      continue;
+    }
+    if (plan.loc[i].kind == AO_IMM)
+      continue;
+    gen_expr(e);
+    int k = push_slot();
+    in[nin] = temp_disp(k);
+    Rm slot = rm_mem(RBP, in[nin]);
+    if (is_fp(e->ty)) {
+      enc_movups_store(code, slot, 0);
+    } else {
+      enc_store(code, 8, slot, RAX);
+      if (e->ty->kind == TY_INT128)
+        enc_store(code, 8, rm_mem(RBP, in[nin] + 8), RDX);
+    }
+  }
+  for (int i = 0; i < plan.nsave; i++)
+    save[i] = temp_disp(push_slot());
+  AsmRefs refs = {0};
+  int id = asm_new_id();
+  asm_direct(out_obj, text_sec, s, &plan, in, save, &refs, id);
+  asm_direct_after(out_obj, text_sec, s, &plan, save);
+  depth = depth0;
+  if (!n->asm_labels)
     return;
-  char *end = s + strlen(s);
-  while (end > s && (end[-1] == ' ' || end[-1] == '\t' || end[-1] == '\n' || end[-1] == ';'))
-    end--;
-  int len = (int)(end - s);
-  if (len == 3 && !strncmp(s, "nop", 3)) enc_nop(code);
-  else if (len == 5 && !strncmp(s, "pause", 5)) enc_pause(code);
-  else if (len == 6 && !strncmp(s, "mfence", 6)) enc_mfence(code);
-  else if (len == 6 && !strncmp(s, "lfence", 6)) enc_lfence(code);
-  else if (len == 6 && !strncmp(s, "sfence", 6)) enc_sfence(code);
-  else error_tok(n->tok, "inline assembly is not supported");
+  int done = new_label(), k = 0;
+  emit_jmp(done);
+  for (Node *g = n->asm_labels; g; g = g->next, k++) {
+    asm_bind_label(out_obj, &refs, id, k, text_sec, code->len);
+    asm_direct_after(out_obj, text_sec, s, &plan, save);
+    gen_stmt(g);
+  }
+  define_label(done);
 }
 
 static void gen_expr(Node *n) {

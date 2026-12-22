@@ -347,6 +347,7 @@ struct Obj {
   bool is_placeholder; // declared by the compiler (a builtin, an implicit declaration):
                        // the first real declaration replaces the type
   bool is_register;    // declared with `register`: has no address
+  char *asm_reg;       // register long x asm("r10"): the register, for asm operands
   bool is_literal;     // the object of a compound literal
   bool is_auto_literal;// a compound literal with automatic storage duration, kept static
                        // because it is a static object's initializer: no address constant
@@ -437,7 +438,7 @@ typedef enum {
   ND_NUM,       // Integer or floating constant
   ND_CAST,      // Type cast
   ND_MEMZERO,   // Zero-clear a stack variable
-  ND_ASM,       // Inline assembly (see Node.asm_*)
+  ND_ASM,       // Inline assembly (see Node.asm_stmt)
   ND_CAS,       // __atomic_compare_exchange / __sync_bool_compare_and_swap
   ND_EXCH,      // __atomic_exchange
   ND_ATOMIC_RMW,// __atomic_fetch_op / __atomic_op_fetch / __sync_* (see Node.atomic_op)
@@ -541,16 +542,13 @@ struct Node {
   int64_t begin;
   int64_t end;  // case ranges (GNU "case 1 ... 5"); begin == end for plain cases
 
-  // "asm" statement. Only operand-free asm and the forms below are supported:
-  // asm_str is the template; outputs/inputs are kept for backends that grow
-  // operand support. Empty templates (memory barriers) must compile to nothing.
-  char *asm_str;
-  Node *asm_outputs;   // list of ND_ADDR-of-lvalue nodes (via next)
-  Node *asm_inputs;    // list of value nodes (via next)
-  StringArray asm_output_constraints;
-  StringArray asm_input_constraints;
-  StringArray asm_clobbers;
-  bool asm_volatile;
+  // "asm" statement (asm_stmt.h). A register operand is a value in asm_inputs
+  // and a local variable in asm_outputs; a memory operand is an address in
+  // asm_inputs. asm_labels are the ND_GOTO of asm goto.
+  struct AsmStmt *asm_stmt;
+  Node *asm_outputs;   // ND_VAR nodes (via next)
+  Node *asm_inputs;    // (via next)
+  Node *asm_labels;    // (via next)
   bool vla_storage;    // ND_ALLOCA of a VLA declaration, freed with its block
 
   // Atomic operation

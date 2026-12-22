@@ -22,6 +22,7 @@
 // beyond x29/x30 and the x8 result pointer saved in the frame.
 
 #include "andoc.h"
+#include "asm_stmt.h"
 #include "ir.h"
 #include <float.h>
 #include <string.h>
@@ -275,11 +276,8 @@ static A64 a64_movi_zero_q(int rd) { return 0x6F00E400u | rd; }                 
 
 // Miscellaneous.
 #define A64_NOP 0xD503201Fu
-#define A64_YIELD 0xD503203Fu
-#define A64_ISB 0xD5033FDFu
 #define A64_DMB_ISH 0xD5033BBFu
 #define A64_DMB_ISHLD 0xD50339BFu
-#define A64_DMB_ISHST 0xD5033ABFu
 #define A64_CLREX 0xD5033F5Fu   // CLREX with the default operand (#15)
 static A64 a64_brk(uint32_t imm) { return 0xD4200000u | (imm & 0xFFFF) << 5; }
 static A64 a64_mrs_tpidr(int rt) { return 0xD53BD040u | rt; }   // MRS Xt, TPIDR_EL0
@@ -3150,25 +3148,46 @@ static void gen_cas(Node *node) {
   define_label(done);
 }
 
-// Inline assembly: only operand-free instructions are supported.
+// asm statements (asm_stmt.c): the inputs are evaluated into frame slots, then
+// loaded into the registers that the plan gives them.
 static void gen_asm(Node *node) {
-  char *s = node->asm_str ? node->asm_str : "";
-  while (*s == ' ' || *s == '\t' || *s == '\n')
-    s++;
-  char *e = s + strlen(s);
-  while (e > s && (e[-1] == ' ' || e[-1] == '\t' || e[-1] == '\n'))
-    e--;
-  if (s == e || *s == '#')
+  AsmStmt *s = node->asm_stmt;
+  int nin = 0;
+  AsmPlan plan = asm_direct_plan(s, node->asm_inputs);
+  int64_t *in = xcalloc(s->nops + 1, sizeof(int64_t)), *save = xcalloc(plan.nsave + 1, sizeof(int64_t));
+  for (Node *e = node->asm_inputs; e; e = e->next, nin++) {
+    int i = 0;
+    while (s->ops[i].input != nin)
+      i++;
+    if (plan.loc[i].kind == AO_IMM)
+      continue;
+    gen_expr(e);
+    in[nin] = alloc_frame(16, 16);
+    if (is_flonum(e->ty)) {
+      st_fp(e->ty->size, 0, FP, in[nin]);
+    } else {
+      st_gp(8, 0, FP, in[nin]);
+      if (e->ty->kind == TY_INT128)
+        st_gp(8, 1, FP, in[nin] + 8);
+    }
+  }
+  for (int i = 0; i < plan.nsave; i++)
+    save[i] = alloc_frame(16, 16);
+  AsmRefs refs = {0};
+  int id = asm_new_id();
+  asm_direct(OUT, TEXT, s, &plan, in, save, &refs, id);
+  asm_direct_after(OUT, TEXT, s, &plan, save);
+  if (!node->asm_labels)
     return;
-  char *t = xstrndup(s, e - s);
-  if (!strcmp(t, "nop")) E(A64_NOP);
-  else if (!strcmp(t, "yield") || !strcmp(t, "pause")) E(A64_YIELD);
-  else if (!strcmp(t, "isb")) E(A64_ISB);
-  else if (!strcmp(t, "dmb ish") || !strcmp(t, "mfence")) E(A64_DMB_ISH);
-  else if (!strcmp(t, "dmb ishld") || !strcmp(t, "lfence")) E(A64_DMB_ISHLD);
-  else if (!strcmp(t, "dmb ishst") || !strcmp(t, "sfence")) E(A64_DMB_ISHST);
-  else if (!strcmp(t, "clrex")) E(A64_CLREX);
-  else error_tok(node->tok, "inline assembly is not supported");
+  char *done = new_label_name("asm.done");
+  int k = 0;
+  b_label(done);
+  for (Node *g = node->asm_labels; g; g = g->next, k++) {
+    asm_bind_label(OUT, &refs, id, k, TEXT, TXT->len);
+    asm_direct_after(OUT, TEXT, s, &plan, save);
+    gen_stmt(g);
+  }
+  define_label(done);
 }
 
 //

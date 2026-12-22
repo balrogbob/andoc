@@ -10,7 +10,7 @@ LIB_OBJS := $(filter-out src/main.o,$(OBJS))
 andoc: $(OBJS)
 	$(CC) $(CFLAGS) -o $@ $^ $(LDFLAGS)
 
-$(OBJS): src/andoc.h src/ir.h
+$(OBJS): src/andoc.h src/ir.h src/asm.h src/asm_stmt.h
 src/link.o src/pe_write.o: src/link_priv.h
 src/parse.o: src/softfp128.h
 src/bitint.o: src/bitint_limbs.h
