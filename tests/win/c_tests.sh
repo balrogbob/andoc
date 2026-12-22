@@ -68,9 +68,10 @@ for t in "${names[@]}"; do
         libc) echo "[$t] skipped (needs Windows C library headers)"; skip=$((skip + 1)); continue ;;
         longdouble) echo "[$t] skipped (long double is double)"; skip=$((skip + 1)); continue ;;
     esac
+    case "$t" in c23_*) std=-std=gnu23 ;; *) std= ;; esac
     for opt in O0 O2; do
         b="$OUT/$t.$opt"
-        if ! "$ANDOC" --target=x86_64-windows-posix -"$opt" -c "$SRC/$t.c" -o "$b.o" > "$b.log" 2>&1 ||
+        if ! "$ANDOC" --target=x86_64-windows-posix $std -"$opt" -c "$SRC/$t.c" -o "$b.o" > "$b.log" 2>&1 ||
            ! python3 "$ROOT/tests/win/elf2coff.py" "$b.o" "$b.obj" >> "$b.log" 2>&1 ||
            ! "$CC" -o "$b.exe" "$b.obj" "$OUT/common.obj" "$OUT/abi_helper.obj" "${rt[@]}" >> "$b.log" 2>&1; then
             echo "[$t -$opt] BUILD FAILED:"; tail -5 "$b.log"; fail=$((fail + 1)); continue

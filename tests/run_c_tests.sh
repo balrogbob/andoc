@@ -117,16 +117,20 @@ run_one_arch() {
             continue
         fi
 
+        # Tests named c23_* are C23 programs.
+        local std="" hoststd=""
+        case "$t" in c23_*) std="-std=gnu23" hoststd="-std=gnu2x" ;; esac
+
         rm -f "$obj" "$exe" "$log"
         local ok=1
         if [ $self_check -eq 1 ]; then
-            $hostcc $cflags -c -o "$obj" "$src" > "$log" 2>&1 || ok=0
+            $hostcc $cflags $hoststd -c -o "$obj" "$src" > "$log" 2>&1 || ok=0
         else
             if [ ! -x "$ANDOC" ]; then
                 echo "error: andoc binary not found at $ANDOC (set ANDOC=...)" >&2
                 exit 2
             fi
-            "$ANDOC" --target="$tgt" -c -O0 -o "$obj" "$src" > "$log" 2>&1 || ok=0
+            "$ANDOC" --target="$tgt" $std -c -O0 -o "$obj" "$src" > "$log" 2>&1 || ok=0
         fi
         if [ $ok -eq 1 ]; then
             $hostcc -o "$exe" "$obj" "$outdir/common.o" "$outdir/abi_helper.o" $rt \
