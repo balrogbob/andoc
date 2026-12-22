@@ -1195,7 +1195,9 @@ static void intel_brackets(Asm *as, char **p, Operand *o) {
       if (*blanks(t) == '*') {
         char *u = blanks(t) + 1;
         if (parse_reg(as, &u, &r, &riz)) {
-          scale = parse_scale(as, &q);
+          scale = strtol(q, NULL, 10);
+          if (scale != 1 && scale != 2 && scale != 4 && scale != 8)
+            asm_error(as, "the scale must be 1, 2, 4 or 8");
           *p = u;
           q = NULL;
         }
@@ -2069,6 +2071,14 @@ static char *split_name(char *name, int *imm) {
   return NULL;
 }
 
+static bool is_string_insn(char *name, int len) {
+  static const char names[][5] = {"movs", "cmps", "stos", "lods", "scas", "ins", "outs"};
+  for (int i = 0; i < 7; i++)
+    if ((int)strlen(names[i]) == len && !strncmp(name, names[i], len))
+      return true;
+  return false;
+}
+
 // Finds the shortest encoding, the first one if several have its length.
 static bool assemble(Asm *as, char *name, Operand *ops, int nops, Prefixes *pre, bool *known) {
   int len = strlen(name);
@@ -2084,8 +2094,12 @@ static bool assemble(Asm *as, char *name, Operand *ops, int nops, Prefixes *pre,
         break;
       suffix = 'L';
     }
-    if (cut && intel)
-      break;
+    if (cut && intel) {   // only movsb es:[rdi], [rsi] and such
+      if (!nops || !is_string_insn(name, n))
+        break;
+      if (suffix == 'd')
+        suffix = 'l';
+    }
     for (int derived = name[0] == 'v'; derived >= 0; derived--) {
       char *s = name + derived;
       int m = n - derived;
