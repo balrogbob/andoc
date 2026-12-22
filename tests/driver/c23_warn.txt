@@ -13,3 +13,8 @@ struct S{int;};
 int x={{1}};
 void f(void){for(static int i=0;i<1;i++);}
 enum E;
+int a = '\q';
+int a = 'abcde';
+#warning careful
+#define X 1 @@ #define X 2
+#ifdef X extra @@ #endif

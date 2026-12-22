@@ -325,6 +325,8 @@ static void setup_include_paths(void) {
     if (target.os == OS_WINDOWS)
       strarray_push(&system_include_paths,
                     path_join(andoc_resource_dir, target.posix ? "include/posix" : "include/windows"));
+    if (target.os == OS_ANDROID)
+      strarray_push(&system_include_paths, path_join(andoc_resource_dir, "include/android"));
     sysroot_include_dirs(&system_include_paths);
   }
   for (int i = 0; i < opt_idirafter.len; i++)

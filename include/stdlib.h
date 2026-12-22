@@ -28,7 +28,11 @@ typedef struct { void *__state; } once_flag;
 #include <bits/pthreadtypes.h>
 #define ONCE_FLAG_INIT __ONCE_FLAG_INIT
 typedef __once_flag once_flag;
-#else    /* pthread_once_t of Bionic, and of the POSIX layer */
+#elif defined(__ANDOC_POSIX__)
+#include <bits/pthreadtypes.h>
+#define ONCE_FLAG_INIT {0}
+typedef pthread_once_t once_flag;
+#else    /* pthread_once_t of Bionic */
 #define ONCE_FLAG_INIT 0
 typedef int once_flag;
 #endif

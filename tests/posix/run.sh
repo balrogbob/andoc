@@ -61,8 +61,10 @@ for area in $areas; do
       case "$n" in *"${POSIX_TEST_FILTER:-}"*) ;; *) continue ;; esac
       args=""
       [ -f "$src/$n.args" ] && args=$(cat "$src/$n.args")
+      # Tests named c23_* are C23 programs.
+      case "$n" in c23_*) std=-std=c23 ;; *) std= ;; esac
       # shellcheck disable=SC2086
-      if ! "$ANDOC" --target=x86_64-windows-posix -$opt $POSIX_TEST_FLAGS -o "$out/$n.exe" "$t" \
+      if ! "$ANDOC" --target=x86_64-windows-posix -$opt $std $POSIX_TEST_FLAGS -o "$out/$n.exe" "$t" \
            $POSIX_TEST_EXTRA > "$out/$n.build.log" 2>&1; then
         echo "FAIL $area/$n ($opt): build"; sed 's/^/  /' "$out/$n.build.log" | head -20
         fail=1; continue

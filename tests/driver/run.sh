@@ -167,24 +167,26 @@ expect "-I DIR/ is listed without its trailing slash" sh -c \
 
 # c23_valid.txt must compile without an error, c23_invalid.txt (each line
 # breaks a constraint) must be rejected with one, and c23_warn.txt must compile
-# with a warning.
+# with a warning. " @@ " in a line starts a new line.
 c23_lines() {
   local file=$1 want=$2 bad=0 n=0 line err status
   while IFS= read -r line; do
     n=$((n + 1))
-    printf '%s\n' "$line" > c23line.c
+    printf '%s\n' "${line// @@ /$'\n'}" > c23line.c
     err=$("$ANDOC" -std=c23 -O2 -c c23line.c -o c23line.o 2>&1)
     status=$?
     case $want in
     valid) [ $status -eq 0 ] ;;
     invalid) [ $status -eq 1 ] && [[ $err == *": error: "* ]] ;;
     warn) [ $status -eq 0 ] && [[ $err == *": warning: "* ]] ;;
-    esac || { echo "  c23_$want.txt:$n: $line"; bad=1; }
+    esac || { echo "  $(basename "$file"):$n: $line"; bad=1; }
   done < "$file"
   return $bad
 }
 expect "valid C23 lines compile" c23_lines "$ROOT/tests/driver/c23_valid.txt" valid
 expect "invalid C23 lines are rejected" c23_lines "$ROOT/tests/driver/c23_invalid.txt" invalid
+expect "valid C23 tokens and directives compile" c23_lines "$ROOT/tests/driver/c23_lex_valid.txt" valid
+expect "invalid C23 tokens and directives are rejected" c23_lines "$ROOT/tests/driver/c23_lex_invalid.txt" invalid
 expect "questionable C23 lines are warned about" c23_lines "$ROOT/tests/driver/c23_warn.txt" warn
 
 # How severe a diagnostic is depends on the language version and the options.

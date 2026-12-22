@@ -2528,6 +2528,7 @@ static void define_windows_macros(void) {
     define_macro("_AMD64_", "1");
     define_macro("_M_X64", "100");
     define_macro("_M_AMD64", "100");
+    define_macro("__STDC_NO_THREADS__", "1");
   } else {
     define_macro("__ANDOC_POSIX__", "1");
     define_macro("__unix", "1");

@@ -3079,8 +3079,6 @@ static void string_init(Token **rest, Token *tok, Initializer *init) {
   Type *ty = init->ty;
   if (sty->base->size != ty->base->size)
     error_tok(tok, "array initialized from an incompatible string literal");
-  if (ty->array_len >= 0 && total - 1 > ty->array_len)
-    warn_tok(tok, "initializer string is too long for the array");
   if (ty->array_len < 0) {
     init->children = xcalloc(total ? total : 1, sizeof(Initializer *));
     init->nchildren = total;
