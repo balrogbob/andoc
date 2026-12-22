@@ -1195,7 +1195,9 @@ static void intel_brackets(Asm *as, char **p, Operand *o) {
       if (*blanks(t) == '*') {
         char *u = blanks(t) + 1;
         if (parse_reg(as, &u, &r, &riz)) {
-          scale = parse_scale(as, &q);
+          scale = atoi(q);
+          if (scale != 1 && scale != 2 && scale != 4 && scale != 8)
+            asm_error(as, "the scale must be 1, 2, 4 or 8");
           *p = u;
           q = NULL;
         }

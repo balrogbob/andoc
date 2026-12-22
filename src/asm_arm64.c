@@ -1947,6 +1947,12 @@ static bool system_insn(char *name) {
     st.op = 0xd503241f | i << 6;
     return true;
   }
+  if (!strcmp(name, "chkfeat")) {
+    if (st.nops != 1 || o->kind != K_REG || o->cls != 'x' || o->n != 16)
+      asm_error(st.as, "the operand of 'chkfeat' must be x16");
+    st.op = 0xd503251f;
+    return true;
+  }
   if (!strcmp(name, "dsb") && st.nops == 1 && o->kind == K_TEXT) {
     static const char nxs[][7] = {"oshnxs", "nshnxs", "ishnxs", "synxs"};
     for (int i = 0; i < 4; i++)

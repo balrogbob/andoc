@@ -396,6 +396,7 @@ ba4e9225 ccmn x17, x14, #5, ls
 7a414aa1 ccmp w21, #1, #1, mi
 fa57f00e ccmp x0, x23, #0xe, nv
 fa5d5aae ccmp x21, #0x1d, #0xe, pl
+d503251f chkfeat x16
 1a8aa55e cinc w30, w10, lt
 9a820441 cinc x1,x2,any
 9a822441 cinc x1,x2,cc
@@ -1339,6 +1340,11 @@ ce133569 eor3 v9.16b, v11.16b, v19.16b, v13.16b
 4ee5d7db fsub v27.2d, v30.2d, v5.2d
 0eb9d707 fsub v7.2s, v24.2s, v25.2s
 4eacd4a8 fsub v8.4s, v5.4s, v12.4s
+d52b773f gcspopm
+d52b7724 gcspopm x4
+d50b7703 gcspushm x3
+d50b7745 gcsss1 x5
+d52b7766 gcsss2 x6
 9add17e3 gmi x3, sp, x29
 d50322df hint #22
 d5032a5f hint #82

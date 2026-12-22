@@ -68,6 +68,7 @@ backends are in `src/andoc.h`. The optimizing backend has its own interface in
 | `elf_write.c` | `ObjFile` to ELF64 relocatable object |
 | `elf_read.c` | ELF relocatable/shared object and `ar` archive reading |
 | `link.c` | static linker: shared objects and PIE executables |
+| `asm_arm64.c`, `asm_arm64_insns.h`, `asm_arm64_sys.h` | the assembler's A64 instructions, see `docs/components/assembler_arm64.md` |
 | `main.c` | gcc-compatible driver |
 
 ## Code generation model

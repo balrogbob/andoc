@@ -55,6 +55,8 @@ Wine; on real Windows only a small BP smoke test has run so far. See `docs/POSIX
 - On Windows: `__declspec` (`dllimport`, `dllexport`, `align`, `thread`,
   `selectany`, ...), `__stdcall`/`__cdecl` and friends, `__int64`, UTF-16
   `wchar_t`, and `#pragma pack`/`comment`.
+- Assembly for arm64 in the syntax of GNU as: all of A64, floating point,
+  Advanced SIMD and cryptography, with the same bytes as GNU as. No SVE or SME.
 - SSE2 / NEON intrinsics headers (`emmintrin.h`, `arm_neon.h`, ...) cover the
   subset that common packages use.
 

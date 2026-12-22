@@ -1929,9 +1929,9 @@ static void do_pragma(Token *hash, Token *line, Token **cur) {
       error_tok(t, "#pragma STDC FENV_ROUND supports only FE_DYNAMIC and FE_TONEAREST");
     return;    // FP_CONTRACT: nothing is contracted
   }
-  if (equal(t, "message")) {
+  if (equal(t, "message")) {      // ("text") or "text"
     Token *after;
-    char *msg = string_list_arg(t->next, &after);
+    char *msg = t->next->kind == TK_STR ? destringize(t->next) : string_list_arg(t->next, &after);
     fprintf(stderr, "note: #pragma message: %s\n", msg);
     return;
   }

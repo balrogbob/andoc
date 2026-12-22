@@ -116,6 +116,14 @@ defined), `_end`, `_edata`, `__bss_start`, `__init_array_start/end`,
   is fine to keep generating it), `TLS_TPREL64` etc. Dynamic relocs in
   `.rela.dyn` (RELATIVE ones first, counted in `DT_RELACOUNT`), PLT relocs
   (`JUMP_SLOT`) in `.rela.plt`.
+* Relocations that only assembly files have (aarch64): `LD_PREL_LO19`,
+  `GOT_LD_PREL19`, `LD64_GOTPAGE_LO15`, the local-exec `ADD_TPREL_LO12`,
+  `MOVW_TPREL_*` and `LDST*_TPREL_LO12*`. `CONDBR19` and `TSTBR14` go through the
+  PLT for a preemptible target. `MOVW_UABS_*`/`MOVW_SABS_*` are an error, as
+  the output is always PIC. Not there: `MOVW_PREL_*`, `PREL16` and the
+  traditional `TLSGD`/`TLSLD` models of aarch64 (gcc and clang use TLSDESC).
+* The TLS segment starts at a multiple of the larger alignment of `.tdata` and
+  `.tbss`, because local-exec offsets are counted from its aligned start.
 * PLT: x86_64 standard lazy PLT (`.plt` with PLT0 pushing GOT[1] and
   jumping to GOT[2]; entries `jmp *GOT(%rip); push n; jmp PLT0`, `.got.plt`
   with GOT[0] = `_DYNAMIC`); aarch64 standard PLT0 + 16-byte entries

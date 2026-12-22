@@ -79,6 +79,7 @@ static bool print_search_dirs, print_libgcc;
 static char *print_file_name, *print_prog_name;
 
 static StringArray sources;         // C and assembly inputs, "-" = stdin
+static StringArray headers;         // those of the sources that are .h files: only for -E and the like
 static Lang *source_langs;
 static StringArray asm_defsyms;     // -Wa,--defsym
 static StringArray link_args;       // linker options and inputs in order; "\001N" = object of sources[N]
@@ -1204,8 +1205,13 @@ static void add_input(char *name) {
     strarray_push(&link_args, format("\001%d", sources.len - 1));
     return;
   }
-  if (endswith(name, ".h"))
-    drv_error("precompiled headers are not supported (%s)", name);
+  if (endswith(name, ".h")) {        // -E may still follow
+    strarray_push(&headers, name);
+    strarray_push(&sources, name);
+    source_langs = realloc(source_langs, sizeof(Lang) * sources.len);
+    source_langs[sources.len - 1] = LANG_C;
+    return;
+  }
   if (endswith(name, ".asm"))
     drv_error("the syntax of .asm files is not supported (%s)", name);
   if (endswith(name, ".cc") || endswith(name, ".cpp") || endswith(name, ".cxx") ||
@@ -1535,6 +1541,8 @@ static int cc_main(StringArray *raw) {
   }
 
   bool compile_only = opt_c || opt_E || opt_syntax || opt_dep_only;
+  if (headers.len && !opt_E && !opt_syntax && !opt_dep_only)
+    drv_error("precompiled headers are not supported (%s)", headers.data[0]);
   bool link = !compile_only;
 
   if (sources.len == 0 && (!link || link_args.len == 0))
