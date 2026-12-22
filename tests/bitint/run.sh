@@ -5,7 +5,8 @@
 #   tests/bitint/run.sh [ROUNDS [SEED [CASES [MAXWIDTH]]]]
 #
 # Default: 4 rounds of 250 cases, widths up to 700 bits; every fourth round
-# uses widths up to 3000. ARCHS selects the architectures, e.g. ARCHS=x86_64.
+# uses widths up to 3000. ARCHS selects the targets, e.g. ARCHS=x86_64; the two
+# Windows ones, x86_64-windows and x86_64-windows-posix, run under Wine.
 # SELF_CHECK=gcc-14 runs the programs through that compiler instead, to check
 # the generator.
 set -u
@@ -26,12 +27,16 @@ for ((r = 0; r < rounds; r++, seed++)); do
         case $arch in
             x86_64) cc=cc run= ;;
             aarch64) cc=aarch64-linux-gnu-gcc run="qemu-aarch64 -L /usr/aarch64-linux-gnu" ;;
+            x86_64-windows*) run=$ROOT/tests/win/wine.sh ;;
         esac
         for o in 0 2; do
             exe=$out/r$seed.$arch.$o
             if [ -n "${SELF_CHECK:-}" ]; then
                 [ $arch = x86_64 ] || continue
                 $SELF_CHECK -std=gnu23 -w -O$o "$src" -o "$exe" > "$exe.log" 2>&1
+            elif [[ $arch = *windows* ]]; then
+                "$ANDOC" --target=$arch -std=gnu23 -O$o "$src" -o "$exe.exe" > "$exe.log" 2>&1 &&
+                    mv "$exe.exe" "$exe"
             else
                 { "$ANDOC" --target=$arch-linux-gnu -std=gnu23 -O$o -c "$src" -o "$exe.o" &&
                   $cc "$exe.o" "$ROOT/lib/$arch/libandoc_rt.a" -o "$exe"; } > "$exe.log" 2>&1
