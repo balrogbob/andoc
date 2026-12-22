@@ -947,8 +947,15 @@ void asm_moves(ByteBuf *b, AsmMove *m, int n) {
   }
 }
 
-// x<reg> = v
-static void arm_const(ByteBuf *b, int reg, int64_t v) {
+// Register reg = v
+void asm_const(ByteBuf *b, int reg, int64_t v) {
+  if (!is_arm()) {
+    if (v >= 0 && v == (uint32_t)v)
+      asm_outf(b, "movl $%lld, %%%s\n", (long long)v, x86_reg(AC_INT, reg, 4));
+    else
+      asm_outf(b, v == (int32_t)v ? "movq $%lld, %%%s\n" : "movabsq $%lld, %%%s\n", (long long)v, x86_name64[reg]);
+    return;
+  }
   asm_outf(b, v < 0 ? "movn x%d, #%lld\n" : "movz x%d, #%lld\n", reg, (long long)((v < 0 ? ~v : v) & 0xFFFF));
   for (int sh = 16; sh < 64; sh += 16)
     if ((v >> sh & 0xFFFF) != (v < 0 ? 0xFFFF : 0))
@@ -961,7 +968,7 @@ static char *arm_addr(ByteBuf *b, int size, int base, int64_t disp, int tmp) {
   char *bn = base == 31 ? "sp" : format("x%d", base);
   if ((disp >= -256 && disp < 256) || (disp >= 0 && disp % size == 0 && disp / size < 4096))
     return format("[%s, #%lld]", bn, (long long)disp);
-  arm_const(b, tmp, disp);
+  asm_const(b, tmp, disp);
   return format("[%s, x%d]", bn, tmp);
 }
 
@@ -1015,6 +1022,10 @@ void asm_flag(ByteBuf *b, AsmOperand *op, int reg) {
     asm_outf(b, "cset w%d, %s\n", reg, op->flag);
   else
     asm_outf(b, "set%s %%%s\n", op->flag, x86_reg(AC_INT, reg, 1));
+}
+
+void asm_extend8(ByteBuf *b, int reg) {
+  asm_outf(b, "movzbl %%%s, %%%s\n", x86_reg(AC_INT, reg, 1), x86_reg(AC_INT, reg, 4));
 }
 
 void asm_emit_buf(ObjFile *o, ObjSection *sec, ByteBuf *b, Token *tok) {
@@ -1298,8 +1309,8 @@ void asm_direct_after(ObjFile *o, ObjSection *sec, AsmStmt *s, AsmPlan *p, int64
     if (!op->is_out || !op->var || q->reg < 0 || q->cls == AC_X87)
       continue;
     int reg = q->reg;
-    if (op->kind == AO_FLAG)
-      asm_outf(&b, is_arm() ? "" : "movzbl %%%s, %%%s\n", x86_reg(AC_INT, reg, 1), x86_reg(AC_INT, reg, 4));
+    if (op->kind == AO_FLAG && !is_arm())
+      asm_extend8(&b, reg);
     asm_store(&b, q->cls, reg, op->pair ? 8 : op->size, fp, op->var->offset);
     if (op->pair)
       asm_store(&b, q->cls, is_arm() ? reg + 1 : RDX, 8, fp, op->var->offset + 8);

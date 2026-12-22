@@ -107,7 +107,9 @@ void asm_outf(ByteBuf *b, char *fmt, ...);
 void asm_moves(ByteBuf *b, AsmMove *m, int n);        // as one parallel move
 void asm_load(ByteBuf *b, int cls, int reg, int size, int base, int64_t disp);
 void asm_store(ByteBuf *b, int cls, int reg, int size, int base, int64_t disp);
-void asm_flag(ByteBuf *b, AsmOperand *op, int reg);   // reg = the condition
+void asm_const(ByteBuf *b, int reg, int64_t v);       // integer register = v
+void asm_flag(ByteBuf *b, AsmOperand *op, int reg);   // reg = the condition: on
+void asm_extend8(ByteBuf *b, int reg);                // x86 only its low byte, until this
 void asm_emit_buf(ObjFile *o, ObjSection *sec, ByteBuf *b, Token *tok);  // assembles and empties b
 
 // References to goto labels in assembled statements.

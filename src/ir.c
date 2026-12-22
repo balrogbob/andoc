@@ -89,7 +89,7 @@ int ir_inst_uses(IrInst *in, int **out, int max) {
     USE(&in->addr.vreg);
   if (ir_op_has_addr(in->op) && in->addr.has_index)
     USE(&in->addr.index);
-  if (in->op == IR_CALL || in->op == IR_CXMUL)
+  if (in->op == IR_CALL || in->op == IR_CXMUL || in->op == IR_ASM)
     for (int i = 0; i < in->nargs; i++)
       if (in->args[i].kind == IRO_VREG)
         USE(&in->args[i].vreg);
@@ -265,7 +265,7 @@ static const char *op_names[IR_NUM_OPS] = {
   [IR_CLZ] = "clz", [IR_CTZ] = "ctz", [IR_POPCNT] = "popcnt", [IR_BSWAP] = "bswap",
   [IR_VLOAD] = "vload", [IR_VSTORE] = "vstore", [IR_VSPLAT] = "vsplat", [IR_VBIN] = "vbin",
   [IR_VEXTRACT] = "vextract",
-  [IR_RES2] = "res2", [IR_CXMUL] = "cxmul", [IR_FPAIR] = "fpair", [IR_FPART] = "fpart",
+  [IR_RES2] = "res2", [IR_ASM] = "asm", [IR_ASMOUT] = "asmout", [IR_CXMUL] = "cxmul", [IR_FPAIR] = "fpair", [IR_FPART] = "fpart",
 };
 
 static const char *cond_names[] = {
@@ -377,6 +377,18 @@ static void print_inst(IrFunc *f, IrInst *in, FILE *out) {
     break;
   case IR_FPART:
     fprintf(out, " part %d", (int)in->imm);
+    break;
+  case IR_ASM:
+    fprintf(out, " (");
+    for (int i = 0; i < in->nargs; i++) {
+      if (i)
+        fprintf(out, ", ");
+      print_operand(f, &in->args[i], out);
+    }
+    fprintf(out, ")");
+    break;
+  case IR_ASMOUT:
+    fprintf(out, " #%d", (int)in->imm);
     break;
   case IR_CXMUL:
     fprintf(out, " part %d", (int)in->imm);
@@ -702,6 +714,15 @@ void ir_verify(IrFunc *f, const char *when) {
         if (k == 0 || b->insts[k - 1].op != IR_CALL || b->insts[k - 1].type != in->type ||
             !b->insts[k - 1].has_dst || !in->has_dst || !irt_is_fp(in->type))
           vfail(b, k, "second result without a call that returns it");
+        break;
+      case IR_ASM:
+        for (int j = 0; j < in->nargs; j++)
+          if (in->args[j].kind != IRO_NONE)
+            check_operand(b, k, &in->args[j], in->args[j].type, true);
+        break;
+      case IR_ASMOUT:
+        if (k == 0 || (b->insts[k - 1].op != IR_ASM && b->insts[k - 1].op != IR_ASMOUT) || !in->has_dst)
+          vfail(b, k, "result without its asm statement");
         break;
       case IR_CXMUL:
         if (!in->callee || in->nargs != 4 || !in->has_dst || !irt_is_fp(in->type))

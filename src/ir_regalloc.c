@@ -65,6 +65,7 @@
 // ranges are O(total live-in and live-out bits); occupancy checks are
 // O(ranges * log(occupied ranges)) per register tried.
 
+#include "asm_stmt.h"
 #include "ir.h"
 
 typedef struct {
@@ -97,6 +98,9 @@ typedef struct {
   int nown;
   int64_t own_num;
   bool own_crosses;
+  uint32_t avoid;      // registers that an asm statement in its ranges changes
+  uint32_t own_avoid;
+  int want;            // the register that an asm statement needs it in, or -1
 } Iv;
 
 // One occupied range of a register (or spill slot): the vreg that holds it.
@@ -186,6 +190,8 @@ static bool is_callee_saved(const IrTarget *t, int reg, bool fp) {
 // register; a V128 never gets one (its upper 64 bits are not preserved).
 static bool may_hold(const IrTarget *t, int reg, const Iv *c) {
   bool cs = is_callee_saved(t, reg, c->fp);
+  if (c->avoid >> reg & 1)
+    return false;
   if (cs && c->vec)
     return false;
   return c->crosses ? cs : true;
@@ -1461,9 +1467,96 @@ static void sink_rotations(IrFunc *f) {
   free(R.lv);
 }
 
+// --- asm statements (ir_asm.c) ---------------------------------------------
+//
+// The results (IR_ASMOUT) are all defined at the position after the statement
+// itself. A result that is written before the inputs are read (early clobber)
+// is defined at the statement's own position, so that it does not share a
+// register with an input that ends there. (Not where a value that is live into
+// the block also starts there.)
+typedef struct {
+  IrInst *in;
+  int nout;
+  int64_t pos;
+  bool first;      // of its block
+} AsmAt;
+
+static int64_t asm_def_pos(IrBlock *b, int k, int64_t pos) {
+  int j = k;
+  while (b->insts[j].op == IR_ASMOUT)
+    j--;
+  pos -= 2 * (int64_t)(k - j);
+  AsmStmt *s = b->insts[j].as->s;
+  int64_t op = b->insts[k].imm;
+  bool early = j > 0 && op < s->nops && s->ops[op].early && ir_asm_tied(&b->insts[j], (int)op) < 0;
+  return pos + !early;
+}
+
+static AsmAt *find_asms(IrFunc *f, const int *first, int *n) {
+  AsmAt *a = NULL;
+  *n = 0;
+  for (int b = 0; b < f->nblocks; b++)
+    for (int k = 0; k < f->blocks[b]->ninsts; k++)
+      if (f->blocks[b]->insts[k].op == IR_ASM) {
+        a = realloc(a, sizeof(AsmAt) * (*n + 1));
+        a[(*n)++] = (AsmAt){&f->blocks[b]->insts[k], ir_asm_outs(f->blocks[b], k), 2 * (int64_t)(first[b] + k), k == 0};
+      }
+  return a;
+}
+
+static bool lives_across(const Iv *x, const AsmAt *a) {
+  for (int i = 0; i < x->nr && x->r[i].s <= a->pos; i++)
+    if (x->r[i].e > a->pos + 1 && (x->r[i].s < a->pos || a->first))
+      return true;
+  return false;
+}
+
+// Before the scan: what the statements ask of the vregs' registers.
+static void asm_wishes(IrFunc *f, Iv *iv, int nv, const AsmAt *a, int na) {
+  for (int i = 0; i < na; i++) {
+    uint32_t avoid[2];
+    ir_asm_avoid(a[i].in, avoid);
+    for (int v = 0; v < nv; v++)
+      if (iv[v].ref && avoid[iv[v].fp] && lives_across(&iv[v], &a[i]))
+        iv[v].avoid |= avoid[iv[v].fp];
+    for (int j = 0; j < a[i].in->nargs; j++) {
+      int w = a[i].in->args[j].kind == IRO_VREG ? ir_asm_wants(a[i].in, j, -1) : -1;
+      if (w >= 0)
+        iv[a[i].in->args[j].vreg].want = w;
+    }
+    for (int j = 1; j <= a[i].nout; j++) {
+      IrInst *o = &a[i].in[j];
+      int w = ir_asm_wants(a[i].in, -1, (int)o->imm), tied = ir_asm_tied(a[i].in, (int)o->imm);
+      if (w >= 0)
+        iv[o->dst].want = w;
+      if (tied >= 0 && a[i].in->args[tied].kind == IRO_VREG &&
+          irt_is_fp(f->vregs[a[i].in->args[tied].vreg].type) == iv[o->dst].fp)
+        set_hint(iv, o->dst, a[i].in->args[tied].vreg);
+    }
+  }
+}
+
+// After it: the registers of the operands. A vreg that was merged with
+// another one has its place, but no ranges in use.
+static void asm_registers(IrFunc *f, const IrTarget *t, const Iv *iv, const AsmAt *a, int na) {
+  int nv = f->nvregs;
+  uint32_t owned[2] = {0};
+  for (int v = 0; v < nv; v++)
+    if (f->vregs[v].loc.kind == IRL_REG && is_callee_saved(t, f->vregs[v].loc.reg, irt_is_fp(f->vregs[v].type)))
+      owned[irt_is_fp(f->vregs[v].type)] |= (uint32_t)1 << f->vregs[v].loc.reg;
+  for (int i = 0; i < na; i++) {
+    uint32_t busy[2] = {0};
+    for (int v = 0; v < nv; v++)
+      if (iv[v].nr && f->vregs[v].loc.kind == IRL_REG && lives_across(&iv[v], &a[i]))
+        busy[irt_is_fp(f->vregs[v].type)] |= (uint32_t)1 << f->vregs[v].loc.reg;
+    ir_asm_assign(f, a[i].in, a[i].nout, busy, owned);
+  }
+}
+
 void ir_regalloc(IrFunc *f, const IrTarget *t) {
   ir_compute_cfg(f);
   build_webs(f);
+  ir_asm_prep(f);
   {
     bool *rm0 = compute_remat(f, t);
     split_loops(f, rm0);
@@ -1542,6 +1635,7 @@ void ir_regalloc(IrFunc *f, const IrTarget *t) {
     iv[v].alias_of = -1;
     iv[v].alias_head = iv[v].alias_next = -1;
     iv[v].slot = -1;
+    iv[v].want = -1;
   }
   // Call positions, in increasing order (layout order is position order).
   int64_t *calls = NULL;
@@ -1577,16 +1671,17 @@ void ir_regalloc(IrFunc *f, const IrTarget *t) {
       int64_t pos = 2 * (int64_t)(first[b] + k);
       int dv = ir_inst_def(in);
       if (dv >= 0) {
+        int64_t dpos = in->op == IR_ASMOUT ? asm_def_pos(bl, k, pos) : pos + 1;
         Iv *x = &iv[dv];
         x->ref = true;
         x->num += pw;
         if (pw > x->peak)
           x->peak = pw;
         if (open_end[dv] >= 0) {
-          add_range(x, pos + 1, open_end[dv]);
+          add_range(x, dpos, open_end[dv]);
           open_end[dv] = -1;
         } else {
-          add_range(x, pos + 1, pos + 1);  // dead definition
+          add_range(x, dpos, pos + 1);  // dead definition
         }
       }
       // An aggregate-returning call writes its result through operand b
@@ -1646,6 +1741,11 @@ void ir_regalloc(IrFunc *f, const IrTarget *t) {
   }
   free(calls);
 
+  int nasm;
+  AsmAt *asms = find_asms(f, first, &nasm);
+  if (nasm)
+    asm_wishes(f, iv, nv, asms, nasm);
+
   {
     bool *rm = compute_remat(f, t);
     if (rm) {
@@ -1681,6 +1781,8 @@ void ir_regalloc(IrFunc *f, const IrTarget *t) {
         if (dv >= 0) {
           ndef[dv]++;
           defpos[dv] = 2 * (int64_t)(first[b] + k) + 1;
+          if (in->op == IR_ASMOUT)
+            defpos[dv] = asm_def_pos(f->blocks[b], k, defpos[dv] - 1);
         }
         if (in->op == IR_CALL && in->aggr && in->b.kind == IRO_VREG)
           tied[in->b.vreg] = true;
@@ -1796,12 +1898,16 @@ void ir_regalloc(IrFunc *f, const IrTarget *t) {
             x->nown = x->nr;
             x->own_num = x->num;
             x->own_crosses = x->crosses;
+            x->own_avoid = x->avoid;
           }
           for (int q = 0; q < y->nr; q++)
             add_range(x, y->r[q].s, y->r[q].e);
           finish_ranges(x);
           x->num += y->num;
           x->crosses |= y->crosses;
+          x->avoid |= y->avoid;
+          if (x->want < 0)
+            x->want = y->want;
           if (y->peak > x->peak)
             x->peak = y->peak;
           if (x->hint < 0)
@@ -1863,8 +1969,10 @@ void ir_regalloc(IrFunc *f, const IrTarget *t) {
         continue;
       }
     }
+    if (c->want >= 0 && may_hold(t, c->want, c) && (p = pool_index(pl, np, c->want)) >= 0 && !occ_free(&o[p], c))
+      p = -1;
     // The register of the hinted vreg, when it is allowed and free for c.
-    if (c->hint >= 0) {
+    if (p < 0 && c->hint >= 0) {
       const Iv *h = &iv[c->hint];
       if (h->ref && h->fp == c->fp && h->reg >= 0 && may_hold(t, h->reg, c) &&
           (c->crosses || !is_callee_saved(t, h->reg, c->fp))) {
@@ -1967,6 +2075,7 @@ void ir_regalloc(IrFunc *f, const IrTarget *t) {
         y->own = NULL;
         y->num = y->own_num;
         y->crosses = y->own_crosses;
+        y->avoid = y->own_avoid;
         finish_ranges(y);
       }
       if (coal[v] != v)
@@ -2063,6 +2172,9 @@ void ir_regalloc(IrFunc *f, const IrTarget *t) {
         h = coal[h];
       f->vregs[v].loc = f->vregs[h].loc;
     }
+  if (nasm)
+    asm_registers(f, t, iv, asms, nasm);
+  free(asms);
   free(coal);
   {
     const char *dn = getenv("ANDOC_RA_DUMP");
