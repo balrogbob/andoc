@@ -866,30 +866,44 @@ Token *tokenize_string_literal(Token *tok, Type *basety) {
 
 static char *keyword_names[] = {
   "return", "if", "else", "for", "while", "int", "sizeof", "char", "struct",
-  "union", "short", "long", "void", "typedef", "_Bool", "bool", "enum",
+  "union", "short", "long", "void", "typedef", "_Bool", "enum",
   "static", "goto", "break", "continue", "switch", "case", "default", "extern",
-  "_Alignof", "_Alignas", "alignof", "alignas", "do", "signed", "unsigned",
+  "_Alignof", "_Alignas", "do", "signed", "unsigned",
   "const", "volatile", "auto", "register", "restrict", "__restrict",
-  "__restrict__", "_Noreturn", "noreturn", "float", "double", "typeof",
-  "__typeof", "__typeof__", "typeof_unqual", "asm", "__asm", "__asm__",
-  "_Thread_local", "thread_local", "__thread", "_Atomic", "__attribute__",
-  "__attribute", "_Static_assert", "static_assert", "inline", "__inline",
+  "__restrict__", "_Noreturn", "float", "double", "typeof",
+  "__typeof", "__typeof__", "__typeof_unqual", "__typeof_unqual__", "asm", "__asm", "__asm__",
+  "_Thread_local", "__thread", "_Atomic", "__attribute__",
+  "__attribute", "_Static_assert", "inline", "__inline",
   "__inline__", "__signed", "__signed__", "__const", "__const__",
   "__volatile", "__volatile__", "__extension__", "_Generic", "__alignof",
   "__alignof__", "__label__", "__int128", "_Complex", "__complex__",
   "__builtin_va_list", "__builtin_offsetof", "__builtin_types_compatible_p",
   "__builtin_choose_expr", "_Nonnull", "_Nullable", "_Null_unspecified",
-  "__nonnull", "__nullable", "__null_unspecified", "nullptr", "true", "false",
+  "__nonnull", "__nullable", "__null_unspecified", "__auto_type",
   NULL,
+};
+
+// Keywords of C23 only; ordinary identifiers before.
+static char *c23_keyword_names[] = {
+  "alignas", "alignof", "bool", "constexpr", "false", "nullptr", "static_assert",
+  "thread_local", "true", "typeof_unqual", NULL,
 };
 
 static HashMap keyword_map;
 
 static void init_keywords(void) {
-  if (keyword_map.buckets)
+  static int version;
+  if (version == opt_c_version)
     return;
+  version = opt_c_version;
   for (int i = 0; keyword_names[i]; i++)
     hashmap_put(&keyword_map, keyword_names[i], (void *)1);
+  for (int i = 0; c23_keyword_names[i]; i++) {
+    if (version >= 202311)
+      hashmap_put(&keyword_map, c23_keyword_names[i], (void *)1);
+    else
+      hashmap_delete(&keyword_map, c23_keyword_names[i]);
+  }
 }
 
 // Spelling of a punctuator with a digraph mapped to its canonical form.

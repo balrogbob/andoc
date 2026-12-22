@@ -1339,6 +1339,9 @@ static void cc_parse(StringArray *args) {
       else if (!strcmp(l, "g")) opt_level = 1;
       else if (isdigit((unsigned char)*l)) opt_level = MIN(atoi(l), 3);
     }
+    else if ((startswith(a, "-W") && !startswith(a, "-Wa,")) || startswith(a, "-pedantic") ||
+             !strcmp(a, "-fpermissive"))
+      diag_option(a);
     else if (!strcmp(a, "-m32")) drv_error("-m32 is not supported: andoc only builds 64-bit code");
     else if (startswith(a, "-O") || startswith(a, "-g") || startswith(a, "-W") ||
              startswith(a, "-f") || startswith(a, "-m") || startswith(a, "-pedantic") ||
@@ -1446,6 +1449,7 @@ static int cc_main(StringArray *raw) {
   }
 
   setup_include_paths();
+  system_header_dirs = system_include_paths;
   if (opt_verbose)
     print_verbose();
 
