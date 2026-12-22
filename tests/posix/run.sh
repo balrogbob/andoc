@@ -16,7 +16,8 @@
 # Environment: ANDOC, HOSTCC (default cc), OUT_BASE (default tests/out/posix),
 # POSIX_TEST_FLAGS (extra andoc options), POSIX_TEST_EXTRA (extra sources
 # linked into every test and helper), POSIX_TEST_FILTER (only tests whose
-# name contains it).
+# name contains it), POSIX_TEST_TIMEOUT (seconds per test, default 180; a test
+# that hangs exits 124).
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 ANDOC=${ANDOC:-$ROOT/andoc}
 HOSTCC=${HOSTCC:-cc}
@@ -70,7 +71,7 @@ for area in $areas; do
         fail=1; continue
       fi
       # shellcheck disable=SC2086
-      (cd "$out" && "$WINE" "./$n.exe" $args > "$n.out" 2> "$n.err" < /dev/null)
+      (cd "$out" && timeout -k 5 "${POSIX_TEST_TIMEOUT:-180}" "$WINE" "./$n.exe" $args > "$n.out" 2> "$n.err" < /dev/null)
       rc=$?
       if [ $rc -ne 0 ] || [ ! -s "$out/$n.out" ] || grep -q '^FAIL' "$out/$n.out"; then
         echo "FAIL $area/$n ($opt): exit $rc"
