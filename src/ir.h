@@ -7,6 +7,8 @@
 //                      then compiled by the original backend (codegen_*.c).
 //   ir_opt.c           IrFunc -> IrFunc (folding, propagation, dead code,
 //                      CFG cleanup, compare/branch fusion).
+//   ir_complex.c       IrFunc -> IrFunc, only with complex arguments or
+//                      results: their parts as the ABI passes them.
 //   ir_regalloc.c      liveness and linear-scan register allocation: every
 //                      virtual register gets a physical register or a spill
 //                      slot (IrVreg.loc).
@@ -134,7 +136,30 @@ typedef enum {
   //   memory: rdi on x86_64, x8 on aarch64). The region does not overlap any
   //   argument's memory.
   // A call reads and writes memory, so passes already keep these in order.
+  //
+  // Complex numbers (float and double parts) are two values, not an aggregate:
+  // - an argument is two operands that follow each other, the real part first,
+  //   both with IrOperand.cx set. nargs and nfixed count both;
+  // - a result is in dst (the real part) and in the dst of an IR_RES2 that
+  //   follows the call.
+  // ir_lower_complex_abi turns them into what the ABI passes before register
+  // allocation. After it no operand has cx, and an IR_RES2 means that the
+  // call returns two values, in the first two floating result registers.
   IR_CALL,
+
+  // dst (F32/F64) = the imaginary part of the complex result of the IR_CALL
+  // just before this instruction.
+  IR_RES2,
+
+  // Part Inst.imm (0 real, 1 imaginary) of the complex product of args[0..4)
+  // = a, b, c, d of Inst.type, as the runtime function Inst.callee (__mulsc3,
+  // __muldc3) returns it. This is for the unlikely path of a multiplication:
+  // no effect but dst, and no register is clobbered.
+  IR_CXMUL,
+
+  // A float _Complex packed in one F64 register, the real part in the low half.
+  IR_FPAIR,          // dst (F64) = the pair of a and b (F32); x86_64 only
+  IR_FPART,          // dst (F32) = part Inst.imm of a (F64)
 
   // The incoming argument number Inst.imm of the function, counting every
   // C parameter in order (scalars and aggregates; never the hidden result
@@ -144,6 +169,7 @@ typedef enum {
   // - Aggregate (Inst.aggr != NULL): no dst; the emitter stores the incoming
   //   value into Inst.addr (always an IRA_SLOT address of a slot at least
   //   aggr->size bytes, aligned for it). This is a store to that slot.
+  // - A complex parameter is two scalar ones (IrFunc.param_cx).
   IR_PARAM,
 
   // Vectors (128-bit, see IRT_V128). Inst.lane is the lane type (I32, I64,
@@ -180,7 +206,8 @@ typedef enum {
                      // aggregate to return (a read of that memory); the
                      // emitter loads it into the result registers or copies
                      // it to the hidden result pointer (and returns that
-                     // pointer in rax on x86_64).
+                     // pointer in rax on x86_64). A complex result has its
+                     // imaginary part in b (IrFunc.ret_cx).
   IR_UNREACHABLE,    // __builtin_unreachable(); also after noreturn calls
   IR_TRAP,           // __builtin_trap(): executes a trap instruction (ud2 / brk).
                      // Unlike IR_UNREACHABLE it is reached at run time, so
@@ -207,6 +234,7 @@ typedef struct {
   IrType type;       // the operand's type (for call arguments)
   Type *aggr;        // call arguments only: non-NULL = aggregate passed by
                      // value, the vreg holds its address (see IR_CALL)
+  bool cx;           // call arguments only: a part of a complex argument
 } IrOperand;
 
 // Address: base + index * scale + offset, where the index part is present
@@ -333,6 +361,9 @@ typedef struct {
                         // IRT_I64 for an aggregate parameter
   Type **param_aggr;    // nparams entries (or NULL when the function has no
                         // aggregate parameter): the aggregate's type, else NULL
+  bool *param_cx;       // nparams entries (or NULL): the parameter is a part
+                        // of a complex one; the two parts follow each other
+  bool ret_cx;          // returns two values of type ret_type: IR_RET's a and b
   bool called_once;     // static, address never taken, and exactly one call
                         // site in the module's built IR (set by the module
                         // driver): ir_inline_once inlines it whatever its size
@@ -378,6 +409,12 @@ void ir_print(IrFunc *f, FILE *out);
 // construct the IR does not support; the caller then uses the old backend.
 // Sets *why to a short reason when it returns NULL (for -fdump-ir).
 IrFunc *ir_build(Obj *fn, const char **why);
+
+// ir_complex.c. ir_complex_seen notes that the module has a complex argument
+// or result with parts of type t (F32 or F64); ty is its type, a structure
+// for the ABI. ir_lower_complex_abi runs after ir_optimize.
+void ir_complex_seen(IrType t, Type *ty);
+void ir_lower_complex_abi(IrFunc *f);
 
 // ir_opt.c. level is the -O level (1, 2, 3, or 's'==2).
 void ir_optimize(IrFunc *f, int level);

@@ -179,7 +179,7 @@ rejects "_BitInt without a width" "expected" '_BitInt x;'
 rejects "long _BitInt" "invalid type" 'long _BitInt(9) x;'
 rejects "_BitInt int" "invalid type" '_BitInt(9) int x;'
 rejects "signed unsigned _BitInt" "invalid type" 'signed _BitInt(9) unsigned x;'
-rejects "_Complex _BitInt" "cannot be applied" '_Complex _BitInt(9) x;'
+rejects "_Complex _BitInt" "_Complex cannot be applied" '_Complex _BitInt(9) x;'
 rejects "a bit-field wider than its _BitInt" "width" 'struct s { _BitInt(9) f : 10; };'
 rejects "an enumeration over _BitInt" "underlying type" 'enum e : _BitInt(9) { A };'
 rejects "conflicting _BitInt widths" "conflicting\|different" 'extern _BitInt(9) x; extern _BitInt(10) x;'
@@ -206,6 +206,60 @@ echo 'int f(a, b) _BitInt(7) a; _BitInt(99) b; { return a + b; }' > bkr.c
 expect "K&R parameters of _BitInt type" "$ANDOC" -std=gnu11 -c bkr.c -o bkr.o
 expect "_BitInt in every language mode" sh -c \
   "echo 'unsigned _BitInt(77) x = 3uwb;' > modes.c && for s in c99 gnu11 c17 gnu23; do '$ANDOC' -std=\$s -fsyntax-only modes.c || exit 1; done"
+
+# --- Complex numbers ---------------------------------------------------------
+
+complex_rejects() {
+  rejects "complex: $1" "$2" "double _Complex z, w; int *p; int n; struct s { int a; } s; void f(void) { $1; }"
+}
+complex_rejects 'z < w' "invalid operands to a comparison"
+complex_rejects 'n >= z' "invalid operands to a comparison"
+complex_rejects 'z % 2' "complex operand"
+complex_rejects 'n &= z' "complex operand"
+complex_rejects 'z << 1' "invalid operands to shift"
+complex_rejects 'switch (z) {}' "not an integer"
+complex_rejects 'p + z' "invalid operands"
+complex_rejects 'p[z]' "invalid operands"
+complex_rejects 'p = z' "incompatible types"
+complex_rejects '(int *)z' "invalid cast"
+complex_rejects 'z = s' "incompatible types"
+complex_rejects '_Complex struct s c' "_Complex cannot be applied"
+complex_rejects '_Complex _Bool c' "_Complex cannot be applied"
+complex_rejects '_Complex _Complex double c' "duplicate"
+complex_rejects '_Complex unsigned double c' "invalid type"
+complex_rejects '_Atomic double _Complex c' "not supported"
+complex_rejects '__real__ s' "operand of __real__"
+complex_rejects '__real__ (z + 1) = 1' "not an lvalue"
+complex_rejects '__imag__ n = 1' "not an lvalue"
+complex_rejects '1.0ii' "suffix"
+complex_rejects '1i / 2i' "division of complex integers"
+complex_rejects '__builtin_isnan(z)' "real argument"
+complex_rejects 'enum { E = 1.0i }' "integer constant"
+complex_rejects 'constexpr double _Complex c = 0.1L' "representable"
+
+expect "__STDC_NO_COMPLEX__ is not defined" sh -c \
+  "! '$ANDOC' -dM -E macro.c | grep -q '__STDC_NO_COMPLEX__\|__STDC_IEC_559_COMPLEX__\|__STDC_IEC_60559_COMPLEX__'"
+expect "_Complex in every language mode" sh -c \
+  "echo 'double _Complex f(double _Complex x) { return x * 2.0i; }' > modes.c && for s in c99 gnu11 c17 gnu23; do '$ANDOC' -std=\$s -fsyntax-only modes.c || exit 1; done"
+echo 'double _Complex f(double _Complex a, double _Complex b) { return a OP b; }' > cx.c
+# cx_calls OP OPTIONS NAME...: exactly these runtime functions are called
+cx_calls() {
+  op=$1 opts=$2; shift 2
+  expect "a $op b with '$opts' calls: $*" sh -c \
+    "'$ANDOC' '-DOP=$op' $opts -c cx.c -o cx.o && test \"\$(nm -u cx.o | sed 's/.* //' | tr '\n' ' ')\" = '${*:+$* }'"
+}
+for o in -O0 -O2; do
+  cx_calls '*' "$o" __muldc3
+  cx_calls '/' "$o" __divdc3
+  for l in -ffast-math -Ofast -fcx-limited-range; do
+    cx_calls '*' "$o $l"
+    cx_calls '/' "$o $l"
+  done
+  cx_calls '*' "$o -fcx-fortran-rules"
+  cx_calls '/' "$o -fcx-fortran-rules" __divdc3
+  cx_calls '*' "$o -ffast-math -fno-fast-math" __muldc3
+  cx_calls '*' "$o -fcx-limited-range -fno-cx-limited-range" __muldc3
+done
 
 # --- C23 programs of one line -----------------------------------------------
 

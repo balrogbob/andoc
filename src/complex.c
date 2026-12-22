@@ -284,7 +284,7 @@ static Parts multiply(Node *n, Node **pre) {
   then(pre, assign(r.im, im));
   Node *call = mk(ND_COND, ty_void, n->tok, NULL, NULL);
   call->cond = mk(ND_LOGAND, ty_int, n->tok, compare(ND_NE, r.re, r.re), compare(ND_NE, r.im, r.im));
-  call->cond->expect = 1;
+  call->cond->expect = call->cond->lhs->expect = 1;
   call->then = cast(assign(t, runtime_call(runtime_name("mul", base), a, b, n->ty)), ty_void);
   call->els = mk(ND_NULL_EXPR, ty_void, n->tok, NULL, NULL);
   then(pre, call);
