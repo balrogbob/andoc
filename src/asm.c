@@ -567,6 +567,7 @@ static bool combine(AsmExpr a, AsmExpr b, bool minus, AsmExpr *out) {
 
 bool asm_add(AsmExpr *a, AsmExpr b, bool minus) { return combine(*a, b, minus, a); }
 char *asm_sym_name(AsmSym *sym) { return sym->name; }
+uint64_t asm_address(AsmSym *label) { return label->frag->addr + label->off; }
 
 static bool is_plain(AsmExpr *e) { return !e->sym && !e->sub && !e->modifier; }
 
