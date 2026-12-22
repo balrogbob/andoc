@@ -15,6 +15,7 @@
  *   bx_font.c    core fonts from the installed Windows fonts, XLFD names
  *   bx_window.c  the window tree, configuration, mapping, exposures, event
  *                selection and propagation, grabs, focus
+ *   bx_clip.c    the clipboard bridge, XDND from Windows; bx_image.c: PNG
  *   bx_wm.c      the window manager: styles, states, hints, client messages
  *   bx_draw.c    GCs, pixmaps, clipping and all drawing, images
  *   bx_host.c    the Win32 side: top-level windows, painting, input,
@@ -629,6 +630,7 @@ typedef struct bx_host {
   int min_w, min_h, max_w, max_h;   /* WM_NORMAL_HINTS, 0 = none */
   int user_pos;          /* USPosition/PPosition given */
   bx_wm wm;
+  int drops;             /* an OLE drop target */
   HBITMAP pdib;          /* ARGB windows: the pixels presented (see __bx_host_present) */
   HDC pdc;
   uint32_t *ppx;
@@ -666,10 +668,27 @@ uint32_t __bx_keymap_keysym(int keycode, int col);
 HCURSOR __bx_glyph_cursor(int glyph);
 HCURSOR __bx_pixmap_cursor(bx_pixmap *src, bx_pixmap *mask, uint16_t fg[3], uint16_t bg[3], int hx, int hy);
 /* clipboard bridge */
+void __bx_clip_init(void);
+HWND __bx_clip_hwnd(void);
+void __bx_clip_poll(void);                        /* advances the transfers; once per turn of the loop */
 void __bx_clip_owner_changed(uint32_t selection, bx_client *owner_client, uint32_t owner_win);
+void __bx_clip_owner_gone(uint32_t selection);    /* its window or connection ended */
+int __bx_clip_has_windows(uint32_t selection);
 int __bx_clip_convert(bx_client *requestor, uint32_t selection, uint32_t target, uint32_t property,
-                      uint32_t win, uint32_t time);   /* 1 if served from the Windows clipboard */
-void __bx_clip_selection_notify(const unsigned char *ev);   /* SelectionNotify sent to BX's own window */
-uint32_t __bx_clip_window(void);
+                      uint32_t win, uint32_t time);   /* 1 if it answered */
+void __bx_clip_selection_notify(const unsigned char *ev);   /* events sent to BX's own window */
+void __bx_clip_client_message(const unsigned char *ev);
+void __bx_clip_prop_deleted(bx_window *w, uint32_t name);
+void __bx_clip_prop_set(bx_window *w, uint32_t name);
+void __bx_clip_mapped(bx_window *top);
+void __bx_clip_drop_target(bx_window *top);
+void __bx_clip_drop_revoke(HWND hwnd);
+#define BX_CLIP_WINDOW 0x201u
+uint16_t *__bx_to_utf16(const unsigned char *s, size_t n, int latin1);
+unsigned char *__bx_from_utf16(const uint16_t *w, size_t n, int latin1, size_t *outlen);
+
+/* ---- bx_image.c: PNG, pixels 0xAARRGGBB ---- */
+uint32_t *__bx_png_decode(const unsigned char *in, size_t n, int *pw, int *ph);
+unsigned char *__bx_png_encode(const uint32_t *argb, int w, int h, int alpha, size_t *len);
 
 #endif

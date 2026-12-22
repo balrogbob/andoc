@@ -1987,8 +1987,12 @@ int __bx_SendEvent(bx_req *r, uint32_t *bad) {
       return BX_BadWindow;
     }
   }
-  if (w == root && code == BX_ClientMessage && ev[1] == 32)
-    __bx_wm_client_message(ev);
+  if (code == BX_ClientMessage && ev[1] == 32) {
+    if (w == root)
+      __bx_wm_client_message(ev);
+    else if (w->d.r.id == BX_CLIP_WINDOW)
+      __bx_clip_client_message(ev);
+  }
   if (mask == 0) {
     bx_client *owner = w->d.r.owner;
     if (owner && owner->state == 1) {
@@ -1998,7 +2002,7 @@ int __bx_SendEvent(bx_req *r, uint32_t *bad) {
     } else if (!owner && w == root) {
       /* the root belongs to the server: nobody to send to */
     }
-    if ((code == BX_SelectionNotify) && w->d.r.id == __bx_clip_window())
+    if ((code == BX_SelectionNotify) && w->d.r.id == BX_CLIP_WINDOW)
       __bx_clip_selection_notify(ev);
     return 0;
   }
@@ -2011,7 +2015,7 @@ int __bx_SendEvent(bx_req *r, uint32_t *bad) {
       break;
     w = w->parent;
   }
-  if ((code == BX_SelectionNotify) && w->d.r.id == __bx_clip_window())
+  if ((code == BX_SelectionNotify) && w->d.r.id == BX_CLIP_WINDOW)
     __bx_clip_selection_notify(ev);
   return 0;
 }

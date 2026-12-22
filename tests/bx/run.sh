@@ -14,6 +14,8 @@
 #   font.c    core fonts: what a font's description says is what is drawn
 #   wm.c      the window manager side: states, hints, messages, move/size;
 #             once more under openbox (Wine differs a little) if it is installed
+#   clip.c    the clipboard both ways (text, HTML, files, images, INCR,
+#             MULTIPLE, SAVE_TARGETS) and OLE drops as XDND
 #   perf.c    PutImage throughput, 1280x800 frames (printed, not checked)
 #
 # With a host C compiler, proto.c is also built for Linux and run against a
@@ -76,6 +78,7 @@ build() { # name extra-flags...
 build proto
 build font
 build wm
+build clip -lpthread
 build stress -lpthread
 build perf
 
@@ -109,6 +112,10 @@ run() {
       DA=$saved
     fi
   fi
+}
+[ -f "$OUT/clip.exe" ] && {
+  run clip "$OUT/clip-l.txt" 120 l
+  run clip "$OUT/clip-B.txt" 120 B
 }
 [ -f "$OUT/stress.exe" ] && run stress "$OUT/stress.txt" 300
 

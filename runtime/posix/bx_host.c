@@ -12,17 +12,13 @@
  * events by bx_window.c. Keycodes are the scan code plus 8 for the main
  * block, with the evdev numbers for the extended keys, so a key keeps its
  * keycode whatever the layout; keysyms come from the current Windows layout
- * (ToUnicodeEx). The clipboard bridge connects the X CLIPBOARD selection
- * (and PRIMARY when ANDOC_BX_PRIMARY=1) with the Windows clipboard. */
+ * (ToUnicodeEx). */
 #include <stdlib.h>
 #include <string.h>
 #include "bx_internal.h"
-#include <stdio.h>
-#define DBG(...) do { if (getenv("BX_TRACE")) { fprintf(stderr, "bx: " __VA_ARGS__); fflush(stderr); } } while (0)
 
 #define BX_CLASS u"AndoCBXWindow"
 #define BX_CLIP_CLASS u"AndoCBXClipboard"
-#define CLIP_WIN_ID 0x201u
 #define SC_KEYMENU_ 0xF100
 #define VK_SNAPSHOT_ 0x2C
 #define VK_CANCEL_ 0x03
@@ -39,15 +35,8 @@ static bx_window *input_top;   /* top-level of the message being handled */
 
 /* ---- small helpers ---- */
 
-static void put_le32(unsigned char *p, uint32_t v) {
-  p[0] = (unsigned char)v;
-  p[1] = (unsigned char)(v >> 8);
-  p[2] = (unsigned char)(v >> 16);
-  p[3] = (unsigned char)(v >> 24);
-}
-
 /* UTF-8 (or Latin-1 when latin1) to a malloc'd NUL-terminated UTF-16 string */
-static uint16_t *to_utf16(const unsigned char *s, size_t n, int latin1) {
+uint16_t *__bx_to_utf16(const unsigned char *s, size_t n, int latin1) {
   uint16_t *w = malloc((n + 1) * sizeof *w);
   if (!w)
     return NULL;
@@ -95,7 +84,7 @@ static uint16_t *to_utf16(const unsigned char *s, size_t n, int latin1) {
 
 /* UTF-16 (n units) to UTF-8 (latin1: Latin-1, '?' for the rest); malloc'd;
  * CR LF becomes LF */
-static unsigned char *from_utf16(const uint16_t *w, size_t n, int latin1, size_t *outlen) {
+unsigned char *__bx_from_utf16(const uint16_t *w, size_t n, int latin1, size_t *outlen) {
   unsigned char *s = malloc(n * 3 + 1);
   if (!s)
     return NULL;
@@ -185,6 +174,11 @@ static void thread_init(void) {
     clip_hwnd = CreateWindowExW(0, (LPCWSTR)BX_CLIP_CLASS, (LPCWSTR)u"BX clipboard", 0, 0, 0, 0, 0, HWND_MESSAGE,
                                 NULL, inst, NULL);
   kbd_layout = GetKeyboardLayout(0);
+}
+
+HWND __bx_clip_hwnd(void) {
+  thread_init();
+  return clip_hwnd;
 }
 
 void __bx_host_screen(int *w, int *h, int *mmw, int *mmh, int *vx, int *vy) {
@@ -290,6 +284,8 @@ void __bx_host_destroy(bx_window *w) {
   if (input_top == w)
     input_top = NULL;
   if (h->hwnd) {
+    if (h->drops)
+      __bx_clip_drop_revoke(h->hwnd);
     SetWindowLongPtrW(h->hwnd, GWLP_USERDATA, 0);
     DestroyWindow(h->hwnd);
   }
@@ -397,7 +393,7 @@ static uint16_t *prop_text(bx_window *w, const char *name, int len, int *ok) {
     return NULL;
   uint32_t utf8 = __bx_atom("UTF8_STRING", 11, 1);
   *ok = 1;
-  return to_utf16(p->data, p->nbytes, utf8 == 0 || p->type != utf8);
+  return __bx_to_utf16(p->data, p->nbytes, utf8 == 0 || p->type != utf8);
 }
 
 static void apply_title(bx_host *h) {
@@ -455,6 +451,7 @@ void __bx_host_map(bx_window *w, int map) {
     h->updating--;
     h->shown = 1;
     __bx_wm_mapped(w);
+    __bx_clip_mapped(w);
     __bx_host_sync(h);
     RECT all = {0, 0, h->pw, h->ph};
     InvalidateRect(h->hwnd, &all, FALSE);
@@ -1281,330 +1278,6 @@ int __bx_host_pump(void) {
       continue;
     DispatchMessageW(&m);
   }
+  __bx_clip_poll();
   return n;
-}
-
-/* ---- the clipboard bridge ---- */
-
-static bx_window *clipwin;
-static struct {
-  bx_client *client;
-  uint32_t window;
-} owners[2];          /* 0 CLIPBOARD, 1 PRIMARY: the X owners */
-static int we_own;    /* BX holds the Windows clipboard for an X owner */
-static int asserting;
-static int primary_mode = -1;
-static struct {
-  int waiting, done;
-  uint32_t prop;
-} fetch;
-
-static uint32_t atom_of(const char *s) { return __bx_atom(s, (int)strlen(s), 0); }
-
-static int sel_index(uint32_t sel) {
-  if (sel == atom_of("CLIPBOARD"))
-    return 0;
-  if (sel == BX_ATOM_PRIMARY)
-    return 1;
-  return -1;
-}
-
-static int primary_bridged(void) {
-  if (primary_mode < 0) {
-    const char *e = getenv("ANDOC_BX_PRIMARY");
-    primary_mode = e && *e == '1';
-  }
-  return primary_mode;
-}
-
-static bx_window *ensure_clipwin(void) {
-  if (clipwin || !__bx.root)
-    return clipwin;
-  bx_window *w = calloc(1, sizeof *w);
-  if (!w)
-    return NULL;
-  bx_window *root = __bx.root;
-  w->d.r.id = CLIP_WIN_ID;
-  w->d.r.type = BX_RES_WINDOW;
-  w->d.depth = 0;
-  w->d.is_window = 1;
-  w->d.width = w->d.height = 1;
-  w->x = w->y = -1;
-  w->cls = 2;
-  w->visual = __bx.root_visual;
-  w->parent = root;
-  w->override_redirect = 1;
-  w->win_gravity = 1;
-  if (__bx_add(&w->d.r) < 0) {
-    free(w);
-    return NULL;
-  }
-  /* at the bottom of the root's children */
-  w->next = root->first;
-  if (root->first)
-    root->first->prev = w;
-  else
-    root->last = w;
-  root->first = w;
-  clipwin = w;
-  return w;
-}
-
-uint32_t __bx_clip_window(void) {
-  ensure_clipwin();
-  return clipwin ? clipwin->d.r.id : 0;
-}
-
-static void take_windows_clipboard(void) {
-  thread_init();
-  DBG("take clipboard hwnd=%p\n", (void *)clip_hwnd);
-  if (!clip_hwnd || !OpenClipboard(clip_hwnd)) {
-    DBG("OpenClipboard failed %lu\n", (unsigned long)GetLastError());
-    return;
-  }
-  asserting = 1;
-  EmptyClipboard();
-  SetClipboardData(CF_UNICODETEXT, NULL);   /* delayed rendering: WM_RENDERFORMAT */
-  asserting = 0;
-  CloseClipboard();
-  we_own = 1;
-}
-
-void __bx_clip_owner_changed(uint32_t selection, bx_client *owner_client, uint32_t owner_win) {
-  int i = sel_index(selection);
-  DBG("owner changed sel=%u idx=%d client=%p\n", selection, i, (void *)owner_client);
-  if (i < 0)
-    return;
-  owners[i].client = owner_client;
-  owners[i].window = owner_win;
-  if (i == 1 && !primary_bridged())
-    return;
-  if (owner_client && owner_client->index != 0) {
-    take_windows_clipboard();
-  } else if (we_own && !(owners[0].client || (primary_bridged() && owners[1].client))) {
-    /* the X owner is gone: nothing left to render */
-    if (clip_hwnd && OpenClipboard(clip_hwnd)) {
-      asserting = 1;
-      if (GetClipboardOwner() == clip_hwnd)
-        EmptyClipboard();
-      asserting = 0;
-      CloseClipboard();
-    }
-    we_own = 0;
-  }
-}
-
-/* the X owner's text as UTF-16, asked for with SelectionRequest and waited
- * for (up to a second) while serving the clients */
-static uint16_t *fetch_from_x(size_t *nunits) {
-  int i = owners[0].client ? 0 : (primary_bridged() && owners[1].client ? 1 : -1);
-  if (i < 0 || nested || !ensure_clipwin())
-    return NULL;
-  bx_client *c = owners[i].client;
-  uint32_t sel = i == 0 ? atom_of("CLIPBOARD") : BX_ATOM_PRIMARY;
-  uint32_t prop = atom_of("_BX_CLIPBOARD");
-  uint32_t utf8 = atom_of("UTF8_STRING");
-  uint32_t targets[2] = {utf8, BX_ATOM_STRING};
-  for (int k = 0; k < 2; k++) {
-    if (owners[i].client != c || !c || c->state != 1)
-      return NULL;
-    unsigned char ev[32];
-    memset(ev, 0, sizeof ev);
-    ev[0] = BX_SelectionRequest;
-    put_le32(ev + 4, __bx_time());
-    put_le32(ev + 8, owners[i].window);
-    put_le32(ev + 12, clipwin->d.r.id);
-    put_le32(ev + 16, sel);
-    put_le32(ev + 20, targets[k]);
-    put_le32(ev + 24, prop);
-    fetch.waiting = 1;
-    fetch.done = 0;
-    fetch.prop = 0;
-    __bx_event(c, ev);
-    nested = 1;
-    DWORD start = GetTickCount();
-    while (!fetch.done && GetTickCount() - start < 1000) {
-      __bx_flush_all();
-      WaitForSingleObject(__bx_wake, 10);
-      __bx_serve();
-      if (owners[i].client != c)
-        break;
-    }
-    nested = 0;
-    fetch.waiting = 0;
-    if (!fetch.done)
-      return NULL;
-    if (!fetch.prop)
-      continue;
-    bx_prop *p = __bx_prop_find(clipwin, fetch.prop);
-    if (!p || p->format != 8)
-      return NULL;
-    uint16_t *w = to_utf16(p->data, p->nbytes, p->type != utf8);
-    if (!w)
-      return NULL;
-    size_t n = 0;
-    while (w[n])
-      n++;
-    __bx_prop_set(clipwin, fetch.prop, p->type, 8, "", 0, 0);
-    *nunits = n;
-    return w;
-  }
-  return NULL;
-}
-
-void __bx_clip_selection_notify(const unsigned char *ev) {
-  if (!fetch.waiting)
-    return;
-  fetch.prop = bx_le32(ev + 20);
-  fetch.done = 1;
-}
-
-/* CF_UNICODETEXT for Windows: LF becomes CR LF */
-static HGLOBAL make_global_text(const uint16_t *w, size_t n) {
-  size_t lf = 0;
-  for (size_t i = 0; i < n; i++)
-    lf += w[i] == '\n' && (i == 0 || w[i - 1] != '\r');
-  HGLOBAL g = GlobalAlloc(GMEM_MOVEABLE, (n + lf + 1) * 2);
-  if (!g)
-    return NULL;
-  uint16_t *d = GlobalLock(g);
-  if (!d) {
-    GlobalFree(g);
-    return NULL;
-  }
-  size_t o = 0;
-  for (size_t i = 0; i < n; i++) {
-    if (w[i] == '\n' && (i == 0 || w[i - 1] != '\r'))
-      d[o++] = '\r';
-    d[o++] = w[i];
-  }
-  d[o] = 0;
-  GlobalUnlock(g);
-  return g;
-}
-
-LRESULT __bx_clip_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
-  DBG("clip msg %x %lx\n", msg, (unsigned long)wp);
-  switch (msg) {
-  case WM_RENDERFORMAT:
-    if (wp == CF_UNICODETEXT) {
-      size_t n = 0;
-      uint16_t *w = fetch_from_x(&n);
-      HGLOBAL g = make_global_text(w ? w : (const uint16_t *)u"", w ? n : 0);
-      free(w);
-      if (g && !SetClipboardData(CF_UNICODETEXT, g))
-        GlobalFree(g);
-    }
-    return 0;
-  case WM_RENDERALLFORMATS:
-    if (OpenClipboard(hwnd)) {
-      if (GetClipboardOwner() == hwnd) {
-        size_t n = 0;
-        uint16_t *w = fetch_from_x(&n);
-        if (w) {
-          HGLOBAL g = make_global_text(w, n);
-          if (g && !SetClipboardData(CF_UNICODETEXT, g))
-            GlobalFree(g);
-          free(w);
-        }
-      }
-      CloseClipboard();
-    }
-    return 0;
-  case WM_DESTROYCLIPBOARD:
-    if (!asserting && we_own) {
-      /* a Windows program took the clipboard */
-      we_own = 0;
-      if (owners[0].client)
-        __bx_selection_lost(atom_of("CLIPBOARD"));
-      if (primary_bridged() && owners[1].client)
-        __bx_selection_lost(BX_ATOM_PRIMARY);
-      owners[0].client = NULL;
-      if (primary_bridged())
-        owners[1].client = NULL;
-    }
-    return 0;
-  default:
-    return DefWindowProcW(hwnd, msg, wp, lp);
-  }
-}
-
-/* the Windows clipboard's text (UTF-16, without the NUL), malloc'd */
-static uint16_t *windows_text(size_t *n) {
-  thread_init();
-  if (!clip_hwnd || !IsClipboardFormatAvailable(CF_UNICODETEXT) || !OpenClipboard(clip_hwnd))
-    return NULL;
-  uint16_t *res = NULL;
-  HANDLE g = GetClipboardData(CF_UNICODETEXT);
-  if (g) {
-    const uint16_t *p = GlobalLock((HGLOBAL)g);
-    if (p) {
-      size_t max = GlobalSize((HGLOBAL)g) / 2, len = 0;
-      while (len < max && p[len])
-        len++;
-      res = malloc((len + 1) * 2);
-      if (res) {
-        memcpy(res, p, len * 2);
-        res[len] = 0;
-        *n = len;
-      }
-      GlobalUnlock((HGLOBAL)g);
-    }
-  }
-  CloseClipboard();
-  return res;
-}
-
-int __bx_clip_convert(bx_client *requestor, uint32_t selection, uint32_t target, uint32_t property, uint32_t win,
-                      uint32_t time) {
-  if (sel_index(selection) < 0 || we_own)
-    return 0;
-  bx_window *w = __bx_lookup(win, BX_RES_WINDOW);
-  if (!w)
-    return 0;
-  size_t n = 0;
-  uint16_t *text = windows_text(&n);
-  if (!text)
-    return 0;
-  uint32_t utf8 = atom_of("UTF8_STRING"), a_text = atom_of("TEXT"), a_targets = atom_of("TARGETS");
-  uint32_t a_ts = atom_of("TIMESTAMP"), mime_utf8 = atom_of("text/plain;charset=utf-8");
-  uint32_t mime = atom_of("text/plain");
-  if (!property)
-    property = target;   /* obsolete clients */
-  int ok = 1;
-  if (target == a_targets) {
-    uint32_t list[7] = {a_targets, a_ts, utf8, BX_ATOM_STRING, a_text, mime_utf8, mime};
-    unsigned char buf[28];
-    for (int i = 0; i < 7; i++)
-      put_le32(buf + i * 4, list[i]);
-    __bx_prop_set(w, property, BX_ATOM_ATOM, 32, buf, 7, 1);
-  } else if (target == a_ts) {
-    unsigned char buf[4];
-    put_le32(buf, __bx_time());
-    __bx_prop_set(w, property, BX_ATOM_INTEGER, 32, buf, 1, 1);
-  } else if (target == utf8 || target == a_text || target == mime_utf8 || target == BX_ATOM_STRING ||
-             target == mime) {
-    int latin1 = target == BX_ATOM_STRING || target == mime;
-    size_t len;
-    unsigned char *s = from_utf16(text, n, latin1, &len);
-    if (s) {
-      __bx_prop_set(w, property, latin1 ? BX_ATOM_STRING : utf8, 8, s, (uint32_t)len, 1);
-      free(s);
-    } else {
-      ok = 0;
-    }
-  } else {
-    ok = 0;
-  }
-  free(text);
-  unsigned char ev[32];
-  memset(ev, 0, sizeof ev);
-  ev[0] = BX_SelectionNotify;
-  put_le32(ev + 4, time);
-  put_le32(ev + 8, win);
-  put_le32(ev + 12, selection);
-  put_le32(ev + 16, target);
-  put_le32(ev + 20, ok ? property : 0);
-  __bx_event(requestor, ev);
-  return 1;
 }

@@ -1096,6 +1096,7 @@ static BOOL __stdcall start_cb(PINIT_ONCE o, PVOID p, PVOID *ctx) {
   __bx_atoms_init();
   __bx_windows_init();
   __bx_wm_init();
+  __bx_clip_init();
   __bx.started = 1;
   start_ok = 1;
   atexit(bx_atexit);

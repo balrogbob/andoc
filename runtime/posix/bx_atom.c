@@ -191,6 +191,7 @@ static void prop_notify(bx_window *w, uint32_t name, int deleted) {
 }
 
 static void prop_changed(bx_window *w, uint32_t name) {
+  __bx_clip_prop_set(w, name);
   if (!w->parent || w->parent != __bx.root || !w->host)
     return;
   static uint32_t net_wm_name, net_wm_icon, wm_protocols;
@@ -330,6 +331,7 @@ void __bx_prop_delete(bx_window *w, uint32_t name) {
       free(p->data);
       free(p);
       prop_notify(w, name, 1);
+      __bx_clip_prop_deleted(w, name);
       prop_changed(w, name);
       return;
     }
@@ -609,7 +611,7 @@ int __bx_GetSelectionOwner(bx_req *r, uint32_t *bad) {
   sel *s = sel_find(atom, 0);
   unsigned char *p = __bx_reply(r->c, 0);
   if (p)
-    bx_wr32(r->c, p + 8, s ? s->window : 0);
+    bx_wr32(r->c, p + 8, s && s->window ? s->window : __bx_clip_has_windows(atom) ? BX_CLIP_WINDOW : 0);
   return 0;
 }
 
@@ -687,7 +689,7 @@ void __bx_selection_window_gone(bx_window *w) {
     if (s->window == w->d.r.id) {
       s->window = 0;
       s->client = NULL;
-      __bx_clip_owner_changed(s->atom, NULL, 0);
+      __bx_clip_owner_gone(s->atom);
     }
 }
 
@@ -696,7 +698,7 @@ void __bx_selection_client_gone(bx_client *c) {
     if (s->client == c) {
       s->window = 0;
       s->client = NULL;
-      __bx_clip_owner_changed(s->atom, NULL, 0);
+      __bx_clip_owner_gone(s->atom);
     }
 }
 
