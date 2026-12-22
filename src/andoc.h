@@ -254,6 +254,7 @@ Token *tokenize_string_literal(Token *tok, Type *basety);
 Token *tokenize(File *file);
 Token *tokenize_file(char *filename);       // NULL if the file can't be read
 Token *tokenize_buffer(char *name, char *contents); // contents need not end in '\n'
+bool unicode_is_xid(uint32_t cp, bool start);   // unicode_id.c
 // Tokenize generated text (pasted/stringized tokens) without registering a file.
 Token *tokenize_scratch(char *name, char *text, File *origin);
 

@@ -266,9 +266,33 @@ static int hexval(char c) {
   return (tolower((unsigned char)c) - 'a') + 10;
 }
 
-// Reads an escape sequence; *pp points just after the backslash.
-// *ucn is set for \u and \U (their value is a code point, not a byte).
-static uint32_t read_escape(char **pp, char *errloc, bool *ucn) {
+// Literals are decoded when they are lexed, before it is known whether the
+// token survives preprocessing. Problems therefore only mark the literal then
+// (lit_tok is NULL and lit_bad is set); convert_pp_tokens decodes a marked
+// literal again with lit_tok set, and the problems are reported.
+static Token *lit_tok;
+static bool lit_bad;
+
+static void lit_error(char *msg) {
+  if (lit_tok)
+    error_tok(lit_tok, "%s", msg);
+  lit_bad = true;
+}
+
+// A constraint violation in C23, a warning before.
+static void lit_pedantic(char *msg) {
+  if (opt_c_version >= 202311)
+    lit_error(msg);
+  else if (lit_tok)
+    warn_tok(lit_tok, "%s", msg);
+  else
+    lit_bad = true;
+}
+
+// Reads an escape sequence; *pp points just after the backslash. A numeric
+// escape must fit in `max`. *ucn is set for \u and \U (their value is a code
+// point, not a byte).
+static uint32_t read_escape(char **pp, uint32_t max, bool *ucn) {
   char *p = *pp;
   char c = *p++;
   *ucn = false;
@@ -283,13 +307,19 @@ static uint32_t read_escape(char **pp, char *errloc, bool *ucn) {
   case 'e': *pp = p; return 27;   // GNU
   case '\n':
   case '\0':
-    error_at(errloc, "incomplete escape sequence");
+    lit_error("incomplete escape sequence");   // not reached: the literal is closed
+    return 0;
   case 'x': {
     if (!isxdigit((unsigned char)*p))
-      error_at(errloc, "\\x used with no following hex digits");
+      lit_error("\\x used with no following hex digits");
     uint32_t v = 0;
-    while (isxdigit((unsigned char)*p))
+    bool over = false;
+    while (isxdigit((unsigned char)*p)) {
+      over |= v >> 28 != 0;
       v = (v << 4) | hexval(*p++);
+    }
+    if (over || v > max)
+      lit_pedantic("hex escape sequence out of range");
     *pp = p;
     return v;
   }
@@ -298,12 +328,14 @@ static uint32_t read_escape(char **pp, char *errloc, bool *ucn) {
     int n = c == 'u' ? 4 : 8;
     uint32_t v = 0;
     for (int i = 0; i < n; i++) {
-      if (!isxdigit((unsigned char)*p))
-        error_at(errloc, "incomplete universal character name");
+      if (!isxdigit((unsigned char)*p)) {
+        lit_error("incomplete universal character name");
+        break;
+      }
       v = v * 16 + hexval(*p++);
     }
     if (v > 0x10FFFF || (v >= 0xD800 && v <= 0xDFFF))
-      error_at(errloc, "invalid universal character name");
+      lit_error("invalid universal character name");
     *pp = p;
     *ucn = true;
     return v;
@@ -313,11 +345,19 @@ static uint32_t read_escape(char **pp, char *errloc, bool *ucn) {
     uint32_t v = c - '0';
     for (int i = 0; i < 2 && *p >= '0' && *p <= '7'; i++)
       v = v * 8 + (*p++ - '0');
+    if (v > max)
+      lit_pedantic("octal escape sequence out of range");
     *pp = p;
     return v;
   }
+  case '\\': case '\'': case '"': case '?':
+    *pp = p;
+    return (unsigned char)c;
   default:
-    // \\ \' \" \? and unknown escapes (which stand for the character itself).
+    // An unknown escape stands for the character itself.
+    if (lit_tok && c != '(' && c != '{' && c != '[' && c != '%')
+      warn_tok(lit_tok, "unknown escape sequence '\\%c'", c);
+    lit_bad = true;
     *pp = p;
     return (unsigned char)c;
   }
@@ -341,18 +381,17 @@ static void add_code_point(Units *u, uint32_t cp, int elemsize) {
 }
 
 // Reads a literal body. p points just after the opening quote; returns the
-// position after the closing quote and appends one unit per element to u.
-static char *read_literal_body(char *p, char quote, int elemsize, char *errloc, Units *u) {
+// position after the closing quote and appends one unit per element to u. The
+// caller has checked that the literal is closed.
+static char *read_literal_body(char *p, char quote, int elemsize, Units *u) {
   uint32_t mask = elemsize == 1 ? 0xFF : elemsize == 2 ? 0xFFFF : 0xFFFFFFFF;
   for (;;) {
     if (*p == quote)
       break;
-    if (*p == '\n' || *p == '\0')
-      error_at(errloc, quote == '"' ? "unterminated string literal" : "unterminated character constant");
     if (*p == '\\') {
       p++;
       bool ucn;
-      uint32_t v = read_escape(&p, errloc, &ucn);
+      uint32_t v = read_escape(&p, mask, &ucn);
       if (ucn)
         add_code_point(u, v, elemsize);
       else
@@ -380,21 +419,67 @@ static int pp_number_len(char *p) {
       q += 2;
     else if (isalnum((unsigned char)q[0]) || q[0] == '_' || q[0] == '.')
       q++;
+    else if (q[0] == '\'' && (isalnum((unsigned char)q[1]) || q[1] == '_'))
+      q += 2;   // digit separator (C23)
     else
       break;
   }
   return q - p;
 }
 
+// A copy of the number's text without its digit separators; *len is updated.
+// Each separator must stand between two digits (after any 0x or 0b).
+static char *strip_separators(Token *tok, int *len) {
+  char *s = tok->loc, *buf = xcalloc(*len + 1, 1);
+  bool is_hex = *len > 2 && s[0] == '0' && (s[1] == 'x' || s[1] == 'X');
+  bool is_bin = *len > 2 && s[0] == '0' && (s[1] == 'b' || s[1] == 'B');
+  int n = 0;
+  for (int i = 0; i < *len; i++) {
+    if (s[i] != '\'') {
+      buf[n++] = s[i];
+      if (is_hex && (s[i] == 'p' || s[i] == 'P'))
+        is_hex = false;    // the exponent is decimal
+      continue;
+    }
+    bool ok = i > ((is_hex || is_bin) ? 2 : 0) && i + 1 < *len;
+    for (int k = i - 1; ok && k <= i + 1; k += 2)
+      ok = is_hex ? isxdigit((unsigned char)s[k]) : isdigit((unsigned char)s[k]);
+    if (!ok)
+      error_tok(tok, "digit separator is not between digits");
+  }
+  *len = n;
+  return buf;
+}
+
+// The type of a floating constant by its suffix (n characters at p), or NULL.
+// The interchange and extended types (F32, F64x, ...) are those of the parser.
+static Type *float_suffix_type(char *p, int n) {
+  if (n == 0)
+    return ty_double;
+  if (n == 1 && (*p == 'l' || *p == 'L'))
+    return ty_ldouble;
+  if (*p != 'f' && *p != 'F')
+    return NULL;
+  if (n == 1 || (n == 3 && !memcmp(p + 1, "32", 2)))
+    return ty_float;
+  if ((n == 3 && !memcmp(p + 1, "64", 2)) || (n == 4 && !memcmp(p + 1, "32x", 3)))
+    return ty_double;
+  if (n == 4 && (!memcmp(p + 1, "64x", 3) || !memcmp(p + 1, "128", 3)))
+    return ty_ldouble;
+  return NULL;
+}
+
 // Converts a TK_PP_NUM to TK_NUM (integer or floating constant) or reports an error.
 static void convert_number(Token *tok) {
   char *s = tok->loc;
   int len = tok->len;
+  if (memchr(s, '\'', len))
+    s = strip_separators(tok, &len);
   bool is_hex = len > 2 && s[0] == '0' && (s[1] == 'x' || s[1] == 'X');
   bool is_float = false;
   for (int i = 0; i < len; i++) {
     char c = s[i];
-    if (is_hex ? (c == 'p' || c == 'P') : (c == '.' || c == 'e' || c == 'E'))
+    if (is_hex ? (c == 'p' || c == 'P' || c == '.') : (c == '.' || c == 'e' || c == 'E'))
       is_float = true;
   }
 
@@ -404,19 +489,16 @@ static void convert_number(Token *tok) {
     long double v = strtold(buf, &end);
     if (end == buf)
       error_tok(tok, "invalid numeric constant");
-    Type *ty;
-    int rest = len - (end - buf);
-    if (rest == 0) {
-      ty = ty_double;
-    } else if (rest == 1 && (end[0] == 'f' || end[0] == 'F')) {
-      ty = ty_float;
-    } else if (rest == 1 && (end[0] == 'l' || end[0] == 'L')) {
-      ty = ty_ldouble;
-      if (target.long_double_is_double)
-        v = (double)v;
-    } else {
+    if (is_hex && !memchr(buf, 'p', len) && !memchr(buf, 'P', len))
+      error_tok(tok, "hexadecimal floating constant requires an exponent");
+    Type *ty = float_suffix_type(end, len - (end - buf));
+    if (!ty)
       error_tok(tok, "invalid suffix on floating constant");
-    }
+    // Round once, to the constant's own type (not through long double).
+    if (ty == ty_double || (ty == ty_ldouble && target.long_double_is_double))
+      v = strtod(buf, NULL);
+    else if (ty == ty_float)
+      v = strtof(buf, NULL);
     tok->kind = TK_NUM;
     tok->fval = v;
     tok->val = 0;
@@ -599,7 +681,7 @@ static Type *wchar_type(void) {
 // Element type of a literal given its prefix (up to two characters).
 static Type *literal_base_type(char *prefix, bool is_string) {
   if (prefix[0] == 'u' && prefix[1] == '8')
-    return is_string ? ty_char : ty_uchar;
+    return is_string && opt_c_version < 202311 ? ty_char : ty_uchar;   // char8_t in C23
   if (prefix[0] == 'u')
     return ty_ushort;
   if (prefix[0] == 'U')
@@ -609,14 +691,16 @@ static Type *literal_base_type(char *prefix, bool is_string) {
   return ty_char;
 }
 
-// Sets the value and type of a character constant. Plain and u8 constants are
-// int (one byte: the value of a char; several bytes: GCC's multi-char value).
-// Prefixed wide constants take their last element, typed as the element type.
+// Sets the value and type of a character constant. A plain constant is an int
+// (one byte: the value of a char; several bytes: GCC's multi-char value). The
+// others have their element type; before C23 the last of several counts.
 static void set_char_value(Token *t, Units *u, Type *basety, char *prefix) {
-  if (u->n == 0)
-    error_tok(t, "empty character constant");
+  if (u->n == 0) {
+    lit_error("empty character constant");
+    units_push(u, 0);
+  }
   t->kind = TK_NUM;
-  if (prefix[0] == 0 || (prefix[0] == 'u' && prefix[1] == '8')) {
+  if (prefix[0] == 0) {
     if (u->n == 1) {
       uint32_t c = u->v[0] & 0xFF;
       t->val = target.char_is_unsigned ? (int64_t)c : (int64_t)(int8_t)c;
@@ -629,36 +713,66 @@ static void set_char_value(Token *t, Units *u, Type *basety, char *prefix) {
     t->ty = ty_int;
     return;
   }
+  if (u->n > 1) {
+    if (prefix[1] == '8')
+      lit_error("a u8 character constant must be one UTF-8 code unit");
+    else if (prefix[0] != 'L')
+      lit_pedantic("character constant does not fit in one code unit");
+  }
   uint32_t last = u->v[u->n - 1];
   t->val = basety->is_unsigned ? (int64_t)last : (int64_t)(int32_t)last;
   t->ty = basety;
 }
 
-// Lexes a string or character literal starting at p (which begins with its
-// prefix). Returns the token; its length covers prefix, quotes and body.
-static Token *lex_literal(Lexer *lx, char *p, int prefix_len, bool is_string, bool at_bol, bool has_space) {
+// Decodes the literal t (its file, loc and position are set), whose prefix has
+// prefix_len characters: sets its kind, len, value and type.
+static void decode_literal(Token *t, int prefix_len) {
   char prefix[3] = {0, 0, 0};
   for (int i = 0; i < prefix_len; i++)
-    prefix[i] = p[i];
-  char quote = is_string ? '"' : '\'';
+    prefix[i] = t->loc[i];
+  bool is_string = t->loc[prefix_len] == '"';
   Type *basety = literal_base_type(prefix, is_string);
-  int elemsize = basety->size;
 
   Units u = {0};
-  char *body = p + prefix_len + 1;
-  char *end = read_literal_body(body, quote, elemsize, p, &u);
-
-  Token *t = new_tok(lx->file, is_string ? TK_STR : TK_NUM, p, end - p, lx->line);
-  t->at_bol = at_bol;
-  t->has_space = has_space;
+  char *end = read_literal_body(t->loc + prefix_len + 1, is_string ? '"' : '\'', basety->size, &u);
+  t->len = end - t->loc;
   if (is_string) {
     int nbytes;
-    t->str = encode_units(&u, elemsize, &nbytes);
+    t->kind = TK_STR;
+    t->str = encode_units(&u, basety->size, &nbytes);
     t->ty = array_of(basety, u.n + 1);
   } else {
     set_char_value(t, &u, basety, prefix);
   }
+  free(u.v);
+}
+
+// Lexes a closed string or character literal starting at p (which begins with
+// its prefix). The token covers prefix, quotes and body. A literal with a
+// problem is marked for recheck_literal: a string by val = -1, a character
+// constant by the kind TK_PP_NUM.
+static Token *lex_literal(Lexer *lx, char *p, int prefix_len) {
+  Token *t = new_tok(lx->file, TK_STR, p, 0, lx->line);
+  lit_bad = false;
+  decode_literal(t, prefix_len);
+  if (lit_bad) {
+    if (t->kind == TK_STR)
+      t->val = -1;
+    else
+      t->kind = TK_PP_NUM;
+  }
   return t;
+}
+
+// Decodes a marked literal again, now reporting its problems.
+static void recheck_literal(Token *t) {
+  int n = 0;
+  while (t->loc[n] != '"' && t->loc[n] != '\'')
+    n++;
+  lit_tok = t;
+  t->val = 0;
+  decode_literal(t, n);
+  lit_tok = NULL;
 }
 
 // Whether the quote opened before p is closed on the same line. An unclosed
@@ -693,11 +807,86 @@ static int literal_prefix_len(char *p, char quote) {
 }
 
 static bool is_ident_start(unsigned char c) {
-  return isalpha(c) || c == '_' || c == '$' || c >= 0x80;
+  return isalpha(c) || c == '_' || c == '$';
 }
 
 static bool is_ident_char(unsigned char c) {
-  return isalnum(c) || c == '_' || c == '$' || c >= 0x80;
+  return isalnum(c) || c == '_' || c == '$';
+}
+
+// Whether p starts an extended character: a UTF-8 sequence or a universal
+// character name.
+static bool is_extended(char *p) {
+  return (unsigned char)*p >= 0x80 || (p[0] == '\\' && (p[1] == 'u' || p[1] == 'U'));
+}
+
+// Reads one extended character at p. Returns its length in the source and
+// sets *cp to the code point, or to 0xFFFFFFFF when it is malformed.
+static int read_extended(char *p, uint32_t *cp) {
+  *cp = 0xFFFFFFFF;
+  if (*p != '\\') {
+    char *q = p;
+    uint32_t v = utf8_decode(&q);
+    int n = q - p;
+    if (n > 1 && v >= (n == 2 ? 0x80u : n == 3 ? 0x800u : 0x10000u) && v <= 0x10FFFF &&
+        !(v >= 0xD800 && v <= 0xDFFF))
+      *cp = v;
+    return n;
+  }
+  int digits = p[1] == 'u' ? 4 : 8, n = 0;
+  uint32_t v = 0;
+  for (; n < digits && isxdigit((unsigned char)p[2 + n]); n++)
+    v = v * 16 + hexval(p[2 + n]);
+  if (n == digits && v <= 0x10FFFF && !(v >= 0xD800 && v <= 0xDFFF))
+    *cp = v;
+  return 2 + n;
+}
+
+// Length of the identifier at p when it has an extended character at p[len]
+// (the len characters before it are plain). Universal character names are
+// replaced by their UTF-8 spelling in the source buffer, so that one name has
+// one spelling; *consumed is the length before that. C23 allows XID_Start and
+// XID_Continue characters; before C23 every valid character is taken.
+static int extended_ident(char *p, int len, int *consumed) {
+  int in = len, out = len;
+  for (;;) {
+    if (is_ident_char((unsigned char)p[in])) {
+      p[out++] = p[in++];
+      continue;
+    }
+    if (!is_extended(p + in))
+      break;
+    uint32_t cp;
+    int n = read_extended(p + in, &cp);
+    bool ok;
+    if (opt_c_version >= 202311)
+      ok = cp != 0xFFFFFFFF && unicode_is_xid(cp, out == 0);
+    else
+      ok = p[in] != '\\' || (cp != 0xFFFFFFFF && cp >= 0xA0);
+    if (!ok)
+      break;
+    if (p[in] == '\\') {
+      out += utf8_encode(cp, p + out);
+      in += n;
+    } else {
+      for (int i = 0; i < n; i++)
+        p[out++] = p[in++];
+    }
+  }
+  if (out < in)
+    memset(p + out, ' ', in - out);
+  *consumed = in;
+  return out;
+}
+
+// Reports a character that is no token on its own.
+static void stray_character(Token *tok) {
+  uint32_t cp = 0xFFFFFFFF;
+  if (is_extended(tok->loc))
+    read_extended(tok->loc, &cp);
+  if (cp != 0xFFFFFFFF)
+    error_tok(tok, "character U+%04X is not allowed in an identifier here", cp);
+  error_tok(tok, "stray character in program");
 }
 
 // Longest-match punctuators (digraphs included), longest first.
@@ -752,20 +941,24 @@ Token *tokenize(File *file) {
     count_to(&lx, p);
     Token *t;
     unsigned char c = *p;
-    int pl;
+    int pl, consumed = 0;
 
     if (isdigit(c) || (c == '.' && isdigit((unsigned char)p[1]))) {
       int len = pp_number_len(p);
       t = new_tok(file, TK_PP_NUM, p, len, lx.line);
     } else if ((pl = literal_prefix_len(p, '"')) >= 0 && literal_closed(p + pl + 1, '"')) {
-      t = lex_literal(&lx, p, pl, true, at_bol, has_space);
+      t = lex_literal(&lx, p, pl);
     } else if ((pl = literal_prefix_len(p, '\'')) >= 0 && literal_closed(p + pl + 1, '\'')) {
-      t = lex_literal(&lx, p, pl, false, at_bol, has_space);
+      t = lex_literal(&lx, p, pl);
     } else if (is_ident_start(c)) {
       int len = 1;
       while (is_ident_char((unsigned char)p[len]))
         len++;
+      if (is_extended(p + len))
+        len = extended_ident(p, len, &consumed);
       t = new_tok(file, TK_IDENT, p, len, lx.line);
+    } else if (is_extended(p) && (pl = extended_ident(p, 0, &consumed)) > 0) {
+      t = new_tok(file, TK_IDENT, p, pl, lx.line);
     } else {
       int len = 0;
       for (int i = 0; punctuators[i]; i++) {
@@ -778,7 +971,8 @@ Token *tokenize(File *file) {
       if (!len) {
         if (c < 32 || c == 127)
           error_at(p, "invalid character 0x%02x", c);
-        len = 1;
+        uint32_t cp;
+        len = is_extended(p) ? read_extended(p, &cp) : 1;
       }
       t = new_tok(file, TK_PUNCT, p, len, lx.line);
     }
@@ -786,7 +980,7 @@ Token *tokenize(File *file) {
     t->has_space = has_space;
     at_bol = false;
     has_space = false;
-    p += t->len;
+    p += consumed ? consumed : t->len;
 
     cur->next = t;
     cur = t;
@@ -849,7 +1043,7 @@ Token *tokenize_string_literal(Token *tok, Type *basety) {
     p++;
   int elemsize = basety->size;
   Units u = {0};
-  read_literal_body(p + 1, '"', elemsize, tok->loc, &u);
+  read_literal_body(p + 1, '"', elemsize, &u);
   int nbytes;
   Token *t = xcalloc(1, sizeof(Token));
   *t = *tok;
@@ -937,7 +1131,15 @@ void convert_pp_tokens(Token *tok) {
       if (hashmap_get2(&keyword_map, tok->loc, tok->len))
         tok->kind = TK_KEYWORD;
     } else if (tok->kind == TK_PP_NUM) {
-      convert_number(tok);
+      if (isdigit((unsigned char)*tok->loc) || *tok->loc == '.')
+        convert_number(tok);
+      else
+        recheck_literal(tok);
+    } else if (tok->kind == TK_STR) {
+      if (tok->val < 0)
+        recheck_literal(tok);
+    } else if (tok->kind == TK_PUNCT && ((unsigned char)*tok->loc >= 0x80 || *tok->loc == '\\')) {
+      stray_character(tok);
     }
   }
 }

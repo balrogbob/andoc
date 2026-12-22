@@ -1967,44 +1967,51 @@ static void constexpr_record(Obj *var, Node *expr) {
 // String literal concatenation
 //
 
+// The encoding prefix of a string literal token ("" if none).
+static char *string_prefix(Token *tok) {
+  if (tok->loc[0] == '"')
+    return "";
+  return tok->loc[1] == '8' ? "u8" : tok->loc[0] == 'u' ? "u" : tok->loc[0] == 'U' ? "U" : "L";
+}
+
 // Join adjacent string literal tokens into one token with a combined value.
+// Literals without a prefix take the encoding of the prefixed ones, which must
+// all have the same prefix.
 static Token *concat_strings(Token **rest, Token *tok) {
-  Type *ty = tok->ty;
-  int width = ty->base->size;
-  // The widest prefix wins: char < char16/wchar(2/4) < char32 (4).
-  for (Token *t = tok->next; t->kind == TK_STR; t = t->next)
-    if (t->ty->base->size > width || (t->ty->base->size == width && t->ty->base->kind != TY_CHAR))
-      if (t->ty->base->size >= width) {
-        width = t->ty->base->size;
-        ty = t->ty;
-      }
-  int64_t n = 0;
-  Token *t = tok;
-  for (; t->kind == TK_STR; t = t->next)
-    n += t->ty->array_len - 1;     // without each NUL terminator
-  char *buf = xcalloc(n + 1, width);
-  int64_t pos = 0;
-  for (t = tok; t->kind == TK_STR; t = t->next) {
-    int cnt = t->ty->array_len - 1;
-    for (int i = 0; i < cnt; i++) {
-      uint32_t v;
-      int sz = t->ty->base->size;
-      if (sz == 1)
-        v = (uint8_t)t->str[i];
-      else if (sz == 2)
-        v = ((uint16_t *)t->str)[i];
-      else
-        v = ((uint32_t *)t->str)[i];
-      memcpy(buf + (pos + i) * width, &v, width);
-    }
-    pos += cnt;
+  if (tok->next->kind != TK_STR) {
+    Token *out = xcalloc(1, sizeof(Token));
+    *out = *tok;
+    out->next = NULL;
+    out->len = 0;
+    *rest = tok->next;
+    return out;
   }
+  Type *ty = tok->ty;
+  char *prefix = "";
+  for (Token *t = tok; t->kind == TK_STR; t = t->next) {
+    char *p = string_prefix(t);
+    if (!*p)
+      continue;
+    if (*prefix && strcmp(p, prefix))
+      error_tok(t, "concatenation of string literals with different prefixes");
+    prefix = p;
+    ty = t->ty;
+  }
+  int width = ty->base->size;
+  ByteBuf b = {0};
+  Token *t = tok;
+  for (; t->kind == TK_STR; t = t->next) {
+    Token *s = t->ty->base->size == width ? t : tokenize_string_literal(t, ty->base);
+    buf_write(&b, s->str, (size_t)(s->ty->array_len - 1) * width);
+  }
+  int n = b.len / width;
+  buf_zero(&b, width);
   Token *out = xcalloc(1, sizeof(Token));
   *out = *tok;
   out->next = NULL;
-  out->str = buf;
+  out->str = (char *)b.data;
   out->len = 0;
-  out->ty = array_of(ty->base, (int)n + 1);
+  out->ty = array_of(ty->base, n + 1);
   *rest = t;
   return out;
 }
@@ -2568,6 +2575,8 @@ static u128 literal_round(char *s, int len, int prec, int emin, int emax) {
       seen_point = true;
       continue;
     }
+    if (*s == '\'')
+      continue;   // digit separator
     if (hex ? !isxdigit((unsigned char)*s) : !isdigit((unsigned char)*s))
       break;
     big_muladd(&N, hex ? 16 : 10, hex ? hexval(*s) : *s - '0');
@@ -2580,8 +2589,8 @@ static u128 literal_round(char *s, int len, int prec, int emin, int emax) {
     bool neg = false;
     if (*s == '+' || *s == '-')
       neg = *s++ == '-';
-    for (; s < end && isdigit((unsigned char)*s); s++)
-      if (exp < 1000000)
+    for (; s < end && (isdigit((unsigned char)*s) || *s == '\''); s++)
+      if (*s != '\'' && exp < 1000000)
         exp = exp * 10 + (*s - '0');
     if (neg)
       exp = -exp;
