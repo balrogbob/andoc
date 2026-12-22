@@ -239,6 +239,11 @@ struct Token {
   Token *origin;    // if expanded from a macro, the original token
 };
 
+// The language version selected with -std=, as in __STDC_VERSION__ (199000 for
+// C90); 201112 without -std=. Rules that conflict with older code apply only
+// when it is at least 202311.
+extern int opt_c_version;
+
 bool equal(Token *tok, char *op);           // tok's text == op
 Token *skip(Token *tok, char *op);          // error unless equal(tok, op)
 bool consume(Token **rest, Token *tok, char *str);

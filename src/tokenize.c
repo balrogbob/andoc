@@ -10,6 +10,8 @@
 // Input file registry (get_input_files)
 //
 
+int opt_c_version = 201112;   // see andoc.h
+
 static File **input_files;
 static int input_files_cap;
 static int input_files_len;

@@ -912,6 +912,7 @@ static Token *join_tokens(Token *first, Token *rest) {
 }
 
 static void apply_std(void) {
+  opt_c_version = 201112;
   if (!opt_std)
     return;
   static struct {
@@ -932,6 +933,7 @@ static void apply_std(void) {
   };
   for (size_t i = 0; i < sizeof(table) / sizeof(table[0]); i++) {
     if (!strcmp(table[i].name, opt_std)) {
+      opt_c_version = table[i].version ? atoi(table[i].version) : 199000;
       if (table[i].version)
         define_macro("__STDC_VERSION__", table[i].version);
       else
