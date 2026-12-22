@@ -1195,7 +1195,7 @@ static void intel_brackets(Asm *as, char **p, Operand *o) {
       if (*blanks(t) == '*') {
         char *u = blanks(t) + 1;
         if (parse_reg(as, &u, &r, &riz)) {
-          scale = atoi(q);
+          scale = strtol(q, NULL, 10);
           if (scale != 1 && scale != 2 && scale != 4 && scale != 8)
             asm_error(as, "the scale must be 1, 2, 4 or 8");
           *p = u;
@@ -2071,6 +2071,14 @@ static char *split_name(char *name, int *imm) {
   return NULL;
 }
 
+static bool is_string_insn(char *name, int len) {
+  static const char names[][5] = {"movs", "cmps", "stos", "lods", "scas", "ins", "outs"};
+  for (int i = 0; i < 7; i++)
+    if ((int)strlen(names[i]) == len && !strncmp(name, names[i], len))
+      return true;
+  return false;
+}
+
 // Finds the shortest encoding, the first one if several have its length.
 static bool assemble(Asm *as, char *name, Operand *ops, int nops, Prefixes *pre, bool *known) {
   int len = strlen(name);
@@ -2086,8 +2094,12 @@ static bool assemble(Asm *as, char *name, Operand *ops, int nops, Prefixes *pre,
         break;
       suffix = 'L';
     }
-    if (cut && intel)
-      break;
+    if (cut && intel) {   // only movsb es:[rdi], [rsi] and such
+      if (!nops || !is_string_insn(name, n))
+        break;
+      if (suffix == 'd')
+        suffix = 'l';
+    }
     for (int derived = name[0] == 'v'; derived >= 0; derived--) {
       char *s = name + derived;
       int m = n - derived;
@@ -2245,7 +2257,106 @@ static void insn(Asm *as, char *name, char *p) {
 // Directives, relocations, padding
 //
 
+// Unwind tables of Windows: .seh_proc ... .seh_endproc. They are written at the
+// end, when the offsets are known.
+typedef struct SehProc {
+  struct SehProc *next;
+  ObjSection *sec;
+  AsmSym *start, *end;
+  AsmSym *after[40];     // the instruction of each operation
+  WinUnwind u;
+} SehProc;
+static SehProc *seh_procs, *seh_cur, **seh_end = &seh_procs;
+
+static int seh_reg(Asm *as, char **p, RegClass cls) {
+  Reg r;
+  if (!parse_reg(as, p, &r, NULL) || r.cls != cls)
+    asm_error(as, "expected a register of %d bits", cls == RC_X ? 128 : 64);
+  return r.num;
+}
+
+static int64_t seh_number(Asm *as, char **p, int64_t max, int unit) {
+  int64_t v;
+  AsmExpr e = asm_expr(as, p);
+  if (!asm_is_const(&e, &v) || v < 0 || v > max || v % unit)
+    asm_error(as, "expected a multiple of %d up to %lld", unit, (long long)max);
+  return v;
+}
+
+static AsmSym *label_here(Asm *as) {
+  AsmSym *s = asm_temp(as);
+  asm_define(as, s);
+  return s;
+}
+
+static bool seh(Asm *as, char *name, char *p) {
+  char *what = name + 5;
+  if (!strcmp(what, "proc")) {
+    if (seh_cur)
+      asm_error(as, "the .seh_proc before this has no .seh_endproc");
+    seh_cur = *seh_end = xcalloc(1, sizeof(SehProc));
+    seh_end = &seh_cur->next;
+    seh_cur->sec = asm_section(as);
+    seh_cur->start = label_here(as);
+    return true;
+  }
+  if (!seh_cur || seh_cur->sec != asm_section(as))
+    asm_error(as, "%s without .seh_proc in this section", name);
+  WinUnwind *u = &seh_cur->u;
+  if (!strcmp(what, "endproc")) {
+    seh_cur->end = label_here(as);
+    seh_cur = NULL;
+    return true;
+  }
+  if (!strcmp(what, "endprologue"))
+    return true;
+  if (u->nops == 40)
+    asm_error(as, "too many unwind operations in this function");
+  AsmSym **after = &seh_cur->after[u->nops];
+  int reg = 0;
+  if (!strcmp(what, "pushreg")) {
+    win_unwind_op(u, WU_PUSH, 0, seh_reg(as, &p, RC_64), 0);
+  } else if (!strcmp(what, "stackalloc")) {
+    int64_t n = seh_number(as, &p, 0xfffffff8, 8);
+    if (n)
+      win_unwind_op(u, WU_ALLOC, 0, 0, n);
+  } else if (!strcmp(what, "setframe") || !strcmp(what, "savereg") || !strcmp(what, "savexmm")) {
+    bool frame = what[2] == 't', xmm = what[4] == 'x';
+    reg = seh_reg(as, &p, xmm ? RC_X : RC_64);
+    if (!asm_eat(&p, ","))
+      asm_error(as, "expected ','");
+    int64_t v = seh_number(as, &p, frame ? 240 : 0xfffffff0, frame || xmm ? 16 : 8);
+    win_unwind_op(u, frame ? WU_SET_FPREG : xmm ? WU_SAVE_XMM : WU_SAVE, 0, reg, v);
+    if (frame)
+      u->frame_reg = reg, u->frame_off = v;
+  } else {
+    asm_error(as, "%s is not supported", name);
+  }
+  if (*blanks(p))
+    asm_error(as, "unexpected '%s'", blanks(p));
+  *after = label_here(as);
+  return true;
+}
+
+static void finish(Asm *as) {
+  if (seh_cur)
+    asm_error(as, "the last .seh_proc has no .seh_endproc");
+  for (SehProc *f = seh_procs; f; f = f->next) {
+    uint64_t start = asm_address(f->start);
+    for (int i = 0; i < f->u.nops; i++) {
+      f->u.ops[i].end = asm_address(f->after[i]) - start;
+      if (f->u.ops[i].end > 255)
+        asm_error(as, "a function with .seh_proc has a prologue of more than 255 bytes");
+    }
+    win_unwind_emit(asm_obj(as), f->sec, start, asm_address(f->end), &f->u);
+  }
+  seh_procs = NULL;
+  seh_end = &seh_procs;
+}
+
 static bool directive(Asm *as, char *name, char *p) {
+  if (startswith(name, ".seh_") && target.os == OS_WINDOWS)
+    return seh(as, name, p);
   if (!strcmp(name, ".intel_syntax") || !strcmp(name, ".att_syntax")) {
     intel = name[1] == 'i';
     noprefix = eat_word(&p, "noprefix");
@@ -2259,9 +2370,8 @@ static bool directive(Asm *as, char *name, char *p) {
     return true;
   if (!strcmp(name, ".code32") || !strcmp(name, ".code16"))
     asm_error(as, "only 64-bit code is supported");
-  if (!strcmp(name, ".secrel32")) {
-    asm_error(as, "relocations relative to a section are not supported");
-  }
+  if (!strcmp(name, ".secrel32"))
+    asm_error(as, "offsets in a section of the program (.secrel32) are not supported");
   if (!strcmp(name, ".rva")) {
     do {
       char *sec = asm_section(as)->name;
@@ -2360,5 +2470,6 @@ const AsmTarget asm_x86_64 = {
   .pcrel = pcrel,
   .data_reloc = data_reloc,
   .fill_nops = fill_nops,
+  .finish = finish,
   .comment = "#",
 };

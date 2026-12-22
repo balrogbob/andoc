@@ -13,6 +13,8 @@ typedef struct AsmSym AsmSym;    // a symbol or local label, defined or not
 
 extern StringArray asm_include_paths;   // -Wa,-I: where .include and .incbin look
 
+char *asm_read_file(char *path);        // as text; NULL if it cannot be read
+
 Asm *asm_new(ObjFile *obj);
 Asm *asm_of(ObjFile *obj);       // the one of this object file, made on first use
 bool asm_used(ObjFile *obj);     // whether asm_of was called for it
@@ -68,6 +70,7 @@ AsmExpr asm_expr(Asm *as, char **p);                  // operators, symbols, 1f/
 bool asm_is_const(AsmExpr *e, int64_t *val);          // known now (also a difference that is)
 bool asm_add(AsmExpr *a, AsmExpr b, bool minus);      // a += b or a -= b; false if that is no AsmExpr
 char *asm_sym_name(AsmSym *sym);                      // or NULL
+uint64_t asm_address(AsmSym *label);                  // in its section; only in finish(), for labels of before
 
 void asm_bytes(Asm *as, void *p, size_t n);           // appends to the current section
 void asm_u8(Asm *as, uint8_t v);
