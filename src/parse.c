@@ -4153,6 +4153,13 @@ static void eval_complex_int(Node *node, int64_t out[2]) {
       out[0] = (int64_t)(0 - (uint64_t)out[0]);
     if (node->kind != ND_CAST)
       out[1] = (int64_t)(0 - (uint64_t)out[1]);
+  } else if (node->kind == ND_DIV) {   // by an integer
+    eval_complex_int(node->lhs, l);
+    int64_t d = eval_rel(node->rhs, NULL);
+    if (d == 0)
+      error_tok(node->tok, "division by zero in constant expression");
+    for (int k = 0; k < 2; k++)
+      out[k] = ty->base->is_unsigned ? (int64_t)((uint64_t)l[k] / (uint64_t)d) : d == -1 ? (int64_t)(0 - (uint64_t)l[k]) : l[k] / d;
   } else if (node->kind == ND_ADD || node->kind == ND_SUB || node->kind == ND_MUL) {
     eval_complex_int(node->lhs, l);
     eval_complex_int(node->rhs, r);
@@ -5676,6 +5683,8 @@ static Type *lib_type(char *name) {
 // Evaluate x once into a temporary. *pre assigns it; *ref reads it back.
 static void float_arg(Node *x, Token *tok, Node **pre, Node **ref) {
   add_type(x);
+  if (is_complex(x->ty))
+    error_tok(tok, "a real argument is needed, not '%s'", type_str(x->ty));
   if (!is_flonum(x->ty))
     x = new_cast(x, ty_double);
   Obj *t = new_lvar("", x->ty, tok);
@@ -6393,6 +6402,8 @@ static Node *builtin_expr(Token **rest, Token *tok) {
     Node *x = a[0], *y = a[1];
     add_type(x);
     add_type(y);
+    if (is_complex(x->ty) || is_complex(y->ty))
+      error_tok(tok, "overflow builtin needs integer arguments");
     if (fixed) {
       x = new_cast(x, fixed);
       y = new_cast(y, fixed);
