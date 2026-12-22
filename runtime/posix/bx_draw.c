@@ -19,7 +19,10 @@
 void __bx_pixmap_unref(bx_pixmap *p) {
   if (!p || --p->refs > 0)
     return;
-  free(p->px);
+  if (p->shared)
+    p->release(p);
+  else
+    free(p->px);
   free(p);
 }
 
@@ -53,7 +56,7 @@ int __bx_CreatePixmap(bx_req *r, uint32_t *bad) {
     *bad = 0;
     return BX_BadValue;
   }
-  if (depth != 1 && depth != 24 && depth != 32) {
+  if (depth != 1 && depth != 4 && depth != 8 && depth != 24 && depth != 32) {
     *bad = (uint32_t)depth;
     return BX_BadValue;
   }
@@ -503,17 +506,7 @@ int __bx_FreeGC(bx_req *r, uint32_t *bad) {
 
 /* ---- the drawing target ---- */
 
-typedef struct target {
-  bx_drawable *d;
-  uint32_t *px;       /* pixel (0,0) of the drawable */
-  int stride;
-  bx_region clip;     /* drawable coordinates, canonical */
-  bx_host *host;
-  int hx, hy;         /* drawable origin in the host */
-  uint32_t dmask;     /* depth mask */
-  bx_gc *gc;
-  int bx1, by1, bx2, by2;   /* bounding box of what was drawn */
-} target;
+typedef bx_target target;   /* bx_internal.h */
 
 static uint32_t depth_mask(int depth) { return depth >= 32 ? 0xffffffffu : (1u << depth) - 1; }
 
@@ -746,21 +739,7 @@ void __bx_fill_window(bx_window *w, const bx_rect *r, int n, uint32_t pixel, bx_
 static int draw_begin(bx_req *r, target *t, uint32_t *bad, int need_len) {
   if (r->len < (size_t)need_len)
     return BX_BadLength;
-  uint32_t did = R32(r, 4), gid = R32(r, 8);
-  int err = 0;
-  bx_drawable *d = __bx_drawable_get(r, did, &err);
-  if (!d) {
-    *bad = did;
-    return err;
-  }
-  bx_gc *g = __bx_lookup(gid, BX_RES_GC);
-  if (!g) {
-    *bad = gid;
-    return BX_BadGC;
-  }
-  if (g->depth != (d->depth ? d->depth : 24))
-    return BX_BadMatch;
-  return target_init(t, d, g);
+  return __bx_draw_begin(r, t, R32(r, 4), R32(r, 8), bad);
 }
 
 /* ---- rectangles ---- */
@@ -1772,7 +1751,78 @@ int __bx_CopyPlane(bx_req *r, uint32_t *bad) { return copy_common(r, bad, 1); }
 
 /* ---- images ---- */
 
-static int bits_per_pixel(int depth) { return depth == 1 ? 1 : 32; }
+int __bx_image_bpp(int depth) { return depth == 1 ? 1 : depth <= 8 ? 8 : 32; }
+
+/* bytes of one scanline of a w-pixel image (scanline pad 32) */
+size_t __bx_image_stride(int format, int depth, int w) {
+  return ((size_t)w * (size_t)(format == 2 ? __bx_image_bpp(depth) : 1) + 31) / 32 * 4;
+}
+
+/* Draws the w x h part at (sx,sy) of an image of `rows` scanlines (per plane
+ * for XY formats) at (dx,dy) with the target's GC. The caller has checked
+ * that the data is all there. */
+void __bx_put_image(bx_target *tp, int format, int depth, const unsigned char *data, size_t stride, int rows, int sx,
+                    int sy, int w, int h, int dx, int dy) {
+  target t = *tp;
+  const bx_gc *g = t.gc;
+  uint32_t pm = g->plane_mask & t.dmask;
+  int fast = g->function == 3 && pm == t.dmask;
+  int bpp = __bx_image_bpp(depth);
+  for (int i = 0; t.px && i < t.clip.n; i++) {
+    const bx_rect *c = &t.clip.r[i];
+    int x1 = dx > c->x1 ? dx : c->x1, x2 = dx + w < c->x2 ? dx + w : c->x2;
+    int y1 = dy > c->y1 ? dy : c->y1, y2 = dy + h < c->y2 ? dy + h : c->y2;
+    if (x1 >= x2 || y1 >= y2)
+      continue;
+    bbox(&t, x1, y1, x2, y2);
+    for (int y = y1; y < y2; y++) {
+      uint32_t *row = t.px + (ptrdiff_t)y * t.stride;
+      const unsigned char *line = data + (size_t)(y - dy + sy) * stride;
+      int ix = x1 - dx + sx;   /* image column of x1 */
+      if (format == 2 && bpp == 32) {
+        const unsigned char *src = line + (size_t)ix * 4;
+        if (fast && t.dmask == 0xffffffffu) {
+          memcpy(row + x1, src, (size_t)(x2 - x1) * 4);
+        } else if (fast) {
+          uint32_t m = t.dmask;
+          for (int x = x1; x < x2; x++, src += 4)
+            row[x] = bx_le32(src) & m;
+        } else {
+          for (int x = x1; x < x2; x++, src += 4)
+            put_px(&t, &row[x], bx_le32(src));
+        }
+      } else if (format == 2 && bpp == 8) {
+        const unsigned char *src = line + ix;
+        for (int x = x1; x < x2; x++)
+          put_px(&t, &row[x], *src++);
+      } else if (format == 2 || format == 0) {
+        /* one bit per pixel, LSB first within each 32-bit unit (byte order LSB) */
+        for (int x = x1; x < x2; x++, ix++) {
+          int v = (line[ix >> 3] >> (ix & 7)) & 1;
+          put_px(&t, &row[x], format == 0 ? (v ? g->fg : g->bg) : (uint32_t)v);
+        }
+      } else {
+        /* XYPixmap: depth planes, most significant first */
+        for (int x = x1; x < x2; x++, ix++) {
+          uint32_t v = 0;
+          for (int p = 0; p < depth; p++) {
+            const unsigned char *src = line + (size_t)p * (size_t)rows * stride;
+            v |= (uint32_t)((src[ix >> 3] >> (ix & 7)) & 1) << (depth - 1 - p);
+          }
+          put_px(&t, &row[x], v);
+        }
+      }
+    }
+  }
+  *tp = t;
+}
+
+/* BadMatch unless an image of this format and depth can go to d */
+int __bx_image_match(const bx_drawable *d, int format, int depth, int left) {
+  if (format == 2 ? depth != d->depth || left != 0 : format == 0 ? depth != 1 : depth != d->depth)
+    return BX_BadMatch;
+  return left >= 32 ? BX_BadMatch : 0;
+}
 
 int __bx_PutImage(bx_req *r, uint32_t *bad) {
   if (r->len < 24)
@@ -1789,99 +1839,23 @@ int __bx_PutImage(bx_req *r, uint32_t *bad) {
   int err = draw_begin(r, &t, bad, 24);
   if (err)
     return err;
-  bx_drawable *d = t.d;
-  size_t need;
-  size_t stride;
-  int planes = 1;
-  if (format == 2) {
-    if (depth != d->depth || left != 0) {
-      target_done(&t);
-      return BX_BadMatch;
-    }
-    stride = ((size_t)w * bits_per_pixel(depth) + 31) / 32 * 4;
-  } else {
-    if (format == 0 && depth != 1) {
-      target_done(&t);
-      return BX_BadMatch;
-    }
-    if (format == 1 && depth != d->depth) {
-      target_done(&t);
-      return BX_BadMatch;
-    }
-    if (left >= 32) {
-      target_done(&t);
-      return BX_BadMatch;
-    }
-    stride = ((size_t)(w + left) + 31) / 32 * 4;
-    planes = format == 0 ? 1 : depth;
-  }
-  need = stride * (size_t)h * (size_t)planes;
-  if (r->len != ((24 + need + 3) & ~(size_t)3)) {
-    target_done(&t);
-    return BX_BadLength;
-  }
-  const unsigned char *data = r->p + 24;
-  const bx_gc *g = t.gc;
-  uint32_t pm = g->plane_mask & t.dmask;
-  int fast = g->function == 3 && pm == t.dmask;
-  for (int i = 0; t.px && i < t.clip.n; i++) {
-    const bx_rect *c = &t.clip.r[i];
-    int x1 = dx > c->x1 ? dx : c->x1, x2 = dx + w < c->x2 ? dx + w : c->x2;
-    int y1 = dy > c->y1 ? dy : c->y1, y2 = dy + h < c->y2 ? dy + h : c->y2;
-    if (x1 >= x2 || y1 >= y2)
-      continue;
-    bbox(&t, x1, y1, x2, y2);
-    for (int y = y1; y < y2; y++) {
-      uint32_t *row = t.px + (ptrdiff_t)y * t.stride;
-      if (format == 2 && depth != 1) {
-        const unsigned char *src = data + (size_t)(y - dy) * stride + (size_t)(x1 - dx) * 4;
-        if (fast && t.dmask == 0xffffffffu) {
-          memcpy(row + x1, src, (size_t)(x2 - x1) * 4);
-        } else if (fast) {
-          uint32_t m = t.dmask;
-          for (int x = x1; x < x2; x++, src += 4)
-            row[x] = bx_le32(src) & m;
-        } else {
-          for (int x = x1; x < x2; x++, src += 4)
-            put_px(&t, &row[x], bx_le32(src));
-        }
-      } else if (format == 2 || format == 0) {
-        /* one bit per pixel, LSB first within each 32-bit unit (byte order LSB) */
-        const unsigned char *src = data + (size_t)(y - dy) * stride;
-        for (int x = x1; x < x2; x++) {
-          int bit = x - dx + (format == 0 ? left : 0);
-          int v = (src[bit >> 3] >> (bit & 7)) & 1;
-          if (format == 0) {
-            put_px(&t, &row[x], v ? g->fg : g->bg);
-          } else {
-            put_px(&t, &row[x], (uint32_t)v);
-          }
-        }
-      } else {
-        /* XYPixmap: depth planes, most significant first */
-        for (int x = x1; x < x2; x++) {
-          uint32_t v = 0;
-          int bit = x - dx + left;
-          for (int p = 0; p < planes; p++) {
-            const unsigned char *src = data + ((size_t)p * h + (size_t)(y - dy)) * stride;
-            v |= (uint32_t)((src[bit >> 3] >> (bit & 7)) & 1) << (planes - 1 - p);
-          }
-          put_px(&t, &row[x], v);
-        }
-      }
-    }
+  err = __bx_image_match(t.d, format, depth, left);
+  if (!err) {
+    size_t stride = __bx_image_stride(format, depth, w + left);
+    size_t need = stride * (size_t)h * (size_t)(format == 1 ? depth : 1);
+    if (r->len != 24 + need)
+      err = BX_BadLength;
+    else
+      __bx_put_image(&t, format, depth, r->p + 24, stride, h, left, 0, w, h, dx, dy);
   }
   target_done(&t);
-  return 0;
+  return err;
 }
 
-int __bx_GetImage(bx_req *r, uint32_t *bad) {
-  if (r->len != 20)
-    return BX_BadLength;
-  int format = R8(r, 1);
-  uint32_t did = R32(r, 4);
-  int x = (int16_t)R16(r, 8), y = (int16_t)R16(r, 10), w = R16(r, 12), h = R16(r, 14);
-  uint32_t pm = R32(r, 16);
+/* The checks of GetImage: 0 or an error. *visual gets the window's visual, 0
+ * for a pixmap; *size the bytes of the image. */
+int __bx_get_image_check(bx_req *r, uint32_t did, int format, int x, int y, int w, int h, uint32_t pm, bx_drawable **dp,
+                         uint32_t *visual, size_t *size, uint32_t *bad) {
   if (format != 1 && format != 2) {
     *bad = (uint32_t)format;
     return BX_BadValue;
@@ -1892,84 +1866,128 @@ int __bx_GetImage(bx_req *r, uint32_t *bad) {
     *bad = did;
     return err;
   }
-  uint32_t *px = NULL;
-  int stride = 0;
-  uint32_t visual = 0;
+  *visual = 0;
   if (d->is_window) {
     bx_window *win = (bx_window *)d;
     if (!__bx_viewable(win) || win->cls == 2)
       return BX_BadMatch;
     if (x < -win->bw || y < -win->bw || x + w > win->d.width + win->bw || y + h > win->d.height + win->bw)
       return BX_BadMatch;
-    visual = win->visual;
-    bx_window *top = __bx_toplevel(win);
+    *visual = win->visual;
+  } else if (x < 0 || y < 0 || x + w > d->width || y + h > d->height) {
+    return BX_BadMatch;
+  }
+  *dp = d;
+  *size = __bx_image_stride(format, d->depth, w) * (size_t)h;
+  if (format == 1)
+    *size *= (size_t)popc(pm & depth_mask(d->depth));
+  return 0;
+}
+
+/* Stores the image (every byte of it) at o; the arguments have passed
+ * __bx_get_image_check. */
+void __bx_get_image(bx_drawable *d, int format, int x, int y, int w, int h, uint32_t pm, unsigned char *o) {
+  uint32_t *px = NULL;
+  int stride = 0;
+  /* the part of a window outside its surface reads as 0 */
+  int lx = x, ly = y, hx = x + w, hy = y + h;
+  if (d->is_window) {
+    bx_window *top = __bx_toplevel((bx_window *)d);
     if (top && top->host && top->host->px) {
-      int hx, hy;
-      __bx_host_offset(win, &hx, &hy);
+      int ox, oy;
+      __bx_host_offset((bx_window *)d, &ox, &oy);
       stride = top->host->pw;
-      px = top->host->px + (ptrdiff_t)hy * stride + hx;
-      /* the part outside the surface reads as 0 */
-      if (hx + x < 0 || hy + y < 0 || hx + x + w > top->host->pw || hy + y + h > top->host->ph) {
-        int ox = hx, oy = hy;
-        (void)ox;
-        (void)oy;
-      }
+      px = top->host->px + (ptrdiff_t)oy * stride + ox;
+      if (lx < -ox)
+        lx = -ox;
+      if (ly < -oy)
+        ly = -oy;
+      if (hx > top->host->pw - ox)
+        hx = top->host->pw - ox;
+      if (hy > top->host->ph - oy)
+        hy = top->host->ph - oy;
     }
   } else {
-    if (x < 0 || y < 0 || x + w > d->width || y + h > d->height)
-      return BX_BadMatch;
     px = ((bx_pixmap *)d)->px;
     stride = d->width;
   }
-  int depth = d->depth;
-  uint32_t dm = depth_mask(depth);
-  size_t len;
+  int depth = d->depth, bpp = __bx_image_bpp(depth);
+  uint32_t dm = depth_mask(depth) & pm;
+  size_t rs = __bx_image_stride(format, depth, w);
+  if (!px || bpp != 32 || format != 2 || lx != x || ly != y || hx != x + w || hy != y + h)
+    memset(o, 0, rs * (size_t)h * (size_t)(format == 1 ? popc(dm) : 1));
+  if (!px)
+    return;
   if (format == 2) {
-    size_t rs = ((size_t)w * bits_per_pixel(depth) + 31) / 32 * 4;
-    len = rs * (size_t)h;
-    unsigned char *p = __bx_reply(r->c, len);
-    if (!p)
-      return 0;
-    p[1] = (unsigned char)depth;
-    bx_wr32(r->c, p + 8, visual);
-    unsigned char *o = p + 32;
-    for (int yy = 0; yy < h; yy++, o += rs) {
-      for (int xx = 0; xx < w; xx++) {
-        uint32_t v = 0;
-        if (px)
-          v = px[(ptrdiff_t)(y + yy) * stride + (x + xx)] & pm & dm;
-        if (depth == 1) {
-          if (v & 1)
-            o[xx >> 3] |= (unsigned char)(1u << (xx & 7));
-        } else {
-          bx_put32le(o + 4 * xx, v);
-        }
-      }
+    for (int yy = ly; yy < hy; yy++) {
+      const uint32_t *s = px + (ptrdiff_t)yy * stride;
+      unsigned char *q = o + (size_t)(yy - y) * rs;
+      if (bpp == 32)
+        for (int xx = lx; xx < hx; xx++)
+          bx_put32le(q + 4 * (xx - x), s[xx] & dm);
+      else if (bpp == 8)
+        for (int xx = lx; xx < hx; xx++)
+          q[xx - x] = (unsigned char)(s[xx] & dm);
+      else
+        for (int xx = lx; xx < hx; xx++)
+          if (s[xx] & dm)
+            q[(xx - x) >> 3] |= (unsigned char)(1u << ((xx - x) & 7));
     }
-    return 0;
+    return;
   }
   /* XYPixmap: the planes in pm, most significant first */
-  int planes = 0;
-  for (int b = depth - 1; b >= 0; b--)
-    if (pm & (1u << b))
-      planes++;
-  size_t rs = ((size_t)w + 31) / 32 * 4;
-  len = rs * (size_t)h * (size_t)planes;
-  unsigned char *p = __bx_reply(r->c, len);
+  for (int b = depth - 1; b >= 0; b--) {
+    if (!(dm & (1u << b)))
+      continue;
+    for (int yy = ly; yy < hy; yy++)
+      for (int xx = lx; xx < hx; xx++)
+        if (px[(ptrdiff_t)yy * stride + xx] >> b & 1)
+          o[(size_t)(yy - y) * rs + ((xx - x) >> 3)] |= (unsigned char)(1u << ((xx - x) & 7));
+    o += rs * (size_t)h;
+  }
+}
+
+int __bx_GetImage(bx_req *r, uint32_t *bad) {
+  if (r->len != 20)
+    return BX_BadLength;
+  int format = R8(r, 1);
+  int x = (int16_t)R16(r, 8), y = (int16_t)R16(r, 10), w = R16(r, 12), h = R16(r, 14);
+  uint32_t pm = R32(r, 16), visual;
+  bx_drawable *d;
+  size_t size;
+  int err = __bx_get_image_check(r, R32(r, 4), format, x, y, w, h, pm, &d, &visual, &size, bad);
+  if (err)
+    return err;
+  unsigned char *p = __bx_reply(r->c, size);
   if (!p)
     return 0;
-  p[1] = (unsigned char)depth;
+  p[1] = d->depth;
   bx_wr32(r->c, p + 8, visual);
-  unsigned char *o = p + 32;
-  for (int b = depth - 1; b >= 0; b--) {
-    if (!(pm & (1u << b)))
-      continue;
-    for (int yy = 0; yy < h; yy++, o += rs)
-      for (int xx = 0; xx < w; xx++)
-        if (px && (px[(ptrdiff_t)(y + yy) * stride + (x + xx)] >> b & 1))
-          o[xx >> 3] |= (unsigned char)(1u << (xx & 7));
-  }
+  __bx_get_image(d, format, x, y, w, h, pm, p + 32);
   return 0;
+}
+
+/* ---- for the extensions ---- */
+
+int __bx_target_init(bx_target *t, bx_drawable *d, bx_gc *gc) { return target_init(t, d, gc); }
+void __bx_target_done(bx_target *t) { target_done(t); }
+void __bx_target_bbox(bx_target *t, int x1, int y1, int x2, int y2) { bbox(t, x1, y1, x2, y2); }
+void __bx_bitmap_region(bx_pixmap *m, int ox, int oy, bx_region *g) { bitmap_region(m, ox, oy, g); }
+int __bx_draw_begin(bx_req *r, bx_target *t, uint32_t did, uint32_t gid, uint32_t *bad) {
+  int err = 0;
+  bx_drawable *d = __bx_drawable_get(r, did, &err);
+  if (!d) {
+    *bad = did;
+    return err;
+  }
+  bx_gc *g = __bx_lookup(gid, BX_RES_GC);
+  if (!g) {
+    *bad = gid;
+    return BX_BadGC;
+  }
+  if (g->depth != (d->depth ? d->depth : 24))
+    return BX_BadMatch;
+  return target_init(t, d, g);
 }
 
 /* ---- text: only the cursor font exists in BX-1 ---- */

@@ -402,11 +402,11 @@ static void setup_failed(bx_client *c, const char *why) {
 static void setup_reply(bx_client *c) {
   static const struct {
     uint8_t depth, bpp, pad;
-  } formats[] = {{1, 1, 32}, {24, 32, 32}, {32, 32, 32}};
+  } formats[] = {{1, 1, 32}, {4, 8, 32}, {8, 8, 32}, {24, 32, 32}, {32, 32, 32}};
   size_t vlen = sizeof BX_VENDOR - 1;
   size_t vpad = (vlen + 3) & ~(size_t)3;
-  /* screen: 40 + depth 24 (8 + 24) + depth 32 (8 + 24) + depth 1 (8) */
-  size_t screen = 40 + 32 + 32 + 8;
+  /* screen: 40 + depths 24 and 32 (8 + 24 each) + depths 1, 4 and 8 (8 each) */
+  size_t screen = 40 + 32 + 32 + 3 * 8;
   size_t total = 8 + 32 + vpad + 8 * (sizeof formats / sizeof formats[0]) + screen;
   unsigned char *p = calloc(1, total);
   if (!p) {
@@ -457,13 +457,13 @@ static void setup_reply(bx_client *c) {
   q[36] = 0;   /* backing stores: Never */
   q[37] = 0;   /* save unders */
   q[38] = 24;
-  q[39] = 3;   /* allowed depths */
+  q[39] = 5;   /* allowed depths */
   q += 40;
   static const struct {
     uint8_t depth;
     int nvis;
-  } depths[3] = {{24, 1}, {32, 1}, {1, 0}};
-  for (int d = 0; d < 3; d++) {
+  } depths[5] = {{24, 1}, {1, 0}, {4, 0}, {8, 0}, {32, 1}};
+  for (int d = 0; d < 5; d++) {
     q[0] = depths[d].depth;
     bx_wr16(c, q + 2, (uint32_t)depths[d].nvis);
     q += 8;

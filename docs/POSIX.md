@@ -297,6 +297,13 @@ is 34), glibc layouts for `sigset_t` (1024 bits), `siginfo_t`,
   - `munmap` unmaps whole mappings only.
   - `mprotect`, `msync` and `mremap` are supported.
   - `shm_open` uses files in `/tmp/.px_shm/`.
+- **System V shared memory** (`<sys/shm.h>`, `<sys/ipc.h>`): `shmget`,
+  `shmat`, `shmdt`, `shmctl` and `ftok`, working between processes. A segment
+  is a named file mapping object backed by the page file, so it disappears
+  when the last process that created, looked up or attached it ends; on Linux
+  it would stay until `IPC_RMID`. `SHMLBA` is 64 KiB. Processes that died do
+  not count in `shm_nattch`. Permissions are recorded, not enforced. There
+  are no System V semaphores or message queues.
 - **Clocks.** `CLOCK_REALTIME` uses the precise system time and
   `CLOCK_MONOTONIC` uses `QueryPerformanceCounter`. The process and thread CPU
   clocks are supported. The sleep functions loop until the monotonic deadline

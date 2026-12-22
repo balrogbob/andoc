@@ -42,6 +42,7 @@ imported, so programs without BX do not import `gdi32.dll`.
 | `bx_window.c` | the window tree, mapping and configuration, exposures, input events, grabs, focus |
 | `bx_draw.c` | GCs, pixmaps and all rendering (lines, arcs, polygons, images, CopyArea/CopyPlane) |
 | `bx_host.c` | the Win32 side: host windows, backing stores, the keyboard map, input messages, the clipboard bridge |
+| `bx_shm.c` | MIT-SHM |
 | `bx_win32.h` | the few Win32 declarations BX needs beyond the POSIX layer's |
 
 - **One server per process, one thread.** The first connection starts the

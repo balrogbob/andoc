@@ -10,10 +10,11 @@
 # BX in the same process, not to Xvfb.
 #
 #   proto.c   protocol checks, both byte orders ('l' and 'B')
+#   ext.c     the extensions other than RENDER
 #   stress.c  robustness: many clients, garbage, unread replies, threads
 #   perf.c    PutImage throughput, 1280x800 frames (printed, not checked)
 #
-# With a host C compiler, proto.c is also built for Linux and run against a
+# With a host C compiler, proto.c and ext.c are also built for Linux and run against a
 # second private Xvfb (B, the reference); every "REF" line (event traces,
 # drawing hashes, colours) must be the same as BX's, except the scenes listed
 # in KNOWN_DIFF below. Without Xvfb the test is skipped (exit 0, "bx: SKIP").
@@ -71,6 +72,7 @@ build() { # name extra-flags...
   fi
 }
 build proto
+build ext
 build stress -lpthread
 build perf
 
@@ -88,32 +90,43 @@ run() {
   return 1
 }
 [ -f "$OUT/proto.exe" ] && { run proto "$OUT/proto-l.txt" 120 l; run proto "$OUT/proto-B.txt" 120 B; }
+[ -f "$OUT/ext.exe" ] && { run ext "$OUT/ext-l.txt" 120 l; run ext "$OUT/ext-B.txt" 120 B; }
 [ -f "$OUT/stress.exe" ] && run stress "$OUT/stress.txt" 300
 
-# reference comparison
-if command -v "$HOSTCC" >/dev/null 2>&1 && [ -f "$OUT/proto.exe" ]; then
-  if "$HOSTCC" -O2 -o "$OUT/proto-native" "$SRC/proto.c" > "$OUT/proto-native.build.log" 2>&1; then
-    for o in l B; do
-      DISPLAY=:$DB timeout 120 "$OUT/proto-native" $o > "$OUT/ref-$o.txt" 2>&1
-      grep '^REF ' "$OUT/ref-$o.txt" > "$OUT/ref-$o.ref"
-      grep '^REF ' "$OUT/proto-$o.txt" > "$OUT/bx-$o.ref"
-      nref=$(wc -l < "$OUT/ref-$o.ref")
-      [ "$nref" -gt 0 ] || { echo "FAIL reference run ($o) printed no REF lines"; fail=1; continue; }
-      diffs=$(diff "$OUT/ref-$o.ref" "$OUT/bx-$o.ref" | sed -n 's/^[<>] REF \([^ ]*\).*/\1/p' | sort -u)
-      bad=""
-      for d in $diffs; do
-        case " $KNOWN_DIFF " in *" $d "*) ;; *) bad="$bad $d" ;; esac
-      done
-      same=$((nref - $(echo "$diffs" | grep -c .)))
-      echo "reference ($o): $same of $nref REF lines identical${diffs:+, differing: $(echo $diffs)}"
-      [ -z "$bad" ] || { echo "FAIL reference ($o): unexpected differences:$bad"; fail=1; }
-    done
-  else
-    echo "bx: no reference comparison (host build of proto.c failed)"
+# reference comparison: reference PROGRAM KNOWN-DIFFERENCES
+reference() {
+  n=$1 known=$2
+  [ -f "$OUT/$n.exe" ] || return
+  if ! "$HOSTCC" -O2 -o "$OUT/$n-native" "$SRC/$n.c" -lm > "$OUT/$n-native.build.log" 2>&1; then
+    echo "bx: no reference comparison (host build of $n.c failed)"
+    return
   fi
+  for o in l B; do
+    DISPLAY=:$DB timeout 120 "$OUT/$n-native" $o > "$OUT/ref-$n-$o.txt" 2>&1
+    grep '^FAIL' "$OUT/ref-$n-$o.txt" | sed 's/^/  reference: /'
+    grep '^REF ' "$OUT/ref-$n-$o.txt" > "$OUT/ref-$n-$o.ref"
+    grep '^REF ' "$OUT/$n-$o.txt" > "$OUT/bx-$n-$o.ref"
+    nref=$(wc -l < "$OUT/ref-$n-$o.ref")
+    [ "$nref" -gt 0 ] || { echo "FAIL reference run ($n $o) printed no REF lines"; fail=1; continue; }
+    diffs=$(diff "$OUT/ref-$n-$o.ref" "$OUT/bx-$n-$o.ref" | sed -n 's/^[<>] REF \([^ ]*\).*/\1/p' | sort -u)
+    bad=""
+    for d in $diffs; do
+      case " $known " in *" $d "*) ;; *) bad="$bad $d" ;; esac
+    done
+    same=$((nref - $(echo "$diffs" | grep -c .)))
+    echo "reference ($n $o): $same of $nref REF lines identical${diffs:+, differing: $(echo $diffs)}"
+    [ -z "$bad" ] || { echo "FAIL reference ($n $o): unexpected differences:$bad"; fail=1; }
+  done
+}
+if command -v "$HOSTCC" >/dev/null 2>&1; then
+  reference proto "$KNOWN_DIFF"
+  reference ext ""
 fi
 
-[ -f "$OUT/perf.exe" ] && DISPLAY=:$DA timeout 60 "$WINE" "$OUT/perf.exe" 2>&1 | grep '^perf' | head -1
+if [ -f "$OUT/perf.exe" ]; then
+  DISPLAY=:$DA timeout 60 "$WINE" "$OUT/perf.exe" 60 2>&1 | grep '^perf' | head -1
+  DISPLAY=:$DA timeout 60 "$WINE" "$OUT/perf.exe" 60 shm 2>&1 | grep '^perf' | head -1
+fi
 
 # mdpretty end to end
 if [ -n "$PRETTYSUITE" ]; then

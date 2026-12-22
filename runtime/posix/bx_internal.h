@@ -143,6 +143,8 @@ typedef struct bx_pixmap {
   bx_drawable d;
   int refs;           /* the id (until FreePixmap) and every user (GC tile, background) */
   uint32_t *px;       /* width*height pixels, one uint32 each whatever the depth */
+  void *shared;       /* px is in this MIT-SHM segment (bits above the depth are the client's) */
+  void (*release)(struct bx_pixmap *p);
 } bx_pixmap;
 
 typedef struct bx_evsel {
@@ -446,6 +448,7 @@ typedef struct bx_xres {
 } bx_xres;
 int __bx_xres_add(bx_client *c, bx_xres *x, uint32_t id, int type, void (*destroy)(bx_xres *));   /* 0 or -1 */
 void __bx_xres_free(bx_xres *x);       /* removes the id and calls destroy */
+extern const bx_ext __bx_ext_shm;      /* bx_shm.c */
 int __bx_QueryExtension(bx_req *r, uint32_t *bad);
 int __bx_ListExtensions(bx_req *r, uint32_t *bad);
 int __bx_Extension(bx_req *r, uint32_t *bad);   /* major opcodes >= 128 */
@@ -534,6 +537,32 @@ int __bx_GetInputFocus(bx_req *r, uint32_t *bad);
 int __bx_ClearArea(bx_req *r, uint32_t *bad);
 
 /* ---- bx_draw.c ---- */
+/* what a drawing request draws into: a drawable and the clip of its GC */
+typedef struct bx_target {
+  bx_drawable *d;
+  uint32_t *px;       /* pixel (0,0) of the drawable; NULL: nothing to draw into */
+  int stride;
+  bx_region clip;     /* drawable coordinates, canonical */
+  struct bx_host *host;
+  int hx, hy;         /* drawable origin in the host */
+  uint32_t dmask;     /* depth mask */
+  bx_gc *gc;          /* may be NULL (RENDER) */
+  int bx1, by1, bx2, by2;   /* bounding box of what was drawn */
+} bx_target;
+int __bx_target_init(bx_target *t, bx_drawable *d, bx_gc *gc);   /* 0 or an error; then target_done */
+void __bx_target_done(bx_target *t);
+void __bx_target_bbox(bx_target *t, int x1, int y1, int x2, int y2);   /* this area was drawn */
+int __bx_draw_begin(bx_req *r, bx_target *t, uint32_t did, uint32_t gid, uint32_t *bad);
+void __bx_bitmap_region(bx_pixmap *m, int ox, int oy, bx_region *g);
+/* images: format 0 XYBitmap, 1 XYPixmap, 2 ZPixmap */
+int __bx_image_bpp(int depth);
+size_t __bx_image_stride(int format, int depth, int w);
+int __bx_image_match(const bx_drawable *d, int format, int depth, int left);
+void __bx_put_image(bx_target *t, int format, int depth, const unsigned char *data, size_t stride, int rows, int sx,
+                    int sy, int w, int h, int dx, int dy);
+int __bx_get_image_check(bx_req *r, uint32_t did, int format, int x, int y, int w, int h, uint32_t pm, bx_drawable **dp,
+                         uint32_t *visual, size_t *size, uint32_t *bad);
+void __bx_get_image(bx_drawable *d, int format, int x, int y, int w, int h, uint32_t pm, unsigned char *o);
 bx_drawable *__bx_drawable_get(bx_req *r, uint32_t id, int *err);
 void __bx_pixmap_unref(bx_pixmap *p);
 void __bx_gc_free(bx_gc *g);

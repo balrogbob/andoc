@@ -1,10 +1,13 @@
-/* perf.c - BX throughput: perf.exe [frames]
+/* perf.c - BX throughput: perf.exe [frames [shm]]
  *
  * Draws full 1280x800 ZPixmap frames into a window the way an
  * image-pushing client does (PutImage in 48-row bands, one round trip per
- * frame) and reports MB/s and frames per second. Informational: it prints
+ * frame) and reports MB/s and frames per second; with "shm", the same frames
+ * with one MIT-SHM PutImage each. Informational: it prints
  * "perf: ..." and always exits 0 when it could run. */
-#include "xproto.h"
+#include "xtest.h"
+#include <sys/ipc.h>
+#include <sys/shm.h>
 
 int main(int argc, char **argv) {
   int frames = argc > 1 ? atoi(argv[1]) : 60;
@@ -33,9 +36,47 @@ int main(int argc, char **argv) {
     img[i * 4 + 2] = (unsigned char)(v >> 16);
     img[i * 4 + 3] = 0;
   }
+  int shm = argc > 2 && !strcmp(argv[2], "shm");
+  xext e;
+  uint32_t seg = xc_id(&c);
+  if (shm) {
+    int id = shmget(IPC_PRIVATE, fbytes * 2, IPC_CREAT | 0600);
+    unsigned char *m = shmat(id, NULL, 0);
+    if (!xt_ext(&c, "MIT-SHM", &e) || m == (void *)-1) {
+      printf("perf: no MIT-SHM\n");
+      return 1;
+    }
+    memcpy(m, img, fbytes * 2);
+    rq_begin(&c, e.op, 1);
+    rq32(&c, seg);
+    rq32(&c, (uint32_t)id);
+    rq32(&c, 0);
+    rq_send(&c);
+    xc_sync(&c);
+    shmctl(id, IPC_RMID, NULL);
+  }
   double t0 = xc_now();
   for (int f = 0; f < frames; f++) {
     const unsigned char *frame = img + (f & 1) * fbytes;
+    if (shm) {
+      rq_begin(&c, e.op, 3);
+      rq32(&c, w);
+      rq32(&c, gc);
+      rq16(&c, (uint32_t)W);
+      rq16(&c, (uint32_t)H);
+      rq32(&c, 0);
+      rq16(&c, (uint32_t)W);
+      rq16(&c, (uint32_t)H);
+      rq32(&c, 0);
+      rq8(&c, 24);
+      rq8(&c, 2);
+      rq16(&c, 0);
+      rq32(&c, seg);
+      rq32(&c, (uint32_t)((f & 1) * fbytes));
+      rq_send(&c);
+      xc_sync(&c);
+      continue;
+    }
     for (int y = 0; y < H; y += BAND) {
       int h = H - y < BAND ? H - y : BAND;
       rq_begin(&c, 72, 2);
@@ -55,7 +96,7 @@ int main(int argc, char **argv) {
   }
   double dt = xc_now() - t0;
   double mb = (double)W * H * 4 * frames / 1e6;
-  printf("perf: %d frames %dx%d in %.2f s: %.0f MB/s, %.1f fps (errors %d)\n", frames, W, H, dt, mb / dt, frames / dt,
+  printf("perf: %s %d frames %dx%d in %.2f s: %.0f MB/s, %.1f fps (errors %d)\n", shm ? "MIT-SHM" : "PutImage", frames, W, H, dt, mb / dt, frames / dt,
          c.nerr);
   return 0;
 }
