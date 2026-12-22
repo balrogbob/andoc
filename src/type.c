@@ -948,6 +948,8 @@ void add_type(Node *node) {
         error_tok(node->tok, "invalid operands: complex operand");
     }
     node->ty = convert_operands(node);
+    if (node->kind == ND_DIV && is_complex(node->rhs->ty) && is_integer(node->ty->base))
+      error_tok(node->tok, "division of complex integers is not supported");
     return;
   }
 

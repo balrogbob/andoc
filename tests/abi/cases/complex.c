@@ -4,7 +4,13 @@
 
 typedef float _Complex fc;
 typedef double _Complex dc;
+#ifdef _WIN32   // long double is double there, but not in mingw gcc
+typedef double _Complex lc;
+#define LA "%.17g"
+#else
 typedef long double _Complex lc;
+#define LA "%.21Lg"
+#endif
 #define RE(z) (__real__ (z))
 #define IM(z) (__imag__ (z))
 
@@ -42,9 +48,9 @@ void va(int n, ...);
 dc call_back(dc (*fn)(dc, fc), dc z);
 
 #ifdef ABI_CALLEE
-static void pf(const char *t, fc z) { printf("%s %a %a\n", t, RE(z), IM(z)); }
-static void pd(const char *t, dc z) { printf("%s %a %a\n", t, RE(z), IM(z)); }
-static void pl(const char *t, lc z) { printf("%s %La %La\n", t, RE(z), IM(z)); }
+static void pf(const char *t, fc z) { printf("%s %.17g %.17g\n", t, RE(z), IM(z)); }
+static void pd(const char *t, dc z) { printf("%s %.17g %.17g\n", t, RE(z), IM(z)); }
+static void pl(const char *t, lc z) { printf("%s " LA " " LA "\n", t, RE(z), IM(z)); }
 
 fc ret_f(fc z) { pf("ret_f", z); return z + 1; }
 dc ret_d(dc z) { pd("ret_d", z); return z + 1; }
@@ -58,7 +64,7 @@ dc many_d(dc a, dc b, dc c, dc d, dc e, double f, dc g) {
 }
 dc odd_d(double x, dc a, dc b, dc c, dc d, dc e, double y, double z) {
   pd("odd_d", a); pd("", b); pd("", c); pd("", d); pd("", e);
-  printf("%a %a %a\n", x, y, z);
+  printf("%.17g %.17g %.17g\n", x, y, z);
   return a - b + c - d + e * x + y * 2 + z;
 }
 fc many_f(fc a, fc b, fc c, fc d, fc e, fc f, fc g, fc h, fc i, float j, fc k) {
@@ -98,7 +104,7 @@ void va(int n, ...) {
     pf("", va_arg(ap, fc));
     printf("%d\n", va_arg(ap, int));
     pl("", va_arg(ap, lc));
-    printf("%a\n", va_arg(ap, double));
+    printf("%.17g\n", va_arg(ap, double));
     pd("", va_arg(ap, struct dbl).z);
   }
   va_end(ap);
@@ -107,9 +113,9 @@ void va(int n, ...) {
 }
 dc call_back(dc (*fn)(dc, fc), dc z) { dc r = fn(z, 3.5f - 2.0if); pd("call_back", r); return r; }
 #else
-static void pf(const char *t, fc z) { printf("%s %a %a\n", t, RE(z), IM(z)); }
-static void pd(const char *t, dc z) { printf("%s %a %a\n", t, RE(z), IM(z)); }
-static void pl(const char *t, lc z) { printf("%s %La %La\n", t, RE(z), IM(z)); }
+static void pf(const char *t, fc z) { printf("%s %.17g %.17g\n", t, RE(z), IM(z)); }
+static void pd(const char *t, dc z) { printf("%s %.17g %.17g\n", t, RE(z), IM(z)); }
+static void pl(const char *t, lc z) { printf("%s " LA " " LA "\n", t, RE(z), IM(z)); }
 static dc back(dc a, fc b) { pd("back", a); pf("", b); return a + b; }
 
 int main(void) {
@@ -135,7 +141,7 @@ int main(void) {
   struct dbl a = {d};
   pd("=", s_dbl(1.5, a, a, a, a).z);
   struct tail u = s_tail((struct tail){0.5, f}, f + 1);
-  pf("=", u.z); printf("%a\n", u.d);
+  pf("=", u.z); printf("%.17g\n", u.d);
   pl("=", s_lng((struct lng){l}, l + 1).z);
   struct big g = s_big((struct big){'a', {d, d + 1}}, d + 2);
   pd("=", g.z[0]); pd("", g.z[1]); printf("%c\n", g.c);

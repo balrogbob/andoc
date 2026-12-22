@@ -296,8 +296,6 @@ static Parts divide(Node *n, Node **pre) {
   Parts a = operand(n->lhs, pre), b = operand(n->rhs, pre);
   if (!b.im)
     return (Parts){bin(ND_DIV, a.re, b.re), bin(ND_DIV, a.im, b.re)};
-  if (!is_flonum(base))
-    error_tok(n->tok, "division of complex integers is not supported");
   if (n->cx_limited || opt_cx_limited_range) {
     if (!a.im)
       a.im = zero(base, n->tok);
