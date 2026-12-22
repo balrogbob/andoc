@@ -765,6 +765,8 @@ static uint32_t key_state(void) {
   return s | __bx.buttons;
 }
 
+uint32_t __bx_key_state(void) { return key_state(); }
+
 static void pointer_root_pos(int *x, int *y) {
   POINT p;
   if (GetCursorPos(&p)) {
@@ -2984,9 +2986,16 @@ void __bx_input_button(bx_window *top, int x, int y, int button, int press, uint
     if (__bx.pgrab_implicit && !(__bx.buttons & 0x1f00))
       ungrab_pointer();
   }
+  __bx_xkb_state(0, press ? BX_ButtonPress : BX_ButtonRelease);
 }
 
+static void input_key(bx_window *top, int keycode, int press, uint32_t state, uint32_t time);
 void __bx_input_key(bx_window *top, int keycode, int press, uint32_t state, uint32_t time) {
+  input_key(top, keycode, press, state, time);
+  __bx_xkb_state(keycode, press ? BX_KeyPress : BX_KeyRelease);
+}
+
+static void input_key(bx_window *top, int keycode, int press, uint32_t state, uint32_t time) {
   (void)state;
   (void)top;
   if (press)
@@ -3066,6 +3075,7 @@ void __bx_input_focus(bx_window *top, int in) {
   if (!top || top->destroyed)
     return;
   if (in) {
+    __bx_xkb_state(0, BX_FocusIn);   /* the locks may have changed elsewhere */
     bx_window *f = __bx.focus > 1 ? __bx_lookup(__bx.focus, BX_RES_WINDOW) : NULL;
     if (f && (f == top || is_inferior(f, top)))
       return;
@@ -3124,6 +3134,8 @@ void __bx_mapping_notify(int request, int first, int count) {
   unsigned char ev[32];
   memset(ev, 0, sizeof ev);
   ev[0] = BX_MappingNotify;
+  if (request == 1)
+    __bx_xkb_map_changed();
   ev[4] = (unsigned char)request;
   ev[5] = (unsigned char)first;
   ev[6] = (unsigned char)count;

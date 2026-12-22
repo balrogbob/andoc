@@ -118,6 +118,7 @@ static const bx_ext *const exts[] = {
   &__bx_ext_xfixes,
   &__bx_ext_damage,
   &__bx_ext_shape,
+  &__bx_ext_xkb,
 };
 #define NEXT (sizeof exts / sizeof exts[0])
 
@@ -130,11 +131,15 @@ int __bx_Extension(bx_req *r, uint32_t *bad) {
   return BX_BadRequest;
 }
 
-const char *__bx_ext_event_layout(int type) {
+const char *__bx_ext_event_layout(const unsigned char *ev) {
+  int type = ev[0] & 0x7f;
   for (size_t i = 0; i < NEXT; i++) {
     const bx_ext *e = exts[i];
-    if (e->nevents && type >= e->first_event && type < e->first_event + e->nevents)
-      return e->ev_layout[type - e->first_event];
+    if (e->nevents && type >= e->first_event && type < e->first_event + e->nevents) {
+      if (!e->nsubtypes)
+        return e->ev_layout[type - e->first_event];
+      return ev[1] < e->nsubtypes ? e->ev_layout[ev[1]] : NULL;
+    }
   }
   return NULL;
 }

@@ -1239,8 +1239,13 @@ LRESULT __bx_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     if (kc < 8 || kc > 255)
       break;
     uint32_t t = __bx_time();
-    if (press && (lp & (1L << 30)))
-      __bx_input_key(w, kc, 0, 0, t);   /* autorepeat: Release + Press with the same time */
+    if (press && (lp & (1L << 30))) {   /* autorepeat: Release + Press with the same time */
+      if (!__bx_xkb_repeats())
+        break;
+      __bx_key_repeat = 1;
+      __bx_input_key(w, kc, 0, 0, t);
+      __bx_key_repeat = 0;
+    }
     __bx_input_key(w, kc, press, 0, t);
     break;
   }

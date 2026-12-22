@@ -2,7 +2,7 @@
  *
  * Shows a shaped 200x150 top-level with an ARGB cursor made with RENDER, the
  * window title "bxlook", then waits. run.sh inspects the window from outside,
- * on the display Wine uses: its shape, a click through a hole in it, and the
+ * on the display Wine uses: its shape, a held key and Shift, a click through a hole in it, and the
  * cursor, with "look cursor" built natively, which prints the displayed
  * cursor's size, hot spot and three pixels. */
 #include "xtest.h"
@@ -13,7 +13,7 @@ static void show(xc *c, int secs) {
     printf("FAIL no RENDER or SHAPE\n");
     return;
   }
-  uint32_t w = xc_id(c), v[] = {0x3060c0, 0x4 | 0x8};
+  uint32_t w = xc_id(c), v[] = {0x3060c0, 0x4 | 0x3};
   xc_create_window(c, w, c->root, 100, 100, 200, 150, 0, 1, 0x2 | 0x800, v);
   rq_begin(c, 18, 0);
   rq32(c, w);
@@ -61,14 +61,47 @@ static void show(xc *c, int secs) {
   rq32(c, cu);
   rq_send(c);
   xc_simple(c, 8, w);
+  /* detectable autorepeat, and StateNotify for the modifiers */
+  xext k;
+  if (xt_ext(c, "XKEYBOARD", &k)) {
+    rq_begin(c, k.op, 0);
+    rq16(c, 1);
+    rq16(c, 0);
+    free(xc_reply(c, rq_send(c)));
+    rq_begin(c, k.op, 21);
+    rq32(c, 0x100);
+    rq32(c, 1);
+    rq32(c, 1);
+    for (int i = 0; i < 3; i++)
+      rq32(c, 0);
+    free(xc_reply(c, rq_send(c)));
+    rq_begin(c, k.op, 1);
+    rq16(c, 0x100);
+    rq16(c, 4);
+    rq32(c, 0);
+    rq32(c, 0);
+    rq16(c, 1);   /* ModifierState */
+    rq16(c, 1);
+    rq_send(c);
+  }
   CHECK("look.requests", xt_clean(c), "errors");
+  int presses = 0;
   double end = xc_now() + secs;
   while (xc_now() < end) {
     unsigned char ev[32];
     if (xc_event(c, 4, ev, 200)) {
       printf("press %d %d\n", (int16_t)x16(c, ev + 24), (int16_t)x16(c, ev + 26));
-      fflush(stdout);
     }
+    while (xc_event(c, 2, ev, 0))
+      presses += ev[1] == 38;
+    while (xc_event(c, 3, ev, 0))
+      if (ev[1] == 38) {
+        printf("key a pressed %s, released once\n", presses > 3 ? "repeatedly" : "too few times");
+        presses = 0;
+      }
+    while (xc_event(c, k.event, ev, 0))
+      if (ev[1] == 2)
+        printf("state %x\n", ev[9]);
   }
 }
 

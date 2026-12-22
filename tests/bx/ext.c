@@ -630,6 +630,179 @@ static void t_shape(xc *c) {
   xc_simple(c, 4, top);
 }
 
+/* ---- XKEYBOARD ---- */
+
+static int popc(uint32_t v) {
+  int n = 0;
+  for (; v; v &= v - 1)
+    n++;
+  return n;
+}
+
+static xext XK;
+
+static unsigned char *xkb_req(xc *c, int minor, int n, uint32_t a, uint32_t b, uint32_t d) {
+  uint32_t v[3] = {a, b, d};
+  rq_begin(c, XK.op, (uint8_t)minor);
+  rq16(c, 0x100);
+  rq16(c, 0);
+  for (int i = 0; i < n; i++)
+    rq32(c, v[i]);
+  return xc_reply(c, rq_send(c));
+}
+
+/* decodes a complete GetMap reply as the protocol lays it out and compares
+ * the keysyms with the core keyboard mapping */
+static void xkb_map(xc *c) {
+  rq_begin(c, XK.op, 8);
+  rq16(c, 0x100);
+  rq16(c, 0xff);
+  for (int i = 0; i < 5; i++)
+    rq32(c, 0);
+  unsigned char *r = xc_reply(c, rq_send(c));
+  CHECK("xkb.map", r != NULL, "no reply");
+  if (!r)
+    return;
+  size_t end = 32 + 4 * (size_t)x32(c, r + 4), o = 40;
+  int lo = r[10], n = r[20], bad = 0, ntypes = r[15], levels[256] = {0};
+  CHECK("xkb.map.header", x16(c, r + 12) == 0xff && r[14] == 0 && ntypes == r[16] && ntypes >= 4 && r[17] == lo &&
+        n == r[11] - lo + 1 && r[18] | r[19], "present %x types %d keys %d", x16(c, r + 12), ntypes, n);
+  for (int i = 0; i < ntypes && o < end; i++) {
+    levels[i] = r[o + 4];
+    for (int k = 0; k < r[o + 5]; k++) {
+      unsigned char *e = r + o + 8 + 8 * k;
+      bad += e[2] >= levels[i] || (e[1] & ~r[o]);   /* the level exists, the modifiers are the type's */
+    }
+    o += 8 + (size_t)r[o + 5] * (r[o + 6] ? 12 : 8);
+  }
+  CHECK("xkb.map.types", !bad && levels[0] == 1 && levels[1] == 2 && levels[2] == 2 && levels[3] == 2, "%d bad entries", bad);
+  rq_begin(c, 101, 0);
+  rq8(c, (uint32_t)lo);
+  rq8(c, (uint32_t)n);
+  rqpad(c);
+  unsigned char *km = xc_reply(c, rq_send(c));
+  int per = km ? km[1] : 0, total = 0, differ = 0, wide = 0;
+  for (int i = 0; i < n && o < end; i++) {
+    int w = r[o + 5], ns = x16(c, r + o + 6), g = r[o + 4] & 15;
+    wide += g && (ns != w * g || r[o] >= ntypes || w < levels[r[o]]);
+    for (int k = 0; k < 2 && k < w; k++) {
+      uint32_t a = x32(c, r + o + 8 + 4 * k), b = x32(c, km + 32 + 4 * (i * per + k));
+      differ += a && a != b;
+    }
+    total += ns;
+    o += 8 + 4 * (size_t)ns;
+  }
+  CHECK("xkb.map.syms", !differ && !wide && total == x16(c, r + 18), "%d keysyms differ, %d keys inconsistent", differ, wide);
+  free(km);
+  int na = 0;
+  for (int i = 0; i < r[24]; i++)
+    na += r[o + i];
+  CHECK("xkb.map.actions", na == x16(c, r + 22), "%d actions", na);
+  o += (size_t)(r[24] + 3) / 4 * 4 + 8 * (size_t)na + 4 * (size_t)r[27];
+  o += (size_t)(popc(x16(c, r + 38)) + 3) / 4 * 4 + (size_t)(2 * r[30] + 3) / 4 * 4;
+  uint8_t mods[256] = {0};
+  for (int i = 0; i < r[33]; i++)
+    mods[r[o + 2 * i]] = r[o + 2 * i + 1];
+  o += (size_t)(2 * r[33] + 3) / 4 * 4 + 4 * (size_t)r[36];
+  CHECK("xkb.map.length", o == end, "decoded %u of %u bytes", (unsigned)o, (unsigned)end);
+  rq_begin(c, 119, 0);
+  unsigned char *mm = xc_reply(c, rq_send(c));
+  int miss = 0;
+  for (int i = 0; mm && i < 8 * mm[1]; i++)
+    miss += mm[32 + i] && !(mods[mm[32 + i]] >> (i / mm[1]) & 1);
+  CHECK("xkb.map.modmap", mm && !miss, "%d keys differ from the core modifier map", miss);
+  free(mm);
+  free(r);
+}
+
+static void t_xkb(xc *c) {
+  if (!xt_ext(c, "XKEYBOARD", &XK)) {
+    CHECK("xkb.present", 0, "no XKEYBOARD");
+    return;
+  }
+  rq_begin(c, XK.op, 0);
+  rq16(c, 1);
+  rq16(c, 0);
+  unsigned char *r = xc_reply(c, rq_send(c));
+  CHECK("xkb.use", r && r[1] == 1 && x16(c, r + 8) == 1, "UseExtension failed");
+  free(r);
+  r = xkb_req(c, 4, 0, 0, 0, 0);
+  printf("REF xkb.state %d %d\n", r ? r[1] : -1, r ? r[8] : -1);   /* device, modifiers */
+  free(r);
+  xkb_map(c);
+  /* names: walk the reply */
+  r = xkb_req(c, 17, 1, 0x3fff, 0, 0);
+  if (c->msb && !is_bx) {
+    /* the reference swaps this reply wrongly */
+  } else if (r) {
+    uint32_t w = x32(c, r + 8);
+    size_t o = 32, end = 32 + 4 * (size_t)x32(c, r + 4);
+    o += 4 * (size_t)popc(w & 0x3f) + (w & 0x40 ? 4u * r[14] : 0);
+    if (w & 0x80)
+      o += (size_t)(r[14] + 3) / 4 * 4 + 4 * (size_t)x16(c, r + 26);
+    o += w & 0x100 ? 4 * (size_t)popc(x32(c, r + 20)) : 0;
+    o += (w & 0x800 ? 4 * (size_t)popc(x16(c, r + 16)) : 0) + (w & 0x1000 ? 4 * (size_t)popc(r[15]) : 0);
+    unsigned char *k = r + o - 4 * r[18];
+    CHECK("xkb.names.keys", !memcmp(k + 4 * 38, "AC01", 4) && !memcmp(k + 4 * 50, "LFSH", 4) && !memcmp(k + 4 * 36, "RTRN", 4),
+          "key names are not the usual ones");
+    o += (w & 0x200 ? 4u * r[19] : 0) + (w & 0x400 ? 8u * r[25] : 0) + (w & 0x2000 ? 4u * r[24] : 0);
+    CHECK("xkb.names", o == end, "decoded %u of %u bytes", (unsigned)o, (unsigned)end);
+  } else {
+    CHECK("xkb.names", 0, "no reply");
+  }
+  free(r);
+  r = xkb_req(c, 6, 0, 0, 0, 0);
+  CHECK("xkb.controls", r && x32(c, r + 4) == 15 && r[9] == 1 && x16(c, r + 20) && x32(c, r + 56) & 1, "bad GetControls");
+  free(r);
+  rq_begin(c, XK.op, 10);   /* GetCompatMap, all */
+  rq16(c, 0x100);
+  rq8(c, 15);
+  rq8(c, 1);
+  rq32(c, 0);
+  r = xc_reply(c, rq_send(c));
+  CHECK("xkb.compat", r && x32(c, r + 4) == 4u * x16(c, r + 12) + (uint32_t)popc(r[8]), "bad GetCompatMap");
+  free(r);
+  r = xkb_req(c, 13, 1, 0xffffffff, 0, 0);
+  CHECK("xkb.indicators", r && r[16] == 32 && x32(c, r + 4) == 96, "bad GetIndicatorMap");
+  free(r);
+  rq_begin(c, XK.op, 24);   /* GetDeviceInfo */
+  rq16(c, 0x100);
+  for (int i = 0; i < 5; i++)
+    rq16(c, 0);
+  r = xc_reply(c, rq_send(c));
+  CHECK("xkb.device", r && x16(c, r + 32) > 0, "bad GetDeviceInfo");
+  printf("REF xkb.device %d\n", r ? r[1] : -1);
+  free(r);
+  /* detectable autorepeat */
+  rq_begin(c, XK.op, 21);
+  rq16(c, 0x100);
+  rq16(c, 0);
+  rq32(c, 1);
+  rq32(c, 1);
+  for (int i = 0; i < 3; i++)
+    rq32(c, 0);
+  r = xc_reply(c, rq_send(c));
+  CHECK("xkb.perclient", r && x32(c, r + 12) & 1, "detectable autorepeat not set");
+  free(r);
+  /* SelectEvents: state changes and all map changes */
+  rq_begin(c, XK.op, 1);
+  rq16(c, 0x100);
+  rq16(c, 6);
+  rq16(c, 0);
+  rq16(c, 0);
+  rq16(c, 0xff);
+  rq16(c, 0xff);
+  rq16(c, 0x3fff);
+  rq16(c, 0x3fff);
+  rq_send(c);
+  CHECK("xkb.select", xt_clean(c), "errors");
+  rq_begin(c, XK.op, 4);
+  rq16(c, 77);
+  rq16(c, 0);
+  int e = xt_err(c, rq_send(c));
+  CHECK("xkb.err.device", e == XK.error || (!is_bx && e), "error %d, not BadKeyboard", e);
+}
+
 /* ---- main ---- */
 
 static const struct {
@@ -640,6 +813,7 @@ static const struct {
   {"xfixes", t_xfixes},
   {"damage", t_damage},
   {"shape", t_shape},
+  {"xkb", t_xkb},
 };
 
 int main(int argc, char **argv) {

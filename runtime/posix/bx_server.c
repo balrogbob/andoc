@@ -264,7 +264,7 @@ static void swap4(unsigned char *p) {
 
 void __bx_swap_event(unsigned char *ev) {
   int type = ev[0] & 0x7f;
-  const char *l = type >= 35 ? __bx_ext_event_layout(type) : ev_layout[type];
+  const char *l = type >= 35 ? __bx_ext_event_layout(ev) : ev_layout[type];
   if (type == BX_KeymapNotify || !l)
     return;
   int off = 4;
@@ -289,6 +289,8 @@ void __bx_swap_event(unsigned char *ev) {
 void __bx_event(bx_client *c, const unsigned char *ev) {
   unsigned char e[32];
   if (!c || c->gone || c->state != 1)
+    return;
+  if (__bx_key_repeat && ev[0] == BX_KeyRelease && __bx_xkb_skips_release(c))
     return;
   memcpy(e, ev, 32);
   if ((e[0] & 0x7f) != BX_KeymapNotify) {

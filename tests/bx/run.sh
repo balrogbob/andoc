@@ -160,12 +160,14 @@ if [ -f "$OUT/look.exe" ] && command -v xdotool >/dev/null 2>&1 && command -v xw
   xdotool mousemove 200 175 click 1 mousemove 120 110 mousemove 121 111 sleep 0.4
   cur=$("$OUT/look-native" cursor)
   case "$cur" in "cursor hot 5,7 pixels ffff0000 8000"*) ;; *) echo "FAIL look: $cur"; look_ok=0 ;; esac
-  xdotool click 1 sleep 0.3
+  xdotool click 1 sleep 0.3 windowfocus "$w" sleep 0.3 keydown a sleep 1 keyup a keydown shift sleep 0.1 keyup shift
   wait $lp
+  keys=$(grep '^key\|^state' "$OUT/look.txt" | tr '\n' ' ')
+  [ "$keys" = "key a pressed repeatedly, released once state 1 state 0 " ] || { echo "FAIL look: keys: $keys"; look_ok=0; }
   presses=$(grep '^press' "$OUT/look.txt" | tr '\n' ' ')
   [ "$presses" = "press 21 11 " ] || { echo "FAIL look: presses: $presses"; look_ok=0; }
   unset DISPLAY
-  if [ $look_ok = 1 ]; then echo "look: window shape, click through its hole, ARGB cursor OK"; else fail=1; fi
+  if [ $look_ok = 1 ]; then echo "look: window shape, click through its hole, ARGB cursor, detectable autorepeat, XKB state OK"; else fail=1; fi
 fi
 
 # mdpretty end to end

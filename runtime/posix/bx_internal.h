@@ -456,6 +456,7 @@ typedef struct bx_ext {
   const char *name;
   uint8_t major;                      /* 128-255 */
   uint8_t first_event, nevents;       /* 64-127, 0 = no events */
+  uint8_t nsubtypes;                  /* not 0: one event code, ev_layout goes by the event's second byte */
   uint8_t first_error;                /* 128-255, 0 = no errors */
   bx_handler dispatch;                /* every request; r->data is the minor opcode */
   void (*client_gone)(bx_client *c);  /* before its resources are freed */
@@ -474,10 +475,11 @@ extern const bx_ext __bx_ext_render;   /* bx_render.c */
 extern const bx_ext __bx_ext_xfixes;   /* bx_xfixes.c */
 extern const bx_ext __bx_ext_damage;   /* bx_damage.c */
 extern const bx_ext __bx_ext_shape;    /* bx_shape.c */
+extern const bx_ext __bx_ext_xkb;      /* bx_xkb.c */
 int __bx_QueryExtension(bx_req *r, uint32_t *bad);
 int __bx_ListExtensions(bx_req *r, uint32_t *bad);
 int __bx_Extension(bx_req *r, uint32_t *bad);   /* major opcodes >= 128 */
-const char *__bx_ext_event_layout(int type);    /* NULL if no extension has this event */
+const char *__bx_ext_event_layout(const unsigned char *ev);   /* NULL if no extension has this event */
 void __bx_ext_client_gone(bx_client *c);
 void __bx_ext_window_gone(bx_window *w);
 
@@ -513,7 +515,15 @@ void __bx_xfixes_selection(uint32_t atom, uint32_t owner, int why, uint32_t selt
 void __bx_xfixes_cursor(const bx_cursor *cu);                  /* the displayed cursor changed */
 int __bx_cursor_hidden(void);
 
+/* ---- bx_xkb.c ---- */
+extern int __bx_key_repeat;                 /* set while the KeyRelease of an autorepeat is delivered */
+int __bx_xkb_skips_release(bx_client *c);   /* ... which this client does not want */
+int __bx_xkb_repeats(void);                 /* autorepeat is on */
+void __bx_xkb_state(int keycode, int event_type);   /* modifiers, locks or buttons may have changed */
+void __bx_xkb_map_changed(void);
+
 /* ---- bx_window.c ---- */
+uint32_t __bx_key_state(void);              /* modifiers and buttons, as in events */
 void __bx_windows_init(void);
 /* brackets a change of w's shape: exposures follow */
 void *__bx_tree_change_begin(bx_window *w);
