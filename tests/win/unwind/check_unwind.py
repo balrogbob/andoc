@@ -280,7 +280,7 @@ def check_epilogue(name, insns, j, pushes, alloc, xmm, info):
 
 
 def check_obj(objdump, readelf, path):
-    syms = subprocess.run([readelf, "-sW", path], capture_output=True, text=True, check=True).stdout
+    syms = subprocess.run([readelf, "-sW", path], capture_output=True, text=True, errors="replace", check=True).stdout
     secs = subprocess.run([readelf, "-SW", path], capture_output=True, text=True, check=True).stdout
     secnames = {}
     for line in secs.splitlines():
