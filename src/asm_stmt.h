@@ -75,6 +75,8 @@ int asm_sp(void);
 void asm_constraints(AsmStmt *s);
 // Resolves %[name] and checks the operand numbers of the template.
 void asm_check_template(AsmStmt *s);
+// Operands that must be in the same register, or in one that is clobbered.
+void asm_check_fixed(AsmStmt *s);
 // Whether constant v (or an address, with sym) suits the constant letters imm.
 bool asm_imm_ok(AsmOperand *op, Obj *sym, int64_t v);
 // The text for the assembler. The label operand %lN becomes asm_label_name(id, N).

@@ -888,6 +888,8 @@ static bool defines_b01(Opt *o, IrInst *in) {
     return in->bits == 1 || op_b01(o, &in->a);   // low bit only, or a 0/1 value
   case IR_SEXT:
     return in->bits >= 2 && op_b01(o, &in->a);   // sign bit clear for a 0/1 value
+  case IR_ASMOUT:
+    return in->bits == 1;
   default:
     return false;
   }

@@ -14,6 +14,7 @@
 // each result where it is wanted; otherwise there are moves.
 #include "asm_stmt.h"
 #include "ir.h"
+#include <ctype.h>
 
 typedef struct {
   // From ir_asm_prep.
@@ -485,8 +486,14 @@ bool ir_asm_frame(IrInst *in, uint32_t used[2], bool *slot_used) {
   return !blank(s);
 }
 
+// Whether it calls something: x30 changes, or there is a call instruction,
+// which expects an aligned stack.
 bool ir_asm_calls(IrInst *in) {
-  return in->as->s->clobber[AC_INT] >> 30 & 1 || strstr(in->as->s->text, "call");
+  char *t = in->as->s->text;
+  for (char *p = t; !is_arm() && (p = strstr(p, "call")); p++)
+    if (p == t || !isalpha((unsigned char)p[-1]))
+      return true;
+  return is_arm() && in->as->s->clobber[AC_INT] >> 30 & 1;
 }
 
 // --- Emission -------------------------------------------------------------------

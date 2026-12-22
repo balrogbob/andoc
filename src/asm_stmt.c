@@ -648,9 +648,7 @@ static void put_arm64(AsmStmt *s, ByteBuf *b, AsmOperand *op, AsmLoc *l, char m)
   if (m && !strchr("wxbhsdqacZHnLA", m))
     error_tok(s->tok, "invalid 'asm': invalid operand prefix '%%%c'", m);
   if (l->kind == AO_IMM) {
-    if (m && strchr("wx", m)) {
-      if (l->sym || l->val)
-        bad_modifier(s, m);
+    if (m && strchr("wx", m) && !l->sym && !l->val) {
       asm_outf(b, "%czr", m);
       return;
     }
@@ -768,11 +766,11 @@ static void expand(AsmStmt *s, AsmLoc *loc, int id, ByteBuf *b) {
         asm_outf(b, "%s", asm_label_name(id, n));
       continue;
     }
-    if (!b)
-      continue;
     AsmOperand op = s->ops[n];
     if (op.kind == AO_FLAG)
       error_tok(s->tok, "invalid 'asm': invalid use of flag output");
+    if (!b)
+      continue;
     if (is_arm())
       put_arm64(s, b, &op, &loc[n], m);
     else
@@ -873,6 +871,26 @@ bool asm_pick(AsmPick *p, int n, const uint32_t *clobber, const uint32_t *busy,
       save[q->cls] |= reg_mask(q, best) & busy[q->cls];
   }
   return true;
+}
+
+void asm_check_fixed(AsmStmt *s) {
+  AsmPick *p = xcalloc(s->nops + 1, sizeof(AsmPick));
+  uint32_t none[AC_NUM] = {0}, save[AC_NUM];
+  int n = 0;
+  for (int i = 0; i < s->nops; i++) {
+    AsmOperand *op = &s->ops[i];
+    if (op->kind != AO_REG || op->match >= 0 || op->mem_ok || op->imm || op->cls > AC_FP ||
+        __builtin_popcount(op->regs) != 1 || (op->cls == AC_INT && op->regs == B(asm_sp())))
+      continue;
+    AsmPick q = {.cls = op->cls, .allowed = op->regs, .pair = op->pair, .in = op->is_in, .out = op->is_out,
+                 .early = op->early, .in_reg = -1, .out_reg = -1, .in_id = -1};
+    for (int j = s->nout; j < s->nops; j++)
+      q.in |= s->ops[j].match == i;
+    p[n++] = q;
+  }
+  if (!asm_pick(p, n, s->clobber, none, none, save))
+    error_tok(s->tok, "'asm' operand has impossible constraints");
+  free(p);
 }
 
 // --- Moves -----------------------------------------------------------------

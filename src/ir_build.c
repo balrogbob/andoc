@@ -1724,6 +1724,7 @@ static void gen_asm(Ctx *c, Node *n) {
     r->has_dst = true;
     r->dst = out[i];
     r->imm = i;
+    r->bits = i >= s->nops || s->ops[i].kind == AO_FLAG;
   }
   o = n->asm_outputs;
   for (int i = 0; i < s->nout; i++) {

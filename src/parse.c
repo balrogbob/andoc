@@ -6681,7 +6681,7 @@ static Node *read_stack_pointer(Obj *o, Token *tok) {
   e->body = new_node(ND_BLOCK, tok);
   e->body->body = n;
   n->next = expr_stmt(new_cast(var_ref(v, tok), unqualified(o->ty)), tok);
-  add_type(e);
+  e->ty = unqualified(o->ty);
   return e;
 }
 
@@ -6767,6 +6767,7 @@ static Node *declaration(Token **rest, Token *tok) {
       o->refs = refs;
       if (va.section)
         o->section = va.section;
+      o->asm_name = va.asm_name;
       add_global(o);
       push_new_var(scope, name, o);
       if (va.is_constexpr)
@@ -7222,6 +7223,7 @@ static Node *asm_node(Token **rest, Token *tok) {
       append_node(&n->asm_inputs, in);
     }
   }
+  asm_check_fixed(s);
   if (!pre && !post)
     return n;
 

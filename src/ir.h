@@ -160,7 +160,8 @@ typedef enum {
   // A result of the IR_ASM before it, with no other instruction than more of
   // these between: dst = operand Inst.imm of the statement. For
   // Inst.imm >= nops (asm goto) dst (I32) is whether the statement left by its
-  // label Inst.imm - nops, 0 or 1; an IR_BR on it follows.
+  // label Inst.imm - nops; an IR_BR on it follows. Inst.bits is 1 for a value
+  // that is 0 or 1 (this one, and a condition).
   IR_ASMOUT,
 
   // Part Inst.imm (0 real, 1 imaginary) of the complex product of args[0..4)
