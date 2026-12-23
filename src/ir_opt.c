@@ -141,6 +141,10 @@ typedef struct {
   // itself (walk_block inserts it): see mul_bool.
   IrInst *pre;
   bool *has_pre;
+  // Buffers of walk_block, for the longest block so far.
+  bool *walk_keep, *walk_has;
+  IrInst *walk_pre;
+  int walk_cap;
 } Opt;
 
 // The optimization level of the current ir_optimize call (1 or more).
@@ -1382,11 +1386,19 @@ static void walk_block(Opt *o, IrBlock *b, int i) {
   memcpy(o->cur, o->in + (size_t)i * w, sizeof(uint64_t) * w);
   o->epoch++;
   int n = b->ninsts;
-  bool *keep = calloc(n + 1, sizeof(bool));
-  // Instructions that walk_inst asks to put in front of one of the block's
+  // pre: instructions that walk_inst asks to put in front of one of the block's
   // instructions (see mul_bool); they are not walked themselves.
-  IrInst *pre = calloc(n + 1, sizeof(IrInst));
-  bool *has_pre = calloc(n + 1, sizeof(bool));
+  if (n > o->walk_cap) {
+    o->walk_cap = 2 * n;
+    o->walk_keep = realloc(o->walk_keep, sizeof(bool) * o->walk_cap);
+    o->walk_has = realloc(o->walk_has, sizeof(bool) * o->walk_cap);
+    free(o->walk_pre);
+    o->walk_pre = malloc(sizeof(IrInst) * o->walk_cap);
+  }
+  bool *keep = o->walk_keep, *has_pre = o->walk_has;
+  IrInst *pre = o->walk_pre;
+  if (n)
+    memset(has_pre, 0, n);
   int base = o->base[i];
   int npre = 0;
   for (int k = 0; k < n; k++) {
@@ -1410,9 +1422,6 @@ static void walk_block(Opt *o, IrBlock *b, int i) {
     b->insts = ni;
     b->ninsts = m;
     b->cap = n + npre + 1;
-    free(keep);
-    free(pre);
-    free(has_pre);
     return;
   }
   int m = 0;
@@ -1424,9 +1433,6 @@ static void walk_block(Opt *o, IrBlock *b, int i) {
     m++;
   }
   b->ninsts = m;
-  free(keep);
-  free(pre);
-  free(has_pre);
 }
 
 // --- Global passes ---------------------------------------------------------
@@ -2151,7 +2157,15 @@ static bool licm_step(IrFunc *f) {
 
   bool did = false;
   bool *inloop = malloc(nb);
-  bool *invar = malloc(sizeof(bool) * (nv + 1));
+  int *varies = calloc(nv + 1, sizeof(int));   // == h: defined in loop h, and not hoisted
+  // hoisted: per instruction, hat[i] on for block i. Nothing is marked in it
+  // until a loop changes, and that loop is the last one.
+  int *hat = malloc(sizeof(int) * (nb + 1)), total = 0;
+  for (int i = 0; i < nb; i++) {
+    hat[i] = total;
+    total += f->blocks[i]->ninsts;
+  }
+  bool *hoisted = calloc(total + 1, sizeof(bool));
   int *stack = malloc(sizeof(int) * (nb + 1));
   for (int h = 1; h < nb && !did; h++) {
     IrBlock *hb = f->blocks[h];
@@ -2185,59 +2199,57 @@ static bool licm_step(IrFunc *f) {
 
     // Vregs defined in the loop; the invariant ones start as those with no
     // definition in the loop at all.
-    for (int v = 0; v <= nv; v++)
-      invar[v] = true;
+    // posb: the instructions that may move if their operands are invariant.
+    int npos = 0, npos_cap = 0;
+    struct { int b, k; } *posb = NULL;
     for (int i = 0; i < nb; i++) {
       if (!inloop[i])
         continue;
       IrBlock *b = f->blocks[i];
-      for (int k = 0; k < b->ninsts; k++)
-        if (b->insts[k].has_dst)
-          invar[b->insts[k].dst] = false;
+      for (int k = 0; k < b->ninsts; k++) {
+        IrInst *in = &b->insts[k];
+        if (!in->has_dst)
+          continue;
+        varies[in->dst] = h;
+        if (!licm_pure(in->op) || ndefs[in->dst] != 1 || !dom_uses[in->dst])
+          continue;
+        if (npos == npos_cap) {
+          npos_cap = npos_cap ? 2 * npos_cap : 32;
+          posb = realloc(posb, sizeof(*posb) * npos_cap);
+        }
+        posb[npos].b = i;
+        posb[npos++].k = k;
+      }
     }
 
     // Candidates in marking order (a valid order for the preheader).
-    int ncand = 0, cap = 16;
-    int *cb = malloc(sizeof(int) * cap), *ck = malloc(sizeof(int) * cap);
-    bool **hoisted = calloc(nb, sizeof(bool *));
-    for (int i = 0; i < nb; i++)
-      if (inloop[i])
-        hoisted[i] = calloc(f->blocks[i]->ninsts + 1, sizeof(bool));
+    int ncand = 0;
+    int *cb = malloc(sizeof(int) * (npos + 1)), *ck = malloc(sizeof(int) * (npos + 1));
     bool changed = true;
     while (changed) {
       changed = false;
-      for (int i = 0; i < nb; i++) {
-        if (!inloop[i])
+      int rest = 0;
+      for (int c = 0; c < npos; c++) {
+        IrInst *in = &f->blocks[posb[c].b]->insts[posb[c].k];
+        int **ptrs;
+        int n = inst_uses(in, &ptrs);
+        bool ok = true;
+        for (int u = 0; u < n && ok; u++)
+          if (varies[*ptrs[u]] == h)
+            ok = false;
+        if (!ok) {
+          posb[rest++] = posb[c];
           continue;
-        IrBlock *b = f->blocks[i];
-        for (int k = 0; k < b->ninsts; k++) {
-          IrInst *in = &b->insts[k];
-          if (hoisted[i][k] || !in->has_dst || !licm_pure(in->op))
-            continue;
-          if (ndefs[in->dst] != 1 || !dom_uses[in->dst])
-            continue;
-          int **ptrs;
-          int n = inst_uses(in, &ptrs);
-          bool ok = true;
-          for (int u = 0; u < n && ok; u++)
-            if (!invar[*ptrs[u]])
-              ok = false;
-          if (!ok)
-            continue;
-          hoisted[i][k] = true;
-          invar[in->dst] = true;
-          if (ncand == cap) {
-            cap *= 2;
-            cb = realloc(cb, sizeof(int) * cap);
-            ck = realloc(ck, sizeof(int) * cap);
-          }
-          cb[ncand] = i;
-          ck[ncand] = k;
-          ncand++;
-          changed = true;
         }
+        hoisted[hat[posb[c].b] + posb[c].k] = true;
+        varies[in->dst] = 0;
+        cb[ncand] = posb[c].b;
+        ck[ncand++] = posb[c].k;
+        changed = true;
       }
+      npos = rest;
     }
+    free(posb);
 
     // Wide immediates left in the loop (level >= 2): their distinct values,
     // each loaded once into a vreg of the preheader.
@@ -2249,7 +2261,7 @@ static bool licm_step(IrFunc *f) {
           continue;
         IrBlock *b = f->blocks[i];
         for (int k = 0; k < b->ninsts; k++) {
-          if (hoisted[i][k] || !wide_imm_inst(&b->insts[k]))
+          if (hoisted[hat[i] + k] || !wide_imm_inst(&b->insts[k]))
             continue;
           int64_t v = b->insts[k].b.imm;
           int q = 0;
@@ -2337,12 +2349,12 @@ static bool licm_step(IrFunc *f) {
       }
       // Remove them from the loop blocks.
       for (int i = 0; i < nb; i++) {
-        if (!inloop[i] || !hoisted[i])
+        if (!inloop[i])
           continue;
         IrBlock *b = lb[i];
         int m = 0;
         for (int k = 0; k < b->ninsts; k++) {
-          if (hoisted[i][k])
+          if (hoisted[hat[i] + k])
             continue;
           if (m != k)
             b->insts[m] = b->insts[k];
@@ -2371,14 +2383,13 @@ static bool licm_step(IrFunc *f) {
     }
     free(wval);
     free(wreg);
-    for (int i = 0; i < nb; i++)
-      free(hoisted[i]);
-    free(hoisted);
     free(cb);
     free(ck);
   }
   free(inloop);
-  free(invar);
+  free(varies);
+  free(hat);
+  free(hoisted);
   free(stack);
   free(dom_uses);
   free(ndefs);
@@ -3457,6 +3468,16 @@ static bool addr_eq(const IrAddr *a, const IrAddr *b) {
   return false;
 }
 
+// Equal for addresses that addr_eq calls equal.
+static unsigned addr_hash(const IrAddr *a) {
+  uint64_t h = a->kind == IRA_VREG ? (uint64_t)a->vreg : a->kind == IRA_SLOT ? (uint64_t)a->slot : (uintptr_t)a->sym;
+  h = (h * 4 + a->kind) * 1099511628211ULL + (uint64_t)a->offset;
+  if (a->has_index)
+    h = h * 1099511628211ULL + (uint64_t)a->index * 8 + a->scale;
+  h *= 0x9E3779B97F4A7C15ULL;
+  return (unsigned)(h >> 32);
+}
+
 // Whether the byte ranges of two accesses with the same base may overlap.
 static bool range_overlap(const IrAddr *a, int na, const IrAddr *b, int nb) {
   if (a->has_index != b->has_index)
@@ -3525,6 +3546,20 @@ static void mem_collect(MemOpt *m) {
   }
   m->gen = malloc(sizeof(int) * (total + 1));
   m->base = malloc(sizeof(int) * (nb + 1));
+  // A fact is of use only when another load reads the same address: the loads
+  // per hash of their address (a collision only keeps a fact too many).
+  unsigned nh = 64;
+  int nload = 0;
+  for (int i = 0; i < nb; i++)
+    for (int k = 0; k < f->blocks[i]->ninsts; k++)
+      nload += f->blocks[i]->insts[k].op == IR_LOAD;
+  while (nh < 4u * nload)
+    nh *= 2;
+  int *loads = calloc(nh, sizeof(int));
+  for (int i = 0; i < nb && nload; i++)
+    for (int k = 0; k < f->blocks[i]->ninsts; k++)
+      if (f->blocks[i]->insts[k].op == IR_LOAD)
+        loads[addr_hash(&f->blocks[i]->insts[k].addr) & (nh - 1)]++;
   int pos = 0;
   for (int i = 0; i < nb; i++) {
     IrBlock *b = f->blocks[i];
@@ -3532,7 +3567,8 @@ static void mem_collect(MemOpt *m) {
     for (int k = 0; k < b->ninsts; k++) {
       MemFact mf;
       m->gen[pos + k] = -1;
-      if (m->n < MEM_MAX_FACTS && mem_fact_of(m, &b->insts[k], &mf)) {
+      if (m->n < MEM_MAX_FACTS && mem_fact_of(m, &b->insts[k], &mf) &&
+          loads[addr_hash(&mf.addr) & (nh - 1)] > !mf.is_store) {
         if (m->n == m->cap) {
           m->cap = m->cap ? m->cap * 2 : 64;
           m->facts = realloc(m->facts, sizeof(MemFact) * m->cap);
@@ -3543,6 +3579,7 @@ static void mem_collect(MemOpt *m) {
     }
     pos += b->ninsts;
   }
+  free(loads);
 
   int n = m->n, nv = m->nv, ns = f->nslots;
   m->w = (n + 63) / 64;
@@ -3840,10 +3877,7 @@ static int mem_opt(IrFunc *f) {
   m.f = f;
   m.nv = f->nvregs;
   mem_collect(&m);
-  bool any_load = false;
-  for (int j = 0; j < m.n && !any_load; j++)
-    any_load = !m.facts[j].is_store;
-  if (m.n == 0 || !any_load || (size_t)f->nblocks * m.w > 4000000) {
+  if (m.n == 0 || (size_t)f->nblocks * m.w > 4000000) {
     mem_free(&m);
     return 0;
   }
@@ -4144,120 +4178,164 @@ static bool nn_deref_base(IrInst *in, int *base) {
   return true;
 }
 
-static void nn_transfer(IrInst *in, uint64_t *cur, const bool *cv) {
-  int base;
-  if (nn_deref_base(in, &base) && !cv[base])
-    bset(cur, base);
-  if (in->has_dst) {
-    if (in->op == IR_MOV && in->a.kind == IRO_VREG && bget(cur, in->a.vreg))
-      bset(cur, in->dst);
-    else
-      bclr(cur, in->dst);
-  }
-}
-
 // Forward must-analysis "this vreg is non-null here", for vregs with several
 // definitions (the per-path dereferences of a join, as in a loop that picks an
 // item from one of two arrays). IN of a block is the intersection of its
 // predecessors' OUT (the entry starts empty); a dereference of v sets v;
 // `d = mov s` copies s's bit; any other definition of d clears it. A vreg with
 // a constant definition (or a copy of one) never gets a bit from a dereference:
-// its value may be a literal address. Returns true when it folded something.
+// its value may be a literal address. Only the vregs of the null tests, and
+// those whose copies reach one, have a bit. Returns true when it folded something.
+typedef struct {
+  int op;         // NN_*
+  int dst, src;   // bits
+} NnEvent;
+enum { NN_SET, NN_CLEAR, NN_COPY };
+
+static void nn_apply(const NnEvent *e, uint64_t *cur) {
+  if (e->op == NN_SET || (e->op == NN_COPY && bget(cur, e->src)))
+    bset(cur, e->dst);
+  else
+    bclr(cur, e->dst);
+}
+
+// What an instruction does to the bits: at most two events.
+static int nn_events(IrInst *in, const int *bit, const bool *cv, NnEvent *e) {
+  int base, n = 0;
+  if (nn_deref_base(in, &base) && bit[base] >= 0 && !cv[base])
+    e[n++] = (NnEvent){NN_SET, bit[base], 0};
+  if (in->has_dst && bit[in->dst] >= 0) {
+    if (in->op == IR_MOV && in->a.kind == IRO_VREG)
+      e[n++] = (NnEvent){NN_COPY, bit[in->dst], bit[in->a.vreg]};
+    else
+      e[n++] = (NnEvent){NN_CLEAR, bit[in->dst], 0};
+  }
+  return n;
+}
+
 static bool nonnull_flow(Opt *o, const int *rpo, int nr) {
   IrFunc *f = o->f;
-  int nb = f->nblocks, nv = f->nvregs, wv = (nv + 64) / 64;
-  if ((double)nb * wv * 8 > 64e6)
-    return false;
-  // The vregs of the null tests, and those whose copies reach one.
-  bool *asked = calloc(nv + 1, 1), any = false, grew = true;
+  int nb = f->nblocks, nv = f->nvregs, ng = 0;
+  int *bit = malloc(sizeof(int) * (nv + 1));
+  memset(bit, 0xff, sizeof(int) * (nv + 1));
+  int nmov = 0, capmov = 0;
+  IrInst **mov = NULL;       // the copies and constants
   for (int i = 0; i < nb; i++)
     for (int k = 0; k < f->blocks[i]->ninsts; k++) {
+      IrInst *in = &f->blocks[i]->insts[k];
       int v;
-      if (nn_pattern(&f->blocks[i]->insts[k], &v) >= 0)
-        asked[v] = any = true;
+      if (nn_pattern(in, &v) >= 0 && bit[v] < 0)
+        bit[v] = ng++;
+      if (in->has_dst && (in->op == IR_CONST || (in->op == IR_MOV && in->a.kind == IRO_VREG))) {
+        if (nmov == capmov) {
+          capmov = capmov ? 2 * capmov : 64;
+          mov = realloc(mov, sizeof(IrInst *) * capmov);
+        }
+        mov[nmov++] = in;
+      }
     }
-  if (!any) {
-    free(asked);
+  if (ng == 0) {
+    free(bit);
+    free(mov);
     return false;
   }
-  while (grew) {
+  for (bool grew = true; grew;) {
     grew = false;
-    for (int i = nb - 1; i >= 0; i--)
-      for (int k = f->blocks[i]->ninsts - 1; k >= 0; k--) {
-        IrInst *in = &f->blocks[i]->insts[k];
-        if (in->has_dst && in->op == IR_MOV && in->a.kind == IRO_VREG && asked[in->dst] && !asked[in->a.vreg])
-          asked[in->a.vreg] = grew = true;
+    for (int j = nmov - 1; j >= 0; j--)
+      if (mov[j]->op == IR_MOV && bit[mov[j]->dst] >= 0 && bit[mov[j]->a.vreg] < 0) {
+        bit[mov[j]->a.vreg] = ng++;
+        grew = true;
       }
   }
   bool *cv = calloc(nv + 1, 1);
-  bool changed = true;
-  for (int pass = 0; changed && pass < 8; pass++) {
-    changed = false;
-    for (int i = 0; i < nb; i++) {
-      IrBlock *b = f->blocks[i];
-      for (int k = 0; k < b->ninsts; k++) {
-        IrInst *in = &b->insts[k];
-        if (!in->has_dst || cv[in->dst])
+  for (bool grew = true; grew;) {
+    grew = false;
+    for (int j = 0; j < nmov; j++)
+      if (!cv[mov[j]->dst] && bit[mov[j]->dst] >= 0 && (mov[j]->op == IR_CONST || cv[mov[j]->a.vreg]))
+        cv[mov[j]->dst] = grew = true;
+  }
+  free(mov);
+
+  // The events of each block; without a dereference there is nothing to do.
+  int nev = 0, capev = 0;
+  NnEvent *ev = NULL;
+  int *evat = malloc(sizeof(int) * (nb + 1));
+  bool any = false;
+  for (int i = 0; i < nb; i++) {
+    evat[i] = nev;
+    for (int k = 0; k < f->blocks[i]->ninsts; k++) {
+      if (nev + 2 > capev) {
+        capev = capev ? 2 * capev : 64;
+        ev = realloc(ev, sizeof(NnEvent) * capev);
+      }
+      int n = nn_events(&f->blocks[i]->insts[k], bit, cv, ev + nev);
+      any |= n && ev[nev].op == NN_SET;
+      nev += n;
+    }
+  }
+  evat[nb] = nev;
+  bool did = false;
+  int w = (ng + 63) / 64;
+  if (any && (double)nb * w * 8 <= 64e6) {
+    size_t sz = sizeof(uint64_t) * w;
+    uint64_t *in_ = malloc(sz * nb), *out = malloc(sz * nb), *cur = malloc(sz);
+    memset(in_, 0xff, sz * nb);
+    memset(out, 0xff, sz * nb);
+    bool *dirty = malloc(nb), stable = false;
+    memset(dirty, 1, nb);
+    for (int round = 0; round < 40 && !stable; round++) {
+      stable = true;
+      for (int r = nr - 1; r >= 0; r--) {
+        int bi = rpo[r];
+        if (!dirty[bi])
           continue;
-        if (in->op == IR_CONST || (in->op == IR_MOV && in->a.kind == IRO_VREG && cv[in->a.vreg])) {
-          cv[in->dst] = true;
-          changed = true;
+        dirty[bi] = false;
+        IrBlock *b = f->blocks[bi];
+        uint64_t *bin = in_ + (size_t)bi * w;
+        if (bi == 0) {
+          memset(bin, 0, sz);
+        } else {
+          memset(bin, 0xff, sz);
+          for (int p = 0; p < b->npreds; p++) {
+            uint64_t *po = out + (size_t)b->preds[p]->id * w;
+            for (int x = 0; x < w; x++)
+              bin[x] &= po[x];
+          }
+        }
+        memcpy(cur, bin, sz);
+        for (int k = evat[bi]; k < evat[bi + 1]; k++)
+          nn_apply(&ev[k], cur);
+        uint64_t *bo = out + (size_t)bi * w;
+        if (memcmp(bo, cur, sz)) {
+          memcpy(bo, cur, sz);
+          for (int q = 0; q < b->nsuccs; q++)
+            dirty[b->succs[q]->id] = true;
+          stable = false;
         }
       }
     }
-  }
-  if (changed) {   // copy chains longer than the passes: give up
-    free(cv);
-    return false;
-  }
-  size_t sz = sizeof(uint64_t) * wv;
-  uint64_t *in_ = malloc(sz * nb), *out = malloc(sz * nb), *cur = malloc(sz);
-  memset(in_, 0xff, sz * nb);
-  memset(out, 0xff, sz * nb);
-  bool did = false, stable = false;
-  for (int round = 0; round < 40 && !stable; round++) {
-    stable = true;
-    for (int r = nr - 1; r >= 0; r--) {
-      int bi = rpo[r];
-      IrBlock *b = f->blocks[bi];
-      uint64_t *bin = in_ + (size_t)bi * wv;
-      if (bi == 0) {
-        memset(bin, 0, sz);
-      } else {
-        memset(bin, 0xff, sz);
-        for (int p = 0; p < b->npreds; p++) {
-          uint64_t *po = out + (size_t)b->preds[p]->id * wv;
-          for (int x = 0; x < wv; x++)
-            bin[x] &= po[x];
+    if (stable) {
+      for (int r = 0; r < nr; r++) {
+        int bi = rpo[r];
+        IrBlock *b = f->blocks[bi];
+        memcpy(cur, in_ + (size_t)bi * w, sz);
+        for (int k = 0; k < b->ninsts; k++) {
+          IrInst *in = &b->insts[k];
+          int v, res = nn_pattern(in, &v);
+          if (res >= 0 && bget(cur, bit[v])) {
+            nn_fold(o, in, res);
+            did = true;
+          }
+          NnEvent e[2];
+          int n = nn_events(in, bit, cv, e);
+          for (int j = 0; j < n; j++)
+            nn_apply(&e[j], cur);
         }
       }
-      memcpy(cur, bin, sz);
-      for (int k = 0; k < b->ninsts; k++)
-        nn_transfer(&b->insts[k], cur, cv);
-      uint64_t *bo = out + (size_t)bi * wv;
-      if (memcmp(bo, cur, sz)) {
-        memcpy(bo, cur, sz);
-        stable = false;
-      }
     }
+    free(in_); free(out); free(cur); free(dirty);
   }
-  if (stable) {
-    for (int r = 0; r < nr; r++) {
-      int bi = rpo[r];
-      IrBlock *b = f->blocks[bi];
-      memcpy(cur, in_ + (size_t)bi * wv, sz);
-      for (int k = 0; k < b->ninsts; k++) {
-        IrInst *in = &b->insts[k];
-        int v, res = nn_pattern(in, &v);
-        if (res >= 0 && bget(cur, v)) {
-          nn_fold(o, in, res);
-          did = true;
-        }
-        nn_transfer(in, cur, cv);
-      }
-    }
-  }
-  free(cv); free(in_); free(out); free(cur);
+  free(bit); free(cv); free(ev); free(evat);
   return did;
 }
 
@@ -4663,6 +4741,10 @@ static void opt_rounds(IrFunc *f) {
       walk_block(o, f->blocks[i], i);
     if (ir_opt_level >= 2 && jthread_enabled())
       jump_thread(o);
+    free(o->in);
+    free(o->out);
+    free(o->dst_start);
+    free(o->src_start);
     simplify_cfg(o);
     dce(o);
     if (ir_opt_level >= 2 && gvn_enabled())
@@ -4681,5 +4763,22 @@ static void opt_rounds(IrFunc *f) {
     if (o->changes == 0)
       break;
   }
+  free(o->ext_epoch);
+  free(o->ext_bits);
+  free(o->ext_signed);
+  free(o->uses);
+  free(o->dr);
+  free(o->wser);
+  free(o->b01_epoch);
+  free(o->facts);
+  free(o->gen);
+  free(o->base);
+  free(o->dst_list);
+  free(o->src_list);
+  free(o->cur);
+  free(o->walk_keep);
+  free(o->walk_has);
+  free(o->walk_pre);
+  free(o);
   ir_compute_cfg(f);
 }
