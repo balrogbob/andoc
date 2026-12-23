@@ -61,13 +61,18 @@ backends are in `src/andoc.h`. The optimizing backend has its own interface in
 | `ir_inline.c` | tail-recursion elimination and inlining |
 | `ir_opt.c` | scalar optimizer, LICM, IV strength reduction, division lowering, loop rotation |
 | `ir_vec.c` | inner-loop and outer-loop vectorizers |
+| `asm_stmt.c` | `asm` statements: constraints, registers, templates, code of the direct back ends |
+| `ir_asm.c` | `asm` statements in the IR |
 | `ir_complex.c` | complex arguments and results as the ABI passes them |
 | `ir_regalloc.c` | liveness, webs, loop splitting, linear-scan register allocation |
 | `ir_emit_x86_64.c`, `ir_emit_arm64.c` | allocated IR to machine code |
 | `obj.c` | in-memory object file model |
+| `asm.h`, `asm.c` | assembler: statements, macros, expressions, sections, layout; see `docs/components/assembler.md` |
+| `asm_x86_64.c` | its x86_64 instructions |
 | `elf_write.c` | `ObjFile` to ELF64 relocatable object |
 | `elf_read.c` | ELF relocatable/shared object and `ar` archive reading |
 | `link.c` | static linker: shared objects and PIE executables |
+| `asm_arm64.c`, `asm_arm64_insns.h`, `asm_arm64_sys.h` | the assembler's A64 instructions, see `docs/components/assembler_arm64.md` |
 | `main.c` | gcc-compatible driver |
 
 ## Code generation model
@@ -180,7 +185,8 @@ Driver-level switches: `ANDOC_OPT_LEVEL` (see Debugging), `-fdump-ir`.
 * The builder follows the direct backend's semantics (integer widths, operand
   evaluation order, a struct value being its address).
 * **Falls back to the direct backend** for: `long double`, `__int128`,
-  `_Atomic` objects, variable-length arrays, `alloca`, inline assembly, atomic
+  `_Atomic` objects, variable-length arrays, `alloca`, `asm` statements with
+  operands on the x87 stack, in MMX registers or in register pairs, atomic
   operations, computed `goto` and label addresses, `va_start`/`va_arg`/
   `va_copy` and variadic definitions, thread-local variables, `setjmp`-like
   calls, over-aligned locals (alignment above 16), packed bit-fields that
@@ -729,6 +735,44 @@ expressions use the same limb routines in the compiler.
   standard integer type wins. The checked arithmetic of `<stdckdint.h>` is
   computed exactly in a wider `_BitInt`.
 
+### `asm` statements (`src/asm_stmt.c`, `src/ir_asm.c`)
+
+* **Parser** (`asm_node`). `asm_constraints` reads the constraints and settles
+  for each operand what it is: a register of a class, or of a set of registers;
+  memory; a constant; a flag. With several alternatives the cheapest one that
+  fits all operands is taken, once for the whole statement. Register outputs
+  are assigned to local variables, and assignments to the lvalues follow the
+  statement, so bit-fields and `_Bool` need nothing special. Memory operands
+  are addresses. After an `asm goto` with results, each label first gets a
+  block with the assignments. A branch of an `if` with a constant condition
+  that cannot run is dropped if it has an `asm` and no label, at every level:
+  such statements often have operands that no constraint accepts.
+* **Registers.** `asm_pick` gives every operand a register, by backtracking,
+  with the clobbers, early clobbers and shared inputs taken into account. The
+  text of the template is then made (`asm_text_of`) and goes to the assembler
+  (`asm_statement`), which appends to the section. Labels of `asm goto` have
+  the names `.Lasm.<id>.<k>` in the text and are patched like other branches.
+* **Direct back ends.** Inputs are evaluated into the frame and loaded into
+  their registers; results are stored from there. The callee-saved registers in
+  clobber lists are saved for the whole function, not just around the
+  statement: code that switches stacks names them in an empty statement.
+* **IR.** `IR_ASM` has the inputs and addresses as arguments; an `IR_ASMOUT`
+  directly after it defines each result, and one per label tells whether it
+  was taken (a branch on it that nothing else reads becomes the jump of the
+  statement itself). `ir_asm_prep` folds constants and addresses into the
+  operands before register allocation. The allocator keeps values that live
+  across the statement out of its registers, prefers the registers that the
+  operands want, and `ir_asm_assign` then chooses. An empty `asm` with `"+r"`
+  or a `"memory"` clobber costs no instruction.
+* **What the optimizer may do.** A statement that is not `volatile` and writes
+  no memory goes when no result is used. No load or store moves across a
+  `"memory"` clobber, and nothing is assumed about memory operands. Statements
+  are never merged. A variable that is a memory operand stays in memory and is
+  addressed from the frame register, which stack switching relies on.
+* Limits: no AVX-512 mask registers (`k`); global register variables only for
+  the stack pointer; on aarch64 a statement that clobbers `x29` makes the
+  function use the direct back end.
+
 ### Complex numbers (`src/complex.c`, `src/ir_complex.c`)
 
 `float`, `double` and `long double _Complex`, and GNU's complex integers, are
@@ -937,6 +981,9 @@ unchanged.
 
 * `tests/unit/` - per-module unit tests (C programs linked with the module),
   including the IR register allocator and emitters (`run.sh`).
+* `tests/asm/` - `x86_64.sh` and `arm64.sh` compare the assembler with GNU as.
+  `statements.sh` checks `asm` statements: error messages, that barriers cost
+  nothing, and random programs (`statements.py`) against gcc.
 * `tests/ir/` - IR backend differential tests. `build_check.sh` builds
   `tests/c/*.c` with `-fdump-ir` and fails on a crash or invalid IR;
   `opt_check.sh` compares `-O0` against `-O2` on targeted optimizer programs;

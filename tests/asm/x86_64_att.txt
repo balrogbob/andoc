@@ -1,0 +1,3529 @@
+4983d501	adc $1,%r13
+4883d001	adc $1,%rax
+1480	adc $128,%al
+10b200000080	adc %dh,-2147483648(%rdx)
+661315	adc (%rip),%dx
+80d3ff	adcb $255,%bl
+4210bcf1ffffff7f	adcb %dil,2147483647(%rcx,%r14,8)
+498311	adcq $0,(%r9)
+488315bbdcfeff01	adcq $1,-74565(%rip)
+66440f38f6e1	adcx %ecx,%r12d
+660f38f6dd	adcxl %ebp,%ebx
+0480	add $-128,%al
+83c480	add $-128,%esp
+6683c2	add $0,%dx
+664201acf0ffffff7f	add %bp,2147483647(%rax,%r14,8)
+6567450179ff	add %r15d,%gs:-1(%r9d)
+41029affffff7f	addb 2147483647(%r10),%bl
+438384db341200007f	addl $127,4660(%r11,%r11,8)
+66450f58df	addpd %xmm15,%xmm11
+480500000080	addq $-2147483648,%rax
+48039000000080	addq -2147483648(%rax),%rdx
+66410fd0c4	addsubpd %xmm12,%xmm0
+f2440fd0a42480	addsubps 128(%rsp),%xmm12
+66438384d57fffffff	addw $0,-129(%r13,%r10,8)
+f3490f38f6f7	adox %r15,%rsi
+f3440f38f61c25	adoxl 0,%r11d
+66440f38dea13412	aesdec 4660(%rcx),%xmm12
+656766440f38df6cf5	aesdeclast %gs:(%ebp,%esi,8),%xmm13
+660f38dfe3	aesdeclast %xmm3,%xmm4
+66410f38dccf	aesenc %xmm15,%xmm1
+66440f38dbe3	aesimc %xmm3,%xmm12
+660f38dbce	aesimc %xmm6,%xmm1
+2480	and $-128,%al
+20f6	and %dh,%dh
+4180e480	andb $-128,%r12b
+2483	andb $131,%al
+2620343d7fffffff	andb %dh,%es:-129(,%rdi,1)
+c4e200f2e6	andn %esi,%r15d,%esp
+2666430f55ac69ffffff7f	andnpd %es:2147483647(%r9,%r13,2),%xmm5
+66450f55d7	andnpd %xmm15,%xmm10
+0f55942400000080	andnps -2147483648(%rsp),%xmm2
+c4e288f2b000000080	andnq -2147483648(%rax),%r14,%rsi
+66440f549800000080	andpd -2147483648(%rax),%xmm11
+48233c2500000080	andq -2147483648,%rdi
+6683e101	andw $1,%cx
+6625e803	andw $1000,%ax
+664183e77f	andw $127,%r15w
+656641236e80	andw %gs:-128(%r14),%bp
+c462e8f7fa	bextr %rdx,%rdx,%r15
+c46208f7e9	bextrl %r14d,%ecx,%r13d
+6466470f3a0d8c5d8000000080	blendpd $128,%fs:128(%r13,%r11,2),%xmm9
+660f3a0ce501	blendps $1,%xmm5,%xmm4
+66440f3a0c5cddff01	blendps $1,-1(%rbp,%rbx,8),%xmm11
+66410f3815f0	blendvpd %xmm0,%xmm8,%xmm6
+6766470f3815740cff	blendvpd %xmm0,-1(%r12d,%r9d,1),%xmm14
+66450f3815ff	blendvpd %xmm15,%xmm15
+660f38153425	blendvpd 0,%xmm6
+66440f3814c1	blendvps %xmm0,%xmm1,%xmm8
+66460f3814ac89bbdcfeff	blendvps %xmm0,-74565(%rcx,%r9,4),%xmm13
+66410f3814f7	blendvps %xmm15,%xmm6
+66440f38148abbdcfeff	blendvps -74565(%rdx),%xmm9
+c4c2b0f35c5fff	blsi -1(%r15,%rbx,2),%r9
+c4e2e0f39c24bbdcfeff	blsiq -74565(%rsp),%rbx
+c4e210f3d1	blsmsk %ecx,%r13d
+c4c240f3d7	blsmskl %r15d,%edi
+c4e200f3cf	blsr %edi,%r15d
+c4e2f0f3c9	blsr %rcx,%rcx
+0fbce4	bsf %esp,%esp
+66450fbce4	bsf %r12w,%r12w
+4d0fbdd8	bsr %r8,%r11
+480fbd1c25bbdcfeff	bsr -74565,%rbx
+490fc8	bswap %r8
+410fbae001	bt $1,%r8d
+420fa304b2	bt %eax,(%rdx,%r14,4)
+0fa3fd	bt %edi,%ebp
+4b0fba7c1e7f7f	btcq $127,127(%r14,%r11,1)
+66450fbbfc	btcw %r15w,%r12w
+6766440fbb0c7dffffff7f	btcw %r9w,2147483647(,%edi,2)
+480fbaf1ff	btr $255,%rcx
+460fb364d1ff	btr %r12d,-1(%rcx,%r10,8)
+450fb3be7fffffff	btr %r15d,-129(%r14)
+66410fbab4b7bbdcfeff7f	btrw $127,-74565(%r15,%rsi,4)
+450fabe7	bts %r12d,%r15d
+260fba6bff01	btsl $1,%es:-1(%rbx)
+66450fabf9	btsw %r15w,%r9w
+c4e200f52c24	bzhi %r15d,(%rsp),%ebp
+c4c2c0f5f4	bzhi %rdi,%r12,%rsi
+42ff143d80ffffff	callq *-128(,%r15,1)
+ff1425ffffff7f	callq *2147483647
+6698	cbtw
+6698	cbw
+99	cdq
+4898	cdqe
+0f01ca	clac
+f8	clc
+fc	cld
+420f1c447aff	cldemote -1(%rdx,%r15,2)
+420f1c84b800000080	cldemote -2147483648(%rax,%r15,4)
+260faebe3412	clflush %es:4660(%rsi)
+0faebf3412	clflush 4660(%rdi)
+2666420fae7c737f	clflushopt %es:127(%rbx,%r14,2)
+6466430fae7c43ff	clflushopt %fs:-1(%r11,%r8,2)
+0f01dd	clgi
+fa	cli
+f3420faeb4bc80	clrssbsy 128(%rsp,%r15,4)
+67f30fae341dffffff7f	clrssbsy 2147483647(,%ebx,1)
+99	cltd
+4898	cltq
+0f06	clts
+f30f01ee	clui
+66410faeb4bf7fffffff	clwb -129(%r15,%rdi,4)
+66430faeb4ad3412	clwb 4660(%r13,%r13,4)
+0f01fc	clzero
+f5	cmc
+66410f42da	cmovb %r10w,%bx
+66450f42f2	cmovb %r10w,%r14w
+0f44ed	cmove %ebp,%ebp
+2667410f449a7fffffff	cmovel %es:-129(%r10d),%ebx
+66450f4cc4	cmovl %r12w,%r8w
+4c0f4c7f7f	cmovl 127(%rdi),%r15
+66410f4efd	cmovle %r13w,%di
+450f4ef0	cmovle %r8d,%r14d
+66440f4515ffffffff	cmovne -1(%rip),%r10w
+450f45e3	cmovnel %r11d,%r12d
+80fe7f	cmp $127,%dh
+483dff	cmp $255,%rax
+4939d1	cmp %rdx,%r9
+664339b4cfffffff7f	cmp %si,2147483647(%r15,%r9,8)
+66413b997fffffff	cmp -129(%r9),%bx
+443a4001	cmp 1(%rax),%r8b
+3c7f	cmpb $127,%al
+c442d1e2797f	cmpbxadd %rbp,%r15,127(%r9)
+c4a2e9e204fdffffffff	cmpbxadd %rdx,%rax,-1(,%r15,8)
+65c44251e49fbbdcfeff	cmpexadd %ebp,%r11d,%gs:-74565(%r15)
+c42289e4a43f3412	cmpexadd %r14,%r12,4660(%rdi,%r15,1)
+674181bb3412000096426e5a	cmpl $1517175446,4660(%r11d)
+c4a209ee142d00000080	cmplexadd %r14d,%edx,-2147483648(,%r13,1)
+c4c2b1ee2cfb	cmplexadd %r9,%rbp,(%r11,%rdi,8)
+c4e251ec2446	cmplxadd %ebp,%esp,(%rsi,%rax,2)
+c462b1ecbd00000080	cmplxadd %r9,%r15,-2147483648(%rbp)
+c46221e501	cmpnexadd %r11d,%r8d,(%rcx)
+c44291e59c24ffffff7f	cmpnexadd %r13,%r11,2147483647(%r12)
+664183fb80	cmpw $-128,%r11w
+664183ba7fffffff01	cmpw $1,-129(%r10)
+440fb044b2ff	cmpxchg %r8b,-1(%rdx,%rsi,4)
+490fb1de	cmpxchg %rbx,%r14
+64480fc70d	cmpxchg16b %fs:(%rip)
+6467480fc78c78ffffff7f	cmpxchg16b %fs:2147483647(%eax,%edi,2)
+26430fc78cc4ffffff7f	cmpxchg8bq %es:2147483647(%r12,%r8,8)
+0fc78cc180	cmpxchg8bq 128(%rcx,%rax,8)
+660f2f1f	comisd (%rdi),%xmm3
+0fa2	cpuid
+4899	cqo
+4899	cqto
+26f2420f38f19cd3ffffff7f	crc32 %es:2147483647(%rbx,%r10,8),%ebx
+f2450f38f1ed	crc32 %r13d,%r13d
+f2480f38f0de	crc32 %sil,%rbx
+f2420f38f11446	crc32 (%rsi,%r8,2),%edx
+f20f38f1242580ffffff	crc32 -128,%esp
+f2490f38f1a200000080	crc32 -2147483648(%r10),%rsp
+f24c0f38f18900000080	crc32 -2147483648(%rcx),%r9
+f24c0f38f1942400000080	crc32 -2147483648(%rsp),%r10
+f20f38f16d7f	crc32 127(%rbp),%ebp
+f2420f38f11c7d80	crc32 128(,%r15,2),%ebx
+f2450f38f0c8	crc32b %r8b,%r9d
+f20f38f01580ffffff	crc32b -128(%rip),%edx
+f2480f38f0257fffffff	crc32b -129(%rip),%rsp
+f2490f38f08c24ffffff7f	crc32b 2147483647(%r12),%rcx
+f20f38f15436ff	crc32l -1(%rsi,%rsi,1),%edx
+f2420f38f164c07f	crc32l 127(%rax,%r8,8),%esp
+64f2490f38f1477f	crc32q %fs:127(%r15),%rax
+f2480f38f1f8	crc32q %rax,%rdi
+2666f2440f38f11c257fffffff	crc32w %es:-129,%r11d
+66f2450f38f1cd	crc32w %r13w,%r9d
+26f3460fe61c2d01	cvtdq2pd %es:1(,%r13,1),%xmm11
+450f5bcb	cvtdq2ps %xmm11,%xmm9
+6466430f2d44fc80	cvtpd2pi %fs:-128(%r12,%r15,8),%mm0
+66410f2d9900000080	cvtpd2pi -2147483648(%r9),%mm3
+660f5a248d01	cvtpd2ps 1(,%rcx,4),%xmm4
+660f2ae6	cvtpi2pd %mm6,%xmm4
+66420f2a1c3d	cvtpi2pd (,%r15,1),%xmm3
+0f2af3	cvtpi2ps %mm3,%xmm6
+440f2acb	cvtpi2ps %mm3,%xmm9
+660f5be1	cvtps2dq %xmm1,%xmm4
+66460f5b3cf5ffffffff	cvtps2dq -1(,%r14,8),%xmm15
+0f2dde	cvtps2pi %xmm6,%mm3
+0f2de7	cvtps2pi %xmm7,%mm4
+f20f5a346d7f	cvtsd2ss 127(,%rbp,2),%xmm6
+f2440f2a34257fffffff	cvtsi2sdl -129,%xmm14
+f30f2adf	cvtsi2ss %edi,%xmm3
+f3450f2aeb	cvtsi2ss %r11d,%xmm13
+67f3470f5a4cd67f	cvtss2sd 127(%r14d,%r10d,8),%xmm9
+f3480f2d6eff	cvtss2si -1(%rsi),%rbp
+660f2c0dffffffff	cvttpd2pi -1(%rip),%mm1
+66420f2c9405ffffff7f	cvttpd2pi 2147483647(%rbp,%r8,1),%mm2
+f30f5bfa	cvttps2dq %xmm2,%xmm7
+67f3420f5b2c35	cvttps2dq (,%r14d,1),%xmm5
+64410f2c16	cvttps2pi %fs:(%r14),%mm2
+0f2cf5	cvttps2pi %xmm5,%mm6
+f24c0f2cd9	cvttsd2si %xmm1,%r11
+6699	cwd
+98	cwde
+6699	cwtd
+98	cwtl
+42fe0cbd00000080	decb -2147483648(,%r15,4)
+ff0c253412	decl 4660
+674af7b40f80	div 128(%edi,%r9d,1),%rax
+41f6b280	divb 128(%r10)
+41f7f7	divl %r15d,%eax
+66450f5ed5	divpd %xmm13,%xmm10
+660f5efd	divpd %xmm5,%xmm7
+450f5efa	divps %xmm10,%xmm15
+450f5ea300000080	divps -2147483648(%r11),%xmm12
+f2450f5e940380	divsd 128(%r11,%rax,1),%xmm10
+f2450f5e873412	divsd 4660(%r15),%xmm8
+f3440f5ecb	divss %xmm3,%xmm9
+f30f5e1c2580ffffff	divss -128,%xmm3
+6641f7f5	divw %r13w
+66410f3a40e1ff	dpps $-1,%xmm9,%xmm4
+66440f3a40d6	dpps $0,%xmm6,%xmm10
+0f77	emms
+0f01cf	encls
+0f01d7	enclu
+f30f1efb	endbr32
+f30f1efa	endbr64
+f2460f38f88c3f00000080	enqcmd -2147483648(%rdi,%r15,1),%r9
+f2440f38f8142501	enqcmd 1,%r10
+f3440f38f825ffffffff	enqcmds -1(%rip),%r12
+f3450f38f8840cbbdcfeff	enqcmds -74565(%r12,%rcx,1),%r8
+c880ff01	enter $-128,$1
+c8ff7f7f	enter $32767,$127
+c880007f	enterq $128,$127
+c88000ff	enterq $128,$255
+66460f3a1724ed000000007f	extractps $127,%xmm12,(,%r13,8)
+66440f79c1	extrq %xmm1,%xmm8
+660f79d4	extrq %xmm4,%xmm2
+d9f0	f2xm1
+d9e1	fabs
+dec1	fadd
+d8c2	fadd %st(2),%st
+d8c4	fadd %st(4)
+d8c7	fadd %st(7),%st
+dcc1	fadd %st,%st(1)
+dcc3	fadd %st,%st(3)
+6442dc84f280	faddl %fs:128(%rdx,%r14,8)
+6743dc448801	faddl 1(%r8d,%r9d,4)
+dec1	faddp
+dec1	faddp %st(1)
+dec6	faddp %st(6)
+dec2	faddp %st,%st(2)
+dec3	faddp %st,%st(3)
+41d846ff	fadds -1(%r14)
+42d844aaff	fadds -1(%rdx,%r13,4)
+64df64feff	fbld %fs:-1(%rsi,%rdi,8)
+df637f	fbld 127(%rbx)
+41df348f	fbstp (%r15,%rcx,4)
+42df3475bbdcfeff	fbstp -74565(,%r14,2)
+d9e0	fchs
+9bdbe2	fclex
+dbd1	fcmova %st(1),%st
+dbd5	fcmova %st(5),%st
+dbc4	fcmovae %st(4),%st
+dbc7	fcmovae %st(7),%st
+dac4	fcmovb %st(4),%st
+dac5	fcmovb %st(5),%st
+dad4	fcmovbe %st(4),%st
+dad7	fcmovbe %st(7),%st
+dac9	fcmove %st(1),%st
+dace	fcmove %st(6),%st
+dad2	fcmovna %st(2),%st
+dad7	fcmovna %st(7),%st
+dac0	fcmovnae %st(0),%st
+dac6	fcmovnae %st(6),%st
+dbc3	fcmovnb %st(3),%st
+dbc6	fcmovnb %st(6),%st
+dbd3	fcmovnbe %st(3),%st
+dbd7	fcmovnbe %st(7),%st
+dbc9	fcmovne %st(1),%st
+dbce	fcmovne %st(6),%st
+dbd9	fcmovnu %st(1),%st
+dbda	fcmovnu %st(2),%st
+dad9	fcmovu %st(1),%st
+dade	fcmovu %st(6),%st
+d8d1	fcom
+d8d2	fcom %st(2)
+d8d6	fcom %st(6)
+dbf1	fcomi
+dbf0	fcomi %st(0)
+dbf2	fcomi %st(2),%st
+dbf3	fcomi %st(3),%st
+dbf7	fcomi %st(7)
+dff1	fcomip
+dff1	fcomip %st(1),%st
+dff2	fcomip %st(2)
+dff6	fcomip %st(6)
+43dc54e001	fcoml 1(%r8,%r12,8)
+43dc54df7f	fcoml 127(%r15,%r11,8)
+d8d9	fcomp
+d8d8	fcomp %st(0)
+d8dc	fcomp %st(4)
+dff1	fcompi
+dff4	fcompi %st(4),%st
+dff5	fcompi %st(5),%st
+dff6	fcompi %st(6)
+dff7	fcompi %st(7)
+26dc1dffffff7f	fcompl %es:2147483647(%rip)
+41dc1c24	fcompl (%r12)
+ded9	fcompp
+d85cb001	fcomps 1(%rax,%rsi,4)
+43d89c8a80	fcomps 128(%r10,%r9,4)
+64d89280	fcoms %fs:128(%rdx)
+41d893ffffff7f	fcoms 2147483647(%r11)
+d9ff	fcos
+d9f6	fdecstp
+def1	fdiv
+d8f1	fdiv %st(1),%st
+d8f2	fdiv %st(2),%st
+d8f3	fdiv %st(3)
+d8f7	fdiv %st(7)
+dcf1	fdiv %st,%st(1)
+dcf6	fdiv %st,%st(6)
+dc34f6	fdivl (%rsi,%rsi,8)
+67dc777f	fdivl 127(%edi)
+def1	fdivp
+def3	fdivp %st(3)
+def6	fdivp %st(6)
+def2	fdivp %st,%st(2)
+def6	fdivp %st,%st(6)
+def9	fdivr
+d8fa	fdivr %st(2)
+d8fa	fdivr %st(2),%st
+d8fd	fdivr %st(5)
+d8f8	fdivr %st,%st(0)
+dc7ceaff	fdivrl -1(%rdx,%rbp,8)
+43dcbcd57fffffff	fdivrl -129(%r13,%r10,8)
+def9	fdivrp
+def9	fdivrp %st(1)
+deff	fdivrp %st(7)
+defa	fdivrp %st,%st(2)
+defd	fdivrp %st,%st(5)
+41d83a	fdivrs (%r10)
+d83a	fdivrs (%rdx)
+d837	fdivs (%rdi)
+6741d874157f	fdivs 127(%r13d,%edx,1)
+ddc3	ffree %st(3)
+ddc7	ffree %st(7)
+dfc0	ffreep %st(0)
+dfc7	ffreep %st(7)
+41da0484	fiaddl (%r12,%rax,4)
+da04ed7fffffff	fiaddl -129(,%rbp,8)
+64de0425ffffffff	fiadds %fs:-1
+41de4180	fiadds -128(%r9)
+43da1483	ficoml (%r11,%r8,4)
+6743da1474	ficoml (%r12d,%r14d,2)
+6741da5c1fff	ficompl -1(%r15d,%ebx,1)
+da5b01	ficompl 1(%rbx)
+de1c2580ffffff	ficomps -128
+de9ebbdcfeff	ficomps -74565(%rsi)
+41de10	ficoms (%r8)
+41de97ffffff7f	ficoms 2147483647(%r15)
+64dab4f4ffffff7f	fidivl %fs:2147483647(%rsp,%rsi,8)
+43da74e2ff	fidivl -1(%r10,%r12,8)
+da7cf780	fidivrl -128(%rdi,%rsi,8)
+41da7cca01	fidivrl 1(%r10,%rcx,8)
+de3d	fidivrs (%rip)
+42debc09ffffff7f	fidivrs 2147483647(%rcx,%r9,1)
+deb0bbdcfeff	fidivs -74565(%rax)
+41deb42480	fidivs 128(%r12)
+2643db84a73412	fildl %es:4660(%r15,%r12,4)
+65db444380	fildl %gs:-128(%rbx,%rax,2)
+6743df6c69ff	fildll -1(%r9d,%r13d,2)
+df2c25	fildll 0
+26df449180	filds %es:-128(%rcx,%rdx,4)
+42df04457fffffff	filds -129(,%r8,2)
+da8a7fffffff	fimull -129(%rdx)
+42da0c6dbbdcfeff	fimull -74565(,%r13,2)
+41de4e80	fimuls -128(%r14)
+67de8c7100000080	fimuls -2147483648(%ecx,%esi,2)
+d9f7	fincstp
+9bdbe3	finit
+42db545f7f	fistl 127(%rdi,%r11,2)
+db15ffffff7f	fistl 2147483647(%rip)
+41db5d80	fistpl -128(%r13)
+db9f7fffffff	fistpl -129(%rdi)
+43dfbcc180	fistpll 128(%r9,%r8,8)
+41dfbcfa3412	fistpll 4660(%r10,%rdi,8)
+64df1d00000080	fistps %fs:-2147483648(%rip)
+67df5d	fistps (%ebp)
+2667df94247fffffff	fists %es:-129(%esp)
+42df145580	fists 128(,%r10,2)
+41db4d	fisttpl (%r13)
+42db4c1180	fisttpl -128(%rcx,%r10,1)
+42dd4ce980	fisttpll -128(%rcx,%r13,8)
+6742dd4c7f7f	fisttpll 127(%edi,%r15d,2)
+41df8c8300000080	fisttps -2147483648(%r11,%rax,4)
+42df0cbdffffff7f	fisttps 2147483647(,%r15,4)
+da6780	fisubl -128(%rdi)
+41daa2bbdcfeff	fisubl -74565(%r10)
+da2a	fisubrl (%rdx)
+da2c25	fisubrl 0
+6443de2c94	fisubrs %fs:(%r12,%r10,4)
+41deaf3412	fisubrs 4660(%r15)
+6543dea4ac3412	fisubs %gs:4660(%r12,%r13,4)
+42de648801	fisubs 1(%rax,%r9,4)
+d9c1	fld %st(1)
+d9c6	fld %st(6)
+d9e8	fld1
+6542d9ac1d3412	fldcww %gs:4660(%rbp,%r11,1)
+67d9697f	fldcww 127(%ecx)
+d924f3	fldenv (%rbx,%rsi,8)
+41d96180	fldenv -128(%r9)
+dd040d	fldl (,%rcx,1)
+dd47ff	fldl -1(%rdi)
+d9ea	fldl2e
+d9e9	fldl2t
+d9ec	fldlg2
+d9ed	fldln2
+d9eb	fldpi
+42d904ed	flds (,%r13,8)
+d9053412	flds 4660(%rip)
+db6f01	fldt 1(%rdi)
+43dbac213412	fldt 4660(%r9,%r12,1)
+d9ee	fldz
+dec9	fmul
+d8cc	fmul %st(4),%st
+d8cd	fmul %st(5)
+d8cf	fmul %st(7)
+d8cf	fmul %st(7),%st
+dcca	fmul %st,%st(2)
+dccb	fmul %st,%st(3)
+43dc8c20bbdcfeff	fmull -74565(%r8,%r12,1)
+dc0d3412	fmull 4660(%rip)
+dec9	fmulp
+dec8	fmulp %st(0)
+decf	fmulp %st(7)
+dec8	fmulp %st,%st(0)
+decd	fmulp %st,%st(5)
+d80c257f	fmuls 127
+d80c2580	fmuls 128
+dbe2	fnclex
+dbe3	fninit
+d9d0	fnop
+65ddb4dc80	fnsave %gs:128(%rsp,%rbx,8)
+6542dd3475ffffff7f	fnsave %gs:2147483647(,%r14,2)
+26d97c557f	fnstcww %es:127(%rbp,%rdx,2)
+42d93c2b	fnstcww (%rbx,%r13,1)
+26d93425	fnstenv %es:0
+41d9b4ca7fffffff	fnstenv -129(%r10,%rcx,8)
+dfe0	fnstsw
+64ddbc83ffffff7f	fnstsww %fs:2147483647(%rbx,%rax,4)
+43dd7cfb80	fnstsww -128(%r11,%r15,8)
+d9f3	fpatan
+d9f8	fprem
+d9f5	fprem1
+d9f2	fptan
+d9fc	frndint
+dd6415	frstor (%rbp,%rdx,1)
+dd2425	frstor 0
+9b2641ddb77fffffff	fsave %es:-129(%r15)
+9bdd34c580ffffff	fsave -128(,%rax,8)
+d9fd	fscale
+d9fe	fsin
+d9fb	fsincos
+d9fa	fsqrt
+ddd1	fst %st(1)
+ddd4	fst %st(4)
+9b67d93c07	fstcww (%edi,%eax,1)
+9bd93c85ffffff7f	fstcww 2147483647(,%rax,4)
+9b41d97080	fstenv -128(%r8)
+9bd93425	fstenv 0
+43dd54caff	fstl -1(%r10,%r9,8)
+6741dd5601	fstl 1(%r14d)
+dddd	fstp %st(5)
+6742dd1c4c	fstpl (%esp,%r9d,2)
+dd1d	fstpl (%rip)
+d91d00000080	fstps -2147483648(%rip)
+d91d80	fstps 128(%rip)
+42db3c74	fstpt (%rsp,%r14,2)
+43db7c4c01	fstpt 1(%r12,%r9,2)
+42d994c17fffffff	fsts -129(%rcx,%r8,8)
+41d997bbdcfeff	fsts -74565(%r15)
+9bdfe0	fstsw
+9bdd3c2501	fstsww 1
+9bdd3c2580	fstsww 128
+dee1	fsub
+d8e2	fsub %st(2)
+d8e2	fsub %st(2),%st
+d8e7	fsub %st(7)
+d8e7	fsub %st(7),%st
+dce3	fsub %st,%st(3)
+dce7	fsub %st,%st(7)
+43dca4e17fffffff	fsubl -129(%r9,%r12,8)
+dca5ffffff7f	fsubl 2147483647(%rbp)
+dee1	fsubp
+dee0	fsubp %st(0)
+dee3	fsubp %st(3)
+dee3	fsubp %st,%st(3)
+dee6	fsubp %st,%st(6)
+dee9	fsubr
+d8e9	fsubr %st(1)
+d8eb	fsubr %st(3)
+d8ec	fsubr %st(4),%st
+d8ee	fsubr %st(6),%st
+d8e8	fsubr %st,%st(0)
+dceb	fsubr %st,%st(3)
+65dc2e	fsubrl %gs:(%rsi)
+42dc2c0d	fsubrl (,%r9,1)
+dee9	fsubrp
+deec	fsubrp %st(4)
+deef	fsubrp %st(7)
+dee8	fsubrp %st,%st(0)
+dee9	fsubrp %st,%st(1)
+6442d82c9dbbdcfeff	fsubrs %fs:-74565(,%r11,4)
+42d86c11ff	fsubrs -1(%rcx,%r10,1)
+65d82425bbdcfeff	fsubs %gs:-74565
+41d823	fsubs (%r11)
+d9e4	ftst
+dde1	fucom
+dde0	fucom %st(0)
+dde2	fucom %st(2)
+dbe9	fucomi
+dbea	fucomi %st(2),%st
+dbeb	fucomi %st(3)
+dbeb	fucomi %st(3),%st
+dbec	fucomi %st(4)
+dfe9	fucomip
+dfe8	fucomip %st(0),%st
+dfea	fucomip %st(2),%st
+dfeb	fucomip %st(3)
+dfed	fucomip %st(5)
+dde9	fucomp
+ddef	fucomp %st(7)
+dfe9	fucompi
+dfea	fucompi %st(2),%st
+dfeb	fucompi %st(3)
+dfed	fucompi %st(5)
+dfef	fucompi %st(7),%st
+dae9	fucompp
+9b	fwait
+d9e5	fxam
+d9c9	fxch
+d9ca	fxch %st(2)
+d9cf	fxch %st(7)
+6467410fae8c5cffffff7f	fxrstor %fs:2147483647(%r12d,%ebx,2)
+420fae8ca6bbdcfeff	fxrstor -74565(%rsi,%r12,4)
+480fae0c25	fxrstor64 0
+480fae0d3412	fxrstor64 4660(%rip)
+0fae0455bbdcfeff	fxsave -74565(,%rdx,2)
+0fae042501	fxsave 1
+490fae	fxsave64 (%r8)
+4a0fae8498bbdcfeff	fxsave64 -74565(%rax,%r11,4)
+d9f4	fxtract
+d9f1	fyl2x
+d9f9	fyl2xp1
+0f37	getsec
+66440f3acf253412000001	gf2p8affineinvqb $1,4660(%rip),%xmm12
+66440f3acee901	gf2p8affineqb $1,%xmm1,%xmm13
+66450f3aced2ff	gf2p8affineqb $255,%xmm10,%xmm10
+64660f38cf2d	gf2p8mulb %fs:(%rip),%xmm5
+660f38cfff	gf2p8mulb %xmm7,%xmm7
+6566450f7c4444ff	haddpd %gs:-1(%r12,%rax,2),%xmm8
+66410f7ce3	haddpd %xmm11,%xmm4
+f2410f7cee	haddps %xmm14,%xmm5
+f4	hlt
+6566450f7d7301	hsubpd %gs:1(%r11),%xmm14
+f20f7dcd	hsubps %xmm5,%xmm1
+f20f7d2425	hsubps 0,%xmm4
+49f7fa	idiv %r10
+41f7ff	idiv %r15d
+42f63c3d01	idivb 1(,%r15,1),%al
+66f7bcc680	idivw 128(%rsi,%rax,8),%ax
+456bd2ff	imul $-1,%r10d
+69ac897fffffff00000080	imul $-2147483648,-129(%rcx,%rcx,4),%ebp
+456bc9	imul $0,%r9d
+42696c897f80	imul $128,127(%rcx,%r9,4),%ebp
+4569dbffffff7f	imul $2147483647,%r11d
+4569eda0782e27	imul $657356960,%r13d
+f6e8	imul %al
+490fafeb	imul %r11,%rbp
+4b0faf6c3aff	imul -1(%r10,%r15,1),%rbp
+41f728	imull (%r8)
+26486b0d0000000080	imulq $-128,%es:(%rip),%rcx
+496bd880	imulq $-128,%r8,%rbx
+66ffc3	inc %bx
+6541fe4380	incb %gs:-128(%r11)
+f30faeef	incsspd %edi
+f30faeec	incsspd %esp
+f3490faee9	incsspq %r9
+f3480faeec	incsspq %rsp
+e580	inl $128,%eax
+ed	inl %dx,%eax
+6c	insb
+6566460f3a2114f101	insertps $1,%gs:(%rcx,%r14,8),%xmm10
+f2410f79e3	insertq %xmm11,%xmm4
+f2410f79f5	insertq %xmm13,%xmm6
+6d	insl
+666d	insw
+cd1e	int $30
+cd2b	int $43
+f1	int1
+cc	int3
+0f08	invd
+660f38800425	invept 0,%rax
+66460f3880bc7c80	invept 128(%rsp,%r15,2),%r15
+260f013dffffff7f	invlpg %es:2147483647(%rip)
+0f013d	invlpg (%rip)
+6566450f38826c1e80	invpcid %gs:-128(%r14,%rbx,1),%r13
+660f388235ffffffff	invpcid -1(%rip),%rsi
+66410f38813cf0	invvpid (%r8,%rsi,8),%rdi
+6766420f38816caf01	invvpid 1(%edi,%r13d,4),%rbp
+66ed	inw %dx,%ax
+cf	iret
+cf	iretl
+48cf	iretq
+66cf	iretw
+ffe6	jmp *%rsi
+6641ff22	jmpw *(%r10)
+9f	lahf
+450f02db	lar %r11d,%r11d
+440f021425ffffffff	lar -1,%r10
+450f028c68ffffff7f	lar 2147483647(%r8,%rbp,2),%r9
+66440f02ee	larw %si,%r13w
+660f028424bbdcfeff	larw -74565(%rsp),%ax
+65ff1d	lcall *%gs:(%rip)
+ff1d80	lcall *128(%rip)
+2642ff1c85	lcalll *%es:(,%r8,4)
+656642ff5c5eff	lcallw *%gs:-1(%rsi,%r11,2)
+f2450ff014e8	lddqu (%r8,%rbp,8),%xmm10
+640fae1425ffffffff	ldmxcsr %fs:-1
+420fae94447fffffff	ldmxcsr -129(%rsp,%r8,2)
+668d5c5101	lea 1(%rcx,%rdx,2),%bx
+6766418d4e7f	lea 127(%r14d),%cx
+c9	leave
+c9	leaveq
+66c9	leavew
+0faee8	lfence
+6566420fb48c7ebbdcfeff	lfsw %gs:-74565(%rsi,%r15,2),%cx
+26410f0195bbdcfeff	lgdt %es:-74565(%r13)
+0f011425ffffffff	lgdt -1
+410fb55c3eff	lgs -1(%r14,%rdi,1),%ebx
+66450fb584fbbbdcfeff	lgs -74565(%r11,%rdi,8),%r8w
+420f019c827fffffff	lidt -129(%rdx,%r8,4)
+0f019bffffff7f	lidt 2147483647(%rbx)
+26ff2c25bbdcfeff	ljmp *%es:-74565
+ffac24ffffff7f	ljmp *2147483647(%rsp)
+6442fface5bbdcfeff	ljmpl *%fs:-74565(%rbp,%r12,8)
+66ff2c25ffffffff	ljmpw *-1
+65410f0054c07f	lldtw %gs:127(%r8,%rax,8)
+430f00146a	lldtw (%r10,%r13,2)
+0f01f5	lmsww %bp
+410f01f4	lmsww %r12w
+ad	lods (%rsi),%eax
+ac	lodsb
+ac	lodsb (%rsi)
+ad	lodsl
+ad	lodsl (%rsi)
+ad	lodsl (%rsi),%eax
+48ad	lodsq
+66ad	lodsw
+cb	lret
+caffff	lret $-1
+caff	lret $255
+cb	lretl
+cae803	lretl $1000
+ca80	lretl $128
+48cb	lretq
+48ca	lretq $0
+48caff	lretq $255
+66cb	lretw
+66ca80ff	lretw $-128
+66ca01	lretw $1
+410f03c7	lsl %r15d,%eax
+410f03d8	lsl %r8w,%ebx
+450f03c1	lsl %r9d,%r8d
+410f035501	lsl 1(%r13),%edx
+66440f03e7	lslw %di,%r12w
+66450f03b1bbdcfeff	lslw -74565(%r9),%r14w
+6566470fb26c497f	lss %gs:127(%r9,%r9,2),%r13w
+440fb296bbdcfeff	lssl -74565(%rsi),%r10d
+260f009cdebbdcfeff	ltrw %es:-74565(%rsi,%rbx,8)
+410f00da	ltrw %r10w
+66f3450fbdd0	lzcnt %r8w,%r10w
+2666f30fbd4101	lzcntw %es:1(%rcx),%ax
+660ff7f0	maskmovdqu %xmm0,%xmm6
+66410ff7dc	maskmovdqu %xmm12,%xmm3
+0ff7d2	maskmovq %mm2,%mm2
+0ff7c6	maskmovq %mm6,%mm0
+66440f5fd7	maxpd %xmm7,%xmm10
+660f5fac247fffffff	maxpd -129(%rsp),%xmm5
+450f5fca	maxps %xmm10,%xmm9
+440f5fde	maxps %xmm6,%xmm11
+f3420f5f24adffffff7f	maxss 2147483647(,%r13,4),%xmm4
+67f3420f5face13412	maxss 4660(%ecx,%r12d,8),%xmm5
+0faef0	mfence
+66450f5d0a	minpd (%r10),%xmm9
+0f5df1	minps %xmm1,%xmm6
+410f5d0430	minps (%r8,%rsi,1),%xmm0
+f2410f5df5	minsd %xmm13,%xmm6
+f30f5d3425	minss 0,%xmm6
+0f01c8	monitor
+0f01fa	monitorx
+41bfe803	mov $1000,%r15d
+89f1	mov %esi,%ecx
+8cec	mov %gs,%esp
+8cee	mov %gs,%rsi
+65448b24253412	mov %gs:4660,%r12d
+418ec5	mov %r13,%es
+8ed2	mov %rdx,%ss
+49be0000000000000080	movabsq $-9223372036854775808,%r14
+48b9	movabsq $0,%rcx
+660f28f0	movapd %xmm0,%xmm6
+66440f28fe	movapd %xmm6,%xmm15
+0f28c5	movaps %xmm5,%xmm0
+460f288cfebbdcfeff	movaps -74565(%rsi,%r15,8),%xmm9
+67c683bbdcfeff80	movb $-128,-74565(%ebx)
+b7	movb $0,%bh
+40b701	movb $1,%dil
+490f38f19bffffff7f	movbe %rbx,2147483647(%r11)
+660f38f06dff	movbe -1(%rbp),%bp
+66440f38f06580	movbe -128(%rbp),%r12w
+0f38f144eb7f	movbel %eax,127(%rbx,%rbp,8)
+0f6ed7	movd %edi,%mm2
+420f7e244dffffffff	movd %mm4,-1(,%r9,2)
+480f7eee	movd %mm5,%rsi
+490f7ef7	movd %mm6,%r15
+420f7e74a301	movd %mm6,1(%rbx,%r12,4)
+66450f6ede	movd %r14d,%xmm11
+490f6ed1	movd %r9,%mm2
+480f6ef6	movd %rsi,%mm6
+6466440f7e3d7f	movd %xmm15,%fs:127(%rip)
+66480f7efe	movd %xmm7,%rsi
+66420f6e24a1	movd (%rcx,%r12,4),%xmm4
+66440f6e3d7f	movd 127(%rip),%xmm15
+430f6e94b43412	movd 4660(%r12,%r14,4),%mm2
+f2440f12937fffffff	movddup -129(%rbx),%xmm10
+2666430f38f8acf6bbdcfeff	movdir64b %es:-74565(%r14,%r14,8),%rbp
+66410f38f867ff	movdir64b -1(%r15),%rsp
+0f38f92d	movdiri %ebp,(%rip)
+4f0f38f984a900000080	movdiri %r8,-2147483648(%r9,%r13,4)
+f2410fd6fb	movdq2q %xmm11,%mm7
+f20fd6ec	movdq2q %xmm4,%mm5
+66440f6fdc	movdqa %xmm4,%xmm11
+66410f6ff1	movdqa %xmm9,%xmm6
+f3440f6fe0	movdqu %xmm0,%xmm12
+f3410f6ff4	movdqu %xmm12,%xmm6
+f3440f6fdd	movdqu %xmm5,%xmm11
+410f12cf	movhlps %xmm15,%xmm1
+440f12e4	movhlps %xmm4,%xmm12
+660f17ac8a00000080	movhpd %xmm5,-2147483648(%rdx,%rcx,4)
+660f166d80	movhpd -128(%rbp),%xmm5
+66450f16af7fffffff	movhpd -129(%r15),%xmm13
+4189d8	movl %ebx,%r8d
+6566450f1394d87fffffff	movlpd %xmm10,%gs:-129(%r8,%rbx,8)
+660f133500000080	movlpd %xmm6,-2147483648(%rip)
+440f13b4b9bbdcfeff	movlps %xmm14,-74565(%rcx,%rdi,4)
+67410f13b600000080	movlps %xmm6,-2147483648(%r14d)
+440f12677f	movlps 127(%rdi),%xmm12
+660f50fe	movmskpd %xmm6,%rdi
+66460fe7b42c00000080	movntdq %xmm14,-2147483648(%rsp,%r13,1)
+67660fe7b4d07fffffff	movntdq %xmm6,-129(%eax,%edx,8)
+64660f382abcb680	movntdqa %fs:128(%rsi,%rsi,4),%xmm7
+6766410f382a2424	movntdqa (%r12d),%xmm4
+470fc3b437ffffff7f	movnti %r14d,2147483647(%r15,%r14,1)
+490fc38d80	movnti %rcx,128(%r13)
+66410f2b8880	movntpd %xmm1,128(%r8)
+420f2bb4afffffff7f	movntps %xmm6,2147483647(%rdi,%r13,4)
+430fe784f480	movntq %mm0,128(%r12,%r14,8)
+0fe754be80	movntq %mm2,-128(%rsi,%rdi,4)
+f2410f2b4601	movntsd %xmm0,1(%r14)
+f2440f2bbc893412	movntsd %xmm15,4660(%rcx,%rcx,4)
+67f3430f2b9c66ffffff7f	movntss %xmm3,2147483647(%r14d,%r12d,2)
+26f3410f2b6d80	movntss %xmm5,%es:-128(%r13)
+49c7c380ffffff	movq $-128,%r11
+49bfffffffffffffff7f	movq $9223372036854775807,%r15
+410f20dc	movq %cr3,%r12
+0f20e1	movq %cr4,%rcx
+410f21cf	movq %dr1,%r15
+0f21cd	movq %dr1,%rbp
+26f30f7e8c173412	movq %es:4660(%rdi,%rdx,1),%xmm1
+0f6fc8	movq %mm0,%mm1
+0f6fc9	movq %mm1,%mm1
+480f7ece	movq %mm1,%rsi
+0f6fcb	movq %mm3,%mm1
+490f7eec	movq %mm5,%r12
+0f6fe7	movq %mm7,%mm4
+410f22e4	movq %r12,%cr4
+480f6ee0	movq %rax,%mm4
+0f23fd	movq %rbp,%dr7
+0f23ce	movq %rsi,%dr1
+0f22e4	movq %rsp,%cr4
+66490f7ee0	movq %xmm4,%r8
+0f6f2a	movq (%rdx),%mm5
+f3450f7eabbbdcfeff	movq -74565(%r11),%xmm13
+f30fd6e2	movq2dq %mm2,%xmm4
+f30fd6dc	movq2dq %mm4,%xmm3
+a4	movsb
+660fbefa	movsb %dl,%di
+a4	movsb (%rsi),(%rdi)
+67440fbeb488bbdcfeff	movsb -74565(%eax,%ecx,4),%r14d
+a5	movsd
+f2440f112c2580	movsd %xmm13,128
+f2440f10dd	movsd %xmm5,%xmm11
+f20f109cd180	movsd 128(%rcx,%rdx,8),%xmm3
+a5	movsl
+f3450f12d0	movsldup %xmm8,%xmm10
+4c63ec	movslq %esp,%r13
+4b639cdcbbdcfeff	movslq -74565(%r12,%r11,8),%rbx
+48a5	movsq
+48a5	movsq (%rsi),(%rdi)
+f3440f10ef	movss %xmm7,%xmm13
+66a5	movsw
+654c0fbf3c2580	movsw %gs:128,%r15
+4f0fbf5ca280	movsw -128(%r10,%r12,4),%r11
+4d0fbfe9	movsx %r9w,%r13
+66470fbe94a9ffffff7f	movsx 2147483647(%r9,%r13,4),%r10w
+4563d2	movsxd %r10d,%r10d
+446305bbdcfeff	movsxd -74565(%rip),%r8d
+66460f11b4ac00000080	movupd %xmm14,-2147483648(%rsp,%r13,4)
+0f11af80	movups %xmm5,128(%rdi)
+440f10ee	movups %xmm6,%xmm13
+6641b9e803	movw $1000,%r9w
+8edd	movw %bp,%ds
+8eef	movw %di,%gs
+658c5d	movw %ds,%gs:(%rbp)
+66418cdd	movw %ds,%r13w
+418c9c24bbdcfeff	movw %ds,-74565(%r12)
+668ce9	movw %gs,%cx
+8e01	movw (%rcx),%es
+8e1d80ffffff	movw -128(%rip),%ds
+66428b8c75ffffff7f	movw 2147483647(%rbp,%r14,2),%cx
+4d0fb6cf	movzb %r15b,%r9
+470fb6845ebbdcfeff	movzb -74565(%r14,%r11,2),%r8d
+490fb7f5	movzw %r13w,%rsi
+0fb7643a7f	movzwl 127(%rdx,%rdi,1),%esp
+490fb7da	movzx %r10w,%rbx
+0fb7c6	movzx %si,%eax
+67460fb66cc401	movzx 1(%esp,%r8d,8),%r13d
+66450f3a42cc80	mpsadbw $-128,%xmm12,%xmm9
+66410f3a42668001	mpsadbw $1,-128(%r14),%xmm4
+49f7e6	mul %r14
+66440f59ee	mulpd %xmm6,%xmm13
+4af724dd3412	mulq 4660(,%r11,8)
+f20f59f8	mulsd %xmm0,%xmm7
+f2440f59d4	mulsd %xmm4,%xmm10
+f3440f59c8	mulss %xmm0,%xmm9
+c4623bf6c1	mulx %ecx,%r8d,%r8d
+c4e2bbf609	mulxq (%rcx),%r8,%rcx
+0f01c9	mwait
+0f01fb	mwaitx
+66f7db	neg %bx
+f75f7f	negl 127(%rdi)
+90	nop
+490f1fc1	nop %r9
+660f1f02	nopw (%rdx)
+66f7d2	not %dx
+41f7940fffffff7f	notl 2147483647(%r15,%rcx,1)
+664109ec	or %bp,%r12w
+6566410b88ffffff7f	or %gs:2147483647(%r8),%cx
+4408740e7f	or %r14b,127(%rsi,%rcx,1)
+0c7f	orb $127,%al
+43838ca2ffffff7fff	orl $-1,2147483647(%r10,%r12,4)
+26834980	orl $0,%es:-128(%rcx)
+43814c3601e803	orl $1000,1(%r14,%r14,1)
+66440f56d5	orpd %xmm5,%xmm10
+0f56e7	orps %xmm7,%xmm4
+450f5675	orps (%r13),%xmm14
+6548830d80ffffff	orq $0,%gs:-128(%rip)
+480dff	orq $255,%rax
+6566450bbc0580	orw %gs:128(%r13,%rax,1),%r15w
+66ef	out %ax,%dx
+6e	outsb
+6f	outsl
+666f	outsw
+666f	outsw (%rsi),%dx
+66ef	outw %ax,%dx
+65660f381c2d	pabsb %gs:(%rip),%xmm5
+66440f381ee6	pabsd %xmm6,%xmm12
+66440f381d442480	pabsw -128(%rsp),%xmm8
+0f6bd7	packssdw %mm7,%mm2
+660f6b5c917f	packssdw 127(%rcx,%rdx,4),%xmm3
+66440f382be9	packusdw %xmm1,%xmm13
+66450f6774dcff	packuswb -1(%r12,%rbx,8),%xmm14
+6566410ffc4424ff	paddb %gs:-1(%r12),%xmm0
+66470ffc84c4bbdcfeff	paddb -74565(%r12,%r8,8),%xmm8
+0ffef4	paddd %mm4,%mm6
+66410fd4db	paddq %xmm11,%xmm3
+660fec3d	paddsb (%rip),%xmm7
+66470fec646e80	paddsb -128(%r14,%r13,2),%xmm12
+66450fdc6fff	paddusb -1(%r15),%xmm13
+0fdd0c4dffffffff	paddusw -1(,%rcx,2),%mm1
+6467430ffda4c8ffffff7f	paddw %fs:2147483647(%r8d,%r9d,8),%mm4
+0ffd142501	paddw 1,%mm2
+660f3a0f8c2d800000007f	palignr $127,128(%rbp,%rbp,1),%xmm1
+6466420fdb1c95bbdcfeff	pand %fs:-74565(,%r10,4),%xmm3
+660fdbd0	pand %xmm0,%xmm2
+66420fdf84567fffffff	pandn -129(%rsi,%r10,2),%xmm0
+f390	pause
+660fe0d3	pavgb %xmm3,%xmm2
+660fe0f3	pavgb %xmm3,%xmm6
+66440fe32c2580ffffff	pavgw -128,%xmm13
+64660f38105c9c7f	pblendvb %xmm0,%fs:127(%rsp,%rbx,4),%xmm3
+66440f3810fb	pblendvb %xmm0,%xmm3,%xmm15
+66450f3810f5	pblendvb %xmm13,%xmm14
+66440f3810e6	pblendvb %xmm6,%xmm12
+66410f3a0ee3ff	pblendw $-1,%xmm11,%xmm4
+66470f3a0e742f0180	pblendw $-128,1(%r15,%r13,1),%xmm14
+66440f3a448a7fffffff80	pclmulqdq $-128,-129(%rdx),%xmm9
+66410f3a44aa800000007f	pclmulqdq $127,128(%r10),%xmm5
+640f7404257f	pcmpeqb %fs:127,%mm0
+66440f76fc	pcmpeqd %xmm4,%xmm15
+660f75849c3412	pcmpeqw 4660(%rsp,%rbx,4),%xmm0
+66420f3a6184f6ffffff7f7f	pcmpestri $127,2147483647(%rsi,%r14,8),%xmm0
+66450f3a60de01	pcmpestrm $1,%xmm14,%xmm11
+66440f64ea	pcmpgtb %xmm2,%xmm13
+660f64f3	pcmpgtb %xmm3,%xmm6
+0f65eb	pcmpgtw %mm3,%mm5
+66440f3a62647b8001	pcmpistrm $1,-128(%rbx,%rdi,2),%xmm12
+65c4622bf531	pdep %gs:(%rcx),%r10d,%r14d
+65c4e20bf551ff	pdep %gs:-1(%rcx),%r14d,%edx
+65c442eaf5bbbbdcfeff	pext %gs:-74565(%r11),%rdx,%r15
+c44242f5ec	pext %r12d,%edi,%r13d
+66480f3a16fb7f	pextrq $127,%xmm7,%rbx
+660fc5c0	pextrw $0,%xmm0,%rax
+66440f3a150dffffffff01	pextrw $1,%xmm9,-1(%rip)
+0fc5ea7f	pextrw $127,%mm2,%ebp
+0fc5f68c	pextrw $140,%mm6,%rsi
+66440f38021425ffffff7f	phaddd 2147483647,%xmm10
+66420f380204953412	phaddd 4660(,%r10,4),%xmm0
+660f38031c857fffffff	phaddsw -129(,%rax,4),%xmm3
+660f38411c18	phminposuw (%rax,%rbx,1),%xmm3
+66450f3807cc	phsubsw %xmm12,%xmm9
+66410f3805f3	phsubw %xmm11,%xmm6
+66450f3a207aff01	pinsrb $1,-1(%r10),%xmm15
+660f3a20e67f	pinsrb $127,%rsi,%xmm4
+660f3a22cc27	pinsrd $39,%esp,%xmm1
+410fc4ed80	pinsrw $128,%r13,%mm5
+0fc494467fffffff80	pinsrw $128,-129(%rsi,%rax,2),%mm2
+0fc4bd7ffffffff6	pinsrw $246,-129(%rbp),%mm7
+410fc4daff	pinsrw $255,%r10,%mm3
+6766410fc49c1c7fffffffff	pinsrw $255,-129(%r12d,%ebx,1),%xmm3
+66410f3804fa	pmaddubsw %xmm10,%xmm7
+66450f383cd4	pmaxsb %xmm12,%xmm10
+660fde25	pmaxub (%rip),%xmm4
+66450f383fce	pmaxud %xmm14,%xmm9
+660f383fe6	pmaxud %xmm6,%xmm4
+6466440f383e3580	pmaxuw %fs:128(%rip),%xmm14
+660f38386180	pminsb -128(%rcx),%xmm4
+660f3839f1	pminsd %xmm1,%xmm6
+66450fdad4	pminub %xmm12,%xmm10
+66440f383b0ced7f	pminud 127(,%rbp,8),%xmm9
+6466430f383a6c1401	pminuw %fs:1(%r12,%r10,1),%xmm5
+66420f383a7c1a01	pminuw 1(%rdx,%r11,1),%xmm7
+0fd7d5	pmovmskb %mm5,%rdx
+440fd7c6	pmovmskb %mm6,%r8d
+660fd7c7	pmovmskb %xmm7,%rax
+2666440f3822aa80	pmovsxbq %es:128(%rdx),%xmm13
+66440f38221580ffffff	pmovsxbq -128(%rip),%xmm10
+66410f3820cd	pmovsxbw %xmm13,%xmm1
+660f3825fb	pmovsxdq %xmm3,%xmm7
+66440f3823f6	pmovsxwd %xmm6,%xmm14
+2666450f3824a8bbdcfeff	pmovsxwq %es:-74565(%r8),%xmm13
+660f3824646901	pmovsxwq 1(%rcx,%rbp,2),%xmm4
+660f383105	pmovzxbd (%rip),%xmm0
+66440f3832cf	pmovzxbq %xmm7,%xmm9
+660f3830c7	pmovzxbw %xmm7,%xmm0
+660f3835d2	pmovzxdq %xmm2,%xmm2
+6466410f3833b23412	pmovzxwd %fs:4660(%r10),%xmm6
+6766460f38341c1d7f	pmovzxwq 127(,%r11d,1),%xmm11
+66450f3828de	pmuldq %xmm14,%xmm11
+0f380bc5	pmulhrsw %mm5,%mm0
+660fe4e0	pmulhuw %xmm0,%xmm4
+0fe424257fffffff	pmulhuw -129,%mm4
+0fe5e8	pmulhw %mm0,%mm5
+66460fe5649f01	pmulhw 1(%rdi,%r11,4),%xmm12
+66450f3840f8	pmulld %xmm8,%xmm15
+66410f3840477f	pmulld 127(%r15),%xmm0
+0fd5e6	pmullw %mm6,%mm4
+660ff4c3	pmuludq %xmm3,%xmm0
+66440ff4342580	pmuludq 128,%xmm14
+0fa9	pop %gs
+415a	pop %r10
+66415f	pop %r15w
+5d	pop %rbp
+f3450fb8857fffffff	popcnt -129(%r13),%r8d
+f3440fb8afbbdcfeff	popcnt -74565(%rdi),%r13d
+9d	popf
+9d	popfq
+669d	popfw
+0fa1	popq %fs
+438f84c13412	popq 4660(%r9,%r8,8)
+660fa9	popw %gs
+0f0d0425	prefetch 0
+420f0d44e27f	prefetch 127(%rdx,%r12,8)
+650f183c2501	prefetchit0 %gs:1
+0f187a80	prefetchit0 -128(%rdx)
+26410f18747880	prefetchit1 %es:-128(%r8,%rdi,2)
+410f18b4ff80	prefetchit1 128(%r15,%rdi,8)
+64410f184501	prefetchnta %fs:1(%r13)
+670f1843ff	prefetchnta -1(%ebx)
+64420f188cbe00000080	prefetcht0 %fs:-2147483648(%rsi,%r15,4)
+410f184bff	prefetcht0 -1(%r11)
+0f1854d0ff	prefetcht1 -1(%rax,%rdx,8)
+420f18546e80	prefetcht1 -128(%rsi,%r13,2)
+67430f189cbcbbdcfeff	prefetcht2 -74565(%r12d,%r15d,4)
+420f181c5dffffff7f	prefetcht2 2147483647(,%r11,2)
+0f0d0cc4	prefetchw (%rsp,%rax,8)
+410f0d4e01	prefetchw 1(%r14)
+260f0d1425bbdcfeff	prefetchwt1 %es:-74565
+67420f0d149dbbdcfeff	prefetchwt1 -74565(,%r11d,4)
+6466470ff65c5e80	psadbw %fs:-128(%r14,%r11,2),%xmm11
+66410f38000c79	pshufb (%r9,%rdi,2),%xmm1
+66410f70b4ac8000000070	pshufd $112,128(%r12,%rbp,4),%xmm6
+f3410f70580101	pshufhw $1,1(%r8),%xmm3
+f2440f70241980	pshuflw $128,(%rcx,%rbx,1),%xmm12
+0f70df01	pshufw $1,%mm7,%mm3
+420f70a432bbdcfeff7f	pshufw $127,-74565(%rdx,%r14,1),%mm4
+420f3808146dbbdcfeff	psignb -74565(,%r13,2),%mm2
+2666440f380a353412	psignd %es:4660(%rip),%xmm14
+0f3809e7	psignw %mm7,%mm4
+660f72f680	pslld $128,%xmm6
+660f73f8ff	pslldq $255,%xmm0
+660f73f401	psllq $1,%xmm4
+660ff3d9	psllq %xmm1,%xmm3
+420ff12cc57f	psllw 127(,%r8,8),%mm5
+66450fe2c9	psrad %xmm9,%xmm9
+66410f71e37f	psraw $127,%xmm11
+66410f71e580	psraw $128,%xmm13
+66440fe18c89bbdcfeff	psraw -74565(%rcx,%rcx,4),%xmm9
+660fd2de	psrld %xmm6,%xmm3
+660f73dc01	psrldq $1,%xmm4
+66410f73db12	psrldq $18,%xmm11
+0f73d3	psrlq $0,%mm3
+66410f71d280	psrlw $128,%xmm10
+0ff8f9	psubb %mm1,%mm7
+0ffad1	psubd %mm1,%mm2
+660ffafd	psubd %xmm5,%xmm7
+66450fe85c24ff	psubsb -1(%r12),%xmm11
+66450fe87580	psubsb -128(%r13),%xmm14
+6466450fe95c937f	psubsw %fs:127(%r11,%rdx,4),%xmm11
+6766440fe9b17fffffff	psubsw -129(%ecx),%xmm14
+0ff9d1	psubw %mm1,%mm2
+660ff9dc	psubw %xmm4,%xmm3
+660f3817dd	ptest %xmm5,%xmm3
+f3410faee1	ptwrite %r9d
+f34b0fae64f9ff	ptwriteq -1(%r9,%r15,8)
+66440f68fe	punpckhbw %xmm6,%xmm15
+66410f6807	punpckhbw (%r15),%xmm0
+66470f69b44cffffff7f	punpckhwd 2147483647(%r12,%r9,2),%xmm14
+6566420f607475	punpcklbw %gs:(%rbp,%r14,2),%xmm6
+0f62fb	punpckldq %mm3,%mm7
+66420f6c3405ffffffff	punpcklqdq -1(,%r8,1),%xmm6
+66410f61a080	punpcklwd 128(%r8),%xmm4
+6653	push %bx
+0fa0	push %fs
+9c	pushf
+9c	pushfq
+669c	pushfw
+6818fcffff	pushq $-1000
+6a7f	pushq $127
+0fa0	pushq %fs
+0fa8	pushq %gs
+67ffb42400000080	pushq -2147483648(%esp)
+666aff	pushw $-1
+666a01	pushw $1
+6652	pushw %dx
+660fa0	pushw %fs
+660fa8	pushw %gs
+6642ff74a8ff	pushw -1(%rax,%r13,4)
+66d1d4	rcl $1,%sp
+48d3d4	rcl %cl,%rsp
+41d1d3	rcl %r11d
+43c094a8ffffff7f80	rclb $-128,2147483647(%r8,%r13,4)
+26c0542401ff	rclb $255,%es:1(%rsp)
+d2d3	rclb %cl,%bl
+66d1144d	rclw $1,(,%rcx,2)
+6641d193bbdcfeff	rclw -74565(%r11)
+460f53bc5380	rcpps 128(%rbx,%r10,2),%xmm15
+67f3450f537ced	rcpss (%r13d,%ebp,8),%xmm15
+6641c1dceb	rcr $235,%r12w
+6641d3df	rcr %cl,%r15w
+64d09cba3412	rcrb $1,%fs:4660(%rdx,%rdi,4)
+40d0de	rcrb $1,%sil
+41d2de	rcrb %cl,%r14b
+4ad15c8701	rcrq 1(%rdi,%r8,4)
+66d11c25ffffff7f	rcrw 2147483647
+f3410faec3	rdfsbase %r11d
+f3410faec6	rdfsbase %r14d
+f3410faece	rdgsbase %r14d
+0f32	rdmsr
+f3410fc7fa	rdpid %r10
+f30fc7f8	rdpid %rax
+0f01ee	rdpkru
+0f33	rdpmc
+0f01fd	rdpru
+f30f1ecc	rdsspd %esp
+f3410f1ece	rdsspd %r14d
+f3480f1ec8	rdsspq %rax
+f3480f1ece	rdsspq %rsi
+0f31	rdtsc
+0f01f9	rdtscp
+c3	ret
+c20080	ret $-32768
+cb	retf
+ca0080	retf $-32768
+ca80	retf $128
+48cb	retfq
+48caffff	retfq $-1
+48ca8289	retfq $35202
+c3	retq
+c2	retq $0
+c2ff7f	retq $32767
+66c3	retw
+66c201	retw $1
+66c2ff7f	retw $32767
+c0c780	rol $-128,%bh
+66d1c1	rol $1,%cx
+41d3c1	rol %cl,%r9d
+d0c5	rolb %ch
+6448d18280	rolq $1,%fs:128(%rdx)
+49d1c1	rolq $1,%r9
+4ad30441	rolq %cl,(%rcx,%r8,2)
+66d1c7	rolw %di
+49d1ca	ror $1,%r10
+40d0cf	rorb $1,%dil
+2641d08c2fbbdcfeff	rorb $1,%es:-74565(%r15,%rbp,1)
+41d288bbdcfeff	rorb %cl,-74565(%r8)
+d04c9601	rorb 1(%rsi,%rdx,4)
+65d30c2501	rorl %cl,%gs:1
+48c14d7f7f	rorq $127,127(%rbp)
+66d1cd	rorw %bp
+c463fbf0877fffffff7f	rorx $127,-129(%rdi),%r8
+c4e3fbf0c1ff	rorxq $255,%rcx,%rax
+64660f3a094e01	roundpd $0,%fs:1(%rsi),%xmm1
+66440f3a08f5ff	roundps $255,%xmm5,%xmm14
+0faa	rsm
+450f52e1	rsqrtps %xmm9,%xmm12
+f3410f52e5	rsqrtss %xmm13,%xmm4
+f3420f01ac337fffffff	rstorssp -129(%rbx,%r14,1)
+f3430f01ac45bbdcfeff	rstorssp -74565(%r13,%r8,2)
+9e	sahf
+d0e7	sal $1,%bh
+6641d1e2	sal %r10w
+65c0643c01	salb $0,%gs:1(%rsp,%rdi,1)
+d02501	salb $1,1(%rip)
+d2e0	salb %cl,%al
+6543d2a45d7fffffff	salb %cl,%gs:-129(%r13,%r11,2)
+41d0a40ebbdcfeff	salb -74565(%r14,%rcx,1)
+6641c1e4de	salw $222,%r12w
+49d1fa	sar $1,%r10
+49d1fe	sar $1,%r14
+6641d3fc	sar %cl,%r12w
+41d2fe	sar %cl,%r14b
+d1ff	sar %edi
+41d07e7f	sarb $1,127(%r14)
+66d17cc5	sarw (%rbp,%rax,8)
+c4424af79c2b80	sarx %esi,128(%r11,%rbp,1),%r11d
+c4a2a2f78426bbdcfeff	sarxq %r11,-74565(%rsi,%r12,1),%rax
+f30f01ea	saveprevssp
+6683d880	sbb $-128,%ax
+664183df80	sbb $-128,%r15w
+4183d801	sbb $1,%r8d
+661d6ea2	sbb $41582,%ax
+6748194cc101	sbb %rcx,1(%ecx,%eax,8)
+801c257fffffffff	sbbb $255,-129
+471b546b80	sbbl -128(%r11,%r13,2),%r10d
+4983d9ff	sbbq $-1,%r9
+4b19a4373412	sbbq %rsp,4660(%r15,%r14,1)
+4c1bac3ebbdcfeff	sbbq -74565(%rsi,%rdi,1),%r13
+48af	scas (%rdi),%rax
+ae	scasb
+ae	scasb (%rdi)
+af	scasl
+48af	scasq
+48af	scasq (%rdi),%rax
+66af	scasw
+66af	scasw (%rdi)
+f3410fc7f4	senduipi %r12
+f3410fc7f6	senduipi %r14
+0f01e8	serialize
+26410f9206	setbb %es:(%r14)
+420f9244cd	setbb (%rbp,%r9,8)
+410f94c3	seteb %r11b
+410f9401	seteb (%r9)
+0f9cc1	setlb %cl
+410f9cc0	setlb %r8b
+0f9ec5	setleb %ch
+0f9e44ed80	setleb -128(%rbp,%rbp,8)
+0f95c5	setneb %ch
+0f95c6	setneb %dh
+0faef8	sfence
+64430f01848900000080	sgdt %fs:-2147483648(%r9,%r9,4)
+0f014001	sgdt 1(%rax)
+67410f38c9aa00000080	sha1msg1 -2147483648(%r10d),%xmm5
+0f38c9547d7f	sha1msg1 127(%rbp,%rdi,2),%xmm2
+450f38cae4	sha1msg2 %xmm12,%xmm12
+410f38cad6	sha1msg2 %xmm14,%xmm2
+440f38c8d9	sha1nexte %xmm1,%xmm11
+440f38c84801	sha1nexte 1(%rax),%xmm9
+470f3accb4ffffffff7fff	sha1rnds4 $-1,2147483647(%r15,%r15,8),%xmm14
+260f3acc72017f	sha1rnds4 $127,%es:1(%rdx),%xmm6
+450f38ccfa	sha256msg1 %xmm10,%xmm15
+450f38ccfe	sha256msg1 %xmm14,%xmm15
+0f38cdf7	sha256msg2 %xmm7,%xmm6
+410f38cd8f00000080	sha256msg2 -2147483648(%r15),%xmm1
+26420f38cb44c5	sha256rnds2 %es:(%rbp,%r8,8),%xmm0
+450f38cbcb	sha256rnds2 %xmm0,%xmm11,%xmm9
+420f38cb74c87f	sha256rnds2 %xmm0,127(%rax,%r9,8),%xmm6
+410f38cbd5	sha256rnds2 %xmm13,%xmm2
+41c0e7ff	shl $-1,%r15b
+6641c1e57f	shl $127,%r13w
+66d1e5	shl %bp
+d3e0	shl %cl,%eax
+49d3e0	shl %cl,%r8
+440fa5d9	shld %cl,%r11d,%ecx
+0fa51d7f	shld %ebx,127(%rip)
+490fa5e3	shld %rsp,%r11
+410fa4ef01	shldl $1,%ebp,%r15d
+450fa5ec	shldl %cl,%r13d,%r12d
+66440fa4fcff	shldw $255,%r15w,%sp
+41d1a5bbdcfeff	shll $1,-74565(%r13)
+42d164f201	shll $1,1(%rdx,%r14,8)
+41d1e3	shll %r11d
+c44261f7dc	shlx %ebx,%r12d,%r11d
+c4c289f7d6	shlx %r14,%r14,%rdx
+d2ef	shr %cl,%bh
+41d2e8	shr %cl,%r8b
+66450fadca	shrd %cl,%r9w,%r10w
+410fadda	shrd %ebx,%r10d
+4b0fadacf8ffffff7f	shrdq %cl,%rbp,2147483647(%r8,%r15,8)
+4d0fadfc	shrdq %r15,%r12
+66440facc101	shrdw $1,%r8w,%cx
+d16d	shrl $1,(%rbp)
+d12dffffffff	shrl $1,-1(%rip)
+d1ee	shrl %esi
+4bd1acc77fffffff	shrq -129(%r15,%r8,8)
+c46213f7dc	shrx %r13d,%esp,%r11d
+c4c20bf7da	shrx %r14d,%r10d,%ebx
+66450fc6c080	shufpd $-128,%xmm8,%xmm8
+440fc6358000000080	shufps $-128,128(%rip),%xmm14
+440fc6c801	shufps $1,%xmm0,%xmm9
+0f010c2580	sidt 128
+420f018cd53412	sidt 4660(%rbp,%r10,8)
+0f01de	skinit
+0f00c5	sldt %ebp
+0f00c4	sldt %esp
+660f00c3	sldtw %bx
+65410f0044347f	sldtw %gs:127(%r12,%rsi,1)
+66410f00c2	sldtw %r10w
+0f000425bbdcfeff	sldtw -74565
+0f01e7	smsw %edi
+0f01e6	smsw %esi
+420f0164f580	smsww -128(%rbp,%r14,8)
+0f0164247f	smsww 127(%rsp)
+6466430f51b4b180	sqrtpd %fs:128(%r9,%r14,4),%xmm6
+660f51cf	sqrtpd %xmm7,%xmm1
+440f51cf	sqrtps %xmm7,%xmm9
+f20f51c7	sqrtsd %xmm7,%xmm0
+f3410f51ea	sqrtss %xmm10,%xmm5
+0f01cb	stac
+f9	stc
+fd	std
+0f01dc	stgi
+fb	sti
+66ab	stos %ax,(%rdi)
+aa	stosb
+aa	stosb %al,(%rdi)
+aa	stosb (%rdi)
+ab	stosl
+48ab	stosq
+48ab	stosq (%rdi)
+66ab	stosw
+0f00ce	str %esi
+0f00cc	str %rsp
+660f00c8	strw %ax
+66410f00cf	strw %r15w
+0f000c2580ffffff	strw -128
+0f000c2500000080	strw -2147483648
+f30f01ef	stui
+4183efff	sub $-1,%r15d
+662d0080	sub $-32768,%ax
+83e801	sub $1,%eax
+646643295c85ff	sub %bx,%fs:-1(%r13,%r8,4)
+26442a9cfd7fffffff	sub %es:-129(%rbp,%rdi,8),%r11b
+412b6d	sub (%r13),%ebp
+28e5	subb %ah,%ch
+650f5c2d7fffffff	subps %gs:-129(%rip),%xmm5
+410f5c5001	subps 1(%r8),%xmm2
+264a836cd37f	subq $0,%es:127(%rbx,%r10,8)
+48812c257f000000ffffff7f	subq $2147483647,127
+f2410f5cc8	subsd %xmm8,%xmm1
+f2410f5c3a	subsd (%r10),%xmm7
+f3440f5cc1	subss %xmm1,%xmm8
+66812d7f0000000080	subw $-32768,127(%rip)
+0f01f8	swapgs
+0f05	syscall
+0f34	sysenter
+0f35	sysexit
+0f35	sysexitl
+480f35	sysexitq
+0f07	sysret
+0f07	sysretl
+480f07	sysretq
+66a91d86	test $34333,%ax
+2648859c80bbdcfeff	test %es:-74565(%rax,%rax,4),%rbx
+4d85e0	test %r12,%r8
+458567ff	test %r12d,-1(%r15)
+448469ff	test -1(%rcx),%r13b
+f644050101	testb $1,1(%rbp,%rax,1)
+48f78500000080ff	testq $255,-2147483648(%rbp)
+f30f01ed	testui
+66a9ff	testw $255,%ax
+660faef3	tpause %ebx
+66410faef3	tpause %r11d
+66f3440fbcb424ffffff7f	tzcnt 2147483647(%rsp),%r14w
+f3490fbcf5	tzcntq %r13,%rsi
+6566410f2e2c02	ucomisd %gs:(%r10,%rax,1),%xmm5
+66410f2e9e3412	ucomisd 4660(%r14),%xmm3
+440f2ed0	ucomiss %xmm0,%xmm10
+6566440fff94b37fffffff	ud0 %gs:-129(%rbx,%rsi,4),%r10w
+410fffcc	ud0 %r12d,%ecx
+66450fb9fa	ud1 %r10w,%r15w
+480fb9e6	ud1 %rsi,%rsp
+0f0b	ud2
+0f0b	ud2a
+f30f01ec	uiret
+f30faef5	umonitor %rbp
+f30faef3	umonitor %rbx
+f2410faef3	umwait %r11d
+f2410faef5	umwait %r13d
+66440f15eb	unpckhpd %xmm3,%xmm13
+66440f151425ffffffff	unpckhpd -1,%xmm10
+410f15f4	unpckhps %xmm12,%xmm6
+6261950058ed	vaddpd %xmm5,%xmm29,%xmm29
+c5d558c9	vaddpd %ymm1,%ymm5,%ymm1
+6291b54e5804a0	vaddpd (%r8,%r12,4),%zmm9,%zmm0{%k6}
+62c51c0858ee	vaddph %xmm14,%xmm12,%xmm21
+624514a658bc8001	vaddph 1(%r8,%rax,4),%ymm29,%ymm31{%k6}{z}
+c4c10858d1	vaddps %xmm9,%xmm14,%xmm2
+c4c17c58f2	vaddps %ymm10,%ymm0,%ymm6
+6271744858c5	vaddps %zmm5,%zmm1,%zmm8
+c51358ef	vaddsd %xmm7,%xmm13,%xmm13
+c5735834257fffffff	vaddsd -129,%xmm1,%xmm14
+6281f70d58ac98bbdcfeff	vaddsd -74565(%r8,%r11,4),%xmm1,%xmm21{%k5}
+62a1c70058bcf201	vaddsd 1(%rdx,%r14,8),%xmm23,%xmm23
+62454e0058ef	vaddsh %xmm15,%xmm22,%xmm29
+62a5069558ce	vaddsh {rn-sae},%xmm22,%xmm31,%xmm17{%k5}{z}
+6562e15e00585020	vaddss %gs:128(%rax),%xmm20,%xmm18
+62812600583cb0	vaddss (%r8,%r14,4),%xmm27,%xmm23
+c5225815	vaddss (%rip),%xmm11,%xmm10
+c4c12258bd00000080	vaddss -2147483648(%r13),%xmm11,%xmm7
+26c4c115d054dfff	vaddsubpd %es:-1(%r15,%rbx,8),%ymm13,%ymm2
+c4c133d0a42480	vaddsubps 128(%r12),%xmm9,%xmm4
+2662424508deb5ffffff7f	vaesdec %es:2147483647(%r13),%xmm7,%xmm30
+c44259def3	vaesdec %xmm11,%xmm4,%xmm14
+c46215dea4247fffffff	vaesdec -129(%rsp),%ymm13,%ymm12
+62125520dfe2	vaesdeclast %ymm26,%ymm21,%ymm12
+62624d20df9c247f	vaesdeclast 127(%rsp),%ymm22,%ymm27
+c4e221dcd6	vaesenc %xmm6,%xmm11,%xmm2
+62322d40dcd6	vaesenc %zmm22,%zmm26,%zmm10
+62e22548dc68fe	vaesenc -128(%rax),%zmm11,%zmm21
+c4c231dddd	vaesenclast %xmm13,%xmm9,%xmm3
+62020d48ddfa	vaesenclast %zmm26,%zmm14,%zmm31
+c4a245dd348d01	vaesenclast 1(,%r9,4),%ymm7,%ymm6
+62b26520ddb4e73412	vaesenclast 4660(%rdi,%r12,8),%ymm19,%ymm6
+64c4c379df942400000080	vaeskeygenassist $0,%fs:-2147483648(%r12),%xmm2
+6213252003e77f	valignd $127,%ymm31,%ymm27,%ymm12
+62733d2d03bc247fffffff7f	valignd $127,-129(%rsp),%ymm8,%ymm15{%k5}
+6263adcf0344ed007f	valignq $127,(%rbp,%rbp,8),%zmm10,%zmm24{%k7}{z}
+6261ed48550a	vandnpd (%rdx),%zmm2,%zmm25
+62319d1055b40a7fffffff	vandnpd -129(%rdx,%r9,1){1to2},%xmm28,%xmm14
+26c4c1545591bbdcfeff	vandnps %es:-74565(%r9),%ymm5,%ymm2
+2662c11c48558c4d7f	vandnps %es:127(%r13,%rcx,2),%zmm12,%zmm17
+62b1344855ac9100000080	vandnps -2147483648(%rcx,%r10,4),%zmm9,%zmm5
+2662e1c5b3543d01	vandpd %es:1(%rip){1to4},%ymm23,%ymm23{%k3}{z}
+c4413954be3412	vandpd 4660(%r14),%xmm8,%xmm15
+6241c540548cfe3412	vandpd 4660(%r14,%rdi,8),%zmm23,%zmm25
+62917c0054c6	vandps %xmm30,%xmm16,%xmm0
+c4417c54f7	vandps %ymm15,%ymm0,%ymm14
+c5f854440f01	vandps 1(%rdi,%rcx,1),%xmm0,%xmm0
+c4c27eb1887fffffff	vbcstnebf162ps -129(%r8),%ymm1
+c4827ab18c09ffffff7f	vbcstnebf162ps 2147483647(%r9,%r9,1),%xmm1
+64c4827db1b450bbdcfeff	vbcstnesh2ps %fs:-74565(%r8,%r10,2),%ymm6
+c4e279b12425bbdcfeff	vbcstnesh2ps -74565,%xmm4
+2662d29508654808	vblendmpd %es:128(%r8),%xmm13,%xmm1
+62e2e50865042580ffffff	vblendmpd -128,%xmm3,%xmm16
+62b265c965ee	vblendmps %zmm22,%zmm3,%zmm5{%k1}{z}
+62321d28653c2dbbdcfeff	vblendmps -74565(,%r13,1),%ymm12,%ymm15
+c4437d0d4c8c807f	vblendpd $127,-128(%r12,%rcx,4),%ymm0,%ymm9
+c4e3254bc3b0	vblendvpd %ymm11,%ymm3,%ymm11,%ymm0
+26c463054b2d0000008020	vblendvpd %ymm2,%es:-2147483648(%rip),%ymm15,%ymm13
+c4e3354ade	vblendvps %ymm0,%ymm6,%ymm9,%ymm3
+64c4e3354a1d80000000c0	vblendvps %ymm12,%fs:128(%rip),%ymm9,%ymm3
+65c4827d1a9c6effffff7f	vbroadcastf128 %gs:2147483647(%r14,%r13,2),%ymm3
+c4c27d1aab00000080	vbroadcastf128 -2147483648(%r11),%ymm5
+646762627dca19245d80ffffff	vbroadcastf32x2 %fs:-128(,%ebx,2),%zmm28{%k2}{z}
+62227daf1924ea	vbroadcastf32x2 (%rdx,%r13,8),%ymm28{%k7}{z}
+62627d481a2cb53412	vbroadcastf32x4 4660(,%rsi,4),%zmm29
+62727d4f1b65	vbroadcastf32x8 (%rbp),%zmm12{%k7}
+62427d481bb27fffffff	vbroadcastf32x8 -129(%r10),%zmm30
+266202fd281aa4ce00000080	vbroadcastf64x2 %es:-2147483648(%r14,%r9,8),%ymm28
+6252fd281a9601	vbroadcastf64x2 1(%r14),%ymm10
+6232fdcd1b8462ffffffff	vbroadcastf64x4 -1(%rdx,%r12,2),%zmm8{%k5}{z}
+c4627d5a2dbbdcfeff	vbroadcasti128 -74565(%rip),%ymm13
+c4427d5a797f	vbroadcasti128 127(%r9),%ymm15
+62227dac59d5	vbroadcasti32x2 %xmm21,%ymm26{%k4}{z}
+6762f27d485984247f	vbroadcasti32x2 127(%esp),%zmm0
+62227d485a64cd	vbroadcasti32x4 (%rbp,%r9,8),%zmm28
+62727d485b8cf4bbdcfeff	vbroadcasti32x8 -74565(%rsp,%rsi,8),%zmm9
+6202fd485aa4227fffffff	vbroadcasti64x2 -129(%r10,%r12,1),%zmm28
+6292fdc95a8c0e01	vbroadcasti64x2 1(%r14,%r9,1),%zmm1{%k1}{z}
+6232fd485b8c39bbdcfeff	vbroadcasti64x4 -74565(%rcx,%r15,1),%zmm9
+6262fd495b0425ffffff7f	vbroadcasti64x4 2147483647,%zmm24{%k1}
+64c4a27d19143d	vbroadcastsd %fs:(,%r15,1),%ymm2
+62d2fd4b19d4	vbroadcastsd %xmm12,%zmm2{%k3}
+c4e27d19bc4c00000080	vbroadcastsd -2147483648(%rsp,%rcx,2),%ymm7
+c4427d18e2	vbroadcastss %xmm10,%ymm12
+62427d0818d4	vbroadcastss %xmm12,%xmm26
+c4c27d18d5	vbroadcastss %xmm13,%ymm2
+c4e27d1804257fffffff	vbroadcastss -129,%ymm0
+6291a530c22cf401	vcmppd $1,(%r12,%r14,8){1to4},%ymm27,%k5
+62f19519c21c257f000000ff	vcmppd $255,127{1to2},%xmm13,%k3{%k1}
+656762d3140dc23faa	vcmpph $170,%gs:(%r15d),%xmm13,%k7{%k5}
+62b33428c22cb501000000ff	vcmpph $255,1(,%r14,4),%ymm9,%k5
+62d15c10c2de7f	vcmpps $127,{sae},%zmm14,%zmm20,%k3
+62d1143fc29534120000ff	vcmpps $255,4660(%r13){1to8},%ymm13,%k2{%k7}
+62f1cf08c28b7fffffff01	vcmpsd $1,-129(%rbx),%xmm6,%k1
+62b34609c2edff	vcmpsh $255,%xmm21,%xmm7,%k5{%k1}
+c4a102c2545d7f80	vcmpss $128,127(%rbp,%r11,2),%xmm15,%xmm2
+62f13e08c2eaff	vcmpss $255,%xmm2,%xmm8,%k5
+c5792fcc	vcomisd %xmm4,%xmm9
+62257c082f3452	vcomish (%rdx,%r10,2),%xmm30
+62657c182ff9	vcomish {sae},%xmm1,%xmm31
+6462c17c082f347f	vcomiss %fs:(%r15,%rdi,2),%xmm22
+c5782f78ff	vcomiss -1(%rax),%xmm15
+c5782f15ffffffff	vcomiss -1(%rip),%xmm10
+c5782f0c257f	vcomiss 127,%xmm9
+62c2fd088abd7f	vcompresspd %xmm23,127(%r13)
+62d2fd088ada	vcompresspd %xmm3,%xmm10
+62d2fd488a10	vcompresspd %zmm2,(%r8)
+6282fd488aeb	vcompresspd %zmm21,%zmm27
+62527d0e8abccc7f	vcompressps %xmm15,127(%r12,%rcx,8){%k6}
+62f27d0b8ab23412	vcompressps %xmm6,4660(%rdx){%k3}
+62927d4b8ae4	vcompressps %zmm4,%zmm28{%k3}
+62b27dcc8af9	vcompressps %zmm7,%zmm17{%k4}{z}
+64c4a17ee69c853412	vcvtdq2pd %fs:4660(%rbp,%r8,4),%ymm3
+62017e38e67c1e20	vcvtdq2pd 128(%r14,%r11,1){1to4},%ymm31
+62957c485bc8	vcvtdq2ph %zmm24,%ymm1
+62957cde5bbc3a01	vcvtdq2ph 1(%r10,%r15,1){1to16},%ymm7{%k6}{z}
+62e57c185b35	vcvtdq2phx (%rip){1to4},%xmm22
+62257c185b14a580ffffff	vcvtdq2phx -128(,%r12,4){1to4},%xmm26
+6462a57c285b0c4dffffffff	vcvtdq2phy %fs:-1(,%r9,2),%xmm17
+62857c285be1	vcvtdq2phy %ymm25,%xmm20
+64c421785b043d80	vcvtdq2ps %fs:128(,%r15,1),%xmm8
+62117c8a5bc0	vcvtdq2ps %xmm24,%xmm8{%k2}{z}
+62617c485bc0	vcvtdq2ps %zmm0,%zmm24
+62f26f2072ee	vcvtne2ps2bf16 %ymm6,%ymm18,%ymm5
+64c4427eb06e7f	vcvtneebf162ps %fs:127(%r14),%ymm13
+c4e27eb01425bbdcfeff	vcvtneebf162ps -74565,%ymm2
+c4c27db00c24	vcvtneeph2ps (%r12),%ymm1
+c4e279b0b4957fffffff	vcvtneeph2ps -129(%rbp,%rdx,4),%xmm6
+26c4a27bb01cad00000080	vcvtneobf162ps %es:-2147483648(,%r13,4),%xmm3
+c4e27fb09b7fffffff	vcvtneobf162ps -129(%rbx),%ymm3
+c4227cb0149501	vcvtneoph2ps 1(,%r10,4),%ymm10
+c46278b0a33412	vcvtneoph2ps 4660(%rbx),%xmm12
+62d27e2872c6	vcvtneps2bf16 %ymm14,%xmm0
+62627ec97216	vcvtneps2bf16 (%rsi),%ymm26{%k1}{z}
+62727e1972b40a01	vcvtneps2bf16 1(%rdx,%rcx,1){1to4},%xmm14{%k1}
+62e27e4d7264a902	vcvtneps2bf16 128(%rcx,%rbp,4),%ymm20{%k5}
+62d27e1872a424ffffff7f	vcvtneps2bf16 2147483647(%r12){1to4},%xmm4
+62e27e18729fbbdcfeff	vcvtneps2bf16x -74565(%rdi){1to4},%xmm19
+62e27e3872a83412	vcvtneps2bf16y 4660(%rax){1to8},%xmm21
+6291ff08e6cf	vcvtpd2dq %xmm31,%xmm1
+c57be6d6	vcvtpd2dq %xmm6,%xmm10
+6261ff28e6ff	vcvtpd2dq %ymm7,%xmm31
+c4417fe6e1	vcvtpd2dq %ymm9,%xmm12
+62b1ff8de6ec	vcvtpd2dqx %xmm20,%xmm5{%k5}{z}
+c5fbe664247f	vcvtpd2dqx 127(%rsp),%xmm4
+c5fbe689ffffff7f	vcvtpd2dqx 2147483647(%rcx),%xmm1
+c4417fe6fe	vcvtpd2dqy %ymm14,%xmm15
+6231ff28e6c7	vcvtpd2dqy %ymm23,%xmm8
+c4417fe6887fffffff	vcvtpd2dqy -129(%r8),%xmm9
+c4017fe64cd201	vcvtpd2dqy 1(%r10,%r10,8),%xmm9
+62f5fd8b5ac0	vcvtpd2ph %xmm0,%xmm0{%k3}{z}
+62a5fd485ad2	vcvtpd2ph %zmm18,%xmm18
+6295fd485afa	vcvtpd2ph %zmm26,%xmm7
+6265fd185a0c2580ffffff	vcvtpd2ph -128{1to2},%xmm25
+656265fd8c5a0cfdbbdcfeff	vcvtpd2phx %gs:-74565(,%rdi,8),%xmm25{%k4}{z}
+6562f5fd285a2d01	vcvtpd2phy %gs:1(%rip),%xmm5
+6245fd3c5a2c76	vcvtpd2phy (%r14,%rsi,2){1to4},%xmm29{%k4}
+6245fdcb5adc	vcvtpd2phz %zmm12,%xmm27{%k3}{z}
+6295fdcc5ac5	vcvtpd2phz %zmm29,%xmm0{%k4}{z}
+6211fd085aeb	vcvtpd2ps %xmm27,%xmm13
+c441795af0	vcvtpd2ps %xmm8,%xmm14
+c5fd5ad9	vcvtpd2ps %ymm1,%xmm3
+6281fdac5af5	vcvtpd2ps %ymm29,%xmm22{%k4}{z}
+c57d5aed	vcvtpd2ps %ymm5,%xmm13
+62e1fd285aed	vcvtpd2ps %ymm5,%xmm21
+6221fd085ae8	vcvtpd2psx %xmm16,%xmm29
+c5795ae5	vcvtpd2psx %xmm5,%xmm12
+c441795af9	vcvtpd2psx %xmm9,%xmm15
+6562e1fd295a04253412	vcvtpd2psy %gs:4660,%xmm16{%k1}
+c5fd5a18	vcvtpd2psy (%rax),%xmm3
+c5fd5a6fff	vcvtpd2psy -1(%rdi),%xmm5
+6251fd0a7be3	vcvtpd2qq %xmm11,%xmm12{%k2}
+6271fdad7ba5bbdcfeff	vcvtpd2qq -74565(%rbp),%ymm12{%k5}{z}
+656271fc5c7984bf7fffffff	vcvtpd2udq %gs:-129(%rdi,%rdi,4){1to8},%ymm8{%k4}
+6562e1fc5879a4327f	vcvtpd2udq %gs:127(%rdx,%rsi,1){1to8},%ymm20
+62e1fc0879f7	vcvtpd2udq %xmm7,%xmm22
+646231fc8a7964bef8	vcvtpd2udqx %fs:-128(%rsi,%r15,4),%xmm12{%k2}{z}
+6201fc2879e8	vcvtpd2udqy %ymm24,%xmm29
+62e1fc2879c3	vcvtpd2udqy %ymm3,%xmm16
+6201fd0879ed	vcvtpd2uqq %xmm29,%xmm29
+6211fd0879a4a500000080	vcvtpd2uqq -2147483648(%r13,%r12,4),%xmm12
+6462957d385b643ac0	vcvtph2dq %fs:-128(%r10,%r15,1){1to8},%ymm4
+62d57c485ac7	vcvtph2pd %xmm15,%zmm0
+c4427d13f9	vcvtph2ps %xmm9,%ymm15
+62427d2813849effffffff	vcvtph2ps -1(%r14,%rbx,4),%ymm24
+c4627d132c2501	vcvtph2ps 1,%ymm13
+62c67d2813e5	vcvtph2psx %xmm13,%ymm20
+62467d0c13c0	vcvtph2psx %xmm8,%xmm24{%k4}
+62657dbc7b97bbdcfeff	vcvtph2qq -74565(%rdi){1to4},%ymm26{%k4}{z}
+62a57c0c79ee	vcvtph2udq %xmm22,%xmm21{%k4}
+62f57c0879a43f7fffffff	vcvtph2udq -129(%rdi,%rdi,1),%xmm4
+62557d0f7dfd	vcvtph2w %xmm13,%xmm15{%k7}
+c421795b1c9e	vcvtps2dq (%rsi,%r11,4),%xmm11
+62617d285b7504	vcvtps2dq 128(%rbp),%ymm30
+c5785ae9	vcvtps2pd %xmm1,%xmm13
+c4c1785ad0	vcvtps2pd %xmm8,%xmm2
+62e17cbf5a0580ffffff	vcvtps2pd -128(%rip){1to4},%ymm16{%k7}{z}
+62617c385a1425	vcvtps2pd 0{1to4},%ymm26
+62237d8a1df601	vcvtps2ph $1,%xmm30,%xmm22{%k2}{z}
+c4e37d1de491	vcvtps2ph $145,%ymm4,%xmm4
+62557d281dc1	vcvtps2phx %ymm9,%xmm8
+62357d181d44c9e0	vcvtps2phx -128(%rcx,%r9,8){1to4},%xmm8
+62357d181d943f7fffffff	vcvtps2phx -129(%rdi,%r15,1){1to4},%xmm10
+6762f57dcc1dbc243412	vcvtps2phx 4660(%esp),%ymm7{%k4}{z}
+62757d081dc1	vcvtps2phxx %xmm1,%xmm8
+62d57d8a1dac243412	vcvtps2phxx 4660(%r12),%xmm5{%k2}{z}
+2662b57dac1d749cfc	vcvtps2phxy %es:-128(%rsp,%r11,4),%xmm6{%k4}{z}
+62357d2c1dfd	vcvtps2phxy %ymm21,%xmm15{%k4}
+62117d897bcd	vcvtps2qq %xmm29,%xmm9{%k1}{z}
+62217d287b04157fffffff	vcvtps2qq -129(,%r10,1),%ymm24
+2662717ca9794c2404	vcvtps2udq %es:128(%rsp),%ymm9{%k1}{z}
+62317c0879a4d7bbdcfeff	vcvtps2udq -74565(%rdi,%r10,8),%xmm12
+62f17d99790c3d	vcvtps2uqq (,%rdi,1){1to2},%xmm1{%k1}{z}
+6762e17d58799500000080	vcvtps2uqq -2147483648(%ebp){1to8},%zmm18
+62b1fe8ae6e4	vcvtqq2pd %xmm20,%xmm4{%k2}{z}
+6201fe08e6f0	vcvtqq2pd %xmm24,%xmm30
+6245fc085be4	vcvtqq2ph %xmm12,%xmm28
+62f5fc485bfc	vcvtqq2ph %zmm4,%xmm7
+62b5fc585b94c701	vcvtqq2ph 1(%rdi,%r8,8){1to8},%xmm2
+646265fc085b6e08	vcvtqq2phx %fs:128(%rsi),%xmm29
+65676295fc085b24c4	vcvtqq2phx %gs:(%r12d,%r8d,8),%xmm4
+62e5fcbc5b1c2580ffffff	vcvtqq2phy -128{1to4},%xmm19{%k4}{z}
+6265fc285b8d7f	vcvtqq2phy 127(%rbp),%xmm25
+6762c5fc485b3c24	vcvtqq2phz (%r12d),%xmm23
+6215fc5a5be3	vcvtqq2phz {ru-sae},%zmm27,%xmm12{%k2}
+6221fc8c5bc0	vcvtqq2ps %xmm16,%xmm24{%k4}{z}
+6221fcba5b94a1ffffffff	vcvtqq2ps -1(%rcx,%r12,4){1to4},%xmm26{%k2}{z}
+62e1fc185b7af0	vcvtqq2ps -128(%rdx){1to2},%xmm23
+62e1fc485b1c2500000080	vcvtqq2ps -2147483648,%ymm19
+646251fc9b5bacfa01	vcvtqq2psx %fs:1(%r10,%rdi,8){1to2},%xmm13{%k3}{z}
+62b1fc085b84667f	vcvtqq2psx 127(%rsi,%r12,2),%xmm0
+646291fc285b8c89ffffff7f	vcvtqq2psy %fs:2147483647(%r9,%r9,4),%xmm1
+6221fcaa5b7c76fc	vcvtqq2psy -128(%rsi,%r14,2),%xmm31{%k2}{z}
+67623587085a34e5	vcvtsd2sh (,%r12d,8),%xmm15,%xmm14
+c57b2de8	vcvtsd2si %xmm0,%r13d
+c4c17b2dc3	vcvtsd2si %xmm11,%eax
+62917f382df2	vcvtsd2si {rd-sae},%xmm26,%esi
+65c4216b5a94b43412	vcvtsd2ss %gs:4660(%rsp,%r14,4),%xmm2,%xmm10
+6261df005ae2	vcvtsd2ss %xmm2,%xmm20,%xmm28
+c53b5a1dffffffff	vcvtsd2ss -1(%rip),%xmm8,%xmm11
+6562b17f0879144c	vcvtsd2usi %gs:(%rsp,%r9,2),%edx
+6211ff5879c0	vcvtsd2usi {ru-sae},%xmm24,%r8
+62f52e965ae9	vcvtsh2sd {sae},%xmm1,%xmm26,%xmm5{%k6}{z}
+62152e1c5af0	vcvtsh2sd {sae},%xmm24,%xmm10,%xmm14{%k4}
+6275fe082ddb	vcvtsh2si %xmm3,%r11
+62666c8e131d00000080	vcvtsh2ss -2147483648(%rip),%xmm2,%xmm27{%k6}{z}
+62161c1813d3	vcvtsh2ss {sae},%xmm27,%xmm12,%xmm10
+6275fe0879fa	vcvtsh2usi %xmm2,%r15
+62b57e7879f1	vcvtsh2usi {rz-sae},%xmm17,%esi
+c4c1732ad3	vcvtsi2sd %r11d,%xmm1,%xmm2
+6255d6002a1c8b	vcvtsi2shq (%r11,%rcx,4),%xmm21,%xmm11
+6467626196082abb7fffffff	vcvtsi2ssq %fs:-129(%ebx),%xmm13,%xmm31
+2662e176815a2c2500000080	vcvtss2sd %es:-2147483648,%xmm17,%xmm21{%k1}{z}
+c4c15a5ac9	vcvtss2sd %xmm9,%xmm4,%xmm1
+62917e9a5ac6	vcvtss2sd {sae},%xmm30,%xmm0,%xmm0{%k2}{z}
+64c5fa2d2d	vcvtss2si %fs:(%rip),%ebp
+c5fa2df1	vcvtss2si %xmm1,%esi
+c4417a2d9500000080	vcvtss2si -2147483648(%r13),%r10d
+c5f9e6cf	vcvttpd2dq %xmm7,%xmm1
+62b1fd28e6e6	vcvttpd2dq %ymm22,%xmm4
+c5fde6ee	vcvttpd2dq %ymm6,%xmm5
+6281fd4ce6a4247f	vcvttpd2dq 127(%r12,%r12,1),%ymm20{%k4}
+6251fd1ee68cd03412	vcvttpd2dq 4660(%r8,%rdx,8){1to2},%xmm9{%k6}
+c44179e6f6	vcvttpd2dqx %xmm14,%xmm14
+c579e67580	vcvttpd2dqx -128(%rbp),%xmm14
+c5f9e6a4f100000080	vcvttpd2dqx -2147483648(%rcx,%rsi,8),%xmm4
+6211fd28e6d1	vcvttpd2dqy %ymm25,%xmm10
+c4c17de6f1	vcvttpd2dqy %ymm9,%xmm6
+62e1fd28e66604	vcvttpd2dqy 128(%rsi),%xmm20
+c5fde63c2580	vcvttpd2dqy 128,%xmm7
+6211fd287ac5	vcvttpd2qq %ymm29,%ymm8
+6231fdbf7a2ced7f	vcvttpd2qq 127(,%r13,8){1to4},%ymm13{%k7}{z}
+62a1fc8e78e4	vcvttpd2udq %xmm20,%xmm20{%k6}{z}
+6231fc2878c8	vcvttpd2udq %ymm16,%xmm9
+6221fcce781c1d80ffffff	vcvttpd2udq -128(,%r11,1),%ymm27{%k6}{z}
+6251fcbc788cd7bbdcfeff	vcvttpd2udq -74565(%r15,%rdx,8){1to4},%xmm9{%k4}{z}
+6271fc087894487f	vcvttpd2udqx 127(%rax,%rcx,2),%xmm10
+62a1fc1878a4d6ffffff7f	vcvttpd2udqx 2147483647(%rsi,%r10,8){1to2},%xmm20
+6211fc2c78ef	vcvttpd2udqy %ymm31,%xmm13{%k4}
+6762e1fc28788cdd3412	vcvttpd2udqy 4660(%ebp,%ebx,8),%xmm17
+6251fd487855fe	vcvttpd2uqq -128(%r13),%zmm10
+62d1fd1d789f01	vcvttpd2uqq 1(%r15){1to2},%xmm3{%k5}
+62b57e8f5bf9	vcvttph2dq %xmm17,%xmm7{%k7}{z}
+62957e485be5	vcvttph2dq %ymm29,%zmm4
+2662f57d587a3c92	vcvttph2qq %es:(%rdx,%rdx,4){1to8},%zmm7
+62657d587ab800000080	vcvttph2qq -2147483648(%rax){1to8},%zmm31
+62257c0878db	vcvttph2udq %xmm19,%xmm27
+62757c3878342580	vcvttph2udq 128{1to8},%ymm14
+6462e57d3d780dffffff7f	vcvttph2uqq %fs:2147483647(%rip){1to4},%ymm17{%k5}
+62457c287cc0	vcvttph2uw %ymm8,%ymm24
+62157c187cbc74ffffffff	vcvttph2uw -1(%r12,%r14,2){1to8},%xmm15
+2662e57d187c977fffffff	vcvttph2w %es:-129(%rdi){1to8},%xmm18
+62e57d087cb87f	vcvttph2w 127(%rax),%xmm23
+62317e295ba47f7fffffff	vcvttps2dq -129(%rdi,%r15,2),%ymm12{%k1}
+62e17e585baebbdcfeff	vcvttps2dq -74565(%rsi){1to16},%zmm21
+62717d087a9abbdcfeff	vcvttps2qq -74565(%rdx),%xmm11
+6762817dbb7a5cfd20	vcvttps2qq 128(%r13d,%r15d,8){1to4},%ymm19{%k3}{z}
+62417c0c788b7fffffff	vcvttps2udq -129(%r11),%xmm25{%k4}
+62c17d2878cf	vcvttps2uqq %xmm15,%ymm17
+62717d2878cb	vcvttps2uqq %xmm3,%ymm9
+c441fb2ccf	vcvttsd2si %xmm15,%r9
+c5fb2c249dffffffff	vcvttsd2si -1(,%rbx,4),%esp
+62717f0878349d	vcvttsd2usi (,%rbx,4),%r14d
+6251ff1878c9	vcvttsd2usi {sae},%xmm9,%r9
+62b57e082cdd	vcvttsh2si %xmm21,%ebx
+6762f57e082c7ac0	vcvttsh2si -128(%edx),%edi
+6215fe0878df	vcvttsh2usi %xmm31,%r11
+6235fe1878fd	vcvttsh2usi {sae},%xmm21,%r15
+64c4c17a2c9980	vcvttss2si %fs:128(%r9),%ebx
+c4c17a2cfc	vcvttss2si %xmm12,%edi
+c4a1fa2c8c6dffffff7f	vcvttss2si 2147483647(%rbp,%r13,2),%rcx
+62517e0878fe	vcvttss2usi %xmm14,%r15d
+62b1fe0878ec	vcvttss2usi %xmm20,%rbp
+6462417e087a9800000080	vcvtudq2pd %fs:-2147483648(%r8),%xmm27
+2662f57f487a94247fffffff	vcvtudq2ph %es:-129(%rsp),%ymm2
+6562757f387a3c0d7f	vcvtudq2ph %gs:127(,%rcx,1){1to8},%xmm15
+62757f8c7ade	vcvtudq2ph %xmm6,%xmm11{%k4}{z}
+62757f187aa4803412	vcvtudq2ph 4660(%rax,%rax,4){1to4},%xmm12
+62d57f087acb	vcvtudq2phx %xmm11,%xmm1
+62657f8c7a34bd80	vcvtudq2phx 128(,%rdi,4),%xmm30{%k4}{z}
+62d57f2a7adf	vcvtudq2phy %ymm15,%xmm3{%k2}
+62d57fbf7aa9bbdcfeff	vcvtudq2phy -74565(%r9){1to8},%xmm5{%k7}{z}
+62017f8f7ac7	vcvtudq2ps %xmm31,%xmm24{%k7}{z}
+62e17f287a3580ffffff	vcvtudq2ps -128(%rip),%ymm22
+65676231fe487abcd1ffffff7f	vcvtuqq2pd %gs:2147483647(%ecx,%r10d,8),%zmm15
+62e1fece7a1580	vcvtuqq2pd 128(%rip),%zmm18{%k6}{z}
+656295ffbf7ab4aa7fffffff	vcvtuqq2ph %gs:-129(%r10,%r13,4){1to4},%xmm6{%k7}{z}
+62f5ff387abd7fffffff	vcvtuqq2ph -129(%rbp){1to4},%xmm7
+6275ff9c7a1c2580	vcvtuqq2ph 128{1to2},%xmm11{%k4}{z}
+62d5ffdc7afc	vcvtuqq2ph {ru-sae},%zmm12,%xmm7{%k4}{z}
+6205ff0f7afd	vcvtuqq2phx %xmm29,%xmm31{%k7}
+6285ff087ac7	vcvtuqq2phx %xmm31,%xmm16
+62b5ff287acf	vcvtuqq2phy %ymm23,%xmm1
+6275ffbe7a95ffffff7f	vcvtuqq2phy 2147483647(%rbp){1to4},%xmm10{%k6}{z}
+62f5ff587abeffffffff	vcvtuqq2phz -1(%rsi){1to8},%xmm7
+65676261ff4a7a1c357fffffff	vcvtuqq2ps %gs:-129(,%esi,1),%ymm27{%k2}
+62a1ff0f7af8	vcvtuqq2ps %xmm16,%xmm23{%k7}
+62c1ff287acc	vcvtuqq2ps %ymm12,%xmm17
+6211ff587abc6f7fffffff	vcvtuqq2ps -129(%r15,%r13,2){1to8},%ymm15
+62f1ff397a3580	vcvtuqq2ps 128(%rip){1to4},%xmm6{%k1}
+2662c1ff087a1406	vcvtuqq2psx %es:(%r14,%rax,1),%xmm18
+62d1ff087ac3	vcvtuqq2psx %xmm11,%xmm0
+62d1ffbf7a5d	vcvtuqq2psy (%r13){1to4},%xmm3{%k7}{z}
+62d1ffbf7a9e3412	vcvtuqq2psy 4660(%r14){1to4},%xmm3{%k7}{z}
+62012f087b24dc	vcvtusi2sdl (%r12,%r11,8),%xmm10,%xmm28
+6241af007b8f7fffffff	vcvtusi2sdq -129(%r15),%xmm26,%xmm25
+2662b5c6007b0c5580ffffff	vcvtusi2shq %es:-128(,%r10,2),%xmm23,%xmm1
+624126007bf1	vcvtusi2ssl %r9d,%xmm27,%xmm30
+62257f3d7d349580ffffff	vcvtuw2ph -128(,%r10,4){1to16},%ymm30{%k5}
+62f57f287d24253412	vcvtuw2ph 4660,%ymm4
+62557e9b7d88bbdcfeff	vcvtw2ph -74565(%r8){1to8},%xmm9{%k3}{z}
+62c57e1a7de0	vcvtw2ph {rn-sae},%zmm8,%zmm20{%k2}
+62936d0842cb01	vdbpsadbw $1,%xmm27,%xmm2,%xmm1
+6562b35d0042bc3700000080ff	vdbpsadbw $255,%gs:-2147483648(%rdi,%r14,1),%xmm20,%xmm7
+6261fd205e444d	vdivpd (%rbp,%rcx,2),%ymm16,%ymm24
+62d5548b5ec4	vdivph %xmm12,%xmm5,%xmm0{%k3}{z}
+c5c45eff	vdivps %ymm7,%ymm7,%ymm7
+62e17c165e3c253412	vdivps 4660{1to4},%xmm16,%xmm23{%k6}
+626197005ec5	vdivsd %xmm5,%xmm29,%xmm24
+62f19f045e83bbdcfeff	vdivsd -74565(%rbx),%xmm28,%xmm0{%k4}
+62b556085e84f900000080	vdivsh -2147483648(%rcx,%r15,8),%xmm5,%xmm0
+62f116035ec2	vdivss %xmm2,%xmm29,%xmm0{%k3}
+626166005e5d	vdivss (%rbp),%xmm19,%xmm27
+6262760852c4	vdpbf16ps %xmm4,%xmm1,%xmm24
+62624e1052142501	vdpbf16ps 1{1to4},%xmm22,%xmm26
+c4434941e1ff	vdppd $255,%xmm9,%xmm6,%xmm12
+c46319416c2c7fff	vdppd $255,127(%rsp,%rbp,1),%xmm12,%xmm13
+410f00e6	verrw %r14w
+0f00a780	verrw 128(%rdi)
+420f006c6d	verww (%rbp,%r13,2)
+0f002c24	verww (%rsp)
+62b2fd4a88dd	vexpandpd %zmm21,%zmm3{%k2}
+676262fd088824857f	vexpandpd 127(,%eax,4),%xmm28
+2662f27d0d88257f	vexpandps %es:127(%rip),%xmm4{%k5}
+62d27d4888c6	vexpandps %zmm14,%zmm0
+62f27dca8825ffffff7f	vexpandps 2147483647(%rip),%zmm4{%k2}{z}
+c4a37d19141f	vextractf128 $0,%ymm2,(%rdi,%r11,1)
+6762737d2c1945089c	vextractf32x4 $156,%ymm8,128(%ebp){%k4}
+62437d481bfa7f	vextractf32x8 $127,%zmm31,%ymm10
+62f3fd28190d000000007f	vextractf64x2 $127,%ymm1,(%rip)
+6263fd481b2b01	vextractf64x4 $1,%zmm29,(%rbx)
+c4237d390c957f00000001	vextracti128 $1,%ymm9,127(,%r10,4)
+c4e37d39d5ff	vextracti128 $255,%ymm2,%xmm5
+62737d28392dffffff7f01	vextracti32x4 $1,%ymm13,2147483647(%rip)
+62137d2a39e680	vextracti32x4 $128,%ymm12,%xmm30{%k2}
+6762e37d483bbc24ffffff7f01	vextracti32x8 $1,%zmm23,2147483647(%esp)
+62d37d493b0c4ef2	vextracti32x8 $242,%zmm1,(%r14,%rcx,2){%k1}
+62f3fd4d39ac90bbdcfeff01	vextracti64x2 $1,%zmm5,-74565(%rax,%rdx,4){%k5}
+c4c37917c4	vextractps $0,%xmm0,%r12d
+c4637917c501	vextractps $1,%xmm8,%ebp
+c4437917fcbf	vextractps $191,%xmm15,%r12
+2662563f4056ac24ffffffff	vfcmaddcph %es:-1(%r12),%zmm24,%zmm13
+62f677005788ffffff7f	vfcmaddcsh 2147483647(%rax),%xmm17,%xmm1
+62266f00578c0dffffff7f	vfcmaddcsh 2147483647(%rbp,%r9,1),%xmm18,%xmm25
+62e66fcad6f0	vfcmulcph %zmm0,%zmm2,%zmm22{%k2}{z}
+6462f61700d78700000080	vfcmulcsh %fs:-2147483648(%rdi),%xmm29,%xmm0
+62464f1bd7fd	vfcmulcsh {rn-sae},%xmm13,%xmm6,%xmm31{%k3}
+6223f52054cb7f	vfixupimmpd $127,%ymm19,%ymm17,%ymm25
+6233bd0e54f780	vfixupimmpd $128,%xmm23,%xmm8,%xmm14{%k6}
+6562a36d18549cc1ffffffff7f	vfixupimmps $127,%gs:-1(%rcx,%r8,8){1to4},%xmm2,%xmm19
+62f33538541dbbdcfeffff	vfixupimmps $255,-74565(%rip){1to8},%ymm9,%ymm3
+62438d0055a4ca0100000080	vfixupimmsd $-128,1(%r10,%rcx,8),%xmm30,%xmm28
+6203058655cb	vfixupimmss $0,%xmm27,%xmm31,%xmm25{%k6}{z}
+c462b998d4	vfmadd132pd %xmm4,%xmm8,%xmm10
+c4a2f5980485	vfmadd132pd (,%r8,4),%ymm1,%ymm0
+62c2955f98a0bbdcfeff	vfmadd132pd -74565(%r8){1to8},%zmm13,%zmm20{%k7}
+6242b59b98df	vfmadd132pd {rn-sae},%zmm15,%zmm9,%zmm27{%k3}{z}
+6206350898c9	vfmadd132ph %xmm25,%xmm9,%xmm25
+62f60d9b985940	vfmadd132ph 128(%rcx){1to8},%xmm14,%xmm3{%k3}{z}
+26c4420998a17fffffff	vfmadd132ps %es:-129(%r9),%xmm14,%xmm12
+6212550a98eb	vfmadd132ps %xmm27,%xmm5,%xmm13{%k2}
+c4620198442801	vfmadd132ps 1(%rax,%rbp,1),%xmm15,%xmm8
+c4e24598af3412	vfmadd132ps 4660(%rdi),%ymm7,%ymm5
+64c4c2e199b9ffffff7f	vfmadd132sd %fs:2147483647(%r9),%xmm3,%xmm7
+65c462d9995c8b7f	vfmadd132sd %gs:127(%rbx,%rcx,4),%xmm4,%xmm11
+6292950899fc	vfmadd132sd %xmm28,%xmm13,%xmm7
+c4e29999353412	vfmadd132sd 4660(%rip),%xmm12,%xmm6
+62763508993c2501	vfmadd132sh 1,%xmm9,%xmm15
+6462527d0599b73412	vfmadd132ss %fs:4660(%r15),%xmm16,%xmm14{%k5}
+6567c4a2599914a9	vfmadd132ss %gs:(%ecx,%r13d,4),%xmm4,%xmm2
+c4e22199eb	vfmadd132ss %xmm3,%xmm11,%xmm5
+62c26d1b99d2	vfmadd132ss {rn-sae},%xmm10,%xmm2,%xmm18{%k3}
+6462c2bd38a8877f	vfmadd213pd %fs:127(%r15){1to4},%ymm8,%ymm16
+c442e1a8c6	vfmadd213pd %xmm14,%xmm3,%xmm8
+6252ad0ea8f1	vfmadd213pd %xmm9,%xmm10,%xmm14{%k6}
+c4e2a5a8e0	vfmadd213pd %ymm0,%ymm11,%ymm4
+62966548a8c1	vfmadd213ph %zmm25,%zmm3,%zmm0
+62b61528a8949ebbdcfeff	vfmadd213ph -74565(%rsi,%r11,4),%ymm13,%ymm2
+c4c251a8d3	vfmadd213ps %xmm11,%xmm5,%xmm2
+c46235a834ed	vfmadd213ps (,%rbp,8),%ymm9,%ymm14
+62f21ddca8bc467fffffff	vfmadd213ps -129(%rsi,%rax,2){1to16},%zmm12,%zmm7{%k4}{z}
+62d24d58a8f1	vfmadd213ps {ru-sae},%zmm9,%zmm6,%zmm6
+c442d1a9d2	vfmadd213sd %xmm10,%xmm5,%xmm10
+c442d9a9cb	vfmadd213sd %xmm11,%xmm4,%xmm9
+62c2fd8ba9873412	vfmadd213sd 4660(%r15),%xmm0,%xmm16{%k3}{z}
+6272bd58a9d3	vfmadd213sd {ru-sae},%xmm3,%xmm8,%xmm10
+62760d00a9053412	vfmadd213sh 4660(%rip),%xmm30,%xmm8
+62160d78a9e2	vfmadd213sh {rz-sae},%xmm26,%xmm14,%xmm12
+c4e201a9c6	vfmadd213ss %xmm6,%xmm15,%xmm0
+c4c221a922	vfmadd213ss (%r10),%xmm11,%xmm4
+c4a271a90c1d01	vfmadd213ss 1(,%r11,1),%xmm1,%xmm1
+62f215fba9c8	vfmadd213ss {rz-sae},%xmm0,%xmm13,%xmm1{%k3}{z}
+62d2b500b8dc	vfmadd231pd %xmm12,%xmm25,%xmm3
+c442adb8ff	vfmadd231pd %ymm15,%ymm10,%ymm15
+c442a5b85e01	vfmadd231pd 1(%r14),%ymm11,%ymm11
+62e2c58bb8042d7f	vfmadd231pd 127(,%rbp,1),%xmm7,%xmm16{%k3}{z}
+62463d38b89c8801	vfmadd231ph 1(%r8,%rcx,4){1to16},%ymm8,%ymm27
+62e66508b89424ffffff7f	vfmadd231ph 2147483647(%rsp),%xmm3,%xmm18
+c4c211b8e0	vfmadd231ps %xmm8,%xmm13,%xmm4
+c4627db8046dffffffff	vfmadd231ps -1(,%rbp,2),%ymm0,%ymm8
+c442c9b9fc	vfmadd231sd %xmm12,%xmm6,%xmm15
+62f2fd0eb9ce	vfmadd231sd %xmm6,%xmm0,%xmm1{%k6}
+c4c2c1b9d9	vfmadd231sd %xmm9,%xmm7,%xmm3
+c402a1b93cdb	vfmadd231sd (%r11,%r11,8),%xmm11,%xmm15
+62366518b9db	vfmadd231sh {rn-sae},%xmm19,%xmm3,%xmm11
+c4c211b9df	vfmadd231ss %xmm15,%xmm13,%xmm3
+c4e209b9ff	vfmadd231ss %xmm7,%xmm14,%xmm7
+62627d00b926	vfmadd231ss (%rsi),%xmm16,%xmm28
+62c22518b9ee	vfmadd231ss {rn-sae},%xmm14,%xmm11,%xmm21
+64625616af56bb7f	vfmaddcph %fs:127(%r11),%ymm13,%ymm15{%k7}{z}
+62e6165a56c8	vfmaddcph {ru-sae},%zmm0,%zmm13,%zmm17{%k2}
+6266460057d5	vfmaddcsh %xmm5,%xmm23,%xmm26
+c4e331691534120000c0	vfmaddpd %xmm12,4660(%rip),%xmm9,%xmm2
+c443d169f770	vfmaddpd %xmm15,%xmm7,%xmm5,%xmm14
+c4638569eaf0	vfmaddpd %ymm2,%ymm15,%ymm15,%ymm13
+c463f969242580000000f0	vfmaddpd 128,%xmm15,%xmm0,%xmm12
+c42341682c9d7fffffff10	vfmaddps %xmm1,-129(,%r11,4),%xmm7,%xmm13
+c463c168ce	vfmaddps %xmm6,%xmm0,%xmm7,%xmm9
+c463ed68d5c0	vfmaddps %ymm5,%ymm12,%ymm2,%ymm10
+c4639d68cd20	vfmaddps %ymm5,%ymm2,%ymm12,%ymm9
+c423016b1c9dffffff7fb0	vfmaddsd %xmm11,2147483647(,%r11,4),%xmm15,%xmm11
+c4c3996bec	vfmaddsd %xmm12,%xmm0,%xmm12,%xmm5
+c443c96bc910	vfmaddsd %xmm9,%xmm1,%xmm6,%xmm9
+c4a3916b9457ffffff7fb0	vfmaddsd 2147483647(%rdi,%r10,2),%xmm11,%xmm13,%xmm2
+c4c3b16aec60	vfmaddss %xmm12,%xmm6,%xmm9,%xmm5
+c423316a1c157f00000080	vfmaddss %xmm8,127(,%r10,1),%xmm9,%xmm11
+c403a16a9c227fffffff70	vfmaddss -129(%r10,%r12,1),%xmm7,%xmm11,%xmm11
+c483896a8cf47ffffffff0	vfmaddss -129(%r12,%r14,8),%xmm15,%xmm14,%xmm1
+c4e2ad96f3	vfmaddsub132pd %ymm3,%ymm10,%ymm6
+6282a501963496	vfmaddsub132pd (%r14,%r10,4),%xmm27,%xmm22{%k1}
+c4a2b59624ad80ffffff	vfmaddsub132pd -128(,%r13,4),%ymm9,%ymm4
+62e6658496f6	vfmaddsub132ph %xmm6,%xmm19,%xmm22{%k4}{z}
+c4c21d9655	vfmaddsub132ps (%r13),%ymm12,%ymm2
+626215089664b8f8	vfmaddsub132ps -128(%rax,%rdi,4),%xmm13,%xmm28
+c4e25d96042500000080	vfmaddsub132ps -2147483648,%ymm4,%ymm0
+62e2353896ca	vfmaddsub132ps {rd-sae},%zmm2,%zmm9,%zmm17
+c4e29da6ea	vfmaddsub213pd %ymm2,%ymm12,%ymm5
+62229549a6841b7fffffff	vfmaddsub213pd -129(%rbx,%r11,1),%zmm13,%zmm24{%k1}
+c4c2e5a64c917f	vfmaddsub213pd 127(%r9,%rdx,4),%ymm3,%ymm1
+6276158fa6d1	vfmaddsub213ph %xmm1,%xmm13,%xmm10{%k7}{z}
+62b63d4da61c1d00000080	vfmaddsub213ph -2147483648(,%r11,1),%zmm8,%zmm3{%k5}
+62f21d20a6c8	vfmaddsub213ps %ymm0,%ymm28,%ymm1
+c4425da6817fffffff	vfmaddsub213ps -129(%r9),%ymm4,%ymm8
+62526550a69cb001	vfmaddsub213ps 1(%r8,%rsi,4){1to16},%zmm19,%zmm11
+c44261a6a080	vfmaddsub213ps 128(%r8),%xmm3,%xmm12
+65c4c2b9b64486ff	vfmaddsub231pd %gs:-1(%r14,%rax,4),%xmm8,%xmm0
+c4e2edb6e9	vfmaddsub231pd %ymm1,%ymm2,%ymm5
+6252fd93b6b4f03412	vfmaddsub231pd 4660(%r8,%rsi,8){1to2},%xmm16,%xmm14{%k3}{z}
+62062d20b6d1	vfmaddsub231ph %ymm25,%ymm26,%ymm26
+62862d08b68c4c01	vfmaddsub231ph 1(%r12,%r9,2),%xmm10,%xmm17
+62b23d08b6c7	vfmaddsub231ps %xmm23,%xmm8,%xmm0
+c4c235b6dd	vfmaddsub231ps %ymm13,%ymm9,%ymm3
+62a21558b60c97	vfmaddsub231ps (%rdi,%r10,4){1to16},%zmm13,%zmm17
+c4622db6b45d3412	vfmaddsub231ps 4660(%rbp,%rbx,2),%ymm10,%ymm14
+64c4c3e55d23e0	vfmaddsubpd %fs:(%r11),%ymm14,%ymm3,%ymm4
+c4c3b15de020	vfmaddsubpd %xmm8,%xmm2,%xmm9,%xmm4
+c4c3ed5dcc70	vfmaddsubpd %ymm12,%ymm7,%ymm2,%ymm1
+67c4e3855d4c19fff0	vfmaddsubpd -1(%ecx,%ebx,1),%ymm15,%ymm15,%ymm1
+c4c3c95cd410	vfmaddsubps %xmm12,%xmm1,%xmm6,%xmm2
+c4c3a15ccd70	vfmaddsubps %xmm13,%xmm7,%xmm11,%xmm1
+c443a95cee40	vfmaddsubps %xmm14,%xmm4,%xmm10,%xmm13
+67c483e95c5cec7ff0	vfmaddsubps 127(%r12d,%r13d,8),%xmm15,%xmm2,%xmm3
+266272a5589a2425	vfmsub132pd %es:0{1to8},%zmm11,%zmm12
+65c4e2f19a340dbbdcfeff	vfmsub132pd %gs:-74565(,%rcx,1),%xmm1,%xmm6
+c442c19aeb	vfmsub132pd %xmm11,%xmm7,%xmm13
+62a2fda29acd	vfmsub132pd %ymm21,%ymm16,%ymm17{%k2}{z}
+6462565d9e9a7040	vfmsub132ph %fs:128(%r8){1to8},%xmm4,%xmm14{%k6}{z}
+62f64d2f9a353412	vfmsub132ph 4660(%rip),%ymm6,%ymm6{%k7}
+65624275df9aa4d101	vfmsub132ps %gs:1(%r9,%rdx,8){1to16},%zmm1,%zmm28{%k7}{z}
+c4e27d9af6	vfmsub132ps %ymm6,%ymm0,%ymm6
+62d235109a4469e0	vfmsub132ps -128(%r9,%rbp,2){1to4},%xmm25,%xmm0
+c4c2419a8500000080	vfmsub132ps -2147483648(%r13),%xmm7,%xmm0
+c402899b446180	vfmsub132sd -128(%r9,%r12,2),%xmm14,%xmm8
+626295009b2c2580ffffff	vfmsub132sd -128,%xmm29,%xmm29
+c482d19bbceebbdcfeff	vfmsub132sd -74565(%r14,%r13,8),%xmm5,%xmm7
+62c2e50e9bbcca7f	vfmsub132sd 127(%r10,%rcx,8),%xmm3,%xmm23{%k6}
+62f64d089b84247f	vfmsub132sh 127(%rsp),%xmm6,%xmm0
+628635539bc5	vfmsub132sh {ru-sae},%xmm29,%xmm25,%xmm16{%k3}
+c4c2019b80bbdcfeff	vfmsub132ss -74565(%r8),%xmm15,%xmm0
+c4a2399b9c6fffffff7f	vfmsub132ss 2147483647(%rdi,%r13,2),%xmm8,%xmm3
+628235589bc5	vfmsub132ss {ru-sae},%xmm29,%xmm9,%xmm16
+6212455f9bef	vfmsub132ss {ru-sae},%xmm31,%xmm7,%xmm13{%k7}
+6467c46299aab4a800000080	vfmsub213pd %fs:-2147483648(%eax,%ebp,4),%xmm12,%xmm14
+656272ad18aa9bffffffff	vfmsub213pd %gs:-1(%rbx){1to2},%xmm10,%xmm11
+6202c520aadf	vfmsub213pd %ymm31,%ymm23,%ymm27
+c442e5aa64ccff	vfmsub213pd -1(%r12,%rcx,8),%ymm3,%ymm12
+6246453aaa6140	vfmsub213ph 128(%r9){1to16},%ymm7,%ymm28{%k2}
+c4c209aa897fffffff	vfmsub213ps -129(%r9),%xmm14,%xmm1
+62121558aa8cbcffffff7f	vfmsub213ps 2147483647(%r12,%r15,4){1to16},%zmm13,%zmm9
+c40249aa8c7c3412	vfmsub213ps 4660(%r12,%r15,2),%xmm6,%xmm9
+62326d38aa94703412	vfmsub213ps 4660(%rax,%r14,2){1to8},%ymm2,%ymm10
+c4c2d1abf2	vfmsub213sd %xmm10,%xmm5,%xmm6
+c442c9abe7	vfmsub213sd %xmm15,%xmm6,%xmm12
+6282b538abe4	vfmsub213sd {rd-sae},%xmm28,%xmm9,%xmm20
+6266658aabd1	vfmsub213sh %xmm1,%xmm3,%xmm26{%k2}{z}
+62361d04ab843e7fffffff	vfmsub213sh -129(%rsi,%r15,1),%xmm28,%xmm8{%k4}
+c4e209abf5	vfmsub213ss %xmm5,%xmm14,%xmm6
+62624500abff	vfmsub213ss %xmm7,%xmm23,%xmm31
+c44219abe0	vfmsub213ss %xmm8,%xmm12,%xmm12
+6222158aab1c33	vfmsub213ss (%rbx,%r14,1),%xmm13,%xmm27{%k2}{z}
+266262f528baafbbdcfeff	vfmsub231pd %es:-74565(%rdi),%ymm1,%ymm29
+c462b5bac1	vfmsub231pd %ymm1,%ymm9,%ymm8
+62c2ed28ba640bfc	vfmsub231pd -128(%r11,%rcx,1),%ymm2,%ymm20
+67c442b9ba5f80	vfmsub231pd -128(%r15d),%xmm8,%xmm11
+62c61da5bac7	vfmsub231ph %ymm15,%ymm28,%ymm16{%k5}{z}
+626655a3bad4	vfmsub231ph %ymm4,%ymm21,%ymm26{%k3}{z}
+c4621dbae2	vfmsub231ps %ymm2,%ymm12,%ymm12
+c4e235baca	vfmsub231ps %ymm2,%ymm9,%ymm1
+626225c4ba34253412	vfmsub231ps 4660,%zmm27,%zmm30{%k4}{z}
+c442d9bbcc	vfmsub231sd %xmm12,%xmm4,%xmm9
+c4a299bb2455	vfmsub231sd (,%r10,2),%xmm12,%xmm4
+6242ad58bbed	vfmsub231sd {ru-sae},%xmm13,%xmm10,%xmm29
+62e61d8ebb35ffffff7f	vfmsub231sh 2147483647(%rip),%xmm12,%xmm22{%k6}{z}
+62566d57bbea	vfmsub231sh {ru-sae},%xmm10,%xmm18,%xmm13{%k7}
+c46279bbd5	vfmsub231ss %xmm5,%xmm0,%xmm10
+c4c241bb841080	vfmsub231ss 128(%r8,%rdx,1),%xmm7,%xmm0
+62623d9abbdd	vfmsub231ss {rn-sae},%xmm5,%xmm8,%xmm27{%k2}{z}
+6462f2b5c497a424ffffff7f	vfmsubadd132pd %fs:2147483647(%rsp),%zmm25,%zmm4{%k4}{z}
+c4e2f997a77fffffff	vfmsubadd132pd -129(%rdi),%xmm0,%xmm4
+c4e291977c4601	vfmsubadd132pd 1(%rsi,%rax,2),%xmm13,%xmm7
+62a625a997e0	vfmsubadd132ph %ymm16,%ymm11,%ymm20{%k1}{z}
+26c4c26997b580	vfmsubadd132ps %es:128(%r13),%xmm2,%xmm6
+c4c26197d5	vfmsubadd132ps %xmm13,%xmm3,%xmm2
+c42279975c9a80	vfmsubadd132ps -128(%rdx,%r11,4),%xmm0,%xmm11
+c4e2d9a7d7	vfmsubadd213pd %xmm7,%xmm4,%xmm2
+c4e2bda7f5	vfmsubadd213pd %ymm5,%ymm8,%ymm6
+c4c2cda7ac5600000080	vfmsubadd213pd -2147483648(%r14,%rdx,2),%ymm6,%ymm5
+6202c516a79c387f	vfmsubadd213pd 127(%r8,%r15,1){1to2},%xmm23,%xmm27{%k6}
+62d61dd7a7844800000080	vfmsubadd213ph -2147483648(%r8,%rcx,2){1to32},%zmm28,%zmm0{%k7}{z}
+62664d0ca734257f	vfmsubadd213ph 127,%xmm6,%xmm30{%k4}
+c44245a7d2	vfmsubadd213ps %ymm10,%ymm7,%ymm10
+627265a5a7b42401	vfmsubadd213ps 1(%rsp),%ymm19,%ymm14{%k5}{z}
+c4c215a7b45080	vfmsubadd213ps 128(%r8,%rdx,2),%ymm13,%ymm6
+65c4c28db7b3bbdcfeff	vfmsubadd231pd %gs:-74565(%r11),%ymm14,%ymm6
+62229508b7d5	vfmsubadd231pd %xmm21,%xmm13,%xmm26
+c4628db725	vfmsubadd231pd (%rip),%ymm14,%ymm12
+62e2d558b7e0	vfmsubadd231pd {ru-sae},%zmm0,%zmm5,%zmm20
+6562760d38b7942b00000080	vfmsubadd231ph %gs:-2147483648(%rbx,%rbp,1){1to16},%ymm14,%ymm10
+62762d20b7f5	vfmsubadd231ph %ymm5,%ymm26,%ymm14
+c44251b7cb	vfmsubadd231ps %xmm11,%xmm5,%xmm9
+c4e279b75ced	vfmsubadd231ps (%rbp,%rbp,8),%xmm0,%xmm3
+c4e3595f3501	vfmsubaddpd %xmm0,1(%rip),%xmm4,%xmm6
+c4c3d95fc230	vfmsubaddpd %xmm10,%xmm3,%xmm4,%xmm0
+c4c3a15ffb10	vfmsubaddpd %xmm11,%xmm1,%xmm11,%xmm7
+c4c3d15ffeb0	vfmsubaddpd %xmm14,%xmm11,%xmm5,%xmm7
+c4e3815ec950	vfmsubaddps %xmm1,%xmm5,%xmm15,%xmm1
+c443b15ef7b0	vfmsubaddps %xmm15,%xmm11,%xmm9,%xmm14
+c4e3915edb60	vfmsubaddps %xmm3,%xmm6,%xmm13,%xmm3
+c4a3895e1c7d7fffffffc0	vfmsubaddps -129(,%r15,2),%xmm12,%xmm14,%xmm3
+c4c3196d2cef	vfmsubpd %xmm0,(%r15,%rbp,8),%xmm12,%xmm5
+c4e3696d15ffffffffc0	vfmsubpd %xmm12,-1(%rip),%xmm2,%xmm2
+c443856dc210	vfmsubpd %ymm10,%ymm1,%ymm15,%ymm8
+c463b56d440801e0	vfmsubpd 1(%rax,%rcx,1),%ymm14,%ymm9,%ymm8
+26c463b16c34253412000020	vfmsubps %es:4660,%xmm2,%xmm9,%xmm14
+c4e3296c249070	vfmsubps %xmm7,(%rax,%rdx,4),%xmm10,%xmm4
+c463696c058000000080	vfmsubps %xmm8,128(%rip),%xmm2,%xmm8
+c443e56c8401ffffff7fb0	vfmsubps 2147483647(%r9,%rax,1),%ymm11,%ymm3,%ymm8
+c463816fe4c0	vfmsubsd %xmm4,%xmm12,%xmm15,%xmm12
+67c4e3496f34950000008040	vfmsubsd %xmm4,-2147483648(,%edx,4),%xmm6,%xmm6
+c4e3e16fd7b0	vfmsubsd %xmm7,%xmm11,%xmm3,%xmm2
+c443b96fe810	vfmsubsd %xmm8,%xmm1,%xmm8,%xmm13
+65c463e96e345580	vfmsubss %gs:128(,%rdx,2),%xmm0,%xmm2,%xmm14
+c463896ed0d0	vfmsubss %xmm0,%xmm13,%xmm14,%xmm10
+c463316e7c248080	vfmsubss %xmm8,-128(%rsp),%xmm9,%xmm15
+c4e3916e0dffffff7fd0	vfmsubss 2147483647(%rip),%xmm13,%xmm13,%xmm1
+62763e00d6cf	vfmulcph %xmm7,%xmm24,%xmm9
+62764e01d7d1	vfmulcsh %xmm1,%xmm22,%xmm10{%k1}
+6252ed8b9cda	vfnmadd132pd %xmm10,%xmm2,%xmm11{%k3}{z}
+6202c5009cf6	vfnmadd132pd %xmm30,%xmm23,%xmm30
+c4e2d99c0425bbdcfeff	vfnmadd132pd -74565,%xmm4,%xmm0
+c4e2d99cb380	vfnmadd132pd 128(%rbx),%xmm4,%xmm6
+621645209cf1	vfnmadd132ph %ymm25,%ymm23,%ymm14
+c422399c1c0c	vfnmadd132ps (%rsp,%r9,1),%xmm8,%xmm11
+c4c2159cbbffffff7f	vfnmadd132ps 2147483647(%r11),%ymm13,%ymm7
+628265fa9cea	vfnmadd132ps {rz-sae},%zmm26,%zmm3,%zmm21{%k2}{z}
+c442a99dca	vfnmadd132sd %xmm10,%xmm10,%xmm9
+c442999d2c24	vfnmadd132sd (%r12),%xmm12,%xmm13
+6242a5009d7310	vfnmadd132sd 128(%r11),%xmm27,%xmm30
+6202cd0d9d8c45ffffff7f	vfnmadd132sd 2147483647(%r13,%r8,2),%xmm6,%xmm25{%k5}
+624605899da4d601	vfnmadd132sh 1(%r14,%rdx,8),%xmm15,%xmm28{%k1}{z}
+c4e2019ddf	vfnmadd132ss %xmm7,%xmm15,%xmm3
+c442699df9	vfnmadd132ss %xmm9,%xmm2,%xmm15
+62024d8c9d84f57fffffff	vfnmadd132ss -129(%r13,%r14,8),%xmm6,%xmm24{%k4}{z}
+62322d109dc0	vfnmadd132ss {rn-sae},%xmm16,%xmm26,%xmm8
+26c4c289ac8a3412	vfnmadd213pd %es:4660(%r10),%xmm14,%xmm1
+6282cd48acf3	vfnmadd213pd %zmm27,%zmm6,%zmm22
+c462a5ac6d7f	vfnmadd213pd 127(%rbp),%ymm11,%ymm13
+62f2cd40ac042580	vfnmadd213pd 128,%zmm22,%zmm0
+62c61526acfb	vfnmadd213ph %ymm11,%ymm29,%ymm23{%k6}
+62761550ac05	vfnmadd213ph (%rip){1to32},%zmm29,%zmm8
+62226508acf6	vfnmadd213ps %xmm22,%xmm3,%xmm30
+c4c215acca	vfnmadd213ps %ymm10,%ymm13,%ymm1
+62e21520acd3	vfnmadd213ps %ymm3,%ymm29,%ymm18
+c46241ac04257fffffff	vfnmadd213ps -129,%xmm7,%xmm8
+c4c2f9adc7	vfnmadd213sd %xmm15,%xmm0,%xmm0
+67c4c2e1ad43ff	vfnmadd213sd -1(%r11d),%xmm3,%xmm0
+62f64d06ad5b40	vfnmadd213sh 128(%rbx),%xmm22,%xmm3{%k6}
+62660d08ad1ccdffffff7f	vfnmadd213sh 2147483647(,%rcx,8),%xmm14,%xmm27
+c46279add6	vfnmadd213ss %xmm6,%xmm0,%xmm10
+c4c219ad1446	vfnmadd213ss (%r14,%rax,2),%xmm12,%xmm2
+62e2458cad0d3412	vfnmadd213ss 4660(%rip),%xmm7,%xmm17{%k4}{z}
+65c442d9bc74b701	vfnmadd231pd %gs:1(%r15,%rsi,4),%xmm4,%xmm14
+c462ddbce8	vfnmadd231pd %ymm0,%ymm4,%ymm13
+62d62528bcba00000080	vfnmadd231ph -2147483648(%r10),%ymm11,%ymm7
+266762e24540bc58fe	vfnmadd231ps %es:-128(%eax),%zmm23,%zmm19
+65c46241bc05	vfnmadd231ps %gs:(%rip),%xmm7,%xmm8
+656762427d30bc9cbaffffff7f	vfnmadd231ps %gs:2147483647(%r10d,%edi,4){1to8},%ymm16,%ymm27
+c4623dbccc	vfnmadd231ps %ymm4,%ymm8,%ymm9
+646272c504bdb4887fffffff	vfnmadd231sd %fs:-129(%rax,%rcx,4),%xmm23,%xmm14{%k4}
+65c462c9bd3d80ffffff	vfnmadd231sd %gs:-128(%rip),%xmm6,%xmm15
+c4c2d1bd0c24	vfnmadd231sd (%r12),%xmm5,%xmm1
+6202dd00bdace2ffffffff	vfnmadd231sd -1(%r10,%r12,8),%xmm20,%xmm29
+62663d84bdd9	vfnmadd231sh %xmm1,%xmm24,%xmm27{%k4}{z}
+62762d00bd05	vfnmadd231sh (%rip),%xmm26,%xmm8
+6462021508bd8c947fffffff	vfnmadd231ss %fs:-129(%r12,%r10,4),%xmm13,%xmm25
+c44251bdf5	vfnmadd231ss %xmm13,%xmm5,%xmm14
+c42231bd3c8d80ffffff	vfnmadd231ss -128(,%r9,4),%xmm9,%xmm15
+c463c979fc20	vfnmaddpd %xmm4,%xmm2,%xmm6,%xmm15
+c4e39d79d460	vfnmaddpd %ymm4,%ymm6,%ymm12,%ymm2
+c4e39579c720	vfnmaddpd %ymm7,%ymm2,%ymm13,%ymm0
+c483e17954a27f40	vfnmaddpd 127(%r10,%r12,4),%xmm4,%xmm3,%xmm2
+c4439178c560	vfnmaddps %xmm13,%xmm6,%xmm13,%xmm8
+c463f978c680	vfnmaddps %xmm6,%xmm8,%xmm0,%xmm8
+c44369785e0160	vfnmaddps %xmm6,1(%r14),%xmm2,%xmm11
+c443bd78cbd0	vfnmaddps %ymm11,%ymm13,%ymm8,%ymm9
+c4e3097b0c257fffffff	vfnmaddsd %xmm0,-129,%xmm14,%xmm1
+c403317bbce57fffffffd0	vfnmaddsd %xmm13,-129(%r13,%r12,8),%xmm9,%xmm15
+c4c3d97b0c5920	vfnmaddsd (%r9,%rbx,2),%xmm2,%xmm4,%xmm1
+c463e17b6483ffc0	vfnmaddsd -1(%rbx,%rax,4),%xmm12,%xmm3,%xmm12
+c443897afa70	vfnmaddss %xmm10,%xmm7,%xmm14,%xmm15
+c463e97ad770	vfnmaddss %xmm7,%xmm7,%xmm2,%xmm10
+c443c97ad910	vfnmaddss %xmm9,%xmm1,%xmm6,%xmm11
+67c4e3d17ab6ffffff7f70	vfnmaddss 2147483647(%esi),%xmm7,%xmm5,%xmm6
+64c462999e25ffffff7f	vfnmsub132pd %fs:2147483647(%rip),%xmm12,%xmm12
+c4c28d9ec6	vfnmsub132pd %ymm14,%ymm14,%ymm0
+62b2c5289edc	vfnmsub132pd %ymm20,%ymm7,%ymm3
+62e2f5209efc	vfnmsub132pd %ymm4,%ymm17,%ymm23
+62c67d509ebdffffff7f	vfnmsub132ph 2147483647(%r13){1to32},%zmm16,%zmm23
+65622235289e3476	vfnmsub132ps %gs:(%rsi,%r14,2),%ymm9,%ymm30
+65c462219e2c3500000080	vfnmsub132ps %gs:-2147483648(,%rsi,1),%xmm11,%xmm13
+c442559ed5	vfnmsub132ps %ymm13,%ymm5,%ymm10
+624275de9e2cd1	vfnmsub132ps (%r9,%rdx,8){1to16},%zmm1,%zmm29{%k6}{z}
+c462919fe3	vfnmsub132sd %xmm3,%xmm13,%xmm12
+c422919f4c5d	vfnmsub132sd (%rbp,%r11,2),%xmm13,%xmm9
+6262cd369fef	vfnmsub132sd {rd-sae},%xmm7,%xmm22,%xmm29{%k6}
+6462e6350b9f2425bbdcfeff	vfnmsub132sh %fs:-74565,%xmm9,%xmm20{%k3}
+62460d8a9fe3	vfnmsub132sh %xmm11,%xmm14,%xmm28{%k2}{z}
+c482319f9c74bbdcfeff	vfnmsub132ss -74565(%r12,%r14,2),%xmm9,%xmm3
+c4e2419fa9bbdcfeff	vfnmsub132ss -74565(%rcx),%xmm7,%xmm5
+62e275009f3425ffffff7f	vfnmsub132ss 2147483647,%xmm17,%xmm22
+6272450c9fba3412	vfnmsub132ss 4660(%rdx),%xmm7,%xmm15{%k4}
+2662a2bdbcaeb4e300000080	vfnmsub213pd %es:-2147483648(%rbx,%r12,8){1to4},%ymm8,%ymm22{%k4}{z}
+c462e9aec1	vfnmsub213pd %xmm1,%xmm2,%xmm8
+6232cd8daef0	vfnmsub213pd %xmm16,%xmm6,%xmm14{%k5}{z}
+c4e295aee9	vfnmsub213pd %ymm1,%ymm13,%ymm5
+62760d48ae8424ffffffff	vfnmsub213ph -1(%rsp),%zmm14,%zmm8
+62b615f6aee3	vfnmsub213ph {rz-sae},%zmm19,%zmm29,%zmm4{%k6}{z}
+62427d08aec5	vfnmsub213ps %xmm13,%xmm0,%xmm24
+c44201ae6dff	vfnmsub213ps -1(%r13),%xmm15,%xmm13
+c4c215aebe80	vfnmsub213ps 128(%r14),%ymm13,%ymm7
+62b2755aae2ccd3412	vfnmsub213ps 4660(,%r9,8){1to16},%zmm1,%zmm5{%k2}
+c442a9afde	vfnmsub213sd %xmm14,%xmm10,%xmm11
+c4e2e9afee	vfnmsub213sd %xmm6,%xmm2,%xmm5
+62728d89afbcdcffffff7f	vfnmsub213sd 2147483647(%rsp,%rbx,8),%xmm14,%xmm15{%k1}{z}
+62628d7eafdb	vfnmsub213sd {rz-sae},%xmm3,%xmm14,%xmm27{%k6}
+62163d87af4ce4c0	vfnmsub213sh -128(%r12,%r12,8),%xmm24,%xmm9{%k7}{z}
+62765539afcf	vfnmsub213sh {rd-sae},%xmm7,%xmm5,%xmm9{%k1}
+6467c46269af65	vfnmsub213ss %fs:(%ebp),%xmm2,%xmm12
+c44241afc0	vfnmsub213ss %xmm8,%xmm7,%xmm8
+62f27d05af89ffffff7f	vfnmsub213ss 2147483647(%rcx),%xmm16,%xmm1{%k5}
+c4c2edbefb	vfnmsub231pd %ymm11,%ymm2,%ymm7
+67c442e5be6f80	vfnmsub231pd -128(%r15d),%ymm3,%ymm13
+62629d2fbe3c2d7fffffff	vfnmsub231pd -129(,%rbp,1),%ymm12,%ymm31{%k7}
+c462cdbe1cc500000080	vfnmsub231pd -2147483648(,%rax,8),%ymm6,%ymm11
+62066d58be1c57	vfnmsub231ph (%r15,%r10,2){1to32},%zmm2,%zmm27
+6762067d58be7c59c0	vfnmsub231ph -128(%r9d,%r11d,2){1to32},%zmm0,%zmm31
+c46209befb	vfnmsub231ps %xmm3,%xmm14,%xmm15
+c4e231bed3	vfnmsub231ps %xmm3,%xmm9,%xmm2
+62624d38be940b7f	vfnmsub231ps 127(%rbx,%rcx,1){1to8},%ymm6,%ymm26
+6282b500bfdb	vfnmsub231sd %xmm27,%xmm25,%xmm19
+c4e281bfee	vfnmsub231sd %xmm6,%xmm15,%xmm5
+c402d9bf4c287f	vfnmsub231sd 127(%r8,%r13,1),%xmm4,%xmm9
+62263583bfbc20ffffffff	vfnmsub231sh -1(%rax,%r12,1),%xmm25,%xmm31{%k3}{z}
+c4e239bff6	vfnmsub231ss %xmm6,%xmm8,%xmm6
+c4c279bff9	vfnmsub231ss %xmm9,%xmm0,%xmm7
+c4e211bf4a01	vfnmsub231ss 1(%rdx),%xmm13,%xmm1
+c4e3a17df960	vfnmsubpd %xmm1,%xmm6,%xmm11,%xmm7
+c4c3997de0c0	vfnmsubpd %xmm8,%xmm12,%xmm12,%xmm4
+c443c17de0e0	vfnmsubpd %xmm8,%xmm14,%xmm7,%xmm12
+c443e97dbc550000008040	vfnmsubpd -2147483648(%r13,%rdx,2),%xmm4,%xmm2,%xmm15
+c463797c2c80	vfnmsubps %xmm0,(%rax,%rax,4),%xmm0,%xmm13
+c443a97cf350	vfnmsubps %xmm11,%xmm5,%xmm10,%xmm14
+c4e3497c6ccf8060	vfnmsubps %xmm6,-128(%rdi,%rcx,8),%xmm6,%xmm5
+c423e97c8ccdffffff7f80	vfnmsubps 2147483647(%rbp,%r9,8),%xmm8,%xmm2,%xmm9
+c443c17fe4	vfnmsubsd %xmm12,%xmm0,%xmm7,%xmm12
+6467c4c3317fa41234120000e0	vfnmsubsd %xmm14,%fs:4660(%r10d,%edx,1),%xmm9,%xmm4
+c4c3f97fefc0	vfnmsubsd %xmm15,%xmm12,%xmm0,%xmm5
+c4e3a17f24250000000080	vfnmsubsd 0,%xmm8,%xmm11,%xmm4
+c443e97ef2e0	vfnmsubss %xmm10,%xmm14,%xmm2,%xmm14
+c4c3f17ec440	vfnmsubss %xmm12,%xmm4,%xmm1,%xmm0
+c4e3997eec10	vfnmsubss %xmm4,%xmm1,%xmm12,%xmm5
+c4c3797e6c998040	vfnmsubss %xmm4,-128(%r9,%rbx,4),%xmm0,%xmm5
+62d3fd186681341200007f	vfpclasspdx $127,4660(%r9){1to2},%k0
+62f3fd0b6690ffffff7f80	vfpclasspdx $128,2147483647(%rax),%k2{%k3}
+62b3fd38669cab7f000000ff	vfpclasspdy $-1,127(%rbx,%r13,4){1to4},%k3
+6293fd2866c880	vfpclasspdy $-128,%ymm24,%k1
+62f3fd4f66f17f	vfpclasspdz $127,%zmm1,%k6{%k7}
+62d37c2d66c480	vfpclassph $-128,%ymm12,%k0{%k5}
+62f37c586624f201	vfpclassph $1,(%rdx,%rsi,8){1to32},%k4
+62b37c0966e4ff	vfpclassphx $-1,%xmm20,%k4{%k1}
+62937c0b66f97f	vfpclassphx $127,%xmm25,%k7{%k3}
+62937c3b662ca6	vfpclassphy $0,(%r14,%r12,4){1to16},%k5{%k3}
+62b37c28663c8d80ffffff01	vfpclassphy $1,-128(,%r9,4),%k7
+62937c4866c980	vfpclassphz $-128,%zmm25,%k1
+62b37c4866bc2effffff7f	vfpclassphz $0,2147483647(%rsi,%r13,1),%k7
+62f37d38663cdc80	vfpclassps $-128,(%rsp,%rbx,8){1to8},%k7
+62937d0866fd	vfpclasspsx $0,%xmm29,%k7
+62b37d2866c5	vfpclasspsy $0,%ymm21,%k0
+6462f37d38660f01	vfpclasspsy $1,%fs:(%rdi){1to8},%k1
+2662f37d586614257fffffff	vfpclasspsz $0,%es:-129{1to16},%k2
+62d37d4c66df98	vfpclasspsz $152,%zmm15,%k3{%k4}
+62b3fd0d679cbb01000000ff	vfpclasssd $255,1(%rbx,%r15,4),%k3{%k5}
+62d37c0e67c2ff	vfpclasssh $-1,%xmm10,%k0{%k6}
+62b37c0b67ac93bbdcfeff01	vfpclasssh $1,-74565(%rbx,%r10,4),%k5{%k3}
+62f37d0f67927fffffffff	vfpclassss $-1,-129(%rdx),%k2{%k7}
+656242fd4a92bc62bbdcfeff	vgatherdpd %gs:-74565(%r10,%ymm4,2),%zmm31{%k2}
+c462c192b4463412	vgatherdpd %xmm7,4660(%rsi,%xmm0,2),%xmm14
+c422fd92a45dbbdcfeff	vgatherdpd %ymm0,-74565(%rbp,%xmm11,2),%ymm12
+6202fd099284cb7fffffff	vgatherdpd -129(%r11,%xmm9,8),%xmm24{%k1}
+2662c27d0b92acfb7fffffff	vgatherdps %es:-129(%r11,%xmm7,8),%xmm21{%k3}
+c40271929c5cbbdcfeff	vgatherdps %xmm1,-74565(%r12,%xmm11,2),%xmm11
+c42255926c917f	vgatherdps %ymm5,127(%rcx,%ymm10,4),%ymm13
+62927d0a92bcaa7fffffff	vgatherdps -129(%r10,%xmm13,4),%xmm7{%k2}
+26c4e2e993942e80	vgatherqpd %xmm2,%es:128(%rsi,%xmm5,1),%xmm2
+64c402c9934c07ff	vgatherqpd %xmm6,%fs:-1(%r15,%xmm8,1),%xmm9
+6292fd4293945cbbdcfeff	vgatherqpd -74565(%r12,%zmm27,2),%zmm2{%k2}
+6232fd4993a42f01	vgatherqpd 1(%rdi,%zmm13,1),%zmm12{%k1}
+6462427d0193bcd8ffffffff	vgatherqps %fs:-1(%r8,%xmm19,8),%xmm31{%k1}
+c44201936403ff	vgatherqps %xmm15,-1(%r11,%xmm0,1),%xmm12
+c4a231934c2a80	vgatherqps %xmm9,-128(%rdx,%xmm13,1),%xmm1
+62327d249394597f	vgatherqps 127(%rcx,%ymm27,2),%xmm10{%k4}
+62f2fd19423c5f	vgetexppd (%rdi,%rbx,2){1to2},%xmm7{%k1}
+62467d0842ce	vgetexpph %xmm14,%xmm25
+62e27d284284ef01	vgetexpps 1(%rdi,%rbp,8),%ymm16
+62b27d0e4224ed7f	vgetexpps 127(,%r13,8),%xmm4{%k6}
+6262ad0843942f7fffffff	vgetexpsd -129(%rdi,%rbp,1),%xmm10,%xmm26
+62629d00432c2580	vgetexpsd 128,%xmm28,%xmm29
+6762564d854323	vgetexpsh (%r11d),%xmm22,%xmm12{%k5}{z}
+62664d1043ea	vgetexpsh {sae},%xmm2,%xmm22,%xmm29
+6242450843ef	vgetexpss %xmm15,%xmm7,%xmm29
+6253fd0826f217	vgetmantpd $23,%xmm10,%xmm14
+62637c3826a9bbdcfeff	vgetmantph $0,-74565(%rcx){1to16},%ymm29
+62e37c9d2692bbdcfeff	vgetmantph $0,-74565(%rdx){1to8},%xmm18{%k5}{z}
+6762737d8f263c9c01	vgetmantps $1,(%esp,%ebx,4),%xmm15{%k7}{z}
+62a37d1c26dc80	vgetmantps $128,{sae},%zmm20,%zmm19{%k4}
+6213b50d27b4677f00000001	vgetmantsd $1,127(%r15,%r12,2),%xmm9,%xmm14{%k5}
+6223fd1827c301	vgetmantsd $1,{sae},%xmm19,%xmm0,%xmm24
+62e34c08270425ffffffffaf	vgetmantsh $175,-1,%xmm6,%xmm16
+62730d0827bc733412000001	vgetmantss $1,4660(%rbx,%rsi,2),%xmm14,%xmm15
+c4e385cfd601	vgf2p8affineinvqb $1,%ymm6,%ymm15,%ymm2
+6223dd4ecfd901	vgf2p8affineinvqb $1,%zmm17,%zmm4,%zmm27{%k6}
+67c4c391cf64ed80ff	vgf2p8affineinvqb $255,-128(%r13d,%ebp,8),%xmm13,%xmm4
+c463ddced801	vgf2p8affineqb $1,%ymm0,%ymm4,%ymm11
+62e38548ced801	vgf2p8affineqb $1,%zmm0,%zmm15,%zmm19
+6253ad48cebc70010000007f	vgf2p8affineqb $127,1(%r8,%rsi,2),%zmm10,%zmm15
+65c4e23dcf0c2501	vgf2p8mulb %gs:1,%ymm8,%ymm1
+c4c211cff3	vgf2p8mulb %xmm11,%xmm13,%xmm6
+62e20d28cfb4dd00000080	vgf2p8mulb -2147483648(%rbp,%rbx,8),%ymm14,%ymm22
+c46239cf6f01	vgf2p8mulb 1(%rdi),%xmm8,%xmm13
+65c4214b7c5cd480	vhaddps %gs:-128(%rsp,%r10,8),%xmm6,%xmm11
+c4c1557dfa	vhsubpd %ymm10,%ymm5,%ymm7
+c4e33518c001	vinsertf128 $1,%xmm0,%ymm9,%ymm0
+62536d40180471	vinsertf32x4 $0,(%r9,%rsi,2),%zmm18,%zmm8
+62f33d2018c801	vinsertf32x4 $1,%xmm0,%ymm24,%ymm1
+62f32d4f1ad301	vinsertf32x8 $1,%ymm3,%zmm10,%zmm2{%k7}
+6243bdaa18d63d	vinsertf64x2 $61,%xmm14,%ymm8,%ymm26{%k2}{z}
+6273adc51ada01	vinsertf64x4 $1,%ymm2,%zmm26,%zmm11{%k5}{z}
+6213752038d601	vinserti32x4 $1,%xmm30,%ymm17,%ymm10
+620345cf3aa439bbdcfeff01	vinserti32x8 $1,-74565(%r9,%r15,1),%zmm7,%zmm28{%k7}{z}
+62d315423aaf341200007f	vinserti32x8 $127,4660(%r15),%zmm29,%zmm5{%k2}
+6462133d00213c9e01	vinsertps $1,%fs:(%r14,%r11,4),%xmm24,%xmm15
+c4434921f501	vinsertps $1,%xmm13,%xmm6,%xmm14
+c4a17ff054247f	vlddqu 127(%rsp,%r12,1),%ymm2
+c4e27d2f041dffffff7f	vmaskmovpd %ymm0,%ymm0,2147483647(,%rbx,1)
+64c4624d2f9500000080	vmaskmovpd %ymm10,%ymm6,%fs:-2147483648(%rbp)
+c4e23d2d3d01	vmaskmovpd 1(%rip),%ymm8,%ymm7
+c4e22d2dbc0380	vmaskmovpd 128(%rbx,%rax,1),%ymm10,%ymm7
+26c402512e9c6280	vmaskmovps %xmm11,%xmm5,%es:128(%r10,%r12,2)
+c462212e04257f	vmaskmovps %xmm8,%xmm11,127
+c4a2792c1cb500000080	vmaskmovps -2147483648(,%r14,4),%xmm0,%xmm3
+c4e26d2c042580	vmaskmovps 128,%ymm2,%ymm0
+646251e5305f94ea01	vmaxpd %fs:1(%r10,%rbp,8){1to4},%ymm19,%ymm10
+62c53c205f8001	vmaxph 1(%r8),%ymm24,%ymm16
+6281240f5fc3	vmaxps %xmm27,%xmm11,%xmm16{%k7}
+62610cbf5f8c5bffffff7f	vmaxps 2147483647(%rbx,%rbx,2){1to8},%ymm14,%ymm25{%k7}{z}
+c4c11b5fde	vmaxsd %xmm14,%xmm12,%xmm3
+6271cf8a5fcd	vmaxsd %xmm5,%xmm6,%xmm9{%k2}{z}
+c4a1535f2c8580ffffff	vmaxsd -128(,%r8,4),%xmm5,%xmm5
+625546045f5d40	vmaxsh 128(%r13),%xmm23,%xmm11{%k4}
+62e52e955fd3	vmaxsh {sae},%xmm3,%xmm26,%xmm18{%k5}{z}
+627156855f0d80ffffff	vmaxss -128(%rip),%xmm21,%xmm9{%k5}{z}
+62713e1f5ff4	vmaxss {sae},%xmm4,%xmm8,%xmm14{%k7}
+0f01c1	vmcall
+660fc7357fffffff	vmclear -129(%rip)
+660fc7b4247fffffff	vmclear -129(%rsp)
+0f01d4	vmfunc
+f30f01d9	vmgexit
+c4c1255dd4	vminpd %ymm12,%ymm11,%ymm2
+62c1ed205de0	vminpd %ymm8,%ymm18,%ymm20
+c5f95d3c2501	vminpd 1,%xmm0,%xmm7
+62c51c8c5d9300000080	vminph -2147483648(%r11),%xmm12,%xmm18{%k4}{z}
+62614c005d84337f	vminps 127(%rbx,%rsi,1),%xmm22,%xmm24
+626154105d8caa3412	vminps 4660(%rdx,%rbp,4){1to4},%xmm21,%xmm25
+c4411b5dfd	vminsd %xmm13,%xmm12,%xmm15
+62e536095d1c84	vminsh (%rsp,%rax,4),%xmm9,%xmm19{%k1}
+62e54e815d053412	vminsh 4660(%rip),%xmm22,%xmm16{%k1}{z}
+c5ea5d1d7fffffff	vminss -129(%rip),%xmm2,%xmm3
+62c156045dbe3412	vminss 4660(%r14),%xmm21,%xmm23{%k4}
+62014e175dc9	vminss {sae},%xmm25,%xmm22,%xmm25{%k7}
+0f01c2	vmlaunch
+0f01da	vmload
+0f01d9	vmmcall
+64c4017928b485ffffff7f	vmovapd %fs:2147483647(%r13,%r8,4),%xmm14
+c4c17929a0bbdcfeff	vmovapd %xmm4,-74565(%r8)
+c579290d01	vmovapd %xmm9,1(%rip)
+6251fd2f28c7	vmovapd %ymm15,%ymm8{%k7}
+62e1fd2b28ce	vmovapd %ymm6,%ymm17{%k3}
+26c57828a44a00000080	vmovaps %es:-2147483648(%rdx,%rcx,2),%xmm12
+c5f8293c257fffffff	vmovaps %xmm7,-129
+62d17c48299c047fffffff	vmovaps %zmm3,-129(%r12,%rax,1)
+62617c4d28df	vmovaps %zmm7,%zmm27{%k5}
+c4217c289cb67fffffff	vmovaps -129(%rsi,%r14,4),%ymm11
+62e17c48282425	vmovaps 0,%zmm20
+62e17d086ee0	vmovd %eax,%xmm20
+c4c1796ee9	vmovd %r9d,%xmm5
+c5797e2d80ffffff	vmovd %xmm13,-128(%rip)
+c441797ef5	vmovd %xmm14,%r13d
+62017d087e04c1	vmovd %xmm24,(%r9,%r8,8)
+c4c1797ef2	vmovd %xmm6,%r10d
+c481796e6407ff	vmovd -1(%r15,%r8,1),%xmm4
+26c4c17b1274f301	vmovddup %es:1(%r11,%rsi,8),%xmm6
+65c4c17b12407f	vmovddup %gs:127(%r8),%xmm0
+6291ff0812c7	vmovddup %xmm31,%xmm0
+c5ff12e8	vmovddup %ymm0,%ymm5
+c57f12d9	vmovddup %ymm1,%ymm11
+6261ffaa12f2	vmovddup %ymm2,%ymm30{%k2}{z}
+6261ff2812844b7fffffff	vmovddup -129(%rbx,%rcx,2),%ymm24
+64c57d6f0d00000080	vmovdqa %fs:-2147483648(%rip),%ymm9
+c57d7fea	vmovdqa %ymm13,%ymm2
+62c17d086fc3	vmovdqa32 %xmm11,%xmm16
+6762017d287f8c647fffffff	vmovdqa32 %ymm25,-129(%r12d,%r12d,2)
+62617d0d6f04253412	vmovdqa32 4660,%xmm24{%k5}
+6562c1fdaa6f8c0f7f	vmovdqa64 %gs:127(%r15,%rcx,1),%ymm17{%k2}{z}
+6291fda96fe3	vmovdqa64 %ymm27,%ymm4{%k1}{z}
+6241fdce6fda	vmovdqa64 %zmm10,%zmm27{%k6}{z}
+62f1fd487f9800000080	vmovdqa64 %zmm3,-2147483648(%rax)
+c57a6fc9	vmovdqu %xmm1,%xmm9
+62f1ff087f897fffffff	vmovdqu16 %xmm1,-129(%rcx)
+62a1ff086fca	vmovdqu16 %xmm18,%xmm17
+62e1ffcb6fc0	vmovdqu16 %zmm0,%zmm16{%k3}{z}
+62c1ff286f4c4604	vmovdqu16 128(%r14,%rax,2),%ymm17
+62e17e087f3580	vmovdqu32 %xmm22,128(%rip)
+62317e4a6fe8	vmovdqu32 %zmm16,%zmm13{%k2}
+62617eab6f3c25ffffffff	vmovdqu32 -1,%ymm31{%k3}{z}
+62c1fe286ffe	vmovdqu64 %ymm14,%ymm23
+6241fecc6ff7	vmovdqu64 %zmm15,%zmm30{%k4}{z}
+6231fe486f2c0d7f	vmovdqu64 127(,%r9,1),%zmm13
+62e17f087f3d	vmovdqu8 %xmm23,(%rip)
+62117f0c6feb	vmovdqu8 %xmm27,%xmm13{%k4}
+62217f287f0c45	vmovdqu8 %ymm25,(,%r8,2)
+62015c0812f5	vmovhlps %xmm29,%xmm4,%xmm30
+62c10c0012c1	vmovhlps %xmm9,%xmm30,%xmm16
+c5f91705ffffff7f	vmovhpd %xmm0,2147483647(%rip)
+c579171425ffffff7f	vmovhpd %xmm10,2147483647
+c5f917b57fffffff	vmovhpd %xmm6,-129(%rbp)
+6271850016853412	vmovhpd 4660(%rbp),%xmm31,%xmm8
+26c5f81705	vmovhps %xmm0,%es:(%rip)
+c578171d7f	vmovhps %xmm11,127(%rip)
+c4c178175ceb80	vmovhps %xmm3,-128(%r11,%rbp,8)
+26c5f8173c17	vmovhps %xmm7,%es:(%rdi,%rdx,1)
+c4c168164280	vmovhps -128(%r10),%xmm2,%xmm0
+62613c08169d00000080	vmovhps -2147483648(%rbp),%xmm8,%xmm27
+c5481684efbbdcfeff	vmovhps -74565(%rdi,%rbp,8),%xmm6,%xmm8
+c4c128169c2480	vmovhps 128(%r12),%xmm10,%xmm3
+c4c14016fd	vmovlhps %xmm13,%xmm7,%xmm7
+62813c0816de	vmovlhps %xmm30,%xmm8,%xmm19
+6201340016e7	vmovlhps %xmm31,%xmm25,%xmm28
+c5a016d7	vmovlhps %xmm7,%xmm11,%xmm2
+62c1fd0813bc24bbdcfeff	vmovlpd %xmm23,-74565(%r12)
+6221fd08139cb9bbdcfeff	vmovlpd %xmm27,-74565(%rcx,%r15,4)
+c571123a	vmovlpd (%rdx),%xmm1,%xmm15
+62f1e5001215	vmovlpd (%rip),%xmm19,%xmm2
+624185001256f0	vmovlpd -128(%r14),%xmm31,%xmm26
+c54112953412	vmovlpd 4660(%rbp),%xmm7,%xmm10
+c578133d3412	vmovlps %xmm15,4660(%rip)
+6462017c0813b4cfffffff7f	vmovlps %xmm30,%fs:2147483647(%r15,%r9,8)
+c5e8120dffffffff	vmovlps -1(%rip),%xmm2,%xmm1
+62e1540012ad7f	vmovlps 127(%rbp),%xmm21,%xmm21
+62b12c00128c10ffffff7f	vmovlps 2147483647(%rax,%r10,1),%xmm26,%xmm1
+c4417950fc	vmovmskpd %xmm12,%r15
+c57850c8	vmovmskps %xmm0,%r9d
+c4c17850d7	vmovmskps %xmm15,%edx
+6462517d48e7bb00000080	vmovntdq %zmm15,%fs:-2147483648(%r11)
+c57d2b	vmovntpd %ymm8,(%rax)
+646241fd482b45fe	vmovntpd %zmm24,%fs:-128(%r13)
+c4a17c2b844280	vmovntps %ymm0,128(%rdx,%r8,2)
+c4417c2b65ff	vmovntps %ymm12,-1(%r13)
+c5f9d68200000080	vmovq %xmm0,-2147483648(%rdx)
+c40179d6a439ffffff7f	vmovq %xmm12,2147483647(%r9,%r15,1)
+c4417a7ec5	vmovq %xmm13,%xmm8
+c4417a7ed7	vmovq %xmm15,%xmm10
+62e1fd087e867f	vmovq %xmm16,127(%rsi)
+62e1fd087ed8	vmovq %xmm19,%rax
+c5fa7ec2	vmovq %xmm2,%xmm0
+c48179d67470ff	vmovq %xmm6,-1(%r8,%r14,2)
+c5fa7e19	vmovq (%rcx),%xmm3
+c57a7e35bbdcfeff	vmovq -74565(%rip),%xmm14
+c57a7e737f	vmovq 127(%rbx),%xmm14
+26c4a17b1044e901	vmovsd %es:1(%rcx,%r13,8),%xmm0
+6562e1ff0d100580ffffff	vmovsd %gs:-128(%rip),%xmm16{%k5}
+6562b1ff0c118455bbdcfeff	vmovsd %xmm0,%gs:-74565(%rbp,%r10,2){%k4}
+c57b119a80	vmovsd %xmm11,128(%rdx)
+c50b11e0	vmovsd %xmm12,%xmm14,%xmm0
+c51310ca	vmovsd %xmm2,%xmm13,%xmm9
+62e1d70810da	vmovsd %xmm2,%xmm5,%xmm19
+c5fb10ec	vmovsd %xmm4,%xmm0,%xmm5
+c5fb113dffffffff	vmovsd %xmm7,-1(%rip)
+6261ff8e109ce8ffffffff	vmovsd -1(%rax,%rbp,8),%xmm27{%k6}{z}
+62357e08119c2f3412	vmovsh %xmm11,4660(%rdi,%r13,1)
+62e57e08110425	vmovsh %xmm16,0
+6295168410e4	vmovsh %xmm28,%xmm29,%xmm4{%k4}{z}
+62f57e0e106540	vmovsh 128(%rbp),%xmm4{%k6}
+c57a16e7	vmovshdup %xmm7,%xmm12
+62d17e0916b97fffffff	vmovshdup -129(%r9),%xmm7{%k1}
+c57a161c253412	vmovshdup 4660,%xmm11
+c4c17e1236	vmovsldup (%r14),%ymm6
+62017ead12849501	vmovsldup 1(%r13,%r10,4),%ymm24{%k5}{z}
+2662617e0b100c2501	vmovss %es:1,%xmm25{%k3}
+26c5fa101c25ffffff7f	vmovss %es:2147483647,%xmm3
+62c1360810f2	vmovss %xmm10,%xmm9,%xmm22
+c4414a10fd	vmovss %xmm13,%xmm6,%xmm15
+64c4417a1174d27f	vmovss %xmm14,%fs:127(%r10,%rdx,8)
+c4417210ce	vmovss %xmm14,%xmm1,%xmm9
+6201768510d1	vmovss %xmm25,%xmm17,%xmm26{%k5}{z}
+62217e08118c5100000080	vmovss %xmm25,-2147483648(%rcx,%r10,2)
+c5fa11342580	vmovss %xmm6,128
+c56a11cc	vmovss %xmm9,%xmm2,%xmm4
+67c4c17a10ac8ebbdcfeff	vmovss -74565(%r14d,%ecx,4),%xmm5
+62e17e8c108c08ffffff7f	vmovss 2147483647(%rax,%rcx,1),%xmm17{%k4}{z}
+64c4a17d108c2dffffff7f	vmovupd %fs:2147483647(%rbp,%r13,1),%ymm1
+65c4217d105c9401	vmovupd %gs:1(%rsp,%r10,4),%ymm11
+6201fd2810c9	vmovupd %ymm25,%ymm25
+c4a17d112c8d	vmovupd %ymm5,(,%r9,4)
+6562a1fd4811a4b2ffffff7f	vmovupd %zmm20,%gs:2147483647(%rdx,%r14,4)
+62d1fdc910f1	vmovupd %zmm9,%zmm6{%k1}{z}
+6261fdac103501	vmovupd 1(%rip),%ymm30{%k4}{z}
+62417c2810fb	vmovups %ymm11,%ymm31
+c4417c10f6	vmovups %ymm14,%ymm14
+c4c17c1119	vmovups %ymm3,(%r9)
+6762717c2e1027	vmovups (%edi),%ymm12{%k6}
+62557d087ea0ffffffff	vmovw %xmm12,-1(%r8)
+62657d087e8d7fffffff	vmovw %xmm25,-129(%rbp)
+62b57d086e4c5440	vmovw 128(%rsp,%r10,2),%xmm1
+64410fc7b03412	vmptrld %fs:4660(%r8)
+650fc7757f	vmptrld %gs:127(%rbp)
+410fc77c7201	vmptrst 1(%r10,%rsi,2)
+0fc7b880	vmptrst 128(%rax)
+450f78f7	vmread %r14,%r15
+0f78c7	vmread %rax,%rdi
+0f01c3	vmresume
+0f01d8	vmrun
+0f01db	vmsave
+64c4a1615934d580	vmulpd %fs:128(,%r10,8),%xmm3,%xmm6
+6762e1f5b2599c52ffffffff	vmulpd -1(%edx,%edx,2){1to4},%ymm17,%ymm19{%k2}{z}
+6261f508593d00000080	vmulpd -2147483648(%rip),%xmm1,%xmm31
+62d5340059c4	vmulph %xmm12,%xmm25,%xmm0
+62053c9359acd43412	vmulph 4660(%r12,%r10,8){1to8},%xmm24,%xmm29{%k3}{z}
+c5a85935	vmulps (%rip),%xmm10,%xmm6
+c5ac5915ffffffff	vmulps -1(%rip),%ymm10,%ymm2
+62816cd1598c243412	vmulps 4660(%r12,%r12,1){1to16},%zmm18,%zmm17{%k1}{z}
+62d1ffba59ef	vmulsd {rd-sae},%xmm15,%xmm0,%xmm5{%k2}{z}
+62a18ffa59e6	vmulsd {rz-sae},%xmm22,%xmm14,%xmm20{%k2}{z}
+62e57e0e592ced	vmulsh (,%rbp,8),%xmm0,%xmm21{%k6}
+62556e07597340	vmulsh 128(%r11),%xmm18,%xmm14{%k7}
+c59a59fa	vmulss %xmm2,%xmm12,%xmm7
+62d1060059b7bbdcfeff	vmulss -74565(%r15),%xmm31,%xmm6
+640f793c2580	vmwrite %fs:128,%rdi
+450f79f6	vmwrite %r14,%r14
+0f01c4	vmxoff
+67f30fc732	vmxon (%edx)
+f30fc7357fffffff	vmxon -129(%rip)
+c5b956fc	vorpd %xmm4,%xmm8,%xmm7
+62c19d4156c7	vorpd %zmm15,%zmm28,%zmm16{%k1}
+6231f54056ef	vorpd %zmm23,%zmm17,%zmm13
+626104df569e7f	vorps 127(%rsi){1to16},%zmm15,%zmm27{%k7}{z}
+62f14c305615ffffff7f	vorps 2147483647(%rip){1to8},%ymm22,%ymm2
+62b21f4868fc	vp2intersectd %zmm20,%zmm12,%k7
+62d26f50680b	vp2intersectd (%r11){1to16},%zmm18,%k1
+62f2a72868f4	vp2intersectq %ymm4,%ymm11,%k6
+62b2ff30688cbfffffff7f	vp2intersectq 2147483647(%rdi,%r15,4){1to4},%ymm16,%k1
+c4e2791cd1	vpabsb %xmm1,%xmm2
+62e27d8b1c837fffffff	vpabsb -129(%rbx),%xmm16{%k3}{z}
+6562e27db91e15ffffffff	vpabsd %gs:-1(%rip){1to8},%ymm18{%k1}{z}
+c4e2791ef2	vpabsd %xmm2,%xmm6
+c4427d1e5ccd01	vpabsd 1(%r13,%rcx,8),%ymm11
+6212fd8e1ff9	vpabsq %xmm25,%xmm15{%k6}{z}
+6262fd181fb600000080	vpabsq -2147483648(%rsi){1to2},%xmm30
+62327d8e1d347d7fffffff	vpabsw -129(,%r15,2),%xmm14{%k6}{z}
+c4e2791d5c3001	vpabsw 1(%rax,%rsi,1),%xmm3
+62c10d4e6b02	vpackssdw (%r10),%zmm14,%zmm16{%k6}
+624115386b5d20	vpackssdw 128(%r13){1to8},%ymm13,%ymm27
+c4413963cb	vpacksswb %xmm11,%xmm8,%xmm9
+c51d63d3	vpacksswb %ymm3,%ymm12,%ymm10
+62517d20632e	vpacksswb (%r14),%ymm16,%ymm13
+6261450063a40b7f	vpacksswb 127(%rbx,%rcx,1),%xmm23,%xmm28
+c4e2552bf9	vpackusdw %ymm1,%ymm5,%ymm7
+62c26dd22b19	vpackusdw (%r9){1to16},%zmm18,%zmm19{%k2}{z}
+c4a2112b4408ff	vpackusdw -1(%rax,%r9,1),%xmm13,%xmm0
+c57d67dc	vpackuswb %ymm4,%ymm0,%ymm11
+62716548671c2580ffffff	vpackuswb -128,%zmm3,%zmm11
+c4c121678c9c00000080	vpackuswb -2147483648(%r12,%rbx,4),%xmm11,%xmm1
+62717582fc2580	vpaddb 128(%rip),%xmm17,%xmm12{%k2}{z}
+64c581feb57fffffff	vpaddd %fs:-129(%rbp),%xmm15,%xmm6
+62b12500fef7	vpaddd %xmm23,%xmm27,%xmm6
+c4812dfebced80	vpaddd 128(%r13,%r13,8),%ymm10,%ymm7
+62d18d00d4c3	vpaddq %xmm11,%xmm30,%xmm0
+c4c119d4c8	vpaddq %xmm8,%xmm12,%xmm1
+620115afecf2	vpaddsb %ymm26,%ymm13,%ymm30{%k7}{z}
+62c17d28eca6bbdcfeff	vpaddsb -74565(%r14),%ymm0,%ymm20
+c4c179edc6	vpaddsw %xmm14,%xmm0,%xmm0
+62d13d4dedd1	vpaddsw %zmm9,%zmm8,%zmm2{%k5}
+c5a1ed3425	vpaddsw 0,%xmm11,%xmm6
+62f1750ddcca	vpaddusb %xmm2,%xmm1,%xmm1{%k5}
+62217528dcfd	vpaddusb %ymm21,%ymm1,%ymm31
+c5f5dc3c2500000080	vpaddusb -2147483648,%ymm1,%ymm7
+c5d1ddfe	vpaddusw %xmm6,%xmm5,%xmm7
+62e145a6ddb87f	vpaddusw 127(%rax),%ymm23,%ymm23{%k6}{z}
+62f11545fde3	vpaddw %zmm3,%zmm29,%zmm4{%k5}
+62c165c6fd9e3412	vpaddw 4660(%r14),%zmm19,%zmm19{%k6}{z}
+c4e3350fe101	vpalignr $1,%ymm1,%ymm9,%ymm4
+62932d040fb46affffffff0a	vpalignr $10,-1(%r10,%r13,2),%xmm26,%xmm6{%k4}
+62a11d02dbcb	vpandd %xmm19,%xmm28,%xmm17{%k2}
+62e15530db0c3b	vpandd (%rbx,%rdi,1){1to8},%ymm21,%ymm17
+c4c119df9a80	vpandn 128(%r10),%xmm12,%xmm3
+62317d20dfe3	vpandnd %ymm19,%ymm16,%ymm12
+62617d82df357fffffff	vpandnd -129(%rip),%xmm16,%xmm30{%k2}{z}
+266261f530df65	vpandnq %es:(%rbp){1to4},%ymm17,%ymm28
+6281a541dfe9	vpandnq %zmm25,%zmm27,%zmm21{%k1}
+6251bdacdbdd	vpandq %ymm13,%ymm8,%ymm11{%k4}{z}
+6271a517db3d3412	vpandq 4660(%rip){1to2},%xmm27,%xmm15{%k7}
+62115540e0d4	vpavgb %zmm28,%zmm21,%zmm10
+62e11d40e03500000080	vpavgb -2147483648(%rip),%zmm28,%zmm22
+6562410d08e3ac0b7f	vpavgw %gs:127(%r11,%rcx,1),%xmm14,%xmm29
+c539e3d8	vpavgw %xmm0,%xmm8,%xmm11
+62f15d40e3f0	vpavgw %zmm0,%zmm20,%zmm6
+c4633102f47f	vpblendd $127,%xmm4,%xmm9,%xmm14
+c4631d02cc7f	vpblendd $127,%ymm4,%ymm12,%ymm9
+62f23d0066d3	vpblendmb %xmm3,%xmm24,%xmm2
+62220d0664f6	vpblendmd %xmm22,%xmm30,%xmm30{%k6}
+62e2cd4064fd	vpblendmq %zmm5,%zmm22,%zmm23
+62e2fd20642d00000080	vpblendmq -2147483648(%rip),%ymm16,%ymm21
+62c2ed056694c87fffffff	vpblendmw -129(%r8,%rcx,8),%xmm18,%xmm18{%k5}
+6262d5cd668e00000080	vpblendmw -2147483648(%rsi),%zmm5,%zmm25{%k5}{z}
+c4c3094cbc247fffffffc0	vpblendvb %xmm12,-129(%r12),%xmm14,%xmm7
+c4e3314ccef0	vpblendvb %xmm15,%xmm6,%xmm9,%xmm1
+c4e27d78d4	vpbroadcastb %xmm4,%ymm2
+62f27d487804f7	vpbroadcastb (%rdi,%rsi,8),%zmm0
+c4627d7835bbdcfeff	vpbroadcastb -74565(%rip),%ymm14
+62527d2d7ccf	vpbroadcastd %r15d,%ymm9{%k5}
+62c27d2858e8	vpbroadcastd %xmm8,%ymm21
+c4427958e1	vpbroadcastd %xmm9,%xmm12
+67c4a27958b4b93412	vpbroadcastd 4660(%ecx,%r15d,4),%xmm6
+6272fe082af6	vpbroadcastmb2q %k6,%xmm14
+6262fe282ae7	vpbroadcastmb2q %k7,%ymm28
+62e27e483af8	vpbroadcastmw2d %k0,%zmm23
+62f27e483aca	vpbroadcastmw2d %k2,%zmm1
+62c2fdca7cc5	vpbroadcastq %r13,%zmm16{%k2}{z}
+62e2fdcc7cf8	vpbroadcastq %rax,%zmm23{%k4}{z}
+62b2fd0859e0	vpbroadcastq %xmm16,%xmm4
+6292fd4859ef	vpbroadcastq %xmm31,%zmm5
+c4627d59fe	vpbroadcastq %xmm6,%ymm15
+c44279599e3412	vpbroadcastq 4660(%r14),%xmm11
+c4e27d79d8	vpbroadcastw %xmm0,%ymm3
+c4e27979da	vpbroadcastw %xmm2,%xmm3
+62027d4879c2	vpbroadcastw %xmm26,%zmm24
+62d27d48798c2cffffffff	vpbroadcastw -1(%r12,%rbp,1),%zmm1
+6263552844cbff	vpclmulqdq $-1,%ymm3,%ymm5,%ymm25
+62d375083f9499000000807f	vpcmpb $127,-2147483648(%r9,%rbx,4),%xmm1,%k2
+62d315483f9456ffffff7fff	vpcmpb $255,2147483647(%r14,%rdx,2),%zmm13,%k2
+629355581f3cfe01	vpcmpd $1,(%r14,%r15,8){1to16},%zmm5,%k7
+c5e974db	vpcmpeqb %xmm3,%xmm2,%xmm3
+62f1750376f3	vpcmpeqd %xmm3,%xmm17,%k6{%k3}
+c569762c25bbdcfeff	vpcmpeqd -74565,%xmm2,%xmm13
+2662d2d508295d08	vpcmpeqq %es:128(%r13),%xmm5,%k3
+6292950829f3	vpcmpeqq %xmm27,%xmm13,%k6
+c4623d29ce	vpcmpeqq %ymm6,%ymm8,%ymm9
+c4e21d29041dbbdcfeff	vpcmpeqq -74565(,%rbx,1),%ymm12,%ymm0
+c5d175fb	vpcmpeqw %xmm3,%xmm5,%xmm7
+62f1452075c4	vpcmpeqw %ymm4,%ymm23,%k0
+62f1054875993412	vpcmpeqw 4660(%rcx),%zmm15,%k3
+c4437960c17f	vpcmpestrm $127,%xmm9,%xmm8
+62f1554b6415	vpcmpgtb (%rip),%zmm5,%k2{%k3}
+6462d1752a66ac3c01	vpcmpgtd %fs:1(%r12,%rdi,1),%ymm1,%k5{%k2}
+c4411966dd	vpcmpgtd %xmm13,%xmm12,%xmm11
+62f13d2866c0	vpcmpgtd %ymm0,%ymm8,%k0
+c5c5662c2501	vpcmpgtd 1,%ymm7,%ymm5
+c4423137ea	vpcmpgtq %xmm10,%xmm9,%xmm13
+62b2ad0037c9	vpcmpgtq %xmm17,%xmm26,%k1
+c4e21d37e9	vpcmpgtq %ymm1,%ymm12,%ymm5
+c4c12d65dd	vpcmpgtw %ymm13,%ymm10,%ymm3
+62f13d28658801	vpcmpgtw 1(%rax),%ymm8,%k1
+c4e379629b7fffffff7f	vpcmpistrm $127,-129(%rbx),%xmm3
+6293ed081fe57f	vpcmpq $127,%xmm29,%xmm2,%k4
+62d3f5001fe9ff	vpcmpq $255,%xmm9,%xmm17,%k5
+62d325003ed982	vpcmpub $130,%xmm9,%xmm27,%k3
+62d305083ee5c9	vpcmpub $201,%xmm13,%xmm15,%k4
+62b31d281ec5ff	vpcmpud $255,%ymm21,%ymm12,%k0
+62939d281eeb01	vpcmpuq $1,%ymm27,%ymm12,%k5
+62d3d5283fbc973412000080	vpcmpw $128,4660(%r15,%rdx,4),%ymm5,%k7
+62c27d0863f6	vpcompressb %xmm22,%xmm14
+6562627d286344f1ff	vpcompressb %ymm24,%gs:-1(%rcx,%rsi,8)
+62c27d4863f8	vpcompressb %zmm23,%zmm8
+62327d288bfa	vpcompressd %ymm15,%ymm18
+62f27d2f8b5cc920	vpcompressd %ymm3,128(%rcx,%rcx,8){%k7}
+62427d488bf2	vpcompressd %zmm30,%zmm10
+62427d488b3f	vpcompressd %zmm31,(%r15)
+6262fd2b8b967f	vpcompressq %ymm26,127(%rsi){%k3}
+6272fd288bc2	vpcompressq %ymm8,%ymm2
+62c2fd488b844c00000080	vpcompressq %zmm16,-2147483648(%r12,%rcx,2)
+6242fd0c63c2	vpcompressw %xmm24,%xmm10{%k4}
+6242fd4863eb	vpcompressw %zmm29,%zmm11
+62b27d28c49408ffffffff	vpconflictd -1(%rax,%r9,1),%ymm2
+62b27d8cc4acc13412	vpconflictd 4660(%rcx,%r8,8),%xmm5{%k4}{z}
+62c2fd38c4a97f	vpconflictq 127(%r9){1to4},%ymm21
+62a2fd18c434d53412	vpconflictq 4660(,%r10,8){1to2},%xmm22
+c4c20750ec	vpdpbssd %ymm12,%ymm15,%ymm5
+c4c27f508b3412	vpdpbssd 4660(%r11),%ymm0,%ymm1
+c46223516701	vpdpbssds 1(%rdi),%xmm11,%xmm12
+c442735185ffffff7f	vpdpbssds 2147483647(%r13),%xmm1,%xmm8
+26c4a22e509cbc7fffffff	vpdpbsud %es:-129(%rsp,%r15,4),%ymm10,%ymm3
+26c4e26e501c257f	vpdpbsud %es:127,%ymm2,%ymm3
+c4421a515dff	vpdpbsuds -1(%r13),%xmm12,%xmm11
+c4e266511c1d80ffffff	vpdpbsuds -128(,%rbx,1),%ymm3,%ymm3
+6562f25509500501	vpdpbusd %gs:1(%rip),%xmm5,%xmm0{%k1}
+67624245205097ffffff7f	vpdpbusd 2147483647(%r15d),%ymm23,%ymm26
+62424d3051887fffffff	vpdpbusds -129(%r8){1to8},%ymm22,%ymm25
+c4821050446d01	vpdpbuud 1(%r13,%r13,2),%xmm13,%xmm0
+c4820450542f01	vpdpbuud 1(%r15,%r13,1),%ymm15,%ymm2
+c4c22051d5	vpdpbuuds %xmm13,%xmm11,%xmm2
+67c4a270511ccd80	vpdpbuuds 128(,%r9d,8),%xmm1,%xmm3
+62625d8253db	vpdpwssds %xmm3,%xmm20,%xmm27{%k2}{z}
+62c275c353ee	vpdpwssds %zmm14,%zmm17,%zmm21{%k3}{z}
+26c4e25dd21c2580	vpdpwusd %es:128,%ymm4,%ymm3
+c46231d2c9	vpdpwusd %xmm1,%xmm9,%xmm9
+c4e219d3e4	vpdpwusds %xmm4,%xmm12,%xmm4
+c4423dd3cc	vpdpwusds %ymm12,%ymm8,%ymm9
+c46200d28f3412	vpdpwuud 4660(%rdi),%xmm15,%xmm9
+c4221cd294123412	vpdpwuud 4660(%rdx,%r10,1),%ymm12,%ymm10
+c4c260d3f7	vpdpwuuds %xmm15,%xmm3,%xmm6
+c42208d32c553412	vpdpwuuds 4660(,%r10,2),%xmm14,%xmm13
+c4430506c67f	vperm2f128 $127,%ymm14,%ymm15,%ymm8
+c4e305062500000080ff	vperm2f128 $255,-2147483648(%rip),%ymm15,%ymm4
+c4636d46f380	vperm2i128 $-128,%ymm3,%ymm2,%ymm14
+c4637d46346d0000000080	vperm2i128 $128,(,%rbp,2),%ymm0,%ymm14
+62e215008dfc	vpermb %xmm4,%xmm29,%xmm23
+62d23d208df3	vpermb %ymm11,%ymm24,%ymm6
+2662d20d48367c39fe	vpermd %es:-128(%r9,%rdi,1),%zmm14,%zmm7
+c4c24536e7	vpermd %ymm15,%ymm7,%ymm4
+c4425d36e9	vpermd %ymm9,%ymm4,%ymm13
+62a225b1369cbf7fffffff	vpermd -129(%rdi,%r15,4){1to8},%ymm27,%ymm19{%k1}{z}
+62127d0875d2	vpermi2b %xmm26,%xmm0,%xmm10
+62f215487525	vpermi2b (%rip),%zmm13,%zmm4
+6252154076ea	vpermi2d %zmm10,%zmm29,%zmm13
+62c29d0877f3	vpermi2pd %xmm11,%xmm12,%xmm22
+6262b5307733	vpermi2pd (%rbx){1to4},%ymm25,%ymm30
+6562025530778cc7bbdcfeff	vpermi2ps %gs:-74565(%r15,%r8,8){1to8},%ymm21,%ymm25
+62a21d0877f0	vpermi2ps %xmm16,%xmm12,%xmm22
+6462f29d287615ffffff7f	vpermi2q %fs:2147483647(%rip),%ymm12,%ymm2
+62b2fd8276ac32bbdcfeff	vpermi2q -74565(%rdx,%r14,1),%xmm16,%xmm5{%k2}{z}
+6212a54875dc	vpermi2w %zmm28,%zmm11,%zmm11
+62628508751c2500000080	vpermi2w -2147483648,%xmm15,%xmm27
+c4c37905acf7ffffff7fff	vpermilpd $-1,2147483647(%r15,%rsi,8),%xmm5
+c4e37d05e580	vpermilpd $-128,%ymm5,%ymm4
+6273fd8b05ed7f	vpermilpd $127,%xmm5,%xmm13{%k3}{z}
+62b2dd200dc2	vpermilpd %ymm18,%ymm20,%ymm0
+c4c2650d1ce8	vpermilpd (%r8,%rbp,8),%ymm3,%ymm3
+6252bd000dac2400000080	vpermilpd -2147483648(%r12),%xmm24,%xmm13
+c462110d0c25	vpermilpd 0,%xmm13,%xmm9
+c4c37904dd	vpermilps $0,%xmm13,%xmm3
+c4837d04bcef8000000001	vpermilps $1,128(%r15,%r13,8),%ymm7
+266762c37dcb04a5bbdcfeff80	vpermilps $128,%es:-74565(%r13d),%zmm20{%k3}{z}
+c462590cf9	vpermilps %xmm1,%xmm4,%xmm15
+c442150cf4	vpermilps %ymm12,%ymm13,%ymm14
+62f26d480cf9	vpermilps %zmm1,%zmm2,%zmm7
+626215180c8c787fffffff	vpermilps -129(%rax,%rdi,2){1to4},%xmm13,%xmm25
+c463fd019980000000ff	vpermpd $-1,128(%rcx),%ymm11
+6273fd38012c25ffffffff	vpermpd $0,-1{1to4},%ymm13
+c443fd01c80c	vpermpd $12,%ymm8,%ymm9
+c4e3fd01ec80	vpermpd $128,%ymm4,%ymm5
+266252ad3816b46a7f	vpermpd %es:127(%r10,%rbp,2){1to4},%ymm10,%ymm14
+62d2f5d916b4573412	vpermpd 4660(%r15,%rdx,2){1to8},%zmm1,%zmm6{%k1}{z}
+6467c4c26d16a424bbdcfeff	vpermps %fs:-74565(%r12d),%ymm2,%ymm4
+c44245163f	vpermps (%r15),%ymm7,%ymm15
+c4c3fd00f580	vpermq $-128,%ymm13,%ymm6
+c423fd009c9cbbdcfeff80	vpermq $-128,-74565(%rsp,%r11,4),%ymm11
+6293fd5800945900000080	vpermq $0,-2147483648(%r9,%r11,2){1to8},%zmm2
+6263fd2800df01	vpermq $1,%ymm7,%ymm27
+646282d54836bc3fbbdcfeff	vpermq %fs:-74565(%r15,%r15,1),%zmm5,%zmm23
+62e245c47d8e01	vpermt2b 1(%rsi),%zmm23,%zmm17{%k4}{z}
+62422d407d4e02	vpermt2b 128(%r14),%zmm26,%zmm25
+62d20d087ed3	vpermt2d %xmm11,%xmm14,%xmm2
+62c29d187fabbbdcfeff	vpermt2pd -74565(%r11){1to2},%xmm12,%xmm21
+6282c51e7f6c7410	vpermt2pd 128(%r12,%r14,2){1to2},%xmm7,%xmm21{%k6}
+6282258b7fe4	vpermt2ps %xmm28,%xmm11,%xmm20{%k3}{z}
+62e295547e2d01	vpermt2q 1(%rip){1to8},%zmm29,%zmm21{%k4}
+62628d287e14bdffffff7f	vpermt2q 2147483647(,%rdi,4),%ymm14,%ymm26
+6252850b7db4aeffffff7f	vpermt2w 2147483647(%r14,%rbp,4),%xmm15,%xmm14{%k3}
+62e2bd208d39	vpermw (%rcx),%ymm24,%ymm23
+62f2dd8e8d24053412	vpermw 4660(,%rax,1),%xmm4,%xmm4{%k6}{z}
+6462127d486284af7fffffff	vpexpandb %fs:-129(%r15,%r13,4),%zmm8
+62027d4862fe	vpexpandb %zmm30,%zmm31
+62727daa89cb	vpexpandd %ymm3,%ymm9{%k2}{z}
+62a27dca89f9	vpexpandd %zmm17,%zmm23{%k2}{z}
+62727d0d892c25ffffff7f	vpexpandd 2147483647,%xmm13{%k5}
+646202fd4889945e01	vpexpandq %fs:1(%r14,%r11,2),%zmm26
+6262fd4889c0	vpexpandq %zmm0,%zmm24
+6242fd4e89e4	vpexpandq %zmm12,%zmm28{%k6}
+62a2fd288934757f	vpexpandq 127(,%r14,2),%ymm22
+6242fd2862d5	vpexpandw %ymm13,%ymm26
+62a2fd2862cc	vpexpandw %ymm20,%ymm17
+62e2fd8d628c737f	vpexpandw 127(%rbx,%rsi,2),%xmm17{%k5}{z}
+c4437914e001	vpextrb $1,%xmm12,%r8
+c443791467ff01	vpextrb $1,%xmm12,-1(%r15)
+c4437914d47f	vpextrb $127,%xmm10,%r12
+c443791481341200007f	vpextrb $127,%xmm8,4660(%r9)
+c463791425ffffffff80	vpextrb $128,%xmm12,-1(%rip)
+c46379161c2580	vpextrd $0,%xmm11,128
+62437d08168234120000ff	vpextrd $255,%xmm24,4660(%r10)
+65c463f9161c250100000080	vpextrq $128,%xmm11,%gs:1
+62917d08c5f47f	vpextrw $127,%xmm28,%rsi
+62637d081581bbdcfeff13	vpextrw $19,%xmm24,-74565(%rcx)
+c579c5e1ff	vpextrw $255,%xmm1,%r12d
+64c4620d902cdb	vpgatherdd %ymm14,%fs:(%rbx,%ymm3,8),%ymm13
+c4e25590ac8980	vpgatherdd %ymm5,128(%rcx,%ymm1,4),%ymm5
+62627d2f90547c20	vpgatherdd 128(%rsp,%ymm7,2),%ymm26{%k7}
+c462e1905c8f80	vpgatherdq %xmm3,-128(%rdi,%xmm1,4),%xmm11
+c4a28d90ac2100000080	vpgatherdq %ymm14,-2147483648(%rcx,%xmm12,1),%ymm5
+62f2fd29901cff	vpgatherdq (%rdi,%xmm7,8),%ymm3{%k1}
+62d2fd0790ac7901	vpgatherdq 1(%r9,%xmm23,2),%xmm5{%k7}
+6462227d4691bc177fffffff	vpgatherqd %fs:-129(%rdi,%zmm26,1),%ymm31{%k6}
+c4e27191643fff	vpgatherqd %xmm1,-1(%rdi,%xmm7,1),%xmm4
+c40221916c0380	vpgatherqd %xmm11,-128(%r11,%xmm8,1),%xmm13
+67c442d991bc4b80	vpgatherqq %xmm4,128(%r11d,%xmm1,2),%xmm15
+c4e2a5912496	vpgatherqq %ymm11,(%rsi,%ymm2,4),%ymm4
+62b2fd0e9124eb	vpgatherqq (%rbx,%xmm13,8),%xmm4{%k6}
+67c422290334d5	vphaddsw (,%r10d,8),%xmm10,%xmm14
+c4621101fb	vphaddw %xmm3,%xmm13,%xmm15
+c4422d01b87fffffff	vphaddw -129(%r8),%ymm10,%ymm15
+c4e279411d80ffffff	vphminposuw -128(%rip),%xmm3
+c4e26d06f8	vphsubd %ymm0,%ymm2,%ymm7
+c4c231069ebbdcfeff	vphsubd -74565(%r14),%xmm9,%xmm3
+c40265077cc3ff	vphsubsw -1(%r11,%r8,8),%ymm3,%ymm15
+64c402010594cc80	vphsubw %fs:128(%r12,%r9,8),%xmm15,%xmm10
+c4437120c101	vpinsrb $1,%r9,%xmm1,%xmm8
+c4e331209439bbdcfeff01	vpinsrb $1,-74565(%rcx,%rdi,1),%xmm9,%xmm2
+c4e369203c05ffffff7f01	vpinsrb $1,2147483647(,%rax,1),%xmm2,%xmm7
+64c4e3712015000000807f	vpinsrb $127,%fs:-2147483648(%rip),%xmm1,%xmm2
+62d3150020cc7f	vpinsrb $127,%r12d,%xmm29,%xmm1
+c4431122e901	vpinsrd $1,%r9d,%xmm13,%xmm13
+c4c389228c108000000080	vpinsrq $128,128(%r8,%rdx,1),%xmm14,%xmm1
+c551c4e601	vpinsrw $1,%esi,%xmm5,%xmm12
+62f12d00c4057fffffff01	vpinsrw $1,-129(%rip),%xmm26,%xmm0
+62f17d00c491ffffff7f80	vpinsrw $128,2147483647(%rcx),%xmm16,%xmm2
+c4c121c4f5ad	vpinsrw $173,%r13,%xmm11,%xmm6
+c4c151c4f7e5	vpinsrw $229,%r15,%xmm5,%xmm6
+62e27dc944f0	vplzcntd %zmm0,%zmm22{%k1}{z}
+6252fd0844d9	vplzcntq %xmm9,%xmm11
+6262f510b514257fffffff	vpmadd52huq -129{1to2},%xmm17,%xmm26
+676252e51bb42f	vpmadd52luq (%r15d){1to2},%xmm3,%xmm13{%k3}
+c4e21104f0	vpmaddubsw %xmm0,%xmm13,%xmm6
+62f2154004c1	vpmaddubsw %zmm1,%zmm29,%zmm0
+c44129f5c7	vpmaddwd %xmm15,%xmm10,%xmm8
+c505f5c9	vpmaddwd %ymm1,%ymm15,%ymm9
+62e13d08f5b48a3412	vpmaddwd 4660(%rdx,%rcx,4),%xmm8,%xmm22
+6467c422698c3c457f	vpmaskmovd %fs:127(,%r8d,2),%xmm2,%xmm15
+2667c442298e9dbbdcfeff	vpmaskmovd %xmm11,%xmm10,%es:-74565(%r13d)
+26c4624d8e3d80ffffff	vpmaskmovd %ymm15,%ymm6,%es:-128(%rip)
+c442698c823412	vpmaskmovd 4660(%r10),%xmm2,%xmm8
+c422b18e24dd00000080	vpmaskmovq %xmm12,%xmm9,-2147483648(,%r11,8)
+c422d18e3c3d80	vpmaskmovq %xmm15,%xmm5,128(,%r15,1)
+c4c2c58c4bff	vpmaskmovq -1(%r11),%ymm7,%ymm1
+c442d58c9c243412	vpmaskmovq 4660(%r12),%ymm5,%ymm11
+623225403cbcbcffffffff	vpmaxsb -1(%rsp,%r15,4),%zmm27,%zmm15
+c4427d3c9600000080	vpmaxsb -2147483648(%r14),%ymm0,%ymm10
+62a20d283c2c3d01	vpmaxsb 1(,%r15,1),%ymm14,%ymm21
+c4e2313dfc	vpmaxsd %xmm4,%xmm9,%xmm7
+c4622d3dc6	vpmaxsd %ymm6,%ymm10,%ymm8
+62d27d573dbcd1ffffff7f	vpmaxsd 2147483647(%r9,%rdx,8){1to16},%zmm16,%zmm7{%k7}
+628285283ddd	vpmaxsq %ymm29,%ymm15,%ymm19
+62629da73dc3	vpmaxsq %ymm3,%ymm28,%ymm24{%k7}{z}
+6762d13520ee5495	vpmaxsw (%r13d,%edx,4),%ymm25,%ymm2
+62e17500ee2c25	vpmaxsw 0,%xmm17,%xmm21
+c50dee2501	vpmaxsw 1(%rip),%ymm14,%ymm12
+c591ee457f	vpmaxsw 127(%rbp),%xmm13,%xmm0
+c4417ddeef	vpmaxub %ymm15,%ymm0,%ymm13
+622165aadedf	vpmaxub %ymm23,%ymm3,%ymm27{%k2}{z}
+62e1550edeb800000080	vpmaxub -2147483648(%rax),%xmm5,%xmm23{%k6}
+62b24d103f34c9	vpmaxud (%rcx,%r9,8){1to4},%xmm22,%xmm6
+62f28d483fc7	vpmaxuq %zmm7,%zmm14,%zmm0
+64c422393e945ebbdcfeff	vpmaxuw %fs:-74565(%rsi,%r11,2),%xmm8,%xmm10
+6462724d203e7504	vpmaxuw %fs:128(%rbp),%ymm22,%ymm14
+c442513edc	vpmaxuw %xmm12,%xmm5,%xmm11
+6462526d0038bc923412	vpminsb %fs:4660(%r10,%rdx,4),%xmm18,%xmm15
+c4c22138d7	vpminsb %xmm15,%xmm11,%xmm2
+62e27548380cf53412	vpminsb 4660(,%rsi,8),%zmm1,%zmm17
+6292750839cc	vpminsd %xmm28,%xmm1,%xmm1
+c4622139cb	vpminsd %xmm3,%xmm11,%xmm9
+62726d40394ffe	vpminsd -128(%rdi),%zmm18,%zmm9
+62429d5039b0bbdcfeff	vpminsq -74565(%r8){1to8},%zmm28,%zmm30
+c4c11deacb	vpminsw %ymm11,%ymm12,%ymm1
+c535eae7	vpminsw %ymm7,%ymm9,%ymm12
+6291254aeac0	vpminsw %zmm24,%zmm11,%zmm0{%k2}
+2662212508da34ad7f	vpminub %es:127(,%r13,4),%xmm11,%xmm30
+c505dae9	vpminub %ymm1,%ymm15,%ymm13
+62311d48da4cf902	vpminub 128(%rcx,%r15,8),%zmm12,%zmm9
+62b235003bd2	vpminud %xmm18,%xmm25,%xmm2
+c4c2613b447280	vpminud -128(%r10,%rsi,2),%xmm3,%xmm0
+6252fd003be3	vpminuq %xmm11,%xmm16,%xmm12
+6467624245083a94717fffffff	vpminuw %fs:-129(%r9d,%esi,2),%xmm7,%xmm26
+626235a33a38	vpminuw (%rax),%ymm25,%ymm31{%k3}{z}
+62927e2829f7	vpmovb2m %ymm31,%k6
+62d27e2839e1	vpmovd2m %ymm9,%k4
+62d27e4839c1	vpmovd2m %zmm9,%k0
+62e27e2831c8	vpmovdb %ymm17,%xmm0
+62327e28333cf4	vpmovdw %ymm15,(%rsp,%r14,8)
+62927e2f33bc4e3412	vpmovdw %ymm7,4660(%r14,%r9,2){%k7}
+62627e4828d3	vpmovm2b %k3,%zmm26
+62e27e2838d8	vpmovm2d %k0,%ymm19
+62f27e0838e2	vpmovm2d %k2,%xmm4
+62e2fe2838c7	vpmovm2q %k7,%ymm16
+62e2fe2838ff	vpmovm2q %k7,%ymm23
+6262fe0828c5	vpmovm2w %k5,%xmm24
+6272fe4828fe	vpmovm2w %k6,%zmm15
+c579d7d1	vpmovmskb %xmm1,%r10d
+62f2fe0839cd	vpmovq2m %xmm5,%k1
+6292fe4839e6	vpmovq2m %zmm30,%k4
+62a27e48328c39bbdcfeff	vpmovqb %zmm17,-74565(%rcx,%r15,1)
+62a27e483294c37f	vpmovqb %zmm18,127(%rbx,%r8,8)
+62d27e8e35e3	vpmovqd %xmm4,%xmm11{%k6}{z}
+62d27eac35ef	vpmovqd %ymm5,%xmm15{%k4}{z}
+62727e0834fc	vpmovqw %xmm15,%xmm4
+6762c27e0934b42401	vpmovqw %xmm22,1(%r12d){%k1}
+62727e4821240d01	vpmovsdb %zmm12,1(,%rcx,1)
+62b27e28239467ffffffff	vpmovsdw %ymm2,-1(%rdi,%r12,2)
+62127e0822841b01	vpmovsqb %xmm8,1(%r11,%r11,1)
+62427e4822a4b33412	vpmovsqb %zmm28,4660(%r11,%rsi,4)
+62627e0d251cf5ffffffff	vpmovsqd %xmm27,-1(,%rsi,8){%k5}
+62127eaf25ca	vpmovsqd %ymm9,%xmm26{%k7}{z}
+62527e0820b37f	vpmovswb %xmm14,127(%r11)
+62227ecd20d3	vpmovswb %zmm26,%ymm19{%k5}{z}
+c4627921c0	vpmovsxbd %xmm0,%xmm8
+c4e27d21eb	vpmovsxbd %xmm3,%ymm5
+62327d482124d5ffffffff	vpmovsxbd -1(,%r10,8),%zmm12
+62e27dc9213c253412	vpmovsxbd 4660,%zmm23{%k1}{z}
+62e27d2f228c317f	vpmovsxbq 127(%rcx,%rsi,1),%ymm17{%k7}
+26c46279201c257f	vpmovsxbw %es:127,%xmm11
+62127d4820cd	vpmovsxbw %ymm29,%zmm9
+62827d4820940cbbdcfeff	vpmovsxbw -74565(%r12,%r9,1),%zmm18
+c4427925e8	vpmovsxdq %xmm8,%xmm13
+6762427d4825a53412	vpmovsxdq 4660(%r13d),%zmm28
+62727d482584503412	vpmovsxdq 4660(%rax,%rdx,2),%zmm8
+26c4627d2325	vpmovsxwd %es:(%rip),%ymm12
+c4427923c4	vpmovsxwd %xmm12,%xmm8
+62b27d0823cf	vpmovsxwd %xmm23,%xmm1
+2662727d4b245c24f8	vpmovsxwq %es:-128(%rsp),%zmm11{%k3}
+2662927d8f24acfebbdcfeff	vpmovsxwq %es:-74565(%r14,%r15,8),%xmm5{%k7}{z}
+62727e4911f3	vpmovusdb %zmm14,%xmm3{%k1}
+646762d27e0a1318	vpmovusdw %xmm3,%fs:(%r8d){%k2}
+62727e481335ffffffff	vpmovusdw %zmm14,-1(%rip)
+62027e2812f7	vpmovusqb %ymm30,%xmm31
+62827e48158c26bbdcfeff	vpmovusqd %zmm17,-74565(%r14,%r12,1)
+62427e4815f3	vpmovusqd %zmm30,%ymm11
+62527e2814b497ffffff7f	vpmovusqw %ymm14,2147483647(%r15,%rdx,4)
+6762227e0c108440bbdcfeff	vpmovuswb %xmm24,-74565(%eax,%r8d,2){%k4}
+62727e08108b3412	vpmovuswb %xmm9,4660(%rbx)
+6292fe0829f9	vpmovw2m %xmm25,%k7
+62d2fe2829ca	vpmovw2m %ymm10,%k1
+62a27e0830ce	vpmovwb %xmm17,%xmm22
+62727e4d306d	vpmovwb %zmm13,(%rbp){%k5}
+c4627d31d1	vpmovzxbd %xmm1,%ymm10
+c4c27d31ce	vpmovzxbd %xmm14,%ymm1
+6762527d2a319cb77f	vpmovzxbd 127(%r15d,%esi,4),%ymm11{%k2}
+2662627d0832ac9a00000080	vpmovzxbq %es:-2147483648(%rdx,%rbx,4),%xmm29
+6462627d0e3204ac	vpmovzxbq %fs:(%rsp,%rbp,4),%xmm24{%k6}
+c4c27d32df	vpmovzxbq %xmm15,%ymm3
+c4627d30df	vpmovzxbw %xmm7,%ymm11
+c4627d308cc87fffffff	vpmovzxbw -129(%rax,%rcx,8),%ymm9
+c4e27935ce	vpmovzxdq %xmm6,%xmm1
+62e27d2835c6	vpmovzxdq %xmm6,%ymm16
+c422793584b93412	vpmovzxdq 4660(%rcx,%r15,4),%xmm8
+c4e27933cd	vpmovzxwd %xmm5,%xmm1
+62a27dca33f7	vpmovzxwd %ymm23,%zmm22{%k2}{z}
+62227d4833246d7f	vpmovzxwd 127(,%r13,2),%zmm28
+c4627d34f9	vpmovzxwq %xmm1,%ymm15
+c4427d34dd	vpmovzxwq %xmm13,%ymm11
+62e27d28340425ffffff7f	vpmovzxwq 2147483647,%ymm16
+6462e2f518289497ffffff7f	vpmuldq %fs:2147483647(%rdi,%rdx,4){1to2},%xmm1,%xmm18
+c4026128644c01	vpmuldq 1(%r12,%r9,2),%xmm3,%xmm12
+62e2bd10281dffffff7f	vpmuldq 2147483647(%rip){1to2},%xmm24,%xmm19
+c442290bfc	vpmulhrsw %xmm12,%xmm10,%xmm15
+624245480bc2	vpmulhrsw %zmm10,%zmm7,%zmm24
+62525d420bee	vpmulhrsw %zmm14,%zmm20,%zmm13{%k2}
+2662316d20e4ace3ffffffff	vpmulhuw %es:-1(%rbx,%r12,8),%ymm18,%ymm13
+656762d145a5e48c2c7f	vpmulhuw %gs:127(%r12d,%ebp,1),%ymm23,%ymm1{%k5}{z}
+6562f17d40e5aa01	vpmulhw %gs:1(%rdx),%zmm16,%zmm5
+62510584e58100000080	vpmulhw -2147483648(%r9),%xmm31,%xmm8{%k4}{z}
+62d27d484031	vpmulld (%r9),%zmm0,%zmm6
+6212ad0240fe	vpmullq %xmm30,%xmm26,%xmm15{%k2}
+6262d51040a1ffffffff	vpmullq -1(%rcx){1to2},%xmm21,%xmm28
+c4c115d5cd	vpmullw %ymm13,%ymm13,%ymm1
+62d17548d5d8	vpmullw %zmm8,%zmm1,%zmm3
+62528d4083c5	vpmultishiftqb %zmm13,%zmm30,%zmm8
+62e2854983c7	vpmultishiftqb %zmm7,%zmm15,%zmm16{%k1}
+6462518538f47cad10	vpmuludq %fs:128(%r13,%rbp,4){1to4},%ymm15,%ymm15
+62d19d27f4f3	vpmuludq %ymm11,%ymm28,%ymm6{%k7}
+62f27d2d546c2d04	vpopcntb 128(%rbp,%rbp,1),%ymm5{%k5}
+6562d2fd1d55a900000080	vpopcntq %gs:-2147483648(%r9){1to2},%xmm5{%k5}
+6282fdca55f3	vpopcntq %zmm27,%zmm22{%k2}{z}
+62a2fd8a54e2	vpopcntw %xmm18,%xmm20{%k2}{z}
+6252fd28542cd2	vpopcntw (%r10,%rdx,8),%ymm13
+c5c9ebf2	vpor %xmm2,%xmm6,%xmm6
+c501eb3c2580ffffff	vpor -128,%xmm15,%xmm15
+62c11d20ebec	vpord %ymm12,%ymm28,%ymm21
+6251f500ebc8	vporq %xmm8,%xmm17,%xmm9
+62e1bd28eb94f100000080	vporq -2147483648(%rcx,%rsi,8),%ymm8,%ymm18
+62f1354f720c0500000000ff	vprold $-1,(,%rax,1),%zmm9{%k7}
+62f14d2072ce80	vprold $-128,%ymm6,%ymm22
+62f1b520720c6980	vprolq $-128,(%rcx,%rbp,2),%ymm25
+6762d1e500728a0000008001	vprolq $1,-2147483648(%r10d),%xmm19
+62a265501524e5	vprolvd (,%r12,8){1to16},%zmm19,%zmm20
+62725d2015353412	vprolvd 4660(%rip),%ymm20,%ymm14
+656242b55015941100000080	vprolvq %gs:-2147483648(%r9,%rdx,1){1to8},%zmm25,%zmm26
+6252d54815e7	vprolvq %zmm15,%zmm5,%zmm12
+62f1b54072c27f	vprorq $127,%zmm2,%zmm25
+62d1dd30724454f07f	vprorq $127,-128(%r12,%rdx,2){1to4},%ymm20
+62423d4414c3	vprorvd %zmm11,%zmm24,%zmm24{%k4}
+62d2bd2814c8	vprorvq %ymm8,%ymm8,%ymm1
+62e2dd1b14947fbbdcfeff	vprorvq -74565(%rdi,%rdi,2){1to2},%xmm4,%xmm18{%k3}
+62b13540f6d3	vpsadbw %zmm19,%zmm25,%zmm2
+c551f6342580	vpsadbw 128,%xmm5,%xmm14
+62527d2ea0bc727fffffff	vpscatterdd %ymm15,-129(%r10,%ymm6,2){%k6}
+6562027d47a0a466ffffff7f	vpscatterdd %zmm28,%gs:2147483647(%r14,%zmm28,2){%k7}
+656212fd07a094d03412	vpscatterdq %xmm10,%gs:4660(%r8,%xmm26,8){%k7}
+266222fd06a0a4bbbbdcfeff	vpscatterdq %xmm28,%es:-74565(%rbx,%xmm31,4){%k6}
+6462527d26a12473	vpscatterqd %xmm12,%fs:(%r11,%ymm22,2){%k6}
+2662827d4ea14c2720	vpscatterqd %ymm17,%es:128(%r15,%zmm12,1){%k6}
+62f2fd03a13cbd	vpscatterqq %xmm7,(,%xmm23,4){%k3}
+62f3459b7115ffffffffff	vpshldd $255,-1(%rip){1to4},%xmm7,%xmm2{%k3}{z}
+6462f3dd4871843bffffff7f	vpshldq $0,%fs:2147483647(%rbx,%rdi,1),%zmm4,%zmm0
+646263f5da712c257fffffff01	vpshldq $1,%fs:-129{1to8},%zmm1,%zmm29{%k2}{z}
+6202fdcd71ca	vpshldvq %zmm26,%zmm0,%zmm25{%k5}{z}
+6262fd307187bbdcfeff	vpshldvq -74565(%rdi){1to4},%ymm16,%ymm24
+62b2a52870c0	vpshldvw %ymm16,%ymm11,%ymm0
+62f2fd287014257f	vpshldvw 127,%ymm0,%ymm2
+6203d52870e801	vpshldw $1,%ymm24,%ymm5,%ymm29
+62f3f54070cc80	vpshldw $128,%zmm4,%zmm17,%zmm1
+625315b4737c14e07d	vpshrdd $125,-128(%r12,%rdx,1){1to8},%ymm29,%ymm15{%k4}{z}
+62e3eda573fb01	vpshrdq $1,%ymm3,%ymm18,%ymm23{%k5}{z}
+62521518735c7420	vpshrdvd 128(%r12,%rsi,2){1to4},%xmm13,%xmm11
+266262bd387315ffffffff	vpshrdvq %es:-1(%rip){1to4},%ymm8,%ymm26
+62d28d0873fa	vpshrdvq %xmm10,%xmm14,%xmm7
+6562229d2f725475	vpshrdvw %gs:(%rbp,%r14,2),%ymm12,%ymm26{%k7}
+676242b54072ab3412	vpshrdvw 4660(%r11d),%zmm25,%zmm29
+6462d3bdad721f7f	vpshrdw $127,%fs:(%r15),%ymm8,%ymm3{%k5}{z}
+67c4c2410065	vpshufb (%r13d),%xmm7,%xmm4
+62f2454000845e7f	vpshufb 127(%rsi,%rbx,2),%zmm23,%zmm0
+62f255008f8a00000080	vpshufbitqmb -2147483648(%rdx),%xmm21,%k1
+62517d487024c201	vpshufd $1,(%r10,%rax,8),%zmm12
+26c5f97035800000007f	vpshufd $127,%es:128(%rip),%xmm6
+62517d4870867f00000080	vpshufd $128,127(%r14),%zmm8
+62617e2d70142500000000ff	vpshufhw $-1,0,%ymm26{%k5}
+26c4a17e70ac5a00000080d7	vpshufhw $215,%es:-2147483648(%rdx,%r11,2),%ymm5
+c5fa70ffff	vpshufhw $255,%xmm7,%xmm7
+62417f48708c7900000080	vpshuflw $0,-2147483648(%r9,%rdi,2),%zmm25
+c5fb70e601	vpshuflw $1,%xmm6,%xmm4
+62c17f2970b4bf7f00000001	vpshuflw $1,127(%r15,%rdi,4),%ymm22{%k1}
+c4a23508a4b680	vpsignb 128(%rsi,%r14,4),%ymm9,%ymm4
+c462510ada	vpsignd %xmm2,%xmm5,%xmm11
+c4224d095ce701	vpsignw 1(%rdi,%r12,8),%ymm6,%ymm11
+629175c572f6	vpslld $0,%zmm30,%zmm17{%k5}{z}
+c4c17d72f201	vpslld $1,%ymm10,%ymm0
+62f1054072f380	vpslld $128,%zmm3,%zmm31
+64c4c13df26080	vpslld %fs:-128(%r8),%ymm8,%ymm4
+c4a129f274dcff	vpslld -1(%rsp,%r11,8),%xmm10,%xmm6
+62514540f2a4a87f	vpslld 127(%r8,%rbp,4),%zmm23,%zmm12
+62a17528f294f67f	vpslld 127(%rsi,%r14,8),%ymm1,%ymm18
+c4c13973fe7f	vpslldq $127,%xmm14,%xmm8
+c5b173fd80	vpslldq $128,%xmm5,%xmm9
+c5b973f4	vpsllq $0,%xmm4,%xmm8
+62f185c373f280	vpsllq $128,%zmm2,%zmm31{%k3}{z}
+c4c111f3ce	vpsllq %xmm14,%xmm13,%xmm1
+6762218dabf354aaf8	vpsllq -128(%edx,%r13d,4),%ymm14,%ymm26{%k3}{z}
+6462626d1047041d80ffffff	vpsllvd %fs:-128(,%rbx,1){1to4},%xmm18,%xmm24
+c4c27547dd	vpsllvd %ymm13,%ymm1,%ymm3
+6272252f4724257fffffff	vpsllvd -129,%ymm11,%ymm12{%k7}
+c4023d479cfb3412	vpsllvd 4660(%r11,%r15,8),%ymm8,%ymm11
+676242cdce4786bbdcfeff	vpsllvq -74565(%r14d),%zmm6,%zmm24{%k6}{z}
+67c462b947787f	vpsllvq 127(%eax),%xmm8,%xmm15
+c462e147afffffff7f	vpsllvq 2147483647(%rdi),%xmm3,%xmm13
+6252b54612d3	vpsllvw %zmm11,%zmm25,%zmm10{%k6}
+62a29dc412c3	vpsllvw %zmm19,%zmm28,%zmm16{%k4}{z}
+c5b571f07f	vpsllw $127,%ymm0,%ymm9
+c4c17171f680	vpsllw $128,%xmm14,%xmm1
+c5c9f1dc	vpsllw %xmm4,%xmm6,%xmm3
+c589f13580ffffff	vpsllw -128(%rip),%xmm14,%xmm6
+c585f105ffffff7f	vpsllw 2147483647(%rip),%ymm15,%ymm0
+c4c16572e101	vpsrad $1,%ymm9,%ymm3
+62f1055072a2bbdcfeff01	vpsrad $1,-74565(%rdx){1to16},%zmm31
+2662f105027225bbdcfeff7f	vpsrad $127,%es:-74565(%rip),%xmm31{%k2}
+c5c5e20dbbdcfeff	vpsrad -74565(%rip),%ymm7,%ymm1
+62714dc1e21c2580	vpsrad 128,%zmm22,%zmm11{%k1}{z}
+62e13548e2933412	vpsrad 4660(%rbx),%zmm9,%zmm18
+6291ed4e72e27f	vpsraq $127,%zmm26,%zmm2{%k6}
+62c1b540e2dc	vpsraq %xmm12,%zmm25,%zmm19
+c4c25546e8	vpsravd %ymm8,%ymm5,%ymm5
+62b22d1046bc2c00000080	vpsravd -2147483648(%rsp,%r13,1){1to4},%xmm26,%xmm7
+c44235468c79ffffff7f	vpsravd 2147483647(%r9,%rdi,2),%ymm9,%ymm9
+62725510462c25ffffff7f	vpsravd 2147483647{1to4},%xmm21,%xmm13
+62e2bd2846f2	vpsravq %ymm2,%ymm8,%ymm22
+62c2fd9b469affffff7f	vpsravq 2147483647(%r10){1to2},%xmm0,%xmm19{%k3}{z}
+62d2c5c311f1	vpsravw %zmm9,%zmm23,%zmm6{%k3}{z}
+c4c11571e67f	vpsraw $127,%ymm14,%ymm13
+6762d1054f7124cb7f	vpsraw $127,(%r11d,%ecx,8),%zmm15{%k7}
+c4c119e1f6	vpsraw %xmm14,%xmm12,%xmm6
+62113d00e1cb	vpsraw %xmm27,%xmm24,%xmm9
+62f12d40e1bfffffff7f	vpsraw 2147483647(%rdi),%zmm26,%zmm7
+c44171d2e1	vpsrld %xmm9,%xmm1,%xmm12
+626145cbd2b4f47f	vpsrld 127(%rsp,%rsi,8),%zmm7,%zmm30{%k3}{z}
+62b16d2073de01	vpsrldq $1,%ymm22,%ymm18
+62f16540731c25ffffffff7f	vpsrldq $127,-1,%zmm19
+62f1c520739000000080ff	vpsrlq $255,-2147483648(%rax),%ymm23
+6201bd28d3e0	vpsrlq %xmm24,%ymm8,%ymm28
+c5d5d3de	vpsrlq %xmm6,%ymm5,%ymm3
+62e1a540d3f6	vpsrlq %xmm6,%zmm27,%zmm22
+c42151d34ca6ff	vpsrlq -1(%rsi,%r12,4),%xmm5,%xmm9
+65c4426945a4243412	vpsrlvd %gs:4660(%r12),%xmm2,%xmm12
+62723d4845f4	vpsrlvd %zmm4,%zmm8,%zmm14
+c4022945941680	vpsrlvd 128(%r14,%r10,1),%xmm10,%xmm10
+c462d145d2	vpsrlvq %xmm2,%xmm5,%xmm10
+6272e52f45c8	vpsrlvq %ymm0,%ymm3,%ymm9{%k7}
+c4e29545dc	vpsrlvq %ymm4,%ymm13,%ymm3
+62c2dd27108c8c3412	vpsrlvw 4660(%r12,%rcx,4),%ymm20,%ymm17{%k7}
+c4c15971d47f	vpsrlw $127,%xmm12,%xmm4
+62f1152071977fffffff80	vpsrlw $128,-129(%rdi),%ymm29
+c561d1fc	vpsrlw %xmm4,%xmm3,%xmm15
+c509d1fe	vpsrlw %xmm6,%xmm14,%xmm15
+62516540d1ac8fffffffff	vpsrlw -1(%r15,%rcx,4),%zmm19,%zmm13
+c44101f8d5	vpsubb %xmm13,%xmm15,%xmm10
+62b11d40f8c1	vpsubb %zmm17,%zmm28,%zmm0
+625145a5f8bd00000080	vpsubb -2147483648(%r13),%ymm23,%ymm15{%k5}{z}
+62f125d2fa1425	vpsubd 0{1to16},%zmm27,%zmm2{%k2}{z}
+62a1f5a1fbfe	vpsubq %ymm22,%ymm17,%ymm23{%k1}{z}
+c505fb01	vpsubq (%rcx),%ymm15,%ymm8
+62e1fd16fb6c1ef0	vpsubq -128(%rsi,%rbx,1){1to2},%xmm16,%xmm21{%k6}
+c4c125fb94d280	vpsubq 128(%r10,%rdx,8),%ymm11,%ymm2
+2662a12d4de804bd	vpsubsb %es:(,%r15,4),%zmm10,%zmm16{%k5}
+62715d00e8b8ffffffff	vpsubsb -1(%rax),%xmm20,%xmm15
+62512d23e9c8	vpsubsw %ymm8,%ymm26,%ymm9{%k3}
+c521d8ea	vpsubusb %xmm2,%xmm11,%xmm13
+62f14506d80dffffffff	vpsubusb -1(%rip),%xmm23,%xmm1{%k6}
+c549d83cbd01	vpsubusb 1(,%rdi,4),%xmm6,%xmm15
+26c5a5d905bbdcfeff	vpsubusw %es:-74565(%rip),%ymm11,%ymm0
+62c15528d9d6	vpsubusw %ymm14,%ymm5,%ymm18
+62f165cad9e3	vpsubusw %zmm3,%zmm3,%zmm4{%k2}{z}
+c55dd90d01	vpsubusw 1(%rip),%ymm4,%ymm9
+62932d2025ef01	vpternlogd $1,%ymm31,%ymm26,%ymm5
+6263bd462535bbdcfeff80	vpternlogq $-128,-74565(%rip),%zmm24,%zmm30{%k6}
+62e3bd002535bbdcfeff01	vpternlogq $1,-74565(%rip),%xmm24,%xmm22
+c4e27d17fe	vptest %ymm6,%ymm7
+6292154026f7	vptestmb %zmm31,%zmm29,%k6
+62926d2827f8	vptestmd %ymm24,%ymm2,%k7
+62d2054327f8	vptestmd %zmm8,%zmm31,%k7{%k3}
+62f2950626b87f	vptestmw 127(%rax),%xmm29,%k7{%k6}
+62b236202674d704	vptestnmb 128(%rdi,%r10,8),%ymm25,%k6
+62923e2f27ea	vptestnmd %ymm26,%ymm8,%k5{%k7}
+62926e04271c62	vptestnmd (%r10,%r12,2),%xmm18,%k3{%k4}
+62f2de2827d3	vptestnmq %ymm3,%ymm4,%k2
+2662f2a6002647f8	vptestnmw %es:-128(%rdi),%xmm27,%k0
+2662510d186a0b	vpunpckhdq %es:(%r11){1to4},%xmm14,%xmm9
+65c421056a6455	vpunpckhdq %gs:(%rbp,%r10,2),%ymm15,%ymm12
+67c53d6a9c8000000080	vpunpckhdq -2147483648(%eax,%eax,4),%ymm8,%ymm11
+c5a96a3d3412	vpunpckhdq 4660(%rip),%xmm10,%xmm7
+6201a5006dc3	vpunpckhqdq %xmm27,%xmm27,%xmm24
+c57d6dcf	vpunpckhqdq %ymm7,%ymm0,%ymm9
+62e195cb6ddd	vpunpckhqdq %zmm5,%zmm13,%zmm19{%k3}{z}
+c401456d643d	vpunpckhqdq (%r13,%r15,1),%ymm7,%ymm12
+26625165206911	vpunpckhwd %es:(%r9),%ymm19,%ymm10
+c4c1656979ff	vpunpckhwd -1(%r9),%ymm3,%ymm7
+62f14dae691d7f	vpunpckhwd 127(%rip),%ymm6,%ymm3{%k6}{z}
+c52560e0	vpunpcklbw %ymm0,%ymm11,%ymm12
+62c1554060baffffffff	vpunpcklbw -1(%r10),%zmm21,%zmm23
+c5cd62f7	vpunpckldq %ymm7,%ymm6,%ymm6
+6221154062df	vpunpckldq %zmm23,%zmm29,%zmm27
+62616dac6224257fffffff	vpunpckldq -129,%ymm2,%ymm28{%k4}{z}
+64c421596c0c55	vpunpcklqdq %fs:(,%r10,2),%xmm4,%xmm9
+6231dd216cca	vpunpcklqdq %ymm18,%ymm20,%ymm9{%k1}
+62719d186cb17f	vpunpcklqdq 127(%rcx){1to2},%xmm12,%xmm14
+62d13d4861d6	vpunpcklwd %zmm14,%zmm8,%zmm2
+62c135ae6184777f	vpunpcklwd 127(%r15,%rsi,2),%ymm9,%ymm16{%k6}{z}
+c58161b4b380	vpunpcklwd 128(%rbx,%rsi,4),%xmm15,%xmm6
+c53defac95ffffff7f	vpxor 2147483647(%rbp,%rdx,4),%ymm8,%ymm13
+c541efbd3412	vpxor 4660(%rbp),%xmm7,%xmm15
+62312528ef2495ffffff7f	vpxord 2147483647(,%r10,4),%ymm11,%ymm12
+62f1cd28efb40fffffffff	vpxorq -1(%rdi,%rcx,1),%ymm6,%ymm6
+6271ed08ef89ffffff7f	vpxorq 2147483647(%rcx),%xmm2,%xmm9
+6273352050157fffffff7f	vrangeps $127,-129(%rip),%ymm25,%ymm10
+62032d2850dc80	vrangeps $128,%ymm28,%ymm10,%ymm27
+6243d51851fd80	vrangesd $128,{sae},%xmm13,%xmm5,%xmm31
+6243750051ec01	vrangess $1,%xmm12,%xmm17,%xmm29
+6263658b513a01	vrangess $1,(%rdx),%xmm3,%xmm31{%k3}{z}
+62e2fd284cbc833412	vrcp14pd 4660(%rbx,%rax,4),%ymm23
+62127d384c5c03e0	vrcp14ps -128(%r11,%r8,1){1to8},%ymm11
+6242f5004d9bffffffff	vrcp14sd -1(%r11),%xmm17,%xmm27
+6242f5864d545210	vrcp14sd 128(%r10,%rdx,2),%xmm17,%xmm26{%k6}{z}
+62b265084dc7	vrcp14ss %xmm23,%xmm3,%xmm0
+62f2758e4d0425	vrcp14ss 0,%xmm1,%xmm0{%k6}{z}
+62d67dcf4cc2	vrcpph %zmm10,%zmm0{%k7}{z}
+62967dcb4ce3	vrcpph %zmm27,%zmm4{%k3}{z}
+64c4217c53bc7d00000080	vrcpps %fs:-2147483648(%rbp,%r15,2),%ymm15
+62b645004d5cfbc0	vrcpsh -128(%rbx,%r15,8),%xmm23,%xmm3
+67c44102535a7f	vrcpss 127(%r10d),%xmm15,%xmm11
+62f3fd0856ff01	vreducepd $1,%xmm7,%xmm7
+6263fd1e560c250000000001	vreducepd $1,0{1to2},%xmm25{%k6}
+62637c08561c24	vreduceph $0,(%rsp),%xmm27
+62537d0856e0	vreduceps $0,%xmm8,%xmm12
+6462f37d1b563d0100000001	vreduceps $1,%fs:1(%rip){1to4},%xmm7{%k3}
+62d3c50857a0ffffffffff	vreducesd $255,-1(%r8),%xmm7,%xmm4
+62b35c085714450000008001	vreducesh $1,-2147483648(,%r8,2),%xmm4,%xmm2
+6462d33408572a7f	vreducesh $127,%fs:(%r10),%xmm9,%xmm5
+62731d83572001	vreducess $1,(%rax),%xmm28,%xmm12{%k3}{z}
+62c3151857f701	vreducess $1,{sae},%xmm15,%xmm13,%xmm22
+62a3fd1b09ff01	vrndscalepd $1,{sae},%zmm23,%zmm23{%k3}
+62837c3a08a4297f00000080	vrndscaleph $128,127(%r9,%r13,1){1to16},%ymm20{%k2}
+62f37d4808bc5d341200007f	vrndscaleps $127,4660(%rbp,%rbx,2),%zmm7
+626395080b6cbef0ff	vrndscalesd $255,-128(%rsi,%rdi,4),%xmm13,%xmm29
+6562331c0d0a94dbbbdcfeff7f	vrndscalesh $127,%gs:-74565(%rbx,%r11,8),%xmm12,%xmm10{%k5}
+67629325830a9cb57f000000ff	vrndscaless $255,127(%r13d,%r14d,4),%xmm27,%xmm3{%k3}{z}
+67c4c3790904247f	vroundpd $127,(%r12d),%xmm0
+c4e37d08d1	vroundps $0,%ymm1,%ymm2
+c4e3590bf17f	vroundsd $127,%xmm1,%xmm4,%xmm6
+62a2fd284eda	vrsqrt14pd %ymm18,%ymm19
+6272fdab4ebcf3ffffff7f	vrsqrt14pd 2147483647(%rbx,%rsi,8),%ymm15{%k3}{z}
+62727d284edf	vrsqrt14ps %ymm7,%ymm11
+624285024fd4	vrsqrt14sd %xmm12,%xmm31,%xmm26{%k2}
+62225d004ff6	vrsqrt14ss %xmm22,%xmm20,%xmm30
+62423d084f9b7fffffff	vrsqrt14ss -129(%r11),%xmm8,%xmm27
+c5f852fe	vrsqrtps %xmm6,%xmm7
+62e605084f9f7fffffff	vrsqrtsh -129(%rdi),%xmm15,%xmm19
+6762f65d084f8701	vrsqrtsh 1(%edi),%xmm4,%xmm0
+c55a529affffff7f	vrsqrtss 2147483647(%rdx),%xmm4,%xmm11
+6232c5402cc9	vscalefpd %zmm17,%zmm23,%zmm9
+6252cd182c94f3ffffffff	vscalefpd -1(%r11,%rsi,8){1to2},%xmm6,%xmm10
+62f66d9a2c2500000080	vscalefph -2147483648(%rip){1to8},%xmm2,%xmm4{%k2}{z}
+625605582cdf	vscalefph {ru-sae},%zmm15,%zmm15,%zmm11
+62b225a22cd6	vscalefps %ymm22,%ymm27,%ymm2{%k2}{z}
+6292dd002d4c8410	vscalefsd 128(%r12,%r8,4),%xmm20,%xmm1
+6562863d042d6cc8c0	vscalefsh %gs:-128(%r8,%r9,8),%xmm24,%xmm21{%k4}
+62a615082d542440	vscalefsh 128(%rsp,%r12,1),%xmm13,%xmm18
+6762f245002da471ffffffff	vscalefss -1(%ecx,%esi,2),%xmm23,%xmm4
+62921d702dd4	vscalefss {rz-sae},%xmm28,%xmm28,%xmm2
+62a2fd22a2bc593412	vscatterdpd %ymm23,4660(%rcx,%xmm27,2){%k2}
+6222fd49a24c5010	vscatterdpd %zmm25,128(%rax,%ymm10,2){%k1}
+62927d2ba28c3e7fffffff	vscatterdps %ymm1,-129(%r14,%ymm15,1){%k3}
+6252fd0ea3ac7f7fffffff	vscatterqpd %xmm13,-129(%r15,%xmm7,2){%k6}
+6262fd44a324a3	vscatterqpd %zmm28,(%rbx,%zmm20,4){%k4}
+62227d02a32c01	vscatterqps %xmm29,(%rcx,%xmm24,1){%k2}
+c4e27fccc8	vsha512msg1 %xmm0,%ymm1
+c4c27fcced	vsha512msg1 %xmm13,%ymm5
+c4627fcdf0	vsha512msg2 %ymm0,%ymm14
+c4c27fcdc5	vsha512msg2 %ymm13,%ymm0
+c4c27fcbec	vsha512rnds2 %xmm12,%ymm0,%ymm5
+c4c26fcbd6	vsha512rnds2 %xmm14,%ymm2,%ymm2
+62234d40239c9cbbdcfeff80	vshuff32x4 $-128,-74565(%rsp,%r11,4),%zmm22,%zmm27
+6562337d20231c2d01	vshuff32x4 $0,%gs:1(,%r13,1),%ymm16,%ymm11
+62c3d548238a3412000080	vshuff64x2 $-128,4660(%r10),%zmm5,%zmm17
+6263852023dd80	vshuff64x2 $128,%ymm5,%ymm31,%ymm27
+6293554843ca7f	vshufi32x4 $127,%zmm26,%zmm5,%zmm1
+6233a52c43df01	vshufi64x2 $1,%ymm23,%ymm11,%ymm11{%k4}
+62b1d5d1c69c69bbdcfeffff	vshufpd $-1,-74565(%rcx,%r13,2){1to8},%zmm21,%zmm3{%k1}{z}
+6201cdb7c6947e7fffffff80	vshufpd $128,-129(%r14,%r15,2){1to4},%ymm22,%ymm26{%k7}{z}
+c4c12dc6caa9	vshufpd $169,%ymm10,%ymm10,%ymm1
+62316cc2c6ccff	vshufps $-1,%zmm20,%zmm18,%zmm9{%k2}{z}
+62c14c9ec67c8be07f	vshufps $127,-128(%r11,%rcx,4){1to4},%xmm6,%xmm23{%k6}{z}
+64c46248da3c5a	vsm3msg1 %fs:(%rdx,%rbx,2),%xmm6,%xmm15
+c4e268dad3	vsm3msg1 %xmm3,%xmm2,%xmm2
+c4c209dad8	vsm3msg2 %xmm8,%xmm14,%xmm3
+c46249da5c0b7f	vsm3msg2 127(%rbx,%rcx,1),%xmm6,%xmm11
+c4c301def880	vsm3rnds2 $128,%xmm8,%xmm15,%xmm7
+c42361de1cbdffffffff80	vsm3rnds2 $128,-1(,%r15,4),%xmm3,%xmm11
+c4024eda5cd401	vsm4key4 1(%r12,%r10,8),%ymm6,%ymm11
+c4a242da24e5ffffff7f	vsm4key4 2147483647(,%r12,8),%xmm7,%xmm4
+c44267dad5	vsm4rnds4 %ymm13,%ymm3,%ymm10
+67c48273dab478bbdcfeff	vsm4rnds4 -74565(%r8d,%r15d,2),%xmm1,%xmm6
+6241fdbb51ac13ffffffff	vsqrtpd -1(%r11,%rdx,1){1to4},%ymm29{%k3}{z}
+62757c0d51e2	vsqrtph %xmm2,%xmm12{%k5}
+62057c3851844c7f	vsqrtph 127(%r12,%r9,2){1to16},%ymm24
+c4c17c51ea	vsqrtps %ymm10,%ymm5
+62917c38519ca8ffffff7f	vsqrtps 2147483647(%r8,%r13,4){1to8},%ymm3
+6271c70c51144d	vsqrtsd (,%rcx,2),%xmm7,%xmm10{%k4}
+c4c17b518cfb80	vsqrtsd 128(%r11,%rdi,8),%xmm0,%xmm1
+6462f50e00512c257fffffff	vsqrtsh %fs:-129,%xmm30,%xmm5
+62253600515ca4c0	vsqrtsh -128(%rsp,%r12,4),%xmm25,%xmm27
+62213e0151cf	vsqrtss %xmm23,%xmm24,%xmm25{%k1}
+c4c16a51c1	vsqrtss %xmm9,%xmm2,%xmm0
+c5f8ae1d	vstmxcsr (%rip)
+c4c178ae5cfeff	vstmxcsr -1(%r14,%rdi,8)
+c5515cc1	vsubpd %xmm1,%xmm5,%xmm8
+c5ad5ccc	vsubpd %ymm4,%ymm10,%ymm1
+62f1cdd15c94507f	vsubpd 127(%rax,%rdx,2){1to8},%zmm22,%zmm2{%k1}{z}
+62a185f45cec	vsubpd {rz-sae},%zmm20,%zmm31,%zmm21{%k4}{z}
+266762655c585cb7bbdcfeff	vsubph %es:-74565(%edi){1to32},%zmm4,%zmm30
+62951c005c0473	vsubph (%r11,%r14,2),%xmm28,%xmm0
+622124005ce7	vsubps %xmm23,%xmm27,%xmm28
+62413c235c08	vsubps (%r8),%ymm24,%ymm25{%k3}
+62f1e7855c2b	vsubsd (%rbx),%xmm19,%xmm5{%k5}{z}
+6271d7005c0c43	vsubsd (%rbx,%rax,2),%xmm21,%xmm9
+6562a536085c2c3dffffff7f	vsubsh %gs:2147483647(,%r15,1),%xmm9,%xmm21
+62115e035c0c3c	vsubss (%r12,%r15,1),%xmm20,%xmm9{%k3}
+c5ba5c1d	vsubss (%rip),%xmm8,%xmm3
+62817e875c94b87fffffff	vsubss -129(%r8,%r15,4),%xmm16,%xmm18{%k7}{z}
+c462790fe9	vtestpd %xmm1,%xmm13
+c442790fcf	vtestpd %xmm15,%xmm9
+26c4c2790e8dffffff7f	vtestps %es:2147483647(%r13),%xmm1
+c4e2790e3c25	vtestps 0,%xmm7
+c5f92e9b7fffffff	vucomisd -129(%rbx),%xmm3
+6562257c082e0c25	vucomish %gs:(,%r12,1),%xmm25
+62f57c182ecd	vucomish {sae},%xmm5,%xmm1
+c4c1782ed7	vucomiss %xmm15,%xmm2
+62e17c082e0d00000080	vucomiss -2147483648(%rip),%xmm17
+6762c17c082e827f	vucomiss 127(%r10d),%xmm16
+62319dc115d7	vunpckhpd %zmm23,%zmm28,%zmm10{%k1}{z}
+c5f815d9	vunpckhps %xmm1,%xmm0,%xmm3
+62612c591586ffffffff	vunpckhps -1(%rsi){1to16},%zmm10,%zmm24{%k1}
+62616c121525ffffff7f	vunpckhps 2147483647(%rip){1to4},%xmm18,%xmm28{%k2}
+c4c10914fc	vunpcklpd %xmm12,%xmm14,%xmm7
+c56d14d0	vunpcklpd %ymm0,%ymm2,%ymm10
+62a1e5cf14c6	vunpcklpd %zmm22,%zmm3,%zmm16{%k7}{z}
+c5911434257f	vunpcklpd 127,%xmm13,%xmm6
+6562016c40143c16	vunpcklps %gs:(%r14,%r10,1),%zmm18,%zmm31
+c4c10814ec	vunpcklps %xmm12,%xmm14,%xmm5
+c56814da	vunpcklps %xmm2,%xmm2,%xmm11
+c5c814ce	vunpcklps %xmm6,%xmm6,%xmm1
+62e1c52857d2	vxorpd %ymm2,%ymm7,%ymm18
+6281ed2f57c7	vxorpd %ymm31,%ymm2,%ymm16{%k7}
+c54d571425bbdcfeff	vxorpd -74565,%ymm6,%ymm10
+c4415057e2	vxorps %xmm10,%xmm5,%xmm12
+62f1542057f2	vxorps %ymm2,%ymm21,%ymm6
+62710c0057bc24bbdcfeff	vxorps -74565(%rsp),%xmm30,%xmm15
+c42130579cda3412	vxorps 4660(%rdx,%r11,8),%xmm9,%xmm11
+c5fc77	vzeroall
+c5f877	vzeroupper
+9b	wait
+0f09	wbinvd
+f30f09	wbnoinvd
+f3490faed7	wrfsbase %r15
+f30faedf	wrgsbase %edi
+f3490faede	wrgsbase %r14
+0f30	wrmsr
+0f01c6	wrmsrns
+0f01ef	wrpkru
+440f38f62c9dffffffff	wrssd %r13d,-1(,%rbx,4)
+440f38f63c8d80	wrssd %r15d,128(,%rcx,4)
+4d0f38f654ff80	wrssq %r10,-128(%r15,%rdi,8)
+26490f38f68c82ffffff7f	wrssq %rcx,%es:2147483647(%r10,%rax,4)
+66410f38f5527f	wrussd %edx,127(%r10)
+660f38f5342501	wrussd %esi,1
+664a0f38f5ac69bbdcfeff	wrussq %rbp,-74565(%rcx,%r13,2)
+66480f38f52c2501	wrussq %rbp,1
+c6f87f	xabort $127
+480fc1c1	xaddq %rax,%rcx
+660fc18cb8bbdcfeff	xaddw %cx,-74565(%rax,%rdi,4)
+6694	xchg %ax,%sp
+26664587a600000080	xchg %es:-2147483648(%r14),%r12w
+2644872500000080	xchg %es:-2147483648(%rip),%r12d
+4192	xchg %r10d,%eax
+448605ffffffff	xchg %r8b,-1(%rip)
+4891	xchg %rax,%rcx
+4894	xchg %rsp,%rax
+86e3	xchgb %ah,%bl
+0f01d5	xend
+0f01d0	xgetbv
+d7	xlat
+d7	xlat (%rbx)
+d7	xlatb
+d7	xlatb (%rbx)
+664183f0ff	xor $-1,%r8w
+4181f418fcffff	xor $-1000,%r12d
+6635e803	xor $1000,%ax
+35ffffff7f	xor $2147483647,%eax
+30d4	xor %dl,%ah
+674f3304ce	xor (%r14d,%r9d,8),%r8
+4632243580ffffff	xor -128(,%r14,1),%r12b
+66450f57741b01	xorpd 1(%r11,%rbx,1),%xmm14
+4983f57f	xorq $127,%r13
+4c31787f	xorq %r15,127(%rax)
+664183f601	xorw $1,%r14w
+f20f01e9	xresldtrk
+670fae6cf0ff	xrstor -1(%eax,%esi,8)
+420faeacfaffffff7f	xrstor 2147483647(%rdx,%r15,8)
+480fae2cf3	xrstor64 (%rbx,%rsi,8)
+4b0fae6c47ff	xrstor64 -1(%r15,%r8,2)
+26410fc79c4abbdcfeff	xrstors %es:-74565(%r10,%rcx,2)
+430fc75cc7ff	xrstors -1(%r15,%r8,8)
+480fc71c2501	xrstors64 1
+490fc79cacffffff7f	xrstors64 2147483647(%r12,%rbp,4)
+67420fae2425	xsave (,%r12d,1)
+420faea4583412	xsave 4660(%rax,%r11,2)
+480fae24257f	xsave64 127
+480fae24753412	xsave64 4660(,%rsi,2)
+65410fc7a49080	xsavec %gs:128(%r8,%rdx,4)
+0fc724253412	xsavec 4660
+480fc72501	xsavec64 1(%rip)
+4a0fc764667f	xsavec64 127(%rsi,%r12,2)
+410faeb411bbdcfeff	xsaveopt -74565(%r9,%rdx,1)
+0faeb73412	xsaveopt 4660(%rdi)
+480fae746eff	xsaveopt64 -1(%rsi,%rbp,2)
+490faeb57fffffff	xsaveopt64 -129(%r13)
+650fc72cfd	xsaves %gs:(,%rdi,8)
+410fc7ac10bbdcfeff	xsaves -74565(%r8,%rdx,1)
+480fc72c25ffffff7f	xsaves64 2147483647
+480fc72cdd3412	xsaves64 4660(,%rbx,8)
+0f01d1	xsetbv
+f20f01e8	xsusldtrk
+0f01d6	xtest
+62e1642858bc12bbdcfeff	{evex} vaddps -74565(%rdx,%rdx,1),%ymm3,%ymm23
+62b1642054fb	{evex} vandps %ymm19,%ymm19,%ymm7
+62f27d281ab40e01	{evex} vbroadcastf32x4 1(%rsi,%rcx,1),%ymm6
+266272fd4a1b2c25bbdcfeff	{evex} vbroadcastf64x4 %es:-74565,%zmm13{%k2}
+62f27d495a9a3412	{evex} vbroadcasti32x4 4660(%rdx),%zmm3{%k1}
+62627d4b5b2d7f	{evex} vbroadcasti32x8 127(%rip),%zmm29{%k3}
+62f2fd2819fe	{evex} vbroadcastsd %xmm6,%ymm7
+656271fd082f257fffffff	{evex} vcomisd %gs:-129(%rip),%xmm12
+62c1fd182fd3	{evex} vcomisd {sae},%xmm11,%xmm18
+62a17e28e6f6	{evex} vcvtdq2pd %xmm22,%ymm22
+62657c085bcd	{evex} vcvtdq2ph %xmm5,%xmm25
+62f2475872817f	{evex} vcvtne2ps2bf16 127(%rcx){1to16},%zmm7,%zmm0
+62427e2872e2	{evex} vcvtneps2bf16 %ymm10,%xmm28
+62f27e187234d5ffffff7f	{evex} vcvtneps2bf16x 2147483647(,%rdx,8){1to4},%xmm6
+62d27e2a72f3	{evex} vcvtneps2bf16y %ymm11,%xmm6{%k2}
+62c1ff08e6d6	{evex} vcvtpd2dq %xmm14,%xmm18
+62c1ff3fe6cf	{evex} vcvtpd2dq {rd-sae},%zmm15,%ymm17{%k7}
+62d1ff78e6dc	{evex} vcvtpd2dq {rz-sae},%zmm12,%ymm3
+6231ff08e6db	{evex} vcvtpd2dqx %xmm19,%xmm11
+6225fd285af9	{evex} vcvtpd2ph %ymm17,%xmm31
+6205fdab5ad2	{evex} vcvtpd2ph %ymm26,%xmm26{%k3}{z}
+62f5fd085aa07f	{evex} vcvtpd2phx 127(%rax),%xmm4
+62c1fd485ac2	{evex} vcvtpd2ps %zmm10,%ymm16
+62a1fd585aee	{evex} vcvtpd2ps {ru-sae},%zmm22,%ymm21
+2662f1fd8d5a0dffffff7f	{evex} vcvtpd2psx %es:2147483647(%rip),%xmm1{%k5}{z}
+62f1fd385a042dbbdcfeff	{evex} vcvtpd2psy -74565(,%rbp,1){1to4},%xmm0
+62e1fcaa79f1	{evex} vcvtpd2udq %ymm1,%xmm22{%k2}{z}
+6281fc8a79fb	{evex} vcvtpd2udqx %xmm27,%xmm23{%k2}{z}
+62f57d585b3425bbdcfeff	{evex} vcvtph2dq -74565{1to16},%zmm6
+62057c485ae8	{evex} vcvtph2pd %xmm24,%zmm29
+62927d4813e4	{evex} vcvtph2ps %ymm28,%zmm4
+62757d2a7b0d3412	{evex} vcvtph2qq 4660(%rip),%ymm9{%k2}
+6462457d1879a4b8ffffff7f	{evex} vcvtph2uqq %fs:2147483647(%r8,%rdi,4){1to2},%xmm28
+6562f57d58793c1dffffffff	{evex} vcvtph2uqq %gs:-1(,%rbx,1){1to8},%zmm7
+62257c297df1	{evex} vcvtph2uw %ymm17,%ymm30{%k1}
+62557cbf7d9c2401	{evex} vcvtph2uw 1(%r12){1to16},%ymm11{%k7}{z}
+62a57d2c7d1c9501	{evex} vcvtph2w 1(,%r10,4),%ymm19{%k4}
+62b37d081db44e7fffffff97	{evex} vcvtps2ph $151,%xmm6,-129(%rsi,%r9,2)
+6562c57d381dba3412	{evex} vcvtps2phx %gs:4660(%r10){1to8},%xmm23
+62857d381dfc	{evex} vcvtps2phx {rd-sae},%zmm28,%ymm23
+62f5fc285bff	{evex} vcvtqq2ph %ymm7,%xmm7
+6251fc385b21	{evex} vcvtqq2ps (%r9){1to4},%xmm12
+62e1fc585b153412	{evex} vcvtqq2ps 4660(%rip){1to8},%ymm18
+62f58f845a1d7f	{evex} vcvtsd2sh 127(%rip),%xmm30,%xmm3{%k4}{z}
+62b1ff082df8	{evex} vcvtsd2si %xmm16,%rdi
+62757e082da44d3412	{evex} vcvtsh2si 4660(%rbp,%rcx,2),%r12d
+65626126082a2c25bbdcfeff	{evex} vcvtsi2ssl %gs:-74565,%xmm11,%xmm29
+627524891d2d	{evex} vcvtss2sh (%rip),%xmm11,%xmm13{%k1}{z}
+62f514101dc0	{evex} vcvtss2sh {rn-sae},%xmm0,%xmm29,%xmm0
+676271fe0879ac58ffffffff	{evex} vcvtss2usi -1(%eax,%ebx,2),%r13
+6251fe0879649d20	{evex} vcvtss2usi 128(%r13,%rbx,4),%r12
+6251fd48e69c1e7fffffff	{evex} vcvttpd2dq -129(%r14,%rbx,1),%ymm11
+676291fd0ce66c17f8	{evex} vcvttpd2dqx -128(%r15d,%r10d,1),%xmm5{%k4}
+62e1fc5878944b7fffffff	{evex} vcvttpd2udq -129(%rbx,%rcx,2){1to8},%ymm18
+62f57d28781d3412	{evex} vcvttph2uqq 4660(%rip),%ymm3
+62717cac781cd2	{evex} vcvttps2udq (%rdx,%rdx,8),%ymm11{%k4}{z}
+6271ff182ce0	{evex} vcvttsd2si {sae},%xmm0,%r12
+62d17ea97ac7	{evex} vcvtudq2pd %xmm15,%ymm0{%k1}{z}
+6762f57f587a7476e0	{evex} vcvtudq2ph -128(%esi,%esi,2){1to16},%ymm6
+6265ff897ade	{evex} vcvtuqq2ph %xmm6,%xmm27{%k1}{z}
+62f5ff4b7a3c253412	{evex} vcvtuqq2phz 4660,%xmm7{%k3}
+62a1a5385ec6	{evex} vdivpd {rd-sae},%zmm22,%zmm11,%zmm16
+620504405edd	{evex} vdivph %zmm29,%zmm31,%zmm27
+6275268c5e04253412	{evex} vdivsh 4660,%xmm11,%xmm8{%k4}{z}
+656242fd288849f0	{evex} vexpandpd %gs:-128(%r9),%ymm25
+6252fd4888ce	{evex} vexpandpd %zmm14,%zmm9
+62f27d0b88d6	{evex} vexpandps %xmm6,%xmm2{%k3}
+62137d481bc980	{evex} vextractf32x8 $128,%zmm9,%ymm25
+62e37d08171c25ffffff7f7f	{evex} vextractps $127,%xmm19,2147483647
+62d60f2056b4b6ffffffff	{evex} vfcmaddcph -1(%r14,%rsi,4),%ymm30,%ymm6
+62e65f86d6b5ffffff7f	{evex} vfcmulcph 2147483647(%rbp),%xmm20,%xmm22{%k6}{z}
+62f3858a55042580ffffff80	{evex} vfixupimmsd $-128,-128,%xmm15,%xmm0{%k2}{z}
+62b35508556c13e080	{evex} vfixupimmss $128,-128(%rbx,%r10,1),%xmm5,%xmm5
+62f64d0899c1	{evex} vfmadd132sh %xmm1,%xmm6,%xmm0
+62726528b805	{evex} vfmadd231ps (%rip),%ymm3,%ymm8
+62026510b8f1	{evex} vfmadd231ps {rn-sae},%zmm25,%zmm19,%zmm30
+62265d0ab9cc	{evex} vfmadd231sh %xmm20,%xmm4,%xmm25{%k2}
+62a6768a57fb	{evex} vfmaddcsh %xmm19,%xmm1,%xmm23{%k2}{z}
+625295539604e9	{evex} vfmaddsub132pd (%r9,%rbp,8){1to8},%zmm29,%zmm8{%k3}
+62967daf96d3	{evex} vfmaddsub132ph %ymm27,%ymm0,%ymm2{%k7}{z}
+6242a522a6c8	{evex} vfmaddsub213pd %ymm8,%ymm27,%ymm25{%k2}
+2662028dbab6a4f6bbdcfeff	{evex} vfmaddsub231pd %es:-74565(%r14,%r14,8){1to4},%ymm14,%ymm28{%k2}{z}
+62e62d10aa157fffffff	{evex} vfmsub213ph -129(%rip){1to8},%xmm26,%xmm18
+62f29508ab79f0	{evex} vfmsub213sd -128(%rcx),%xmm13,%xmm7
+62027500baf4	{evex} vfmsub231ps %xmm28,%xmm17,%xmm30
+6262f58fbb0d80ffffff	{evex} vfmsub231sd -128(%rip),%xmm1,%xmm25{%k7}{z}
+62b27508bb1ced	{evex} vfmsub231ss (,%r13,8),%xmm1,%xmm3
+6222c52797f5	{evex} vfmsubadd132pd %ymm21,%ymm23,%ymm30{%k7}
+625645d397f1	{evex} vfmsubadd132ph {ru-sae},%zmm9,%zmm23,%zmm14{%k3}{z}
+62c22d58978449ffffff7f	{evex} vfmsubadd132ps 2147483647(%r9,%rcx,2){1to16},%zmm10,%zmm16
+62426d57a75c24e0	{evex} vfmsubadd213ps -128(%r12){1to16},%zmm18,%zmm27{%k7}
+62620d2eb7c7	{evex} vfmsubadd231ps %ymm7,%ymm14,%ymm24{%k6}
+625215d6b7447020	{evex} vfmsubadd231ps 128(%r8,%rsi,2){1to16},%zmm29,%zmm8{%k6}{z}
+62661626d614757f	{evex} vfmulcph 127(,%rsi,2),%ymm29,%ymm26{%k6}
+6762360e08d72c36	{evex} vfmulcsh (%esi,%r14d,1),%xmm14,%xmm13
+62661d309c1dbbdcfeff	{evex} vfnmadd132ph -74565(%rip){1to16},%ymm28,%ymm27
+622225009cf2	{evex} vfnmadd132ps %xmm18,%xmm27,%xmm30
+62f6558d9ddc	{evex} vfnmadd132sh %xmm4,%xmm5,%xmm3{%k5}{z}
+62d2ad08adfb	{evex} vfnmadd213sd %xmm11,%xmm10,%xmm7
+6762e2c58fad8c24ffffff7f	{evex} vfnmadd213sd 2147483647(%esp),%xmm7,%xmm17{%k7}{z}
+62022d08adbc1f3412	{evex} vfnmadd213ss 4660(%r15,%r11,1),%xmm10,%xmm31
+6202a548bced	{evex} vfnmadd231pd %zmm29,%zmm11,%zmm29
+6262d5a1bc25ffffffff	{evex} vfnmadd231pd -1(%rip),%ymm21,%ymm28{%k1}{z}
+62863d28bcd3	{evex} vfnmadd231ph %ymm27,%ymm8,%ymm18
+62d2458abdbfffffffff	{evex} vfnmadd231ss -1(%r15),%xmm7,%xmm7{%k2}{z}
+629675089eda	{evex} vfnmsub132ph %xmm26,%xmm1,%xmm3
+6222d50b9f2421	{evex} vfnmsub132sd (%rcx,%r12,1),%xmm5,%xmm28{%k3}
+2662625501af8cfe3412	{evex} vfnmsub213ss %es:4660(%rsi,%rdi,8),%xmm21,%xmm25{%k1}
+2662f23d30be9cce7fffffff	{evex} vfnmsub231ps %es:-129(%rsi,%rcx,8){1to8},%ymm24,%ymm3
+62f2cd70bfc2	{evex} vfnmsub231sd {rz-sae},%xmm2,%xmm22,%xmm0
+62263500bffc	{evex} vfnmsub231sh %xmm20,%xmm25,%xmm31
+62922d08bfea	{evex} vfnmsub231ss %xmm26,%xmm10,%xmm5
+62b3fd58661c4dffffffff01	{evex} vfpclasspd $1,-1(,%r9,2){1to8},%k3
+62f3fd4d66ec01	{evex} vfpclasspdz $1,%zmm4,%k5{%k5}
+62f37d0e66bc24ffffffffff	{evex} vfpclasspsx $255,-1(%rsp),%k7{%k6}
+656293fd0d679c7dbbdcfeff	{evex} vfpclasssd $0,%gs:-74565(%r13,%r15,2),%k3{%k5}
+62b37d08677c182001	{evex} vfpclassss $1,128(%rax,%r11,1),%k7
+6272fd0842f6	{evex} vgetexppd %xmm6,%xmm14
+62567d1f42da	{evex} vgetexpph {sae},%zmm10,%zmm11{%k7}
+62927d0843a48001	{evex} vgetexpss 1(%r8,%r8,4),%xmm0,%xmm4
+62734c002784fdbbdcfeff01	{evex} vgetmantsh $1,-74565(%rbp,%rdi,8),%xmm22,%xmm8
+6562139d4038545c08ff	{evex} vinserti64x2 $255,%gs:128(%r12,%r11,2),%zmm28,%zmm10
+676253b5483aa7000000807f	{evex} vinserti64x4 $127,-2147483648(%r15d),%zmm9,%zmm12
+62d3bdcd3aa3ffffffff80	{evex} vinserti64x4 $128,-1(%r11),%zmm8,%zmm4{%k5}{z}
+62e1dd215f2c2d	{evex} vmaxpd (,%rbp,1),%ymm20,%ymm21{%k1}
+62857c045fd5	{evex} vmaxph %xmm29,%xmm16,%xmm18{%k4}
+6291e7105fd8	{evex} vmaxsd {sae},%xmm24,%xmm19,%xmm3
+627574895dff	{evex} vminph %xmm7,%xmm1,%xmm15{%k1}{z}
+6271ef195dd8	{evex} vminsd {sae},%xmm0,%xmm2,%xmm11{%k1}
+62b1ff185dc9	{evex} vminsd {sae},%xmm17,%xmm0,%xmm1
+62e1fd0d29ac6c00000080	{evex} vmovapd %xmm21,-2147483648(%rsp,%rbp,2){%k5}
+62a17d486fed	{evex} vmovdqa32 %zmm21,%zmm21
+62617e0e7f1d00000080	{evex} vmovdqu32 %xmm27,-2147483648(%rip){%k6}
+62e1fe487f142501	{evex} vmovdqu64 %zmm18,1
+6762617fad6f340580ffffff	{evex} vmovdqu8 -128(,%eax,1),%ymm30{%k5}{z}
+6231e50016bc0bffffff7f	{evex} vmovhpd 2147483647(%rbx,%r9,1),%xmm19,%xmm15
+646762f17d48e736	{evex} vmovntdq %zmm6,%fs:(%esi)
+62527d282a4d	{evex} vmovntdqa (%r13),%ymm9
+62e27d082a0cf500000080	{evex} vmovntdqa -2147483648(,%rsi,8),%xmm17
+62d1fd082b848401	{evex} vmovntpd %xmm0,1(%r12,%rax,4)
+2662e17c282b14053412	{evex} vmovntps %ymm18,%es:4660(,%rax,1)
+6221fe087eea	{evex} vmovq %xmm18,%xmm29
+62a1fd086e748c10	{evex} vmovq 128(%rsp,%r9,4),%xmm22
+6231b70010ff	{evex} vmovsd %xmm23,%xmm25,%xmm15
+62f5468710d6	{evex} vmovsh %xmm6,%xmm23,%xmm2{%k7}{z}
+62157e0810b401ffffff7f	{evex} vmovsh 2147483647(%r9,%r8,1),%xmm14
+62f17e2b16cc	{evex} vmovshdup %ymm4,%ymm1{%k3}
+2662217e28129cdb00000080	{evex} vmovsldup %es:-2147483648(%rbx,%r11,8),%ymm27
+6462e17e0811aa3412	{evex} vmovss %xmm21,%fs:4660(%rdx)
+62b17c0810f1	{evex} vmovups %xmm17,%xmm6
+62917c0810d9	{evex} vmovups %xmm25,%xmm3
+62657d086e2500000080	{evex} vmovw -2147483648(%rip),%xmm28
+62d14420596c7afc	{evex} vmulps -128(%r10,%rdi,2),%ymm23,%ymm5
+62c1760059d4	{evex} vmulss %xmm12,%xmm17,%xmm18
+62a27dc91c64b602	{evex} vpabsb 128(%rsi,%r14,4),%zmm20{%k1}{z}
+62d27dce1dd9	{evex} vpabsw %zmm9,%zmm3{%k6}{z}
+62713d20fce1	{evex} vpaddb %ymm1,%ymm24,%ymm12
+6251cd48d421	{evex} vpaddq (%r9),%zmm6,%zmm12
+62613d40edac2400000080	{evex} vpaddsw -2147483648(%rsp),%zmm24,%zmm29
+6562814d08dd947f00000080	{evex} vpaddusw %gs:-2147483648(%r15,%r15,2),%xmm6,%xmm18
+62f26d2666ee	{evex} vpblendmb %ymm6,%ymm18,%ymm5{%k6}
+62822d2064fc	{evex} vpblendmd %ymm28,%ymm26,%ymm23
+62d27d2f78c6	{evex} vpbroadcastb %xmm14,%ymm0{%k7}
+6462c27d485839	{evex} vpbroadcastd %fs:(%r9),%zmm23
+62c27d8b7ccf	{evex} vpbroadcastd %r15d,%xmm17{%k3}{z}
+62c3252844dbff	{evex} vpclmulqdq $255,%ymm11,%ymm11,%ymm19
+6562b1452874ac9affffffff	{evex} vpcmpeqb %gs:-1(%rdx,%r11,4),%ymm7,%k5
+62b14508748c2601	{evex} vpcmpeqb 1(%rsi,%r12,1),%xmm7,%k1
+62d1050376d0	{evex} vpcmpeqd %xmm8,%xmm31,%k2{%k3}
+62b10d4e64347d80ffffff	{evex} vpcmpgtb -128(,%r15,2),%zmm14,%k6{%k6}
+62f2a55837a53412	{evex} vpcmpgtq 4660(%rbp){1to8},%zmm11,%k4
+62d10d09659abbdcfeff	{evex} vpcmpgtw -74565(%r10),%xmm14,%k3{%k1}
+62f3651a1e3c25ffffffff7f	{evex} vpcmpud $127,-1{1to4},%xmm3,%k7{%k2}
+6562f3a54d1e34257f	{evex} vpcmpuq $0,%gs:127,%zmm11,%k6{%k5}
+62f3ed283e0425ffffff7f	{evex} vpcmpuw $0,2147483647,%ymm2,%k0
+62d38d223f63fc7f	{evex} vpcmpw $127,-128(%r11),%ymm30,%k4{%k2}
+62d27d29637001	{evex} vpcompressb %ymm6,1(%r8){%k1}
+62a2fd488bda	{evex} vpcompressq %zmm19,%zmm18
+6462f2fd0863977f	{evex} vpcompressw %xmm2,%fs:127(%rdi)
+62e2fd28631c5f	{evex} vpcompressw %ymm19,(%rdi,%rbx,2)
+62d24d00519424ffffffff	{evex} vpdpbusds -1(%r12),%xmm22,%xmm2
+62a22d0a52c7	{evex} vpdpwssd %xmm23,%xmm10,%xmm16{%k2}
+62b27d3852b44301	{evex} vpdpwssd 1(%rbx,%r8,2){1to8},%ymm0,%ymm6
+62b23d3b761c557f	{evex} vpermi2d 127(,%r10,2){1to8},%ymm8,%ymm3{%k3}
+6233fddd0514dd0000008067	{evex} vpermilpd $103,-2147483648(,%r11,8){1to8},%zmm10{%k5}{z}
+62c37d0804b42434120000ff	{evex} vpermilps $-1,4660(%r12),%xmm22
+6562621d5816ace8ffffff7f	{evex} vpermps %gs:2147483647(%rax,%rbp,8){1to16},%zmm12,%zmm29
+62d24dad1695ffffffff	{evex} vpermps -1(%r13),%ymm6,%ymm2{%k5}{z}
+62c28d4036ff	{evex} vpermq %zmm15,%zmm30,%zmm23
+64626245187e1425ffffffff	{evex} vpermt2d %fs:-1{1to4},%xmm7,%xmm26
+62d205497ff0	{evex} vpermt2ps %zmm8,%zmm15,%zmm6{%k1}
+62e2b5007d6c3608	{evex} vpermt2w 128(%rsi,%rsi,1),%xmm25,%xmm21
+62627dad62f7	{evex} vpexpandb %ymm7,%ymm30{%k5}{z}
+62f27d0e6253ff	{evex} vpexpandb -1(%rbx),%xmm2{%k6}
+62a27d0c89a487ffffffff	{evex} vpexpandd -1(%rdi,%r8,4),%xmm20{%k4}
+62f2fd28622dffffffff	{evex} vpexpandw -1(%rip),%ymm5
+62317d08c5cd7f	{evex} vpextrw $127,%xmm21,%r9
+62727d43905cf8e0	{evex} vpgatherdd -128(%rax,%zmm23,8),%zmm11{%k3}
+62927d04917463e0	{evex} vpgatherqd -128(%r11,%xmm28,2),%xmm6{%k4}
+6222fd21915429f0	{evex} vpgatherqq -128(%rcx,%ymm29,1),%ymm26{%k1}
+62534d0020db01	{evex} vpinsrb $1,%r11,%xmm22,%xmm11
+62539d0822bc70ffffff7f30	{evex} vpinsrq $48,2147483647(%r8,%rsi,2),%xmm12,%xmm15
+62613d08c4ef80	{evex} vpinsrw $128,%edi,%xmm8,%xmm29
+62527d4844c7	{evex} vplzcntd %zmm15,%zmm8
+6212fd2e44fd	{evex} vplzcntq %ymm29,%ymm15{%k6}
+6462f2bd40b5a4b000000080	{evex} vpmadd52huq %fs:-2147483648(%rax,%rsi,4),%zmm24,%zmm4
+62d2ed48b4b501	{evex} vpmadd52luq 1(%r13),%zmm2,%zmm6
+62723d48041c253412	{evex} vpmaddubsw 4660,%zmm8,%zmm11
+62215d20f5de	{evex} vpmaddwd %ymm22,%ymm20,%ymm27
+620245933d94e5bbdcfeff	{evex} vpmaxsd -74565(%r13,%r12,8){1to4},%xmm23,%xmm26{%k3}{z}
+6462324d373f44f9e0	{evex} vpmaxud %fs:-128(%rcx,%r15,8){1to8},%ymm22,%ymm8{%k7}
+626295503f2425	{evex} vpmaxuq 0{1to8},%zmm29,%zmm28
+6562d2f5c1397902	{evex} vpminsq %gs:128(%r9),%zmm17,%zmm7{%k1}{z}
+2662f14d40ea942401	{evex} vpminsw %es:1(%rsp),%zmm22,%zmm2
+62222d103bac3e7f	{evex} vpminud 127(%rsi,%r15,1){1to4},%xmm26,%xmm29
+6252dd103b66f0	{evex} vpminuq -128(%r14){1to2},%xmm20,%xmm12
+62f27e4829f0	{evex} vpmovb2m %zmm0,%k6
+62827e0831de	{evex} vpmovdb %xmm19,%xmm30
+62727e2828c0	{evex} vpmovm2b %k0,%ymm8
+2662e27e4b21042580	{evex} vpmovsdb %zmm16,%es:128{%k3}
+62c27e0f23da	{evex} vpmovsdw %xmm19,%xmm10{%k7}
+62627e282405	{evex} vpmovsqw %ymm24,(%rip)
+62627e2824aaffffffff	{evex} vpmovsqw %ymm29,-1(%rdx)
+62e27dcc221c45	{evex} vpmovsxbq (,%rax,2),%zmm19{%k4}{z}
+62427e2f118cd401	{evex} vpmovusdb %ymm25,1(%r12,%rdx,8){%k7}
+62927e0b127c0840	{evex} vpmovusqb %xmm7,128(%r8,%r9,1){%k3}
+62a27e08143ca4	{evex} vpmovusqw %xmm23,(%rsp,%r12,4)
+2662327d4f300cb500000080	{evex} vpmovzxbw %es:-2147483648(,%r14,4),%zmm9{%k7}
+62f2552040cd	{evex} vpmulld %ymm5,%ymm21,%ymm1
+6562016d48d5a4807f	{evex} vpmullw %gs:127(%r8,%r8,4),%zmm2,%zmm28
+62127dce54c1	{evex} vpopcntb %zmm25,%zmm8{%k6}{z}
+62c27d48559402bbdcfeff	{evex} vpopcntd -74565(%r10,%rax,1),%zmm18
+62f27d4855be7f	{evex} vpopcntd 127(%rsi),%zmm7
+62b175a5ebd4	{evex} vpord %ymm20,%ymm17,%ymm2{%k5}{z}
+62b135aa72c4	{evex} vprord $0,%ymm20,%ymm9{%k2}{z}
+62b1754072c603	{evex} vprord $3,%zmm22,%zmm17
+6562e21d30140d	{evex} vprorvd %gs:(%rip){1to8},%ymm28,%ymm17
+62c12d08f6d4	{evex} vpsadbw %xmm12,%xmm10,%xmm18
+6762a2fd44a1acecffffffff	{evex} vpscatterqq %zmm21,-1(%esp,%zmm29,8){%k4}
+62f26dac71dc	{evex} vpshldvd %ymm4,%ymm2,%ymm3{%k4}{z}
+62627510711cc5	{evex} vpshldvd (,%rax,8){1to4},%xmm17,%xmm27
+62821d8373d9	{evex} vpshrdvd %xmm25,%xmm28,%xmm19{%k3}{z}
+62b24d00000c353412	{evex} vpshufb 4660(,%r14,1),%xmm22,%xmm1
+6762f27d088fa5ffffff7f	{evex} vpshufbitqmb 2147483647(%ebp),%xmm0,%k4
+6201fd4bf3c5	{evex} vpsllq %xmm29,%zmm0,%zmm24{%k3}
+6292dd2047c5	{evex} vpsllvq %ymm29,%ymm20,%ymm0
+62d14da271b5ffffff7fff	{evex} vpsllw $255,2147483647(%r13),%ymm22{%k2}{z}
+6462618d40e20425bbdcfeff	{evex} vpsraq %fs:-74565,%zmm30,%zmm24
+6272fd0711042580ffffff	{evex} vpsravw -128,%xmm16,%xmm8{%k7}
+62b1654472547dfe01	{evex} vpsrld $1,-128(%rbp,%r15,2),%zmm19{%k4}
+62f11d3272142500000080ff	{evex} vpsrld $255,-2147483648{1to8},%ymm28{%k2}
+62b10502d284aa7fffffff	{evex} vpsrld -129(%rdx,%r13,4),%xmm31,%xmm0{%k2}
+62920d0045fc	{evex} vpsrlvd %xmm28,%xmm30,%xmm7
+6252b51c45bb00000080	{evex} vpsrlvq -2147483648(%r11){1to2},%xmm9,%xmm15{%k4}
+266262ad2a101cd5	{evex} vpsrlvw %es:(,%rdx,8),%ymm10,%ymm27{%k2}
+62714520d12c2501	{evex} vpsrlw 1,%ymm23,%ymm13
+2662614548fa2d01	{evex} vpsubd %es:1(%rip),%zmm7,%zmm29
+62613504e9c0	{evex} vpsubsw %xmm0,%xmm25,%xmm24{%k4}
+62f10d40d82d7fffffff	{evex} vpsubusb -129(%rip),%zmm30,%zmm5
+62e16584f90c25ffffffff	{evex} vpsubw -1,%xmm19,%xmm17{%k4}{z}
+62c15d00f98c093412	{evex} vpsubw 4660(%r9,%rcx,1),%xmm20,%xmm17
+62131d28258c8d7fffffffff	{evex} vpternlogd $255,-129(%r13,%r9,4),%ymm12,%ymm9
+62d20d2826d6	{evex} vptestmb %ymm14,%ymm14,%k2
+62d2bd48275cfbfe	{evex} vptestmq -128(%r11,%rdi,8),%zmm8,%k3
+62d2e550274810	{evex} vptestmq 128(%r8){1to8},%zmm19,%k1
+6292e54026d8	{evex} vptestmw %zmm24,%zmm19,%k3
+6292764426ed	{evex} vptestnmb %zmm29,%zmm17,%k5{%k4}
+6292e65027748710	{evex} vptestnmq 128(%r15,%r8,4){1to8},%zmm19,%k6
+62d2d60826f2	{evex} vptestnmw %xmm10,%xmm5,%k6
+62f17528680425bbdcfeff	{evex} vpunpckhbw -74565,%ymm1,%ymm0
+62f14dc9682c257f	{evex} vpunpckhbw 127,%zmm6,%zmm5{%k1}{z}
+646221054060947d3412	{evex} vpunpcklbw %fs:4660(%rbp,%r15,2),%zmm31,%zmm26
+62714d28efcf	{evex} vpxord %ymm7,%ymm6,%ymm9
+62d2fd284c02	{evex} vrcp14pd (%r10),%ymm0
+62427d4c4cd4	{evex} vrcp14ps %zmm12,%zmm26{%k4}
+6216150a4de9	{evex} vrcpsh %xmm25,%xmm13,%xmm13{%k2}
+676203f50857a48e7f	{evex} vreducesd $0,127(%r14d,%r9d,4),%xmm1,%xmm28
+62f3fd0809f080	{evex} vrndscalepd $128,%xmm0,%xmm6
+62e3bd180bd201	{evex} vrndscalesd $1,{sae},%xmm2,%xmm8,%xmm18
+6762730d080abc8d7f0000007f	{evex} vrndscaless $127,127(%ebp,%ecx,4),%xmm14,%xmm15
+62627db94e142501	{evex} vrsqrt14ps 1{1to8},%ymm26{%k1}{z}
+64676212e5064f6417f0	{evex} vrsqrt14sd %fs:-128(%r15d,%r10d,1),%xmm19,%xmm12{%k6}
+646762567d484e817f	{evex} vrsqrtph %fs:127(%r9d),%zmm8
+62767d8b4e2cf53412	{evex} vrsqrtph 4660(,%rsi,8),%xmm13{%k3}{z}
+626275302c343500000080	{evex} vscalefps -2147483648(,%rsi,1){1to8},%ymm17,%ymm30
+62a285862d843401	{evex} vscalefsd 1(%rsp,%r14,1),%xmm31,%xmm16{%k6}{z}
+62a27d44a24477e0	{evex} vscatterdps %zmm16,-128(%rdi,%zmm30,2){%k4}
+6462027d29a394c0ffffffff	{evex} vscatterqps %xmm26,%fs:-1(%r8,%ymm8,8){%k1}
+62d37d4843ffff	{evex} vshufi32x4 $255,%zmm15,%zmm0,%zmm7
+62e3ad58433425ffffffff7f	{evex} vshufi64x2 $127,-1{1to8},%zmm10,%zmm22
+62c1fd585114d4	{evex} vsqrtpd (%r12,%rdx,8){1to8},%zmm18
+62817c0b51fb	{evex} vsqrtps %xmm27,%xmm23{%k3}
+62f1f73851d9	{evex} vsqrtsd {rd-sae},%xmm1,%xmm1,%xmm3
+62516e3051e8	{evex} vsqrtss {rd-sae},%xmm8,%xmm18,%xmm13
+62f50e005cd2	{evex} vsubsh %xmm2,%xmm30,%xmm2
+6211fd082e9cdfffffff7f	{evex} vucomisd 2147483647(%r15,%r11,8),%xmm11
+6201859515a4867f	{evex} vunpckhpd 127(%r14,%r8,4){1to2},%xmm31,%xmm28{%k5}{z}
+c4c2315022	{vex} vpdpbusd (%r10),%xmm9,%xmm4
+c4a239507c3e80	{vex} vpdpbusd -128(%rsi,%r15,1),%xmm8,%xmm7
+c4e24951f0	{vex} vpdpbusds %xmm0,%xmm6,%xmm6
+c4422d51a4d3ffffff7f	{vex} vpdpbusds 2147483647(%r11,%rdx,8),%ymm10,%ymm12
+c4627152f8	{vex} vpdpwssd %xmm0,%xmm1,%xmm15
+c4e225522dffffffff	{vex} vpdpwssd -1(%rip),%ymm11,%ymm5
+c4e205539c457fffffff	{vex} vpdpwssds -129(%rbp,%rax,2),%ymm15,%ymm3
+c46259536c0f01	{vex} vpdpwssds 1(%rdi,%rcx,1),%xmm4,%xmm13
+c4e216d24cfeff	{vex} vpdpwsud -1(%rsi,%rdi,8),%ymm13,%ymm1
+c4e236d205bbdcfeff	{vex} vpdpwsud -74565(%rip),%ymm9,%ymm0
+c4e25ed3f0	{vex} vpdpwsuds %ymm0,%ymm4,%ymm6
+c4625ed3e1	{vex} vpdpwsuds %ymm1,%ymm4,%ymm12
+c4e299b5c4	{vex} vpmadd52huq %xmm4,%xmm12,%xmm0
+c4e2a5b5ff	{vex} vpmadd52huq %ymm7,%ymm11,%ymm7
+26c4a2d9b4b4ad80	{vex} vpmadd52luq %es:128(%rbp,%r13,4),%xmm4,%xmm6
+c4e2e5b4d5	{vex} vpmadd52luq %ymm5,%ymm3,%ymm2

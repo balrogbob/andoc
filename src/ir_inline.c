@@ -36,7 +36,7 @@ static bool uses_vreg(IrInst *in, int v) {
     if (in->addr.has_index && in->addr.index == v)
       return true;
   }
-  if (in->op == IR_CALL || in->op == IR_CXMUL)
+  if (in->op == IR_CALL || in->op == IR_CXMUL || in->op == IR_ASM)
     for (int i = 0; i < in->nargs; i++)
       if (in->args[i].kind == IRO_VREG && in->args[i].vreg == v)
         return true;
@@ -59,7 +59,7 @@ static int count_uses(IrFunc *f, int v) {
 static bool is_pure(IrInst *in) {
   switch (in->op) {
   case IR_LOAD: case IR_STORE: case IR_CALL: case IR_COPY: case IR_ZERO: case IR_PARAM:
-  case IR_RES2:
+  case IR_RES2: case IR_ASM: case IR_ASMOUT:
     return false;
   default:
     return !ir_is_terminator(in->op) && !in->is_volatile;

@@ -217,11 +217,16 @@ The builtin names in `andoc_builtin_names` (see preprocessor spec; declare
 
 ## Inline assembly
 
-`asm [volatile|__volatile__|inline|goto] ( template [: outputs [: inputs [:
-clobbers]]] )` at statement level -> `ND_ASM` with all fields filled
-(outputs: `[name] "=r" (lvalue)` -> constraint string + `ND_ADDR` of the
-lvalue; inputs similarly but the value). File-scope `asm("...")` ->
-error "top-level asm is not supported".
+`asm [volatile|inline|goto] ( template [: outputs [: inputs [: clobbers
+[: labels]]]] )` at statement level -> `ND_ASM` with an `AsmStmt`
+(`src/asm_stmt.h`) and the lists `asm_outputs` (variables that receive the
+register outputs), `asm_inputs` (values, and addresses of memory operands) and
+`asm_labels` (gotos). Assignments before and after it are statements of their
+own, in a block. File-scope `asm("...")` goes to the list `top_asms`, see
+`assembler.md`.
+
+`register T x asm("r10")` binds the operands made of `x` to the register
+(`Obj.asm_reg`); between `asm` statements `x` is an ordinary variable.
 
 ## Static inline liveness
 
@@ -257,6 +262,14 @@ function is always live). Backends skip functions with `!is_live`.
   allocate a local temporary of that type and point `ret_buffer` at it.
 * Struct assignment, struct arguments and struct returns are ordinary
   nodes; the backend lowers them.
+* Order of evaluation: C leaves the order of the operands of a binary
+  operator open and the back ends differ, but programs rely on what GCC
+  does. `operand_order` puts a left operand that calls something (or reads a
+  volatile object, or stores before a call on the right) into a temporary
+  first; when only the right operand calls something, that one goes first. In
+  a compound assignment the right side comes first.
+* `value_type` gives a bit-field the type it has in arithmetic: `int` when
+  an int holds all its values, whatever the declared type is.
 
 ## Tests
 

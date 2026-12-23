@@ -31,6 +31,7 @@ StringArray quote_include_paths;
 StringArray system_include_paths;
 StringArray included_files;
 bool opt_preprocess_only;
+bool opt_pp_asm;
 
 // Builtin function names for __has_builtin (the parser implements them).
 const char *andoc_builtin_names[] = {
@@ -705,10 +706,20 @@ static Token *stringize(Token *origin, Vec *toks) {
 }
 
 // The ## operator: pastes the last token of `out` with the first of `rhs`
-// and appends the rest of `rhs`. NULL entries are placemarkers.
+// and appends the rest of `rhs`. NULL entries are placemarkers. In assembly the
+// result may be several tokens (".L ## 1"), a list that ends in NULL.
 static Token *paste(Token *lhs, Token *rhs) {
   char *text = format("%.*s%.*s", lhs->len, lhs->loc, rhs->len, rhs->loc);
   Token *t = scratch_tokens(lhs, text);
+  if (opt_pp_asm && t->kind != TK_EOF) {
+    Token *last = t;
+    while (last->next->kind != TK_EOF)
+      last = last->next;
+    last->next = NULL;
+    t->at_bol = lhs->at_bol;
+    t->has_space = lhs->has_space;
+    return t;
+  }
   if (t->kind == TK_EOF || t->next->kind != TK_EOF)
     error_tok(lhs, "pasting \"%.*s\" and \"%.*s\" does not give a valid preprocessing token",
               lhs->len, lhs->loc, rhs->len, rhs->loc);
@@ -787,6 +798,12 @@ static bool is_va_opt_at(Macro *m, int i) {
          equal(m->body[i + 1], "(");
 }
 
+// Whether body[i] is a # with a parameter. Another # is an error (check_macro),
+// but not in assembly: "add x0, x0, #1".
+static bool is_stringize(Macro *m, int i) {
+  return m->is_func && equal(m->body[i], "#") && i + 1 < m->nbody && param_index(m, m->body[i + 1]) >= 0;
+}
+
 // Index of the ')' closing the '(' at body[open].
 static int va_opt_close(Macro *m, int open) {
   int depth = 0;
@@ -848,8 +865,8 @@ static void subst_range(Macro *m, int lo, int hi, Arg *args, Vec *out) {
     }
 
     // # parameter: stringize the raw argument.
-    if (m->is_func && equal(t, "#")) {
-      int pi = param_index(m, body[i + 1]);   // check_macro made sure of it
+    if (is_stringize(m, i)) {
+      int pi = param_index(m, body[i + 1]);
       Token *str = stringize(t, &args[pi].raw);
       str->has_space = t->has_space;
       vec_push(out, str);
@@ -885,7 +902,8 @@ static void subst_range(Macro *m, int lo, int hi, Arg *args, Vec *out) {
         int close = va_opt_close(m, next + 1);
         subst_range(m, next, close + 1, args, &rhs);
         i = close;
-      } else if (m->is_func && equal(body[next], "#") && next + 1 < hi) {
+      } else if (next + 1 < hi && (is_stringize(m, next) ||
+                                   (equal(body[next], "#") && is_va_opt_at(m, next + 1)))) {
         int end = is_va_opt_at(m, next + 1) ? va_opt_close(m, next + 2) : next + 1;
         subst_range(m, next, end + 1, args, &rhs);
         i = end;
@@ -901,8 +919,12 @@ static void subst_range(Macro *m, int lo, int hi, Arg *args, Vec *out) {
       Token *first = rhs.v[0];
       if (!lhs)
         out->v[out->n - 1] = first;
-      else if (first)
-        out->v[out->n - 1] = paste(lhs, first);
+      else if (first) {
+        Token *t = paste(lhs, first);
+        out->v[out->n - 1] = t;
+        while ((t = t->next))
+          vec_push(out, t);
+      }
       for (int k = 1; k < rhs.n; k++)
         vec_push(out, rhs.v[k]);
       continue;
@@ -1640,7 +1662,7 @@ static void check_macro(Macro *m, Token *name) {
         if (i == 0 || i == m->nbody - 1 || i == opt_start || i + 1 == opt_end)
           error_tok(t, "'##' cannot appear at either end of a %s",
                     i == 0 || i == m->nbody - 1 ? "macro expansion" : "__VA_OPT__");
-      } else if (m->is_func && equal(t, "#")) {
+      } else if (m->is_func && equal(t, "#") && !opt_pp_asm) {
         if (i + 1 == m->nbody ||
             (param_index(m, m->body[i + 1]) < 0 && !is_va_opt_at(m, i + 1)))
           error_tok(t, "'#' is not followed by a macro parameter");
@@ -1907,9 +1929,9 @@ static void do_pragma(Token *hash, Token *line, Token **cur) {
       error_tok(t, "#pragma STDC FENV_ROUND supports only FE_DYNAMIC and FE_TONEAREST");
     return;    // FP_CONTRACT: nothing is contracted
   }
-  if (equal(t, "message")) {
+  if (equal(t, "message")) {      // ("text") or "text"
     Token *after;
-    char *msg = string_list_arg(t->next, &after);
+    char *msg = t->next->kind == TK_STR ? destringize(t->next) : string_list_arg(t->next, &after);
     fprintf(stderr, "note: #pragma message: %s\n", msg);
     return;
   }
@@ -2320,6 +2342,13 @@ static Token *directive(Token *hash, Token **cur) {
   Token *rest;
   Token *line = read_line(hash, name->next, &rest);
 
+  // In assembly this can be a comment, and the assembler drops those anyway.
+  static char *known[] = {"if", "ifdef", "ifndef", "elif", "elifdef", "elifndef", "else", "endif",
+                          "define", "undef", "include", "include_next", "import", "line", "error",
+                          "warning", NULL};
+  if (opt_pp_asm && !name_in(known, xstrndup(name->loc, name->len)))
+    return rest;
+
   if (name->kind == TK_PP_NUM) {
     do_line_marker(hash, name, line);
     return rest;
@@ -2513,7 +2542,7 @@ Token *preprocess(Token *tok) {
   Token *out = pp_run_mode(tok, true);
   if (cond_stack)
     error_tok(cond_stack->tok, "unterminated conditional directive");
-  if (!opt_preprocess_only)
+  if (!opt_preprocess_only && !opt_pp_asm)
     convert_pp_tokens(out);
   return out;
 }
@@ -2922,50 +2951,61 @@ void init_macros(void) {
   }
 }
 
+static void buf_str(ByteBuf *b, char *s) {
+  buf_write(b, s, strlen(s));
+}
+
 void print_tokens(FILE *out, Token *tok) {
   print_tokens_ex(out, tok, true);
 }
 
 // linemarkers = false is -E -P: the "# N \"file\"" lines are left out.
 void print_tokens_ex(FILE *out, Token *tok, bool linemarkers) {
+  ByteBuf b = {0};
+  tokens_text(&b, tok, linemarkers);
+  fwrite(b.data, 1, b.len, out);
+  free(b.data);
+}
+
+void tokens_text(ByteBuf *out, Token *tok, bool linemarkers) {
   char *last_file = NULL;
   int last_line = 0;
   bool printed = false;
   for (; tok->kind != TK_EOF; tok = tok->next) {
     if (tok->at_bol) {
       if (printed)
-        fputc('\n', out);
+        buf_u8(out, '\n');
       bool marker = !last_file || strcmp(last_file, tok->filename) != 0 ||
                     tok->line_no < last_line || tok->line_no - last_line > 8;
       if (marker) {
         if (linemarkers) {
-          fprintf(out, "# %d \"", tok->line_no);
+          buf_str(out, format("# %d \"", tok->line_no));
           for (char *p = tok->filename; *p; p++) {
             if (*p == '"' || *p == '\\')
-              fputc('\\', out);
-            fputc(*p, out);
+              buf_u8(out, '\\');
+            buf_u8(out, *p);
           }
-          fprintf(out, "\"\n");
+          buf_str(out, "\"\n");
         }
         last_file = tok->filename;
       } else if (linemarkers) {
         for (int d = last_line + 1; d < tok->line_no; d++)
-          fputc('\n', out);
+          buf_u8(out, '\n');
       }
       last_line = tok->line_no;
       printed = true;
     } else if (tok->has_space) {
-      fputc(' ', out);
+      buf_u8(out, ' ');
     }
     if (tok->kind == TK_EMBED) {
       for (int64_t i = 0; i < tok->val; i++)
-        fprintf(out, "%s%d", i ? "," : "", (uint8_t)tok->str[i]);
+        buf_str(out, format("%s%d", i ? "," : "", (uint8_t)tok->str[i]));
       continue;
     }
-    fwrite(tok->loc, 1, tok->len, out);
+    buf_write(out, tok->loc, tok->len);
   }
   if (printed)
-    fputc('\n', out);
+    buf_u8(out, '\n');
 }
 
 static int cmp_macro_names(const void *a, const void *b) {

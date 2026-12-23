@@ -3,6 +3,7 @@
 // Obj list for globals) and evaluates constant expressions and global
 // initializers. Builtins are lowered here; see docs/components/parser.md.
 #include "andoc.h"
+#include "asm_stmt.h"
 #include "softfp128.h"
 #include <math.h>
 #include <float.h>
@@ -10,6 +11,7 @@
 extern const char *andoc_builtin_names[];
 Type *usual_arith_type(Type *a, Type *b);   // type.c
 Type *promoted_type(Type *ty);              // type.c
+Type *value_type(Node *n);                  // type.c
 Type *decay_type(Type *ty);                 // type.c
 
 //
@@ -301,10 +303,19 @@ static bool is_typedef_name(Token *tok) {
 
 static bool cx_limited_range;   // #pragma STDC CX_LIMITED_RANGE ON is in effect
 
+// Counts of the nodes made so far that call something or access memory in an
+// order that can be observed, and of those that store: operand_order() compares
+// them to learn what an operand contains without walking it.
+static unsigned long nodes_calling, nodes_storing;
+
 static Node *new_node(NodeKind kind, Token *tok) {
   Node *n = xcalloc(1, sizeof(Node));
   n->kind = kind;
   n->tok = tok;
+  if (kind == ND_FUNCALL || (kind >= ND_CAS && kind <= ND_VA_ARG) || kind == ND_ASM)
+    nodes_calling++;
+  else if (kind == ND_ASSIGN)
+    nodes_storing++;
   return n;
 }
 
@@ -564,6 +575,8 @@ static Node *stmt(Token **rest, Token *tok);
 static Token *skip_attr_specs(Token *tok);
 static Token *static_assert_message(Token *t, char **msg);
 static Node *builtin_expr(Token **rest, Token *tok);
+static bool is_stack_pointer(Obj *o);
+static Node *read_stack_pointer(Obj *o, Token *tok);
 static Node *lvar_init_expr(Obj *var, Token **rest, Token *tok);
 static Initializer *new_initializer(Type *ty, Token *tok);
 static void initializer(Token **rest, Token *tok, Initializer *init, bool elided);
@@ -3756,6 +3769,20 @@ static u128 quad_of_literal(Token *t, Type *ty) {
   return literal_round(t->loc, t->len, BIN128_PREC, BIN128_EMIN, BIN128_EMAX);
 }
 
+void literal_bytes(char *text, int len, int size, uint8_t out[16]) {
+  static const struct { int size, prec, emax; } formats[] = {{2, 11, 15}, {4, 24, 127}, {8, 53, 1023}, {10, 64, BIN128_EMAX}, {16, BIN128_PREC, BIN128_EMAX}};
+  int i = 0;
+  while (formats[i].size != size)
+    i++;
+  u128 m = literal_round(text, len, formats[i].prec, 1 - formats[i].emax, formats[i].emax);
+  if (size == 10) {   // the leading bit is stored
+    uint64_t be = m.hi << 1 | m.lo >> 63;
+    m = mk(be, (be ? 1ULL << 63 : 0) | m.lo << 1 >> 1);
+  }
+  for (int k = 0; k < size; k++)
+    out[k] = (uint8_t)((k < 8 ? m.lo : m.hi) >> (8 * (k % 8)));
+}
+
 // For code generators: the exact bits of a long double literal in the target's
 // format, where the host's long double may not hold them. Returns false (use node->fval) otherwise.
 bool ldouble_literal_bits(Node *node, uint64_t *lo, uint64_t *hi) {
@@ -4898,7 +4925,7 @@ static Node *incdec(Node *lhs, bool inc, bool is_post, Token *tok) {
   if (!is_post)
     return new_comma(pre, assign_to(lv, nv, tok), tok);
 
-  Obj *old = new_lvar("", lhs->ty, tok);
+  Obj *old = new_lvar("", value_type(lhs), tok);
   Node *save = assign_to(var_ref(old, tok), dup_node(lv), tok);
   Node *result = new_comma(save, new_comma(store, var_ref(old, tok), tok), tok);
   return new_comma(pre, result, tok);
@@ -4914,7 +4941,24 @@ static Node *expr(Token **rest, Token *tok) {
   return node;
 }
 
+// What an operand contains: see operand_order().
+typedef struct {
+  unsigned long calling, storing;
+} Effects;
+
+static Effects effects_now(void) {
+  return (Effects){nodes_calling, nodes_storing};
+}
+
+static Node *into_temp(Node **e, Token *tok) {
+  Obj *tmp = new_lvar("", unqualified(decay_type(value_type(*e))), tok);
+  Node *save = assign_to(var_ref(tmp, tok), *e, tok);
+  *e = var_ref(tmp, tok);
+  return save;
+}
+
 static Node *assign(Token **rest, Token *tok) {
+  Effects start = effects_now();
   Node *node = conditional(&tok, tok);
   if (equal(tok, "=")) {
     Token *op = tok;
@@ -4925,9 +4969,15 @@ static Node *assign(Token **rest, Token *tok) {
   for (int i = 0; ops[i]; i++) {
     if (equal(tok, ops[i])) {
       Token *op = tok;
+      Effects mid = effects_now();
       Node *rhs = assign(&tok, tok->next);
       *rest = tok;
-      return compound_assign(compound_op(op), node, rhs, op);
+      // GCC and Clang evaluate the right side first here.
+      bool lcalls = mid.calling != start.calling, rcalls = nodes_calling != mid.calling;
+      bool ordered = rcalls || (lcalls && nodes_storing != mid.storing);
+      add_type(rhs);
+      Node *first = ordered && cur_fn && is_numeric(rhs->ty) ? into_temp(&rhs, op) : NULL;
+      return new_comma(first, compound_assign(compound_op(op), node, rhs, op), op);
     }
   }
   *rest = tok;
@@ -4992,44 +5042,84 @@ static Node *logor_expr(Token **rest, Token *tok) {
   return node;
 }
 
+// The order in which the operands of a binary operator are evaluated is left
+// open by C, and the back ends differ. Programs rely on what GCC does, though:
+// `next() << 32 | next()` calls left to right, and `x + f()` reads x after the
+// call. So when the left operand calls something, or stores and the right one
+// calls, the left one goes into a temporary first; when only the right one
+// calls, that one does.
+//
+// start and mid are the counts before and after parsing lhs. Returns the node
+// that evaluates one operand, which becomes its value, or NULL if the order
+// does not matter.
+static Node *operand_order(Node **lhs, Node **rhs, Effects start, Effects mid, Token *tok) {
+  bool lcalls = mid.calling != start.calling, lstores = mid.storing != start.storing;
+  bool rcalls = nodes_calling != mid.calling;
+  Node **first = lcalls || (lstores && rcalls) ? lhs : rcalls ? rhs : NULL;
+  if (!first || !cur_fn || (first == lhs ? *rhs : *lhs)->kind == ND_NUM)
+    return NULL;
+  add_type(*first);
+  if (!is_numeric((*first)->ty) && decay_type((*first)->ty)->kind != TY_PTR)
+    return NULL;
+  return into_temp(first, tok);
+}
+
 static Node *bitor_expr(Token **rest, Token *tok) {
+  Effects start = effects_now();
   Node *node = bitxor_expr(&tok, tok);
   while (equal(tok, "|")) {
     Token *t = tok;
-    node = new_binary(ND_BITOR, node, bitxor_expr(&tok, tok->next), t);
+    Effects mid = effects_now();
+    Node *rhs = bitxor_expr(&tok, tok->next);
+    Node *first = operand_order(&node, &rhs, start, mid, t);
+    node = new_comma(first, new_binary(ND_BITOR, node, rhs, t), t);
   }
   *rest = tok;
   return node;
 }
 
 static Node *bitxor_expr(Token **rest, Token *tok) {
+  Effects start = effects_now();
   Node *node = bitand_expr(&tok, tok);
   while (equal(tok, "^")) {
     Token *t = tok;
-    node = new_binary(ND_BITXOR, node, bitand_expr(&tok, tok->next), t);
+    Effects mid = effects_now();
+    Node *rhs = bitand_expr(&tok, tok->next);
+    Node *first = operand_order(&node, &rhs, start, mid, t);
+    node = new_comma(first, new_binary(ND_BITXOR, node, rhs, t), t);
   }
   *rest = tok;
   return node;
 }
 
 static Node *bitand_expr(Token **rest, Token *tok) {
+  Effects start = effects_now();
   Node *node = equality(&tok, tok);
   while (equal(tok, "&")) {
     Token *t = tok;
-    node = new_binary(ND_BITAND, node, equality(&tok, tok->next), t);
+    Effects mid = effects_now();
+    Node *rhs = equality(&tok, tok->next);
+    Node *first = operand_order(&node, &rhs, start, mid, t);
+    node = new_comma(first, new_binary(ND_BITAND, node, rhs, t), t);
   }
   *rest = tok;
   return node;
 }
 
 static Node *equality(Token **rest, Token *tok) {
+  Effects start = effects_now();
   Node *node = relational(&tok, tok);
   for (;;) {
     Token *t = tok;
+    Effects mid = effects_now();
     if (equal(tok, "==")) {
-      node = new_binary(ND_EQ, node, relational(&tok, tok->next), t);
+      Node *rhs = relational(&tok, tok->next);
+      Node *first = operand_order(&node, &rhs, start, mid, t);
+      node = new_comma(first, new_binary(ND_EQ, node, rhs, t), t);
     } else if (equal(tok, "!=")) {
-      node = new_binary(ND_NE, node, relational(&tok, tok->next), t);
+      Node *rhs = relational(&tok, tok->next);
+      Node *first = operand_order(&node, &rhs, start, mid, t);
+      node = new_comma(first, new_binary(ND_NE, node, rhs, t), t);
     } else {
       *rest = tok;
       return node;
@@ -5038,19 +5128,27 @@ static Node *equality(Token **rest, Token *tok) {
 }
 
 static Node *relational(Token **rest, Token *tok) {
+  Effects start = effects_now();
   Node *node = shift_expr(&tok, tok);
   for (;;) {
     Token *t = tok;
+    Effects mid = effects_now();
     if (equal(tok, "<")) {
-      node = new_binary(ND_LT, node, shift_expr(&tok, tok->next), t);
+      Node *rhs = shift_expr(&tok, tok->next);
+      Node *first = operand_order(&node, &rhs, start, mid, t);
+      node = new_comma(first, new_binary(ND_LT, node, rhs, t), t);
     } else if (equal(tok, "<=")) {
-      node = new_binary(ND_LE, node, shift_expr(&tok, tok->next), t);
+      Node *rhs = shift_expr(&tok, tok->next);
+      Node *first = operand_order(&node, &rhs, start, mid, t);
+      node = new_comma(first, new_binary(ND_LE, node, rhs, t), t);
     } else if (equal(tok, ">")) {
       Node *rhs = shift_expr(&tok, tok->next);
-      node = new_binary(ND_LT, rhs, node, t);
+      Node *first = operand_order(&node, &rhs, start, mid, t);
+      node = new_comma(first, new_binary(ND_LT, rhs, node, t), t);
     } else if (equal(tok, ">=")) {
       Node *rhs = shift_expr(&tok, tok->next);
-      node = new_binary(ND_LE, rhs, node, t);
+      Node *first = operand_order(&node, &rhs, start, mid, t);
+      node = new_comma(first, new_binary(ND_LE, rhs, node, t), t);
     } else {
       *rest = tok;
       return node;
@@ -5059,13 +5157,19 @@ static Node *relational(Token **rest, Token *tok) {
 }
 
 static Node *shift_expr(Token **rest, Token *tok) {
+  Effects start = effects_now();
   Node *node = add_expr(&tok, tok);
   for (;;) {
     Token *t = tok;
+    Effects mid = effects_now();
     if (equal(tok, "<<")) {
-      node = new_binary(ND_SHL, node, add_expr(&tok, tok->next), t);
+      Node *rhs = add_expr(&tok, tok->next);
+      Node *first = operand_order(&node, &rhs, start, mid, t);
+      node = new_comma(first, new_binary(ND_SHL, node, rhs, t), t);
     } else if (equal(tok, ">>")) {
-      node = new_binary(ND_SHR, node, add_expr(&tok, tok->next), t);
+      Node *rhs = add_expr(&tok, tok->next);
+      Node *first = operand_order(&node, &rhs, start, mid, t);
+      node = new_comma(first, new_binary(ND_SHR, node, rhs, t), t);
     } else {
       *rest = tok;
       return node;
@@ -5074,13 +5178,19 @@ static Node *shift_expr(Token **rest, Token *tok) {
 }
 
 static Node *add_expr(Token **rest, Token *tok) {
+  Effects start = effects_now();
   Node *node = mul_expr(&tok, tok);
   for (;;) {
     Token *t = tok;
+    Effects mid = effects_now();
     if (equal(tok, "+")) {
-      node = new_binary(ND_ADD, node, mul_expr(&tok, tok->next), t);
+      Node *rhs = mul_expr(&tok, tok->next);
+      Node *first = operand_order(&node, &rhs, start, mid, t);
+      node = new_comma(first, new_binary(ND_ADD, node, rhs, t), t);
     } else if (equal(tok, "-")) {
-      node = new_binary(ND_SUB, node, mul_expr(&tok, tok->next), t);
+      Node *rhs = mul_expr(&tok, tok->next);
+      Node *first = operand_order(&node, &rhs, start, mid, t);
+      node = new_comma(first, new_binary(ND_SUB, node, rhs, t), t);
     } else {
       *rest = tok;
       return node;
@@ -5089,15 +5199,23 @@ static Node *add_expr(Token **rest, Token *tok) {
 }
 
 static Node *mul_expr(Token **rest, Token *tok) {
+  Effects start = effects_now();
   Node *node = cast_expr(&tok, tok);
   for (;;) {
     Token *t = tok;
+    Effects mid = effects_now();
     if (equal(tok, "*")) {
-      node = new_binary(ND_MUL, node, cast_expr(&tok, tok->next), t);
+      Node *rhs = cast_expr(&tok, tok->next);
+      Node *first = operand_order(&node, &rhs, start, mid, t);
+      node = new_comma(first, new_binary(ND_MUL, node, rhs, t), t);
     } else if (equal(tok, "/")) {
-      node = new_binary(ND_DIV, node, cast_expr(&tok, tok->next), t);
+      Node *rhs = cast_expr(&tok, tok->next);
+      Node *first = operand_order(&node, &rhs, start, mid, t);
+      node = new_comma(first, new_binary(ND_DIV, node, rhs, t), t);
     } else if (equal(tok, "%")) {
-      node = new_binary(ND_MOD, node, cast_expr(&tok, tok->next), t);
+      Node *rhs = cast_expr(&tok, tok->next);
+      Node *first = operand_order(&node, &rhs, start, mid, t);
+      node = new_comma(first, new_binary(ND_MOD, node, rhs, t), t);
     } else {
       *rest = tok;
       return node;
@@ -5138,7 +5256,10 @@ static Node *cast_expr(Token **rest, Token *tok) {
       return new_comma(pre, cast_to_type(rest, tok, ty, start), start);
     return cast_to_type(rest, tok, ty, start);
   }
-  return unary(rest, tok);
+  Node *n = unary(rest, tok);
+  if (n->ty && n->ty->is_volatile)
+    nodes_calling++;     // the order of volatile accesses is observable
+  return n;
 }
 
 // The operand and conversion of a cast to ty (the type name is already parsed).
@@ -5192,7 +5313,7 @@ static Node *unary(Token **rest, Token *tok) {
     add_type(e);
     if (!is_numeric(e->ty))
       error_tok(tok, "'%s' operand of unary +", type_str(e->ty));
-    return new_cast(e, promoted_type(e->ty));
+    return new_cast(e, promoted_type(value_type(e)));
   }
   if (equal(tok, "-"))
     return new_unary_node(ND_NEG, cast_expr(rest, tok->next), tok);
@@ -5388,8 +5509,8 @@ static Node *funcall(Token **rest, Token *tok, Node *fn) {
       param = param->next;
     } else if (arg->ty->kind == TY_FLOAT) {
       arg = new_cast(arg, ty_double);
-    } else if (is_integer(arg->ty) && !is_bitint(arg->ty) && arg->ty->size < 4) {
-      arg = new_cast(arg, ty_int);
+    } else if (is_integer(arg->ty) && !is_bitint(arg->ty)) {
+      arg = new_cast(arg, promoted_type(value_type(arg)));
     }
     cur = cur->next = arg;
   }
@@ -5636,6 +5757,8 @@ static Node *primary(Token **rest, Token *tok) {
     if (vs->var) {
       if (vs->var->deprecated)
         warn_deprecated(tok, vs->var->deprecated);
+      if (is_stack_pointer(vs->var))
+        return read_stack_pointer(vs->var, tok);
       add_ref(vs->var);
       return var_ref(vs->var, tok);
     }
@@ -6640,6 +6763,46 @@ static Node *vla_zero_init(Token **rest, Token *tok, Obj *o) {
   return call;
 }
 
+// register long x asm("r10");
+static void set_register(Obj *o, Attr *a, Token *name) {
+  int cls, reg;
+  if (!a->is_register)
+    error_tok(name, "a register name needs 'register' or 'static' in the declaration of '%s'", o->name);
+  if (!asm_register(a->asm_name, &cls, &reg) || cls == AC_NUM)
+    error_tok(name, "invalid register name '%s' for the register variable '%s'", a->asm_name, o->name);
+  o->asm_reg = a->asm_name;
+}
+
+static bool is_stack_pointer(Obj *o) {
+  int cls, reg;
+  return o->asm_reg && asm_register(o->asm_reg, &cls, &reg) && cls == AC_INT && reg == asm_sp();
+}
+
+// The value of a register variable that is the stack pointer, read by an asm
+// statement: ({ T v; asm("mov %%rsp,%0" : "=r"(v)); v; })
+static Node *read_stack_pointer(Obj *o, Token *tok) {
+  Type *ty = o->ty->size == 8 ? unqualified(o->ty) : ty_uintptr;
+  Obj *v = new_lvar("", ty, tok);
+  AsmStmt *s = xcalloc(1, sizeof(AsmStmt));
+  s->tok = tok;
+  s->text = target.arch == ARCH_ARM64 ? "mov %0, sp" : "mov %%rsp, %0";
+  s->is_volatile = true;
+  s->ops = xcalloc(1, sizeof(AsmOperand));
+  *s->ops = (AsmOperand){.constraint = "=r", .tok = tok, .ty = ty, .size = 8, .is_out = true, .input = -1, .var = v};
+  s->nops = s->nout = 1;
+  asm_constraints(s);
+  Node *n = new_node(ND_ASM, tok);
+  n->asm_stmt = s;
+  n->ty = ty_void;
+  n->asm_outputs = new_var_node(v, tok);
+  Node *e = new_node(ND_STMT_EXPR, tok);
+  e->body = new_node(ND_BLOCK, tok);
+  e->body->body = n;
+  n->next = expr_stmt(new_cast(var_ref(v, tok), unqualified(o->ty)), tok);
+  e->ty = unqualified(o->ty);
+  return e;
+}
+
 // Declaration inside a block (or a for-init): returns statements in order.
 static Node *declaration(Token **rest, Token *tok) {
   Attr attr;
@@ -6722,6 +6885,7 @@ static Node *declaration(Token **rest, Token *tok) {
       o->refs = refs;
       if (va.section)
         o->section = va.section;
+      o->asm_name = va.asm_name;
       add_global(o);
       push_new_var(scope, name, o);
       if (va.is_constexpr)
@@ -6738,6 +6902,8 @@ static Node *declaration(Token **rest, Token *tok) {
       if (va.align > (int)o->align)
         o->align = va.align;
       o->is_register = va.is_register;
+      if (va.asm_name)
+        set_register(o, &va, name);
       o->deprecated = va.deprecated;
       push_new_var(scope, name, o);
       if (va.is_constexpr)
@@ -6861,6 +7027,386 @@ static void check_discarded(Node *e) {
              *msg ? ": " : "", msg);
 }
 
+//
+// asm statements (asm_stmt.h)
+//
+
+// The value of a constant or of an address constant (symbol + offset).
+static bool asm_constant(Node *n, Obj **sym, int64_t *val) {
+  add_type(n);
+  *sym = NULL;
+  if (is_flonum(n->ty) || n->ty->size > 8)
+    return false;
+  if ((is_integer(n->ty) || n->ty->kind == TY_PTR) && is_const_node(n)) {
+    *val = eval(n);
+    return true;
+  }
+  int64_t v;
+  switch (n->kind) {
+  case ND_CAST:
+    return n->ty->size == 8 && asm_constant(n->lhs, sym, val);
+  case ND_ADD:
+  case ND_SUB:
+    if (asm_constant(n->lhs, sym, val) && is_const_node(n->rhs)) {
+      v = eval(n->rhs);
+      *val += n->kind == ND_ADD ? v : -v;
+      return true;
+    }
+    return false;
+  case ND_ADDR:
+  case ND_VAR:
+  case ND_MEMBER:
+  case ND_DEREF:
+    *val = 0;
+    if (n->kind == ND_ADDR)
+      n = n->lhs;
+    else if (n->ty->kind != TY_ARRAY && n->ty->kind != TY_FUNC)
+      return false;
+    for (; n->kind == ND_MEMBER; n = n->lhs)
+      *val += n->member->offset;
+    if (n->kind == ND_DEREF) {
+      v = *val;
+      if (!asm_constant(n->lhs, sym, val))
+        return false;
+      *val += v;
+      return true;
+    }
+    if (n->kind != ND_VAR || n->var->is_local || n->var->is_tls || n->var->is_dllimport)
+      return false;
+    *sym = n->var;
+    return true;
+  default:
+    return false;
+  }
+}
+
+static Node *asm_operands(Token **rest, Token *tok, AsmStmt *s, bool out) {
+  Node head = {0}, *cur = &head;
+  while (!equal(tok, ":") && !equal(tok, "::") && !equal(tok, ")")) {
+    if (cur != &head)
+      tok = skip(tok, ",");
+    s->ops = realloc(s->ops, sizeof(AsmOperand) * (s->nops + 1));
+    AsmOperand *op = &s->ops[s->nops++];
+    *op = (AsmOperand){.tok = tok, .is_out = out, .is_in = !out, .match = -1, .input = -1};
+    if (equal(tok, "[")) {
+      if (tok->next->kind != TK_IDENT && tok->next->kind != TK_KEYWORD)
+        error_tok(tok->next, "expected an operand name");
+      op->name = tok_name(tok->next);
+      tok = skip(tok->next->next, "]");
+    }
+    if (tok->kind != TK_STR)
+      error_tok(tok, "expected a string literal for the constraint of an 'asm' operand");
+    op->constraint = concat_strings(&tok, tok)->str;
+    tok = skip(tok, "(");
+    Node *e;
+    VarScope *vs = tok->kind == TK_IDENT && equal(tok->next, ")") ? find_var(tok) : NULL;
+    if (vs && vs->var && is_stack_pointer(vs->var)) {
+      e = new_var_node(vs->var, tok);      // the register itself, not a copy
+      tok = tok->next;
+    } else {
+      e = expr(&tok, tok);
+    }
+    tok = skip(tok, ")");
+    add_type(e);
+    if (e->ty->kind == TY_VOID)
+      error_tok(op->tok, "'asm' operand has the type 'void'");
+    cur = cur->next = expr_stmt(e, op->tok);
+  }
+  *rest = tok;
+  return head.next;
+}
+
+// The register of a register variable that is an operand, checked against
+// what the constraint allows.
+static void asm_register_var(AsmOperand *op, Node *e) {
+  int cls, reg;
+  if (op->kind != AO_REG || e->kind != ND_VAR || !e->var->asm_reg)
+    return;
+  asm_register(e->var->asm_reg, &cls, &reg);
+  if (cls != op->cls || (!(op->regs >> reg & 1) && reg != asm_sp()))
+    error_tok(op->tok, "the register of '%s' does not fit the constraint of the 'asm' operand", e->var->name);
+  op->regs = (uint32_t)1 << reg;
+}
+
+// Whether output e can go straight to the variable.
+static bool asm_plain_var(Node *e) {
+  return e->kind == ND_VAR && e->var->is_local && !e->ty->is_volatile && !e->ty->is_atomic &&
+         (is_integer(e->ty) || is_flonum(e->ty) || e->ty->kind == TY_PTR) && MAX(e->var->align, e->ty->align) <= 16;
+}
+
+// e (a structure or union of 1, 2, 4, 8 or 16 bytes) as an integer.
+static Node *asm_as_int(Node *e, Token *tok) {
+  Type *t = e->ty->size == 1 ? ty_uchar : e->ty->size == 2 ? ty_ushort : e->ty->size == 4 ? ty_uint
+            : e->ty->size == 8 ? ty_uintptr : ty_uint128;
+  return new_unary_node(ND_DEREF, new_cast(new_unary_node(ND_ADDR, e, tok), pointer_to(t)), tok);
+}
+
+// asm volatile goto ("template" : outputs : inputs : clobbers : labels);
+//
+// The result is a block. Outputs in registers go to local variables: to the
+// one of the program if it is one, else to a temporary that is assigned to the
+// lvalue afterwards. So bit-fields, volatile objects and the like need nothing
+// special in the back ends, and a lvalue is evaluated once.
+// Statements seen so far, for branch().
+static int num_labels, num_asms;
+
+static Node *asm_node(Token **rest, Token *tok) {
+  Token *start = tok;
+  AsmStmt *s = xcalloc(1, sizeof(AsmStmt));
+  s->tok = tok;
+  num_asms++;
+  Node *n = new_node(ND_ASM, tok);
+  n->asm_stmt = s;
+  n->ty = ty_void;
+  int nvol = 0, ninl = 0, ngoto = 0;
+  for (tok = tok->next;; tok = tok->next) {
+    if (equal(tok, "volatile") || equal(tok, "__volatile") || equal(tok, "__volatile__"))
+      nvol++;
+    else if (equal(tok, "inline") || equal(tok, "__inline") || equal(tok, "__inline__"))
+      ninl++;
+    else if (equal(tok, "goto"))
+      ngoto++;
+    else
+      break;
+    if (nvol > 1 || ninl > 1 || ngoto > 1)
+      error_tok(tok, "duplicate 'asm' qualifier '%.*s'", tok->len, tok->loc);
+  }
+  tok = skip(tok, "(");
+  if (tok->kind != TK_STR)
+    error_tok(tok, "expected a string literal in 'asm'");
+  s->text = concat_strings(&tok, tok)->str;
+  s->is_goto = ngoto;
+  s->is_volatile = nvol || ngoto;
+  if (equal(tok, ")") && !ngoto) {
+    s->basic = s->is_volatile = s->clobber_mem = true;
+    *rest = skip(skip(tok, ")"), ";");
+    return n;
+  }
+
+  // "::" may be one token.
+  int part = 0;
+  Node *ops[2] = {0};
+  while (!equal(tok, ")")) {
+    part += equal(tok, "::") ? 2 : 1;
+    if (!equal(tok, "::"))
+      tok = skip(tok, ":");
+    else
+      tok = tok->next;
+    if (part > (ngoto ? 4 : 3))
+      error_tok(tok, "expected ')'");
+    if (part <= 2) {
+      ops[part - 1] = asm_operands(&tok, tok, s, part == 1);
+      if (part == 1)
+        s->nout = s->nops;
+    } else if (part == 3) {
+      for (bool first = true; !equal(tok, ":") && !equal(tok, ")"); first = false) {
+        if (!first)
+          tok = skip(tok, ",");
+        if (tok->kind != TK_STR)
+          error_tok(tok, "expected a string literal in the clobber list");
+        Token *t = tok;
+        char *name = concat_strings(&tok, tok)->str;
+        int cls, reg;
+        if (!asm_register(name, &cls, &reg))
+          error_tok(t, "unknown register name '%s' in 'asm'", name);
+        s->clobber_mem |= !strcmp(name, "memory");
+        if (cls < AC_NUM && !(cls == AC_INT && reg == asm_sp()))
+          s->clobber[cls] |= (uint32_t)1 << reg;
+      }
+    } else {
+      Node head = {0}, *cur = &head;
+      while (!equal(tok, ")")) {
+        if (cur != &head)
+          tok = skip(tok, ",");
+        if (tok->kind != TK_IDENT)
+          error_tok(tok, "expected a label name");
+        Node *g = new_node(ND_GOTO, tok);
+        g->label = tok_name(tok);
+        g->vm_scope = cur_vm;
+        g->goto_next = pending_gotos;
+        pending_gotos = g;
+        cur = cur->next = g;
+        s->labels = realloc(s->labels, sizeof(char *) * (s->nlabels + 1));
+        s->labels[s->nlabels++] = g->label;
+        tok = tok->next;
+      }
+      n->asm_labels = head.next;
+    }
+  }
+  if (ngoto && part < 4)
+    error_tok(tok, "expected ':' and the labels of 'asm goto'");
+  *rest = skip(skip(tok, ")"), ";");
+  if (!s->nout)
+    s->is_volatile = true;
+
+  Node *exprs = ops[0];
+  if (!exprs)
+    exprs = ops[1];
+  else
+    append_node(&exprs, ops[1]);
+  Node *stmt = exprs;
+  for (int i = 0; i < s->nops; i++, stmt = stmt->next) {
+    AsmOperand *op = &s->ops[i];
+    Node *e = stmt->lhs;
+    if (op->is_out && !is_lvalue(e))
+      error_tok(op->tok, "lvalue required in 'asm' statement");
+    if (op->is_out && e->ty->is_const)
+      error_tok(op->tok, "a const-qualified object is used as 'asm' output");
+    op->ty = decay_type(e->ty);
+    if (!op->is_out)
+      op->has_imm = asm_constant(e, &op->imm_sym, &op->imm_val);
+    if (strchr(op->constraint, 'm') && !op->has_imm)   // memory can hold any type
+      op->ty = op->ty->kind == TY_PTR ? op->ty : e->ty;
+    if (is_incomplete(e->ty) && e->ty->kind != TY_FUNC && e->ty->kind != TY_ARRAY)
+      error_tok(op->tok, "'asm' operand has the incomplete type '%s'", type_str(e->ty));
+    op->size = op->ty->size;
+    if (op->name && op->name[0] == '%')
+      op->name++;
+  }
+  asm_constraints(s);
+  asm_check_template(s);
+
+  Node *pre = NULL, *post = NULL;
+  int ninputs = 0;
+  stmt = exprs;
+  for (int i = 0; i < s->nops; i++, stmt = stmt->next) {
+    AsmOperand *op = &s->ops[i];
+    Node *e = stmt->lhs, *in = NULL;
+    Token *t = op->tok;
+    if (op->kind == AO_MEM) {
+      if (op->match >= 0)
+        continue;                  // the output's object itself
+      if (e->kind == ND_MEMBER && e->member->is_bitfield)
+        error_tok(t, "a bit-field cannot be a memory operand of 'asm'");
+      if (!is_lvalue(e) && e->ty->kind != TY_FUNC)
+        error_tok(t, "memory input %d is not directly addressable", i);
+      in = new_unary_node(ND_ADDR, e, t);
+    } else if (op->is_out) {
+      Node *lv = e;
+      Type *ty = unqualified(e->ty);
+      asm_register_var(op, e);
+      if (e->kind == ND_VAR && e->var->asm_reg && op->kind == AO_REG && op->regs == (uint32_t)1 << asm_sp() &&
+          op->cls == AC_INT)
+        continue;                  // the stack pointer: the register itself
+      if (!asm_plain_var(e) || op->kind == AO_FLAG) {
+        Node *lpre = NULL;
+        lv = lvalue_once(e, &lpre, t);
+        if (lpre)
+          append_node(&pre, expr_stmt(lpre, t));
+        if (is_struct_or_union(ty)) {
+          lv = asm_as_int(lv, t);
+          add_type(lv);
+          ty = lv->ty;
+        }
+        if (op->kind == AO_FLAG) {
+          if (!is_integer(ty))
+            error_tok(t, "invalid type of a flag output");
+          op->size = 4;
+        }
+        Obj *tmp = new_lvar("", op->kind == AO_FLAG ? ty_int : ty, t);
+        if (op->is_in)
+          append_node(&pre, expr_stmt(assign_to(var_ref(tmp, t), lv, t), t));
+        append_node(&post, expr_stmt(assign_to(lv, var_ref(tmp, t), t), t));
+        e = var_ref(tmp, t);
+      }
+      op->var = e->var;
+      append_node(&n->asm_outputs, new_var_node(e->var, t));
+      if (op->is_in)
+        in = new_var_node(e->var, t);
+    } else {
+      asm_register_var(op, e);
+      if (op->kind == AO_REG && op->cls == AC_INT && op->regs == (uint32_t)1 << asm_sp())
+        continue;
+      if (is_struct_or_union(e->ty)) {
+        if (!is_lvalue(e)) {
+          Obj *tmp = new_lvar("", e->ty, t);
+          e = new_comma(assign_to(var_ref(tmp, t), e, t), var_ref(tmp, t), t);
+          e->is_literal = true;
+        }
+        e = asm_as_int(e, t);
+      } else if (e->ty->kind == TY_ARRAY || e->ty->kind == TY_VLA || e->ty->kind == TY_FUNC) {
+        e = new_cast(e, op->ty);
+      }
+      add_type(e);
+      // An integer that shares a wider output's place fills it.
+      if (op->match >= 0 && is_integer(e->ty) && is_integer(s->ops[op->match].ty) &&
+          e->ty->size < s->ops[op->match].size)
+        e = new_cast(e, unqualified(s->ops[op->match].ty));
+      if (op->match >= 0 && (is_flonum(e->ty) != is_flonum(s->ops[op->match].ty) ||
+                             (is_flonum(e->ty) && e->ty->size != s->ops[op->match].size)))
+        error_tok(t, "'asm' operand has a type that does not match operand %d", op->match);
+      op->ty = e->ty;
+      op->size = e->ty->size;
+      in = e;
+    }
+    if (in) {
+      add_type(in);
+      op->input = ninputs++;
+      append_node(&n->asm_inputs, in);
+    }
+  }
+  asm_check_fixed(s);
+  cur_fn->asm_clobber[0] |= s->clobber[AC_INT];
+  cur_fn->asm_clobber[1] |= s->clobber[AC_FP];
+  if (!pre && !post)
+    return n;
+
+  Node *block = new_node(ND_BLOCK, start);
+  block->body = pre;
+  append_node(&block->body, n);
+  if (!post)
+    return block;
+  if (n->asm_labels) {
+    // Each way out of the statement assigns the results.
+    Node *done = new_node(ND_LABEL, start);
+    done->unique_label = new_label();
+    done->lhs = new_node(ND_BLOCK, start);
+    Node *list = post;
+    Node *skip_it = new_node(ND_GOTO, start);
+    skip_it->unique_label = done->unique_label;
+    append_node(&list, skip_it);
+    for (Node *g = n->asm_labels; g; g = g->next) {
+      Node *l = new_node(ND_LABEL, start);
+      l->unique_label = new_label();
+      l->lhs = new_node(ND_BLOCK, start);
+      append_node(&list, l);
+      for (Node *p = post; p != skip_it; p = p->next)
+        append_node(&list, expr_stmt(dup_node(p->lhs), start));
+      Node *to = new_node(ND_GOTO, start);
+      *to = *g;
+      to->next = NULL;
+      to->goto_next = pending_gotos;
+      pending_gotos = to;
+      append_node(&list, to);
+      Node *own = new_node(ND_GOTO, start);
+      own->unique_label = l->unique_label;
+      l->goto_next = own;
+    }
+    append_node(&list, done);
+    // The statement jumps to the new labels.
+    Node *own_head = NULL;
+    for (Node *l = list; l; l = l->next)
+      if (l->kind == ND_LABEL && l->goto_next)
+        append_node(&own_head, l->goto_next);
+    n->asm_labels = own_head;
+    post = list;
+  }
+  append_node(&block->body, post);
+  return block;
+}
+
+// The statement after if (cond) or its else. An asm statement in a branch that
+// is never taken may have operands that fit no constraint, so it does not reach
+// the back ends at any level; a label could be jumped to and keeps the branch.
+static Node *branch(Token **rest, Token *tok, Node *cond, bool taken_if_zero) {
+  int labels = num_labels, asms = num_asms;
+  Node *n = stmt(rest, tok);
+  if (num_asms != asms && num_labels == labels && is_integer(cond->ty) && cond->ty->size <= 8 &&
+      is_constant(cond) && !eval_int(cond) != taken_if_zero)
+    return new_node(ND_BLOCK, tok);
+  return n;
+}
+
 static Node *stmt(Token **rest, Token *tok) {
   bool in_block = stmt_in_block;
   stmt_in_block = false;
@@ -6898,11 +7444,11 @@ static Node *stmt(Token **rest, Token *tok) {
     tok = skip(tok->next, "(");
     n->cond = condition(&tok, tok);
     tok = skip(tok, ")");
-    n->then = stmt(&tok, tok);
+    n->then = branch(&tok, tok, n->cond, false);
     if (equal(tok, "else")) {
       Token *ft = pending_fallthrough;
       pending_fallthrough = NULL;
-      n->els = stmt(&tok, tok->next);
+      n->els = branch(&tok, tok->next, n->cond, true);
       if (!pending_fallthrough)
         pending_fallthrough = ft;
     }
@@ -7003,7 +7549,7 @@ static Node *stmt(Token **rest, Token *tok) {
     add_type(n->cond);
     if (!is_integer(n->cond->ty))
       error_tok(n->tok, "switch quantity is not an integer");
-    n->cond = new_cast(n->cond, promoted_type(n->cond->ty));
+    n->cond = new_cast(n->cond, promoted_type(value_type(n->cond)));
     n->brk_label = new_label();
     char *sb = cur_brk_label;
     Node *sbn = cur_brk_node, *ssw = cur_switch;
@@ -7025,6 +7571,7 @@ static Node *stmt(Token **rest, Token *tok) {
     if (!cur_switch)
       error_tok(tok, "stray case");
     Node *c = new_node(ND_CASE, tok);
+    num_labels++;
     Token *t = tok->next;
     Node *lo_node = const_expr_node(&t, t), *hi_node = lo_node;
     if (equal(t, "..."))
@@ -7056,6 +7603,7 @@ static Node *stmt(Token **rest, Token *tok) {
     if (cur_switch->default_case)
       error_tok(tok, "multiple default labels in one switch");
     Node *c = new_node(ND_CASE, tok);
+    num_labels++;
     c->unique_label = new_label();
     cur_switch->default_case = c;
     if (cur_vm != cur_switch->vm_scope)
@@ -7111,6 +7659,7 @@ static Node *stmt(Token **rest, Token *tok) {
 
   if (tok->kind == TK_IDENT && equal(tok->next, ":")) {
     Node *n = new_node(ND_LABEL, tok);
+    num_labels++;
     n->label = tok_name(tok);
     // Symbol name for this label; also the name used by &&label relocations
     // in static initializers, so backends define it as a local symbol here.
@@ -7170,75 +7719,8 @@ static Node *stmt(Token **rest, Token *tok) {
     return new_node(ND_BLOCK, tok);
   }
 
-  if (equal(tok, "asm") || equal(tok, "__asm") || equal(tok, "__asm__")) {
-    Node *n = new_node(ND_ASM, tok);
-    tok = tok->next;
-    for (;;) {
-      if (equal(tok, "volatile") || equal(tok, "__volatile") || equal(tok, "__volatile__")) {
-        n->asm_volatile = true;
-      } else if (!equal(tok, "inline") && !equal(tok, "__inline") && !equal(tok, "__inline__") &&
-                 !equal(tok, "goto")) {
-        break;
-      }
-      tok = tok->next;
-    }
-    tok = skip(tok, "(");
-    Token *tmpl = concat_strings(&tok, tok);
-    n->asm_str = tmpl->str;
-
-    if (equal(tok, ":")) {
-      tok = tok->next;
-      while (!equal(tok, ":") && !equal(tok, ")")) {
-        if (equal(tok, ","))
-          tok = tok->next;
-        if (equal(tok, "[")) {
-          tok = tok->next->next;   // [name]: names are ignored
-          tok = skip(tok, "]");
-        }
-        Token *c = concat_strings(&tok, tok);
-        strarray_push(&n->asm_output_constraints, c->str);
-        tok = skip(tok, "(");
-        Node *e = assign(&tok, tok);
-        tok = skip(tok, ")");
-        Node *addr = new_unary_node(ND_ADDR, e, tok);
-        append_node(&n->asm_outputs, addr);
-      }
-    }
-    if (equal(tok, ":")) {
-      tok = tok->next;
-      while (!equal(tok, ":") && !equal(tok, ")")) {
-        if (equal(tok, ","))
-          tok = tok->next;
-        if (equal(tok, "[")) {
-          tok = tok->next->next;
-          tok = skip(tok, "]");
-        }
-        Token *c = concat_strings(&tok, tok);
-        strarray_push(&n->asm_input_constraints, c->str);
-        tok = skip(tok, "(");
-        Node *e = assign(&tok, tok);
-        tok = skip(tok, ")");
-        add_type(e);
-        append_node(&n->asm_inputs, e);
-      }
-    }
-    if (equal(tok, ":")) {
-      tok = tok->next;
-      while (!equal(tok, ":") && !equal(tok, ")")) {
-        if (equal(tok, ","))
-          tok = tok->next;
-        Token *c = concat_strings(&tok, tok);
-        strarray_push(&n->asm_clobbers, c->str);
-      }
-    }
-    if (equal(tok, ":")) {   // asm goto labels: accepted, not used
-      while (!equal(tok, ")"))
-        tok = tok->next;
-    }
-    tok = skip(tok, ")");
-    *rest = skip(tok, ";");
-    return n;
-  }
+  if (equal(tok, "asm") || equal(tok, "__asm") || equal(tok, "__asm__"))
+    return asm_node(rest, tok);
 
   Node *e = expr(&tok, tok);
   *rest = skip(tok, ";");
@@ -7493,8 +7975,8 @@ static void global_declaration(Token **rest, Token *tok) {
     *rest = tok->next;
     return;
   }
-  if (attr.is_register || (attr.is_auto && base))
-    error_tok(start, "'%s' at file scope", attr.is_register ? "register" : "auto");
+  if (attr.is_auto && base)
+    error_tok(start, "'auto' at file scope");
 
   for (bool first = true;; first = false) {
     Attr va = attr;
@@ -7509,6 +7991,21 @@ static void global_declaration(Token **rest, Token *tok) {
       ty = infer_type(tok, &va, name, true, &refs);
     }
     check_declaration(&va, ty, name);
+    if (attr.is_register) {
+      // Only the stack pointer: register unsigned long sp asm("rsp");
+      if (!va.asm_name)
+        error_tok(start, "'register' at file scope");
+      Obj *o = new_obj(tok_name(name), ty, name);
+      o->is_local = true;
+      set_register(o, &va, name);
+      if (!is_stack_pointer(o))
+        error_tok(name, "a global register variable can only be the stack pointer");
+      push_new_var(scope, name, o);
+      if (!equal(tok, ","))
+        break;
+      tok = tok->next;
+      continue;
+    }
     ty = check_constexpr_decl(&va, ty, name, equal(tok, "="));
     if (is_vm_type(ty))
       error_tok(name, "variably modified type at file scope");
@@ -7689,6 +8186,25 @@ static void lower_emutls(void) {
   }
 }
 
+TopAsm *top_asms;
+
+static Token *top_level_asm(Token *tok) {
+  static TopAsm **end = &top_asms;
+  tok = tok->next;
+  while (equal(tok, "volatile") || equal(tok, "__volatile__") || equal(tok, "__volatile") ||
+         equal(tok, "inline") || equal(tok, "__inline__") || equal(tok, "__inline"))
+    tok = tok->next;
+  tok = skip(tok, "(");
+  if (tok->kind != TK_STR || tok->ty->base->size != 1)
+    error_tok(tok, "expected a string literal");
+  *end = xcalloc(1, sizeof(TopAsm));
+  (*end)->tok = concat_strings(&tok, tok);
+  end = &(*end)->next;
+  if (equal(tok, ":"))
+    error_tok(tok, "a top-level asm cannot have operands");
+  return skip(skip(tok, ")"), ";");
+}
+
 Obj *parse(Token *tok) {
   globals_head = NULL;
   globals_tail = NULL;
@@ -7719,8 +8235,10 @@ Obj *parse(Token *tok) {
       tok = pragma_fenv(tok);
       continue;
     }
-    if (equal(tok, "asm") || equal(tok, "__asm") || equal(tok, "__asm__"))
-      error_tok(tok, "top-level asm is not supported");
+    if (equal(tok, "asm") || equal(tok, "__asm") || equal(tok, "__asm__")) {
+      tok = top_level_asm(tok);
+      continue;
+    }
     if (equal(tok, ";")) {
       tok = tok->next;
       continue;

@@ -42,3 +42,8 @@ bool ldouble_literal_bits(Node *node, uint64_t *lo, uint64_t *hi) {
   (void)node; (void)lo; (void)hi;
   return false;
 }
+
+bool is_flonum(Type *ty) {
+  (void)ty;
+  return false;
+}

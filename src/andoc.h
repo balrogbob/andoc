@@ -215,6 +215,9 @@ uint32_t float_const_bits(long double v);
 uint64_t double_const_bits(long double v);
 long double snan_value(void);
 bool is_snan_value(long double v);
+// The value of a floating constant's text in an IEEE format of 2, 4, 8 or 16
+// bytes, or in the x87 one of 10 (parse.c).
+void literal_bytes(char *text, int len, int size, uint8_t out[16]);
 bool ldouble_literal_bits(Node *node, uint64_t *lo, uint64_t *hi); // parse.c: exact literal on binary128 targets
 
 //
@@ -296,6 +299,7 @@ extern StringArray embed_paths;          // --embed-dir, for #embed after the in
 void split_embed(Token *t, int64_t n);   // t := its first n bytes; ',' and the rest follow
 void embed_first(Token *t);              // t := the number of its first byte; the rest follows
 
+extern bool opt_pp_asm;                  // assembler-with-cpp: looser rules for tokens and '#' lines
 extern bool opt_preprocess_only;         // -E: preprocess() leaves pp-numbers and names alone
 
 void init_macros(void);                  // predefined macros for `target`
@@ -306,6 +310,7 @@ Token *preprocess(Token *tok);           // runs the preprocessor, then convert_
 void print_tokens(FILE *out, Token *tok);
 // print_tokens with line markers optional (-E -P passes false).
 void print_tokens_ex(FILE *out, Token *tok, bool linemarkers);
+void tokens_text(ByteBuf *out, Token *tok, bool linemarkers);
 // Write the macros in effect as "#define" lines, sorted by name (-dM).
 void dump_macros(FILE *out);
 
@@ -347,6 +352,8 @@ struct Obj {
   bool is_placeholder; // declared by the compiler (a builtin, an implicit declaration):
                        // the first real declaration replaces the type
   bool is_register;    // declared with `register`: has no address
+  char *asm_reg;       // register long x asm("r10"): the register, for asm operands
+  uint32_t asm_clobber[2];   // function: integer and vector registers in the clobber lists of its asm statements
   bool is_literal;     // the object of a compound literal
   bool is_auto_literal;// a compound literal with automatic storage duration, kept static
                        // because it is a static object's initializer: no address constant
@@ -437,7 +444,7 @@ typedef enum {
   ND_NUM,       // Integer or floating constant
   ND_CAST,      // Type cast
   ND_MEMZERO,   // Zero-clear a stack variable
-  ND_ASM,       // Inline assembly (see Node.asm_*)
+  ND_ASM,       // Inline assembly (see Node.asm_stmt)
   ND_CAS,       // __atomic_compare_exchange / __sync_bool_compare_and_swap
   ND_EXCH,      // __atomic_exchange
   ND_ATOMIC_RMW,// __atomic_fetch_op / __atomic_op_fetch / __sync_* (see Node.atomic_op)
@@ -541,16 +548,13 @@ struct Node {
   int64_t begin;
   int64_t end;  // case ranges (GNU "case 1 ... 5"); begin == end for plain cases
 
-  // "asm" statement. Only operand-free asm and the forms below are supported:
-  // asm_str is the template; outputs/inputs are kept for backends that grow
-  // operand support. Empty templates (memory barriers) must compile to nothing.
-  char *asm_str;
-  Node *asm_outputs;   // list of ND_ADDR-of-lvalue nodes (via next)
-  Node *asm_inputs;    // list of value nodes (via next)
-  StringArray asm_output_constraints;
-  StringArray asm_input_constraints;
-  StringArray asm_clobbers;
-  bool asm_volatile;
+  // "asm" statement (asm_stmt.h). A register operand is a value in asm_inputs
+  // and a local variable in asm_outputs; a memory operand is an address in
+  // asm_inputs. asm_labels are the ND_GOTO of asm goto.
+  struct AsmStmt *asm_stmt;
+  Node *asm_outputs;   // ND_VAR nodes (via next)
+  Node *asm_inputs;    // (via next)
+  Node *asm_labels;    // (via next)
   bool vla_storage;    // ND_ALLOCA of a VLA declaration, freed with its block
 
   // Atomic operation
@@ -580,6 +584,12 @@ struct Node {
 
 Node *new_cast(Node *expr, Type *ty);
 int64_t const_expr(Token **rest, Token *tok);
+typedef struct TopAsm {   // a top-level asm declaration
+  struct TopAsm *next;
+  Token *tok;             // its text
+} TopAsm;
+extern TopAsm *top_asms;
+
 Obj *parse(Token *tok);   // returns the list of globals and functions
 // Look up a global by C name after parse() (used by codegen for refs).
 Obj *find_global(char *name);
@@ -931,6 +941,8 @@ struct ObjSection {
   int nrelocs, cap_relocs;
   int index;         // assigned by elf_write / linker
   void *link_data;   // linker scratch
+  void *asm_data;    // the assembler's view of it
+  int64_t asm_unique; // sections of one name that an assembly file keeps apart
   char *comdat_sig;  // COMDAT group signature (sections of one group share it), or NULL
   uint32_t sh_type;  // original ELF sh_type when read from a file (0 = derive from kind)
 };
@@ -960,6 +972,7 @@ typedef struct {
   ObjSection **secs; int nsecs, cap_secs;
   ObjSymbol **syms;  int nsyms, cap_syms;
   HashMap symtab;    // name -> ObjSymbol* for non-local symbols
+  struct Asm *as;    // see asm_of() in asm.h
 } ObjFile;
 
 ObjFile *obj_new(int machine, char *name);

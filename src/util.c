@@ -257,6 +257,8 @@ void buf_u64(ByteBuf *b, uint64_t v) {
 }
 
 void buf_zero(ByteBuf *b, size_t n) {
+  if (!n)
+    return;
   buf_reserve(b, n);
   memset(b->data + b->len, 0, n);
   b->len += n;
