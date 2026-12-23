@@ -172,6 +172,7 @@ enum { DG_OFF, DG_WARN, DG_ERROR };
 #define DG_C99 (opt_c_version >= 199901 ? DG_ERROR : DG_WARN)
 void diag_tok(Token *tok, int level, char *opt, char *fmt, ...) __attribute__((format(ANDOC_PRINTF, 4, 5)));
 void diag_option(char *arg);                 // a -W..., -pedantic or -fpermissive argument
+bool diag_known(char *a);                  // whether it names a warning that andoc has
 void diag_pragma(Token *at, char *action, char *opt); // "push", "pop", "ignored", "warning", "error"
 extern StringArray system_header_dirs;       // files below these are system headers
 
@@ -1045,6 +1046,10 @@ typedef struct {
 
 // Read a System V / GNU "ar" archive. Returns the number of members.
 int ar_read(uint8_t *data, size_t len, ArchiveMember **members);
+// Thin archives as well: their members have no data, only the name of a file,
+// which is relative to the folder of the archive.
+int ar_read_any(uint8_t *data, size_t len, ArchiveMember **members);
+bool ar_is_thin(uint8_t *data, size_t len);
 // Write an archive with a GNU symbol index for the ELF members.
 void ar_write(char *path, ArchiveMember *members, int n);
 

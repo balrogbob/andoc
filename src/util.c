@@ -518,6 +518,28 @@ static void set_diag(char *opt, int state) {
   hashmap_put(&diag_state, opt, (void *)(intptr_t)(state + 1));
 }
 
+// Whether andoc has the warning that -Wname, -Wno-name or -Werror=name is about.
+bool diag_known(char *a) {
+  static char *names[] = {
+    "all", "extra", "error", "pedantic", "fatal-errors", "attributes", "compare-distinct-pointer-types",
+    "deprecated-declarations", "discarded-qualifiers", "excess-initializers", "implicit-function-declaration",
+    "incompatible-pointer-types", "int-conversion", "invalid-noreturn", "missing-declarations",
+    "pointer-integer-compare", "pointer-sign", "return-mismatch", "unused-result",
+    // about options, for the driver
+    "unknown-warning-option", "unused-command-line-argument", "ignored-optimization-argument", "invalid-pch"};
+  a += 2;
+  if (startswith(a, "l,") || startswith(a, "p,") || startswith(a, "a,"))
+    return true;
+  if (startswith(a, "no-"))
+    a += 3;
+  if (startswith(a, "error="))
+    a += 6;
+  for (size_t i = 0; i < sizeof(names) / sizeof(*names); i++)
+    if (!strcmp(a, names[i]))
+      return true;
+  return false;
+}
+
 void diag_option(char *a) {
   if (!strcmp(a, "-fpermissive")) {
     diag_permissive = true;

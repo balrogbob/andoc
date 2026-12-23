@@ -93,6 +93,23 @@ expect "-v lists -I directories before the system ones" sh -c \
 
 # --- Error paths ------------------------------------------------------------
 
+# --- What meson looks at to recognize a compiler -----------------------------
+
+expect "--version names Clang and its version first" sh -c \
+  "'$ANDOC' --version | head -1 | grep -Eq '^[^0-9]*clang version 12\.0\.0 '"
+expect "the linker says that it is like GNU's" sh -c "'$ANDOC' -Wl,--version | grep -q GNU"
+probe="-Werror=unknown-warning-option -Werror=unused-command-line-argument"
+for o in -fno-strict-aliasing -fwrapv -fvisibility=hidden -Wall -Werror=int-conversion -msse2 -std=c17; do
+  expect "$o exists" "$ANDOC" $probe $o -c dep.c -o probe.o
+done
+for o in -fnonsense -Wnonsense -mavx512f -mavx2 -fopenmp -fexceptions; do
+  expect_fail "$o does not" "unknown option '$o'" "$ANDOC" $probe $o -c dep.c -o probe.o
+  expect "$o is ignored in a build" "$ANDOC" $o -c dep.c -o probe.o
+done
+echo 'int main(void) { return 0; }' > probe.c
+expect_fail "an unknown linker option, asked for" "unrecognized linker option" \
+  "$ANDOC" -Wl,--fatal-warnings -Wl,--nonsense probe.c -o probe
+
 expect_fail "-S is refused" "-S is not supported" "$ANDOC" -S dep.c
 expect_fail "-m32 is refused" "-m32 is not supported" "$ANDOC" -m32 -c dep.c
 expect_fail "no input files" "no input files" "$ANDOC"
@@ -394,12 +411,33 @@ printf 'AAAA' > a.o
 printf 'BBBBBBB' > b.o
 expect "ar rcs creates an archive" bin/ar rcs libx.a a.o b.o
 expect "ar t lists both members" sh -c "bin/ar t libx.a | grep -qx a.o && bin/ar t libx.a | grep -qx b.o"
+expect "ar has a version" sh -c "bin/ar --version | grep -q AndoC"
+expect "ar takes T" bin/ar csrDT liby.a a.o b.o
+expect "and writes the same archive" cmp libx.a liby.a
 mkdir extracted
 expect "ar x extracts members" sh -c "cd extracted && ../bin/ar x ../libx.a"
 expect "extracted members match the originals" sh -c \
   "cmp a.o extracted/a.o && cmp b.o extracted/b.o"
 expect "ar d deletes a member" sh -c "bin/ar d libx.a b.o && ! bin/ar t libx.a | grep -qx b.o"
 expect "ranlib indexes an archive" bin/ranlib libx.a
+# A thin archive (ar rcsT), written here by hand: two members, no data.
+mkdir -p thin/sub
+echo 'int one(void) { return 1; }' > thin/one.c
+echo 'int two(void) { return 2; }' > thin/two.c
+"$ANDOC" -c thin/one.c -o thin/one.o && "$ANDOC" -c thin/two.c -o thin/sub/a_long_member_name.o
+{
+  printf '!<thin>\n'
+  printf '%-16s%-12s%-6s%-6s%-8s%-10s`\n' // '' '' '' '' 33
+  printf 'one.o/\nsub/a_long_member_name.o/\n\n'
+  printf '%-16s%-12s%-6s%-6s%-8s%-10s`\n' /0 0 0 0 644 $(wc -c < thin/one.o)
+  printf '%-16s%-12s%-6s%-6s%-8s%-10s`\n' /7 0 0 0 644 $(wc -c < thin/sub/a_long_member_name.o)
+} > thin/lib.a
+echo 'int one(void), two(void); int main(void) { return one() + two() - 3; }' > thinmain.c
+expect "a thin archive links" sh -c "'$ANDOC' thinmain.c thin/lib.a -o thinmain"
+expect "that program works" run ./thinmain
+rm thin/sub/a_long_member_name.o
+expect_fail "a missing member of it is named" "a_long_member_name.o" "$ANDOC" thinmain.c thin/lib.a -o thinmain
+
 expect_fail "ranlib rejects a missing archive" "No such file" bin/ranlib missing.a
 
 if [ "$fail" -eq 0 ]; then

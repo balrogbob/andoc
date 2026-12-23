@@ -410,7 +410,7 @@ static LFile *load_shared_file(char *name, SharedLib *so, int machine) {
 static void add_archive(char *path, uint8_t *data, size_t len) {
   Archive *a = zalloc(sizeof(Archive));
   a->path = path;
-  a->n = ar_read(data, len, &a->mem);
+  a->n = ar_read_any(data, len, &a->mem);
   if (a->n < 0)
     error("%s: invalid archive", path);
   a->parsed = zalloc(sizeof(ObjFile *) * (a->n ? a->n : 1));
@@ -421,6 +421,14 @@ static void add_archive(char *path, uint8_t *data, size_t len) {
 static ObjFile *archive_member(Archive *a, int i) {
   if (!a->parsed[i]) {
     char *name = format("%s(%s)", a->path, a->mem[i].name);
+    if (!a->mem[i].data) {   // of a thin archive
+      char *file = a->mem[i].name, *slash = strrchr(a->path, '/');
+      if (file[0] != '/' && slash)
+        file = format("%.*s%s", (int)(slash + 1 - a->path), a->path, file);
+      a->mem[i].data = (uint8_t *)read_file_contents(file, &a->mem[i].len);
+      if (!a->mem[i].data)
+        error("%s: cannot open '%s'", name, file);
+    }
     a->parsed[i] = elf_read_object(name, a->mem[i].data, a->mem[i].len);
     if (!a->parsed[i])
       error("%s: not an ELF object", name);
@@ -521,7 +529,7 @@ static void add_file(char *path, int depth, bool as_needed) {
     }
     return;
   }
-  if (len >= 8 && !memcmp(d, "!<arch>\n", 8)) {
+  if ((len >= 8 && !memcmp(d, "!<arch>\n", 8)) || ar_is_thin(d, len)) {
     add_archive(path, d, len);
     return;
   }

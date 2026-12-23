@@ -498,12 +498,22 @@ static char *trim_name(const uint8_t *p, int n) {
 }
 
 int ar_read(uint8_t *data, size_t len, ArchiveMember **members) {
-  *members = NULL;
-  if (len >= 8 && !memcmp(data, "!<thin>\n", 8)) {
+  if (ar_is_thin(data, len)) {
+    *members = NULL;
     fprintf(stderr, "andoc: error: thin archives are not supported\n");
     return -1;
   }
-  if (len < 8 || memcmp(data, "!<arch>\n", 8)) {
+  return ar_read_any(data, len, members);
+}
+
+bool ar_is_thin(uint8_t *data, size_t len) {
+  return len >= 8 && !memcmp(data, "!<thin>\n", 8);
+}
+
+int ar_read_any(uint8_t *data, size_t len, ArchiveMember **members) {
+  *members = NULL;
+  bool thin = ar_is_thin(data, len);
+  if (!thin && (len < 8 || memcmp(data, "!<arch>\n", 8))) {
     fprintf(stderr, "andoc: error: not an ar archive\n");
     return -1;
   }
@@ -524,13 +534,19 @@ int ar_read(uint8_t *data, size_t len, ArchiveMember **members) {
       return -1;
     }
     int64_t size = parse_dec(h + 48, 10);
-    if (size < 0 || (uint64_t)size > len - (pos + 60)) {
+    // In a thin archive only the index and the long names are in the file.
+    bool outside = thin && !(h[0] == '/' && (h[1] == ' ' || h[1] == '/' || h[1] == 'S'));
+    if (size < 0 || (!outside && (uint64_t)size > len - (pos + 60))) {
       fprintf(stderr, "andoc: error: bad archive member size at offset %zu\n", pos);
       return -1;
     }
     uint8_t *mdata = data + pos + 60;
     size_t mlen = (size_t)size;
     size_t next = pos + 60 + mlen + (mlen & 1);
+    if (outside) {
+      mdata = NULL;
+      next = pos + 60;
+    }
 
     char *name = NULL;
     bool skip = false;
@@ -555,7 +571,7 @@ int ar_read(uint8_t *data, size_t len, ArchiveMember **members) {
       if (e > (size_t)off && longnames[e - 1] == '/')
         e--;
       name = xstrndup((const char *)longnames + off, e - (size_t)off);
-    } else if (!strncmp(raw, "#1/", 3) && parse_dec((const uint8_t *)raw + 3, (int)strlen(raw + 3)) >= 0) {
+    } else if (!outside && !strncmp(raw, "#1/", 3) && parse_dec((const uint8_t *)raw + 3, (int)strlen(raw + 3)) >= 0) {
       // BSD long name: the name is the first N bytes of the member data.
       int64_t nlen = parse_dec((const uint8_t *)raw + 3, (int)strlen(raw + 3));
       if ((size_t)nlen > mlen) {

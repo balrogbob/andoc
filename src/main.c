@@ -74,6 +74,9 @@ static char *opt_dep_file;
 static char *opt_std;       // -std= (or c90 for -ansi)
 static int opt_lang = -1;   // -x language (Lang) for following inputs, -1 = by extension
 
+// The version of Clang whose options andoc is closest to, for build systems.
+#define CLANG_COMPAT_VERSION "12.0.0"
+
 static bool show_help, show_version, dump_version, dump_machine;
 static bool print_search_dirs, print_libgcc;
 static char *print_file_name, *print_prog_name;
@@ -435,6 +438,9 @@ static void ld_subsystem(LinkOptions *lo, char *v) {
 // -Xlinker) warns once and ignores options andoc does not know; the ld
 // personality rejects them.
 static void ld_parse(LinkOptions *lo, StringArray *args, bool lenient) {
+  for (int i = 0; i < args->len; i++)
+    if (!strcmp(args->data[i], "--fatal-warnings"))
+      lenient = false;   // meson asks with it whether an option exists
   for (int i = 0; i < args->len; i++) {
     char *a = args->data[i];
 
@@ -589,7 +595,8 @@ static void ld_parse(LinkOptions *lo, StringArray *args, bool lenient) {
           !strchr(a, '='))
         ld_value(args, &i);
     } else if (!strcmp(a, "-v") || !strcmp(a, "--version")) {
-      printf("andoc ld (AndoC) %s\n", ANDOC_VERSION);
+      // "GNU" is what meson, libtool and others look for, as in LLD's line.
+      printf("andoc ld (AndoC) %s (compatible with GNU linkers)\n", ANDOC_VERSION);
       exit(0);
     }
     // Accepted GNU ld options with no effect here. The ones that take a
@@ -1304,7 +1311,50 @@ static void wa_parse(char *s) {
   }
 }
 
+// Unknown -f, -m and -W options are ignored, so that the flags of a project
+// for another compiler do not stop its build. Not so for a build system that
+// asks whether an option exists: meson passes -Werror=unknown-warning-option
+// for that, and would take a yes for -mavx512f as "write AVX-512 code".
+// The options in these lists have the effect that they ask for, if only
+// because andoc never does otherwise.
+static bool in_list(char *s, char **list, bool prefix) {
+  for (; *list; list++)
+    if (prefix ? startswith(s, *list) : !strcmp(s, *list))
+      return true;
+  return false;
+}
+
+static bool known_option(char *a) {
+  static char *f_options[] = {
+    "common", "visibility=", "delete-null-pointer-checks", "fast-math", "associative-math", "cx-limited-range",
+    "cx-fortran-rules", "syntax-only", "PIC", "pic", "PIE", "pie", "strict-aliasing", "wrapv", "strict-overflow",
+    "omit-frame-pointer", "math-errno", "trapping-math", "signed-zeros", "permissive", "diagnostics-color",
+    "color-diagnostics", "gnu89-inline", "signed-char", "function-sections", "data-sections", "asynchronous-unwind-tables",
+    "unwind-tables", "exceptions", "stack-check", "lto", "ident", "builtin", "inline", "inline-functions", "unroll-loops",
+    "tree-vectorize", "vectorize", "plt", "semantic-interposition", "message-length=", "openmp-simd", NULL};
+  // Only the "no-" form is what andoc does.
+  static char *f_no_only[] = {"strict-aliasing", "strict-overflow", "lto", "exceptions", "stack-check", "gnu89-inline",
+    "asynchronous-unwind-tables", "unwind-tables", "openmp-simd", "function-sections", "data-sections", "ident", NULL};
+  static char *f_with_value[] = {"visibility=", "diagnostics-color=", "message-length=", NULL};
+  static char *m_options[] = {"64", "sse", "sse2", "fpmath=sse", "cmodel=small", "arch=x86-64", "tune=generic",
+    "arch=armv8-a", NULL};
+  if (startswith(a, "-W"))
+    return diag_known(a);
+  if (startswith(a, "-m"))
+    return in_list(a + 2, m_options, false);
+  if (!startswith(a, "-f"))
+    return true;
+  char *f = a + 2;
+  bool no = startswith(f, "no-");
+  if (!no && in_list(f, f_with_value, true))
+    return true;
+  return in_list(no ? f + 3 : f, f_options, false) && (no || !in_list(f, f_no_only, false));
+}
+
 static void cc_parse(StringArray *args) {
+  bool strict = false;
+  for (int i = 0; i < args->len; i++)
+    strict |= !strcmp(args->data[i], "-Werror=unknown-warning-option");
   for (int i = 0; i < args->len; i++) {
     char *a = args->data[i];
 
@@ -1312,6 +1362,9 @@ static void cc_parse(StringArray *args) {
       add_input(a);
       continue;
     }
+
+    if (strict && !known_option(a))
+      drv_error("unknown option '%s'", a);
 
     // Immediate actions
     if (!strcmp(a, "--version")) show_version = true;
@@ -1453,6 +1506,8 @@ static void cc_parse(StringArray *args) {
              startswith(a, "-no-")) {
       // accepted and ignored
     }
+    else if (strict)
+      drv_error("unknown option '%s'", a);
     else {
       fprintf(stderr, "andoc: warning: ignoring unrecognized option '%s'\n", a);
     }
@@ -1477,10 +1532,13 @@ static void print_immediate(void) {
           "  -v --version -dumpversion -dumpmachine -print-search-dirs\n",
           stdout);
   }
+  // Build systems look for a compiler they know here: meson takes the word
+  // "clang" and the first number before a space, and picks the options to use by them.
   if (show_version)
-    printf("andoc (AndoC) %s\n", ANDOC_VERSION);
+    printf("andoc, compatible with clang version " CLANG_COMPAT_VERSION " (AndoC %s)\nTarget: %s\n",
+           ANDOC_VERSION, arch_triple());
   if (dump_version)
-    printf("12.0.0\n");
+    printf(CLANG_COMPAT_VERSION "\n");
   if (dump_machine)
     printf("%s\n", arch_triple());
   if (print_search_dirs) {
@@ -1710,8 +1768,12 @@ static void ml_load(MemberList *l, char *path) {
 }
 
 static int ar_main(StringArray *args) {
+  if (args->len == 1 && !strcmp(args->data[0], "--version")) {
+    printf("andoc ar (AndoC) %s\n", ANDOC_VERSION);
+    return 0;
+  }
   if (args->len < 2)
-    drv_error("usage: ar [-]{dqrtpx}[cDSsuv] archive [member...]");
+    drv_error("usage: ar [-]{dqrtpx}[cDSsTuv] archive [member...]");
 
   char *ops = args->data[0];
   if (*ops == '-')
@@ -1728,7 +1790,8 @@ static int ar_main(StringArray *args) {
     case 'p': print = true; break;
     case 's': index = true; break;
     case 'v': verbose = true; break;
-    case 'c': case 'D': case 'U': case 'S': break;
+    // T asks for a thin archive; an ordinary one does the same job.
+    case 'c': case 'D': case 'U': case 'S': case 'T': break;
     default: drv_error("ar: unsupported operation or modifier '%c'", *c);
     }
   }
