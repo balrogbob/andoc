@@ -455,7 +455,7 @@ static char *real_key(char *path) {
 // combined search list (quote dirs, -I dirs, system dirs), or -1.
 static char *find_include(char *name, bool quote, bool next, Token *tok, int *found) {
   *found = -1;
-  if (name[0] == '/')
+  if (is_absolute_path(name))
     return file_exists(name) ? name : NULL;
 
   int nq = quote_include_paths.len;
@@ -466,8 +466,8 @@ static char *find_include(char *name, bool quote, bool next, Token *tok, int *fo
   if (quote && !next) {
     // The directory of the including file.
     char *inc = tok->file->name;
-    char *slash = strrchr(inc, '/');
-    char *cand = slash ? format("%.*s/%s", (int)(slash - inc), inc, name) : name;
+    char *slash = last_path_sep(inc);
+    char *cand = slash ? format("%.*s%s", (int)(slash + 1 - inc), inc, name) : name;
     if (file_exists(cand)) {
       *found = -1;
       return cand;
@@ -1034,7 +1034,7 @@ static Token *expand_dynamic(Macro *m, Token *tok) {
       name = files[0] ? files[0]->name : name;
     }
     if (m->dyn == DYN_FILE_NAME) {
-      char *slash = strrchr(name, '/');
+      char *slash = last_path_sep(name);
       name = slash ? slash + 1 : name;
     }
     ByteBuf b = {0};
@@ -2066,7 +2066,7 @@ static char *find_embed(char *name, bool quote, Token *tok) {
   }
   // An absolute name may also be a device (with a limit).
   struct stat st;
-  if (!path && name[0] == '/' && stat(name, &st) == 0 && !S_ISDIR(st.st_mode))
+  if (!path && is_absolute_path(name) && stat(name, &st) == 0 && !S_ISDIR(st.st_mode))
     path = name;
   return path;
 }

@@ -59,7 +59,9 @@ bool target_parse(char *triple, Target *out) {
     if (strchr(triple, '-')) {
       t.os = OS_LINUX;
     } else {
-      t.os = host.os;
+      // (Windows only on x86_64.)
+      bool ok = host.os != OS_WINDOWS || t.arch == ARCH_X86_64;
+      t.os = ok ? host.os : OS_LINUX;
       t.api_level = host.api_level;
     }
   } else {
@@ -72,7 +74,9 @@ bool target_parse(char *triple, Target *out) {
 
 void target_set_host_default(Target *out) {
   Target t = {0};
-#if defined(__aarch64__)
+#if defined(_WIN32)
+  t.arch = ARCH_X86_64;   // the only Windows target; Windows on arm64 runs it too
+#elif defined(__aarch64__)
   t.arch = ARCH_ARM64;
 #else
   t.arch = ARCH_X86_64;
@@ -84,6 +88,8 @@ void target_set_host_default(Target *out) {
 #else
   t.api_level = 24;
 #endif
+#elif defined(_WIN32)
+  t.os = OS_WINDOWS;
 #else
   t.os = OS_LINUX;
 #endif

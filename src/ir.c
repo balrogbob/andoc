@@ -47,7 +47,7 @@ int ir_new_slot(IrFunc *f, int64_t size, int align, Obj *var) {
 
 IrInst *ir_append(IrBlock *b, IrOp op) {
   if (b->ninsts == b->cap) {
-    b->cap = b->cap ? b->cap * 2 : 8;
+    b->cap = b->cap ? b->cap * 2 : 4;
     b->insts = realloc(b->insts, sizeof(IrInst) * b->cap);
   }
   IrInst *in = &b->insts[b->ninsts++];
@@ -100,14 +100,14 @@ int ir_inst_uses(IrInst *in, int **out, int max) {
 // --- CFG -----------------------------------------------------------------
 
 static void add_pred(IrBlock *b, IrBlock *p) {
-  for (int i = 0; i < b->npreds; i++)
-    if (b->preds[i] == p)
-      return;
-  b->preds = realloc(b->preds, sizeof(IrBlock *) * (b->npreds + 1));
+  if (b->npreds == b->cap_preds) {
+    b->cap_preds = b->cap_preds ? 2 * b->cap_preds : 4;
+    b->preds = realloc(b->preds, sizeof(IrBlock *) * b->cap_preds);
+  }
   b->preds[b->npreds++] = p;
 }
 
-void ir_compute_cfg(IrFunc *f) {
+void ir_compute_edges(IrFunc *f) {
   for (int i = 0; i < f->nblocks; i++) {
     IrBlock *b = f->blocks[i];
     b->id = i;
@@ -129,6 +129,10 @@ void ir_compute_cfg(IrFunc *f) {
       add_pred(s, b);
     }
   }
+}
+
+void ir_compute_cfg(IrFunc *f) {
+  ir_compute_edges(f);
   // Loop depth: the number of natural loops a block is in. Back edges are
   // found by a depth-first search from the entry (an edge to a block still on
   // the DFS stack); a loop's body is its header plus every block that reaches
@@ -208,7 +212,7 @@ void ir_compute_cfg(IrFunc *f) {
   free(be);
 }
 
-void ir_remove_unreachable(IrFunc *f) {
+void ir_drop_unreachable(IrFunc *f) {
   if (f->nblocks == 0)
     return;
   bool *seen = calloc(f->nblocks, 1);
@@ -239,6 +243,11 @@ void ir_remove_unreachable(IrFunc *f) {
   f->nblocks = n;
   free(seen);
   free(stack);
+  ir_compute_edges(f);
+}
+
+void ir_remove_unreachable(IrFunc *f) {
+  ir_drop_unreachable(f);
   ir_compute_cfg(f);
 }
 
@@ -595,11 +604,7 @@ void ir_verify(IrFunc *f, const char *when) {
         IrBlock *tg = in->target[t];
         if (!tg)
           continue;
-        bool found = false;
-        for (int j = 0; j < f->nblocks; j++)
-          if (f->blocks[j] == tg)
-            found = true;
-        if (!found)
+        if (tg->id < 0 || tg->id >= f->nblocks || f->blocks[tg->id] != tg)
           vfail(b, k, "branch to a block that is not in the function");
       }
       switch (in->op) {
@@ -773,35 +778,70 @@ void ir_verify(IrFunc *f, const char *when) {
 
 // Use-before-definition check: forward "possibly defined" dataflow. A use
 // of a vreg that no path from the entry can have defined is a builder bug.
+// The dataflow is about the vregs that some block uses before it defines
+// them; for the others there is nothing to check.
 static void verify_defs(IrFunc *f) {
-  int nv = f->nvregs, w = (nv + 63) / 64;
+  int nv = f->nvregs, ng = 0;
   if (nv == 0)
     return;
-  ir_compute_cfg(f);
-  uint64_t *out = calloc((size_t)f->nblocks * w, 8);
+  ir_compute_edges(f);
+  int *bit = calloc(nv, sizeof(int)), *mark = calloc(nv, sizeof(int));   // bit + 1; the last definer + 1
+  for (int i = 0; i < f->nblocks; i++) {
+    IrBlock *b = f->blocks[i];
+    for (int k = 0; k < b->ninsts; k++) {
+      int *uses[64];
+      int n = ir_inst_uses(&b->insts[k], uses, 64);
+      for (int u = 0; u < n && u < 64; u++)
+        if (mark[*uses[u]] != i + 1 && !bit[*uses[u]])
+          bit[*uses[u]] = ++ng;
+      int d = ir_inst_def(&b->insts[k]);
+      if (d >= 0)
+        mark[d] = i + 1;
+    }
+  }
+  free(mark);
+  if (ng == 0) {
+    free(bit);
+    return;
+  }
+  int w = ng / 64 + 1;
+  uint64_t *defs = calloc((size_t)f->nblocks * w, 8), *out = calloc((size_t)f->nblocks * w, 8);
   uint64_t *cur = calloc(w, 8);
-  bool changed = true;
+  for (int i = 0; i < f->nblocks; i++) {
+    IrBlock *b = f->blocks[i];
+    for (int k = 0; k < b->ninsts; k++) {
+      int d = ir_inst_def(&b->insts[k]);
+      if (d >= 0)
+        defs[(size_t)i * w + bit[d] / 64] |= 1ULL << (bit[d] % 64);
+    }
+  }
+  bool *dirty = malloc(f->nblocks), changed = true;
+  memset(dirty, 1, f->nblocks);
   while (changed) {
     changed = false;
     for (int i = 0; i < f->nblocks; i++) {
+      if (!dirty[i])
+        continue;
+      dirty[i] = false;
       IrBlock *b = f->blocks[i];
-      memset(cur, 0, 8 * w);
+      uint64_t *o = out + (size_t)i * w, diff = 0;
+      memcpy(cur, defs + (size_t)i * w, 8 * w);
       for (int p = 0; p < b->npreds; p++)
         for (int k = 0; k < w; k++)
           cur[k] |= out[(size_t)b->preds[p]->id * w + k];
-      for (int k = 0; k < b->ninsts; k++) {
-        int d = ir_inst_def(&b->insts[k]);
-        if (d >= 0)
-          cur[d / 64] |= 1ULL << (d % 64);
-      }
       for (int k = 0; k < w; k++) {
-        if (cur[k] & ~out[(size_t)i * w + k]) {
-          out[(size_t)i * w + k] |= cur[k];
+        diff |= cur[k] ^ o[k];
+        o[k] = cur[k];
+      }
+      if (diff)
+        for (int k = 0; k < b->nsuccs; k++) {
+          dirty[b->succs[k]->id] = true;
           changed = true;
         }
-      }
     }
   }
+  free(dirty);
+  free(defs);
   // Blocks that cannot be reached from the entry are skipped: passes may
   // leave them behind until ir_remove_unreachable runs.
   bool *reach = calloc(f->nblocks, 1);
@@ -830,13 +870,14 @@ static void verify_defs(IrFunc *f) {
       int *uses[64];
       int n = ir_inst_uses(in, uses, 64);
       for (int u = 0; u < n && u < 64; u++)
-        if (!(cur[*uses[u] / 64] & (1ULL << (*uses[u] % 64))))
+        if (bit[*uses[u]] && !(cur[bit[*uses[u]] / 64] & (1ULL << (bit[*uses[u]] % 64))))
           vfail(b, k, "vreg used before any definition can reach it");
       int d = ir_inst_def(in);
       if (d >= 0)
-        cur[d / 64] |= 1ULL << (d % 64);
+        cur[bit[d] / 64] |= 1ULL << (bit[d] % 64);
     }
   }
+  free(bit);
   free(out);
   free(cur);
   free(reach);
@@ -854,10 +895,11 @@ IrFunc *ir_clone(IrFunc *src) {
     src->blocks[i]->id = i;
     IrBlock *b = calloc(1, sizeof(IrBlock));
     *b = *src->blocks[i];
-    b->insts = calloc(b->cap ? b->cap : 1, sizeof(IrInst));
+    b->cap = b->ninsts ? b->ninsts : 1;
+    b->insts = malloc(sizeof(IrInst) * b->cap);
     memcpy(b->insts, src->blocks[i]->insts, sizeof(IrInst) * b->ninsts);
     b->preds = NULL;
-    b->npreds = 0;
+    b->npreds = b->cap_preds = 0;
     f->blocks[i] = b;
   }
   for (int i = 0; i < f->nblocks; i++) {
@@ -896,6 +938,21 @@ IrFunc *ir_clone(IrFunc *src) {
   }
   ir_compute_cfg(f);
   return f;
+}
+
+void ir_free(IrFunc *f) {
+  for (int i = 0; i < f->nblocks; i++) {
+    free(f->blocks[i]->insts);
+    free(f->blocks[i]->preds);
+    free(f->blocks[i]);
+  }
+  free(f->blocks);
+  free(f->vregs);
+  free(f->slots);
+  f->blocks = NULL;
+  f->vregs = NULL;
+  f->slots = NULL;
+  f->nblocks = f->cap_blocks = f->nvregs = f->cap_vregs = f->nslots = f->cap_slots = 0;
 }
 
 // --- Driver --------------------------------------------------------------
@@ -1063,6 +1120,8 @@ void ir_compile_module(Obj *prog, ObjFile *out) {
   IrFunc **inl = calloc(nf ? nf : 1, sizeof(IrFunc *));
   for (int i = 0; i < nf; i++)
     inl[i] = inlined_of(fns[i]);
+  for (int i = 0; i < nf; i++)
+    ir_free(irs[i]);        // only the names in built_ir count from here on
   mark_called_once(prog, fns, inl, nf);
   for (int i = 0; i < nf; i++) {
     IrFunc *f = ir_clone(inl[i]);
@@ -1074,6 +1133,29 @@ void ir_compile_module(Obj *prog, ObjFile *out) {
     ir_verify(f, "after ir_lower_complex_abi");
     irs[i] = f;
   }
+  // What each one refers to, for step 3: its IR is freed once it is emitted.
+  StringArray *names = calloc(nf ? nf : 1, sizeof(StringArray));
+  for (int i = 0; i < nf; i++) {
+    ir_free(inl[i]);
+    IrFunc *f = irs[i];
+    HashMap seen = {0};
+    for (int b = 0; b < f->nblocks; b++)
+      for (int k = 0; k < f->blocks[b]->ninsts; k++) {
+        IrInst *in = &f->blocks[b]->insts[k];
+        Obj *ref[2] = {NULL, NULL};
+        if (in->op == IR_CALL || in->op == IR_CXMUL)
+          ref[0] = in->callee;
+        if (ir_op_has_addr(in->op) && in->addr.kind == IRA_SYM)
+          ref[1] = in->addr.sym;
+        for (int r = 0; r < 2; r++)
+          if (ref[r] && !hashmap_get(&seen, ref[r]->name)) {
+            hashmap_put(&seen, ref[r]->name, (void *)1);
+            strarray_push(&names[i], ref[r]->name);
+          }
+      }
+    free(seen.buckets);
+  }
+  free(inl);
 
   // 3./4. Which static functions are still referenced, and emission.
   //    References come from every remaining call or symbol address in the
@@ -1092,16 +1174,8 @@ void ir_compile_module(Obj *prog, ObjFile *out) {
     for (int i = 0; i < nf; i++) {
       if (declined[i])
         continue;
-      IrFunc *f = irs[i];
-      for (int b = 0; b < f->nblocks; b++)
-        for (int k = 0; k < f->blocks[b]->ninsts; k++) {
-          IrInst *in = &f->blocks[b]->insts[k];
-          if ((in->op == IR_CALL || in->op == IR_CXMUL) && in->callee)
-            mark_kept(&kept, in->callee->name);
-          if (ir_op_has_addr(in->op) &&
-              in->addr.kind == IRA_SYM && in->addr.sym)
-            mark_kept(&kept, in->addr.sym->name);
-        }
+      for (int r = 0; r < names[i].len; r++)
+        mark_kept(&kept, names[i].data[r]);
     }
     for (Obj *o = prog; o; o = o->next) {
       bool in_ir = o->is_function && hashmap_get(&built_ir, o->name);
@@ -1132,6 +1206,7 @@ void ir_compile_module(Obj *prog, ObjFile *out) {
         declined[i] = true;
         again = true;   // its AST references may keep more functions
       }
+      ir_free(irs[i]);
     }
     free(kept.buckets);
   }
@@ -1143,6 +1218,9 @@ void ir_compile_module(Obj *prog, ObjFile *out) {
     fns[i]->is_live = false;   // so emit_global_data emits no ctor entry etc.
     hashmap_put(&handled, fns[i]->name, (void *)1);
   }
+  for (int i = 0; i < nf; i++)
+    free(names[i].data);
+  free(names);
   free(done);
   free(declined);
 }

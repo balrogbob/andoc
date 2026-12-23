@@ -111,24 +111,13 @@ static noreturn void drv_error(char *fmt, ...) {
 // Small path and string helpers
 //
 
-// The last path separator in p ('/', and on Windows also '\\'), or NULL.
-static char *last_sep(char *p) {
-  char *s = strrchr(p, '/');
-#ifdef _WIN32
-  char *b = strrchr(p, '\\');
-  if (b && (!s || b > s))
-    s = b;
-#endif
-  return s;
-}
-
 static char *basename_of(char *p) {
-  char *s = last_sep(p);
+  char *s = last_path_sep(p);
   return s ? s + 1 : p;
 }
 
 static char *dirname_of(char *p) {
-  char *s = last_sep(p);
+  char *s = last_path_sep(p);
   if (!s)
     return ".";
   if (s == p)
@@ -149,7 +138,7 @@ static char *path_join(char *dir, char *name) {
   size_t n = strlen(dir);
   if (n == 0)
     return name;
-  if (dir[n - 1] == '/')
+  if (is_path_sep(dir[n - 1]))
     return format("%s%s", dir, name);
   return format("%s/%s", dir, name);
 }
@@ -346,7 +335,7 @@ static bool is_system_header(char *path) {
   for (int i = 0; i < system_include_paths.len; i++) {
     char *d = system_include_paths.data[i];
     size_t n = strlen(d);
-    if (n && !strncmp(path, d, n) && path[n] == '/')
+    if (n && !strncmp(path, d, n) && is_path_sep(path[n]))
       return true;
   }
   return false;
@@ -641,7 +630,7 @@ static void check_static(LinkOptions *lo) {
 // "foo" becomes "foo.exe" / "foo.dll" when it has no extension, as with
 // mingw gcc; "foo.bar" is kept.
 static char *windows_output_name(char *out, bool dll) {
-  char *slash = strrchr(out, '/');
+  char *slash = last_path_sep(out);
   if (strchr(slash ? slash + 1 : out, '.'))
     return out;
   return format("%s%s", out, dll ? ".dll" : ".exe");
@@ -1239,7 +1228,7 @@ static void add_define(char *spec) {
 // A search directory without trailing slashes ("/usr/include/" -> "/usr/include").
 static char *norm_dir(char *d) {
   size_t n = strlen(d);
-  while (n > 1 && d[n - 1] == '/')
+  while (n > 1 && is_path_sep(d[n - 1]))
     n--;
   return n == strlen(d) ? d : xstrndup(d, n);
 }

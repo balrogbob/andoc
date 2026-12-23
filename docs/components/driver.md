@@ -73,7 +73,11 @@ Accept and implement:
   lose their trailing slashes (`-I/usr/include/` is listed as
   `/usr/include`), so `-v` output and system-header detection agree with gcc.
 * `--target=T`, `-target T`, `-mandroid`? no. Defaults to the triple in the
-  program name, else the host (`target_set_host_default`).
+  program name, else the host (`target_set_host_default`); for `andoc.exe`
+  that is `x86_64-windows`, also on Windows for arm64.
+* On a Windows host, `\` separates directories like `/`, and `C:...` is an
+  absolute path. Use `last_path_sep`, `is_path_sep` and `is_absolute_path`
+  (util.c) instead of looking for `/`. `tests/win/host_check.sh` checks it.
 * Linking: `-shared`, `-static` (accepted with `-shared`, where it only
   prefers static libraries; for an executable the error "static linking is
   not supported" is kept), `-pie`, `-no-pie` (ignored: always PIE),

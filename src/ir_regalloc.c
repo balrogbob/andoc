@@ -163,14 +163,12 @@ static int **use_ptrs;
 static int use_cap;
 
 static int inst_uses(IrInst *in, int ***ptrs) {
-  int n = ir_inst_uses(in, NULL, 0);
-  if (n > use_cap) {
-    use_cap = n * 2;
+  if (4 + in->nargs > use_cap) {
+    use_cap = 2 * (4 + in->nargs);
     use_ptrs = realloc(use_ptrs, sizeof(int *) * use_cap);
   }
-  ir_inst_uses(in, use_ptrs, n);
   *ptrs = use_ptrs;
-  return n;
+  return ir_inst_uses(in, use_ptrs, use_cap);
 }
 
 // x has a lower spill weight than y: num_x / len_x < num_y / len_y.
@@ -659,6 +657,84 @@ static bool *compute_remat(IrFunc *f, const IrTarget *t) {
   return ok;
 }
 
+// The vregs live on entry to each block: a row of W words (one bit per vreg)
+// for each, malloc'ed. Needs the edges (ir_compute_cfg). Only vregs that some
+// block reads before it writes them can be live there, and the dataflow is
+// about those alone.
+static uint64_t *block_live_in(IrFunc *f, size_t W) {
+  int nb = f->nblocks, nv = f->nvregs, ng = 0;
+  int *bit = malloc(sizeof(int) * (nv + 1)), *glob = malloc(sizeof(int) * (nv + 1));
+  int *defd = calloc(nv + 1, sizeof(int));   // the last block (+ 1) that defines it
+  memset(bit, 0xff, sizeof(int) * (nv + 1));
+  for (int b = 0; b < nb; b++) {
+    IrBlock *bl = f->blocks[b];
+    for (int k = 0; k < bl->ninsts; k++) {
+      int **ps;
+      int n = inst_uses(&bl->insts[k], &ps);
+      for (int i = 0; i < n; i++)
+        if (defd[*ps[i]] != b + 1 && bit[*ps[i]] < 0) {
+          glob[ng] = *ps[i];
+          bit[*ps[i]] = ng++;
+        }
+      int d = ir_inst_def(&bl->insts[k]);
+      if (d >= 0)
+        defd[d] = b + 1;
+    }
+  }
+  free(defd);
+  uint64_t *lin = calloc((size_t)nb * W + 1, sizeof(uint64_t));
+  size_t w = (size_t)(ng + 63) / 64;
+  uint64_t *kill = calloc((size_t)nb * w + 1, sizeof(uint64_t));
+  uint64_t *live = calloc((size_t)nb * w + 1, sizeof(uint64_t));
+  for (int b = 0; b < nb && w; b++) {
+    IrBlock *bl = f->blocks[b];
+    uint64_t *g = live + (size_t)b * w, *kl = kill + (size_t)b * w;
+    for (int k = 0; k < bl->ninsts; k++) {
+      int **ps;
+      int n = inst_uses(&bl->insts[k], &ps);
+      for (int i = 0; i < n; i++)
+        if (bit[*ps[i]] >= 0 && !bit_get(kl, bit[*ps[i]]))
+          bit_set(g, bit[*ps[i]]);
+      int d = ir_inst_def(&bl->insts[k]);
+      if (d >= 0 && bit[d] >= 0)
+        bit_set(kl, bit[d]);
+    }
+  }
+  bool *dirty = malloc(nb + 1);
+  memset(dirty, 1, nb + 1);
+  for (bool changed = w > 0; changed;) {
+    changed = false;
+    for (int b = nb - 1; b >= 0; b--) {
+      if (!dirty[b])
+        continue;
+      dirty[b] = false;
+      IrBlock *bl = f->blocks[b];
+      uint64_t *li = live + (size_t)b * w, *kl = kill + (size_t)b * w, diff = 0;
+      for (int q = 0; q < bl->nsuccs; q++) {
+        uint64_t *ls = live + (size_t)bl->succs[q]->id * w;
+        for (size_t x = 0; x < w; x++) {
+          uint64_t v = li[x] | (ls[x] & ~kl[x]);
+          diff |= v ^ li[x];
+          li[x] = v;
+        }
+      }
+      if (diff)
+        for (int q = 0; q < bl->npreds; q++)
+          dirty[bl->preds[q]->id] = changed = true;
+    }
+  }
+  for (int b = 0; b < nb; b++)
+    for (size_t q = 0; q < w; q++)
+      for (uint64_t x = live[(size_t)b * w + q]; x; x &= x - 1)
+        bit_set(lin + (size_t)b * W, glob[q * 64 + __builtin_ctzll(x)]);
+  free(dirty);
+  free(kill);
+  free(live);
+  free(bit);
+  free(glob);
+  return lin;
+}
+
 static void split_loops(IrFunc *f, const bool *remat) {
   ir_compute_cfg(f);
   int nb = f->nblocks, nv = f->nvregs;
@@ -745,40 +821,7 @@ static void split_loops(IrFunc *f, const bool *remat) {
 
   // Liveness (live-in bitsets over vregs).
   size_t W = (size_t)(nv + 63) / 64;
-  uint64_t *gen = calloc((size_t)nb * W + 1, sizeof(uint64_t));
-  uint64_t *kill = calloc((size_t)nb * W + 1, sizeof(uint64_t));
-  uint64_t *lin = calloc((size_t)nb * W + 1, sizeof(uint64_t));
-  for (int b = 0; b < nb; b++) {
-    IrBlock *bl = f->blocks[b];
-    uint64_t *g = gen + (size_t)b * W, *kl = kill + (size_t)b * W;
-    for (int k = 0; k < bl->ninsts; k++) {
-      int **ps;
-      int n = inst_uses(&bl->insts[k], &ps);
-      for (int i = 0; i < n; i++)
-        if (!bit_get(kl, *ps[i]))
-          bit_set(g, *ps[i]);
-      int d = ir_inst_def(&bl->insts[k]);
-      if (d >= 0)
-        bit_set(kl, d);
-    }
-    // An aggregate call writes through b after returning: b stays live.
-  }
-  for (bool ch = true; ch;) {
-    ch = false;
-    for (int b = nb - 1; b >= 0; b--) {
-      IrBlock *bl = f->blocks[b];
-      for (size_t w = 0; w < W; w++) {
-        uint64_t o = 0;
-        for (int s2 = 0; s2 < bl->nsuccs; s2++)
-          o |= lin[(size_t)bl->succs[s2]->id * W + w];
-        uint64_t x = gen[(size_t)b * W + w] | (o & ~kill[(size_t)b * W + w]);
-        if (x != lin[(size_t)b * W + w]) {
-          lin[(size_t)b * W + w] = x;
-          ch = true;
-        }
-      }
-    }
-  }
+  uint64_t *lin = block_live_in(f, W);
 
   int *map = malloc(sizeof(int) * nv);
   bool *in_loop_ref = malloc(nv), *out_ref = malloc(nv);
@@ -926,8 +969,6 @@ static void split_loops(IrFunc *f, const bool *remat) {
   free(bod);
   free(outer);
   free(hdrs);
-  free(gen);
-  free(kill);
   free(lin);
   free(state);
   free(stk);
@@ -978,49 +1019,6 @@ static void drop_unused_params(IrFunc *f) {
 static bool ra_pass_on(const char *name) {
   const char *e = getenv(name);
   return !(e && *e == '0');
-}
-
-// Live-in bitsets per block (W words per block); caller frees.
-static uint64_t *block_live_in(IrFunc *f, size_t W) {
-  int nb = f->nblocks;
-  uint64_t *use = calloc((size_t)nb * W + 1, sizeof(uint64_t));
-  uint64_t *def = calloc((size_t)nb * W + 1, sizeof(uint64_t));
-  uint64_t *lin = calloc((size_t)nb * W + 1, sizeof(uint64_t));
-  for (int b = 0; b < nb; b++) {
-    IrBlock *bl = f->blocks[b];
-    uint64_t *u = use + (size_t)b * W, *d = def + (size_t)b * W;
-    for (int k = 0; k < bl->ninsts; k++) {
-      IrInst *in = &bl->insts[k];
-      int **ps;
-      int n = inst_uses(in, &ps);
-      for (int i = 0; i < n; i++)
-        if (!bit_get(d, *ps[i]))
-          bit_set(u, *ps[i]);
-      int dv = ir_inst_def(in);
-      if (dv >= 0)
-        bit_set(d, dv);
-    }
-  }
-  bool changed = true;
-  while (changed) {
-    changed = false;
-    for (int b = nb - 1; b >= 0; b--) {
-      IrBlock *bl = f->blocks[b];
-      for (size_t w = 0; w < W; w++) {
-        uint64_t o = 0;
-        for (int q = 0; q < bl->nsuccs; q++)
-          o |= lin[(size_t)bl->succs[q]->id * W + w];
-        uint64_t nw = use[(size_t)b * W + w] | (o & ~def[(size_t)b * W + w]);
-        if (nw != lin[(size_t)b * W + w]) {
-          lin[(size_t)b * W + w] = nw;
-          changed = true;
-        }
-      }
-    }
-  }
-  free(use);
-  free(def);
-  return lin;
 }
 
 // --- Copy sinking ---------------------------------------------------------
@@ -1580,50 +1578,15 @@ void ir_regalloc(IrFunc *f, const IrTarget *t) {
 
   // --- Liveness (bitsets, one row of W words per block) ---
   size_t W = (size_t)(nv + 63) / 64;
-  uint64_t *use = calloc((size_t)nb * W + 1, sizeof(uint64_t));
-  uint64_t *def = calloc((size_t)nb * W + 1, sizeof(uint64_t));
-  uint64_t *live_in = calloc((size_t)nb * W + 1, sizeof(uint64_t));
+  uint64_t *live_in = block_live_in(f, W);
   uint64_t *live_out = calloc((size_t)nb * W + 1, sizeof(uint64_t));
 #define ROW(p, b) ((p) + (size_t)(b) * W)
-
-  for (int b = 0; b < nb; b++) {
-    IrBlock *bl = f->blocks[b];
-    uint64_t *u = ROW(use, b), *d = ROW(def, b);
-    for (int k = 0; k < bl->ninsts; k++) {
-      IrInst *in = &bl->insts[k];
-      int **ps;
-      int n = inst_uses(in, &ps);
-      for (int i = 0; i < n; i++) {
-        int v = *ps[i];
-        if (!bit_get(d, v))
-          bit_set(u, v);
-      }
-      int dv = ir_inst_def(in);
-      if (dv >= 0)
-        bit_set(d, dv);
+  for (int b = 0; b < nb; b++)
+    for (int s = 0; s < f->blocks[b]->nsuccs; s++) {
+      uint64_t *o = ROW(live_out, b), *i = ROW(live_in, f->blocks[b]->succs[s]->id);
+      for (size_t w = 0; w < W; w++)
+        o[w] |= i[w];
     }
-  }
-
-  // Reverse layout order converges quickly for the usual forward-flowing code.
-  bool changed = true;
-  while (changed) {
-    changed = false;
-    for (int b = nb - 1; b >= 0; b--) {
-      IrBlock *bl = f->blocks[b];
-      uint64_t *in_row = ROW(live_in, b), *out_row = ROW(live_out, b);
-      const uint64_t *u = ROW(use, b), *d = ROW(def, b);
-      for (size_t w = 0; w < W; w++) {
-        uint64_t o = 0;
-        for (int s = 0; s < bl->nsuccs; s++)
-          o |= ROW(live_in, bl->succs[s]->id)[w];
-        uint64_t inb = u[w] | (o & ~d[w]);
-        if (o != out_row[w] || inb != in_row[w])
-          changed = true;
-        out_row[w] = o;
-        in_row[w] = inb;
-      }
-    }
-  }
 
   // --- Live ranges, call sites, weights, hints ---
   Iv *iv = calloc(nv, sizeof(Iv));
@@ -2201,8 +2164,6 @@ void ir_regalloc(IrFunc *f, const IrTarget *t) {
   free(iv);
   free(order);
   free(first);
-  free(use);
-  free(def);
   free(live_in);
   free(live_out);
   free(mark);

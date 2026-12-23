@@ -240,12 +240,14 @@ typedef enum {
 
 typedef enum { IRO_NONE, IRO_VREG, IRO_IMM } IrOperandKind;
 
+// The structs below are kept small (enums in one byte): a large file has
+// hundreds of thousands of instructions, several copies of each.
 typedef struct {
-  IrOperandKind kind;
+  IrOperandKind kind : 8;
+  IrType type : 8;   // the operand's type (for call arguments)
+  bool cx;           // call arguments only: a part of a complex argument
   int vreg;          // IRO_VREG
   int64_t imm;       // IRO_IMM (integers only; fp constants use IR_CONST)
-  IrType type;       // the operand's type (for call arguments)
-  bool cx;           // call arguments only: a part of a complex argument
   Type *aggr;        // call arguments only: non-NULL = aggregate passed by
                      // value, the vreg holds its address (see IR_CALL)
 } IrOperand;
@@ -263,14 +265,14 @@ typedef struct {
 typedef enum { IRA_VREG, IRA_SLOT, IRA_SYM } IrAddrKind;
 
 typedef struct {
-  IrAddrKind kind;
+  IrAddrKind kind : 8;
+  bool has_index;
+  int8_t scale;      // 1, 2, 4 or 8, when has_index
+  int index;         // vreg (I64), when has_index
   int vreg;
   int slot;
   Obj *sym;
   int64_t offset;
-  bool has_index;
-  int index;         // vreg (I64), when has_index
-  int scale;         // 1, 2, 4 or 8, when has_index
 } IrAddr;
 
 typedef struct IrBlock IrBlock;
@@ -283,42 +285,42 @@ typedef struct IrAsm {
 } IrAsm;
 
 typedef struct IrInst {
-  IrOp op;
-  IrType type;
+  IrOp op : 8;
+  IrType type : 8;
   bool has_dst;      // dst is defined by this instruction
+  IrCond cond : 8;   // IR_CMP, IR_CBR
   int dst;           // vreg
   IrOperand a, b;
-  IrCond cond;       // IR_CMP, IR_CBR
+  IrAddr addr;       // IR_LOAD / IR_STORE / IR_ADDR
   int64_t imm;       // IR_CONST (integers), IR_COPY/ZERO size, IR_PARAM index
   double fimm;       // IR_CONST (F32/F64; an F32 constant is (float)fimm)
-  IrType from_type;  // conversions
-  int bits;          // IR_SEXT / IR_ZEXT
-  IrAddr addr;       // IR_LOAD / IR_STORE / IR_ADDR
-  int mem_size;
+  IrType from_type : 8;  // conversions
+  uint8_t bits;      // IR_SEXT / IR_ZEXT
+  uint8_t mem_size;
   bool mem_signed;
   bool is_volatile;  // a volatile access: never removed, merged or reordered
   bool is_signed;    // IR_ADDO / IR_SUBO / IR_MULO
-  IrType lane;       // IR_V*: lane type
-  IrOp vop;          // IR_VBIN: the lane-wise operation
+  IrType lane : 8;   // IR_V*: lane type
+  IrOp vop : 8;      // IR_VBIN: the lane-wise operation
   union {
     Obj *callee;     // IR_CALL, IR_CXMUL
     struct IrAsm *as;  // IR_ASM
   };
   IrOperand *args;
   int nargs, nfixed;
-  bool variadic;
-  bool unproto;      // IR_CALL: the callee has no prototype (MS ABI: its
-                     // floating arguments also go in integer registers)
-  bool is_noreturn;
   // terminators
   IrBlock *target[2];
+  Type *aggr;        // IR_CALL result / IR_PARAM / IR_RET: the aggregate
+                     // type, NULL for scalars (see those ops)
+  Token *tok;        // for error messages; may be NULL
   int8_t hint;       // IR_CBR: +1 target[0] is the likely successor, -1
                      // target[1] is, 0 no hint (__builtin_expect; a pass
                      // that swaps the targets must negate it)
   bool has_a;        // IR_RET with a value
-  Type *aggr;        // IR_CALL result / IR_PARAM / IR_RET: the aggregate
-                     // type, NULL for scalars (see those ops)
-  Token *tok;        // for error messages; may be NULL
+  bool variadic;
+  bool unproto;      // IR_CALL: the callee has no prototype (MS ABI: its
+                     // floating arguments also go in integer registers)
+  bool is_noreturn;
   bool split_copy;   // IR_MOV: a copy that split_loops (ir_regalloc.c) put
                      // on a loop's entry or exit edge. The allocator's copy
                      // coalescing, copy sinking and rotation sinking leave
@@ -333,10 +335,11 @@ struct IrBlock {
   int ninsts, cap;
   // Filled by ir_compute_cfg():
   IrBlock **preds;
-  int npreds;
+  int npreds, cap_preds;
   IrBlock *succs[2];
   int nsuccs;
   int loop_depth;    // 0 outside loops (natural loops; ir_compute_cfg)
+  bool iv_done;      // ir_opt.c: its loop has had an IV step in this round
   bool cold;         // rarely run (ir_layout): reached only through unlikely
                      // branches, or bound for a noreturn call
 };
@@ -408,8 +411,11 @@ void ir_layout(IrFunc *f);
 
 // Rebuild preds/succs (and loop_depth estimates) from the terminators.
 void ir_compute_cfg(IrFunc *f);
+// The same without the loop depths, which are stale afterwards.
+void ir_compute_edges(IrFunc *f);
 // Remove blocks unreachable from the entry and renumber ids.
-void ir_remove_unreachable(IrFunc *f);
+void ir_remove_unreachable(IrFunc *f);     // then ir_compute_cfg
+void ir_drop_unreachable(IrFunc *f);       // then ir_compute_edges
 
 // Reads and writes of one instruction, as vreg numbers. ir_inst_uses
 // returns the full number of uses (call arguments included, so it can exceed
@@ -501,6 +507,9 @@ void ir_inline_once(IrFunc *f, IrLookup lookup, int level);  // called_once call
 void ir_tail_recursion(IrFunc *f, int level);
 // Deep copy of a function's IR (blocks, instructions, vregs, slots).
 IrFunc *ir_clone(IrFunc *f);
+// Frees what a function's IR takes, apart from the arguments of calls, which
+// the inliner's copies share. No other use of f may follow.
+void ir_free(IrFunc *f);
 
 // Register allocation target description (filled by each emitter).
 typedef struct {

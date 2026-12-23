@@ -215,6 +215,32 @@ bool file_exists(char *path) {
   return !stat(path, &st) && S_ISREG(st.st_mode);
 }
 
+bool is_path_sep(char c) {
+#ifdef _WIN32
+  if (c == '\\')
+    return true;
+#endif
+  return c == '/';
+}
+
+char *last_path_sep(char *path) {
+  char *s = NULL;
+  for (char *p = path; *p; p++)
+    if (is_path_sep(*p))
+      s = p;
+  return s;
+}
+
+bool is_absolute_path(char *path) {
+#ifdef _WIN32
+  // Also "C:foo" (relative to the drive's current directory): it cannot be
+  // appended to another directory.
+  if (isalpha((unsigned char)path[0]) && path[1] == ':')
+    return true;
+#endif
+  return is_path_sep(path[0]);
+}
+
 //
 // ByteBuf
 //
@@ -595,7 +621,7 @@ static bool in_system_header(File *f) {
   for (int i = 0; f && f->name && i < system_header_dirs.len; i++) {
     char *d = system_header_dirs.data[i];
     size_t n = strlen(d);
-    if (n && startswith(f->name, d) && (d[n - 1] == '/' || f->name[n] == '/'))
+    if (n && startswith(f->name, d) && (is_path_sep(d[n - 1]) || is_path_sep(f->name[n])))
       return true;
   }
   return false;

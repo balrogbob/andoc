@@ -99,6 +99,8 @@ jobs:
           ./andoc --target=x86_64-windows -O2 tests/host/calc.c tests/host/main.c -o tests/out/calc.exe
           ./tests/out/calc.exe && echo "calc.exe: ok"
           RUN= sh tests/win/native_check.sh
+          # andoc.exe itself: backslash paths, the default target
+          sh tests/win/host_check.sh
           # The POSIX flavour: a program using the fd, file and process layers
           if [ -f lib/x86_64-windows-posix/libandoc_posix.a ]; then
             ./andoc --target=x86_64-windows-posix -O2 tests/posix/core/fd_basic.c -o tests/out/fd_basic.exe

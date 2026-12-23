@@ -97,7 +97,7 @@ static char *lower(char *s) {
 }
 
 static char *base_of(char *path) {
-  char *s = strrchr(path, '/');
+  char *s = last_path_sep(path);
   return s ? s + 1 : path;
 }
 
@@ -553,7 +553,7 @@ static bool crt0_weak_ref(Sym *y) {
         continue;
       char *f = is->file ? is->file->name : "";
       size_t n = strlen(f);
-      if (n < 6 || strcmp(f + n - 6, "crt0.o") || (n > 6 && f[n - 7] != '/'))
+      if (n < 6 || strcmp(f + n - 6, "crt0.o") || (n > 6 && !is_path_sep(f[n - 7])))
         return false;
       any = true;
     }
@@ -830,7 +830,7 @@ static char *def_path_for(char *spec) {
     return spec;
   // libfoo.dll.a / libfoo.a / anything else: write foo.def next to it.
   char *dir = xstrndup(spec, strlen(spec));
-  char *slash = strrchr(dir, '/');
+  char *slash = last_path_sep(dir);
   char *b = slash ? slash + 1 : dir;
   char *name = xstrndup(b, strlen(b));
   if (startswith(name, "lib"))

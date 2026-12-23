@@ -159,7 +159,8 @@ ANDOC_RESOURCE_DIR=out/res-arm64 ./andoc --target=aarch64-linux-android24 \
     -O2 -fPIC -shared -o mod.so mod.c
 ```
 
-To build for Windows, from any host:
+To build for Windows, from any host (on Windows it is the default, so
+`--target` can be left out):
 
 ```sh
 ./andoc --target=x86_64-windows -O2 -o hello hello.c        # hello.exe
