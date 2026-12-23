@@ -110,6 +110,10 @@ bool endswith(const char *p, const char *q);
 uint64_t align_to(uint64_t n, uint64_t align);   // align must be a power of 2 (or 0/1)
 char *read_file_contents(char *path, size_t *len); // NULL if unreadable; "-" = stdin
 bool file_exists(char *path);
+// Paths of the host: on Windows '\\' separates too, and "C:..." is absolute.
+bool is_path_sep(char c);
+char *last_path_sep(char *path);        // NULL if there is none
+bool is_absolute_path(char *path);
 bool glob_match(const char *pat, const char *s);
 void write_output_file(const char *path, const void *data, size_t len, bool executable);
 

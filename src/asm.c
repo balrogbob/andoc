@@ -2889,7 +2889,7 @@ static char *find_file(char *name) {
   if (file_exists(name))
     return name;
   StringArray *lists[] = {&asm_include_paths, &include_paths};
-  for (int k = 0; k < 2 && name[0] != '/'; k++)
+  for (int k = 0; k < 2 && !is_absolute_path(name); k++)
     for (int i = 0; i < lists[k]->len; i++) {
       char *path = format("%s/%s", lists[k]->data[i], name);
       if (file_exists(path))

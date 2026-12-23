@@ -422,8 +422,8 @@ static ObjFile *archive_member(Archive *a, int i) {
   if (!a->parsed[i]) {
     char *name = format("%s(%s)", a->path, a->mem[i].name);
     if (!a->mem[i].data) {   // of a thin archive
-      char *file = a->mem[i].name, *slash = strrchr(a->path, '/');
-      if (file[0] != '/' && slash)
+      char *file = a->mem[i].name, *slash = last_path_sep(a->path);
+      if (!is_absolute_path(file) && slash)
         file = format("%.*s%s", (int)(slash + 1 - a->path), a->path, file);
       a->mem[i].data = (uint8_t *)read_file_contents(file, &a->mem[i].len);
       if (!a->mem[i].data)
@@ -1481,7 +1481,7 @@ static void set_internal_sizes(void) {
 
 // Builds the list of .dynamic entries (values resolved after layout).
 static char *base_name_of(char *path) {
-  char *p = strrchr(path, '/');
+  char *p = last_path_sep(path);
   return p ? p + 1 : path;
 }
 

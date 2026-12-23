@@ -919,7 +919,7 @@ SharedLib *elf_read_shared(char *path, uint8_t *d, size_t len) {
     lib->soname = table_str(strdata, strdata_len, soname_off);
   if (!lib->soname) {
     // No SONAME: use the basename of the path.
-    char *slash = strrchr(path, '/');
+    char *slash = last_path_sep(path);
     lib->soname = xstrndup(slash ? slash + 1 : path, strlen(slash ? slash + 1 : path));
   }
 
