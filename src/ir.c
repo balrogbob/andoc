@@ -47,7 +47,7 @@ int ir_new_slot(IrFunc *f, int64_t size, int align, Obj *var) {
 
 IrInst *ir_append(IrBlock *b, IrOp op) {
   if (b->ninsts == b->cap) {
-    b->cap = b->cap ? b->cap * 2 : 8;
+    b->cap = b->cap ? b->cap * 2 : 4;
     b->insts = realloc(b->insts, sizeof(IrInst) * b->cap);
   }
   IrInst *in = &b->insts[b->ninsts++];
@@ -898,7 +898,8 @@ IrFunc *ir_clone(IrFunc *src) {
     src->blocks[i]->id = i;
     IrBlock *b = calloc(1, sizeof(IrBlock));
     *b = *src->blocks[i];
-    b->insts = calloc(b->cap ? b->cap : 1, sizeof(IrInst));
+    b->cap = b->ninsts ? b->ninsts : 1;
+    b->insts = malloc(sizeof(IrInst) * b->cap);
     memcpy(b->insts, src->blocks[i]->insts, sizeof(IrInst) * b->ninsts);
     b->preds = NULL;
     b->npreds = b->cap_preds = 0;
@@ -940,6 +941,21 @@ IrFunc *ir_clone(IrFunc *src) {
   }
   ir_compute_cfg(f);
   return f;
+}
+
+void ir_free(IrFunc *f) {
+  for (int i = 0; i < f->nblocks; i++) {
+    free(f->blocks[i]->insts);
+    free(f->blocks[i]->preds);
+    free(f->blocks[i]);
+  }
+  free(f->blocks);
+  free(f->vregs);
+  free(f->slots);
+  f->blocks = NULL;
+  f->vregs = NULL;
+  f->slots = NULL;
+  f->nblocks = f->cap_blocks = f->nvregs = f->cap_vregs = f->nslots = f->cap_slots = 0;
 }
 
 // --- Driver --------------------------------------------------------------
@@ -1107,6 +1123,8 @@ void ir_compile_module(Obj *prog, ObjFile *out) {
   IrFunc **inl = calloc(nf ? nf : 1, sizeof(IrFunc *));
   for (int i = 0; i < nf; i++)
     inl[i] = inlined_of(fns[i]);
+  for (int i = 0; i < nf; i++)
+    ir_free(irs[i]);        // only the names in built_ir count from here on
   mark_called_once(prog, fns, inl, nf);
   for (int i = 0; i < nf; i++) {
     IrFunc *f = ir_clone(inl[i]);
@@ -1118,6 +1136,29 @@ void ir_compile_module(Obj *prog, ObjFile *out) {
     ir_verify(f, "after ir_lower_complex_abi");
     irs[i] = f;
   }
+  // What each one refers to, for step 3: its IR is freed once it is emitted.
+  StringArray *names = calloc(nf ? nf : 1, sizeof(StringArray));
+  for (int i = 0; i < nf; i++) {
+    ir_free(inl[i]);
+    IrFunc *f = irs[i];
+    HashMap seen = {0};
+    for (int b = 0; b < f->nblocks; b++)
+      for (int k = 0; k < f->blocks[b]->ninsts; k++) {
+        IrInst *in = &f->blocks[b]->insts[k];
+        Obj *ref[2] = {NULL, NULL};
+        if (in->op == IR_CALL || in->op == IR_CXMUL)
+          ref[0] = in->callee;
+        if (ir_op_has_addr(in->op) && in->addr.kind == IRA_SYM)
+          ref[1] = in->addr.sym;
+        for (int r = 0; r < 2; r++)
+          if (ref[r] && !hashmap_get(&seen, ref[r]->name)) {
+            hashmap_put(&seen, ref[r]->name, (void *)1);
+            strarray_push(&names[i], ref[r]->name);
+          }
+      }
+    free(seen.buckets);
+  }
+  free(inl);
 
   // 3./4. Which static functions are still referenced, and emission.
   //    References come from every remaining call or symbol address in the
@@ -1136,16 +1177,8 @@ void ir_compile_module(Obj *prog, ObjFile *out) {
     for (int i = 0; i < nf; i++) {
       if (declined[i])
         continue;
-      IrFunc *f = irs[i];
-      for (int b = 0; b < f->nblocks; b++)
-        for (int k = 0; k < f->blocks[b]->ninsts; k++) {
-          IrInst *in = &f->blocks[b]->insts[k];
-          if ((in->op == IR_CALL || in->op == IR_CXMUL) && in->callee)
-            mark_kept(&kept, in->callee->name);
-          if (ir_op_has_addr(in->op) &&
-              in->addr.kind == IRA_SYM && in->addr.sym)
-            mark_kept(&kept, in->addr.sym->name);
-        }
+      for (int r = 0; r < names[i].len; r++)
+        mark_kept(&kept, names[i].data[r]);
     }
     for (Obj *o = prog; o; o = o->next) {
       bool in_ir = o->is_function && hashmap_get(&built_ir, o->name);
@@ -1176,6 +1209,7 @@ void ir_compile_module(Obj *prog, ObjFile *out) {
         declined[i] = true;
         again = true;   // its AST references may keep more functions
       }
+      ir_free(irs[i]);
     }
     free(kept.buckets);
   }
@@ -1187,6 +1221,9 @@ void ir_compile_module(Obj *prog, ObjFile *out) {
     fns[i]->is_live = false;   // so emit_global_data emits no ctor entry etc.
     hashmap_put(&handled, fns[i]->name, (void *)1);
   }
+  for (int i = 0; i < nf; i++)
+    free(names[i].data);
+  free(names);
   free(done);
   free(declined);
 }
