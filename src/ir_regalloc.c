@@ -163,14 +163,12 @@ static int **use_ptrs;
 static int use_cap;
 
 static int inst_uses(IrInst *in, int ***ptrs) {
-  int n = ir_inst_uses(in, NULL, 0);
-  if (n > use_cap) {
-    use_cap = n * 2;
+  if (4 + in->nargs > use_cap) {
+    use_cap = 2 * (4 + in->nargs);
     use_ptrs = realloc(use_ptrs, sizeof(int *) * use_cap);
   }
-  ir_inst_uses(in, use_ptrs, n);
   *ptrs = use_ptrs;
-  return n;
+  return ir_inst_uses(in, use_ptrs, use_cap);
 }
 
 // x has a lower spill weight than y: num_x / len_x < num_y / len_y.

@@ -339,6 +339,7 @@ struct IrBlock {
   IrBlock *succs[2];
   int nsuccs;
   int loop_depth;    // 0 outside loops (natural loops; ir_compute_cfg)
+  bool iv_done;      // ir_opt.c: its loop has had an IV step in this round
   bool cold;         // rarely run (ir_layout): reached only through unlikely
                      // branches, or bound for a noreturn call
 };

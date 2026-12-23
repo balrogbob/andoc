@@ -1,7 +1,7 @@
 // ir_opt.c - IR optimizations (see ir.h).
 //
 // ir_optimize runs rounds of the passes below until nothing changes (at most
-// OPT_MAX_ROUNDS, plus one round per IV step):
+// OPT_MAX_ROUNDS, plus one per round with IV steps):
 //
 //   1. remove unreachable blocks, thread jumps through jump-only blocks,
 //      merge a block into its only predecessor              (simplify_cfg)
@@ -65,8 +65,8 @@
 // New IVs per loop (pointer IVs and the shared counter): iv_loop makes no new
 // IV in a loop that already has 1 + IV_NEW_MAX basic IVs.
 #define IV_NEW_MAX 4
-// IV steps per function (each one is a round of its own).
-#define IV_STEPS_MAX 64
+// Rounds with IV steps, per function.
+#define IV_ROUNDS_MAX 64
 
 // Host 128-bit integers for the magic-number and overflow arithmetic.
 typedef unsigned __int128 u128;
@@ -155,14 +155,12 @@ static int **use_buf;
 static int use_cap;
 
 static int inst_uses(IrInst *in, int ***out) {
-  int n = ir_inst_uses(in, NULL, 0);
-  if (n > use_cap) {
-    use_cap = 2 * n;
+  if (4 + in->nargs > use_cap) {
+    use_cap = 2 * (4 + in->nargs);
     use_buf = realloc(use_buf, sizeof(int *) * use_cap);
   }
-  ir_inst_uses(in, use_buf, n);
   *out = use_buf;
-  return n;
+  return ir_inst_uses(in, use_buf, use_cap);
 }
 
 static IrOperand no_operand(void) {
@@ -2932,7 +2930,7 @@ static bool iv_try(IvCtx *c, int iv, int bu, int ku, int64_t step, IrType t) {
 
   IrBlock *ph = ready_preheader(c);
   if (!ph) {
-    make_preheader(c);   // the next round finds it
+    make_preheader(c);   // the next iv_step finds it
     return true;
   }
 
@@ -3060,7 +3058,7 @@ static bool iv_widen(IvCtx *c, int iv, int bu, int ku, int64_t step) {
     return false;
   IrBlock *ph = ready_preheader(c);
   if (!ph) {
-    make_preheader(c);   // the next round finds it
+    make_preheader(c);   // the next iv_step finds it
     return true;
   }
 
@@ -3265,6 +3263,12 @@ static bool iv_loop(IvCtx *c) {
   return false;
 }
 
+// One step for each loop that wants one. Loops that share a block with a loop
+// that has had its step (iv_done: the loops inside and around it) wait for the
+// next round, which folds the copies the step leaves: a sext replaced by a copy
+// of the shared counter, say. The others have nothing to do with it: what the
+// step changed is in its loop and in the preheader, and names no vreg defined
+// in another loop that was not used there before.
 static bool iv_step(IrFunc *f) {
   ir_drop_unreachable(f);
   int nb = f->nblocks, nv = f->nvregs;
@@ -3312,9 +3316,14 @@ static bool iv_step(IrFunc *f) {
   bool *inloop = malloc(nb);
   int *ldefn = calloc(nv + 1, sizeof(int));
   int *stack = malloc(sizeof(int) * (nb + 1));
-  for (int h = 1; h < nb && !did; h++) {
+  for (int h = 1; h < nb; h++) {
     IvCtx c = {f, h, &dom, ndefs, defb, defk, firstb, useb, dom_uses, inloop, ldefn};
     if (!natural_loop(&c, stack))
+      continue;
+    bool busy = false;
+    for (int i = 0; i < nb && !busy; i++)
+      busy = inloop[i] && f->blocks[i]->iv_done;
+    if (busy)
       continue;
     for (int i = 0; i < nb; i++) {
       if (!inloop[i])
@@ -3324,9 +3333,16 @@ static bool iv_step(IrFunc *f) {
         if (b->insts[k].has_dst)
           ldefn[b->insts[k].dst]++;
     }
-    did = iv_loop(&c);
-    if (did)
-      break;
+    if (iv_loop(&c)) {
+      did = true;
+      if (f->nblocks != nb)
+        break;      // a new preheader; the indexes have changed
+      for (int i = 0; i < nb; i++)
+        if (inloop[i])
+          f->blocks[i]->iv_done = true;
+      memset(ldefn, 0, sizeof(int) * (nv + 1));
+      continue;
+    }
     for (int i = 0; i < nb; i++)
       if (inloop[i])
         for (int k = 0; k < f->blocks[i]->ninsts; k++)
@@ -3377,9 +3393,9 @@ static bool loop_rotate(IrFunc *f) {
         pure = false;
     if (!pure || ht->target[0] == hb || ht->target[1] == hb)
       continue;
-    for (int p = 0; p < nb; p++) {
-      IrBlock *pb = f->blocks[p];
-      if (p == h || pb->ninsts == 0 || !dominates(&dom, h, p))
+    for (int q = 0; q < hb->npreds; q++) {
+      IrBlock *pb = hb->preds[q];
+      if (pb == hb || pb->ninsts == 0 || !dominates(&dom, h, pb->id))
         continue;
       IrInst *pt = &pb->insts[pb->ninsts - 1];
       if (pt->op != IR_JMP || pt->target[0] != hb)
@@ -3449,6 +3465,8 @@ typedef struct {
   int *vstart, *vlist;       // CSR: facts naming vreg v
   int *sstart, *slist;       // CSR: facts of slot s
   int *symlist, nsym;        // facts with a symbol base
+  int *ahead, *anext;        // facts by addr_hash, in order; -1 ends a list
+  unsigned nhash;
   uint64_t *mask_any;        // vreg, symbol and escaped-slot facts
   uint64_t *mask_vreg;       // vreg-based facts
   uint64_t *in, *out, *cur, *tmp;
@@ -3579,7 +3597,16 @@ static void mem_collect(MemOpt *m) {
     }
     pos += b->ninsts;
   }
-  free(loads);
+  // From here on the table holds the facts.
+  m->ahead = loads;
+  m->nhash = nh;
+  m->anext = malloc(sizeof(int) * (m->n + 1));
+  memset(m->ahead, 0xff, sizeof(int) * nh);
+  for (int j = m->n - 1; j >= 0; j--) {
+    int *head = &m->ahead[addr_hash(&m->facts[j].addr) & (nh - 1)];
+    m->anext[j] = *head;
+    *head = j;
+  }
 
   int n = m->n, nv = m->nv, ns = f->nslots;
   m->w = (n + 63) / 64;
@@ -3850,6 +3877,8 @@ static void mem_free(MemOpt *m) {
   free(m->sstart);
   free(m->slist);
   free(m->symlist);
+  free(m->ahead);
+  free(m->anext);
   free(m->mask_any);
   free(m->mask_vreg);
   free(m->in);
@@ -3893,19 +3922,7 @@ static int mem_opt(IrFunc *f) {
       if (in->op == IR_LOAD && !in->is_volatile && !irt_is_vec(in->type)) {
         // The most recent matching fact is as good as any: all available
         // facts for one address hold the same value.
-        int *list = NULL, cnt = 0;
-        if (in->addr.kind == IRA_VREG && in->addr.vreg < m.nv) {
-          list = m.vlist + m.vstart[in->addr.vreg];
-          cnt = m.vstart[in->addr.vreg + 1] - m.vstart[in->addr.vreg];
-        } else if (in->addr.kind == IRA_SLOT) {
-          list = m.slist + m.sstart[in->addr.slot];
-          cnt = m.sstart[in->addr.slot + 1] - m.sstart[in->addr.slot];
-        } else if (in->addr.kind == IRA_SYM) {
-          list = m.symlist;
-          cnt = m.nsym;
-        }
-        for (int q = 0; q < cnt; q++) {
-          int j = list[q];
+        for (int j = m.ahead[addr_hash(&in->addr) & (m.nhash - 1)]; j >= 0; j = m.anext[j]) {
           if (j == g || !bget(m.cur, j) || !addr_eq(&m.facts[j].addr, &in->addr))
             continue;
           if (mem_forward(&m, in, &m.facts[j]))
@@ -4720,10 +4737,10 @@ static void opt_rounds(IrFunc *f) {
   o->dr = calloc(o->nv + 1, sizeof(DefRec));
   o->wser = calloc(o->nv + 1, sizeof(int));
   o->b01_epoch = calloc(o->nv + 1, sizeof(int));
-  // Each IV step (at most IV_STEPS_MAX of them) buys one more round, because
-  // a step leaves copies and dead chains for the next round to fold.
-  int ivsteps = 0;
-  for (int round = 0; round < OPT_MAX_ROUNDS + ivsteps; round++) {
+  // A round with IV steps (at most IV_ROUNDS_MAX of them) buys one more, because
+  // they leave copies and dead chains for the next round to fold.
+  int ivrounds = 0;
+  for (int round = 0; round < OPT_MAX_ROUNDS + ivrounds; round++) {
     o->changes = 0;
     opt_resize(o);
     ir_drop_unreachable(f);     // also computes predecessors
@@ -4753,12 +4770,18 @@ static void opt_rounds(IrFunc *f) {
       o->changes++;
     if (ir_opt_level >= 2 && mem_fwd_enabled() && mem_opt(f) > 0)
       o->changes++;
-    // One IV step per round: the next round folds the copies it leaves (a
-    // sext replaced by a copy of the shared counter, for instance), so the
-    // address forms the next step sees are the final ones.
-    if (ir_opt_level >= 2 && iv_allowed && ivsteps < IV_STEPS_MAX && iv_step(f)) {
-      o->changes++;
-      ivsteps++;
+    if (ir_opt_level >= 2 && iv_allowed && ivrounds < IV_ROUNDS_MAX) {
+      for (int i = 0; i < f->nblocks; i++)
+        f->blocks[i]->iv_done = false;
+      bool did = false;
+      for (int nb = 0; nb != f->nblocks;) {   // again after a new preheader
+        nb = f->nblocks;
+        did |= iv_step(f);
+      }
+      if (did) {
+        o->changes++;
+        ivrounds++;
+      }
     }
     if (o->changes == 0)
       break;

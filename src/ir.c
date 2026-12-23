@@ -100,9 +100,6 @@ int ir_inst_uses(IrInst *in, int **out, int max) {
 // --- CFG -----------------------------------------------------------------
 
 static void add_pred(IrBlock *b, IrBlock *p) {
-  for (int i = 0; i < b->npreds; i++)
-    if (b->preds[i] == p)
-      return;
   if (b->npreds == b->cap_preds) {
     b->cap_preds = b->cap_preds ? 2 * b->cap_preds : 4;
     b->preds = realloc(b->preds, sizeof(IrBlock *) * b->cap_preds);

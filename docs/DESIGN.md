@@ -242,7 +242,7 @@ callees before they are offered for inlining). Both do nothing below level 1.
 #### The rounds
 
 `opt_rounds` repeats one round until nothing changes (at most 6 rounds, plus
-one per IV step, see below):
+one per round that made IV steps, see below):
 
 1. Remove unreachable blocks and compute predecessors.
 2. Forward definitions: `t = op ...; v = mov t` becomes `v = op ...` when `t`
@@ -347,8 +347,26 @@ s's bit, any other definition of d clears it, a block's entry set is the
 intersection of its predecessors' exit sets (entry: empty), iterated to a fixed
 point (nothing is folded if it does not converge). A vreg with a constant
 definition, or a copy of one, never gets a bit from a dereference, so a
-literal-address base cannot prove anything. Skipped for very large functions
-(blocks x vregs bitsets over 64 MB).
+literal-address base cannot prove anything.
+
+#### Keeping the rounds cheap
+
+A generated file (Cython's, for example) has functions of thousands of blocks
+and tens of thousands of vregs, so no pass may keep a bit per block and vreg or
+visit every block for every loop:
+
+- Most vregs live in one block. The dataflow passes (`dce`, `nonnull_flow`, the
+  register allocator's `block_live_in`) number only the vregs that some block
+  reads before it writes them, and keep bits for those.
+- A dataflow pass revisits a block only when a neighbour's set has changed.
+- `compute_dominators` builds the dominator tree and numbers it, so
+  `dominates` compares two intervals.
+- `mem_collect` keeps only the facts that another load of the same address
+  could use, and finds them by hash.
+- Separate loops have their IV steps in the same round; only loops inside or
+  around one that had a step (`iv_done`) wait for the next.
+- `IrInst` is kept small, and `ir_compile_module` frees each function's IR as
+  soon as it is emitted.
 
 #### Jump threading over known constants (`jump_thread`)
 
@@ -415,7 +433,8 @@ level 2, so the two passes do not undo each other.
 
 #### Induction variables (`iv_step`, level 2 and up)
 
-One step per round, at most 64 per function, at most 4 new IVs per loop.
+One step per loop nest and round, in at most 64 rounds, and at most 4 new IVs
+per loop.
 
 * **Pointer IVs** (`iv_try`): an affine `i64` chain of a basic IV (`base +
   sext(i) * size` and similar) becomes a pointer that is advanced by the same
@@ -521,7 +540,7 @@ Called by each emitter. Steps:
    with the live-in sets of V and N recomputed after each. The soundness
    argument (multiple definitions per vreg included) is in the comment above
    `sink_rotations`. Copy coalescing then gives T and V one register.
-5. **Liveness and ranges.** Bitset liveness, then per vreg a sorted list of
+5. **Liveness and ranges.** Bitset liveness (`block_live_in`), then per vreg a sorted list of
    inclusive position ranges. Instruction `k` reads at `2k` and writes at
    `2k+1`, so an operand whose range ends at `2k` may share a register with the
    result of the same instruction. Holes between ranges are free for other
