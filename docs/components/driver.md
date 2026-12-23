@@ -31,7 +31,9 @@ Accept and implement:
 * `-c`, `-E`, `-S` (error: "-S is not supported: andoc writes machine code
   directly"), `-o FILE`, `-fsyntax-only`, `-x c` / `-x none` /
   `-x assembler` / `-x assembler-with-cpp`, `-` (stdin), `-v` (print version, target, include
-  search list to stderr), `--version`, `-dumpversion` (print `12.0.0`),
+  search list to stderr), `--version` (build systems, meson above all, read
+  the first line: the word "clang" and the version of Clang come before
+  andoc's), `-dumpversion` (print `12.0.0`),
   `-dumpmachine` (print the target triple without API level, e.g.
   `aarch64-linux-android`), `-print-search-dirs`,
   `-print-file-name=X`, `-print-prog-name=X`, `-print-libgcc-file-name`,
@@ -55,6 +57,11 @@ Accept and implement:
   files using `included_files` (`-MM`/`-MMD` exclude system headers, i.e.
   files found via system include dirs). `-M`/`-MM` with `-o FILE` write the
   rule to FILE (no object is produced).
+* With `-Werror=unknown-warning-option`, which meson passes when it asks
+  whether an option exists, `-f`, `-m` and `-W` options that andoc does not
+  act on are errors (`known_option`). Otherwise a project would take the
+  silence about `-mavx512f` for support. `-Wl,--fatal-warnings` does the same
+  for linker options.
 * `-Wp,OPTS`: the list is split at commas. `-D`, `-U`, `-I` (attached or as
   the next item) work as their cc options; `-MD FILE` / `-MMD FILE` set
   `-MD`/`-MMD` with that dependency file; `-MF FILE` and `-MP` likewise.
