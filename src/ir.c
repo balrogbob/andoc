@@ -103,11 +103,14 @@ static void add_pred(IrBlock *b, IrBlock *p) {
   for (int i = 0; i < b->npreds; i++)
     if (b->preds[i] == p)
       return;
-  b->preds = realloc(b->preds, sizeof(IrBlock *) * (b->npreds + 1));
+  if (b->npreds == b->cap_preds) {
+    b->cap_preds = b->cap_preds ? 2 * b->cap_preds : 4;
+    b->preds = realloc(b->preds, sizeof(IrBlock *) * b->cap_preds);
+  }
   b->preds[b->npreds++] = p;
 }
 
-void ir_compute_cfg(IrFunc *f) {
+void ir_compute_edges(IrFunc *f) {
   for (int i = 0; i < f->nblocks; i++) {
     IrBlock *b = f->blocks[i];
     b->id = i;
@@ -129,6 +132,10 @@ void ir_compute_cfg(IrFunc *f) {
       add_pred(s, b);
     }
   }
+}
+
+void ir_compute_cfg(IrFunc *f) {
+  ir_compute_edges(f);
   // Loop depth: the number of natural loops a block is in. Back edges are
   // found by a depth-first search from the entry (an edge to a block still on
   // the DFS stack); a loop's body is its header plus every block that reaches
@@ -208,7 +215,7 @@ void ir_compute_cfg(IrFunc *f) {
   free(be);
 }
 
-void ir_remove_unreachable(IrFunc *f) {
+void ir_drop_unreachable(IrFunc *f) {
   if (f->nblocks == 0)
     return;
   bool *seen = calloc(f->nblocks, 1);
@@ -239,6 +246,11 @@ void ir_remove_unreachable(IrFunc *f) {
   f->nblocks = n;
   free(seen);
   free(stack);
+  ir_compute_edges(f);
+}
+
+void ir_remove_unreachable(IrFunc *f) {
+  ir_drop_unreachable(f);
   ir_compute_cfg(f);
 }
 
@@ -595,11 +607,7 @@ void ir_verify(IrFunc *f, const char *when) {
         IrBlock *tg = in->target[t];
         if (!tg)
           continue;
-        bool found = false;
-        for (int j = 0; j < f->nblocks; j++)
-          if (f->blocks[j] == tg)
-            found = true;
-        if (!found)
+        if (tg->id < 0 || tg->id >= f->nblocks || f->blocks[tg->id] != tg)
           vfail(b, k, "branch to a block that is not in the function");
       }
       switch (in->op) {
@@ -773,35 +781,70 @@ void ir_verify(IrFunc *f, const char *when) {
 
 // Use-before-definition check: forward "possibly defined" dataflow. A use
 // of a vreg that no path from the entry can have defined is a builder bug.
+// The dataflow is about the vregs that some block uses before it defines
+// them; for the others there is nothing to check.
 static void verify_defs(IrFunc *f) {
-  int nv = f->nvregs, w = (nv + 63) / 64;
+  int nv = f->nvregs, ng = 0;
   if (nv == 0)
     return;
-  ir_compute_cfg(f);
-  uint64_t *out = calloc((size_t)f->nblocks * w, 8);
+  ir_compute_edges(f);
+  int *bit = calloc(nv, sizeof(int)), *mark = calloc(nv, sizeof(int));   // bit + 1; the last definer + 1
+  for (int i = 0; i < f->nblocks; i++) {
+    IrBlock *b = f->blocks[i];
+    for (int k = 0; k < b->ninsts; k++) {
+      int *uses[64];
+      int n = ir_inst_uses(&b->insts[k], uses, 64);
+      for (int u = 0; u < n && u < 64; u++)
+        if (mark[*uses[u]] != i + 1 && !bit[*uses[u]])
+          bit[*uses[u]] = ++ng;
+      int d = ir_inst_def(&b->insts[k]);
+      if (d >= 0)
+        mark[d] = i + 1;
+    }
+  }
+  free(mark);
+  if (ng == 0) {
+    free(bit);
+    return;
+  }
+  int w = ng / 64 + 1;
+  uint64_t *defs = calloc((size_t)f->nblocks * w, 8), *out = calloc((size_t)f->nblocks * w, 8);
   uint64_t *cur = calloc(w, 8);
-  bool changed = true;
+  for (int i = 0; i < f->nblocks; i++) {
+    IrBlock *b = f->blocks[i];
+    for (int k = 0; k < b->ninsts; k++) {
+      int d = ir_inst_def(&b->insts[k]);
+      if (d >= 0)
+        defs[(size_t)i * w + bit[d] / 64] |= 1ULL << (bit[d] % 64);
+    }
+  }
+  bool *dirty = malloc(f->nblocks), changed = true;
+  memset(dirty, 1, f->nblocks);
   while (changed) {
     changed = false;
     for (int i = 0; i < f->nblocks; i++) {
+      if (!dirty[i])
+        continue;
+      dirty[i] = false;
       IrBlock *b = f->blocks[i];
-      memset(cur, 0, 8 * w);
+      uint64_t *o = out + (size_t)i * w, diff = 0;
+      memcpy(cur, defs + (size_t)i * w, 8 * w);
       for (int p = 0; p < b->npreds; p++)
         for (int k = 0; k < w; k++)
           cur[k] |= out[(size_t)b->preds[p]->id * w + k];
-      for (int k = 0; k < b->ninsts; k++) {
-        int d = ir_inst_def(&b->insts[k]);
-        if (d >= 0)
-          cur[d / 64] |= 1ULL << (d % 64);
-      }
       for (int k = 0; k < w; k++) {
-        if (cur[k] & ~out[(size_t)i * w + k]) {
-          out[(size_t)i * w + k] |= cur[k];
+        diff |= cur[k] ^ o[k];
+        o[k] = cur[k];
+      }
+      if (diff)
+        for (int k = 0; k < b->nsuccs; k++) {
+          dirty[b->succs[k]->id] = true;
           changed = true;
         }
-      }
     }
   }
+  free(dirty);
+  free(defs);
   // Blocks that cannot be reached from the entry are skipped: passes may
   // leave them behind until ir_remove_unreachable runs.
   bool *reach = calloc(f->nblocks, 1);
@@ -830,13 +873,14 @@ static void verify_defs(IrFunc *f) {
       int *uses[64];
       int n = ir_inst_uses(in, uses, 64);
       for (int u = 0; u < n && u < 64; u++)
-        if (!(cur[*uses[u] / 64] & (1ULL << (*uses[u] % 64))))
+        if (bit[*uses[u]] && !(cur[bit[*uses[u]] / 64] & (1ULL << (bit[*uses[u]] % 64))))
           vfail(b, k, "vreg used before any definition can reach it");
       int d = ir_inst_def(in);
       if (d >= 0)
-        cur[d / 64] |= 1ULL << (d % 64);
+        cur[bit[d] / 64] |= 1ULL << (bit[d] % 64);
     }
   }
+  free(bit);
   free(out);
   free(cur);
   free(reach);
@@ -857,7 +901,7 @@ IrFunc *ir_clone(IrFunc *src) {
     b->insts = calloc(b->cap ? b->cap : 1, sizeof(IrInst));
     memcpy(b->insts, src->blocks[i]->insts, sizeof(IrInst) * b->ninsts);
     b->preds = NULL;
-    b->npreds = 0;
+    b->npreds = b->cap_preds = 0;
     f->blocks[i] = b;
   }
   for (int i = 0; i < f->nblocks; i++) {

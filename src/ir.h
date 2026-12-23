@@ -333,7 +333,7 @@ struct IrBlock {
   int ninsts, cap;
   // Filled by ir_compute_cfg():
   IrBlock **preds;
-  int npreds;
+  int npreds, cap_preds;
   IrBlock *succs[2];
   int nsuccs;
   int loop_depth;    // 0 outside loops (natural loops; ir_compute_cfg)
@@ -408,8 +408,11 @@ void ir_layout(IrFunc *f);
 
 // Rebuild preds/succs (and loop_depth estimates) from the terminators.
 void ir_compute_cfg(IrFunc *f);
+// The same without the loop depths, which are stale afterwards.
+void ir_compute_edges(IrFunc *f);
 // Remove blocks unreachable from the entry and renumber ids.
-void ir_remove_unreachable(IrFunc *f);
+void ir_remove_unreachable(IrFunc *f);     // then ir_compute_cfg
+void ir_drop_unreachable(IrFunc *f);       // then ir_compute_edges
 
 // Reads and writes of one instruction, as vreg numbers. ir_inst_uses
 // returns the full number of uses (call arguments included, so it can exceed
