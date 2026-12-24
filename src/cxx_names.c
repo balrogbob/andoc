@@ -149,6 +149,8 @@ void restore_state(SavedState *s) {
   cur_ref_owner = s->cur_ref_owner;
   cur_labels = s->cur_labels;
   pending_gotos = s->pending_gotos;
+  if (cx.stmts)
+    *cx.stmts = NULL;         // what a failed attempt has added
 }
 
 bool cxx_try(void (*f)(void *), void *arg) {

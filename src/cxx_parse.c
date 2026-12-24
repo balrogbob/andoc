@@ -8,14 +8,9 @@ static void inject_anonymous(Scope *sc, CxxClass *a, Member *m);
 Type *ty_auto;
 Decl *align_val_decl;
 Type *ty_decltype_auto;
-static bool linkage_c;             // in extern "C"
 static HashMap c_functions;        // functions with C linkage, by name
-static Access cur_access;          // of the members being declared
 static Obj *init_fn;               // runs the dynamic initializers of the file
 static Node **init_tail;
-static CxxFunc **class_bodies;     // member functions defined in the classes being parsed
-static int nclass_bodies, cap_class_bodies;
-static int class_depth;
 static CxxFunc **work;             // functions whose bodies are wanted
 static int nwork, cap_work;
 static CxxFunc **inline_fns;       // functions of the program with a body not looked at yet
@@ -32,7 +27,6 @@ static Token *static_assertion(Token *tok);
 static Token *skip_initializer_at(Token *tok);
 static Token *pragma(Token *tok);
 static Token *top_declaration(Token *tok);
-static bool single_linkage;        // extern "C" without braces: declares only
 
 bool in_system_header(Token *tok) {
   static File *last;
@@ -1339,7 +1333,7 @@ CxxFunc *declare_function(Spec *s, Declarator *d) {
     sc = enclosing_ns(sc);
   }
   CxxClass *c = sc->kind == SC_CLASS ? sc->cls : NULL;
-  bool c_linkage = linkage_c && !c;
+  bool c_linkage = cx.linkage_c && !c;
   bool is_main = sc == global_ns && !strcmp(d->name->s, "main") && !c;
 
   if (d->is_ctor || d->is_dtor) {
@@ -1437,7 +1431,7 @@ CxxFunc *declare_function(Spec *s, Declarator *d) {
     if (s->is_friend && !d->qual)
       dl->is_hidden = true;
     if (cx.scope->kind == SC_CLASS && !s->is_friend)
-      dl->access = cur_access;
+      dl->access = cx.access;
     if (!c && bind->kind != sc->kind)
       dl->scope = sc;
   }
@@ -1560,7 +1554,7 @@ static void function_body(Token **rest, Token *tok, CxxFunc *fn, Declarator *d) 
   fn->seq = decl_seq;
   *rest = skip_body(tok);
   if (cx.scope->kind == SC_CLASS) {
-    PUSH(class_bodies, nclass_bodies, cap_class_bodies, fn);
+    PUSH(cx.bodies->fns, cx.bodies->n, cx.bodies->cap, fn);
     return;
   }
   function_ready(fn);
@@ -1587,10 +1581,7 @@ void ensure_body(CxxFunc *fn) {
   if (fn->is_done || fn->is_parsing || !fn->is_defined || fn->is_deleted)
     return;
   fn->is_parsing = true;
-  bool saved_c = linkage_c;
-  linkage_c = false;
   parse_body(fn);
-  linkage_c = saved_c;
   fn->is_parsing = false;
   fn->is_done = true;
 }
@@ -1904,10 +1895,10 @@ static void variable(Token **rest, Token *tok, Spec *s, Declarator *d) {
   } else {
     v = new_decl(D_VAR, d->name, d->tok, sc);
     v->ty = ty;
-    v->is_extern_c = linkage_c;
+    v->is_extern_c = cx.linkage_c;
     v->is_internal = is_internal_scope(sc) || s->is_static ||
-                     (is_const_object(ty) && !s->is_extern && !s->is_inline && !linkage_c);
-    if (linkage_c && !s->is_static)
+                     (is_const_object(ty) && !s->is_extern && !s->is_inline && !cx.linkage_c);
+    if (cx.linkage_c && !s->is_static)
       v->is_internal = false;
     v->is_tls = s->is_tls || s->attr.is_tls;
     bind_decl(sc, d->name, v);
@@ -1961,7 +1952,7 @@ void declare_typedef(Spec *s, Declarator *d) {
     return;
   Decl *t = new_decl(D_TYPE, d->name, d->tok, cx.scope);
   t->ty = d->ty;
-  t->access = cur_access;
+  t->access = cx.access;
   t->deprecated = s->attr.deprecated;
   // typedef struct { } T: the class gets the name T.
   Type *ty = d->ty;
@@ -2052,7 +2043,7 @@ static Type *enum_specifier(Token **rest, Token *tok, Spec *s) {
     d = new_decl(D_TYPE, name ? name_of(name) : NULL, name ? name : tok, sc);
     d->is_tag = true;
     d->ty = ty;
-    d->access = cur_access;
+    d->access = cx.access;
     d->ns = new_scope(SC_ENUM, sc, d->name);
     d->deprecated = attr.deprecated;
     ty->decl = d;
@@ -2109,7 +2100,7 @@ static Type *enum_specifier(Token **rest, Token *tok, Spec *s) {
     e->val = val;
     e->ty = base ? ty : is_unsigned ? ty_ulong : val >= INT32_MIN && val <= INT32_MAX ? ty_int : ty_long;
     e->deprecated = a.deprecated;
-    e->access = cur_access;
+    e->access = cx.access;
     if (declared_here(d->ns, e->name) || (!scoped && declared_here(sc, e->name) && !declared_here(sc, e->name)->is_tag))
       error_tok(nm, "redefinition of '%s'", e->name->s);
     bind_decl(d->ns, e->name, e);
@@ -2234,7 +2225,7 @@ static void add_field(CxxClass *c, Spec *s, Declarator *d, Token *width, Token *
     Decl *e = new_decl(D_FIELD, d->name, at, c->scope);
     e->ty = ty;
     e->member = m;
-    e->access = cur_access;
+    e->access = cx.access;
     e->is_mutable = s->is_mutable;
     e->deprecated = s->attr.deprecated;
     bind_decl(c->scope, d->name, e);
@@ -2267,7 +2258,7 @@ static void inject_anonymous(Scope *sc, CxxClass *a, Member *m) {
     e->next = NULL;
     e->scope_next = NULL;
     e->scope = sc;
-    e->access = cur_access;
+    e->access = cx.access;
     e->member = m;
     e->inner = d;
     bind_decl(sc, d->name, e);
@@ -2283,7 +2274,7 @@ static void static_member(Token **rest, Token *tok, CxxClass *c, Spec *s, Declar
     error_tok(d->tok, "duplicate member '%s'", d->name->s);
   Decl *v = new_decl(D_VAR, d->name, d->tok, c->scope);
   v->ty = ty;
-  v->access = cur_access;
+  v->access = cx.access;
   v->is_static_member = true;
   v->is_inline = s->is_inline || s->is_constexpr;     // before C++17 too, where a definition may follow
   v->is_constexpr = s->is_constexpr;
@@ -2478,7 +2469,7 @@ static void add_alias(Scope *sc, Decl *e, Decl *set) {
   a->scope = sc->kind == SC_CLASS ? sc : e->scope;
   a->seq = sc->fn ? 0 : ++decl_seq;
   a->is_hidden = false;
-  a->access = cur_access;
+  a->access = cx.access;
   bind_decl(sc, e->name, a);
 }
 
@@ -2617,18 +2608,18 @@ static Token *skip_initializer_at(Token *tok) {
 static void class_body(Token **rest, Token *tok, CxxClass *c) {
   SavedState saved;
   save_state(&saved);
-  Access saved_access = cur_access;
-  int first_body = nclass_bodies;
-  class_depth++;
+  // The functions of nested classes wait for the outermost class.
+  BodyList *bodies = NULL;
+  if (!cx.bodies || cx.scope->kind == SC_BLOCK)
+    bodies = cx.bodies = xcalloc(1, sizeof(BodyList));
   cx.scope = c->scope;
   cx.temps = NULL;
-  cur_access = c->is_class ? AC_PRIVATE : AC_PUBLIC;
-  bool saved_linkage = linkage_c;
-  linkage_c = false;
+  cx.access = c->is_class ? AC_PRIVATE : AC_PUBLIC;
+  cx.linkage_c = false;
   tok = skip_tok(tok, T_LBRACE);
   while (!is(tok, T_RBRACE)) {
     if ((is(tok, T_PUBLIC) || is(tok, T_PROTECTED) || is(tok, T_PRIVATE)) && is(tok->next, T_COLON)) {
-      cur_access = is(tok, T_PUBLIC) ? AC_PUBLIC : is(tok, T_PROTECTED) ? AC_PROTECTED : AC_PRIVATE;
+      cx.access = is(tok, T_PUBLIC) ? AC_PUBLIC : is(tok, T_PROTECTED) ? AC_PROTECTED : AC_PRIVATE;
       tok = tok->next->next;
       continue;
     }
@@ -2640,7 +2631,6 @@ static void class_body(Token **rest, Token *tok, CxxClass *c) {
     }
     tok = member_declaration(tok, c);
   }
-  linkage_c = saved_linkage;
   c->is_defined = true;
   c->end_seq = decl_seq;
   Attr attr;
@@ -2648,25 +2638,18 @@ static void class_body(Token **rest, Token *tok, CxxClass *c) {
   any_attributes(&tok, tok->next, &attr);
   c->packed |= attr.is_packed;
   c->align = MAX(c->align, attr.align);
-  cur_access = AC_PUBLIC;
+  cx.access = AC_PUBLIC;
   layout_class(c);
   define_inline_members(c);
   restore_state(&saved);
-  cur_access = saved_access;
-  if (--class_depth == 0 || cx.scope->kind == SC_BLOCK) {
+  if (bodies) {
     // Now the classes are complete, and so is what their functions can see.
-    int n = nclass_bodies - first_body;
-    CxxFunc **list = xcalloc(n + 1, sizeof(CxxFunc *));
-    memcpy(list, class_bodies + first_body, n * sizeof(CxxFunc *));
-    nclass_bodies = first_body;
-    int depth = class_depth;
-    class_depth = 0;
-    for (int i = 0; i < n; i++) {
-      list[i]->seq = decl_seq;
-      function_ready(list[i]);
+    for (int i = 0; i < bodies->n; i++) {
+      bodies->fns[i]->seq = decl_seq;
+      function_ready(bodies->fns[i]);
     }
-    class_depth = depth;
-    free(list);
+    free(bodies->fns);
+    free(bodies);
   }
   *rest = tok;
 }
@@ -2727,7 +2710,7 @@ static Type *class_specifier(Token **rest, Token *tok, Spec *s) {
   CxxClass *c = ty ? ty->cls : NULL;
   if (!c) {
     c = new_class(name ? name_of(name) : NULL, name ? name : key, sc, kind);
-    c->decl->access = cur_access;
+    c->decl->access = cx.access;
     c->is_internal = is_internal_scope(sc);
     if (s->is_friend)
       c->decl->is_hidden = false;
@@ -2901,28 +2884,28 @@ static Token *top_declaration(Token *tok) {
   if (is(tok, T_EXTERN) && is(tok->next, T_TEMPLATE))
     return template_declaration(tok->next);
   if (is(tok, T_EXTERN) && tok->next->kind == TK_STR) {
-    bool saved = linkage_c;
+    bool saved = cx.linkage_c;
     if (!strcmp(tok->next->str, "C"))
-      linkage_c = true;
+      cx.linkage_c = true;
     else if (!strcmp(tok->next->str, "C++"))
-      linkage_c = false;
+      cx.linkage_c = false;
     else
       error_tok(tok->next, "unknown linkage");
     tok = tok->next->next;
     if (is(tok, T_LBRACE)) {
       tok = declaration_list(tok->next, T_RBRACE);
     } else {
-      single_linkage = true;
+      cx.single_linkage = true;
       tok = top_declaration(tok);
-      single_linkage = false;
+      cx.single_linkage = false;
     }
-    linkage_c = saved;
+    cx.linkage_c = saved;
     return tok;
   }
 
   Spec s;
-  bool only_declares = single_linkage;
-  single_linkage = false;
+  bool only_declares = cx.single_linkage;
+  cx.single_linkage = false;
   parse_specifiers(&tok, tok, &s, IN_NAMESPACE);
   if (is(tok, T_SEMI)) {
     if (!s.ty && s.start != tok && !is_attr_list(s.start) && !is(s.start, T_ATTRIBUTE))

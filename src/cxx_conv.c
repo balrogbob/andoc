@@ -777,13 +777,12 @@ static void try_conversion(CxxFunc *fn, void *arg) {
 // The user-defined conversion of e to `to`: a constructor or a conversion
 // function. The second standard conversion goes to *second.
 static CxxFunc *user_conversion(Node *e, Type *to, bool allow_explicit, bool *ambiguous, Ics *second) {
-  static int depth;
   *ambiguous = false;
   ConvSearch s = {.e = e, .to = to, .allow_explicit = allow_explicit};
   Type *target = nonref(to);
-  if (depth > 8)
+  if (cx.conv_depth > 8)
     return NULL;
-  depth++;
+  cx.conv_depth++;
   if (is_class(target) && !is_ref(to)) {
     require_complete(target, e->tok);
     for (Decl *d = target->cls->ctors; d; d = d->next)
@@ -803,7 +802,7 @@ static CxxFunc *user_conversion(Node *e, Type *to, bool allow_explicit, bool *am
     int nseen = 0;
     each_conversion(e->ty->cls, try_conversion, &s, seen, &nseen);
   }
-  depth--;
+  cx.conv_depth--;
   s.cs.nargs = 1;
   if (!s.cs.n)
     return NULL;

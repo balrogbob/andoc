@@ -1321,19 +1321,20 @@ Node *make_call(Node *callee, Type *fty, CxxFunc *fn, Node *this_ptr, Node *vtt,
 // Parses the default argument for parameter i again.
 static Node *default_argument(CxxFunc *fn, int i, Token *tok) {
   Param *p = &fn->params[i];
-  if (p->in_default)
-    error_tok(tok, "a default argument uses itself");
+  for (DefaultArg *d = cx.defaults; d; d = d->up)
+    if (d->param == p)
+      error_tok(tok, "a default argument uses itself");
   Cx saved = cx;
+  DefaultArg self = {cx.defaults, p};
+  cx.defaults = &self;
   cx.scope = p->def_scope;
   cx.seq_limit = complete_class_limit(p->def_scope, p->def_seq);
   cx.this_obj = NULL;
   cx.this_cls = NULL;
   cx.access_fn = fn;
-  p->in_default = true;
   Token *end;
   Node *e = parse_init_clause(&end, p->def);
   Node *r = convert(e, p->ty, "a default argument", tok);
-  p->in_default = false;
   Temp *temps = cx.temps;
   Obj *f = cx.func_str, *g = cx.pretty_str;
   cx = saved;

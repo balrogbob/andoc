@@ -174,7 +174,6 @@ typedef struct {
   Token *def;          // default argument: first token after '=', parsed at each use
   Scope *def_scope;    // in this scope
   int def_seq;
-  bool in_default;     // it is being parsed
 } Param;
 
 typedef struct LocalName {
@@ -395,8 +394,27 @@ struct Temp {
   bool is_bound;           // a reference is bound to it
 };
 
+// Member functions defined in the classes being parsed: their bodies wait for
+// the end of the outermost one.
+typedef struct {
+  CxxFunc **fns;
+  int n, cap;
+} BodyList;
+
+// A default argument that is being parsed.
+typedef struct DefaultArg {
+  struct DefaultArg *up;
+  Param *param;
+} DefaultArg;
+
 typedef struct Cx {
   Scope *scope;
+  Access access;           // of the members being declared
+  bool linkage_c;          // in extern "C"
+  bool single_linkage;     // extern "C" without braces: declares only
+  BodyList *bodies;
+  DefaultArg *defaults;
+  int conv_depth;          // user-defined conversions being looked for
   Node **stmts;            // where the next statement goes
   int seq_limit;           // names declared later are not visible
   CxxFunc *fn;             // whose body is being parsed
