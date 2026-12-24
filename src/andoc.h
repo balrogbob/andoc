@@ -729,6 +729,7 @@ struct Type {
   uint8_t ref;       // 1: lvalue reference, 2: rvalue reference; TY_FUNC: ref-qualifier
   uint8_t chr;       // wchar_t (1), char8_t (2), char16_t (3), char32_t (4)
   bool is_scoped;    // enum class
+  bool is_small;     // enum without ": type" that is promoted to a signed type
   bool is_noexcept;  // TY_FUNC
   bool is_sret;      // TY_FUNC, lowered: the first parameter is the address of the result
   struct CxxClass *cls;  // TY_STRUCT, TY_UNION

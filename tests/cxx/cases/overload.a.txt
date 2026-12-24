@@ -1,0 +1,41 @@
+int
+long
+double
+char
+const char*
+bool
+void*
+int
+int
+int
+int&
+const int&
+int&&
+int&&
+int&&
+S
+double,int
+D*
+D&
+const B&
+const B&
+int*
+const int*
+unsigned
+ull
+i
+ptr
+fp int
+9
+fp double
+e Mode
+e int
+35 3
+5
+14 -4
+1 5
+9
+&
+&&
+const&
+5 6

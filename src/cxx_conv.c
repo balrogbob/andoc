@@ -235,6 +235,8 @@ Type *promote(Type *ty) {
   if (ty->kind == TY_ENUM && ty->enum_base) {
     if (ty->is_scoped)
       return ty;
+    if (ty->is_small)
+      return ty->size <= 4 ? ty_int : target.long_size == 8 ? ty_long : ty_llong;
     ty = ty->enum_base;
   }
   if (ty->chr)
@@ -329,7 +331,7 @@ static Ics standard(Node *e, Type *from, Type *to) {
       Node *m = e && e->kind == ND_MEMBER && e->member->is_bitfield ? e : NULL;
       if (same(promote(m ? value_type(m) : from), to, false) && !same(from, to, false) && from->size <= to->size)
         r.rank = RANK_PROMOTION;
-      else if (from->kind == TY_ENUM && from->enum_base && same(from->enum_base, to, false))
+      else if (from->kind == TY_ENUM && from->is_enum_fixed && same(from->enum_base, to, false))
         r.rank = RANK_PROMOTION;
     }
     return r;
@@ -505,6 +507,8 @@ static int compare_hierarchy(Ics *a, Ics *b) {
 static int compare_quals(Type *a, Type *b) {
   if (!same(uncv(a), uncv(b), false) && !(is_ptr(a) && is_ptr(b)) && !(a->mclass && b->mclass))
     return 0;
+  a = a->base;
+  b = b->base;
   if (qual_convertible(a, b))
     return qual_convertible(b, a) ? 0 : -1;
   return qual_convertible(b, a) ? 1 : 0;

@@ -83,7 +83,7 @@ Scope *nested_name(Token **rest, Token *tok) {
         check_access(d, sc->cls, tok);
       Type *ty = uncv(d->ty);
       if (is_class(ty)) {
-        if (!ty->cls->is_defined && !cx.scope->cls)
+        if (!ty->cls->is_defined && !ty->cls->is_parsing && !is(tok->next->next, T_STAR))
           require_complete(ty, tok);
         sc = ty->cls->scope;
       } else if (ty->kind == TY_ENUM && ty->decl && ty->decl->ns) {
@@ -1146,7 +1146,7 @@ Type *deduce_auto(Type *ty, Node *e, Token *tok) {
 
 CxxFunc *new_function(Name *name, Token *tok, Scope *scope, Type *ty) {
   CxxFunc *fn = xcalloc(1, sizeof(CxxFunc));
-  fn->name = name;
+  fn->name = name ? name : intern_name("", 0);
   fn->tok = tok;
   fn->scope = scope;
   fn->cls = scope->kind == SC_CLASS ? scope->cls : NULL;
@@ -2028,8 +2028,10 @@ static Type *enum_specifier(Token **rest, Token *tok, Spec *s) {
     if (!d->name)
       number_unnamed(d, sc);
     bind_decl(sc, d->name, d);
-    if (base)
+    if (base) {
       set_enum_type(ty, base);
+      ty->is_enum_fixed = true;
+    }
   } else {
     d = ty->decl;
     if (ty->is_scoped != scoped || (base && ty->enum_base && !same_type(base, ty->enum_base)))
@@ -2098,6 +2100,7 @@ static Type *enum_specifier(Token **rest, Token *tok, Spec *s) {
   cx.scope = saved;
   tok = skip_tok(tok, T_RBRACE);
   any_attributes(&tok, tok, &attr);
+  ty->is_small = !base && (hi <= INT32_MAX || (hi > UINT32_MAX && hi <= INT64_MAX) || (lo < 0 && hi <= INT64_MAX));
   if (!base)
     set_enum_type(ty, attr.is_packed ? lo >= 0 && hi <= 255 ? ty_uchar : lo >= -128 && hi <= 127 ? ty_schar
                                        : lo >= 0 && hi <= 65535 ? ty_ushort : lo >= -32768 && hi <= 32767 ? ty_short
@@ -2438,7 +2441,7 @@ static void add_alias(Scope *sc, Decl *e, Decl *set) {
   a->next = NULL;
   a->scope_next = NULL;
   a->scope = sc->kind == SC_CLASS ? sc : e->scope;
-  a->seq = ++decl_seq;
+  a->seq = sc->fn ? 0 : ++decl_seq;
   a->is_hidden = false;
   a->access = cur_access;
   bind_decl(sc, e->name, a);
