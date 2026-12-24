@@ -704,7 +704,7 @@ Node *default_member_init(CxxClass *c, Field *f, Node *dst, Node *self) {
   Node *pre = NULL;
   Token *tok = f->init;
   cx.scope = c->scope;
-  cx.seq_limit = c->end_seq ? c->end_seq : INT32_MAX;
+  cx.seq_limit = complete_class_limit(c->scope, 0);
   if (self) {
     Obj *p = plain_temp(pointer_to(c->ty), tok);
     pre = assign_node(var_node(p, tok), retype(addr_of(copy_glvalue(self)), p->ty));

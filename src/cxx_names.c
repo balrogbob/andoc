@@ -448,6 +448,15 @@ Scope *enclosing_ns(Scope *sc) {
   return sc;
 }
 
+// What is visible to code in a class that waits for the class to be complete:
+// all of the outermost class; seq for code outside of classes.
+int complete_class_limit(Scope *sc, int seq) {
+  for (; sc && sc->kind != SC_NAMESPACE; sc = sc->parent)
+    if (sc->kind == SC_CLASS)
+      seq = sc->cls->end_seq ? sc->cls->end_seq : INT32_MAX;
+  return seq;
+}
+
 CxxClass *current_class(void) {
   for (Scope *sc = cx.scope; sc; sc = sc->parent)
     if (sc->kind == SC_CLASS)

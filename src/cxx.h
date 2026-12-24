@@ -458,6 +458,7 @@ void check_access(Decl *d, CxxClass *naming, Token *tok);
 bool accessible(Decl *d, CxxClass *naming);
 bool base_access_ok(CxxClass *c, CxxClass *base);
 Scope *enclosing_ns(Scope *sc);
+int complete_class_limit(Scope *sc, int seq);
 CxxClass *current_class(void);
 Scope *nested_name(Token **rest, Token *tok);   // A::B:: ; NULL if there is none
 bool starts_type(Token *tok);

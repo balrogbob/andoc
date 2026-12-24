@@ -235,7 +235,7 @@ static void try_declaration(void *arg) {
   Spec s;
   parse_specifiers(&tok, tok, &s, IN_BLOCK);
   Declarator d;
-  parse_declarator(&tok, tok, &d, s.ty, NAMED);
+  parse_declarator(&tok, tok, &d, s.ty, NAMED | MAY_INIT);
   switch (tok->kind == TK_PUNCT ? tok->val : is(tok, T_ASM) ? T_SEMI : 0) {
   case T_SEMI: case T_ASSIGN: case T_COMMA: case T_LBRACE: case T_COLON:
     return;

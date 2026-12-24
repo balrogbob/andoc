@@ -1322,7 +1322,7 @@ static Node *default_argument(CxxFunc *fn, int i, Token *tok) {
     error_tok(tok, "a default argument uses itself");
   Cx saved = cx;
   cx.scope = p->def_scope;
-  cx.seq_limit = p->def_seq;
+  cx.seq_limit = complete_class_limit(p->def_scope, p->def_seq);
   cx.this_obj = NULL;
   cx.this_cls = NULL;
   cx.access_fn = fn;
