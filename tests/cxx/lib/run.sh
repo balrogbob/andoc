@@ -1,0 +1,90 @@
+#!/bin/sh
+# Builds each test of this directory against our library and against the
+# system's, and compares the output. Usage: run.sh [test.cpp...]
+# CXXS, OPTS and SAN=0 narrow the configurations.
+cd "$(dirname "$0")/../../.." || exit 1
+dir=tests/cxx/lib
+out=${OUT:-tests/out/cxxlib}
+CXXS=${CXXS:-"clang++ g++"}
+OPTS=${OPTS:-"-O0 -O2"}
+if [ $# -eq 0 ]; then set -- "$dir"/*.cpp; fi
+mkdir -p "$out"
+failed=0
+passed=0
+
+# clang picks the newest gcc installation, which may lack libstdc++.
+toolchain() {
+  case $1 in
+  *clang*)
+    if ! echo '#include <cstring>' | "$1" -x c++ -fsyntax-only - 2>/dev/null; then
+      for d in $(ls -d /usr/lib/gcc/*/* | sort -V -r); do
+        if echo '#include <cstring>' | "$1" --gcc-install-dir="$d" -x c++ -fsyntax-only - 2>/dev/null
+        then
+          echo "--gcc-install-dir=$d"
+          return
+        fi
+      done
+    fi
+    ;;
+  esac
+}
+
+# config <compiler> <name> <flags...>
+config() {
+  cxx=$1
+  name=$2
+  shift 2
+  set -- "$@" $(toolchain "$cxx")
+  obj=$out/$name
+  mkdir -p "$obj"
+  rm -f "$obj"/*.o "$obj"/lib.a
+  for f in runtime/cxx/*.cpp; do
+    "$cxx" -std=c++17 -nostdinc++ -isystem include/c++ -Wall -Wextra "$@" -c "$f" \
+      -o "$obj/$(basename "$f" .cpp).o" || exit 1
+  done
+  ar rcs "$obj/lib.a" "$obj"/*.o
+  "$cxx" -std=c++17 "$@" -c $dir/support/eh_shim.cpp -o "$obj/eh_shim.o" || exit 1
+  for t in $tests; do
+    base=$(basename "$t" .cpp)
+    std=$(sed -n 's|^// std: ||p' "$t")
+    std=${std:-c++17}
+    exe=$obj/$base
+    if ! "$cxx" -std=$std "$@" -pthread -I$dir/support "$t" -o "$exe.ref" -lstdc++fs ||
+       ! "$exe.ref" >"$exe.ref.out" 2>&1 </dev/null; then
+      echo "FAIL $name $base (with the system's library)"
+      failed=$((failed + 1))
+      continue
+    fi
+    if "$cxx" -std=$std -nostdinc++ -isystem include/c++ -Wall -Wextra -Wno-unused-parameter -Wno-unused-local-typedef \
+         "$@" -pthread -I$dir/support -c "$t" -o "$exe.o" &&
+       "$cxx" "$@" -pthread -nostdlib++ "$exe.o" "$obj/eh_shim.o" "$obj/lib.a" -lsupc++ -lm \
+         -o "$exe" &&
+       "$exe" >"$exe.out" 2>&1 </dev/null && cmp -s "$exe.out" "$exe.ref.out"; then
+      passed=$((passed + 1))
+    else
+      echo "FAIL $name $base"
+      diff "$exe.ref.out" "$exe.out" 2>/dev/null | head -10
+      failed=$((failed + 1))
+    fi
+  done
+}
+
+tests=$*
+for cxx in $CXXS; do
+  for opt in $OPTS; do
+    config "$cxx" "$cxx$opt" "$opt"
+  done
+done
+if [ "${SAN:-1}" = 1 ]; then
+  for cxx in $CXXS; do
+    # Not every installation has the sanitizers' runtime.
+    if echo 'int main() {}' | "$cxx" $(toolchain "$cxx") -fsanitize=address,undefined -x c++ - \
+         -o "$out/probe" 2>/dev/null; then
+      config "$cxx" "$cxx-san" -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=undefined
+    else
+      echo "skip $cxx-san: no sanitizer runtime"
+    fi
+  done
+fi
+echo "cxx library: $passed passed, $failed failed"
+[ $failed -eq 0 ]

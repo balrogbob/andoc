@@ -1,0 +1,14 @@
+// <csignal>
+#ifndef _AC_CSIGNAL
+#define _AC_CSIGNAL
+
+#include <__ac/config.h>
+#include <signal.h>
+
+__AC_BEGIN
+
+using ::sig_atomic_t; using ::signal; using ::raise;
+
+__AC_END
+
+#endif

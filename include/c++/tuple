@@ -1,0 +1,381 @@
+// <tuple>
+#ifndef _AC_TUPLE
+#define _AC_TUPLE
+
+#include <__ac/alloc.h>
+#include <__ac/ebo.h>
+#include <__ac/refwrap.h>
+
+__AC_BEGIN
+
+namespace __detail {
+
+// One element; the index keeps the bases of equal types apart.
+template<size_t I, class T, bool = __empty_base<T>>
+struct __leaf {
+  T __v;
+  constexpr __leaf() : __v() {}
+  template<class U> constexpr __leaf(int, U&& u) : __v(static_cast<U&&>(u)) {}
+  constexpr T& __get() noexcept { return __v; }
+  constexpr const T& __get() const noexcept { return __v; }
+};
+template<size_t I, class T>
+struct __leaf<I, T, true> : private T {
+  constexpr __leaf() : T() {}
+  template<class U> constexpr __leaf(int, U&& u) : T(static_cast<U&&>(u)) {}
+  constexpr T& __get() noexcept { return *this; }
+  constexpr const T& __get() const noexcept { return *this; }
+};
+// References are assigned through.
+template<size_t I, class T>
+struct __leaf<I, T&, false> {
+  T& __v;
+  template<class U> constexpr __leaf(int, U&& u) : __v(static_cast<U&&>(u)) {}
+  __leaf(const __leaf&) = default;
+  constexpr __leaf& operator=(const __leaf& o) {
+    __v = o.__v;
+    return *this;
+  }
+  constexpr T& __get() const noexcept { return __v; }
+};
+template<size_t I, class T>
+struct __leaf<I, T&&, false> {
+  T&& __v;
+  template<class U> constexpr __leaf(int, U&& u) : __v(static_cast<U&&>(u)) {}
+  __leaf(__leaf&&) = default;
+  __leaf(const __leaf&) = default;
+  constexpr __leaf& operator=(__leaf&& o) {
+    __v = static_cast<T&&>(o.__v);
+    return *this;
+  }
+  constexpr T& __get() const noexcept { return __v; }
+};
+
+struct __convert_tag {};
+
+template<class Seq, class... T> struct __tuple_impl;
+template<size_t... I, class... T>
+struct __tuple_impl<index_sequence<I...>, T...> : __leaf<I, T>... {
+  constexpr __tuple_impl() = default;
+  template<class... U>
+  constexpr __tuple_impl(__convert_tag, U&&... u) : __leaf<I, T>(0, static_cast<U&&>(u))... {}
+};
+
+template<size_t I, class T> constexpr __leaf<I, T>& __at(__leaf<I, T>& l) noexcept { return l; }
+template<size_t I, class T>
+constexpr const __leaf<I, T>& __at(const __leaf<I, T>& l) noexcept { return l; }
+
+#if __has_builtin(__type_pack_element)
+template<size_t I, class... T> using __nth = __type_pack_element<I, T...>;
+#else
+template<size_t I, class T> struct __nth_leaf { using type = T; };
+template<class Seq, class... T> struct __nth_map;
+template<size_t... I, class... T>
+struct __nth_map<index_sequence<I...>, T...> : __nth_leaf<I, T>... {};
+template<size_t I, class T> __nth_leaf<I, T> __nth_find(const __nth_leaf<I, T>&);
+template<size_t I, class... T>
+using __nth = typename decltype(__nth_find<I>(
+    __nth_map<index_sequence_for<T...>, T...>()))::type;
+#endif
+
+// The position of T among U..., if it occurs exactly once.
+template<class T, class... U> constexpr size_t __index_of() noexcept {
+  constexpr bool is[] = {is_same_v<T, U>..., false};
+  size_t at = sizeof...(U), n = 0;
+  for (size_t i = 0; i < sizeof...(U); i++)
+    if (is[i])
+      at = i, n++;
+  return n == 1 ? at : sizeof...(U);
+}
+
+template<bool SameSize, class Dst, class Src> inline constexpr bool __all_constructible = false;
+template<class... T, class... U>
+inline constexpr bool __all_constructible<true, tuple<T...>, tuple<U...>> =
+    (is_constructible_v<T, U> && ...);
+template<bool SameSize, class Dst, class Src> inline constexpr bool __all_convertible = false;
+template<class... T, class... U>
+inline constexpr bool __all_convertible<true, tuple<T...>, tuple<U...>> =
+    (is_convertible_v<U, T> && ...);
+}
+
+template<class... T>
+class tuple : public __detail::__tuple_impl<index_sequence_for<T...>, T...> {
+  using Base = __detail::__tuple_impl<index_sequence_for<T...>, T...>;
+  using Tag = __detail::__convert_tag;
+
+  template<class... U> static constexpr bool __fits =
+      __detail::__all_constructible<sizeof...(U) == sizeof...(T), tuple, tuple<U...>>;
+  template<class... U> static constexpr bool __implicit =
+      __detail::__all_convertible<sizeof...(U) == sizeof...(T), tuple, tuple<U...>>;
+  // A one-element tuple must not take another tuple as its element.
+  template<class... U> static constexpr bool __not_self =
+      !(sizeof...(U) == 1 && (is_same_v<remove_cvref_t<U>, tuple> && ...));
+  // Converting from tuple<U...>: not when the element would take the tuple itself.
+  template<class Src, class... U> static constexpr bool __from_tuple() {
+    if constexpr (sizeof...(T) != sizeof...(U) || (is_same_v<T, U> && ...))
+      return false;
+    else if constexpr (sizeof...(T) == 1)
+      return ((!is_convertible_v<Src, T> && !is_constructible_v<T, Src>) && ...) && __fits<U...>;
+    else
+      return true;
+  }
+
+public:
+  template<class V = void,
+           enable_if_t<(is_default_constructible_v<T> && ...), V*> = nullptr>
+  constexpr tuple() : Base() {}
+
+  template<class... U, enable_if_t<sizeof...(U) == sizeof...(T) &&
+                                   (is_copy_constructible_v<U> && ...) &&
+                                   (is_convertible_v<const U&, U> && ...), int> = 0,
+           enable_if_t<(is_same_v<U, T> && ...), int> = 0>
+  constexpr tuple(const U&... v) : Base(Tag(), v...) {}
+  template<class... U, enable_if_t<sizeof...(U) == sizeof...(T) &&
+                                   (is_copy_constructible_v<U> && ...) &&
+                                   !(is_convertible_v<const U&, U> && ...), int> = 0,
+           enable_if_t<(is_same_v<U, T> && ...), int> = 0>
+  explicit constexpr tuple(const U&... v) : Base(Tag(), v...) {}
+
+  template<class... U, enable_if_t<sizeof...(U) >= 1 && __not_self<U...> && __fits<U&&...> &&
+                                   __implicit<U&&...>, int> = 0>
+  constexpr tuple(U&&... u) : Base(Tag(), forward<U>(u)...) {}
+  template<class... U, enable_if_t<sizeof...(U) >= 1 && __not_self<U...> && __fits<U&&...> &&
+                                   !__implicit<U&&...>, int> = 0>
+  explicit constexpr tuple(U&&... u) : Base(Tag(), forward<U>(u)...) {}
+
+  template<class... U,
+           enable_if_t<__from_tuple<const tuple<U...>&, U...>() && __fits<const U&...> &&
+                       __implicit<const U&...>, int> = 0>
+  constexpr tuple(const tuple<U...>& o) : tuple(Tag(), o, index_sequence_for<T...>()) {}
+  template<class... U,
+           enable_if_t<__from_tuple<const tuple<U...>&, U...>() && __fits<const U&...> &&
+                       !__implicit<const U&...>, int> = 0>
+  explicit constexpr tuple(const tuple<U...>& o)
+      : tuple(Tag(), o, index_sequence_for<T...>()) {}
+  template<class... U,
+           enable_if_t<__from_tuple<tuple<U...>&&, U...>() && __fits<U&&...> &&
+                       __implicit<U&&...>, int> = 0>
+  constexpr tuple(tuple<U...>&& o) : tuple(Tag(), __ac::move(o), index_sequence_for<T...>()) {}
+  template<class... U,
+           enable_if_t<__from_tuple<tuple<U...>&&, U...>() && __fits<U&&...> &&
+                       !__implicit<U&&...>, int> = 0>
+  explicit constexpr tuple(tuple<U...>&& o)
+      : tuple(Tag(), __ac::move(o), index_sequence_for<T...>()) {}
+
+  template<class A, class B,
+           enable_if_t<__fits<const A&, const B&>, int> = 0>
+  constexpr tuple(const pair<A, B>& p) : Base(Tag(), p.first, p.second) {}
+  template<class A, class B, enable_if_t<__fits<A&&, B&&>, int> = 0>
+  constexpr tuple(pair<A, B>&& p)
+      : Base(Tag(), __ac::forward<A>(p.first), __ac::forward<B>(p.second)) {}
+
+  tuple(const tuple&) = default;
+  tuple(tuple&&) = default;
+  tuple& operator=(const tuple&) = default;
+  tuple& operator=(tuple&&) = default;
+
+  template<class... U,
+           enable_if_t<sizeof...(U) == sizeof...(T) && !(is_same_v<T, U> && ...), int> = 0>
+  constexpr tuple& operator=(const tuple<U...>& o) {
+    __assign(o, index_sequence_for<T...>());
+    return *this;
+  }
+  template<class... U,
+           enable_if_t<sizeof...(U) == sizeof...(T) && !(is_same_v<T, U> && ...), int> = 0>
+  constexpr tuple& operator=(tuple<U...>&& o) {
+    __assign(__ac::move(o), index_sequence_for<T...>());
+    return *this;
+  }
+  template<class A, class B, enable_if_t<sizeof...(T) == 2, A*> = nullptr>
+  constexpr tuple& operator=(const pair<A, B>& p) {
+    __detail::__at<0>(*this).__get() = p.first;
+    __detail::__at<1>(*this).__get() = p.second;
+    return *this;
+  }
+  template<class A, class B, enable_if_t<sizeof...(T) == 2, A*> = nullptr>
+  constexpr tuple& operator=(pair<A, B>&& p) {
+    __detail::__at<0>(*this).__get() = __ac::forward<A>(p.first);
+    __detail::__at<1>(*this).__get() = __ac::forward<B>(p.second);
+    return *this;
+  }
+
+  constexpr void swap(tuple& o) noexcept((is_nothrow_swappable_v<T> && ...)) {
+    __swap(o, index_sequence_for<T...>());
+  }
+
+private:
+  template<class Src, size_t... I>
+  constexpr tuple(Tag, Src&& o, index_sequence<I...>) : Base(Tag(), get<I>(forward<Src>(o))...) {}
+  template<class Src, size_t... I>
+  constexpr void __assign(Src&& o, index_sequence<I...>) {
+    ((__detail::__at<I>(*this).__get() = get<I>(forward<Src>(o))), ...);
+  }
+  template<size_t... I>
+  constexpr void __swap(tuple& o, index_sequence<I...>) {
+    using __ac::swap;
+    (swap(__detail::__at<I>(*this).__get(), __detail::__at<I>(o).__get()), ...);
+  }
+};
+
+template<>
+class tuple<> {
+public:
+  constexpr void swap(tuple&) noexcept {}
+};
+
+template<class... T> tuple(T...) -> tuple<T...>;
+template<class A, class B> tuple(pair<A, B>) -> tuple<A, B>;
+
+template<class... T>
+struct tuple_size<tuple<T...>> : integral_constant<size_t, sizeof...(T)> {};
+template<size_t I, class... T>
+struct tuple_element<I, tuple<T...>> { using type = __detail::__nth<I, T...>; };
+
+template<size_t I, class... T>
+constexpr tuple_element_t<I, tuple<T...>>& get(tuple<T...>& t) noexcept {
+  return __detail::__at<I>(t).__get();
+}
+template<size_t I, class... T>
+constexpr const tuple_element_t<I, tuple<T...>>& get(const tuple<T...>& t) noexcept {
+  return __detail::__at<I>(t).__get();
+}
+template<size_t I, class... T>
+constexpr tuple_element_t<I, tuple<T...>>&& get(tuple<T...>&& t) noexcept {
+  return static_cast<tuple_element_t<I, tuple<T...>>&&>(__detail::__at<I>(t).__get());
+}
+template<size_t I, class... T>
+constexpr const tuple_element_t<I, tuple<T...>>&& get(const tuple<T...>&& t) noexcept {
+  return static_cast<const tuple_element_t<I, tuple<T...>>&&>(__detail::__at<I>(t).__get());
+}
+template<class T, class... U> constexpr T& get(tuple<U...>& t) noexcept {
+  return __ac::get<__detail::__index_of<T, U...>()>(t);
+}
+template<class T, class... U> constexpr const T& get(const tuple<U...>& t) noexcept {
+  return __ac::get<__detail::__index_of<T, U...>()>(t);
+}
+template<class T, class... U> constexpr T&& get(tuple<U...>&& t) noexcept {
+  return __ac::get<__detail::__index_of<T, U...>()>(__ac::move(t));
+}
+template<class T, class... U> constexpr const T&& get(const tuple<U...>&& t) noexcept {
+  return __ac::get<__detail::__index_of<T, U...>()>(__ac::move(t));
+}
+
+template<class... T>
+constexpr tuple<__detail::__unwrap_t<T>...> make_tuple(T&&... v) {
+  return tuple<__detail::__unwrap_t<T>...>(forward<T>(v)...);
+}
+template<class... T>
+constexpr tuple<T&&...> forward_as_tuple(T&&... v) noexcept {
+  return tuple<T&&...>(forward<T>(v)...);
+}
+template<class... T>
+constexpr tuple<T&...> tie(T&... v) noexcept { return tuple<T&...>(v...); }
+
+namespace __detail {
+struct __ignore_t {
+  template<class T> constexpr const __ignore_t& operator=(const T&) const noexcept {
+    return *this;
+  }
+};
+
+template<class A, class B, size_t... I>
+constexpr bool __tuple_equal(const A& a, const B& b, index_sequence<I...>) {
+  return (bool(get<I>(a) == get<I>(b)) && ...);
+}
+template<size_t I, size_t N, class A, class B>
+constexpr bool __tuple_less(const A& a, const B& b) {
+  if constexpr (I == N) {
+    return false;
+  } else {
+    if (get<I>(a) < get<I>(b))
+      return true;
+    if (get<I>(b) < get<I>(a))
+      return false;
+    return __tuple_less<I + 1, N>(a, b);
+  }
+}
+
+template<class A, class B, size_t... I, size_t... J>
+constexpr auto __cat2(A&& a, B&& b, index_sequence<I...>, index_sequence<J...>) {
+  using TA = remove_cvref_t<A>;
+  using TB = remove_cvref_t<B>;
+  return tuple<tuple_element_t<I, TA>..., tuple_element_t<J, TB>...>(
+      get<I>(forward<A>(a))..., get<J>(forward<B>(b))...);
+}
+
+template<class F, class T, size_t... I>
+constexpr decltype(auto) __apply(F&& f, T&& t, index_sequence<I...>) {
+  return __invoke(forward<F>(f), get<I>(forward<T>(t))...);
+}
+template<class R, class T, size_t... I>
+constexpr R __from_tuple_impl(T&& t, index_sequence<I...>) {
+  return R(get<I>(forward<T>(t))...);
+}
+template<class T> using __seq_of = make_index_sequence<tuple_size_v<remove_cvref_t<T>>>;
+}
+
+inline constexpr __detail::__ignore_t ignore{};
+
+template<class... A, class... B>
+constexpr bool operator==(const tuple<A...>& a, const tuple<B...>& b) {
+  static_assert(sizeof...(A) == sizeof...(B), "tuples of different sizes");
+  return __detail::__tuple_equal(a, b, index_sequence_for<A...>());
+}
+template<class... A, class... B>
+constexpr bool operator!=(const tuple<A...>& a, const tuple<B...>& b) { return !(a == b); }
+template<class... A, class... B>
+constexpr bool operator<(const tuple<A...>& a, const tuple<B...>& b) {
+  static_assert(sizeof...(A) == sizeof...(B), "tuples of different sizes");
+  return __detail::__tuple_less<0, sizeof...(A)>(a, b);
+}
+template<class... A, class... B>
+constexpr bool operator>(const tuple<A...>& a, const tuple<B...>& b) { return b < a; }
+template<class... A, class... B>
+constexpr bool operator<=(const tuple<A...>& a, const tuple<B...>& b) { return !(b < a); }
+template<class... A, class... B>
+constexpr bool operator>=(const tuple<A...>& a, const tuple<B...>& b) { return !(a < b); }
+
+template<class... T>
+constexpr enable_if_t<(is_swappable_v<T> && ...)> swap(tuple<T...>& a, tuple<T...>& b)
+    noexcept(noexcept(a.swap(b))) {
+  a.swap(b);
+}
+
+constexpr tuple<> tuple_cat() { return tuple<>(); }
+template<class A>
+constexpr auto tuple_cat(A&& a) {
+  return __detail::__cat2(forward<A>(a), tuple<>(), __detail::__seq_of<A>(), index_sequence<>());
+}
+template<class A, class B, class... R>
+constexpr auto tuple_cat(A&& a, B&& b, R&&... r) {
+  if constexpr (sizeof...(R) == 0)
+    return __detail::__cat2(forward<A>(a), forward<B>(b), __detail::__seq_of<A>(),
+                            __detail::__seq_of<B>());
+  else
+    return __ac::tuple_cat(__ac::tuple_cat(forward<A>(a), forward<B>(b)), forward<R>(r)...);
+}
+
+template<class F, class T>
+constexpr decltype(auto) apply(F&& f, T&& t) {
+  return __detail::__apply(forward<F>(f), forward<T>(t), __detail::__seq_of<T>());
+}
+template<class R, class T>
+constexpr R make_from_tuple(T&& t) {
+  return __detail::__from_tuple_impl<R>(forward<T>(t), __detail::__seq_of<T>());
+}
+
+// pair's piecewise constructor.
+template<class T1, class T2>
+template<class... A, class... B>
+__AC_CONSTEXPR20 pair<T1, T2>::pair(piecewise_construct_t, tuple<A...> a, tuple<B...> b)
+    : pair(a, b, index_sequence_for<A...>(), index_sequence_for<B...>()) {}
+template<class T1, class T2>
+template<class A, class B, size_t... I, size_t... J>
+__AC_CONSTEXPR20 pair<T1, T2>::pair(A& a, B& b, index_sequence<I...>, index_sequence<J...>)
+    : first(get<I>(__ac::move(a))...), second(get<J>(__ac::move(b))...) {}
+
+template<class... T, class A> struct uses_allocator<tuple<T...>, A> : true_type {};
+
+__AC_END
+
+#endif

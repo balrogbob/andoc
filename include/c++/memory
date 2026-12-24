@@ -1,0 +1,26 @@
+// <memory>
+#ifndef _AC_MEMORY
+#define _AC_MEMORY
+
+#include <__ac/alloc.h>
+#include <__ac/refwrap.h>
+#include <__ac/shared_ptr.h>
+#include <__ac/uninit.h>
+#include <__ac/unique_ptr.h>
+
+__AC_BEGIN
+
+// Moves p up to the next multiple of alignment, if size still fits in space.
+inline void* align(size_t alignment, size_t size, void*& p, size_t& space) noexcept {
+  size_t at = reinterpret_cast<size_t>(p);
+  size_t skip = (alignment - at % alignment) % alignment;
+  if (skip > space || size > space - skip)
+    return nullptr;
+  p = static_cast<char*>(p) + skip;
+  space -= skip;
+  return p;
+}
+
+__AC_END
+
+#endif

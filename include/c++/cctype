@@ -1,0 +1,16 @@
+// <cctype>
+#ifndef _AC_CCTYPE
+#define _AC_CCTYPE
+
+#include <__ac/config.h>
+#include <ctype.h>
+
+__AC_BEGIN
+
+using ::isalnum; using ::isalpha; using ::isblank; using ::iscntrl; using ::isdigit;
+using ::isgraph; using ::islower; using ::isprint; using ::ispunct; using ::isspace;
+using ::isupper; using ::isxdigit; using ::tolower; using ::toupper;
+
+__AC_END
+
+#endif

@@ -1,0 +1,55 @@
+// <stdexcept>
+#ifndef _AC_STDEXCEPT
+#define _AC_STDEXCEPT
+
+#include <__ac/exception_base.h>
+#include <__ac/string_fwd.h>
+
+__AC_BEGIN
+
+// Both keep their message in a counted block, so that copying cannot throw.
+class logic_error : public exception {
+  const char* __msg;
+
+public:
+  explicit logic_error(const string& what);
+  explicit logic_error(const char* what);
+  logic_error(const logic_error& o) noexcept;
+  logic_error& operator=(const logic_error& o) noexcept;
+  ~logic_error() noexcept override;
+  const char* what() const noexcept override;
+};
+
+class runtime_error : public exception {
+  const char* __msg;
+
+public:
+  explicit runtime_error(const string& what);
+  explicit runtime_error(const char* what);
+  runtime_error(const runtime_error& o) noexcept;
+  runtime_error& operator=(const runtime_error& o) noexcept;
+  ~runtime_error() noexcept override;
+  const char* what() const noexcept override;
+};
+
+#define __AC_ERROR(name, base)               \
+  class name : public base {                 \
+  public:                                    \
+    explicit name(const string& what) : base(what) {} \
+    explicit name(const char* what) : base(what) {}   \
+    name(const name&) noexcept = default;    \
+    name& operator=(const name&) noexcept = default; \
+    ~name() noexcept override;               \
+  };
+__AC_ERROR(domain_error, logic_error)
+__AC_ERROR(invalid_argument, logic_error)
+__AC_ERROR(length_error, logic_error)
+__AC_ERROR(out_of_range, logic_error)
+__AC_ERROR(range_error, runtime_error)
+__AC_ERROR(overflow_error, runtime_error)
+__AC_ERROR(underflow_error, runtime_error)
+#undef __AC_ERROR
+
+__AC_END
+
+#endif

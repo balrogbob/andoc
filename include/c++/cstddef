@@ -1,0 +1,15 @@
+// <cstddef>
+#ifndef _AC_CSTDDEF
+#define _AC_CSTDDEF
+
+#include <__ac/config.h>
+#include <__ac/byte.h>
+#include <stddef.h>
+
+__AC_BEGIN
+
+using ::max_align_t;
+
+__AC_END
+
+#endif

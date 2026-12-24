@@ -1,0 +1,71 @@
+// <version>: the library feature macros.
+#ifndef _AC_VERSION
+#define _AC_VERSION
+
+#include <__ac/config.h>
+
+#define _ANDOCXX_VERSION 1
+
+#define __cpp_lib_addressof_constexpr 201603L
+#define __cpp_lib_allocator_traits_is_always_equal 201411L
+#define __cpp_lib_any 201606L
+#define __cpp_lib_apply 201603L
+#define __cpp_lib_array_constexpr 201603L
+#define __cpp_lib_as_const 201510L
+#define __cpp_lib_bool_constant 201505L
+#define __cpp_lib_byte 201603L
+#define __cpp_lib_chrono 201611L
+#define __cpp_lib_clamp 201603L
+#define __cpp_lib_enable_shared_from_this 201603L
+#define __cpp_lib_exchange_function 201304L
+#define __cpp_lib_filesystem 201703L
+#define __cpp_lib_gcd_lcm 201606L
+#define __cpp_lib_generic_associative_lookup 201304L
+#define __cpp_lib_hardware_interference_size 201703L
+#define __cpp_lib_has_unique_object_representations 201606L
+#define __cpp_lib_hypot 201603L
+#define __cpp_lib_incomplete_container_elements 201505L
+#define __cpp_lib_integer_sequence 201304L
+#define __cpp_lib_integral_constant_callable 201304L
+#define __cpp_lib_invoke 201411L
+#define __cpp_lib_is_aggregate 201703L
+#define __cpp_lib_is_final 201402L
+#define __cpp_lib_is_invocable 201703L
+#define __cpp_lib_is_swappable 201603L
+#define __cpp_lib_launder 201606L
+#define __cpp_lib_logical_traits 201510L
+#define __cpp_lib_make_from_tuple 201606L
+#define __cpp_lib_make_reverse_iterator 201402L
+#define __cpp_lib_make_unique 201304L
+#define __cpp_lib_map_try_emplace 201411L
+#define __cpp_lib_node_extract 201606L
+#define __cpp_lib_not_fn 201603L
+#define __cpp_lib_optional 201606L
+#define __cpp_lib_raw_memory_algorithms 201606L
+#define __cpp_lib_result_of_sfinae 201210L
+#define __cpp_lib_shared_mutex 201505L
+#define __cpp_lib_shared_ptr_weak_type 201606L
+#define __cpp_lib_string_view 201606L
+#define __cpp_lib_to_chars 201611L
+#define __cpp_lib_transparent_operators 201510L
+#define __cpp_lib_tuple_element_t 201402L
+#define __cpp_lib_tuples_by_type 201304L
+#define __cpp_lib_type_trait_variable_templates 201510L
+#define __cpp_lib_uncaught_exceptions 201411L
+#define __cpp_lib_unordered_map_try_emplace 201411L
+#define __cpp_lib_variant 201606L
+#define __cpp_lib_void_t 201411L
+
+#if __AC_CXX20
+#define __cpp_lib_bit_cast 201806L
+#define __cpp_lib_bitops 201907L
+#define __cpp_lib_endian 201907L
+#define __cpp_lib_int_pow2 202002L
+#define __cpp_lib_remove_cvref 201711L
+#define __cpp_lib_span 202002L
+#define __cpp_lib_ssize 201902L
+#define __cpp_lib_starts_ends_with 201711L
+#define __cpp_lib_type_identity 201806L
+#endif
+
+#endif

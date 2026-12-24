@@ -1,0 +1,92 @@
+// <bit> (C++20)
+#ifndef _AC_BIT
+#define _AC_BIT
+
+#include <type_traits>
+
+__AC_BEGIN
+
+enum class endian {
+  little = __ORDER_LITTLE_ENDIAN__,
+  big = __ORDER_BIG_ENDIAN__,
+  native = __BYTE_ORDER__
+};
+
+namespace __detail {
+template<class T> using __if_unsigned =
+    enable_if_t<is_integral_v<T> && is_unsigned_v<T> && !is_same_v<T, bool> &&
+                !is_same_v<T, char> && !is_same_v<T, wchar_t> && !is_same_v<T, char16_t> &&
+                !is_same_v<T, char32_t>, int>;
+}
+
+#if __has_builtin(__builtin_bit_cast)
+template<class To, class From>
+[[nodiscard]] constexpr enable_if_t<sizeof(To) == sizeof(From) && is_trivially_copyable_v<From> &&
+                                    is_trivially_copyable_v<To>, To>
+bit_cast(const From& from) noexcept {
+  return __builtin_bit_cast(To, from);
+}
+#endif
+
+template<class T, __detail::__if_unsigned<T> = 0>
+[[nodiscard]] constexpr int popcount(T x) noexcept {
+  if constexpr (sizeof(T) > sizeof(unsigned long long))
+    return __builtin_popcountll(static_cast<unsigned long long>(x >> 64)) +
+           __builtin_popcountll(static_cast<unsigned long long>(x));
+  else
+    return __builtin_popcountll(x);
+}
+template<class T, __detail::__if_unsigned<T> = 0>
+[[nodiscard]] constexpr int countl_zero(T x) noexcept {
+  constexpr int bits = sizeof(T) * 8;
+  if constexpr (sizeof(T) > sizeof(unsigned long long)) {
+    unsigned long long hi = static_cast<unsigned long long>(x >> 64);
+    return hi ? __builtin_clzll(hi) : 64 + countl_zero(static_cast<unsigned long long>(x));
+  } else {
+    return x ? __builtin_clzll(x) - (64 - bits) : bits;
+  }
+}
+template<class T, __detail::__if_unsigned<T> = 0>
+[[nodiscard]] constexpr int countr_zero(T x) noexcept {
+  if constexpr (sizeof(T) > sizeof(unsigned long long)) {
+    unsigned long long lo = static_cast<unsigned long long>(x);
+    return lo ? __builtin_ctzll(lo)
+              : 64 + countr_zero(static_cast<unsigned long long>(x >> 64));
+  } else {
+    return x ? __builtin_ctzll(x) : int(sizeof(T) * 8);
+  }
+}
+template<class T, __detail::__if_unsigned<T> = 0>
+[[nodiscard]] constexpr int countl_one(T x) noexcept { return countl_zero(T(~x)); }
+template<class T, __detail::__if_unsigned<T> = 0>
+[[nodiscard]] constexpr int countr_one(T x) noexcept { return countr_zero(T(~x)); }
+template<class T, __detail::__if_unsigned<T> = 0>
+[[nodiscard]] constexpr T rotl(T x, int s) noexcept {
+  constexpr int bits = sizeof(T) * 8;
+  int r = s % bits;
+  if (r < 0)
+    r += bits;
+  return r ? T((x << r) | (x >> (bits - r))) : x;
+}
+template<class T, __detail::__if_unsigned<T> = 0>
+[[nodiscard]] constexpr T rotr(T x, int s) noexcept {
+  return rotl(x, -(s % int(sizeof(T) * 8)));
+}
+template<class T, __detail::__if_unsigned<T> = 0>
+[[nodiscard]] constexpr bool has_single_bit(T x) noexcept { return x && !(x & (x - 1)); }
+template<class T, __detail::__if_unsigned<T> = 0>
+[[nodiscard]] constexpr int bit_width(T x) noexcept {
+  return int(sizeof(T) * 8) - countl_zero(x);
+}
+template<class T, __detail::__if_unsigned<T> = 0>
+[[nodiscard]] constexpr T bit_ceil(T x) noexcept {
+  return x <= 1 ? T(1) : T(T(1) << bit_width(T(x - 1)));
+}
+template<class T, __detail::__if_unsigned<T> = 0>
+[[nodiscard]] constexpr T bit_floor(T x) noexcept {
+  return x ? T(T(1) << (bit_width(x) - 1)) : T(0);
+}
+
+__AC_END
+
+#endif

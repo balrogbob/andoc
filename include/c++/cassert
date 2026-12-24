@@ -1,0 +1,3 @@
+// <cassert>. No guard: assert follows NDEBUG at each inclusion.
+#include <__ac/config.h>
+#include <assert.h>
