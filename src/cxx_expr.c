@@ -575,7 +575,7 @@ Node *member_expr(Node *obj, Decl *d, CxxClass *naming, Token *tok) {
   if (r->kind != D_FIELD)
     return comma(has_effects(obj) ? obj : NULL, decl_expr(r, tok));
   int cat = cat_of(obj);
-  obj = upcast(obj, r->scope->cls, tok, false);
+  obj = upcast(obj, r->scope->cls, tok, true);
   for (; r->inner; r = r->inner)
     obj = field_node(obj, r->member, false, tok);
   Node *n = field_node(obj, r->member, r->is_mutable, tok);
@@ -1241,6 +1241,17 @@ Node *class_value(Node *e) {
   return g;
 }
 
+// The operator that a compound assignment applies, or 0.
+static int assignment_operator(int op) {
+  static const int ops[][2] = {{T_PLUS_EQ, T_PLUS}, {T_MINUS_EQ, T_MINUS}, {T_STAR_EQ, T_STAR}, {T_SLASH_EQ, T_SLASH},
+                               {T_PERCENT_EQ, T_PERCENT}, {T_CARET_EQ, T_CARET}, {T_AND_EQ, T_AND}, {T_OR_EQ, T_OR},
+                               {T_SHL_EQ, T_SHL}, {T_SHR_EQ, T_SHR}};
+  for (size_t i = 0; i < sizeof(ops) / sizeof(*ops); i++)
+    if (ops[i][0] == op)
+      return ops[i][1];
+  return 0;
+}
+
 // Calls a function of C++ type fty with converted arguments.
 Node *make_call(Node *callee, Type *fty, CxxFunc *fn, Node *this_ptr, Node *vtt, Node **args, int n, Token *tok) {
   Type *ret = fty->return_ty;
@@ -1277,6 +1288,10 @@ Node *make_call(Node *callee, Type *fty, CxxFunc *fn, Node *this_ptr, Node *vtt,
     }
     low[k++] = a;
   }
+  // The right side of an assignment comes first.
+  if (fn && k > 1 && (fn->name->op == T_ASSIGN || assignment_operator(fn->name->op)) && has_effects(low[k - 2]) &&
+      has_effects(low[k - 1]))
+    low[k - 1] = save_value(low[k - 1], &pre);
   Type *rt = callee->ty->kind == TY_PTR ? callee->ty->base->return_ty : callee->ty->return_ty;
   if (is_ref(ret))
     rt = ret;
@@ -1662,7 +1677,7 @@ Type *arith_type(Type *a, Type *b) {
   return uncv(usual_arith_type(a, b));
 }
 
-Node *arith(int op, Node *a, Node *b, Token *tok) {
+static Node *operate(int op, Node *a, Node *b, Token *tok) {
   Node *oa = a, *ob = b;
   Type *va = a->kind == ND_MEMBER && a->member->is_bitfield ? value_type(a) : NULL;
   Type *vb = b->kind == ND_MEMBER && b->member->is_bitfield ? value_type(b) : NULL;
@@ -1769,14 +1784,18 @@ Node *arith(int op, Node *a, Node *b, Token *tok) {
   return typed(kind, cast(a, t), cast(b, t), t, tok);
 }
 
-static int assignment_operator(int op) {
-  static const int ops[][2] = {{T_PLUS_EQ, T_PLUS}, {T_MINUS_EQ, T_MINUS}, {T_STAR_EQ, T_STAR}, {T_SLASH_EQ, T_SLASH},
-                               {T_PERCENT_EQ, T_PERCENT}, {T_CARET_EQ, T_CARET}, {T_AND_EQ, T_AND}, {T_OR_EQ, T_OR},
-                               {T_SHL_EQ, T_SHL}, {T_SHR_EQ, T_SHR}};
-  for (size_t i = 0; i < sizeof(ops) / sizeof(*ops); i++)
-    if (ops[i][0] == op)
-      return ops[i][1];
-  return 0;
+// A builtin binary operator. The left operand is evaluated first: a rule for
+// shifts, and what other compilers do for the rest.
+Node *arith(int op, Node *a, Node *b, Token *tok) {
+  if (op == T_ANDAND || op == T_OROR || a->kind == ND_CXX_SET || b->kind == ND_CXX_SET || !has_effects(b) ||
+      a->ty->kind == TY_VOID || (is_class(a->ty) && !a->ty->mclass) || a->kind == ND_NUM ||
+      !(op == T_SHL || op == T_SHR || has_effects(a)))
+    return operate(op, a, b, tok);
+  Node *pre = NULL;
+  Type *v = a->kind == ND_MEMBER ? value_type(a) : NULL;
+  a = load(a);
+  a = save_value(v ? cast(a, v) : a, &pre);
+  return comma(pre, operate(op, a, b, tok));
 }
 
 static void check_modifiable(Node *a, Token *tok) {
@@ -1805,7 +1824,7 @@ static Node *assign_op(int op, Node *a, Node *b, Token *tok) {
     return assign_node(a, b);
   }
   Node *pre = NULL;
-  if (has_effects(a) && has_effects(b))
+  if (has_effects(b))
     b = save_value(load(b), &pre);
   Node *g = save_glvalue(a, &pre);
   Node *v = arith(op, copy_glvalue(g), b, tok);

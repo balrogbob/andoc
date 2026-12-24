@@ -1075,8 +1075,7 @@ static void statement(Token **rest, Token *tok) {
   case T_TRY:
     error_tok(tok, "exceptions are not supported yet");
   case T_ASM:
-    push(asm_node(&tok, tok));
-    *rest = skip_tok(tok, T_SEMI);
+    push(asm_node(rest, tok));
     return;
   }
   Token *t = common_declaration(tok);

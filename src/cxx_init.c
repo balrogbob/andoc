@@ -895,7 +895,13 @@ Node *init_list(Node *dst, Type *ty, Node *list, bool copy, Token *tok) {
       return zero_object(dst, tok);
     if (x->n > 1 || x->elems[0]->kind == ND_CXX_LIST)
       error_tok(tok, "'%s' cannot be initialized with this list", cxx_type_str(ty));
-    check_narrowing(x->elems[0], ty, tok);
+    Node *e = x->elems[0];
+    if (!copy && ty->kind == TY_ENUM && ty->is_enum_fixed && opt_cxx_version >= 201703 && is_integer(e->ty) &&
+        !(e->ty->kind == TY_ENUM && e->ty->is_scoped) && !same_type_nocv(e->ty, ty)) {
+      check_narrowing(e, ty->enum_base, tok);
+      return assign_node(dst, cast(load(e), uncv(ty)));
+    }
+    check_narrowing(e, ty, tok);
     return copy ? init_copy(dst, ty, x->elems[0], tok) : init_direct(dst, ty, x->elems, 1, tok);
   }
   require_complete(ty, tok);
