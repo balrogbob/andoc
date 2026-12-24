@@ -1,0 +1,152 @@
+# andoc++: the C++ compiler
+
+andoc++ compiles C++ to the same tree, IR and object files as the C compiler.
+It is written from scratch, in C, and brings its own standard library. The aim
+is the same as andoc's: fast compiles, efficient code, and building Python
+wheels on an Android device.
+
+Status: started 2026-12-24. See "Milestones" for what works.
+
+## What it has to compile
+
+A survey of 40 popular PyPI packages found C++ in 25. Nearly all of those use
+templates, exceptions and lambdas; many use `if constexpr` and variadic
+templates; few need concepts, and coroutines are rare. The common headers are
+`<algorithm> <string> <vector> <memory> <cmath> <atomic> <stdexcept> <limits>
+<type_traits> <utility> <functional> <iterator> <map> <unordered_map> <sstream>
+<iostream> <mutex> <thread>`. The default is C++17; `-std=c++20` comes later.
+
+## Structure
+
+| File | Contents |
+|---|---|
+| `src/cxx.h` | the C++ front end's own structures: scopes, declarations, templates |
+| `src/cxx_parse.c` | declarations, classes, statements |
+| `src/cxx_expr.c` | expressions, conversions, overload resolution |
+| `src/cxx_class.c` | layout, vtables, special member functions, RTTI |
+| `src/cxx_template.c` | templates: deduction, specialization, instantiation |
+| `src/cxx_const.c` | the constexpr evaluator |
+| `src/cxx_mangle.c` | Itanium C++ ABI names |
+| `include/c++/` | the standard library's headers |
+| `runtime/cxx/` | `libandocxx.a`: the library's compiled part, the C++ ABI functions, the unwinder |
+
+The C++ parser is separate from `parse.c`. C has its own rules for tags,
+compatible types and storage classes, and C compiles must not get slower. The
+two share the tokenizer, the preprocessor, `Type`, `Obj`, `Node`, the builtins,
+the initializer writer and everything after the tree. `parse.c` exports what
+both need through `src/parse.h`.
+
+The C++ front end lowers everything C++ to nodes that C has: a reference is a
+pointer, a member function takes `this` as its first parameter, a virtual call
+goes through a table. The one exception is exception handling, below.
+
+## Names
+
+Symbols follow the Itanium C++ ABI on every target (also on Windows, as mingw
+does), so the names are checked against g++ and clang++. The ABI's class layout
+and vtables are followed too: objects can be shared with code built by other
+compilers where only plain classes are involved.
+
+## Templates: token replay
+
+A template is kept as its tokens. Instantiating it parses those tokens again
+with its parameters bound to types and values, in the scope of the definition.
+So there is one parser that works on real types, and no second tree for
+dependent code.
+
+- **Function templates:** the parameter types are parsed once with placeholder
+  types for the template parameters. Deduction matches these patterns with the
+  arguments; then the declaration is replayed with the result.
+- **SFINAE:** while a declaration is replayed for overload resolution,
+  `error_tok` does not print and exit: it jumps back to the innermost
+  `cxx_try()`, and the candidate is dropped. All parser state that a replay
+  changes is saved by `cxx_try`.
+- **Partial specializations** are placeholder patterns as well; the ordering
+  between two of them is deduction of one from the other.
+- **Bodies** are replayed only when a function is used, after the declaration
+  that uses it, from a work list.
+- Names that depend on no parameter are looked up at instantiation too. Code
+  that relies on the first of the two lookups is rare.
+
+Instantiations are found by their mangled name in a hash table.
+
+## Exceptions
+
+Table-driven ("zero cost"), with the Itanium C++ ABI's tables on Linux and
+Android. Windows comes later.
+
+### From the front end to the back ends
+
+    ND_TRY       body, handler, eh_ptr, eh_sel, eh_types/eh_ntypes, eh_cleanup
+    ND_EH_SEL    the selector value of type `var`, an int
+    ND_EH_RESUME continues the search outside the ND_TRY whose handler it is in
+
+An exception that leaves a call in `body` (in `then`) enters `handler` (in
+`els`) with the exception object's pointer stored in the local `eh_ptr` and the
+selector in the local `eh_sel`, if one of these holds:
+
+- it matches a type of `eh_types`, in order. Each is the `Obj` of a
+  `std::type_info`, or NULL for `catch (...)`. `eh_sel` is then the value that
+  `ND_EH_SEL` gives for that `Obj`, unique in the function;
+- `eh_cleanup` is set and a handler further out catches it. `eh_sel` is then the
+  selector of the enclosing `ND_TRY` in the function that matches, or 0.
+
+The body's normal end goes on after the `ND_TRY`. The handler tests `eh_sel`.
+`ND_EH_RESUME` jumps to the handler of the next `ND_TRY` outwards with the
+pointer and selector copied into its variables, or calls `_Unwind_Resume` when
+there is none. A call in a handler belongs to the next `ND_TRY` outwards.
+`goto`, `break` and `return` out of a body or handler are plain jumps: the front
+end has already put the destructor calls in front of them.
+
+The back ends therefore need no knowledge of C++: the front end lowers `throw`
+to `__cxa_throw`, handlers to `__cxa_begin_catch`/`__cxa_end_catch`, `noexcept`
+to a handler that calls `std::terminate`, and destructors to cleanups.
+
+A call that cannot throw has `Node.nothrow` set and gets no entry. Inside an
+`ND_TRY`, the optimizing back end ends a block at every call that can throw,
+with the handler as its second successor.
+
+### Tables
+
+- `.eh_frame` for every function of a C++ file, and for C with `-fexceptions`
+  or `-funwind-tables`. The linker merges it and writes `.eh_frame_hdr` with
+  `PT_GNU_EH_FRAME`.
+- `.gcc_except_table` with the personality `__gxx_personality_v0`.
+- The unwinder is part of `libandocxx.a`, because an Android app cannot count on
+  one. It finds the tables with `dl_iterate_phdr`. It is linked into each shared
+  library with hidden symbols.
+
+## The standard library
+
+Our own, in `include/c++/`, written for short compile times: small headers that
+include little, few helper templates, compiler builtins for type traits. It
+lives in the inline namespace `std::__ac`, so its symbols never meet those of
+libc++ or libstdc++ in the same process. Standard behaviour is the reference,
+not another library's internals.
+
+Each header can be tested without andoc++, with
+`clang++ -nostdinc++ -isystem include/c++`.
+
+## Testing
+
+- `tests/cxx/cases/*.cpp`: programs whose output is compared with g++'s, at each
+  optimization level and for both architectures.
+- `tests/cxx/mangle/`: the symbols of a file compared with g++'s.
+- `tests/cxx/errors/`: programs that must be refused.
+- `tests/cxx/lib/`: the standard library, built with clang++, g++ and andoc++.
+- `tests/cxx/eh/`: exceptions, also through frames built by g++.
+- C++ packages from PyPI, as with C.
+
+## Milestones
+
+1. **Core:** namespaces, references, overloading, classes with constructors and
+   destructors, inheritance, virtual functions, operators, new and delete.
+2. **Exceptions:** tables, unwinder, ABI runtime, both back ends, both linkers.
+3. **Templates:** functions, classes, specializations, variadics, SFINAE.
+4. **C++11 to 17:** lambdas, constexpr, `auto`, structured bindings,
+   `if constexpr`, class template argument deduction.
+5. **Library:** the headers above, compiled by andoc++.
+6. **Packages:** Cython's C++ mode, then plain extensions (kiwisolver, greenlet,
+   ujson), then pybind11 and the packages built on it. Then Andopy's `CXX`.
+7. **C++20:** concepts, `<=>`, designated initializers; coroutines last.
+8. **Windows:** exceptions through SEH tables, both Windows targets.

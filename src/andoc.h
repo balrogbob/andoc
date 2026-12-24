@@ -463,6 +463,9 @@ typedef enum {
   ND_VA_COPY,   // va_copy(lhs dst, rhs src) both pointers to va_list objects
   ND_ALLOCA,    // __builtin_alloca(lhs size) -> void*
   ND_BUILTIN,   // other builtins, see BuiltinKind; operands in args/lhs/rhs
+  ND_TRY,       // then = body, els = handler for exceptions that leave a call in it (docs/CXX.md)
+  ND_EH_SEL,    // int: the selector value of the type_info object var (NULL: catch (...))
+  ND_EH_RESUME, // goes on with the exception outside the ND_TRY whose handler this is in
   ND_COMPLEX,   // the complex value with the parts lhs and rhs; complex.c replaces it
 } NodeKind;
 
@@ -574,6 +577,14 @@ struct Node {
 
   // Variable
   Obj *var;
+
+  // C++ exceptions (ND_TRY, ND_FUNCALL)
+  Obj *eh_ptr;      // local that receives the exception's pointer
+  Obj *eh_sel;      // local int that receives the selector
+  Obj **eh_types;   // type_info objects caught, in order; NULL for catch (...)
+  int eh_ntypes;
+  bool eh_cleanup;  // the handler also runs for exceptions that others catch
+  bool nothrow;     // ND_FUNCALL: cannot throw
 
   // Labels, gotos, switches: the innermost declaration of a variably modified
   // type in scope here (parse.c)
