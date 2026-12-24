@@ -1,7 +1,8 @@
 #!/bin/sh
 # Builds each test of this directory against our library and against the
 # system's, and compares the output. Usage: run.sh [test.cpp...]
-# CXXS, OPTS and SAN=0 narrow the configurations.
+# CXXS, OPTS and SAN=0 narrow the configurations. RT=0 takes the runtime that
+# is there: `make rt` disturbs other tests that run at the same time.
 cd "$(dirname "$0")/../../.." || exit 1
 dir=tests/cxx/lib
 out=${OUT:-tests/out/cxxlib}
@@ -10,7 +11,7 @@ OPTS=${OPTS:-"-O0 -O2"}
 if [ $# -eq 0 ]; then set -- "$dir"/*.cpp; fi
 mkdir -p "$out"
 rt=lib/x86_64
-make -j2 rt >"$out/rt.log" 2>&1 || { echo "make rt failed: see $out/rt.log"; exit 1; }
+[ "${RT:-1}" = 0 ] || make -j2 rt >"$out/rt.log" 2>&1 || { echo "make rt failed: see $out/rt.log"; exit 1; }
 failed=0
 passed=0
 

@@ -47,6 +47,10 @@ jobs:
           tests/ir/build_check.sh
           ANDOC_OPT_LEVEL=2 tests/run_c_tests.sh --arch all
           ANDOC_OPT_LEVEL=2 tests/abi/run.sh --arch all
+      - name: C++ front end (compared with g++)
+        run: tests/cxx/run.sh
+      - name: C++ standard library (built by g++, with our runtime)
+        run: CXXS=g++ tests/cxx/lib/run.sh
       - name: Exceptions (tables, unwinder, C++ ABI runtime)
         run: tests/cxx/eh/run.sh
       - name: _BitInt against Python integers
