@@ -1,0 +1,204 @@
+// <numeric>
+#ifndef _AC_NUMERIC
+#define _AC_NUMERIC
+
+#include <__ac/iterator_base.h>
+#include <__ac/operators.h>
+
+__AC_BEGIN
+
+template<class I, class T, class F>
+constexpr T accumulate(I first, I last, T init, F f) {
+  for (; first != last; ++first)
+    init = f(__ac::move(init), *first);
+  return init;
+}
+template<class I, class T>
+constexpr T accumulate(I first, I last, T init) {
+  return __ac::accumulate(first, last, __ac::move(init), plus<>());
+}
+template<class I, class T, class F>
+constexpr T reduce(I first, I last, T init, F f) {
+  return __ac::accumulate(first, last, __ac::move(init), f);
+}
+template<class I, class T>
+constexpr T reduce(I first, I last, T init) {
+  return __ac::accumulate(first, last, __ac::move(init), plus<>());
+}
+template<class I>
+constexpr __detail::__iter_value<I> reduce(I first, I last) {
+  return __ac::reduce(first, last, __detail::__iter_value<I>{});
+}
+template<class A, class B, class T, class F, class G>
+constexpr T inner_product(A first, A last, B first2, T init, F f, G g) {
+  for (; first != last; ++first, (void)++first2)
+    init = f(__ac::move(init), g(*first, *first2));
+  return init;
+}
+template<class A, class B, class T>
+constexpr T inner_product(A first, A last, B first2, T init) {
+  return __ac::inner_product(first, last, first2, __ac::move(init), plus<>(), multiplies<>());
+}
+template<class A, class B, class T, class F, class G>
+constexpr T transform_reduce(A first, A last, B first2, T init, F f, G g) {
+  return __ac::inner_product(first, last, first2, __ac::move(init), f, g);
+}
+template<class A, class B, class T>
+constexpr T transform_reduce(A first, A last, B first2, T init) {
+  return __ac::inner_product(first, last, first2, __ac::move(init));
+}
+template<class I, class T, class F, class G,
+         enable_if_t<is_invocable_v<G&, __detail::__iter_ref<I>>, int> = 0>
+constexpr T transform_reduce(I first, I last, T init, F f, G g) {
+  for (; first != last; ++first)
+    init = f(__ac::move(init), g(*first));
+  return init;
+}
+
+template<class I, class O, class F>
+constexpr O partial_sum(I first, I last, O d, F f) {
+  if (first == last)
+    return d;
+  __detail::__iter_value<I> acc = *first;
+  *d = acc;
+  while (++first != last) {
+    acc = f(__ac::move(acc), *first);
+    *++d = acc;
+  }
+  return ++d;
+}
+template<class I, class O>
+constexpr O partial_sum(I first, I last, O d) {
+  return __ac::partial_sum(first, last, d, plus<>());
+}
+template<class I, class O, class F, class T>
+constexpr O inclusive_scan(I first, I last, O d, F f, T init) {
+  for (; first != last; ++first, (void)++d) {
+    init = f(__ac::move(init), *first);
+    *d = init;
+  }
+  return d;
+}
+template<class I, class O, class F>
+constexpr O inclusive_scan(I first, I last, O d, F f) {
+  return __ac::partial_sum(first, last, d, f);
+}
+template<class I, class O>
+constexpr O inclusive_scan(I first, I last, O d) {
+  return __ac::partial_sum(first, last, d);
+}
+template<class I, class O, class T, class F>
+constexpr O exclusive_scan(I first, I last, O d, T init, F f) {
+  for (; first != last; ++first, (void)++d) {
+    T next = f(init, *first);
+    *d = __ac::move(init);
+    init = __ac::move(next);
+  }
+  return d;
+}
+template<class I, class O, class T>
+constexpr O exclusive_scan(I first, I last, O d, T init) {
+  return __ac::exclusive_scan(first, last, d, __ac::move(init), plus<>());
+}
+template<class I, class O, class F, class G>
+constexpr O transform_inclusive_scan(I first, I last, O d, F f, G g) {
+  if (first == last)
+    return d;
+  auto acc = g(*first);
+  *d = acc;
+  while (++first != last) {
+    acc = f(__ac::move(acc), g(*first));
+    *++d = acc;
+  }
+  return ++d;
+}
+template<class I, class O, class F, class G, class T>
+constexpr O transform_inclusive_scan(I first, I last, O d, F f, G g, T init) {
+  for (; first != last; ++first, (void)++d) {
+    init = f(__ac::move(init), g(*first));
+    *d = init;
+  }
+  return d;
+}
+template<class I, class O, class T, class F, class G>
+constexpr O transform_exclusive_scan(I first, I last, O d, T init, F f, G g) {
+  for (; first != last; ++first, (void)++d) {
+    T next = f(init, g(*first));
+    *d = __ac::move(init);
+    init = __ac::move(next);
+  }
+  return d;
+}
+template<class I, class O, class F>
+constexpr O adjacent_difference(I first, I last, O d, F f) {
+  if (first == last)
+    return d;
+  __detail::__iter_value<I> prev = *first;
+  *d = prev;
+  while (++first != last) {
+    __detail::__iter_value<I> v = *first;
+    *++d = f(v, __ac::move(prev));
+    prev = __ac::move(v);
+  }
+  return ++d;
+}
+template<class I, class O>
+constexpr O adjacent_difference(I first, I last, O d) {
+  return __ac::adjacent_difference(first, last, d, minus<>());
+}
+template<class I, class T>
+constexpr void iota(I first, I last, T v) {
+  for (; first != last; ++first, (void)++v)
+    *first = v;
+}
+
+namespace __detail {
+template<class R, class T>
+constexpr R __uabs(T v) noexcept {
+  if constexpr (is_signed_v<T>)
+    return v < 0 ? R(0) - R(v) : R(v);
+  else
+    return R(v);
+}
+}
+template<class A, class B>
+constexpr common_type_t<A, B> gcd(A a, B b) noexcept {
+  static_assert(is_integral_v<A> && is_integral_v<B>);
+  using U = make_unsigned_t<common_type_t<A, B>>;
+  U x = __detail::__uabs<U>(a), y = __detail::__uabs<U>(b);
+  while (y) {
+    U t = x % y;
+    x = y;
+    y = t;
+  }
+  return static_cast<common_type_t<A, B>>(x);
+}
+template<class A, class B>
+constexpr common_type_t<A, B> lcm(A a, B b) noexcept {
+  using R = common_type_t<A, B>;
+  if (a == 0 || b == 0)
+    return 0;
+  using U = make_unsigned_t<R>;
+  U x = __detail::__uabs<U>(a), y = __detail::__uabs<U>(b);
+  return static_cast<R>(x / static_cast<U>(__ac::gcd(x, y)) * y);
+}
+
+#if __AC_CXX20
+template<class T, enable_if_t<is_arithmetic_v<T>, int> = 0>
+constexpr T midpoint(T a, T b) noexcept {
+  if constexpr (is_floating_point_v<T>) {
+    return a / 2 + b / 2;
+  } else {
+    using U = make_unsigned_t<T>;
+    if (a <= b)
+      return T(U(a) + U(U(b) - U(a)) / 2);
+    return T(U(a) - U(U(a) - U(b)) / 2);
+  }
+}
+template<class T>
+constexpr T* midpoint(T* a, T* b) noexcept { return a + (b - a) / 2; }
+#endif
+
+__AC_END
+
+#endif

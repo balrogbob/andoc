@@ -1,0 +1,170 @@
+// <cmath>
+#ifndef _AC_CMATH
+#define _AC_CMATH
+
+#include <__ac/abs.h>
+#include <type_traits>
+#include_next <math.h>
+
+// C++ declares functions where C has macros.
+#undef fpclassify
+#undef isfinite
+#undef isinf
+#undef isnan
+#undef isnormal
+#undef signbit
+#undef isgreater
+#undef isgreaterequal
+#undef isless
+#undef islessequal
+#undef islessgreater
+#undef isunordered
+
+__AC_BEGIN
+
+namespace __detail {
+// The type an arithmetic call is done in: integers count as double.
+template<class T> using __math_t = conditional_t<is_integral_v<T>, double, T>;
+template<class A, class B = A>
+using __promote_t = enable_if_t<is_arithmetic_v<A> && is_arithmetic_v<B>,
+    decltype(__math_t<A>() + __math_t<B>())>;
+template<class T> using __int_arg = enable_if_t<is_integral_v<T>, int>;
+}
+
+using ::float_t; using ::double_t;
+using ::acos; using ::asin; using ::atan; using ::cos; using ::sin; using ::tan; using ::acosh;
+using ::asinh; using ::atanh; using ::cosh; using ::sinh; using ::tanh; using ::exp;
+using ::exp2; using ::expm1; using ::log; using ::log10; using ::log1p; using ::log2;
+using ::logb; using ::cbrt; using ::sqrt; using ::erf; using ::erfc; using ::lgamma;
+using ::tgamma; using ::ceil; using ::floor; using ::nearbyint; using ::rint; using ::round;
+using ::trunc; using ::atan2; using ::pow; using ::hypot; using ::fmod; using ::remainder;
+using ::copysign; using ::nextafter; using ::fdim; using ::fmax; using ::fmin; using ::fabs;
+using ::frexp; using ::ldexp; using ::modf; using ::scalbn; using ::scalbln; using ::ilogb;
+using ::lrint; using ::llrint; using ::lround; using ::llround; using ::nan; using ::nanf;
+using ::nanl; using ::nexttoward; using ::remquo; using ::fma;
+
+#define __AC_MATH1(NAME)                                                           \
+  inline float NAME(float x) noexcept { return ::NAME##f(x); }                     \
+  inline long double NAME(long double x) noexcept { return ::NAME##l(x); }         \
+  template<class T, __detail::__int_arg<T> = 0> inline double NAME(T x) noexcept { \
+    return ::NAME(double(x));                                                      \
+  }
+__AC_MATH1(acos) __AC_MATH1(asin) __AC_MATH1(atan) __AC_MATH1(cos) __AC_MATH1(sin)
+__AC_MATH1(tan) __AC_MATH1(acosh) __AC_MATH1(asinh) __AC_MATH1(atanh) __AC_MATH1(cosh)
+__AC_MATH1(sinh) __AC_MATH1(tanh) __AC_MATH1(exp) __AC_MATH1(exp2) __AC_MATH1(expm1)
+__AC_MATH1(log) __AC_MATH1(log10) __AC_MATH1(log1p) __AC_MATH1(log2) __AC_MATH1(logb)
+__AC_MATH1(cbrt) __AC_MATH1(sqrt) __AC_MATH1(erf) __AC_MATH1(erfc) __AC_MATH1(lgamma)
+__AC_MATH1(tgamma) __AC_MATH1(ceil) __AC_MATH1(floor) __AC_MATH1(nearbyint) __AC_MATH1(rint)
+__AC_MATH1(round) __AC_MATH1(trunc)
+#undef __AC_MATH1
+
+#define __AC_MATH2(NAME)                                                                     \
+  inline float NAME(float a, float b) noexcept { return ::NAME##f(a, b); }                   \
+  inline long double NAME(long double a, long double b) noexcept { return ::NAME##l(a, b); } \
+  template<class A, class B>                                                                 \
+  inline __detail::__promote_t<A, B> NAME(A a, B b) noexcept {                               \
+    using R = __detail::__promote_t<A, B>;                                                   \
+    if constexpr (is_same_v<R, float>) return ::NAME##f(a, b);                               \
+    else if constexpr (is_same_v<R, double>) return ::NAME(a, b);                            \
+    else return ::NAME##l(a, b);                                                             \
+  }
+__AC_MATH2(atan2) __AC_MATH2(pow) __AC_MATH2(hypot) __AC_MATH2(fmod) __AC_MATH2(remainder)
+__AC_MATH2(copysign) __AC_MATH2(nextafter) __AC_MATH2(fdim) __AC_MATH2(fmax) __AC_MATH2(fmin)
+#undef __AC_MATH2
+
+inline constexpr float fabs(float x) noexcept { return __builtin_fabsf(x); }
+inline constexpr long double fabs(long double x) noexcept { return __builtin_fabsl(x); }
+template<class T, __detail::__int_arg<T> = 0> inline double fabs(T x) noexcept {
+  return __builtin_fabs(double(x));
+}
+
+inline float frexp(float x, int* e) noexcept { return ::frexpf(x, e); }
+inline long double frexp(long double x, int* e) noexcept { return ::frexpl(x, e); }
+inline float ldexp(float x, int e) noexcept { return ::ldexpf(x, e); }
+inline long double ldexp(long double x, int e) noexcept { return ::ldexpl(x, e); }
+inline float scalbn(float x, int e) noexcept { return ::scalbnf(x, e); }
+inline long double scalbn(long double x, int e) noexcept { return ::scalbnl(x, e); }
+inline float scalbln(float x, long e) noexcept { return ::scalblnf(x, e); }
+inline long double scalbln(long double x, long e) noexcept { return ::scalblnl(x, e); }
+inline float modf(float x, float* i) noexcept { return ::modff(x, i); }
+inline long double modf(long double x, long double* i) noexcept { return ::modfl(x, i); }
+inline int ilogb(float x) noexcept { return ::ilogbf(x); }
+inline int ilogb(long double x) noexcept { return ::ilogbl(x); }
+inline long lrint(float x) noexcept { return ::lrintf(x); }
+inline long lrint(long double x) noexcept { return ::lrintl(x); }
+inline long long llrint(float x) noexcept { return ::llrintf(x); }
+inline long long llrint(long double x) noexcept { return ::llrintl(x); }
+inline long lround(float x) noexcept { return ::lroundf(x); }
+inline long lround(long double x) noexcept { return ::lroundl(x); }
+inline long long llround(float x) noexcept { return ::llroundf(x); }
+inline long long llround(long double x) noexcept { return ::llroundl(x); }
+inline float nexttoward(float x, long double y) noexcept { return ::nexttowardf(x, y); }
+inline long double nexttoward(long double x, long double y) noexcept {
+  return ::nexttowardl(x, y);
+}
+inline float remquo(float a, float b, int* q) noexcept { return ::remquof(a, b, q); }
+inline long double remquo(long double a, long double b, int* q) noexcept {
+  return ::remquol(a, b, q);
+}
+inline float fma(float a, float b, float c) noexcept { return ::fmaf(a, b, c); }
+inline long double fma(long double a, long double b, long double c) noexcept {
+  return ::fmal(a, b, c);
+}
+
+// Three-argument hypot, without undue overflow.
+namespace __detail {
+template<class T> T __hypot3(T x, T y, T z) noexcept {
+  x = __ac::abs(x);
+  y = __ac::abs(y);
+  z = __ac::abs(z);
+  T m = x > y ? x : y;
+  m = z > m ? z : m;
+  if (!(m > T(0)) || __builtin_isinf(m)) return x + y + z;
+  x /= m;
+  y /= m;
+  z /= m;
+  return m * __ac::sqrt(x * x + y * y + z * z);
+}
+}
+inline float hypot(float x, float y, float z) noexcept { return __detail::__hypot3(x, y, z); }
+inline double hypot(double x, double y, double z) noexcept { return __detail::__hypot3(x, y, z); }
+inline long double hypot(long double x, long double y, long double z) noexcept {
+  return __detail::__hypot3(x, y, z);
+}
+
+// Classification and comparison.
+#define __AC_CLASS(type)                                                                   \
+  inline constexpr int fpclassify(type x) noexcept {                                       \
+    return __builtin_fpclassify(FP_NAN, FP_INFINITE, FP_NORMAL, FP_SUBNORMAL, FP_ZERO, x); \
+  }                                                                                        \
+  inline constexpr bool isfinite(type x) noexcept { return __builtin_isfinite(x); }        \
+  inline constexpr bool isinf(type x) noexcept { return __builtin_isinf(x); }              \
+  inline constexpr bool isnan(type x) noexcept { return __builtin_isnan(x); }              \
+  inline constexpr bool isnormal(type x) noexcept { return __builtin_isnormal(x); }        \
+  inline constexpr bool signbit(type x) noexcept { return __builtin_signbit(x); }
+__AC_CLASS(float) __AC_CLASS(double) __AC_CLASS(long double)
+#undef __AC_CLASS
+template<class T, __detail::__int_arg<T> = 0> constexpr int fpclassify(T x) noexcept {
+  return x ? FP_NORMAL : FP_ZERO;
+}
+template<class T, __detail::__int_arg<T> = 0> constexpr bool isfinite(T) noexcept { return true; }
+template<class T, __detail::__int_arg<T> = 0> constexpr bool isinf(T) noexcept { return false; }
+template<class T, __detail::__int_arg<T> = 0> constexpr bool isnan(T) noexcept { return false; }
+template<class T, __detail::__int_arg<T> = 0> constexpr bool isnormal(T x) noexcept { return x; }
+template<class T, __detail::__int_arg<T> = 0> constexpr bool signbit(T x) noexcept {
+  return x < T(0);
+}
+
+#define __AC_COMPARE(f)                                           \
+  template<class A, class B, class = __detail::__promote_t<A, B>> \
+  constexpr bool f(A a, B b) noexcept {                           \
+    using R = __detail::__promote_t<A, B>;                        \
+    return __builtin_##f(R(a), R(b));                             \
+  }
+__AC_COMPARE(isgreater) __AC_COMPARE(isgreaterequal) __AC_COMPARE(isless)
+__AC_COMPARE(islessequal) __AC_COMPARE(islessgreater) __AC_COMPARE(isunordered)
+#undef __AC_COMPARE
+
+__AC_END
+
+#endif

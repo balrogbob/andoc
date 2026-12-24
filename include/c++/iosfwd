@@ -1,0 +1,36 @@
+// <iosfwd>
+#ifndef _AC_IOSFWD
+#define _AC_IOSFWD
+
+#include <__ac/string_fwd.h>
+
+__AC_BEGIN
+
+class ios_base;
+template<class C, class Tr = char_traits<C>> class basic_ios;
+template<class C, class Tr = char_traits<C>> class basic_streambuf;
+template<class C, class Tr = char_traits<C>> class basic_istream;
+template<class C, class Tr = char_traits<C>> class basic_ostream;
+template<class C, class Tr = char_traits<C>> class basic_iostream;
+template<class C, class Tr = char_traits<C>, class A = allocator<C>> class basic_stringbuf;
+template<class C, class Tr = char_traits<C>, class A = allocator<C>> class basic_istringstream;
+template<class C, class Tr = char_traits<C>, class A = allocator<C>> class basic_ostringstream;
+template<class C, class Tr = char_traits<C>, class A = allocator<C>> class basic_stringstream;
+template<class C, class Tr = char_traits<C>> class basic_filebuf;
+template<class C, class Tr = char_traits<C>> class basic_ifstream;
+template<class C, class Tr = char_traits<C>> class basic_ofstream;
+template<class C, class Tr = char_traits<C>> class basic_fstream;
+template<class C, class Tr = char_traits<C>> class istreambuf_iterator;
+template<class C, class Tr = char_traits<C>> class ostreambuf_iterator;
+
+#define __AC_FWD(name) \
+  using name = basic_##name<char>; \
+  using w##name = basic_##name<wchar_t>;
+__AC_FWD(ios) __AC_FWD(streambuf) __AC_FWD(istream) __AC_FWD(ostream) __AC_FWD(iostream)
+__AC_FWD(stringbuf) __AC_FWD(istringstream) __AC_FWD(ostringstream) __AC_FWD(stringstream)
+__AC_FWD(filebuf) __AC_FWD(ifstream) __AC_FWD(ofstream) __AC_FWD(fstream)
+#undef __AC_FWD
+
+__AC_END
+
+#endif

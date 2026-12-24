@@ -1,0 +1,223 @@
+// <unordered_map>
+#ifndef _AC_UNORDERED_MAP
+#define _AC_UNORDERED_MAP
+
+#include <__ac/hashtable.h>
+#include <__ac/throw.h>
+#include <tuple>
+
+__AC_BEGIN
+
+template<class Key, class T, class Hash = hash<Key>, class Eq = equal_to<Key>,
+         class Alloc = allocator<pair<const Key, T>>>
+class unordered_map;
+template<class Key, class T, class Hash = hash<Key>, class Eq = equal_to<Key>,
+         class Alloc = allocator<pair<const Key, T>>>
+class unordered_multimap;
+
+template<class Key, class T, class Hash, class Eq, class Alloc>
+class unordered_map : public __detail::__hashtable<pair<const Key, T>, Key, __detail::__key_first, Hash, Eq, Alloc, false> {
+  using Base = __detail::__hashtable<pair<const Key, T>, Key, __detail::__key_first, Hash, Eq, Alloc, false>;
+
+public:
+  using typename Base::value_type;
+  using typename Base::size_type;
+  using typename Base::iterator;
+  using typename Base::const_iterator;
+  using mapped_type = T;
+
+  unordered_map() : unordered_map(size_type(0)) {}
+  explicit unordered_map(size_type n, const Hash& h = Hash(), const Eq& e = Eq(),
+      const Alloc& a = Alloc()) : Base(n, h, e, a) {}
+  unordered_map(size_type n, const Alloc& a) : Base(n, Hash(), Eq(), a) {}
+  unordered_map(size_type n, const Hash& h, const Alloc& a) : Base(n, h, Eq(), a) {}
+  explicit unordered_map(const Alloc& a) : Base(0, Hash(), Eq(), a) {}
+  template<class I>
+  unordered_map(I first, I last, size_type n = 0, const Hash& h = Hash(), const Eq& e = Eq(),
+      const Alloc& a = Alloc()) : Base(n, h, e, a) {
+    this->insert(first, last);
+  }
+  template<class I>
+  unordered_map(I first, I last, size_type n, const Alloc& a) : unordered_map(first, last, n, Hash(), Eq(), a) {}
+  template<class I>
+  unordered_map(I first, I last, size_type n, const Hash& h, const Alloc& a)
+      : unordered_map(first, last, n, h, Eq(), a) {}
+  unordered_map(initializer_list<value_type> l, size_type n = 0, const Hash& h = Hash(),
+      const Eq& e = Eq(), const Alloc& a = Alloc()) : Base(n, h, e, a) {
+    this->insert(l);
+  }
+  unordered_map(initializer_list<value_type> l, size_type n, const Alloc& a)
+      : unordered_map(l, n, Hash(), Eq(), a) {}
+  unordered_map(initializer_list<value_type> l, size_type n, const Hash& h, const Alloc& a)
+      : unordered_map(l, n, h, Eq(), a) {}
+  unordered_map(const unordered_map&) = default;
+  unordered_map(unordered_map&&) = default;
+  unordered_map(const unordered_map& o, const Alloc& a) : Base(o, a) {}
+  unordered_map(unordered_map&& o, const Alloc& a) : Base(static_cast<Base&&>(o), a) {}
+  unordered_map& operator=(const unordered_map&) = default;
+  unordered_map& operator=(unordered_map&&) = default;
+  unordered_map& operator=(initializer_list<value_type> l) {
+    this->clear();
+    this->insert(l);
+    return *this;
+  }
+
+  using Base::insert;
+  template<class P, enable_if_t<is_constructible_v<value_type, P&&>, int> = 0>
+  auto insert(P&& v) { return this->emplace(static_cast<P&&>(v)); }
+  template<class P, enable_if_t<is_constructible_v<value_type, P&&>, int> = 0>
+  iterator insert(const_iterator hint, P&& v) {
+    return this->emplace_hint(hint, static_cast<P&&>(v));
+  }
+
+  T& operator[](const Key& k) { return try_emplace(k).first->second; }
+  T& operator[](Key&& k) { return try_emplace(__ac::move(k)).first->second; }
+  T& at(const Key& k) {
+    iterator it = this->find(k);
+    if (it == this->end())
+      __throw_out_of_range("unordered_map::at");
+    return it->second;
+  }
+  const T& at(const Key& k) const { return const_cast<unordered_map*>(this)->at(k); }
+
+  template<class... A> pair<iterator, bool> try_emplace(const Key& k, A&&... a) {
+    return this->__insert_key(k, piecewise_construct, __ac::forward_as_tuple(k),
+                              __ac::forward_as_tuple(forward<A>(a)...));
+  }
+  template<class... A> pair<iterator, bool> try_emplace(Key&& k, A&&... a) {
+    return this->__insert_key(k, piecewise_construct, __ac::forward_as_tuple(__ac::move(k)),
+                              __ac::forward_as_tuple(forward<A>(a)...));
+  }
+  template<class... A> iterator try_emplace(const_iterator, const Key& k, A&&... a) {
+    return try_emplace(k, forward<A>(a)...).first;
+  }
+  template<class... A> iterator try_emplace(const_iterator, Key&& k, A&&... a) {
+    return try_emplace(__ac::move(k), forward<A>(a)...).first;
+  }
+  template<class M> pair<iterator, bool> insert_or_assign(const Key& k, M&& v) {
+    auto r = try_emplace(k, forward<M>(v));
+    if (!r.second)
+      r.first->second = forward<M>(v);
+    return r;
+  }
+  template<class M> pair<iterator, bool> insert_or_assign(Key&& k, M&& v) {
+    auto r = try_emplace(__ac::move(k), forward<M>(v));
+    if (!r.second)
+      r.first->second = forward<M>(v);
+    return r;
+  }
+  template<class M> iterator insert_or_assign(const_iterator, const Key& k, M&& v) {
+    return insert_or_assign(k, forward<M>(v)).first;
+  }
+  template<class M> iterator insert_or_assign(const_iterator, Key&& k, M&& v) {
+    return insert_or_assign(__ac::move(k), forward<M>(v)).first;
+  }
+};
+
+template<class K, class T, class H, class E, class A>
+bool operator==(const unordered_map<K, T, H, E, A>& a, const unordered_map<K, T, H, E, A>& b) { return a.__equals(b); }
+template<class K, class T, class H, class E, class A>
+bool operator!=(const unordered_map<K, T, H, E, A>& a, const unordered_map<K, T, H, E, A>& b) { return !a.__equals(b); }
+template<class K, class T, class H, class E, class A>
+void swap(unordered_map<K, T, H, E, A>& a, unordered_map<K, T, H, E, A>& b) noexcept(noexcept(a.swap(b))) { a.swap(b); }
+template<class K, class T, class H, class E, class A, class Pred>
+size_t erase_if(unordered_map<K, T, H, E, A>& c, Pred pred) {
+  size_t before = c.size();
+  for (auto it = c.begin(); it != c.end();) {
+    if (pred(*it))
+      it = c.erase(it);
+    else
+      ++it;
+  }
+  return before - c.size();
+}
+
+template<class I, class K = remove_const_t<typename __detail::__iter_value<I>::first_type>,
+         class V = typename __detail::__iter_value<I>::second_type>
+unordered_map(I, I, size_t = 0) -> unordered_map<K, V>;
+template<class K, class V>
+unordered_map(initializer_list<pair<K, V>>, size_t = 0) -> unordered_map<remove_const_t<K>, V>;
+
+template<class Key, class T, class Hash, class Eq, class Alloc>
+class unordered_multimap : public __detail::__hashtable<pair<const Key, T>, Key, __detail::__key_first, Hash, Eq, Alloc, true> {
+  using Base = __detail::__hashtable<pair<const Key, T>, Key, __detail::__key_first, Hash, Eq, Alloc, true>;
+
+public:
+  using typename Base::value_type;
+  using typename Base::size_type;
+  using typename Base::iterator;
+  using typename Base::const_iterator;
+  using mapped_type = T;
+
+  unordered_multimap() : unordered_multimap(size_type(0)) {}
+  explicit unordered_multimap(size_type n, const Hash& h = Hash(), const Eq& e = Eq(),
+      const Alloc& a = Alloc()) : Base(n, h, e, a) {}
+  unordered_multimap(size_type n, const Alloc& a) : Base(n, Hash(), Eq(), a) {}
+  unordered_multimap(size_type n, const Hash& h, const Alloc& a) : Base(n, h, Eq(), a) {}
+  explicit unordered_multimap(const Alloc& a) : Base(0, Hash(), Eq(), a) {}
+  template<class I>
+  unordered_multimap(I first, I last, size_type n = 0, const Hash& h = Hash(), const Eq& e = Eq(),
+      const Alloc& a = Alloc()) : Base(n, h, e, a) {
+    this->insert(first, last);
+  }
+  template<class I>
+  unordered_multimap(I first, I last, size_type n, const Alloc& a) : unordered_multimap(first, last, n, Hash(), Eq(), a) {}
+  template<class I>
+  unordered_multimap(I first, I last, size_type n, const Hash& h, const Alloc& a)
+      : unordered_multimap(first, last, n, h, Eq(), a) {}
+  unordered_multimap(initializer_list<value_type> l, size_type n = 0, const Hash& h = Hash(),
+      const Eq& e = Eq(), const Alloc& a = Alloc()) : Base(n, h, e, a) {
+    this->insert(l);
+  }
+  unordered_multimap(initializer_list<value_type> l, size_type n, const Alloc& a)
+      : unordered_multimap(l, n, Hash(), Eq(), a) {}
+  unordered_multimap(initializer_list<value_type> l, size_type n, const Hash& h, const Alloc& a)
+      : unordered_multimap(l, n, h, Eq(), a) {}
+  unordered_multimap(const unordered_multimap&) = default;
+  unordered_multimap(unordered_multimap&&) = default;
+  unordered_multimap(const unordered_multimap& o, const Alloc& a) : Base(o, a) {}
+  unordered_multimap(unordered_multimap&& o, const Alloc& a) : Base(static_cast<Base&&>(o), a) {}
+  unordered_multimap& operator=(const unordered_multimap&) = default;
+  unordered_multimap& operator=(unordered_multimap&&) = default;
+  unordered_multimap& operator=(initializer_list<value_type> l) {
+    this->clear();
+    this->insert(l);
+    return *this;
+  }
+
+  using Base::insert;
+  template<class P, enable_if_t<is_constructible_v<value_type, P&&>, int> = 0>
+  auto insert(P&& v) { return this->emplace(static_cast<P&&>(v)); }
+  template<class P, enable_if_t<is_constructible_v<value_type, P&&>, int> = 0>
+  iterator insert(const_iterator hint, P&& v) {
+    return this->emplace_hint(hint, static_cast<P&&>(v));
+  }
+};
+
+template<class K, class T, class H, class E, class A>
+bool operator==(const unordered_multimap<K, T, H, E, A>& a, const unordered_multimap<K, T, H, E, A>& b) { return a.__equals(b); }
+template<class K, class T, class H, class E, class A>
+bool operator!=(const unordered_multimap<K, T, H, E, A>& a, const unordered_multimap<K, T, H, E, A>& b) { return !a.__equals(b); }
+template<class K, class T, class H, class E, class A>
+void swap(unordered_multimap<K, T, H, E, A>& a, unordered_multimap<K, T, H, E, A>& b) noexcept(noexcept(a.swap(b))) { a.swap(b); }
+template<class K, class T, class H, class E, class A, class Pred>
+size_t erase_if(unordered_multimap<K, T, H, E, A>& c, Pred pred) {
+  size_t before = c.size();
+  for (auto it = c.begin(); it != c.end();) {
+    if (pred(*it))
+      it = c.erase(it);
+    else
+      ++it;
+  }
+  return before - c.size();
+}
+
+template<class I, class K = remove_const_t<typename __detail::__iter_value<I>::first_type>,
+         class V = typename __detail::__iter_value<I>::second_type>
+unordered_multimap(I, I, size_t = 0) -> unordered_multimap<K, V>;
+template<class K, class V>
+unordered_multimap(initializer_list<pair<K, V>>, size_t = 0) -> unordered_multimap<remove_const_t<K>, V>;
+
+__AC_END
+
+#endif

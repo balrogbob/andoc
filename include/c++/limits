@@ -1,0 +1,132 @@
+// <limits>
+#ifndef _AC_LIMITS
+#define _AC_LIMITS
+
+#include <__ac/config.h>
+
+__AC_BEGIN
+
+enum float_round_style {
+  round_indeterminate = -1,
+  round_toward_zero,
+  round_to_nearest,
+  round_toward_infinity,
+  round_toward_neg_infinity
+};
+enum float_denorm_style { denorm_indeterminate = -1, denorm_absent, denorm_present };
+
+namespace __detail {
+// The members every specialization shares; T() where they have no meaning.
+template<class T>
+struct __limits_base {
+  static constexpr bool is_specialized = false;
+  static constexpr int digits = 0, digits10 = 0, max_digits10 = 0, radix = 0;
+  static constexpr int min_exponent = 0, min_exponent10 = 0;
+  static constexpr int max_exponent = 0, max_exponent10 = 0;
+  static constexpr bool is_signed = false, is_integer = false, is_exact = false;
+  static constexpr bool has_infinity = false, has_quiet_NaN = false, has_signaling_NaN = false;
+  static constexpr float_denorm_style has_denorm = denorm_absent;
+  static constexpr bool has_denorm_loss = false, is_iec559 = false;
+  static constexpr bool is_bounded = false, is_modulo = false;
+  static constexpr bool traps = false, tinyness_before = false;
+  static constexpr float_round_style round_style = round_toward_zero;
+  static constexpr T min() noexcept { return T(); }
+  static constexpr T max() noexcept { return T(); }
+  static constexpr T lowest() noexcept { return T(); }
+  static constexpr T epsilon() noexcept { return T(); }
+  static constexpr T round_error() noexcept { return T(); }
+  static constexpr T infinity() noexcept { return T(); }
+  static constexpr T quiet_NaN() noexcept { return T(); }
+  static constexpr T signaling_NaN() noexcept { return T(); }
+  static constexpr T denorm_min() noexcept { return T(); }
+};
+
+template<class T>
+struct __int_limits : __limits_base<T> {
+  static constexpr bool is_specialized = true, is_integer = true, is_exact = true;
+  static constexpr bool is_bounded = true;
+  static constexpr bool is_signed = T(-1) < T(0);
+  static constexpr bool is_modulo = !is_signed;
+  static constexpr int digits = sizeof(T) * 8 - is_signed;
+  static constexpr int digits10 = digits * 643 / 2136;  // log10(2)
+  static constexpr int radix = 2;
+#if defined(__x86_64__) || defined(__i386__)
+  static constexpr bool traps = true;
+#endif
+  static constexpr T max() noexcept {
+    if constexpr (is_signed) return T((((T(1) << (digits - 1)) - 1) << 1) + 1);
+    else return T(~T(0));
+  }
+  static constexpr T min() noexcept {
+    if constexpr (is_signed) return T(-max() - 1);
+    else return T(0);
+  }
+  static constexpr T lowest() noexcept { return min(); }
+};
+
+template<class T>
+struct __float_limits : __limits_base<T> {
+  static constexpr bool is_specialized = true, is_signed = true, is_bounded = true;
+  static constexpr bool has_infinity = true, has_quiet_NaN = true, has_signaling_NaN = true;
+  static constexpr float_denorm_style has_denorm = denorm_present;
+  static constexpr bool is_iec559 = true;
+  static constexpr float_round_style round_style = round_to_nearest;
+  static constexpr int radix = 2;
+};
+}
+
+template<class T> struct numeric_limits : __detail::__limits_base<T> {};
+template<class T> struct numeric_limits<const T> : numeric_limits<T> {};
+template<class T> struct numeric_limits<volatile T> : numeric_limits<T> {};
+template<class T> struct numeric_limits<const volatile T> : numeric_limits<T> {};
+
+template<> struct numeric_limits<bool> : __detail::__limits_base<bool> {
+  static constexpr bool is_specialized = true, is_integer = true, is_exact = true;
+  static constexpr bool is_bounded = true;
+  static constexpr int digits = 1, radix = 2;
+  static constexpr bool min() noexcept { return false; }
+  static constexpr bool max() noexcept { return true; }
+  static constexpr bool lowest() noexcept { return false; }
+};
+
+#define __AC_LIMITS(T) template<> struct numeric_limits<T> : __detail::__int_limits<T> {};
+__AC_LIMITS(char) __AC_LIMITS(signed char) __AC_LIMITS(unsigned char)
+__AC_LIMITS(wchar_t) __AC_LIMITS(char16_t) __AC_LIMITS(char32_t)
+__AC_LIMITS(short) __AC_LIMITS(unsigned short) __AC_LIMITS(int) __AC_LIMITS(unsigned)
+__AC_LIMITS(long) __AC_LIMITS(unsigned long)
+__AC_LIMITS(long long) __AC_LIMITS(unsigned long long)
+#ifdef __cpp_char8_t
+__AC_LIMITS(char8_t)
+#endif
+#ifdef __SIZEOF_INT128__
+__AC_LIMITS(__int128) __AC_LIMITS(unsigned __int128)
+#endif
+#undef __AC_LIMITS
+
+#define __AC_FLIMITS(T, P, S)                                                      \
+  template<> struct numeric_limits<T> : __detail::__float_limits<T> {              \
+    static constexpr int digits = __##P##_MANT_DIG__;                              \
+    static constexpr int digits10 = __##P##_DIG__;                                 \
+    static constexpr int max_digits10 = 2 + __##P##_MANT_DIG__ * 643 / 2136;       \
+    static constexpr int min_exponent = __##P##_MIN_EXP__;                         \
+    static constexpr int min_exponent10 = __##P##_MIN_10_EXP__;                    \
+    static constexpr int max_exponent = __##P##_MAX_EXP__;                         \
+    static constexpr int max_exponent10 = __##P##_MAX_10_EXP__;                    \
+    static constexpr T min() noexcept { return __##P##_MIN__; }                    \
+    static constexpr T max() noexcept { return __##P##_MAX__; }                    \
+    static constexpr T lowest() noexcept { return -__##P##_MAX__; }                \
+    static constexpr T epsilon() noexcept { return __##P##_EPSILON__; }            \
+    static constexpr T round_error() noexcept { return static_cast<T>(0.5); }         \
+    static constexpr T denorm_min() noexcept { return __##P##_DENORM_MIN__; }      \
+    static constexpr T infinity() noexcept { return __builtin_huge_val##S(); }     \
+    static constexpr T quiet_NaN() noexcept { return __builtin_nan##S(""); }       \
+    static constexpr T signaling_NaN() noexcept { return __builtin_nans##S(""); }  \
+  };
+__AC_FLIMITS(float, FLT, f)
+__AC_FLIMITS(double, DBL, )
+__AC_FLIMITS(long double, LDBL, l)
+#undef __AC_FLIMITS
+
+__AC_END
+
+#endif

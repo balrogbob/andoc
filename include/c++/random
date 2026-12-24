@@ -1,0 +1,1152 @@
+// <random>. The stream operators are for the common engines only; the
+// distributions' numbers differ from other libraries', as the standard allows.
+#ifndef _AC_RANDOM
+#define _AC_RANDOM
+
+#include <__ac/algo_base.h>
+#include <__ac/urbg.h>
+#include <cmath>
+#include <cstdint>
+#include <initializer_list>
+#include <iosfwd>
+#include <limits>
+#include <vector>
+
+__AC_BEGIN
+
+namespace __detail {
+template<class S, class E>
+using __if_seq = enable_if_t<!is_convertible_v<S, typename E::result_type> &&
+                             !is_same_v<remove_cvref_t<S>, E>, int>;
+// n 32-bit words from a seed sequence, joined into words of w bits.
+template<size_t N, class T, class Sseq>
+void __seed_words(Sseq& q, T (&out)[N], size_t w) {
+  size_t k = (w + 31) / 32;
+  uint_least32_t a[N * 2];
+  q.generate(a, a + N * k);
+  for (size_t i = 0; i < N; i++) {
+    unsigned long long v = a[i * k];
+    if (k > 1)
+      v |= static_cast<unsigned long long>(a[i * k + 1]) << 32;
+    out[i] = static_cast<T>(w < 64 ? v & ((1ull << w) - 1) : v);
+  }
+}
+}
+
+template<class UInt, UInt A, UInt C, UInt M>
+class linear_congruential_engine {
+  static_assert(M == 0 || (A < M && C < M));
+  UInt __x;
+
+public:
+  using result_type = UInt;
+  static constexpr UInt multiplier = A, increment = C, modulus = M;
+  static constexpr UInt default_seed = 1u;
+  static constexpr UInt min() { return C == 0 ? 1u : 0u; }
+  static constexpr UInt max() { return M == 0 ? static_cast<UInt>(-1) : M - 1u; }
+
+  linear_congruential_engine() : linear_congruential_engine(default_seed) {}
+  explicit linear_congruential_engine(UInt s) { seed(s); }
+  template<class S, __detail::__if_seq<S, linear_congruential_engine> = 0>
+  explicit linear_congruential_engine(S& q) { seed(q); }
+  void seed(UInt s = default_seed) {
+    UInt v = M == 0 ? s : static_cast<UInt>(s % (M ? M : 1));
+    __x = C == 0 && v == 0 ? UInt(1) : v;
+  }
+  template<class S, __detail::__if_seq<S, linear_congruential_engine> = 0>
+  void seed(S& q) {
+    constexpr size_t k = M == 0 ? (numeric_limits<UInt>::digits + 31) / 32
+                                : (static_cast<unsigned long long>(M - 1) >> 32 ? 2 : 1);
+    uint_least32_t a[k + 3];
+    q.generate(a, a + k + 3);
+    unsigned long long v = a[3];
+    if (k > 1)
+      v |= static_cast<unsigned long long>(a[4]) << 32;
+    seed(static_cast<UInt>(M ? v % (M ? M : 1) : v));
+  }
+
+  result_type operator()() {
+    if constexpr (M == 0) {
+      __x = static_cast<UInt>(A * __x + C);
+    } else {
+#ifdef __SIZEOF_INT128__
+      using Wide = conditional_t<(M - 1 > 0xffffffffull), unsigned __int128,
+                                 unsigned long long>;
+#else
+      using Wide = unsigned long long;
+#endif
+      __x = static_cast<UInt>((static_cast<Wide>(A) * __x + C) % M);
+    }
+    return __x;
+  }
+  void discard(unsigned long long n) {
+    while (n--)
+      (*this)();
+  }
+  friend bool operator==(const linear_congruential_engine& a,
+                         const linear_congruential_engine& b) { return a.__x == b.__x; }
+  friend bool operator!=(const linear_congruential_engine& a,
+                         const linear_congruential_engine& b) { return a.__x != b.__x; }
+  template<class Ch, class Tr>
+  friend basic_ostream<Ch, Tr>& operator<<(basic_ostream<Ch, Tr>& os,
+                                           const linear_congruential_engine& e) {
+    return os << e.__x;
+  }
+  template<class Ch, class Tr>
+  friend basic_istream<Ch, Tr>& operator>>(basic_istream<Ch, Tr>& is,
+                                           linear_congruential_engine& e) {
+    return is >> e.__x;
+  }
+};
+
+template<class UInt, size_t W, size_t N, size_t M, size_t R, UInt A, size_t U, UInt D,
+         size_t S, UInt B, size_t T, UInt C, size_t L, UInt F>
+class mersenne_twister_engine {
+  UInt __x[N];
+  size_t __i;
+  static constexpr UInt __mask = static_cast<UInt>(
+      W < numeric_limits<UInt>::digits ? (UInt(1) << W % numeric_limits<UInt>::digits) - 1
+                                       : ~UInt(0));
+
+  void __refill() {
+    constexpr UInt low = static_cast<UInt>((UInt(1) << R) - 1);
+    constexpr UInt high = __mask & ~low;
+    auto step = [&](size_t i, size_t next, size_t from) {
+      UInt y = (__x[i] & high) | (__x[next] & low);
+      __x[i] = __x[from] ^ (y >> 1) ^ (y & 1 ? A : UInt(0));
+    };
+    size_t i = 0;
+    for (; i < N - M; i++)
+      step(i, i + 1, i + M);
+    for (; i < N - 1; i++)
+      step(i, i + 1, i + M - N);
+    step(N - 1, 0, M - 1);
+    __i = 0;
+  }
+
+public:
+  using result_type = UInt;
+  static constexpr size_t word_size = W, state_size = N, shift_size = M, mask_bits = R;
+  static constexpr UInt default_seed = 5489u;
+  static constexpr UInt min() { return 0; }
+  static constexpr UInt max() { return __mask; }
+
+  mersenne_twister_engine() : mersenne_twister_engine(default_seed) {}
+  explicit mersenne_twister_engine(UInt s) { seed(s); }
+  template<class Q, __detail::__if_seq<Q, mersenne_twister_engine> = 0>
+  explicit mersenne_twister_engine(Q& q) { seed(q); }
+  void seed(UInt s = default_seed) {
+    __x[0] = s & __mask;
+    for (size_t i = 1; i < N; i++)
+      __x[i] = static_cast<UInt>(F * (__x[i - 1] ^ (__x[i - 1] >> (W - 2))) + i) & __mask;
+    __i = N;
+  }
+  template<class Q, __detail::__if_seq<Q, mersenne_twister_engine> = 0>
+  void seed(Q& q) {
+    __detail::__seed_words(q, __x, W);
+    __i = N;
+    // An all zero state would stay zero.
+    if ((__x[0] >> R) != 0)
+      return;
+    for (size_t i = 1; i < N; i++)
+      if (__x[i])
+        return;
+    __x[0] = UInt(1) << (W - 1);
+  }
+
+  result_type operator()() {
+    if (__i >= N)
+      __refill();
+    UInt y = __x[__i++];
+    y ^= (y >> U) & D;
+    y ^= (y << S) & B & __mask;
+    y ^= (y << T) & C & __mask;
+    y ^= y >> L;
+    return y;
+  }
+  void discard(unsigned long long n) {
+    while (n--)
+      (*this)();
+  }
+  friend bool operator==(const mersenne_twister_engine& a, const mersenne_twister_engine& b) {
+    mersenne_twister_engine x = a, y = b;
+    for (size_t i = 0; i < N; i++)
+      if (x() != y())
+        return false;
+    return true;
+  }
+  friend bool operator!=(const mersenne_twister_engine& a, const mersenne_twister_engine& b) {
+    return !(a == b);
+  }
+  template<class Ch, class Tr>
+  friend basic_ostream<Ch, Tr>& operator<<(basic_ostream<Ch, Tr>& os,
+                                           const mersenne_twister_engine& e) {
+    for (size_t i = 0; i < N; i++)
+      os << e.__x[i] << os.widen(' ');
+    return os << e.__i;
+  }
+  template<class Ch, class Tr>
+  friend basic_istream<Ch, Tr>& operator>>(basic_istream<Ch, Tr>& is,
+                                           mersenne_twister_engine& e) {
+    for (size_t i = 0; i < N; i++)
+      is >> e.__x[i];
+    return is >> e.__i;
+  }
+};
+
+template<class UInt, size_t W, size_t S, size_t R>
+class subtract_with_carry_engine {
+  static_assert(0 < S && S < R);
+  UInt __x[R];
+  UInt __carry;
+  size_t __i;
+  static constexpr UInt __mask = static_cast<UInt>(
+      W < numeric_limits<UInt>::digits ? (UInt(1) << W % numeric_limits<UInt>::digits) - 1
+                                       : ~UInt(0));
+
+public:
+  using result_type = UInt;
+  static constexpr size_t word_size = W, short_lag = S, long_lag = R;
+  static constexpr UInt default_seed = 19780503u;
+  static constexpr UInt min() { return 0; }
+  static constexpr UInt max() { return __mask; }
+
+  subtract_with_carry_engine() : subtract_with_carry_engine(default_seed) {}
+  explicit subtract_with_carry_engine(UInt s) { seed(s); }
+  template<class Q, __detail::__if_seq<Q, subtract_with_carry_engine> = 0>
+  explicit subtract_with_carry_engine(Q& q) { seed(q); }
+  void seed(UInt value = default_seed) {
+    linear_congruential_engine<uint_least32_t, 40014u, 0u, 2147483563u> g(
+        static_cast<uint_least32_t>(value == 0 ? default_seed : value % 2147483563u));
+    constexpr size_t k = (W + 31) / 32;
+    for (size_t i = 0; i < R; i++) {
+      unsigned long long v = g();
+      if (k > 1)
+        v |= static_cast<unsigned long long>(g()) << 32;
+      __x[i] = static_cast<UInt>(v) & __mask;
+    }
+    __carry = __x[R - 1] == 0;
+    __i = 0;
+  }
+  template<class Q, __detail::__if_seq<Q, subtract_with_carry_engine> = 0>
+  void seed(Q& q) {
+    __detail::__seed_words(q, __x, W);
+    __carry = __x[R - 1] == 0;
+    __i = 0;
+  }
+  result_type operator()() {
+    size_t j = __i >= S ? __i - S : __i + R - S;
+    UInt a = __x[j], b = __x[__i];
+    UInt y = static_cast<UInt>(a - b - __carry) & __mask;
+    __carry = a < b || (a == b && __carry);
+    __x[__i] = y;
+    __i = __i + 1 == R ? 0 : __i + 1;
+    return y;
+  }
+  void discard(unsigned long long n) {
+    while (n--)
+      (*this)();
+  }
+  friend bool operator==(const subtract_with_carry_engine& a,
+                         const subtract_with_carry_engine& b) {
+    subtract_with_carry_engine x = a, y = b;
+    for (size_t i = 0; i < R; i++)
+      if (x() != y())
+        return false;
+    return x.__carry == y.__carry;
+  }
+  friend bool operator!=(const subtract_with_carry_engine& a,
+                         const subtract_with_carry_engine& b) { return !(a == b); }
+};
+
+template<class Engine, size_t P, size_t R>
+class discard_block_engine {
+  static_assert(0 < R && R <= P);
+  Engine __e;
+  size_t __n = 0;
+
+public:
+  using result_type = typename Engine::result_type;
+  static constexpr size_t block_size = P, used_block = R;
+  static constexpr result_type min() { return Engine::min(); }
+  static constexpr result_type max() { return Engine::max(); }
+
+  discard_block_engine() = default;
+  explicit discard_block_engine(const Engine& e) : __e(e) {}
+  explicit discard_block_engine(Engine&& e) : __e(__ac::move(e)) {}
+  explicit discard_block_engine(result_type s) : __e(s) {}
+  template<class Q, __detail::__if_seq<Q, discard_block_engine> = 0,
+           enable_if_t<!is_same_v<remove_cvref_t<Q>, Engine>, int> = 0>
+  explicit discard_block_engine(Q& q) : __e(q) {}
+  void seed() {
+    __e.seed();
+    __n = 0;
+  }
+  void seed(result_type s) {
+    __e.seed(s);
+    __n = 0;
+  }
+  template<class Q, __detail::__if_seq<Q, discard_block_engine> = 0>
+  void seed(Q& q) {
+    __e.seed(q);
+    __n = 0;
+  }
+  result_type operator()() {
+    if (__n >= R) {
+      __e.discard(P - R);
+      __n = 0;
+    }
+    ++__n;
+    return __e();
+  }
+  void discard(unsigned long long n) {
+    while (n--)
+      (*this)();
+  }
+  const Engine& base() const noexcept { return __e; }
+  friend bool operator==(const discard_block_engine& a, const discard_block_engine& b) {
+    return a.__e == b.__e && a.__n == b.__n;
+  }
+  friend bool operator!=(const discard_block_engine& a, const discard_block_engine& b) {
+    return !(a == b);
+  }
+};
+
+template<class Engine, size_t W, class UInt>
+class independent_bits_engine {
+  Engine __e;
+
+public:
+  using result_type = UInt;
+  static constexpr UInt min() { return 0; }
+  static constexpr UInt max() {
+    return W < numeric_limits<UInt>::digits
+               ? static_cast<UInt>((UInt(1) << W % numeric_limits<UInt>::digits) - 1)
+               : static_cast<UInt>(~UInt(0));
+  }
+  independent_bits_engine() = default;
+  explicit independent_bits_engine(const Engine& e) : __e(e) {}
+  explicit independent_bits_engine(Engine&& e) : __e(__ac::move(e)) {}
+  explicit independent_bits_engine(UInt s) : __e(s) {}
+  template<class Q, __detail::__if_seq<Q, independent_bits_engine> = 0,
+           enable_if_t<!is_same_v<remove_cvref_t<Q>, Engine>, int> = 0>
+  explicit independent_bits_engine(Q& q) : __e(q) {}
+  void seed() { __e.seed(); }
+  void seed(UInt s) { __e.seed(s); }
+  template<class Q, __detail::__if_seq<Q, independent_bits_engine> = 0>
+  void seed(Q& q) { __e.seed(q); }
+
+  // The standard's construction: n draws of w0 or w0 + 1 bits each.
+  result_type operator()() {
+    using U = unsigned long long;
+    constexpr U range = U(Engine::max()) - U(Engine::min()) + 1;  // 0 means 2^64
+    constexpr unsigned m = range ? 63 - __builtin_clzll(range) : 64;
+    unsigned n = (W + m - 1) / m;
+    unsigned w0, n0;
+    U y0, y1;
+    for (;;) {
+      w0 = W / n;
+      n0 = n - W % n;
+      y0 = w0 < 64 ? (range ? (range >> w0) << w0 : ~U(0) << w0) : 0;
+      y1 = w0 + 1 < 64 ? (range ? (range >> (w0 + 1)) << (w0 + 1) : ~U(0) << (w0 + 1)) : 0;
+      if (!range || range - y0 <= y0 / n)
+        break;
+      ++n;
+    }
+    U s = 0;
+    for (unsigned k = 0; k < n; k++) {
+      unsigned bits = k < n0 ? w0 : w0 + 1;
+      U limit = k < n0 ? y0 : y1;
+      U u;
+      do
+        u = U(__e()) - U(Engine::min());
+      while (limit && u >= limit);
+      s = (bits < 64 ? s << bits : 0) + (bits < 64 ? u & ((U(1) << bits) - 1) : u);
+    }
+    return static_cast<UInt>(s);
+  }
+  void discard(unsigned long long n) {
+    while (n--)
+      (*this)();
+  }
+  const Engine& base() const noexcept { return __e; }
+  friend bool operator==(const independent_bits_engine& a, const independent_bits_engine& b) {
+    return a.__e == b.__e;
+  }
+  friend bool operator!=(const independent_bits_engine& a, const independent_bits_engine& b) {
+    return !(a == b);
+  }
+};
+
+template<class Engine, size_t K>
+class shuffle_order_engine {
+public:
+  using result_type = typename Engine::result_type;
+  static constexpr size_t table_size = K;
+  static constexpr result_type min() { return Engine::min(); }
+  static constexpr result_type max() { return Engine::max(); }
+
+private:
+  Engine __e;
+  result_type __v[K];
+  result_type __y;
+
+  void __fill() {
+    for (size_t i = 0; i < K; i++)
+      __v[i] = __e();
+    __y = __e();
+  }
+
+public:
+  shuffle_order_engine() { __fill(); }
+  explicit shuffle_order_engine(const Engine& e) : __e(e) { __fill(); }
+  explicit shuffle_order_engine(Engine&& e) : __e(__ac::move(e)) { __fill(); }
+  explicit shuffle_order_engine(result_type s) : __e(s) { __fill(); }
+  template<class Q, __detail::__if_seq<Q, shuffle_order_engine> = 0,
+           enable_if_t<!is_same_v<remove_cvref_t<Q>, Engine>, int> = 0>
+  explicit shuffle_order_engine(Q& q) : __e(q) { __fill(); }
+  void seed() {
+    __e.seed();
+    __fill();
+  }
+  void seed(result_type s) {
+    __e.seed(s);
+    __fill();
+  }
+  template<class Q, __detail::__if_seq<Q, shuffle_order_engine> = 0>
+  void seed(Q& q) {
+    __e.seed(q);
+    __fill();
+  }
+  result_type operator()() {
+    constexpr long double range = static_cast<long double>(max() - min()) + 1;
+    size_t j = static_cast<size_t>(K * (static_cast<long double>(__y - min()) / range));
+    __y = __v[j];
+    __v[j] = __e();
+    return __y;
+  }
+  void discard(unsigned long long n) {
+    while (n--)
+      (*this)();
+  }
+  const Engine& base() const noexcept { return __e; }
+  friend bool operator==(const shuffle_order_engine& a, const shuffle_order_engine& b) {
+    for (size_t i = 0; i < K; i++)
+      if (a.__v[i] != b.__v[i])
+        return false;
+    return a.__e == b.__e && a.__y == b.__y;
+  }
+  friend bool operator!=(const shuffle_order_engine& a, const shuffle_order_engine& b) {
+    return !(a == b);
+  }
+};
+
+using minstd_rand0 = linear_congruential_engine<uint_fast32_t, 16807, 0, 2147483647>;
+using minstd_rand = linear_congruential_engine<uint_fast32_t, 48271, 0, 2147483647>;
+using mt19937 = mersenne_twister_engine<uint_fast32_t, 32, 624, 397, 31, 0x9908b0df, 11,
+                                        0xffffffff, 7, 0x9d2c5680, 15, 0xefc60000, 18,
+                                        1812433253>;
+using mt19937_64 = mersenne_twister_engine<
+    uint_fast64_t, 64, 312, 156, 31, 0xb5026f5aa96619e9, 29, 0x5555555555555555, 17,
+    0x71d67fffeda60000, 37, 0xfff7eee000000000, 43, 6364136223846793005>;
+using ranlux24_base = subtract_with_carry_engine<uint_fast32_t, 24, 10, 24>;
+using ranlux48_base = subtract_with_carry_engine<uint_fast64_t, 48, 5, 12>;
+using ranlux24 = discard_block_engine<ranlux24_base, 223, 23>;
+using ranlux48 = discard_block_engine<ranlux48_base, 389, 11>;
+using knuth_b = shuffle_order_engine<minstd_rand0, 256>;
+using default_random_engine = minstd_rand0;
+
+// Numbers from the kernel.
+class random_device {
+  int __fd;
+
+public:
+  using result_type = unsigned;
+  random_device();
+  explicit random_device(const char* token);
+  random_device(const random_device&) = delete;
+  random_device& operator=(const random_device&) = delete;
+  ~random_device();
+  static constexpr result_type min() { return 0; }
+  static constexpr result_type max() { return ~0u; }
+  result_type operator()();
+  double entropy() const noexcept { return 32.0; }
+};
+
+class seed_seq {
+  vector<uint_least32_t> __v;
+
+public:
+  using result_type = uint_least32_t;
+  seed_seq() noexcept = default;
+  template<class T>
+  seed_seq(initializer_list<T> l) : seed_seq(l.begin(), l.end()) {}
+  template<class I>
+  seed_seq(I first, I last) {
+    for (; first != last; ++first)
+      __v.push_back(static_cast<uint_least32_t>(*first));
+  }
+  seed_seq(const seed_seq&) = delete;
+  seed_seq& operator=(const seed_seq&) = delete;
+
+  template<class I>
+  void generate(I first, I last) {
+    size_t n = last - first;
+    if (!n)
+      return;
+    for (I i = first; i != last; ++i)
+      *i = 0x8b8b8b8b;
+    size_t s = __v.size();
+    size_t t = n >= 623 ? 11 : n >= 68 ? 7 : n >= 39 ? 5 : n >= 7 ? 3 : (n - 1) / 2;
+    size_t p = (n - t) / 2, q = p + t;
+    size_t m = s + 1 > n ? s + 1 : n;
+    auto mix = [](uint32_t x) { return x ^ (x >> 27); };
+    auto at = [&](size_t i) -> uint32_t { return static_cast<uint32_t>(first[i % n]); };
+    for (size_t k = 0; k < m; k++) {
+      uint32_t r1 = 1664525u * mix(at(k) ^ at(k + p) ^ at(k + n - 1));
+      uint32_t r2 = r1 + static_cast<uint32_t>(k == 0 ? s
+                                               : k <= s ? k % n + __v[k - 1]
+                                                        : k % n);
+      first[(k + p) % n] = static_cast<uint32_t>(at(k + p) + r1);
+      first[(k + q) % n] = static_cast<uint32_t>(at(k + q) + r2);
+      first[k % n] = r2;
+    }
+    for (size_t k = m; k < m + n; k++) {
+      uint32_t r3 = 1566083941u * mix(at(k) + at(k + p) + at(k + n - 1));
+      uint32_t r4 = r3 - static_cast<uint32_t>(k % n);
+      first[(k + p) % n] = static_cast<uint32_t>(at(k + p) ^ r3);
+      first[(k + q) % n] = static_cast<uint32_t>(at(k + q) ^ r4);
+      first[k % n] = r4;
+    }
+  }
+  size_t size() const noexcept { return __v.size(); }
+  template<class O> void param(O out) const {
+    for (uint_least32_t v : __v)
+      *out++ = v;
+  }
+};
+
+template<class Real, size_t Bits, class G>
+Real generate_canonical(G& g) {
+  constexpr size_t digits = numeric_limits<Real>::digits;
+  constexpr size_t b = Bits < digits ? Bits : digits;
+  const long double range =
+      static_cast<long double>(G::max()) - static_cast<long double>(G::min()) + 1;
+  Real sum = 0, scale = 1;
+  // Draws until they cover b bits.
+  for (long double have = 1, want = __ac::ldexp(1.0L, int(b)); have < want; have *= range) {
+    sum += static_cast<Real>(g() - G::min()) * scale;
+    scale *= static_cast<Real>(range);
+  }
+  Real r = sum / scale;
+  if (r >= Real(1))
+    r = __ac::nextafter(Real(1), Real(0));
+  return r;
+}
+
+namespace __detail {
+// Uniform in [0, 1).
+template<class Real, class G> Real __unit(G& g) {
+  return __ac::generate_canonical<Real, numeric_limits<Real>::digits>(g);
+}
+// Uniform in (0, 1].
+template<class Real, class G> Real __unit_nonzero(G& g) { return Real(1) - __unit<Real>(g); }
+// Standard normal, by the polar method; the second value is left in `spare`.
+template<class Real, class G> Real __gauss(G& g, Real& spare, bool& have) {
+  if (have) {
+    have = false;
+    return spare;
+  }
+  Real x, y, s;
+  do {
+    x = 2 * __unit<Real>(g) - 1;
+    y = 2 * __unit<Real>(g) - 1;
+    s = x * x + y * y;
+  } while (s >= 1 || s == 0);
+  Real f = __ac::sqrt(-2 * __ac::log(s) / s);
+  spare = y * f;
+  have = true;
+  return x * f;
+}
+// Gamma with shape a and scale 1 (Marsaglia and Tsang).
+template<class Real, class G> Real __gamma_draw(G& g, Real a) {
+  if (a < 1) {
+    Real u = __unit_nonzero<Real>(g);
+    return __gamma_draw(g, a + 1) * __ac::pow(u, 1 / a);
+  }
+  Real d = a - Real(1) / 3, c = 1 / __ac::sqrt(9 * d), spare = 0;
+  bool have = false;
+  for (;;) {
+    Real x = __gauss(g, spare, have), v = 1 + c * x;
+    if (v <= 0)
+      continue;
+    v = v * v * v;
+    Real u = __unit_nonzero<Real>(g);
+    if (__ac::log(u) < x * x / 2 + d - d * v + d * __ac::log(v))
+      return d * v;
+  }
+}
+// Poisson: by multiplication for small means, else by splitting off a gamma.
+template<class G> unsigned long long __poisson_draw(G& g, double mean) {
+  unsigned long long k = 0;
+  while (mean > 30) {
+    unsigned long long m = static_cast<unsigned long long>(mean * 7 / 8);
+    double x = __gamma_draw(g, static_cast<double>(m));
+    if (x > mean)  // fewer than m events: each is uniform before the m-th
+      return k + [&] {
+        unsigned long long n = 0;
+        for (unsigned long long i = 1; i < m; i++)
+          n += __unit<double>(g) < mean / x;
+        return n;
+      }();
+    k += m;
+    mean -= x;
+  }
+  double limit = __ac::exp(-mean), p = __unit_nonzero<double>(g);
+  while (p > limit) {
+    p *= __unit_nonzero<double>(g);
+    k++;
+  }
+  return k;
+}
+}
+
+template<class Int = int>
+class uniform_int_distribution {
+public:
+  using result_type = Int;
+  struct param_type {
+    using distribution_type = uniform_int_distribution;
+    param_type() : param_type(0) {}
+    explicit param_type(Int a, Int b = numeric_limits<Int>::max()) : __a(a), __b(b) {}
+    Int a() const { return __a; }
+    Int b() const { return __b; }
+    friend bool operator==(const param_type& x, const param_type& y) {
+      return x.__a == y.__a && x.__b == y.__b;
+    }
+    friend bool operator!=(const param_type& x, const param_type& y) { return !(x == y); }
+
+  private:
+    Int __a, __b;
+  };
+
+private:
+  param_type __p;
+
+public:
+  uniform_int_distribution() = default;
+  explicit uniform_int_distribution(Int a, Int b = numeric_limits<Int>::max()) : __p(a, b) {}
+  explicit uniform_int_distribution(const param_type& p) : __p(p) {}
+  void reset() {}
+  template<class G> Int operator()(G& g) { return (*this)(g, __p); }
+  template<class G> Int operator()(G& g, const param_type& p) {
+    using U = unsigned long long;
+    U width = static_cast<U>(p.b()) - static_cast<U>(p.a());
+    return static_cast<Int>(static_cast<U>(p.a()) + __detail::__uniform_bits(g, width));
+  }
+  Int a() const { return __p.a(); }
+  Int b() const { return __p.b(); }
+  param_type param() const { return __p; }
+  void param(const param_type& p) { __p = p; }
+  Int min() const { return a(); }
+  Int max() const { return b(); }
+  friend bool operator==(const uniform_int_distribution& x, const uniform_int_distribution& y) {
+    return x.__p == y.__p;
+  }
+  friend bool operator!=(const uniform_int_distribution& x, const uniform_int_distribution& y) {
+    return !(x == y);
+  }
+};
+
+// The other distributions have two parameters at most (or a list), so they are
+// written with macros.
+#define __AC_PARAMS2(Name, T1, n1, d1, T2, n2, d2)                                    \
+  struct param_type {                                                                 \
+    using distribution_type = Name;                                                   \
+    param_type() : param_type(d1) {}                                                  \
+    explicit param_type(T1 n1, T2 n2 = d2) : __1(n1), __2(n2) {}                      \
+    T1 n1() const { return __1; }                                                     \
+    T2 n2() const { return __2; }                                                     \
+    friend bool operator==(const param_type& x, const param_type& y) {                \
+      return x.__1 == y.__1 && x.__2 == y.__2;                                        \
+    }                                                                                 \
+    friend bool operator!=(const param_type& x, const param_type& y) { return !(x == y); } \
+                                                                                      \
+  private:                                                                            \
+    T1 __1;                                                                           \
+    T2 __2;                                                                           \
+  };                                                                                  \
+                                                                                      \
+private:                                                                              \
+  param_type __p;                                                                     \
+                                                                                      \
+public:                                                                               \
+  Name() = default;                                                                   \
+  explicit Name(T1 n1, T2 n2 = d2) : __p(n1, n2) {}                                   \
+  T1 n1() const { return __p.n1(); }                                                  \
+  T2 n2() const { return __p.n2(); }                                                  \
+  __AC_COMMON(Name)
+#define __AC_PARAMS1(Name, T1, n1, d1)                                                \
+  struct param_type {                                                                 \
+    using distribution_type = Name;                                                   \
+    param_type() : param_type(d1) {}                                                  \
+    explicit param_type(T1 n1) : __1(n1) {}                                           \
+    T1 n1() const { return __1; }                                                     \
+    friend bool operator==(const param_type& x, const param_type& y) {                \
+      return x.__1 == y.__1;                                                          \
+    }                                                                                 \
+    friend bool operator!=(const param_type& x, const param_type& y) { return !(x == y); } \
+                                                                                      \
+  private:                                                                            \
+    T1 __1;                                                                           \
+  };                                                                                  \
+                                                                                      \
+private:                                                                              \
+  param_type __p;                                                                     \
+                                                                                      \
+public:                                                                               \
+  Name() : __p() {}                                                                   \
+  explicit Name(T1 n1) : __p(n1) {}                                                   \
+  T1 n1() const { return __p.n1(); }                                                  \
+  __AC_COMMON(Name)
+#define __AC_COMMON(Name)                                                             \
+  explicit Name(const param_type& p) : __p(p) {}                                      \
+  template<class G> result_type operator()(G& g) { return (*this)(g, __p); }          \
+  param_type param() const { return __p; }                                            \
+  void param(const param_type& p) {                                                   \
+    __p = p;                                                                          \
+    reset();                                                                          \
+  }                                                                                   \
+  friend bool operator==(const Name& x, const Name& y) { return x.__p == y.__p; }     \
+  friend bool operator!=(const Name& x, const Name& y) { return !(x == y); }
+#define __AC_RANGE(lo, hi)                                                            \
+  result_type min() const { return lo; }                                              \
+  result_type max() const { return hi; }
+#define __AC_INF numeric_limits<result_type>::max()
+
+template<class Real = double>
+class uniform_real_distribution {
+public:
+  using result_type = Real;
+  __AC_PARAMS2(uniform_real_distribution, Real, a, 0, Real, b, 1)
+  void reset() {}
+  template<class G> Real operator()(G& g, const param_type& p) {
+    return __detail::__unit<Real>(g) * (p.b() - p.a()) + p.a();
+  }
+  __AC_RANGE(a(), b())
+};
+
+class bernoulli_distribution {
+public:
+  using result_type = bool;
+  __AC_PARAMS1(bernoulli_distribution, double, p, 0.5)
+  void reset() {}
+  template<class G> bool operator()(G& g, const param_type& q) {
+    return __detail::__unit<double>(g) < q.p();
+  }
+  __AC_RANGE(false, true)
+};
+
+template<class Int = int>
+class binomial_distribution {
+public:
+  using result_type = Int;
+  __AC_PARAMS2(binomial_distribution, Int, t, 1, double, p, 0.5)
+  void reset() {}
+  // By halving the trials around a beta-distributed order statistic.
+  template<class G> Int operator()(G& g, const param_type& q) {
+    unsigned long long n = q.t(), k = 0;
+    double p = q.p();
+    while (n > 64) {
+      unsigned long long a = 1 + n / 2, b = n + 1 - a;
+      double x = __detail::__gamma_draw(g, double(a));
+      x /= x + __detail::__gamma_draw(g, double(b));
+      if (x >= p) {
+        n = a - 1;
+        p /= x;
+      } else {
+        k += a;
+        n = b - 1;
+        p = (p - x) / (1 - x);
+      }
+    }
+    while (n--)
+      k += __detail::__unit<double>(g) < p;
+    return static_cast<Int>(k);
+  }
+  __AC_RANGE(0, t())
+};
+
+template<class Int = int>
+class geometric_distribution {
+public:
+  using result_type = Int;
+  __AC_PARAMS1(geometric_distribution, double, p, 0.5)
+  void reset() {}
+  template<class G> Int operator()(G& g, const param_type& q) {
+    return static_cast<Int>(__ac::floor(__ac::log(__detail::__unit_nonzero<double>(g)) /
+                                        __ac::log1p(-q.p())));
+  }
+  __AC_RANGE(0, __AC_INF)
+};
+
+template<class Int = int>
+class negative_binomial_distribution {
+public:
+  using result_type = Int;
+  __AC_PARAMS2(negative_binomial_distribution, Int, k, 1, double, p, 0.5)
+  void reset() {}
+  template<class G> Int operator()(G& g, const param_type& q) {
+    if (q.p() == 1)
+      return 0;
+    double mean = __detail::__gamma_draw(g, double(q.k())) * (1 - q.p()) / q.p();
+    return static_cast<Int>(__detail::__poisson_draw(g, mean));
+  }
+  __AC_RANGE(0, __AC_INF)
+};
+
+template<class Int = int>
+class poisson_distribution {
+public:
+  using result_type = Int;
+  __AC_PARAMS1(poisson_distribution, double, mean, 1.0)
+  void reset() {}
+  template<class G> Int operator()(G& g, const param_type& p) {
+    return static_cast<Int>(__detail::__poisson_draw(g, p.mean()));
+  }
+  __AC_RANGE(0, __AC_INF)
+};
+
+template<class Real = double>
+class exponential_distribution {
+public:
+  using result_type = Real;
+  __AC_PARAMS1(exponential_distribution, Real, lambda, 1)
+  void reset() {}
+  template<class G> Real operator()(G& g, const param_type& p) {
+    return -__ac::log(__detail::__unit_nonzero<Real>(g)) / p.lambda();
+  }
+  __AC_RANGE(0, __AC_INF)
+};
+
+template<class Real = double>
+class gamma_distribution {
+public:
+  using result_type = Real;
+  __AC_PARAMS2(gamma_distribution, Real, alpha, 1, Real, beta, 1)
+  void reset() {}
+  template<class G> Real operator()(G& g, const param_type& p) {
+    return __detail::__gamma_draw(g, p.alpha()) * p.beta();
+  }
+  __AC_RANGE(0, __AC_INF)
+};
+
+template<class Real = double>
+class weibull_distribution {
+public:
+  using result_type = Real;
+  __AC_PARAMS2(weibull_distribution, Real, a, 1, Real, b, 1)
+  void reset() {}
+  template<class G> Real operator()(G& g, const param_type& p) {
+    return p.b() * __ac::pow(-__ac::log(__detail::__unit_nonzero<Real>(g)), 1 / p.a());
+  }
+  __AC_RANGE(0, __AC_INF)
+};
+
+template<class Real = double>
+class extreme_value_distribution {
+public:
+  using result_type = Real;
+  __AC_PARAMS2(extreme_value_distribution, Real, a, 0, Real, b, 1)
+  void reset() {}
+  template<class G> Real operator()(G& g, const param_type& p) {
+    return p.a() - p.b() * __ac::log(-__ac::log(__detail::__unit_nonzero<Real>(g)));
+  }
+  __AC_RANGE(-__AC_INF, __AC_INF)
+};
+
+template<class Real = double>
+class normal_distribution {
+  Real __spare = 0;
+  bool __have = false;
+
+public:
+  using result_type = Real;
+  __AC_PARAMS2(normal_distribution, Real, mean, 0, Real, stddev, 1)
+  void reset() { __have = false; }
+  template<class G> Real operator()(G& g, const param_type& p) {
+    return __detail::__gauss(g, __spare, __have) * p.stddev() + p.mean();
+  }
+  __AC_RANGE(-__AC_INF, __AC_INF)
+};
+
+template<class Real = double>
+class lognormal_distribution {
+  Real __spare = 0;
+  bool __have = false;
+
+public:
+  using result_type = Real;
+  __AC_PARAMS2(lognormal_distribution, Real, m, 0, Real, s, 1)
+  void reset() { __have = false; }
+  template<class G> Real operator()(G& g, const param_type& p) {
+    return __ac::exp(__detail::__gauss(g, __spare, __have) * p.s() + p.m());
+  }
+  __AC_RANGE(0, __AC_INF)
+};
+
+template<class Real = double>
+class chi_squared_distribution {
+public:
+  using result_type = Real;
+  __AC_PARAMS1(chi_squared_distribution, Real, n, 1)
+  void reset() {}
+  template<class G> Real operator()(G& g, const param_type& p) {
+    return 2 * __detail::__gamma_draw(g, p.n() / 2);
+  }
+  __AC_RANGE(0, __AC_INF)
+};
+
+template<class Real = double>
+class cauchy_distribution {
+public:
+  using result_type = Real;
+  __AC_PARAMS2(cauchy_distribution, Real, a, 0, Real, b, 1)
+  void reset() {}
+  template<class G> Real operator()(G& g, const param_type& p) {
+    constexpr Real pi = static_cast<Real>(3.14159265358979323846264338327950288L);
+    return p.a() + p.b() * __ac::tan(pi * __detail::__unit<Real>(g));
+  }
+  __AC_RANGE(-__AC_INF, __AC_INF)
+};
+
+template<class Real = double>
+class fisher_f_distribution {
+public:
+  using result_type = Real;
+  __AC_PARAMS2(fisher_f_distribution, Real, m, 1, Real, n, 1)
+  void reset() {}
+  template<class G> Real operator()(G& g, const param_type& p) {
+    Real a = __detail::__gamma_draw(g, p.m() / 2), b = __detail::__gamma_draw(g, p.n() / 2);
+    return (a * p.n()) / (b * p.m());
+  }
+  __AC_RANGE(0, __AC_INF)
+};
+
+template<class Real = double>
+class student_t_distribution {
+public:
+  using result_type = Real;
+  __AC_PARAMS1(student_t_distribution, Real, n, 1)
+  void reset() {}
+  template<class G> Real operator()(G& g, const param_type& p) {
+    Real spare = 0;
+    bool have = false;
+    Real x = __detail::__gauss(g, spare, have);
+    return x * __ac::sqrt(p.n() / (2 * __detail::__gamma_draw(g, p.n() / 2)));
+  }
+  __AC_RANGE(-__AC_INF, __AC_INF)
+};
+
+namespace __detail {
+// Where u falls among cumulative sums that end at 1.
+inline size_t __pick(const vector<double>& sums, double u) {
+  size_t lo = 0, hi = sums.size() - 1;
+  while (lo < hi) {
+    size_t mid = (lo + hi) / 2;
+    if (u < sums[mid])
+      hi = mid;
+    else
+      lo = mid + 1;
+  }
+  return lo;
+}
+// Normalizes weights into probabilities and their running sums.
+inline void __normalize(vector<double>& p, vector<double>& sums) {
+  double total = 0;
+  for (double w : p)
+    total += w;
+  double run = 0;
+  sums.clear();
+  for (double& w : p) {
+    w /= total;
+    run += w;
+    sums.push_back(run);
+  }
+}
+}
+
+template<class Int = int>
+class discrete_distribution {
+public:
+  using result_type = Int;
+  class param_type {
+    vector<double> __p, __sums;
+    void __init() {
+      if (__p.empty())
+        __p.push_back(1);
+      __detail::__normalize(__p, __sums);
+    }
+    friend class discrete_distribution;
+
+  public:
+    using distribution_type = discrete_distribution;
+    param_type() { __init(); }
+    template<class I> param_type(I first, I last) : __p(first, last) { __init(); }
+    param_type(initializer_list<double> w) : __p(w.begin(), w.end()) { __init(); }
+    template<class F>
+    param_type(size_t n, double min, double max, F f) {
+      double step = (max - min) / (n ? n : 1);
+      for (size_t i = 0; i < n; i++)
+        __p.push_back(f(min + i * step + step / 2));
+      __init();
+    }
+    vector<double> probabilities() const { return __p; }
+    friend bool operator==(const param_type& x, const param_type& y) { return x.__p == y.__p; }
+    friend bool operator!=(const param_type& x, const param_type& y) { return x.__p != y.__p; }
+  };
+
+private:
+  param_type __p;
+
+public:
+  discrete_distribution() = default;
+  template<class I> discrete_distribution(I first, I last) : __p(first, last) {}
+  discrete_distribution(initializer_list<double> w) : __p(w) {}
+  template<class F>
+  discrete_distribution(size_t n, double min, double max, F f) : __p(n, min, max, f) {}
+  explicit discrete_distribution(const param_type& p) : __p(p) {}
+  void reset() {}
+  template<class G> Int operator()(G& g) { return (*this)(g, __p); }
+  template<class G> Int operator()(G& g, const param_type& p) {
+    return static_cast<Int>(__detail::__pick(p.__sums, __detail::__unit<double>(g)));
+  }
+  vector<double> probabilities() const { return __p.__p; }
+  param_type param() const { return __p; }
+  void param(const param_type& p) { __p = p; }
+  Int min() const { return 0; }
+  Int max() const { return static_cast<Int>(__p.__p.size() - 1); }
+  friend bool operator==(const discrete_distribution& x, const discrete_distribution& y) {
+    return x.__p == y.__p;
+  }
+  friend bool operator!=(const discrete_distribution& x, const discrete_distribution& y) {
+    return x.__p != y.__p;
+  }
+};
+
+namespace __detail {
+// Interval bounds and weights; piecewise linear has a weight at each bound.
+template<class Real, bool Linear>
+struct __piecewise {
+  vector<Real> b;
+  vector<double> w, sums;
+
+  void __init() {
+    if (b.size() < 2) {
+      b = {Real(0), Real(1)};
+      w.assign(Linear ? 2 : 1, 1.0);
+    }
+    vector<double> area;
+    for (size_t i = 0; i + 1 < b.size(); i++) {
+      double len = static_cast<double>(b[i + 1] - b[i]);
+      area.push_back(Linear ? (w[i] + w[i + 1]) / 2 * len : w[i]);
+    }
+    double total = 0;
+    for (double a : area)
+      total += a;
+    for (size_t i = 0; i < w.size(); i++)
+      w[i] /= Linear ? total : total * static_cast<double>(b[i + 1] - b[i]);
+    __normalize(area, sums);
+  }
+  __piecewise() { __init(); }
+  template<class I, class J> __piecewise(I first, I last, J weight) {
+    for (; first != last; ++first)
+      b.push_back(*first);
+    for (size_t i = 0; i + (Linear ? 0 : 1) < b.size(); i++)
+      w.push_back(*weight++);
+    __init();
+  }
+  template<class F> __piecewise(initializer_list<Real> l, F f) : b(l.begin(), l.end()) {
+    __from(f);
+  }
+  template<class F> __piecewise(size_t n, Real min, Real max, F f) {
+    n += !n;
+    for (size_t i = 0; i <= n; i++)
+      b.push_back(min + static_cast<Real>(i) * ((max - min) / static_cast<Real>(n)));
+    __from(f);
+  }
+  template<class F> void __from(F& f) {
+    for (size_t i = 0; i + (Linear ? 0 : 1) < b.size(); i++)
+      w.push_back(f(Linear ? b[i] : (b[i] + b[i + 1]) / 2));
+    __init();
+  }
+  template<class G> Real draw(G& g) const {
+    size_t i = __pick(sums, __unit<double>(g));
+    Real u = __unit<Real>(g);
+    if constexpr (Linear) {
+      Real a = static_cast<Real>(w[i]), c = static_cast<Real>(w[i + 1]);
+      if (a != c)  // inverts the area of the trapezoid
+        u = (__ac::sqrt(a * a + u * (c * c - a * a)) - a) / (c - a);
+    }
+    return b[i] + u * (b[i + 1] - b[i]);
+  }
+};
+}
+
+#define __AC_PIECEWISE(Name, Linear)                                                  \
+  template<class Real = double>                                                       \
+  class Name {                                                                        \
+  public:                                                                             \
+    using result_type = Real;                                                         \
+    class param_type {                                                                \
+      __detail::__piecewise<Real, Linear> __d;                                        \
+      friend class Name;                                                              \
+                                                                                      \
+    public:                                                                           \
+      using distribution_type = Name;                                                 \
+      param_type() = default;                                                         \
+      template<class I, class J> param_type(I f, I l, J w) : __d(f, l, w) {}          \
+      template<class F> param_type(initializer_list<Real> l, F f) : __d(l, f) {}      \
+      template<class F> param_type(size_t n, Real a, Real b, F f) : __d(n, a, b, f) {} \
+      vector<Real> intervals() const { return __d.b; }                                \
+      vector<Real> densities() const { return vector<Real>(__d.w.begin(), __d.w.end()); } \
+      friend bool operator==(const param_type& x, const param_type& y) {              \
+        return x.__d.b == y.__d.b && x.__d.w == y.__d.w;                              \
+      }                                                                               \
+      friend bool operator!=(const param_type& x, const param_type& y) { return !(x == y); } \
+    };                                                                                \
+                                                                                      \
+  private:                                                                            \
+    param_type __p;                                                                   \
+                                                                                      \
+  public:                                                                             \
+    Name() = default;                                                                 \
+    template<class I, class J> Name(I f, I l, J w) : __p(f, l, w) {}                  \
+    template<class F> Name(initializer_list<Real> l, F f) : __p(l, f) {}              \
+    template<class F> Name(size_t n, Real a, Real b, F f) : __p(n, a, b, f) {}        \
+    explicit Name(const param_type& p) : __p(p) {}                                    \
+    void reset() {}                                                                   \
+    template<class G> Real operator()(G& g) { return __p.__d.draw(g); }               \
+    template<class G> Real operator()(G& g, const param_type& p) { return p.__d.draw(g); } \
+    vector<Real> intervals() const { return __p.intervals(); }                        \
+    vector<Real> densities() const { return __p.densities(); }                        \
+    param_type param() const { return __p; }                                          \
+    void param(const param_type& p) { __p = p; }                                      \
+    Real min() const { return __p.__d.b.front(); }                                    \
+    Real max() const { return __p.__d.b.back(); }                                     \
+    friend bool operator==(const Name& x, const Name& y) { return x.__p == y.__p; }   \
+    friend bool operator!=(const Name& x, const Name& y) { return !(x == y); }        \
+  };
+__AC_PIECEWISE(piecewise_constant_distribution, false)
+__AC_PIECEWISE(piecewise_linear_distribution, true)
+
+#undef __AC_PIECEWISE
+#undef __AC_PARAMS1
+#undef __AC_PARAMS2
+#undef __AC_COMMON
+#undef __AC_RANGE
+#undef __AC_INF
+
+__AC_END
+
+#endif

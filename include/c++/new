@@ -1,0 +1,72 @@
+// <new>
+#ifndef _AC_NEW
+#define _AC_NEW
+
+#include <__ac/exception_base.h>
+
+namespace std {
+
+class bad_alloc : public exception {
+public:
+  bad_alloc() noexcept = default;
+  ~bad_alloc() noexcept override;
+  const char* what() const noexcept override;
+};
+
+class bad_array_new_length : public bad_alloc {
+public:
+  bad_array_new_length() noexcept = default;
+  ~bad_array_new_length() noexcept override;
+  const char* what() const noexcept override;
+};
+
+struct nothrow_t { explicit nothrow_t() = default; };
+extern const nothrow_t nothrow;
+
+enum class align_val_t : size_t {};
+
+using new_handler = void (*)();
+new_handler set_new_handler(new_handler) noexcept;
+new_handler get_new_handler() noexcept;
+
+}
+
+[[nodiscard]] void* operator new(std::size_t);
+[[nodiscard]] void* operator new[](std::size_t);
+void operator delete(void*) noexcept;
+void operator delete[](void*) noexcept;
+void operator delete(void*, std::size_t) noexcept;
+void operator delete[](void*, std::size_t) noexcept;
+[[nodiscard]] void* operator new(std::size_t, const std::nothrow_t&) noexcept;
+[[nodiscard]] void* operator new[](std::size_t, const std::nothrow_t&) noexcept;
+void operator delete(void*, const std::nothrow_t&) noexcept;
+void operator delete[](void*, const std::nothrow_t&) noexcept;
+#ifdef __cpp_aligned_new
+[[nodiscard]] void* operator new(std::size_t, std::align_val_t);
+[[nodiscard]] void* operator new[](std::size_t, std::align_val_t);
+void operator delete(void*, std::align_val_t) noexcept;
+void operator delete[](void*, std::align_val_t) noexcept;
+void operator delete(void*, std::size_t, std::align_val_t) noexcept;
+void operator delete[](void*, std::size_t, std::align_val_t) noexcept;
+[[nodiscard]] void* operator new(std::size_t, std::align_val_t, const std::nothrow_t&) noexcept;
+[[nodiscard]] void* operator new[](std::size_t, std::align_val_t, const std::nothrow_t&) noexcept;
+void operator delete(void*, std::align_val_t, const std::nothrow_t&) noexcept;
+void operator delete[](void*, std::align_val_t, const std::nothrow_t&) noexcept;
+#endif
+
+[[nodiscard]] inline void* operator new(std::size_t, void* p) noexcept { return p; }
+[[nodiscard]] inline void* operator new[](std::size_t, void* p) noexcept { return p; }
+inline void operator delete(void*, void*) noexcept {}
+inline void operator delete[](void*, void*) noexcept {}
+
+namespace std { inline namespace __ac {
+
+template<class T>
+[[nodiscard]] constexpr T* launder(T* p) noexcept { return __builtin_launder(p); }
+
+inline constexpr size_t hardware_destructive_interference_size = 64;
+inline constexpr size_t hardware_constructive_interference_size = 64;
+
+}}
+
+#endif

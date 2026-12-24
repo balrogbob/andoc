@@ -1,0 +1,7 @@
+// <cfloat>
+#ifndef _AC_CFLOAT
+#define _AC_CFLOAT
+
+#include <float.h>
+
+#endif

@@ -1,0 +1,147 @@
+// <iomanip>. get_money, put_money and get_time are not here.
+#ifndef _AC_IOMANIP
+#define _AC_IOMANIP
+
+#include <ctime>
+#include <istream>
+#include <ostream>
+
+__AC_BEGIN
+
+namespace __detail {
+// A manipulator is a tag and its argument.
+template<class Tag, class T> struct __manip { T value; };
+struct __setw_t;
+struct __setprecision_t;
+struct __setfill_t;
+struct __setbase_t;
+struct __setflags_t;
+struct __resetflags_t;
+
+template<class Tag, class T>
+void __apply(ios_base& s, const __manip<Tag, T>& m) {
+  if constexpr (is_same_v<Tag, __setw_t>)
+    s.width(m.value);
+  else if constexpr (is_same_v<Tag, __setprecision_t>)
+    s.precision(m.value);
+  else if constexpr (is_same_v<Tag, __setbase_t>)
+    s.setf(m.value == 8 ? ios_base::oct : m.value == 10 ? ios_base::dec
+                        : m.value == 16 ? ios_base::hex : ios_base::fmtflags(0),
+           ios_base::basefield);
+  else if constexpr (is_same_v<Tag, __setflags_t>)
+    s.setf(m.value);
+  else
+    s.unsetf(m.value);
+}
+template<class C, class Tr, class Tag, class T>
+void __apply_to(basic_ios<C, Tr>& s, const __manip<Tag, T>& m) {
+  if constexpr (is_same_v<Tag, __setfill_t>)
+    s.fill(m.value);
+  else
+    __apply(s, m);
+}
+}
+
+inline __detail::__manip<__detail::__setw_t, int> setw(int n) { return {n}; }
+inline __detail::__manip<__detail::__setprecision_t, int> setprecision(int n) { return {n}; }
+inline __detail::__manip<__detail::__setbase_t, int> setbase(int n) { return {n}; }
+template<class C> __detail::__manip<__detail::__setfill_t, C> setfill(C c) { return {c}; }
+inline __detail::__manip<__detail::__setflags_t, ios_base::fmtflags>
+setiosflags(ios_base::fmtflags f) { return {f}; }
+inline __detail::__manip<__detail::__resetflags_t, ios_base::fmtflags>
+resetiosflags(ios_base::fmtflags f) { return {f}; }
+
+template<class C, class Tr, class Tag, class T>
+basic_ostream<C, Tr>& operator<<(basic_ostream<C, Tr>& os, __detail::__manip<Tag, T> m) {
+  __detail::__apply_to(os, m);
+  return os;
+}
+template<class C, class Tr, class Tag, class T>
+basic_istream<C, Tr>& operator>>(basic_istream<C, Tr>& is, __detail::__manip<Tag, T> m) {
+  __detail::__apply_to(is, m);
+  return is;
+}
+
+namespace __detail {
+template<class C> struct __put_time { const tm* when; const C* format; };
+template<class Str, class C> struct __quoted {
+  Str text;
+  C delim, escape;
+};
+}
+
+template<class C> __detail::__put_time<C> put_time(const tm* when, const C* format) {
+  return {when, format};
+}
+template<class Tr>
+basic_ostream<char, Tr>& operator<<(basic_ostream<char, Tr>& os,
+                                    __detail::__put_time<char> m) {
+  char buf[256];
+  size_t n = strftime(buf, sizeof buf, m.format, m.when);
+  os.write(buf, n);
+  return os;
+}
+
+template<class C>
+__detail::__quoted<const C*, C> quoted(const C* s, C delim = C('"'), C escape = C('\\')) {
+  return {s, delim, escape};
+}
+template<class C, class Tr, class A>
+__detail::__quoted<const basic_string<C, Tr, A>&, C>
+quoted(const basic_string<C, Tr, A>& s, C delim = C('"'), C escape = C('\\')) {
+  return {s, delim, escape};
+}
+template<class C, class Tr, class A>
+__detail::__quoted<basic_string<C, Tr, A>&, C>
+quoted(basic_string<C, Tr, A>& s, C delim = C('"'), C escape = C('\\')) {
+  return {s, delim, escape};
+}
+template<class C, class Tr>
+__detail::__quoted<basic_string_view<C, Tr>, C>
+quoted(basic_string_view<C, Tr> s, C delim = C('"'), C escape = C('\\')) {
+  return {s, delim, escape};
+}
+
+template<class C, class Tr, class Str>
+basic_ostream<C, Tr>& operator<<(basic_ostream<C, Tr>& os,
+                                 const __detail::__quoted<Str, C>& q) {
+  basic_string<C, Tr> out(1, q.delim);
+  auto add = [&](C c) {
+    if (Tr::eq(c, q.delim) || Tr::eq(c, q.escape))
+      out.push_back(q.escape);
+    out.push_back(c);
+  };
+  if constexpr (is_pointer_v<Str>)
+    for (const C* p = q.text; !Tr::eq(*p, C()); ++p)
+      add(*p);
+  else
+    for (C c : q.text)
+      add(c);
+  out.push_back(q.delim);
+  return os << out;
+}
+// Reads a quoted string, or a plain word.
+template<class C, class Tr, class A>
+basic_istream<C, Tr>& operator>>(basic_istream<C, Tr>& is,
+                                 const __detail::__quoted<basic_string<C, Tr, A>&, C>& q) {
+  C c;
+  if (!(is >> c))
+    return is;
+  if (!Tr::eq(c, q.delim)) {
+    is.unget();
+    return is >> q.text;
+  }
+  q.text.clear();
+  while (is.get(c)) {
+    if (Tr::eq(c, q.delim))
+      break;
+    if (Tr::eq(c, q.escape) && !is.get(c))
+      break;
+    q.text.push_back(c);
+  }
+  return is;
+}
+
+__AC_END
+
+#endif

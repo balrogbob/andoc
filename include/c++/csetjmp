@@ -1,0 +1,14 @@
+// <csetjmp>
+#ifndef _AC_CSETJMP
+#define _AC_CSETJMP
+
+#include <__ac/config.h>
+#include <setjmp.h>
+
+__AC_BEGIN
+
+using ::jmp_buf; using ::longjmp;
+
+__AC_END
+
+#endif

@@ -1,0 +1,263 @@
+// <mutex>
+#ifndef _AC_MUTEX
+#define _AC_MUTEX
+
+#include <__ac/deadline.h>
+#include <__ac/move.h>
+#include <__ac/refwrap.h>
+#include <__ac/throw.h>
+#include <errno.h>
+#include <pthread.h>
+#include <tuple>
+
+__AC_BEGIN
+
+class mutex {
+protected:
+  pthread_mutex_t __m = PTHREAD_MUTEX_INITIALIZER;
+
+public:
+  using native_handle_type = pthread_mutex_t*;
+  constexpr mutex() noexcept = default;
+  mutex(const mutex&) = delete;
+  mutex& operator=(const mutex&) = delete;
+  void lock() {
+    if (int e = pthread_mutex_lock(&__m))
+      __throw_system_error(e, "mutex lock");
+  }
+  bool try_lock() noexcept { return !pthread_mutex_trylock(&__m); }
+  void unlock() noexcept { pthread_mutex_unlock(&__m); }
+  native_handle_type native_handle() noexcept { return &__m; }
+};
+
+class recursive_mutex : public mutex {
+public:
+  recursive_mutex();
+  ~recursive_mutex();
+};
+
+namespace __detail {
+template<class Base>
+class __timed_mutex : public Base {
+public:
+  template<class R, class P> bool try_lock_for(const chrono::duration<R, P>& d) {
+    timespec at = __realtime_after(d);
+    return !pthread_mutex_timedlock(&this->__m, &at);
+  }
+  template<class C, class D> bool try_lock_until(const chrono::time_point<C, D>& t) {
+    // The clock may be another one than the one pthreads waits on.
+    do {
+      if (try_lock_for(t - C::now()))
+        return true;
+    } while (C::now() < t);
+    return false;
+  }
+};
+}
+class timed_mutex : public __detail::__timed_mutex<mutex> {};
+class recursive_timed_mutex : public __detail::__timed_mutex<recursive_mutex> {};
+
+struct defer_lock_t { explicit defer_lock_t() = default; };
+struct try_to_lock_t { explicit try_to_lock_t() = default; };
+struct adopt_lock_t { explicit adopt_lock_t() = default; };
+inline constexpr defer_lock_t defer_lock{};
+inline constexpr try_to_lock_t try_to_lock{};
+inline constexpr adopt_lock_t adopt_lock{};
+
+template<class M>
+class lock_guard {
+  M& __m;
+
+public:
+  using mutex_type = M;
+  explicit lock_guard(M& m) : __m(m) { m.lock(); }
+  lock_guard(M& m, adopt_lock_t) noexcept : __m(m) {}
+  lock_guard(const lock_guard&) = delete;
+  lock_guard& operator=(const lock_guard&) = delete;
+  ~lock_guard() { __m.unlock(); }
+};
+
+template<class M>
+class unique_lock {
+  M* __m = nullptr;
+  bool __owns = false;
+
+  void __check_lockable() const {
+    if (!__m)
+      __throw_system_error(EPERM, "unique_lock without a mutex");
+    if (__owns)
+      __throw_system_error(EDEADLK, "unique_lock already locked");
+  }
+
+public:
+  using mutex_type = M;
+  unique_lock() noexcept = default;
+  explicit unique_lock(M& m) : __m(__builtin_addressof(m)) { lock(); }
+  unique_lock(M& m, defer_lock_t) noexcept : __m(__builtin_addressof(m)) {}
+  unique_lock(M& m, try_to_lock_t) : __m(__builtin_addressof(m)), __owns(m.try_lock()) {}
+  unique_lock(M& m, adopt_lock_t) noexcept : __m(__builtin_addressof(m)), __owns(true) {}
+  template<class R, class P>
+  unique_lock(M& m, const chrono::duration<R, P>& d)
+      : __m(__builtin_addressof(m)), __owns(m.try_lock_for(d)) {}
+  template<class C, class D>
+  unique_lock(M& m, const chrono::time_point<C, D>& t)
+      : __m(__builtin_addressof(m)), __owns(m.try_lock_until(t)) {}
+  unique_lock(const unique_lock&) = delete;
+  unique_lock(unique_lock&& o) noexcept : __m(o.__m), __owns(o.__owns) {
+    o.__m = nullptr;
+    o.__owns = false;
+  }
+  unique_lock& operator=(unique_lock&& o) noexcept {
+    if (__owns)
+      __m->unlock();
+    __m = o.__m;
+    __owns = o.__owns;
+    o.__m = nullptr;
+    o.__owns = false;
+    return *this;
+  }
+  ~unique_lock() {
+    if (__owns)
+      __m->unlock();
+  }
+
+  void lock() {
+    __check_lockable();
+    __m->lock();
+    __owns = true;
+  }
+  bool try_lock() {
+    __check_lockable();
+    return __owns = __m->try_lock();
+  }
+  template<class R, class P> bool try_lock_for(const chrono::duration<R, P>& d) {
+    __check_lockable();
+    return __owns = __m->try_lock_for(d);
+  }
+  template<class C, class D> bool try_lock_until(const chrono::time_point<C, D>& t) {
+    __check_lockable();
+    return __owns = __m->try_lock_until(t);
+  }
+  void unlock() {
+    if (!__owns)
+      __throw_system_error(EPERM, "unique_lock not locked");
+    __m->unlock();
+    __owns = false;
+  }
+  void swap(unique_lock& o) noexcept {
+    using __ac::swap;
+    swap(__m, o.__m);
+    swap(__owns, o.__owns);
+  }
+  M* release() noexcept {
+    M* m = __m;
+    __m = nullptr;
+    __owns = false;
+    return m;
+  }
+  bool owns_lock() const noexcept { return __owns; }
+  explicit operator bool() const noexcept { return __owns; }
+  M* mutex() const noexcept { return __m; }
+};
+template<class M> void swap(unique_lock<M>& a, unique_lock<M>& b) noexcept { a.swap(b); }
+
+namespace __detail {
+// -1 on success, else the position of the mutex that was busy.
+inline int __try_lock_all(int) { return -1; }
+template<class M, class... R>
+int __try_lock_all(int i, M& m, R&... rest) {
+  unique_lock<M> first(m, try_to_lock);
+  if (!first)
+    return i;
+  int failed = __try_lock_all(i + 1, rest...);
+  if (failed < 0)
+    first.release();
+  return failed;
+}
+// Locks the first, tries the rest; returns the one that was busy.
+template<class M, class... R>
+int __lock_from(M& first, R&... rest) {
+  unique_lock<M> held(first);
+  int failed = __try_lock_all(1, rest...);
+  if (failed < 0)
+    held.release();
+  return failed;
+}
+// Deadlock avoidance: start over with the mutex that was busy.
+template<size_t... I, class... M>
+void __lock_all(index_sequence<I...>, M&... m) {
+  int start = 0;
+  auto refs = __ac::tie(m...);
+  constexpr size_t n = sizeof...(M);
+  for (;;) {
+    int failed = -1;
+    auto attempt = [&](auto from) {
+      constexpr size_t F = decltype(from)::value;
+      failed = __lock_from(__ac::get<(F + I) % n>(refs)...);
+      if (failed >= 0)
+        failed = static_cast<int>((F + failed) % n);
+    };
+    ((static_cast<int>(I) == start ? attempt(integral_constant<size_t, I>()) : void()), ...);
+    if (failed < 0)
+      return;
+    start = failed;
+    sched_yield();
+  }
+}
+
+void __call_once(int* state, void (*f)(void*), void* arg);
+}
+
+template<class A, class B, class... C>
+int try_lock(A& a, B& b, C&... c) { return __detail::__try_lock_all(0, a, b, c...); }
+template<class A, class B, class... C>
+void lock(A& a, B& b, C&... c) {
+  __detail::__lock_all(index_sequence_for<A, B, C...>(), a, b, c...);
+}
+
+template<class... M>
+class scoped_lock {
+  tuple<M&...> __m;
+
+public:
+  explicit scoped_lock(M&... m) : __m(__ac::tie(m...)) { __ac::lock(m...); }
+  explicit scoped_lock(adopt_lock_t, M&... m) noexcept : __m(__ac::tie(m...)) {}
+  scoped_lock(const scoped_lock&) = delete;
+  scoped_lock& operator=(const scoped_lock&) = delete;
+  ~scoped_lock() {
+    __ac::apply([](auto&... m) { (m.unlock(), ...); }, __m);
+  }
+};
+template<class M>
+class scoped_lock<M> : public lock_guard<M> {
+public:
+  using mutex_type = M;
+  explicit scoped_lock(M& m) : lock_guard<M>(m) {}
+  explicit scoped_lock(adopt_lock_t a, M& m) noexcept : lock_guard<M>(m, a) {}
+};
+template<> class scoped_lock<> {
+public:
+  explicit scoped_lock() = default;
+  explicit scoped_lock(adopt_lock_t) noexcept {}
+};
+template<class... M> scoped_lock(M&...) -> scoped_lock<M...>;
+
+struct once_flag {
+  int __state = 0;  // 2 once a call has returned
+  constexpr once_flag() noexcept = default;
+  once_flag(const once_flag&) = delete;
+  once_flag& operator=(const once_flag&) = delete;
+};
+
+template<class F, class... A>
+void call_once(once_flag& flag, F&& f, A&&... a) {
+  if (__atomic_load_n(&flag.__state, __ATOMIC_ACQUIRE) == 2)
+    return;
+  auto run = [&] { __ac::invoke(forward<F>(f), forward<A>(a)...); };
+  __detail::__call_once(&flag.__state,
+                        [](void* p) { (*static_cast<decltype(run)*>(p))(); }, &run);
+}
+
+__AC_END
+
+#endif

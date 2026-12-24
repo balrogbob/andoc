@@ -1,0 +1,282 @@
+// <ios>
+#ifndef _AC_IOS
+#define _AC_IOS
+
+#include <__ac/char_traits.h>
+#include <__ac/locale_core.h>
+// Not required here, but programs expect them from the streams.
+#include <cstdint>
+#include <cstdio>
+#include <exception>
+#include <iosfwd>
+#include <system_error>
+
+__AC_BEGIN
+
+enum class io_errc { stream = 1 };
+template<> struct is_error_code_enum<io_errc> : true_type {};
+const error_category& iostream_category() noexcept;
+inline error_code make_error_code(io_errc e) noexcept {
+  return error_code(static_cast<int>(e), iostream_category());
+}
+inline error_condition make_error_condition(io_errc e) noexcept {
+  return error_condition(static_cast<int>(e), iostream_category());
+}
+
+class ios_base {
+public:
+  class failure : public system_error {
+  public:
+    explicit failure(const string& what, const error_code& ec = io_errc::stream);
+    explicit failure(const char* what, const error_code& ec = io_errc::stream);
+    ~failure() noexcept override;
+  };
+
+  using fmtflags = unsigned;
+  static constexpr fmtflags boolalpha = 1, dec = 2, fixed = 4, hex = 8, internal = 16,
+                            left = 32, oct = 64, right = 128, scientific = 256,
+                            showbase = 512, showpoint = 1024, showpos = 2048,
+                            skipws = 4096, unitbuf = 8192, uppercase = 16384,
+                            adjustfield = left | right | internal,
+                            basefield = dec | oct | hex,
+                            floatfield = scientific | fixed;
+  using iostate = unsigned;
+  static constexpr iostate goodbit = 0, badbit = 1, eofbit = 2, failbit = 4;
+  using openmode = unsigned;
+  static constexpr openmode app = 1, ate = 2, binary = 4, in = 8, out = 16, trunc = 32;
+  enum seekdir { beg, cur, end };
+
+  // Its existence in a translation unit has nothing to do: the standard
+  // streams are constructed before any other static object.
+  class Init {};
+
+  fmtflags flags() const { return __flags; }
+  fmtflags flags(fmtflags f) {
+    fmtflags old = __flags;
+    __flags = f;
+    return old;
+  }
+  fmtflags setf(fmtflags f) { return flags(__flags | f); }
+  fmtflags setf(fmtflags f, fmtflags mask) { return flags((__flags & ~mask) | (f & mask)); }
+  void unsetf(fmtflags f) { __flags &= ~f; }
+  streamsize precision() const { return __precision; }
+  streamsize precision(streamsize p) {
+    streamsize old = __precision;
+    __precision = p;
+    return old;
+  }
+  streamsize width() const { return __width; }
+  streamsize width(streamsize w) {
+    streamsize old = __width;
+    __width = w;
+    return old;
+  }
+  locale getloc() const { return __loc; }
+  locale imbue(const locale& loc);
+
+  static int xalloc();
+  long& iword(int i);
+  void*& pword(int i);
+  enum event { erase_event, imbue_event, copyfmt_event };
+  using event_callback = void (*)(event, ios_base&, int index);
+  void register_callback(event_callback fn, int index);
+
+  static bool sync_with_stdio(bool sync = true);
+
+  ios_base(const ios_base&) = delete;
+  ios_base& operator=(const ios_base&) = delete;
+  virtual ~ios_base();
+
+protected:
+  ios_base() = default;
+  struct __extra;  // iword, pword and callbacks
+
+  fmtflags __flags = skipws | dec;
+  streamsize __precision = 6;
+  streamsize __width = 0;
+  iostate __state = goodbit;
+  iostate __except = goodbit;
+  locale __loc;
+  __extra* __more = nullptr;
+
+  __extra& __need_extra();
+  void __fire(event e) noexcept;
+  void __copy_format(const ios_base& o);
+  [[noreturn]] void __fail();
+  void __move_base(ios_base& o) noexcept;
+  void __swap_base(ios_base& o) noexcept;
+};
+
+template<class C, class Tr>
+class basic_ios : public ios_base {
+public:
+  using char_type = C;
+  using traits_type = Tr;
+  using int_type = typename Tr::int_type;
+  using pos_type = typename Tr::pos_type;
+  using off_type = typename Tr::off_type;
+
+  explicit basic_ios(basic_streambuf<C, Tr>* sb) { init(sb); }
+  ~basic_ios() override = default;
+
+  explicit operator bool() const { return !fail(); }
+  bool operator!() const { return fail(); }
+  iostate rdstate() const { return __state; }
+  void clear(iostate s = goodbit) {
+    __state = __sb ? s : s | badbit;
+    if (__state & __except)
+      __fail();
+  }
+  void setstate(iostate s) { clear(__state | s); }
+  bool good() const { return !__state; }
+  bool eof() const { return __state & eofbit; }
+  bool fail() const { return __state & (failbit | badbit); }
+  bool bad() const { return __state & badbit; }
+  iostate exceptions() const { return __except; }
+  void exceptions(iostate e) {
+    __except = e;
+    clear(__state);
+  }
+
+  basic_ostream<C, Tr>* tie() const { return __tie; }
+  basic_ostream<C, Tr>* tie(basic_ostream<C, Tr>* t) {
+    auto old = __tie;
+    __tie = t;
+    return old;
+  }
+  basic_streambuf<C, Tr>* rdbuf() const { return __sb; }
+  basic_streambuf<C, Tr>* rdbuf(basic_streambuf<C, Tr>* sb) {
+    auto old = __sb;
+    __sb = sb;
+    clear();
+    return old;
+  }
+  C fill() const { return __fill; }
+  C fill(C c) {
+    C old = __fill;
+    __fill = c;
+    return old;
+  }
+  basic_ios& copyfmt(const basic_ios& o) {
+    if (this != &o) {
+      __fire(erase_event);
+      __copy_format(o);
+      __fill = o.__fill;
+      __tie = o.__tie;
+      __punct = o.__punct;
+      __fire(copyfmt_event);
+      exceptions(o.exceptions());
+    }
+    return *this;
+  }
+  locale imbue(const locale& loc);
+  char narrow(C c, char other) const { return use_facet<ctype<C>>(__loc).narrow(c, other); }
+  C widen(char c) const {
+    if constexpr (is_same_v<C, char>)
+      return c;
+    else
+      return static_cast<C>(static_cast<unsigned char>(c));
+  }
+
+  // The numpunct of an imbued locale, null in the "C" locale.
+  const numpunct<C>* __numpunct() const { return __punct; }
+  // For an operation that threw: sets badbit, rethrows if asked for.
+  void __caught() {
+    __state |= badbit;
+    if (__except & badbit)
+      __AC_RETHROW;
+  }
+  void __setstate_nothrow(iostate s) { __state |= s; }
+
+protected:
+  basic_ios() = default;
+  void init(basic_streambuf<C, Tr>* sb) {
+    __sb = sb;
+    __state = sb ? goodbit : badbit;
+    __fill = C(' ');
+  }
+  void move(basic_ios& o) {
+    __move_base(o);
+    __fill = o.__fill;
+    __punct = o.__punct;
+    __tie = o.__tie;
+    o.__tie = nullptr;
+    __sb = nullptr;
+  }
+  void move(basic_ios&& o) { move(o); }
+  void swap(basic_ios& o) noexcept {
+    __swap_base(o);
+    C f = __fill;
+    __fill = o.__fill;
+    o.__fill = f;
+    auto t = __tie;
+    __tie = o.__tie;
+    o.__tie = t;
+    auto p = __punct;
+    __punct = o.__punct;
+    o.__punct = p;
+  }
+  void set_rdbuf(basic_streambuf<C, Tr>* sb) { __sb = sb; }
+
+private:
+  basic_streambuf<C, Tr>* __sb = nullptr;
+  basic_ostream<C, Tr>* __tie = nullptr;
+  const numpunct<C>* __punct = nullptr;
+  C __fill = C(' ');
+};
+
+template<class C, class Tr>
+locale basic_ios<C, Tr>::imbue(const locale& loc) {
+  locale old = ios_base::imbue(loc);
+  __punct = nullptr;
+  if constexpr (is_same_v<C, char> || is_same_v<C, wchar_t>)
+    if (!loc.__is_classic())
+      __punct = __detail::__facet<numpunct<C>>(__loc);
+  if (__sb)
+    __sb->pubimbue(loc);
+  __fire(imbue_event);
+  return old;
+}
+
+#define __AC_FLAG(name, set, mask)          \
+  inline ios_base& name(ios_base& s) {      \
+    s.setf(ios_base::set, mask);            \
+    return s;                               \
+  }
+#define __AC_ON_OFF(name)                   \
+  inline ios_base& name(ios_base& s) {      \
+    s.setf(ios_base::name);                 \
+    return s;                               \
+  }                                         \
+  inline ios_base& no##name(ios_base& s) {  \
+    s.unsetf(ios_base::name);               \
+    return s;                               \
+  }
+__AC_ON_OFF(boolalpha) __AC_ON_OFF(showbase) __AC_ON_OFF(showpoint) __AC_ON_OFF(showpos)
+__AC_ON_OFF(skipws) __AC_ON_OFF(uppercase) __AC_ON_OFF(unitbuf)
+__AC_FLAG(internal, internal, ios_base::adjustfield)
+__AC_FLAG(left, left, ios_base::adjustfield)
+__AC_FLAG(right, right, ios_base::adjustfield)
+__AC_FLAG(dec, dec, ios_base::basefield)
+__AC_FLAG(hex, hex, ios_base::basefield)
+__AC_FLAG(oct, oct, ios_base::basefield)
+__AC_FLAG(fixed, fixed, ios_base::floatfield)
+__AC_FLAG(scientific, scientific, ios_base::floatfield)
+__AC_FLAG(hexfloat, fixed | ios_base::scientific, ios_base::floatfield)
+#undef __AC_FLAG
+#undef __AC_ON_OFF
+inline ios_base& defaultfloat(ios_base& s) {
+  s.unsetf(ios_base::floatfield);
+  return s;
+}
+
+__AC_END
+
+#include <streambuf>
+
+__AC_BEGIN
+extern template class basic_ios<char>;
+extern template class basic_ios<wchar_t>;
+__AC_END
+
+#endif

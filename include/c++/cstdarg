@@ -1,0 +1,12 @@
+// <cstdarg>
+#ifndef _AC_CSTDARG
+#define _AC_CSTDARG
+
+#include <__ac/config.h>
+#include <stdarg.h>
+
+__AC_BEGIN
+using ::va_list;
+__AC_END
+
+#endif

@@ -1,0 +1,12 @@
+// <functional>
+#ifndef _AC_FUNCTIONAL
+#define _AC_FUNCTIONAL
+
+#include <__ac/bind.h>
+#include <__ac/function.h>
+#include <__ac/hash.h>
+#include <__ac/operators.h>
+#include <__ac/refwrap.h>
+#include <__ac/search.h>
+
+#endif
