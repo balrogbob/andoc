@@ -59,7 +59,14 @@ IrInst *ir_append(IrBlock *b, IrOp op) {
 
 bool ir_is_terminator(IrOp op) {
   return op == IR_JMP || op == IR_BR || op == IR_CBR || op == IR_RET || op == IR_UNREACHABLE ||
-         op == IR_TRAP;
+         op == IR_TRAP || op == IR_RESUME;
+}
+
+IrBlock *ir_unwind(IrBlock *b) {
+  int k = b->ninsts - 2;
+  if (k > 0 && b->insts[k].op == IR_RES2)
+    k--;
+  return k >= 0 && b->insts[k].op == IR_CALL ? b->insts[k].target[1] : NULL;
 }
 
 IrOperand ir_vreg_op(IrFunc *f, int vreg) {
@@ -127,6 +134,11 @@ void ir_compute_edges(IrFunc *f) {
         break;
       b->succs[b->nsuccs++] = s;
       add_pred(s, b);
+    }
+    IrBlock *pad = ir_unwind(b);
+    if (pad) {
+      b->succs[b->nsuccs++] = pad;
+      add_pred(pad, b);
     }
   }
 }
@@ -235,6 +247,11 @@ void ir_drop_unreachable(IrFunc *f) {
         stack[sp++] = s;
       }
     }
+    IrBlock *pad = ir_unwind(b);
+    if (pad && !seen[pad->id]) {
+      seen[pad->id] = true;
+      stack[sp++] = pad;
+    }
   }
   int n = 0;
   for (int i = 0; i < f->nblocks; i++)
@@ -275,6 +292,7 @@ static const char *op_names[IR_NUM_OPS] = {
   [IR_VLOAD] = "vload", [IR_VSTORE] = "vstore", [IR_VSPLAT] = "vsplat", [IR_VBIN] = "vbin",
   [IR_VEXTRACT] = "vextract",
   [IR_RES2] = "res2", [IR_ASM] = "asm", [IR_ASMOUT] = "asmout", [IR_CXMUL] = "cxmul", [IR_FPAIR] = "fpair", [IR_FPART] = "fpart",
+  [IR_LPAD] = "lpad", [IR_RESUME] = "resume",
 };
 
 static const char *cond_names[] = {
@@ -396,7 +414,7 @@ static void print_inst(IrFunc *f, IrInst *in, FILE *out) {
     }
     fprintf(out, ")");
     break;
-  case IR_ASMOUT:
+  case IR_ASMOUT: case IR_LPAD:
     fprintf(out, " #%d", (int)in->imm);
     break;
   case IR_CXMUL:
@@ -418,6 +436,8 @@ static void print_inst(IrFunc *f, IrInst *in, FILE *out) {
     fprintf(out, ")");
     if (in->aggr)
       fprintf(out, " -> agg%d", in->aggr->size);
+    if (in->target[1])
+      fprintf(out, " unwind b%d", in->target[1]->id);
     break;
   default:
     break;
@@ -454,6 +474,13 @@ void ir_print(IrFunc *f, FILE *out) {
     fprintf(out, "  b%d:", i);
     if (b->loop_depth)
       fprintf(out, "  ; loop depth %d", b->loop_depth);
+    if (b->pad) {
+      fprintf(out, "  ; landing pad:");
+      for (int k = 0; k < b->pad->ntypes; k++)
+        fprintf(out, " %d", b->pad->types[k]);
+      if (b->pad->cleanup)
+        fprintf(out, " cleanup");
+    }
     fprintf(out, "\n");
     for (int k = 0; k < b->ninsts; k++)
       print_inst(f, &b->insts[k], out);
@@ -559,7 +586,9 @@ static void check_vector(IrFunc *f, IrBlock *b, int k, IrInst *in) {
   (void)f;
 }
 
+static bool live_into(IrFunc *f, IrBlock *b, int v);
 static void verify_defs(IrFunc *f);
+static void verify_unwind(IrFunc *f);
 
 void ir_verify(IrFunc *f, const char *when) {
   verify_f = f;
@@ -766,6 +795,15 @@ void ir_verify(IrFunc *f, const char *when) {
         if (!in->target[0])
           vfail(b, k, "jmp without target");
         break;
+      case IR_LPAD:
+        if (!b->pad || !in->has_dst || in->type != (in->imm ? IRT_I32 : IRT_I64) ||
+            (k > 0 && b->insts[k - 1].op != IR_LPAD))
+          vfail(b, k, "misplaced landing pad value");
+        break;
+      case IR_RESUME:
+        check_operand(b, k, &in->a, IRT_I64, false);
+        check_operand(b, k, &in->b, IRT_I32, true);
+        break;
       default:
         break;
       }
@@ -774,6 +812,65 @@ void ir_verify(IrFunc *f, const char *when) {
     }
   }
   verify_defs(f);
+  verify_unwind(f);
+}
+
+// See "Exceptions" in ir.h. The edges are up to date.
+static void verify_unwind(IrFunc *f) {
+  for (int i = 0; i < f->nblocks; i++) {
+    IrBlock *b = f->blocks[i], *pad = ir_unwind(b);
+    for (int k = 0; k < b->ninsts; k++) {
+      IrInst *in = &b->insts[k];
+      if (in->op != IR_CALL || !in->target[1])
+        continue;
+      if (!pad || in->target[1] != pad || k < b->ninsts - 3)
+        vfail(b, k, "a call with a landing pad does not end its block");
+      if (in->nothrow || !pad->pad)
+        vfail(b, k, "bad landing pad");
+      IrInst *t = &b->insts[b->ninsts - 1];
+      if (t->op != IR_UNREACHABLE && (t->op != IR_JMP || t->target[0]->npreds != 1 || t->target[0]->pad))
+        vfail(b, k, "the block after a call with a landing pad has another predecessor");
+      for (; k < b->ninsts - 1; k++) {
+        int d = ir_inst_def(&b->insts[k]);
+        if (d >= 0 && live_into(f, pad, d))
+          vfail(b, k, "the result of a call is live in its landing pad");
+      }
+    }
+    if (!b->pad)
+      continue;
+    if (i == 0)
+      vfail(b, 0, "the entry is a landing pad");
+    for (int p = 0; p < b->npreds; p++)
+      if (ir_unwind(b->preds[p]) != b)
+        vfail(b, 0, "a jump to a landing pad");
+  }
+}
+
+// Whether v is read in b or after it before it is written.
+static bool live_into(IrFunc *f, IrBlock *b, int v) {
+  bool *seen = calloc(f->nblocks, 1), live = false;
+  IrBlock **stack = calloc(f->nblocks, sizeof(IrBlock *));
+  int sp = 0;
+  seen[b->id] = true;
+  stack[sp++] = b;
+  while (sp && !live) {
+    b = stack[--sp];
+    bool def = false;
+    for (int k = 0; k < b->ninsts && !live && !def; k++) {
+      int *uses[64], n = ir_inst_uses(&b->insts[k], uses, 64);
+      for (int u = 0; u < n && u < 64; u++)
+        live |= *uses[u] == v;
+      def = ir_inst_def(&b->insts[k]) == v;
+    }
+    for (int s = 0; s < b->nsuccs && !def; s++)
+      if (!seen[b->succs[s]->id]) {
+        seen[b->succs[s]->id] = true;
+        stack[sp++] = b->succs[s];
+      }
+  }
+  free(seen);
+  free(stack);
+  return live;
 }
 
 // Use-before-definition check: forward "possibly defined" dataflow. A use
@@ -782,9 +879,9 @@ void ir_verify(IrFunc *f, const char *when) {
 // them; for the others there is nothing to check.
 static void verify_defs(IrFunc *f) {
   int nv = f->nvregs, ng = 0;
+  ir_compute_edges(f);
   if (nv == 0)
     return;
-  ir_compute_edges(f);
   int *bit = calloc(nv, sizeof(int)), *mark = calloc(nv, sizeof(int));   // bit + 1; the last definer + 1
   for (int i = 0; i < f->nblocks; i++) {
     IrBlock *b = f->blocks[i];
@@ -886,6 +983,12 @@ static void verify_defs(IrFunc *f) {
 
 // --- Clone ---
 
+EhPad *ir_copy_pad(EhPad *p) {
+  EhPad *q = malloc(sizeof(EhPad));
+  *q = *p;   // the list of types never changes
+  return q;
+}
+
 IrFunc *ir_clone(IrFunc *src) {
   IrFunc *f = calloc(1, sizeof(IrFunc));
   *f = *src;
@@ -900,6 +1003,8 @@ IrFunc *ir_clone(IrFunc *src) {
     memcpy(b->insts, src->blocks[i]->insts, sizeof(IrInst) * b->ninsts);
     b->preds = NULL;
     b->npreds = b->cap_preds = 0;
+    if (b->pad)
+      b->pad = ir_copy_pad(b->pad);
     f->blocks[i] = b;
   }
   for (int i = 0; i < f->nblocks; i++) {
@@ -944,6 +1049,7 @@ void ir_free(IrFunc *f) {
   for (int i = 0; i < f->nblocks; i++) {
     free(f->blocks[i]->insts);
     free(f->blocks[i]->preds);
+    free(f->blocks[i]->pad);
     free(f->blocks[i]);
   }
   free(f->blocks);

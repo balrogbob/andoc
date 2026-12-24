@@ -2587,6 +2587,17 @@ static bool call_needs_stash(IrInst *in) {
   return false;
 }
 
+static EhFunc eh;
+
+static void emit_resume(IrInst *in) {
+  mov_int(8, rm_reg(RDI), vrm(in->a.vreg), RAX);
+  size_t begin = code->len;
+  size_t at = enc_call(code);
+  obj_reloc(sec, at, R_X86_64_PLT32, obj_symbol(O, "_Unwind_Resume"), -4);
+  eh_call(&eh, begin, code->len, NULL);
+  enc_ud2(code);
+}
+
 static void emit_call(IrInst *in) {
   int nargs = in->nargs;
   PLoc *pl = calloc(nargs ? nargs : 1, sizeof(PLoc));
@@ -2656,12 +2667,15 @@ static void emit_call(IrInst *in) {
         error("internal error: indirect call target in scratch r%d in %s", tgt.reg, F->fn->name);
     }
   }
+  size_t begin = code->len;
   if (in->callee) {
     size_t at = enc_call(code);
     obj_reloc(sec, at, R_X86_64_PLT32, obj_symbol(O, obj_symbol_name(in->callee)), -4);
   } else {
     enc_call_rm(code, tgt);
   }
+  if (!in->nothrow)
+    eh_call(&eh, begin, code->len, in->target[1] ? in->target[1]->pad : NULL);
 
   if (in->has_dst && !vdead(in->dst)) {
     if (irt_is_fp(F->vregs[in->dst].type))
@@ -3051,6 +3065,8 @@ static void emit_inst(IrInst *in) {
     }
     break;
   case IR_ADDR: emit_addr(in); break;
+  case IR_LPAD: put_gpr(in->dst, in->imm ? RDX : RAX); break;
+  case IR_RESUME: emit_resume(in); break;
   case IR_VLOAD: emit_vload(in); break;
   case IR_VSTORE: emit_vstore(in); break;
   case IR_VSPLAT: emit_vsplat(in); break;
@@ -3381,6 +3397,8 @@ static void emit_prologue(void) {
   for (int i = 0; i < nsaved; i++) {
     enc_push(code, saved_regs[i]);
     win_unwind_op(&ms_unw, WU_PUSH, pro_off(), saved_regs[i], 0);
+    eh_cfa(&eh, code->len, RSP, 8 * i + 16);
+    eh_saved(&eh, code->len, saved_regs[i], false, -8 * i - 16);
   }
   if (target.ms_abi && frame_sub >= 4096) {
     int top = new_label();
@@ -3395,6 +3413,7 @@ static void emit_prologue(void) {
   if (frame_sub) {
     enc_alu_ri(code, ALU_SUB, 8, rm_reg(RSP), frame_sub);
     win_unwind_op(&ms_unw, WU_ALLOC, pro_off(), 0, (uint32_t)frame_sub);
+    eh_cfa(&eh, code->len, RSP, 8 * nsaved + frame_sub + 8);
   }
   for (int i = 0; i < nsaved_xmm; i++) {
     enc_sse(code, 0, false, 0x11, saved_xmm[i], rm_mem(RSP, xmm_save_off + 16 * i));   // movups
@@ -3508,6 +3527,7 @@ bool ir_emit_x86_64(IrFunc *f, ObjFile *out) {
   buf_align(code, 16);
   size_t start = code->len;
   fn_start = start;
+  eh_start(&eh, start);
 
   nlab = nfix = 0;
   for (int i = 0; i < f->nblocks; i++)
@@ -3520,6 +3540,8 @@ bool ir_emit_x86_64(IrFunc *f, ObjFile *out) {
   for (int i = 0; i < f->nblocks; i++) {
     IrBlock *b = f->blocks[i];
     bind_label(i);
+    if (b->pad)
+      b->pad->pos = code->len;
     next_blk = i + 1 < f->nblocks ? f->blocks[i + 1] : NULL;
     // A block can be entered from elsewhere: no flags carry in from the
     // block laid out before it (a terminator may have left some).
@@ -3556,6 +3578,7 @@ bool ir_emit_x86_64(IrFunc *f, ObjFile *out) {
   set_func_binding(sym, f->fn);
   if (target.ms_abi)
     win_unwind_emit(out, sec, start, code->len, &ms_unw);
+  eh_emit(out, sec, &eh, code->len);
   f->fn->stack_size = (int)frame;
   for (int k = 0; k < 2; k++)
     if (cxmul[k] && !obj_symbol(out, cxmul_thunk(k ? IRT_F64 : IRT_F32))->sec)

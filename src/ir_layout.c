@@ -6,7 +6,8 @@
 //     carried by ir_build onto the branch), or
 //   - it leads to a doomed block while the branch's other side does not. A
 //     block is doomed when it ends in IR_UNREACHABLE or IR_TRAP (a noreturn
-//     call is followed by IR_UNREACHABLE), or every successor is doomed.
+//     call is followed by IR_UNREACHABLE), or every successor is doomed, or
+//   - it leads to a landing pad (which is not followed below).
 // Hot blocks are those reachable from the entry over the other edges; all
 // others are cold. Cython guards every C-API call with unlikely(), so error
 // handling and traceback code is cold, as are assertion failures.

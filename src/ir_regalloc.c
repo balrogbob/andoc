@@ -826,7 +826,7 @@ static void split_loops(IrFunc *f, const bool *remat) {
   int *map = malloc(sizeof(int) * nv);
   bool *in_loop_ref = malloc(nv), *out_ref = malloc(nv);
   for (int q = 0; q < nh; q++) {
-    if (!outer[q] || hdrs[q] == 0)
+    if (!outer[q] || hdrs[q] == 0 || f->blocks[hdrs[q]]->pad)
       continue;
     bool *L = bod[q];
     int h = hdrs[q];
@@ -859,6 +859,15 @@ static void split_loops(IrFunc *f, const bool *remat) {
           in_loop_ref[in->b.vreg] = false, out_ref[in->b.vreg] = false;
       }
     }
+    // No copy can be put between a call and a landing pad outside the loop.
+    for (int b = 0; b < nb; b++) {
+      IrBlock *pad = L[b] ? ir_unwind(f->blocks[b]) : NULL;
+      if (!pad || (pad->id < nb && L[pad->id]))
+        continue;
+      for (int v = 0; v < nv; v++)
+        if (bit_get(lin + (size_t)pad->id * W, v))
+          in_loop_ref[v] = false;
+    }
     int nsplit = 0;
     for (int v = 0; v < nv; v++) {
       map[v] = -1;
@@ -879,7 +888,8 @@ static void split_loops(IrFunc *f, const bool *remat) {
       IrBlock *bl = f->blocks[b];
       for (int s2 = 0; s2 < bl->nsuccs; s2++) {
         int x = bl->succs[s2]->id;
-        if (x < nb && L[x])   // blocks added for earlier loops (>= nb) are outside
+        if ((x < nb && L[x]) ||   // blocks added for earlier loops (>= nb) are outside
+            bl->succs[s2]->pad)
           continue;
         bool dup = false;
         for (int e = 0; e < nex; e++)
@@ -1122,7 +1132,9 @@ static void sink_copies(IrFunc *f) {
 //    terminator when all of X's successors are exits and the terminator does
 //    not read T; at the start of Y when X is Y's only predecessor (Y neither B
 //    nor the entry); else in a new block that splits the edge, placed right
-//    after X in the block order.
+//    after X in the block order. Nothing goes between a call with a landing
+//    pad and the end of its block, and the edge to a landing pad cannot be
+//    split.
 // Copies "at the start" go after copies this pass already put there, and
 // those are checked like the region (they run between p and the copy).
 //
@@ -1149,7 +1161,7 @@ typedef struct {
   size_t W;
   int cap;            // rows of the per-block arrays
   uint64_t *lin;      // live-in bits, W words per block
-  int *nhead;         // copies this pass placed at the start of the block
+  int *nhead;         // IR_LPADs and copies this pass placed at the start of the block
   int *in_r, *in_x;   // == stamp: in R / a live exit target (current candidate)
   int *seen, *npin;   // == stamp: npin is the number of predecessors in R+B
   int *inq;           // == stamp: queued to join R
@@ -1349,7 +1361,7 @@ static bool rot_try(Rot *R, int b, int k, bool *into_b) {
       }
       if (!any)
         continue;
-      if (all_exit && !inst_reads(&XB->insts[XB->ninsts - 1], T)) {
+      if (all_exit && !ir_unwind(XB) && !inst_reads(&XB->insts[XB->ninsts - 1], T)) {
         plan[np][0] = PL_TERM, plan[np][1] = X, plan[np][2] = -1, np++;
         continue;
       }
@@ -1364,6 +1376,9 @@ static bool rot_try(Rot *R, int b, int k, bool *into_b) {
             return false;
           }
           plan[np][0] = PL_HEAD, plan[np][1] = X, plan[np][2] = y, np++;
+        } else if (Y->pad) {
+          free(plan);
+          return false;
         } else {
           plan[np][0] = PL_SPLIT, plan[np][1] = X, plan[np][2] = y, np++;
         }
@@ -1428,6 +1443,9 @@ static void sink_rotations(IrFunc *f) {
   uint64_t *lin0 = block_live_in(f, R.W);
   memcpy(R.lin, lin0, sizeof(uint64_t) * (size_t)nb0 * R.W);
   free(lin0);
+  for (int b = 0; b < nb0; b++)
+    while (f->blocks[b]->pad && f->blocks[b]->insts[R.nhead[b]].op == IR_LPAD)
+      R.nhead[b]++;
   for (int b = 0; b < nb0; b++) {
     IrBlock *B = f->blocks[b];
     // Copies put back before B's terminator are not candidates again: lim
@@ -1562,7 +1580,10 @@ void ir_regalloc(IrFunc *f, const IrTarget *t) {
   }
   sink_copies(f);
   sink_rotations(f);
-  if (opt_level >= 2)
+  bool pads = false;
+  for (int b = 0; b < f->nblocks; b++)
+    pads |= f->blocks[b]->pad != NULL;
+  if (opt_level >= 2 || pads)
     ir_layout(f);
   drop_unused_params(f);
   int nv = f->nvregs, nb = f->nblocks;
