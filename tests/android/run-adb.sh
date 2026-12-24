@@ -39,6 +39,22 @@ for exe in "$OUT"/bin/*; do
   run_dev "device/$t" "./bin/$t"
 done
 
+# Exceptions: the output is compared with OUT/eh/NAME.txt.
+if [ -d "$OUT/eh" ]; then
+  adb push "$OUT/eh" "$D/" >/dev/null && adb shell "chmod 755 $D/eh/*"
+  for exp in "$OUT"/eh/*.txt; do
+    t=$(basename "$exp" .txt)
+    adb shell "cd $D/eh && timeout 60 ./$t 2>err; echo __STATUS=\$?" 2>&1 | tr -d '\r' > "$OUT/eh-$t.out"
+    if (cat "$exp"; echo __STATUS=0) | cmp -s - "$OUT/eh-$t.out"; then
+      echo "PASS device/eh-$t"; pass=$((pass+1))
+    else
+      echo "FAIL device/eh-$t"; diff "$exp" "$OUT/eh-$t.out" | head -20 | sed 's/^/    /'
+      adb shell "tail -n 5 $D/eh/err" | sed 's/^/    /'
+      fail=$((fail+1)); failed+=("eh-$t")
+    fi
+  done
+fi
+
 if [ -n "$ANDOC_DEV" ]; then
   adb push "$ANDOC_DEV" "$D/andoc" >/dev/null && adb shell "chmod 755 $D/andoc"
   adb push "$OUT/res" "$D/" >/dev/null

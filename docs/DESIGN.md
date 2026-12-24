@@ -127,7 +127,9 @@ the reference for the details below.
   promoted C local is one vreg. There are no phi nodes.
 * A function is a list of basic blocks (`blocks[0]` is the entry). Each block
   ends in exactly one terminator (`JMP`, `BR`, `CBR`, `RET`, `UNREACHABLE`,
-  `TRAP`) and has no other control flow.
+  `TRAP`, `RESUME`) and has no other control flow, with one exception: a call
+  that can throw inside an `ND_TRY` ends its block, which then has a landing pad
+  (`IrBlock.pad`) as second successor.
 * Types: `I32`, `I64`, `F32`, `F64`, and `V128` (a 128-bit vector, produced
   only by the vectorizers). 8- and 16-bit C values are held extended to `I32`.
   Pointers are `I64`. An `I32` in a 64-bit register has undefined upper bits;
@@ -141,6 +143,16 @@ the reference for the details below.
 * `ir_verify` checks the structure (terminators, operand types, targets,
   vector ops, use-before-definition) after every module stage. A failure
   prints the function and aborts: it is a compiler bug.
+
+**Exceptions** (docs/CXX.md; the rules are in `src/ir.h`, and `ir_verify` checks
+them). A landing pad reads the exception pointer and the selector with `LPAD` and
+is entered only by unwinding; `RESUME` goes on with the search. The results of a
+throwing call are not live in its pad, and the block after the call has no other
+predecessor, so that a pass can put there what belongs behind the call. When a
+callee is inlined under a pad, its own pads also take what the caller's pad
+catches (`split_pad`), and its `RESUME`s become jumps to the caller's pad. A value
+that is live in a pad was live over a call, so it is in a callee-saved register,
+which the unwinder restores, or in the frame. Pads are cold in the layout.
 
 ### Module driver (`src/ir.c`, `ir_compile_module`)
 
@@ -1010,6 +1022,7 @@ unchanged.
   `tests/ir/vec/`; `argregs_check.sh` checks call setup with arguments in
   argument registers (cycles, struct returns, indirect calls, variadic calls)
   against gcc. All run on x86_64 and, under `qemu-aarch64`, on aarch64.
+* `tests/cxx/eh/` - exceptions (`run.sh`), see docs/CXX.md.
 * `tests/fuzz/` - `run.sh` generates random programs, compiles them with
   andoc (x86_64 `-O0/-O1/-O2`, aarch64 `-O1/-O2` under `qemu-aarch64`) and a
   reference compiler at `-O0`, and compares the outputs. Two kinds of program

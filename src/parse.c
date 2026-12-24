@@ -143,6 +143,7 @@ bool opt_fcommon;
 bool opt_visibility_hidden;
 int opt_level;
 bool opt_dump_ir;
+bool opt_eh_syntax;
 bool opt_delete_null_checks = true;
 bool opt_fast_math;
 
@@ -5673,7 +5674,14 @@ static Node *generic_selection(Token **rest, Token *tok) {
   return sel;
 }
 
+static Node *eh_syntax_expr(Token **rest, Token *tok);
+
 static Node *primary(Token **rest, Token *tok) {
+  if (opt_eh_syntax) {
+    Node *n = eh_syntax_expr(rest, tok);
+    if (n)
+      return n;
+  }
   if (tok->kind == TK_EMBED)
     embed_first(tok);
   if (equal(tok, "(") && equal(tok->next, "{")) {
@@ -7407,6 +7415,70 @@ static Node *branch(Token **rest, Token *tok, Node *cond, bool taken_if_zero) {
   return n;
 }
 
+// The nodes for C++ exceptions, in C for tests and runtime/cxx (-fandoc-eh):
+//
+//   __andoc_try stmt __andoc_catch(ptr, sel; type, ..., 0; cleanup) stmt
+//   __andoc_resume;
+//   __andoc_sel(type)       the selector value of a type
+//   __andoc_nothrow(call)
+//
+// ptr and sel are local variables, a type is a global one or 0 for all types.
+static Obj *eh_syntax_type(Token **rest, Token *tok) {
+  *rest = tok->next;
+  if (equal(tok, "0"))
+    return NULL;
+  VarScope *vs = tok->kind == TK_IDENT ? find_var(tok) : NULL;
+  if (!vs || !vs->var)
+    error_tok(tok, "expected a variable");
+  return vs->var;
+}
+
+static Node *eh_syntax_stmt(Token **rest, Token *tok) {
+  if (equal(tok, "__andoc_resume")) {
+    *rest = skip(tok->next, ";");
+    return new_node(ND_EH_RESUME, tok);
+  }
+  if (!equal(tok, "__andoc_try"))
+    return NULL;
+  Node *n = new_node(ND_TRY, tok);
+  n->then = stmt(&tok, tok->next);
+  tok = skip(skip(tok, "__andoc_catch"), "(");
+  n->eh_ptr = eh_syntax_type(&tok, tok);
+  n->eh_sel = eh_syntax_type(&tok, skip(tok, ","));
+  tok = skip(tok, ";");
+  while (!equal(tok, ";")) {
+    n->eh_types = realloc(n->eh_types, sizeof(Obj *) * (n->eh_ntypes + 1));
+    n->eh_types[n->eh_ntypes++] = eh_syntax_type(&tok, tok);
+    if (equal(tok, ","))
+      tok = tok->next;
+  }
+  tok = tok->next;
+  if (equal(tok, "cleanup")) {
+    n->eh_cleanup = true;
+    tok = tok->next;
+  }
+  n->els = stmt(rest, skip(tok, ")"));
+  return n;
+}
+
+static Node *eh_syntax_expr(Token **rest, Token *tok) {
+  if (equal(tok, "__andoc_sel")) {
+    Node *n = new_node(ND_EH_SEL, tok);
+    n->var = eh_syntax_type(&tok, skip(tok->next, "("));
+    *rest = skip(tok, ")");
+    return n;
+  }
+  if (equal(tok, "__andoc_nothrow")) {
+    Node *n = assign(&tok, skip(tok->next, "("));
+    if (n->kind != ND_FUNCALL)
+      error_tok(tok, "expected a call");
+    n->nothrow = true;
+    *rest = skip(tok, ")");
+    return n;
+  }
+  return NULL;
+}
+
 static Node *stmt(Token **rest, Token *tok) {
   bool in_block = stmt_in_block;
   stmt_in_block = false;
@@ -7721,6 +7793,12 @@ static Node *stmt(Token **rest, Token *tok) {
 
   if (equal(tok, "asm") || equal(tok, "__asm") || equal(tok, "__asm__"))
     return asm_node(rest, tok);
+
+  if (opt_eh_syntax) {
+    Node *n = eh_syntax_stmt(rest, tok);
+    if (n)
+      return n;
+  }
 
   Node *e = expr(&tok, tok);
   *rest = skip(tok, ";");

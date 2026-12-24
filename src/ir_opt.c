@@ -1507,7 +1507,7 @@ static void simplify_cfg(Opt *o) {
     if (b->ninsts == 0)
       continue;
     IrInst *t = &b->insts[b->ninsts - 1];
-    if (t->op == IR_JMP || t->op == IR_BR || t->op == IR_CBR) {
+    if ((t->op == IR_JMP && !ir_unwind(b)) || t->op == IR_BR || t->op == IR_CBR) {
       for (int s = 0; s < (t->op == IR_JMP ? 1 : 2); s++)
         if (t->target[s] && thread_target(f, &t->target[s])) {
           retargeted = true;
@@ -1522,7 +1522,7 @@ static void simplify_cfg(Opt *o) {
   for (int i = 0; i < f->nblocks; i++) {
     for (;;) {
       IrBlock *a = f->blocks[i];
-      if (a->ninsts == 0 || a->insts[a->ninsts - 1].op != IR_JMP)
+      if (a->ninsts == 0 || a->insts[a->ninsts - 1].op != IR_JMP || ir_unwind(a))
         break;
       IrBlock *b = a->insts[a->ninsts - 1].target[0];
       if (b == a || b == f->blocks[0] || b->ninsts == 0 || b->npreds != 1 || b->preds[0] != a)
@@ -1533,6 +1533,9 @@ static void simplify_cfg(Opt *o) {
       IrBlock *succ[2] = {NULL, NULL};
       for (int s = 0; s < ns; s++)
         succ[s] = bt->target[s];
+      IrBlock *pad = ir_unwind(b);
+      if (pad)
+        succ[ns++] = pad;   // after a jump: ns was 0 or 1
       a->ninsts--;   // drop a's jump to b
       append_insts(a, b);
       for (int s = 0; s < ns; s++)
@@ -1672,7 +1675,7 @@ static void jump_thread(Opt *o) {
   int nb0 = f->nblocks;
   for (int ji = 1; ji < nb0; ji++) {
     IrBlock *j = f->blocks[ji];
-    if (j->ninsts < 1 || j->ninsts - 1 > JT_MAX_PRE || j->npreds < 2)
+    if (j->ninsts < 1 || j->ninsts - 1 > JT_MAX_PRE || j->npreds < 2 || j->pad)
       continue;
     IrInst *t = &j->insts[j->ninsts - 1];
     if (t->op != IR_BR && t->op != IR_CBR)
@@ -1690,7 +1693,7 @@ static void jump_thread(Opt *o) {
     int nthr = 0;
     for (int i = 0; i < np; i++) {
       IrBlock *p = j->preds[i];
-      if (p == j || p->ninsts < 1 || p->insts[p->ninsts - 1].op != IR_JMP)
+      if (p == j || p->ninsts < 1 || p->insts[p->ninsts - 1].op != IR_JMP || ir_unwind(p))
         continue;
       IrBlock *s = jt_decide(o, &st, p, j);
       if (s && s != j) {
@@ -1806,7 +1809,7 @@ static bool removable(IrInst *in) {
   case IR_FADD: case IR_FSUB: case IR_FMUL: case IR_FDIV: case IR_FNEG: case IR_CMP:
   case IR_SEXT: case IR_ZEXT: case IR_TRUNC: case IR_SITOF: case IR_UITOF:
   case IR_FTOSI: case IR_FTOUI: case IR_FEXT: case IR_FTRUNC: case IR_BITCAST:
-  case IR_ADDR: case IR_CXMUL: case IR_ASMOUT:
+  case IR_ADDR: case IR_CXMUL: case IR_ASMOUT: case IR_LPAD:
     return true;
   default:
     return false;
@@ -2171,7 +2174,7 @@ static bool licm_step(IrFunc *f) {
     bool has_latch = false;
     for (int q = 0; q < hb->npreds && !has_latch; q++)
       has_latch = dominates(&dom, h, hb->preds[q]->id);
-    if (!has_latch)
+    if (!has_latch || hb->pad)   // nothing can come before a landing pad
       continue;
     memset(inloop, 0, nb);
     inloop[h] = true;
@@ -2722,7 +2725,7 @@ static void make_preheader(IvCtx *c) {
 }
 
 // The natural loop of the header h: fills c->inloop; false when h is not the
-// header of any loop.
+// header of any loop (that can have a preheader).
 static bool natural_loop(IvCtx *c, int *stack) {
   IrFunc *f = c->f;
   IrBlock *hb = f->blocks[c->h];
@@ -2730,7 +2733,7 @@ static bool natural_loop(IvCtx *c, int *stack) {
   for (int q = 0; q < hb->npreds; q++)
     if (dominates(c->dom, c->h, hb->preds[q]->id))
       stack[sp++] = hb->preds[q]->id;
-  if (!sp)
+  if (!sp || hb->pad)   // nothing can come before a landing pad
     return false;
   memset(c->inloop, 0, f->nblocks);
   c->inloop[c->h] = true;

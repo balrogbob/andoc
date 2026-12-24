@@ -51,9 +51,11 @@ of `.comm` is a power of two.
 
 ## Differences from GNU as
 
-* `.cfi_*` is checked (names, pairs of `startproc` and `endproc`) and gives
-  nothing. The code generators write no `.eh_frame` either, and the linker
-  drops it. `.file`, `.loc`, `.ident` and stabs are read and give nothing.
+* `.cfi_*` makes `.eh_frame` (`src/asm_cfi.c`), in an `asm` of a C file only with
+  `-funwind-tables` or `-fexceptions`. There is no `.debug_frame`. A function with
+  one of the rare directives `.cfi_personality_id`, `.cfi_val_encoded_addr`,
+  `.cfi_llvm_def_aspace_cfa`, `.cfi_mte_tagged_frame`, `.cfi_fde_data`,
+  `.cfi_inline_lsda` and `.cfi_label` gets no entry. `.file`, `.loc`, `.ident`, `.aeabi_attribute` and stabs are read and give nothing.
 * `.symver`: object files and the linker of andoc have no versions. The name
   before `@@` is an alias. An undefined name with a version means the function
   without one, that is the C library's default version. Another version of a

@@ -16,6 +16,7 @@
 #define LK_PT_INTERP 3
 #define LK_PT_PHDR 6
 #define LK_PT_TLS 7
+#define LK_PT_GNU_EH_FRAME 0x6474e550
 #define LK_PT_GNU_RELRO 0x6474e552
 #define LK_PT_GNU_STACK 0x6474e551
 
@@ -204,6 +205,9 @@ int nallsyms;
 static int capallsyms;
 HashMap symtab;
 static HashMap comdats;          // group signature -> LFile
+static ISec **eh_isecs;          // the inputs' .eh_frame
+static int neh_isecs, capeh_isecs;
+static ISec *eh_frame;           // the output's, or NULL
 static Archive **archives;
 static int narchives, caparchives;
 static bool cur_as_needed;
@@ -355,10 +359,11 @@ static void register_object(LFile *f) {
     is->sec = s;
     is->file = f;
     is->alive = (s->flags & SECF_ALLOC) != 0;
-    // Unwind tables are dropped: without .eh_frame_hdr the unwinder cannot
-    // find them anyway, and their relocations may name discarded COMDAT copies.
-    if (name_matches(s->name, ".eh_frame"))
+    // Unwind tables do not go into the output as they are (see link_eh.c).
+    if (!strcmp(s->name, ".eh_frame")) {
       is->alive = false;
+      VEC_PUSH(eh_isecs, neh_isecs, capeh_isecs, is);
+    }
     // COMDAT group signature (ObjSection.comdat_sig); link_data is ours.
     char *sig = s->comdat_sig;
     if (is->alive && sig) {
@@ -860,7 +865,7 @@ static const struct {
 } known_ranks[] = {
     {".interp", 0},      {".hash", 1},        {".gnu.hash", 2},   {".dynsym", 3},
     {".dynstr", 4},      {".rela.dyn", 5},    {".rela.plt", 6},   {".rodata", 7},
-    {".eh_frame", 8},    {".init", 10},       {".plt", 11},       {".text", 12},
+    {".eh_frame_hdr", 8}, {".eh_frame", 8},   {".init", 10},       {".plt", 11},       {".text", 12},
     {".fini", 14},       {".tdata", 20},      {".tbss", 21},      {".init_array", 22},
     {".fini_array", 23}, {".data.rel.ro", 24}, {".dynamic", 25},   {".got", 26},
     {".got.plt", 27},    {".data", 28},       {".bss", 30},
@@ -907,7 +912,7 @@ static OSec *os_new(char *name, int rank, uint64_t flags, uint32_t type) {
 static char *out_name_of(ObjSection *s) {
   static const char *pfx[] = {".text",         ".rodata",    ".data.rel.ro", ".data",
                               ".bss",          ".tdata",     ".tbss",        ".init_array",
-                              ".fini_array",   ".init",      ".fini",        ".eh_frame",
+                              ".fini_array",   ".init",      ".fini",        ".gcc_except_table",
                               NULL};
   for (int i = 0; pfx[i]; i++)
     if (name_matches(s->name, pfx[i]))
@@ -1286,6 +1291,8 @@ static void scan_relocations(void) {
       }
     }
   }
+  for (int k = 0; eh_frame && k < eh_frame->sec->nrelocs; k++)
+    scan_reloc(eh_frame->file, eh_frame, &eh_frame->sec->relocs[k]);
 }
 
 // ---------------------------------------------------------------------------
@@ -1418,7 +1425,7 @@ static char *interp_path(void) {
   return is_arm ? "/lib/ld-linux-aarch64.so.1" : "/lib64/ld-linux-x86-64.so.2";
 }
 
-static OSec *os_plt, *os_got, *os_gotplt, *os_dynamic, *os_dynsym, *os_dynstr;
+static OSec *os_ehhdr, *os_plt, *os_got, *os_gotplt, *os_dynamic, *os_dynsym, *os_dynstr;
 static OSec *os_hash, *os_gnuhash, *os_reladyn, *os_relplt, *os_interp;
 static DynEnt *dynents;
 static int ndynents, capdynents;
@@ -1454,6 +1461,8 @@ static void create_internal_sections(void) {
     os_relplt = os_internal(".rela.plt", LK_SHT_RELA, LK_SHF_INFO_LINK, 8, 24);
     os_plt = os_internal(".plt", LK_SHT_PROGBITS, LK_SHF_EXEC, 16, 0);
   }
+  if (eh_frame)
+    os_ehhdr = os_internal(".eh_frame_hdr", LK_SHT_PROGBITS, 0, 4, 0);
   if (got_size)
     os_got = os_internal(".got", LK_SHT_PROGBITS, LK_SHF_WRITE, 8, 8);
   os_gotplt = os_internal(".got.plt", LK_SHT_PROGBITS, LK_SHF_WRITE, 8, 8);
@@ -1473,6 +1482,10 @@ static void set_internal_sizes(void) {
     os_relplt->size = 24 * npltrels;
   if (os_plt)
     os_plt->size = plt_header_size() + plt_entry_size() * nplt;
+  if (os_ehhdr) {
+    os_ehhdr->size = eh_frame_hdr_size();
+    buf_zero(&os_ehhdr->buf, os_ehhdr->size);   // written at the end
+  }
   if (os_got)
     os_got->size = got_size;
   os_gotplt->size = 8 * (3 + nplt);
@@ -1577,7 +1590,7 @@ static void count_phdrs(void) {
   for (int s = 0; s < LK_NSEG; s++)
     if (seg_present[s])
       nphdr++;
-  nphdr += 1 + (tls ? 1 : 0) + 1 + 1; // DYNAMIC, TLS, RELRO, STACK
+  nphdr += 1 + (tls ? 1 : 0) + (eh_frame ? 1 : 0) + 1 + 1; // DYNAMIC, TLS, EH_FRAME, RELRO, STACK
 }
 
 // Assigns addresses and file offsets. Within a segment, address - offset is
@@ -2502,6 +2515,9 @@ static void write_phdrs(uint8_t *img) {
     OSec *first = os_find(".tdata") ? os_find(".tdata") : os_find(".tbss");
     emit_phdr(&p, LK_PT_TLS, LK_PF_R, first->off, tls_start, tls_filesz, tls_mem, tls_align);
   }
+  if (os_ehhdr)
+    emit_phdr(&p, LK_PT_GNU_EH_FRAME, LK_PF_R, os_ehhdr->off, os_ehhdr->addr, os_ehhdr->size,
+              os_ehhdr->size, 4);
   // RELRO covers the whole of segment 2. Its end is rounded up to the common
   // page size (4 KiB, as lld does), not to page_size: the address range between
   // the two would have no mapping and mprotect() would fail. Bionic rounds to
@@ -2617,6 +2633,9 @@ static void write_output(void) {
     for (int j = 0; j < os->nisecs; j++)
       apply_relocs_of(os->isecs[j], img);
   }
+  if (eh_frame)
+    eh_frame_hdr_write(img + os_ehhdr->off, os_ehhdr->addr, img + eh_frame->out->off + eh_frame->off,
+                       eh_frame->out->addr + eh_frame->off, eh_frame->sec->data.len);
 
   // Non-alloc tables
   if (!strip) {
@@ -2698,6 +2717,9 @@ int link_main(LinkOptions *o) {
   pull_archives();
   alloc_commons();
   define_dso_handle();
+  eh_frame = eh_frame_merge(eh_isecs, neh_isecs);
+  if (eh_frame)
+    add_isec(eh_frame);
   collect_output_sections();
   set_linker_syms();
   compute_preempt();

@@ -221,6 +221,7 @@ static Node *runtime_call(char *name, Parts a, Parts b, Type *ty) {
   Type *fty = func_type(ty);
   Type **param = &fty->params;
   Node *c = mk(ND_FUNCALL, ty, tok, NULL, NULL), **arg = &c->args;
+  c->nothrow = true;
   for (int i = 0; i < 4; i++) {
     Type *p = copy_type(ty->base);
     p->next = NULL;

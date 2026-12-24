@@ -357,6 +357,34 @@ static bool uses_complex(IrFunc *f) {
   return false;
 }
 
+// What takes the result of a call with a landing pad apart goes to the next
+// block (see "Exceptions" in ir.h).
+static void move_after_call(IrFunc *f) {
+  for (int i = 0; i < f->nblocks; i++) {
+    IrBlock *b = f->blocks[i];
+    int k = 0;
+    while (k < b->ninsts && !(b->insts[k].op == IR_CALL && b->insts[k].target[1]))
+      k++;
+    if (k + 1 < b->ninsts && b->insts[k + 1].op == IR_RES2)
+      k++;
+    int n = b->ninsts - k - 2;
+    if (n <= 0)
+      continue;
+    IrInst *t = &b->insts[b->ninsts - 1];
+    if (t->op == IR_JMP) {
+      IrBlock *next = t->target[0];
+      IrInst *insts = malloc(sizeof(IrInst) * (n + next->ninsts));
+      memcpy(insts, t - n, sizeof(IrInst) * n);
+      memcpy(insts + n, next->insts, sizeof(IrInst) * next->ninsts);
+      free(next->insts);
+      next->insts = insts;
+      next->ninsts = next->cap = n + next->ninsts;
+    }
+    b->insts[k + 1] = *t;
+    b->ninsts = k + 2;
+  }
+}
+
 void ir_lower_complex_abi(IrFunc *f) {
   if (!seen || !uses_complex(f))
     return;
@@ -383,6 +411,7 @@ void ir_lower_complex_abi(IrFunc *f) {
     }
     free(insts);
   }
+  move_after_call(f);
   if (ret == CX_AGG) {
     f->ret_aggr = cx_type[f->ret_type == IRT_F64];
     f->has_ret = false;

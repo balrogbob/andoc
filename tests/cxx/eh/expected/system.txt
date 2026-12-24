@@ -1,0 +1,20 @@
+thread 0: 124750
+thread 1: 624750
+thread 2: 1124750
+thread 3: 1624750
+thread 4: 2124750
+thread 5: 2624750
+thread 6: 3124750
+thread 7: 3624750
+main is frame 2, stack in order: 1
+main is frame 22, stack in order: 1
+signal 11
+signal 11
+signal 11
+10
+negative -3, 4 4
+3
+huge 77
+stack arguments 66
+forced cleanup
+reached main
