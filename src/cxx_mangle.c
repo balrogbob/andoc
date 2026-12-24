@@ -56,19 +56,10 @@ static void put_seq(Mangler *m, int n, int base) {
   put(m, b + i, sizeof(b) - i);
 }
 
-// Whether two types, which same_type() finds equal, are so in `noexcept` too.
-static bool same_noexcept(Type *a, Type *b) {
-  while (a->kind != TY_FUNC && a->base && b->base) {
-    a = a->base;
-    b = b->base;
-  }
-  return a->kind != TY_FUNC || a->is_noexcept == b->is_noexcept;
-}
-
 static bool write_type_sub(Mangler *m, Type *ty, Type *mclass) {
   for (int i = 0; i < m->nsubs; i++) {
     Sub *s = &m->subs[i];
-    if (s->ty && s->mclass == mclass && same_type(s->ty, ty) && same_noexcept(s->ty, ty)) {
+    if (s->ty && s->mclass == mclass && same_type(s->ty, ty)) {
       puts_(m, "S");
       put_seq(m, i, 36);
       return true;

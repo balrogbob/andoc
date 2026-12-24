@@ -1033,6 +1033,14 @@ static MemInit *parse_mem_inits(Token **rest, Token *tok, CxxClass *c) {
   return head.next;
 }
 
+// Whether a function returns the object that init makes: it could write to the
+// padding at its end, where something else is if the object is a base.
+static bool is_returned(Node *init) {
+  while (init && init->kind == ND_COMMA)
+    init = init->rhs;
+  return init && (init->kind == ND_ASSIGN || (init->kind == ND_FUNCALL && init->lhs->ty->is_sret));
+}
+
 // Calls a constructor of base b for the subobject.
 static Node *construct_base(CxxClass *b, Node *dst, Node **args, int n, bool braced, Token *tok) {
   Node *src = n == 1 ? args[0] : NULL;
@@ -1044,7 +1052,8 @@ static Node *construct_base(CxxClass *b, Node *dst, Node **args, int n, bool bra
     list->cxx->n = n;
     return init_list(dst, b->ty, list, false, tok);
   }
-  if (src && src->kind == ND_CXX_PRV && src->ty->cls == b && !b->nvbases && b->dsize == b->ty->size)
+  if (src && src->kind == ND_CXX_PRV && src->ty->cls == b && !b->nvbases &&
+      (b->dsize == b->ty->size || !is_returned(src->cxx->init)))
     return init_from_prvalue(dst, src);
   if (!b->ctors)
     return NULL;

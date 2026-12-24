@@ -1315,6 +1315,16 @@ Node *new_expr(Token **rest, Token *tok, bool global) {
   Node **again = xcalloc(k, sizeof(Node *));
   for (int i = 0; i < k && nplace && unwinding(); i++)
     again[i] = copy_glvalue(all[i]);
+  if (array && known < 0) {
+    // The size of the array has to fit.
+    int64_t most = (INT64_MAX - cookie) / MAX(elem->size * inner, 1);
+    Node *bad = new_node(ND_COND, start);
+    bad->cond = arith(T_GT, copy_glvalue(total), num(most * inner, ty_uintptr, start), start);
+    bad->then = raw_call(fn_ref(runtime_fn("__cxa_throw_bad_array_new_length", ty_void, 0), start), ty_void, NULL, 0, start);
+    bad->els = num_void(start);
+    bad->ty = ty_void;
+    pre = comma(pre, bad);
+  }
   Node *mem = call_function(f, NULL, all, k, true, start);
 
   Type *pt = pointer_to(uncv(elem));

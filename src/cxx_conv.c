@@ -94,6 +94,20 @@ Type *member_ptr_to(Type *ty, CxxClass *c) {
   return t;
 }
 
+static bool same(Type *a, Type *b, bool cv);
+
+// Whether two function types are the same but for `noexcept`.
+static bool same_function(Type *a, Type *b) {
+  return same(a->return_ty, b->return_ty, true) && same_params(a, b) && a->is_const == b->is_const &&
+         a->is_volatile == b->is_volatile && a->ref == b->ref;
+}
+
+// Whether a function of type `from` can be used as one of type `to`, without
+// its noexcept.
+static bool drops_noexcept(Type *from, Type *to) {
+  return from->kind == TY_FUNC && to->kind == TY_FUNC && !to->is_noexcept && same_function(from, to);
+}
+
 static bool same(Type *a, Type *b, bool cv) {
   if (a == b)
     return true;
@@ -114,8 +128,7 @@ static bool same(Type *a, Type *b, bool cv) {
   case TY_ARRAY:
     return a->array_len == b->array_len && same(a->base, b->base, cv);
   case TY_FUNC:
-    return same(a->return_ty, b->return_ty, true) && same_params(a, b) && a->is_const == b->is_const &&
-           a->is_volatile == b->is_volatile && a->ref == b->ref;
+    return same_function(a, b) && (a->is_noexcept == b->is_noexcept || opt_cxx_version < 201703);
   case TY_CHAR:
     return root_type(a) == root_type(b);
   case TY_COMPLEX:
@@ -272,7 +285,7 @@ static bool qual_convertible(Type *from, Type *to) {
     }
     bool ptrs = is_ptr(from) && is_ptr(to);
     if (!ptrs && !(from->mclass && to->mclass && from->mclass->cls == to->mclass->cls && from->kind == to->kind))
-      return same(from, to, false);
+      return same(from, to, false) || (!level && drops_noexcept(from, to));
     from = from->base;
     to = to->base;
   }
@@ -349,7 +362,7 @@ static Ics standard(Node *e, Type *from, Type *to) {
   }
   if (from->mclass && to->mclass && from->kind == to->kind) {
     CxxClass *b = from->mclass->cls, *d = to->mclass->cls;
-    if (!(from->base->kind == TY_FUNC ? same(from->base, to->base, true) : qual_convertible(from->base, to->base)))
+    if (!qual_convertible(from->base, to->base))
       return bad;
     if (b == d)
       return r;
@@ -397,7 +410,7 @@ CxxFunc *resolve_address(Node *set, Type *ty, bool *ambiguous) {
       continue;
     if (fn->is_auto)
       need_type(fn, set->tok);
-    if (!same(fn->ty, f, true) || (f->is_noexcept && !fn->ty->is_noexcept && opt_cxx_version >= 201703))
+    if (!same(fn->ty, f, true) && !drops_noexcept(fn->ty, f))
       continue;
     if (found && found != fn)
       *ambiguous = true;
@@ -820,7 +833,7 @@ static Ics bind_reference(Type *from, int cat, bool is_bitfield, Type *to) {
   Ics bad = {0};
   bool derived = is_derived(from, t);
   bool array_of_unknown = from->kind == TY_ARRAY && t->kind == TY_ARRAY && t->array_len < 0 && same(from->base, t->base, false);
-  if (!same(from, t, false) && !derived && !array_of_unknown)
+  if (!same(from, t, false) && !derived && !array_of_unknown && !drops_noexcept(from, t))
     return bad;
   if (from->kind == TY_FUNC) {
     r.binds_rvalue = false;

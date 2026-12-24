@@ -133,13 +133,17 @@ bool is_throw(Node *n) {
   return n->kind == ND_FUNCALL && (names(n->lhs, "__cxa_throw") || names(n->lhs, "__cxa_rethrow"));
 }
 
+static Obj *local_of(Node *n) {
+  return n->kind == ND_VAR ? n->var : n->kind == ND_DEREF && n->lhs->kind == ND_VAR ? n->lhs->var : NULL;
+}
+
 // Whether e names a variable that nothing uses after it has been thrown: one
 // made since the innermost try block began.
 static bool is_done_with(Node *e) {
   if (!is_movable(e))
     return false;
   for (Cleanup *c = cx.cleanups; c != cx.try_cleanups; c = c->up)
-    if (c->obj && c->obj->kind == ND_VAR && c->obj->var == e->var)
+    if (c->obj && local_of(c->obj) == local_of(e))
       return true;
   return false;
 }

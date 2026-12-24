@@ -1632,7 +1632,7 @@ static Type *composite_pointer(Node *a, Node *b) {
     return NULL;
   bool c = x->base->is_const || y->base->is_const, v = x->base->is_volatile || y->base->is_volatile;
   if (x->base->kind == TY_FUNC || y->base->kind == TY_FUNC)
-    return same_type(x->base, y->base) ? x : NULL;
+    return converts(a, y) ? y : converts(b, x) ? x : NULL;
   Type *t = same_type_nocv(x->base, y->base) ? x->base
             : x->base->kind == TY_VOID       ? x->base
             : y->base->kind == TY_VOID       ? y->base
@@ -1641,12 +1641,10 @@ static Type *composite_pointer(Node *a, Node *b) {
                                                                                                 : NULL;
   if (!t && x->base->kind == TY_PTR && y->base->kind == TY_PTR) {
     // T** and const T* const*
-    Type *q = pointer_to(cv_type(x->base, true, false));
     if (converts(b, pointer_to(cv_type(y->base, true, false))) && converts(a, y))
       return y;
     if (converts(b, x))
       return x;
-    q = q;
   }
   return t ? pointer_to(cv_type(t, c, v)) : NULL;
 }
