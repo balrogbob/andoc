@@ -57,6 +57,12 @@ public:
   constexpr explicit(E != dynamic_extent) span(T* p, size_type n) noexcept : __ptr(p), __len(n) {}
   constexpr explicit(E != dynamic_extent) span(T* first, T* last) noexcept
       : __ptr(first), __len(static_cast<size_t>(last - first)) {}
+  template<class U> requires __detail::__span_compatible<U, T>
+  constexpr explicit(E != dynamic_extent) span(__wrap_iter<U> first, size_type n) noexcept
+      : __ptr(first.base()), __len(n) {}
+  template<class U> requires __detail::__span_compatible<U, T>
+  constexpr explicit(E != dynamic_extent) span(__wrap_iter<U> first, __wrap_iter<U> last) noexcept
+      : __ptr(first.base()), __len(static_cast<size_t>(last - first)) {}
   template<size_t N> requires(E == dynamic_extent || E == N)
   constexpr span(type_identity_t<T> (&a)[N]) noexcept : __ptr(a), __len(N) {}
   template<class U, size_t N>
@@ -116,6 +122,8 @@ template<class T, size_t N> span(array<T, N>&) -> span<T, N>;
 template<class T, size_t N> span(const array<T, N>&) -> span<const T, N>;
 template<class T> span(T*, size_t) -> span<T>;
 template<class T> span(T*, T*) -> span<T>;
+template<class T> span(__wrap_iter<T>, size_t) -> span<T>;
+template<class T> span(__wrap_iter<T>, __wrap_iter<T>) -> span<T>;
 template<class R> span(R&&) -> span<remove_reference_t<decltype(*declval<R&>().data())>>;
 
 template<class T, size_t E>

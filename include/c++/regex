@@ -425,9 +425,9 @@ bool __regex_run(It first, It last, match_results<It, A>* m, const basic_regex<C
   const __regex_program* p = re.__program();
   size_t groups = re.mark_count();
   vector<const C*> caps(2 * groups + 2, nullptr);
-  if constexpr (is_convertible_v<It, const C*>) {
-    const C* b = first;
-    bool found = p && __regex_exec(*p, b, static_cast<const C*>(last), full, flags,
+  if constexpr (is_convertible_v<__detail::__raw_t<It>, const C*>) {
+    const C* b = __to_raw(first);
+    bool found = p && __regex_exec(*p, b, static_cast<const C*>(__to_raw(last)), full, flags,
                                    caps.data());
     if (m)
       m->__set(found, caps.data(), groups, first, last,

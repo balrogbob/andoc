@@ -53,10 +53,10 @@ public:
   using const_reference = const C&;
   using pointer = C*;
   using const_pointer = const C*;
-  using iterator = C*;
-  using const_iterator = const C*;
-  using reverse_iterator = __ac::reverse_iterator<C*>;
-  using const_reverse_iterator = __ac::reverse_iterator<const C*>;
+  using iterator = __wrap_iter<C>;
+  using const_iterator = __wrap_iter<const C>;
+  using reverse_iterator = __ac::reverse_iterator<iterator>;
+  using const_reverse_iterator = __ac::reverse_iterator<const_iterator>;
   static constexpr size_type npos = size_type(-1);
 
   basic_string() noexcept(noexcept(A())) : Alloc() { __init_empty(); }
@@ -98,8 +98,9 @@ public:
   basic_string(I first, I last, const A& a = A()) : Alloc(0, a) {
     if constexpr (__detail::__is_forward<I>) {
       C* d = __init_size(static_cast<size_type>(__ac::distance(first, last)));
-      for (; first != last; ++first, (void)++d)
-        *d = *first;
+      auto p = __detail::__to_raw(first);
+      for (auto e = __detail::__to_raw(last); p != e; ++p, (void)++d)
+        *d = *p;
     } else {
       __init_empty();
       __AC_TRY {
@@ -170,11 +171,11 @@ public:
   basic_string& operator=(nullptr_t) = delete;
 
   // Iterators and elements.
-  iterator begin() noexcept { return __data(); }
-  const_iterator begin() const noexcept { return data(); }
-  const_iterator cbegin() const noexcept { return data(); }
-  iterator end() noexcept { return __data() + size(); }
-  const_iterator end() const noexcept { return data() + size(); }
+  iterator begin() noexcept { return iterator(__data()); }
+  const_iterator begin() const noexcept { return const_iterator(data()); }
+  const_iterator cbegin() const noexcept { return begin(); }
+  iterator end() noexcept { return iterator(__data() + size()); }
+  const_iterator end() const noexcept { return const_iterator(data() + size()); }
   const_iterator cend() const noexcept { return end(); }
   reverse_iterator rbegin() noexcept { return reverse_iterator(end()); }
   const_reverse_iterator rbegin() const noexcept { return const_reverse_iterator(end()); }
@@ -326,18 +327,18 @@ public:
   }
   iterator insert(const_iterator p, C c) { return insert(p, size_type(1), c); }
   iterator insert(const_iterator p, size_type n, C c) {
-    size_type pos = p - data();
+    size_type pos = p.base() - data();
     __replace_fill(pos, 0, n, c);
     return begin() + pos;
   }
   iterator insert(const_iterator p, initializer_list<C> l) {
-    size_type pos = p - data();
+    size_type pos = p.base() - data();
     __replace(pos, 0, l.begin(), l.size());
     return begin() + pos;
   }
   template<class I, __detail::__require_input<I> = 0>
   iterator insert(const_iterator p, I first, I last) {
-    size_type pos = p - data();
+    size_type pos = p.base() - data();
     basic_string t(first, last, __alloc());
     __replace(pos, 0, t.data(), t.size());
     return begin() + pos;
@@ -362,12 +363,12 @@ public:
     return *this;
   }
   iterator erase(const_iterator p) {
-    size_type pos = p - data();
+    size_type pos = p.base() - data();
     erase(pos, 1);
     return begin() + pos;
   }
   iterator erase(const_iterator first, const_iterator last) {
-    size_type pos = first - data();
+    size_type pos = first.base() - data();
     erase(pos, last - first);
     return begin() + pos;
   }
@@ -393,7 +394,7 @@ public:
     return __replace_fill(pos, __limit(pos, n1), n2, c);
   }
   basic_string& replace(const_iterator a, const_iterator b, const C* s, size_type n) {
-    return __replace(a - data(), b - a, s, n);
+    return __replace(a.base() - data(), b - a, s, n);
   }
   basic_string& replace(const_iterator a, const_iterator b, const C* s) {
     return replace(a, b, s, Tr::length(s));
@@ -402,7 +403,7 @@ public:
     return replace(a, b, o.data(), o.size());
   }
   basic_string& replace(const_iterator a, const_iterator b, size_type n, C c) {
-    return __replace_fill(a - data(), b - a, n, c);
+    return __replace_fill(a.base() - data(), b - a, n, c);
   }
   template<class I, __detail::__require_input<I> = 0>
   basic_string& replace(const_iterator a, const_iterator b, I first, I last) {

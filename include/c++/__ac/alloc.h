@@ -133,6 +133,18 @@ struct pointer_traits<T*> {
   }
 };
 
+#if __AC_CXX20
+template<class T>
+constexpr T* to_address(T* p) noexcept { return p; }
+template<class P>
+constexpr auto to_address(const P& p) noexcept {
+  if constexpr (requires { pointer_traits<P>::to_address(p); })
+    return pointer_traits<P>::to_address(p);
+  else
+    return __ac::to_address(p.operator->());
+}
+#endif
+
 template<class A>
 struct allocator_traits {
   using allocator_type = A;
@@ -242,11 +254,12 @@ void __alloc_destroy(A& a, T* first, T* last) noexcept {
 // elements are destroyed again.
 template<class A, class I, class S, class T>
 T* __uninit_copy(A& a, I first, S last, T* d) {
-  if constexpr (is_pointer_v<I> && is_same_v<remove_cv_t<remove_pointer_t<I>>, T> &&
+  using P = __raw_t<I>;
+  if constexpr (is_pointer_v<P> && is_same_v<remove_cv_t<remove_pointer_t<P>>, T> &&
                 is_trivially_copyable_v<T> && __plain_alloc<A, T>) {
     size_t n = static_cast<size_t>(last - first);
     if (n)
-      __builtin_memmove(static_cast<void*>(d), first, n * sizeof(T));
+      __builtin_memmove(static_cast<void*>(d), __to_raw(first), n * sizeof(T));
     return d + n;
   } else {
     T* cur = d;

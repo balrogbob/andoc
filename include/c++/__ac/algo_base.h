@@ -19,11 +19,13 @@ constexpr const T& max(const T& a, const T& b, C c) { return c(a, b) ? b : a; }
 namespace __detail {
 // Copying with memmove is possible: both are pointers to the same trivially
 // copyable type.
-template<class I, class O> inline constexpr bool __memmovable = false;
+template<class I, class O> inline constexpr bool __memmovable_raw = false;
 template<class T, class U>
-inline constexpr bool __memmovable<T*, U*> =
+inline constexpr bool __memmovable_raw<T*, U*> =
     is_same_v<remove_const_t<T>, U> && is_trivially_copyable_v<U> &&
     is_trivially_copy_assignable_v<U>;
+template<class I, class O> inline constexpr bool __memmovable =
+    __memmovable_raw<__raw_t<I>, __raw_t<O>>;
 
 template<class T, class U>
 constexpr U* __memmove_n(T* first, size_t n, U* d) noexcept {
@@ -44,7 +46,10 @@ constexpr U* __memmove_n(T* first, size_t n, U* d) noexcept {
 template<class I, class O>
 constexpr O copy(I first, I last, O d) {
   if constexpr (__detail::__memmovable<I, O>) {
-    return __detail::__memmove_n(first, static_cast<size_t>(last - first), d);
+    auto n = last - first;
+    __detail::__memmove_n(__detail::__to_raw(first), static_cast<size_t>(n),
+                          __detail::__to_raw(d));
+    return d + n;
   } else {
     for (; first != last; ++first, (void)++d)
       *d = *first;
@@ -54,7 +59,10 @@ constexpr O copy(I first, I last, O d) {
 template<class I, class N, class O>
 constexpr O copy_n(I first, N n, O d) {
   if constexpr (__detail::__memmovable<I, O>) {
-    return __detail::__memmove_n(first, n > 0 ? static_cast<size_t>(n) : 0, d);
+    ptrdiff_t k = n > 0 ? static_cast<ptrdiff_t>(n) : 0;
+    __detail::__memmove_n(__detail::__to_raw(first), static_cast<size_t>(k),
+                          __detail::__to_raw(d));
+    return d + k;
   } else {
     if (n > 0) {
       *d = *first;
@@ -68,8 +76,9 @@ constexpr O copy_n(I first, N n, O d) {
 template<class I, class O>
 constexpr O copy_backward(I first, I last, O d) {
   if constexpr (__detail::__memmovable<I, O>) {
-    size_t n = static_cast<size_t>(last - first);
-    __detail::__memmove_n(first, n, d - n);
+    auto n = last - first;
+    __detail::__memmove_n(__detail::__to_raw(first), static_cast<size_t>(n),
+                          __detail::__to_raw(d) - n);
     return d - n;
   } else {
     while (first != last)
@@ -80,7 +89,10 @@ constexpr O copy_backward(I first, I last, O d) {
 template<class I, class O>
 constexpr O move(I first, I last, O d) {
   if constexpr (__detail::__memmovable<I, O>) {
-    return __detail::__memmove_n(first, static_cast<size_t>(last - first), d);
+    auto n = last - first;
+    __detail::__memmove_n(__detail::__to_raw(first), static_cast<size_t>(n),
+                          __detail::__to_raw(d));
+    return d + n;
   } else {
     for (; first != last; ++first, (void)++d)
       *d = __ac::move(*first);
@@ -90,8 +102,9 @@ constexpr O move(I first, I last, O d) {
 template<class I, class O>
 constexpr O move_backward(I first, I last, O d) {
   if constexpr (__detail::__memmovable<I, O>) {
-    size_t n = static_cast<size_t>(last - first);
-    __detail::__memmove_n(first, n, d - n);
+    auto n = last - first;
+    __detail::__memmove_n(__detail::__to_raw(first), static_cast<size_t>(n),
+                          __detail::__to_raw(d) - n);
     return d - n;
   } else {
     while (first != last)
@@ -107,12 +120,14 @@ template<class T> inline constexpr bool __is_byte =
 
 template<class O, class N, class T>
 constexpr O fill_n(O first, N n, const T& v) {
-  if constexpr (is_pointer_v<O>) {
-    if constexpr (__detail::__is_byte<remove_pointer_t<O>> && __detail::__is_byte<T>) {
+  using P = __detail::__raw_t<O>;
+  if constexpr (is_pointer_v<P>) {
+    if constexpr (__detail::__is_byte<remove_pointer_t<P>> && __detail::__is_byte<T>) {
       if (!__builtin_is_constant_evaluated()) {
         if (n <= 0)
           return first;
-        __builtin_memset(first, static_cast<unsigned char>(v), static_cast<size_t>(n));
+        __builtin_memset(__detail::__to_raw(first), static_cast<unsigned char>(v),
+                         static_cast<size_t>(n));
         return first + n;
       }
     }

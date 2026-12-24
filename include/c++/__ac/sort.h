@@ -234,8 +234,10 @@ void __merge_sort(I first, I last, C& comp, __temp_buffer<T>& buf) {
 
 template<class I, class C>
 constexpr void sort(I first, I last, C comp) {
+  // On raw pointers, so that a vector's sort and an array's are one function.
   if (first != last)
-    __detail::__introsort(first, last, 2 * __detail::__log2(size_t(last - first)), comp);
+    __detail::__introsort(__detail::__to_raw(first), __detail::__to_raw(last),
+                          2 * __detail::__log2(size_t(last - first)), comp);
 }
 template<class I>
 constexpr void sort(I first, I last) {
@@ -246,7 +248,7 @@ template<class I, class C>
 void stable_sort(I first, I last, C comp) {
   ptrdiff_t n = last - first;
   __detail::__temp_buffer<__detail::__iter_value<I>> buf(n > 16 ? (n + 1) / 2 : 0);
-  __detail::__merge_sort(first, last, comp, buf);
+  __detail::__merge_sort(__detail::__to_raw(first), __detail::__to_raw(last), comp, buf);
 }
 template<class I>
 void stable_sort(I first, I last) {
