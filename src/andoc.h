@@ -617,6 +617,7 @@ extern bool opt_visibility_hidden;// -fvisibility=hidden
 extern int opt_level;
 extern bool opt_fast_math;        // -ffast-math / -Ofast: fp reassociation allowed
 extern bool opt_delete_null_checks; // -fdelete-null-pointer-checks (default): a dereferenced pointer is non-null
+extern bool opt_eh_test;          // -fandoc-eh-test: syntax for exceptions in C, for tests (see eh_test_stmt)
 extern bool opt_dump_ir;          // -fdump-ir: print the IR (or why a function fell back) to stderr
 
 //
@@ -1044,6 +1045,47 @@ typedef struct {
 } WinUnwind;
 void win_unwind_op(WinUnwind *u, int op, int end, int reg, uint32_t val);
 void win_unwind_emit(ObjFile *o, ObjSection *text, uint64_t begin, uint64_t end, WinUnwind *u);
+
+//
+// eh_frame.c
+//
+
+// Write .eh_frame (and .gcc_except_table for functions with an ND_TRY): the
+// default for C++, -fexceptions, -funwind-tables, -fasynchronous-unwind-tables.
+extern bool opt_unwind_tables;
+
+typedef struct {     // a landing pad: where the unwinder enters a function
+  int *types;        // selector values of the types caught here or further out, in order
+  int ntypes;
+  bool cleanup;      // entered for every exception that is caught somewhere
+  uint64_t pos;      // in the text section
+} EhPad;
+
+typedef struct { uint64_t at; int op, reg; int64_t off; } EhCfi;
+typedef struct { uint64_t begin, end; EhPad *pad; } EhCall;
+
+typedef struct {     // the tables of one function
+  bool on;           // tables are wanted; the functions below do nothing otherwise
+  uint64_t begin;
+  EhCfi *cfi;        // what the prologue does
+  int ncfi, cap_cfi;
+  EhCall *calls;     // the calls that can throw, in order
+  int ncalls, cap_calls;
+  bool has_pads;
+} EhFunc;
+
+int eh_type_id(Obj *type);                       // the selector value of a type_info (NULL: catch (...))
+bool eh_catches_all(EhPad *p);                   // whether p has a catch (...)
+void eh_pad_types(EhPad *p, Obj **types, int n); // appends types to p
+void eh_pad_add(EhPad *p, EhPad *outer);         // appends what the pad further out catches
+void eh_start(EhFunc *f, uint64_t begin);        // keeps the arrays of the last function
+// From offset `at` on, the CFA (the stack pointer before the call) is reg + off.
+void eh_cfa(EhFunc *f, uint64_t at, int reg, int64_t off);
+// From offset `at` on, the caller's reg is at CFA + off.
+void eh_saved(EhFunc *f, uint64_t at, int reg, bool fp, int64_t off);
+void eh_call(EhFunc *f, uint64_t begin, uint64_t end, EhPad *pad);   // pad NULL: no handler here
+void eh_emit(ObjFile *o, ObjSection *text, EhFunc *f, uint64_t end);
+void eh_finish(void);                            // after the last function: the type tables
 
 //
 // elf_write.c / elf_read.c

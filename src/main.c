@@ -1322,8 +1322,7 @@ static bool known_option(char *a) {
     "unwind-tables", "exceptions", "stack-check", "lto", "ident", "builtin", "inline", "inline-functions", "unroll-loops",
     "tree-vectorize", "vectorize", "plt", "semantic-interposition", "message-length=", "openmp-simd", NULL};
   // Only the "no-" form is what andoc does.
-  static char *f_no_only[] = {"strict-aliasing", "strict-overflow", "lto", "exceptions", "stack-check", "gnu89-inline",
-    "asynchronous-unwind-tables", "unwind-tables", "openmp-simd", "function-sections", "data-sections", "ident", NULL};
+  static char *f_no_only[] = {"strict-aliasing", "strict-overflow", "lto", "stack-check", "gnu89-inline", "openmp-simd", "function-sections", "data-sections", "ident", NULL};
   static char *f_with_value[] = {"visibility=", "diagnostics-color=", "message-length=", NULL};
   static char *m_options[] = {"64", "sse", "sse2", "fpmath=sse", "cmodel=small", "arch=x86-64", "tune=generic",
     "arch=armv8-a", NULL};
@@ -1341,6 +1340,7 @@ static bool known_option(char *a) {
 }
 
 static void cc_parse(StringArray *args) {
+  static int unwind_opts;   // which of the three options ask for unwind tables
   bool strict = false;
   for (int i = 0; i < args->len; i++)
     strict |= !strcmp(args->data[i], "-Werror=unknown-warning-option");
@@ -1464,6 +1464,13 @@ static void cc_parse(StringArray *args) {
     else if (!strcmp(a, "-fvisibility=default")) opt_visibility_hidden = false;
     else if (!strcmp(a, "-fdelete-null-pointer-checks")) opt_delete_null_checks = true;
     else if (!strcmp(a, "-fno-delete-null-pointer-checks")) opt_delete_null_checks = false;
+    else if (!strcmp(a, "-fexceptions")) unwind_opts |= 1;
+    else if (!strcmp(a, "-fno-exceptions")) unwind_opts &= ~1;
+    else if (!strcmp(a, "-funwind-tables")) unwind_opts |= 2;
+    else if (!strcmp(a, "-fno-unwind-tables")) unwind_opts &= ~2;
+    else if (!strcmp(a, "-fasynchronous-unwind-tables")) unwind_opts |= 4;
+    else if (!strcmp(a, "-fno-asynchronous-unwind-tables")) unwind_opts &= ~4;
+    else if (!strcmp(a, "-fandoc-eh-test")) opt_eh_test = true;
     else if (!strcmp(a, "-fdump-ir")) opt_dump_ir = true;
     else if (!strcmp(a, "-ffast-math") || !strcmp(a, "-fassociative-math")) {
       opt_fast_math = true;
@@ -1501,6 +1508,7 @@ static void cc_parse(StringArray *args) {
       fprintf(stderr, "andoc: warning: ignoring unrecognized option '%s'\n", a);
     }
   }
+  opt_unwind_tables = unwind_opts || opt_eh_test;
 }
 
 //

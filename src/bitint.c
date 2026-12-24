@@ -632,6 +632,7 @@ static Node *call(char *name, Type *ret, Node **args, Token *tok) {
   }
   Obj *f = runtime_function(name, fty, fn, tok);
   Node *c = mk(ND_FUNCALL, ret, tok, var(f, tok), NULL);
+  c->nothrow = true;
   c->func_ty = fty;
   c->args = head.next;
   return c;
