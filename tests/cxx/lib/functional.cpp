@@ -1,4 +1,5 @@
 // <functional>.
+#include <algorithm>
 #include <functional>
 #include <memory>
 #include <utility>

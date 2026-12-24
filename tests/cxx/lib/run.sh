@@ -64,7 +64,7 @@ config() {
       failed=$((failed + 1))
       continue
     fi
-    if "$cxx" -std=$std -nostdinc++ -isystem include/c++ -Wall -Wextra -Wno-unused-parameter -Wno-unused-local-typedef \
+    if "$cxx" -std=$std -nostdinc++ -isystem include/c++ -Wall -Wextra -Wno-unused-parameter -Wno-unused-local-typedefs \
          "$@" -pthread -I$dir/support -c "$t" -o "$exe.o" &&
        "$cxx" "$@" -pthread $link "$exe.o" "$obj/lib.a" $abi -o "$exe" &&
        "$exe" >"$exe.out" 2>&1 </dev/null && cmp -s "$exe.out" "$exe.ref.out"; then
