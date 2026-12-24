@@ -41,7 +41,7 @@ for a in $archs; do
   mkdir -p "$d"
   f=$(flags $a)
   for o in 0 1 2 3; do
-    for t in basic regs system; do
+    for t in basic regs system ptr; do
       if $ANDOC $f -O$o -fandoc-eh "$SRC/$t.c" -o "$d/$t$o" -lpthread; then
         expect "$t $a -O$o" $a "$d/$t$o" "$SRC/expected/$t.txt"
       else bad "$t $a -O$o (compile)"; fi

@@ -1,0 +1,11 @@
+kept
+handler left
+again 1, 0 in flight
+again 1, 0 in flight
+other thread: 1
+last reference
+destroyed 1
+none: 1
+initialized after 3 runs, sum 336
+thread_local second
+thread_local first
