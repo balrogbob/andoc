@@ -88,6 +88,26 @@ for a in $archs; do
     pass ".eh_frame_hdr $a" || bad ".eh_frame_hdr $a"
 done
 
+# .cfi_* directives: the tables must say what gas makes of them.
+d=$DIR/cfi
+mkdir -p "$d"
+cfi() {   # cfi NAME GAS ANDOC-FLAGS: of $d/t.s
+  if $ANDOC $3 -c "$d/t.s" -o "$d/a.o" && $2 -c "$d/t.s" -o "$d/b.o" &&
+     python3 "$SRC/cfi_check.py" "$d/a.o" "$d/b.o" > "$d/log"; then pass ".cfi_*: $1"
+  else bad ".cfi_*: $1"; fi
+}
+cp "$SRC/cfi.s" "$d/t.s" && cfi "all directives" cc ""
+for cxx in g++ "clang++ -fno-addrsig"; do
+  have ${cxx%% *} || continue
+  for o in "-O0" "-O2" "-Os -fno-pic -fomit-frame-pointer"; do
+    $cxx -std=c++17 -w $o -S "$SRC/abi.cpp" -o "$d/t.s" && cfi "${cxx%% *} $o" cc ""
+  done
+done
+if have clang++ && have aarch64-linux-gnu-gcc; then
+  clang++ --target=aarch64-linux-gnu -fno-addrsig -mbranch-protection=standard -std=c++17 -w -O2 \
+    -S "$SRC/abi.cpp" -o "$d/t.s" && cfi "clang++ arm64" aarch64-linux-gnu-gcc --target=aarch64-linux
+fi
+
 if have g++; then
   d=$DIR/stress
   mkdir -p "$d"

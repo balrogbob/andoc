@@ -208,7 +208,7 @@ struct Asm {
   int nerrors;
   jmp_buf next_stmt;     // where it goes on
   bool altmacro;
-  bool in_proc;          // .cfi_startproc
+  AsmCfi *cfi;           // .cfi_*, see asm_cfi.c
   char *def_name;        // .def ... .endef
 };
 
@@ -347,6 +347,9 @@ static void change_section(Asm *as, Sec *sec, int sub) {
 
 ObjSection *asm_section(Asm *as) { return as->cur.sec->obj; }
 ObjFile *asm_obj(Asm *as) { return as->obj; }
+bool asm_in_c(Asm *as) { return as->loc.tok != NULL; }
+const AsmTarget *asm_target(Asm *as) { return as->target; }
+AsmCfi **asm_cfi_data(Asm *as) { return &as->cfi; }
 
 void asm_set_section(Asm *as, ObjSection *sec) {
   change_section(as, sec_of(sec), 0);
@@ -1234,6 +1237,13 @@ static ObjSymbol *obj_sym(Asm *as, AsmSym *s) {
     }
   }
   return s->obj;
+}
+
+ObjSymbol *asm_reference(Asm *as, AsmSym *s, int64_t *add) {
+  if (s->kind != SY_LABEL || !is_local_name(s->name))
+    return obj_sym(as, s);
+  *add += (int64_t)asm_address(s);
+  return section_sym(as, s->frag->sec);
 }
 
 // A symbol the assembler does not define may be one of the compiler's.
@@ -2958,30 +2968,6 @@ static void d_altmacro(Asm *as, char *p, int on) {
   as->altmacro = on;
 }
 
-// .cfi_*: andoc's objects have no .eh_frame, see docs/DESIGN.md. The pairs are
-// checked, as is the name.
-static bool cfi(Asm *as, char *name) {
-  static char *names[] = {
-    "startproc", "endproc", "sections", "personality", "personality_id", "lsda", "def_cfa", "def_cfa_register",
-    "def_cfa_offset", "adjust_cfa_offset", "offset", "rel_offset", "register", "restore", "undefined",
-    "same_value", "remember_state", "restore_state", "return_column", "signal_frame", "window_save", "escape",
-    "val_encoded_addr", "val_offset", "llvm_def_aspace_cfa", "negate_ra_state", "b_key_frame",
-    "mte_tagged_frame", "fde_data", "inline_lsda", "label",
-  };
-  size_t i = 0, n = sizeof(names) / sizeof(*names);
-  while (i < n && strcmp(names[i], name + 5))
-    i++;
-  if (i == n)
-    return false;
-  if (i == 0 && as->in_proc)
-    asm_error(as, "the last .cfi_startproc has no .cfi_endproc");
-  if (i != 0 && i != 2 && !as->in_proc)
-    asm_error(as, "%s without .cfi_startproc", name);
-  if (i < 2)
-    as->in_proc = i == 0;
-  return true;
-}
-
 static void d_def(Asm *as, char *p, int def) {
   as->def_name = def ? need_name(as, &p) : NULL;
 }
@@ -3071,7 +3057,7 @@ static void directive(Asm *as, char *name, char *p) {
       directives[i].fn(as, p, directives[i].arg);
       return;
     }
-  if ((startswith(name, ".cfi_") && cfi(as, name)) || (startswith(name, ".d") && m68k_data(as, name, p)))
+  if ((startswith(name, ".cfi_") && asm_cfi(as, name, p)) || (startswith(name, ".d") && m68k_data(as, name, p)))
     return;
   if (!as->target->directive(as, name, p))
     asm_error(as, "unknown directive '%s'", name);
@@ -3206,7 +3192,7 @@ void asm_finish(Asm *as) {
   cur_as = as;
   if (as->target->finish)
     as->target->finish(as);
-  if (as->in_proc)
+  if (asm_cfi_open(as))
     asm_error(as, "the last .cfi_startproc has no .cfi_endproc");
   for (int i = 0; i < as->nsyms; i++) {
     AsmSym *s = as->order[i];
@@ -3214,4 +3200,5 @@ void asm_finish(Asm *as) {
       put_in_bss(as, s, s->csize, s->calign);
   }
   flush(as, true);
+  asm_cfi_finish(as);
 }

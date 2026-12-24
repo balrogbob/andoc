@@ -8,6 +8,7 @@
 
 typedef struct Asm Asm;          // one per object file; opaque to its users
 typedef struct AsmSym AsmSym;    // a symbol or local label, defined or not
+typedef struct AsmCfi AsmCfi;    // what the .cfi_* directives said
 
 // ---- For the users ---------------------------------------------------------
 
@@ -97,6 +98,7 @@ bool asm_float(char **p, int size, uint8_t out[16]);  // a floating number, as .
 ObjSection *asm_section(Asm *as);                     // the current section
 void asm_set_section(Asm *as, ObjSection *sec);       // goes to the end of sec
 ObjFile *asm_obj(Asm *as);
+bool asm_in_c(Asm *as);                               // in an asm of C, not an assembly file
 
 typedef struct {
   // Assembles one instruction; ops is the text after the mnemonic. The core
@@ -119,5 +121,16 @@ typedef struct {
   char *comment;                                      // starts a comment anywhere: "#", "//"
 } AsmTarget;
 extern const AsmTarget asm_x86_64, asm_arm64;
+
+// ---- asm_cfi.c -------------------------------------------------------------
+
+const AsmTarget *asm_target(Asm *as);
+AsmCfi **asm_cfi_data(Asm *as);
+// What a relocation against sym names once the sections are written: for a local
+// label its section, with the label's place added to *add.
+ObjSymbol *asm_reference(Asm *as, AsmSym *sym, int64_t *add);
+bool asm_cfi(Asm *as, char *name, char *p);           // a .cfi_* directive; false if unknown
+void asm_cfi_finish(Asm *as);
+bool asm_cfi_open(Asm *as);
 
 #endif

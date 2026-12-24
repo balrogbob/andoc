@@ -10,6 +10,7 @@ import random
 import sys
 
 NFUNCS = 7
+NSMALL = 5       # functions small enough for the inliner
 TYPES = ["int", "long", "double"]
 TI = {"int": "_ZTIi", "long": "_ZTIl", "double": "_ZTId", "...": "0"}
 
@@ -93,7 +94,7 @@ class Gen:
         self.n = 0
         self.scopes = []      # innermost last: ("guard", c destructor), ("catch",), ("loop",)
         self.kinds = [self.r.choice(["plain", "plain", "inline", "vla", "variadic", "big"])
-                      for _ in range(NFUNCS)]
+                      for _ in range(NFUNCS)] + ["small"] * NSMALL
 
     def id(self):
         self.n += 1
@@ -109,19 +110,21 @@ class Gen:
             self.c.append("  " * self.ind + c)
 
     def u(self):
-        return "u%d" % self.r.randrange(6)
+        return "u%d" % self.r.randrange(2 if self.small else 6)
 
     def d(self):
-        return "d%d" % self.r.randrange(4)
+        return "d%d" % self.r.randrange(1 if self.small else 4)
 
     def call(self):
         """An expression that may throw, of type u32 or double."""
         r, k = self.r, self.r.random()
-        if k < 0.35 or self.f == NFUNCS - 1:
+        if k < 0.35 and not self.small and r.random() < 0.6:
+            return "f%d(%s, %s)" % (r.randrange(NFUNCS, NFUNCS + NSMALL), self.u(), self.d()), False
+        if k < 0.35 or self.f in (NFUNCS - 1, NFUNCS + NSMALL - 1):
             return "maybe(%s + %d)" % (self.u(), r.randrange(9)), False
         if k < 0.55:
             return "maybe_d(%s, %s, 1, %d, 3, 4, 5, 6, %s)" % (self.d(), self.u(), r.randrange(9), self.u()), True
-        g = r.randrange(self.f + 1, NFUNCS)
+        g = r.randrange(self.f + 1, NFUNCS + NSMALL if self.small else NFUNCS)
         if self.kinds[g] == "variadic":
             return "f%d(%s, %s, (int)%s, %s)" % (g, self.u(), self.d(), self.u(), self.d()), False
         return "f%d(%s, %s)" % (g, self.u(), self.d()), False
@@ -223,18 +226,26 @@ class Gen:
 
     def block(self, depth):
         self.ind += 1
-        for _ in range(self.r.randrange(2, 6)):
+        for _ in range(self.r.randrange(1, 3) if self.small else self.r.randrange(2, 6)):
             self.stmt(depth)
         self.ind -= 1
 
     def func(self, f):
         self.f = f
         kind = self.kinds[f]
+        self.small = kind == "small"
         params = "u32 a, double b" + (", ..." if kind == "variadic" else "")
-        attr = "static inline " if kind == "inline" else "static __attribute__((noinline)) "
+        attr = "static inline " if kind in ("inline", "small") else "static __attribute__((noinline)) "
         self.ind = 0
         self.both("%su32 f%d(%s) {" % (attr, f, params))
         self.ind = 1
+        if self.small:
+            self.both("u32 u0 = a, u1 = %d; double d0 = b;" % f)
+            self.block(2)
+            self.both("return u0 ^ u1;")
+            self.ind = 0
+            self.both("}")
+            return
         self.both("u32 u0 = a, u1 = a + 1, u2 = a * 3, u3 = 7, u4 = a ^ 21, u5 = %d;" % f)
         self.both("double d0 = b, d1 = b + 1, d2 = 0.5, d3 = b * 0.25;")
         self.both("if (--fuel < 0) return a;")
@@ -256,7 +267,7 @@ class Gen:
         self.both("}")
 
     def program(self):
-        for f in reversed(range(NFUNCS)):
+        for f in reversed(range(NFUNCS + NSMALL)):
             self.func(f)
         self.ind = 0
         self.put("int main() {", "int main(void) {")
