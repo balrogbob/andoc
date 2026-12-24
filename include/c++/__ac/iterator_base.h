@@ -2,6 +2,7 @@
 #ifndef _AC_ITERATOR_BASE_H
 #define _AC_ITERATOR_BASE_H
 
+#include <__ac/wrap_iter.h>
 #include <__ac/move.h>
 #include <initializer_list>
 

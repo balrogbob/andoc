@@ -151,6 +151,7 @@ needs for thread-local variables; a program that uses nothing of it gets nothing
 | `typeinfo.c` | the classes of `std::type_info`, catch matching, `__dynamic_cast` |
 | `stdexcept.c` | `std::exception` and the exceptions of the language itself |
 | `new.c`, `vec.c`, `guard.c` | `operator new`, arrays, static initialization |
+| `demangle.c` | `__cxa_demangle` |
 
 - The unwinder is part of it because an Android app cannot count on one. It is
   linked into each shared library with hidden symbols, so every library has its
@@ -163,7 +164,14 @@ needs for thread-local variables; a program that uses nothing of it gets nothing
   by an exception of andoc++'s, nor the other way round.
 - An exception of another C++ runtime is caught by `catch (...)` only.
 - `std::uncaught_exceptions()` counts those of its own library.
-- There is no `__cxa_demangle` and no `__register_frame`.
+- There is no `__register_frame`.
+- `__cxa_demangle` writes names as `c++filt --no-verbose` does, and as
+  libstdc++'s does. Of 40,974 names from libstdc++'s symbols and g++'s test
+  programs, 245 differ: libiberty reads some template parameters that a
+  substitution brings into another template in the wrong one of the two, and
+  names a closure's constructor after the last name it saw. It bounds the depth
+  of a name, the size of its tree and the output, and needs about 300 KB of
+  stack at the worst.
 
 ### Tests
 

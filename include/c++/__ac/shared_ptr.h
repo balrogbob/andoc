@@ -260,12 +260,19 @@ public:
   }
 
   shared_ptr& operator=(const shared_ptr& r) noexcept {
-    shared_ptr(r).swap(*this);
+    // With the same owner the counts stay as they are.
+    if (__c == r.__c)
+      __p = r.__p;
+    else
+      shared_ptr(r).swap(*this);
     return *this;
   }
   template<class Y, enable_if_t<__compatible<Y>, int> = 0>
   shared_ptr& operator=(const shared_ptr<Y>& r) noexcept {
-    shared_ptr(r).swap(*this);
+    if (__c == r.__c)
+      __p = r.__p;
+    else
+      shared_ptr(r).swap(*this);
     return *this;
   }
   shared_ptr& operator=(shared_ptr&& r) noexcept {
