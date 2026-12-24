@@ -1,0 +1,32 @@
+~Trace 0
+C++ caught int 40
+~Trace 1
+C++ caught long 41
+~Trace 2
+C++ caught something
+~Trace 0
+C cleanup 0 0
+back: int 0
+~Trace 1
+C cleanup 1 1.5
+back: long 1
+~Trace 2
+C cleanup 2 3
+back: Base 2
+~Trace 3
+C cleanup 3 4.5
+back: text
+~Trace 0
+C returned 100
+~Trace 1
+not C's
+~Trace 2
+not C's: Derived 3
+~Trace 3
+not C's
+~Trace 1000
+C caught kind 0
+~Trace 1001
+C caught kind 1
+~Trace 1002
+C caught kind 2

@@ -161,7 +161,7 @@ static bool can_convert(const TypeInfo *want, const TypeInfo *thrown, void **obj
     return kind_of(t->pointee) != K_FUNCTION;
   if (k == K_MEMBER)
     depth++;   // no conversion of the class it points into
-  return can_convert(w->pointee, t->pointee, obj, depth + 1, depth == 0 || w->flags & P_CONST);
+  return can_convert(w->pointee, t->pointee, obj, depth + 1, w->flags & P_CONST);
 }
 
 bool andoc_can_catch(const TypeInfo *want, const TypeInfo *thrown, void **obj) {
