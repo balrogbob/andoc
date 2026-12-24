@@ -961,7 +961,8 @@ void check_narrowing(Node *e, Type *ty, Token *tok) {
   if (!narrow)
     return;
   Node *v;
-  if (const_value(e, &v)) {
+  bool known = const_value(e, &v);
+  if (known) {
     if (is_flonum(from) && is_flonum(ty))
       return;
     if (is_flonum(ty)) {
@@ -974,6 +975,11 @@ void check_narrowing(Node *e, Type *ty, Token *tok) {
       if (t == v->val && neg_from == neg_to)
         return;
     }
+  }
+  if (!known && !error_trap) {
+    diag_tok(tok, DG_WARN, "narrowing", "narrowing conversion from '%s' to '%s' in a braced list", cxx_type_str(e->ty),
+             cxx_type_str(ty));
+    return;
   }
   error_tok(tok, "narrowing conversion from '%s' to '%s' in a braced list", cxx_type_str(e->ty), cxx_type_str(ty));
 }

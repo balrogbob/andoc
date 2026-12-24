@@ -24,7 +24,7 @@ T &once() {
 int fib(int n) {
   static int calls = 0;
   ++calls;
-  return n < 2 ? calls : fib(n - 1) + 0 * fib(0);
+  return n < 2 ? calls : fib(n - 1);
 }
 const T &ref = T("tmp");
 int k = 5;

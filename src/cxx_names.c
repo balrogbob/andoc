@@ -533,6 +533,21 @@ void check_access(Decl *d, CxxClass *naming, Token *tok) {
   error_tok(tok, "'%s' is %s", d->fn ? func_str(d->fn) : d->name ? format("%s", d->name->s) : "member", how);
 }
 
+// A protected member that is not static is accessed in a derived class only
+// through objects of that class.
+void check_protected(Decl *d, CxxClass *obj, Token *tok) {
+  CxxClass *c = d->scope->kind == SC_CLASS ? d->scope->cls : NULL;
+  Decl *r = real_decl(d);
+  if (d->access != AC_PROTECTED || !c || inside(c) || (r->kind != D_FIELD && (r->kind != D_FUNC || r->fn->is_static)))
+    return;
+  for (Scope *sc = cx.scope; sc; sc = sc->parent)
+    if (sc->kind == SC_CLASS && derived_from(obj, sc->cls))
+      return;
+  if (!is_friend(obj))
+    error_tok(tok, "'%s' is protected in '%s', and the object is of type '%s'", d->fn ? func_str(d->fn) : d->name->s,
+              cxx_type_str(c->ty), cxx_type_str(obj->ty));
+}
+
 void warn_if_deprecated(Decl *d, Token *tok) {
   if (d->deprecated)
     diag_tok(tok, DG_WARN, "deprecated-declarations", "'%s' is deprecated%s%s", d->name->s,

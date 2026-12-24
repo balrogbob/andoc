@@ -453,6 +453,7 @@ Decl *lookup_here(Scope *sc, Name *name, int what);
 Decl *declared_here(Scope *sc, Name *name);     // hidden and later declarations too
 extern bool lookup_ambiguous;                   // the last lookup found different entities
 Decl *lookup_class(CxxClass *c, Name *name, int what);
+void check_protected(Decl *d, CxxClass *obj, Token *tok);
 void check_access(Decl *d, CxxClass *naming, Token *tok);
 bool accessible(Decl *d, CxxClass *naming);
 bool base_access_ok(CxxClass *c, CxxClass *base);

@@ -553,8 +553,8 @@ bool diag_known(char *a) {
   static char *names[] = {
     "all", "extra", "error", "pedantic", "fatal-errors", "attributes", "compare-distinct-pointer-types",
     "deprecated-declarations", "discarded-qualifiers", "excess-initializers", "implicit-function-declaration",
-    "incompatible-pointer-types", "int-conversion", "invalid-noreturn", "missing-declarations",
-    "pointer-integer-compare", "pointer-sign", "return-mismatch", "unused-result",
+    "incompatible-pointer-types", "int-conversion", "invalid-noreturn", "missing-declarations", "narrowing",
+    "pointer-integer-compare", "pointer-sign", "return-mismatch", "unused-result", "write-strings",
     // about options, for the driver
     "unknown-warning-option", "unused-command-line-argument", "ignored-optimization-argument", "invalid-pch"};
   a += 2;

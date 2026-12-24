@@ -1035,6 +1035,7 @@ static Node *member_access(Token **rest, Token *tok, Node *obj, bool arrow) {
     error_tok(at, "'%s' is a type", name->s);
   if (d->kind == D_FUNC)
     return function_set(d, obj, naming->scope, sc != NULL, at);
+  check_protected(d, c, at);
   if (sc)
     obj = upcast(obj, naming, at, false);
   return member_expr(obj, d, naming, at);
@@ -1556,6 +1557,8 @@ Node *call_expr(Node *f, Node **args, int n, Token *tok) {
     for (Decl *d = set; d; d = d->next)
       if (d->fn == fn) {
         check_access(d, x->naming && x->naming->kind == SC_CLASS ? x->naming->cls : NULL, f->tok);
+        if (x->object && is_class(x->object->ty))
+          check_protected(d, x->object->ty->cls, f->tok);
         break;
       }
     if (fn->cls && !fn->is_static && !x->object)

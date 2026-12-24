@@ -303,6 +303,12 @@ static bool is_derived(Type *from, Type *to) {
   return is_class(from) && is_class(to) && from->cls != to->cls && derived_from(from->cls, to->cls);
 }
 
+// A string literal still converts to `char *`, with a warning.
+static bool is_literal_to_char_ptr(Node *e, Type *to) {
+  return e && e->kind == ND_VAR && e->var && e->var->tok && e->var->tok->kind == TK_STR && e->ty->kind == TY_ARRAY &&
+         is_ptr(to) && !to->base->is_const && same(e->ty->base, to->base, false);
+}
+
 // The standard conversion from the value e of type `from` (decayed) to the
 // scalar type `to`.
 static Ics standard(Node *e, Type *from, Type *to) {
@@ -356,6 +362,8 @@ static Ics standard(Node *e, Type *from, Type *to) {
   if (is_ptr(from) && is_ptr(to)) {
     if (qual_convertible(from->base, to->base))
       return r;
+    if (is_literal_to_char_ptr(e, to))
+      return (Ics){.kind = ICS_ELLIPSIS};
     if (!cv_covers(to->base, from->base))
       return bad;
     if (to->base->kind == TY_VOID && from->base->kind != TY_FUNC) {
@@ -1053,6 +1061,8 @@ Node *std_convert(Node *e, Type *ty, Token *tok) {
     return member_ptr_convert(e, ty, tok);
   if (e->ty->mclass && ty->kind == TY_BOOL)
     return member_ptr_truth(e, tok);
+  if (is_literal_to_char_ptr(e, ty))
+    diag_tok(tok, DG_WARN, "write-strings", "a string literal is converted to '%s'", cxx_type_str(ty));
   e = load(e);
   if (same(e->ty, ty, true))
     return e;

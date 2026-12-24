@@ -1015,7 +1015,7 @@ static Param *parse_params(Token **rest, Token *tok, int *n, bool *variadic) {
       // Visible to later parameters and to a trailing return type.
       Decl *v = new_decl(D_VAR, d.name, d.tok, cx.scope);
       if (cx.scope->kind == SC_PARAMS) {
-        if (lookup_here(cx.scope, d.name, LK_ALL))
+        if (!error_trap && lookup_here(cx.scope, d.name, LK_ALL))
           error_tok(d.tok, "redefinition of parameter '%s'", d.name->s);
         v->ty = p.ty;
         v->is_param = true;
@@ -1448,6 +1448,8 @@ CxxFunc *declare_function(Spec *s, Declarator *d) {
   fn->is_constexpr |= s->is_constexpr;
   fn->is_explicit |= s->is_explicit;
   fn->is_virtual |= s->is_virtual;
+  if (fn->is_virtual && fn->is_static)
+    error_tok(d->tok, "a static member function cannot be virtual");
   fn->has_noexcept_spec |= d->has_noexcept;
   if (d->has_noexcept)
     fn->ty->is_noexcept |= d->ty->is_noexcept;
@@ -2186,6 +2188,8 @@ static void add_field(CxxClass *c, Spec *s, Declarator *d, Token *width, Token *
     error_tok(at, "a union cannot have a reference member");
   if (s->is_static || s->is_virtual)
     error_tok(at, "invalid specifier for a member");
+  if (s->is_mutable && (ty->is_const || is_ref(ty)))
+    error_tok(at, "a const member or a reference cannot be mutable");
   Member *m = xcalloc(1, sizeof(Member));
   m->ty = ty;
   m->tok = at;
