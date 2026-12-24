@@ -11,7 +11,6 @@ if [ $# -eq 0 ]; then set -- "$dir"/*.cpp; fi
 mkdir -p "$out"
 rt=lib/x86_64
 make -j2 rt >"$out/rt.log" 2>&1 || { echo "make rt failed: see $out/rt.log"; exit 1; }
-export ASAN_OPTIONS=allocator_may_return_null=1
 failed=0
 passed=0
 

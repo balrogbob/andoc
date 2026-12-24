@@ -23,7 +23,10 @@ static void no_memory() {
     std::set_new_handler(nullptr);
 }
 
+// AddressSanitizer brings its own operator new, which stops the program when
+// memory runs out.
 static void allocation() {
+#ifndef __SANITIZE_ADDRESS__
   volatile std::size_t huge = SIZE_MAX / 4;
   CHECK(std::get_new_handler() == nullptr);
   CHECK(std::set_new_handler(no_memory) == nullptr);
@@ -39,6 +42,7 @@ static void allocation() {
   int* q = new (std::nothrow) int[4];
   CHECK(q);
   delete[] q;
+#endif
 }
 
 static void lifetimes() {
