@@ -19,6 +19,8 @@ __AC_BEGIN
 [[noreturn]] void __throw_bad_alloc();
 [[noreturn]] void __throw_bad_array_new_length();
 [[noreturn]] void __throw_bad_cast();
+[[noreturn]] void __throw_system_error(int ev);
+[[noreturn]] void __throw_system_error(int ev, const char* what);
 
 __AC_END
 

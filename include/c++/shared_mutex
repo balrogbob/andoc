@@ -1,0 +1,148 @@
+// <shared_mutex>
+#ifndef _AC_SHARED_MUTEX
+#define _AC_SHARED_MUTEX
+
+#include <mutex>
+
+__AC_BEGIN
+
+class shared_mutex {
+protected:
+  pthread_rwlock_t __l = PTHREAD_RWLOCK_INITIALIZER;
+
+public:
+  using native_handle_type = pthread_rwlock_t*;
+  shared_mutex() = default;
+  shared_mutex(const shared_mutex&) = delete;
+  shared_mutex& operator=(const shared_mutex&) = delete;
+  void lock() {
+    if (int e = pthread_rwlock_wrlock(&__l))
+      __throw_system_error(e, "shared_mutex lock");
+  }
+  bool try_lock() noexcept { return !pthread_rwlock_trywrlock(&__l); }
+  void unlock() noexcept { pthread_rwlock_unlock(&__l); }
+  void lock_shared() {
+    int e;
+    while ((e = pthread_rwlock_rdlock(&__l)) == EAGAIN)
+      sched_yield();  // too many readers
+    if (e)
+      __throw_system_error(e, "shared_mutex lock_shared");
+  }
+  bool try_lock_shared() noexcept { return !pthread_rwlock_tryrdlock(&__l); }
+  void unlock_shared() noexcept { pthread_rwlock_unlock(&__l); }
+  native_handle_type native_handle() noexcept { return &__l; }
+};
+
+class shared_timed_mutex : public shared_mutex {
+public:
+  template<class R, class P> bool try_lock_for(const chrono::duration<R, P>& d) {
+    timespec at = __detail::__realtime_after(d);
+    return !pthread_rwlock_timedwrlock(&__l, &at);
+  }
+  template<class C, class D> bool try_lock_until(const chrono::time_point<C, D>& t) {
+    do {
+      if (try_lock_for(t - C::now()))
+        return true;
+    } while (C::now() < t);
+    return false;
+  }
+  template<class R, class P> bool try_lock_shared_for(const chrono::duration<R, P>& d) {
+    timespec at = __detail::__realtime_after(d);
+    return !pthread_rwlock_timedrdlock(&__l, &at);
+  }
+  template<class C, class D> bool try_lock_shared_until(const chrono::time_point<C, D>& t) {
+    do {
+      if (try_lock_shared_for(t - C::now()))
+        return true;
+    } while (C::now() < t);
+    return false;
+  }
+};
+
+template<class M>
+class shared_lock {
+  M* __m = nullptr;
+  bool __owns = false;
+
+  void __check_lockable() const {
+    if (!__m)
+      __throw_system_error(EPERM, "shared_lock without a mutex");
+    if (__owns)
+      __throw_system_error(EDEADLK, "shared_lock already locked");
+  }
+
+public:
+  using mutex_type = M;
+  shared_lock() noexcept = default;
+  explicit shared_lock(M& m) : __m(__builtin_addressof(m)) { lock(); }
+  shared_lock(M& m, defer_lock_t) noexcept : __m(__builtin_addressof(m)) {}
+  shared_lock(M& m, try_to_lock_t)
+      : __m(__builtin_addressof(m)), __owns(m.try_lock_shared()) {}
+  shared_lock(M& m, adopt_lock_t) noexcept : __m(__builtin_addressof(m)), __owns(true) {}
+  template<class R, class P>
+  shared_lock(M& m, const chrono::duration<R, P>& d)
+      : __m(__builtin_addressof(m)), __owns(m.try_lock_shared_for(d)) {}
+  template<class C, class D>
+  shared_lock(M& m, const chrono::time_point<C, D>& t)
+      : __m(__builtin_addressof(m)), __owns(m.try_lock_shared_until(t)) {}
+  shared_lock(shared_lock&& o) noexcept : __m(o.__m), __owns(o.__owns) {
+    o.__m = nullptr;
+    o.__owns = false;
+  }
+  shared_lock& operator=(shared_lock&& o) noexcept {
+    if (__owns)
+      __m->unlock_shared();
+    __m = o.__m;
+    __owns = o.__owns;
+    o.__m = nullptr;
+    o.__owns = false;
+    return *this;
+  }
+  ~shared_lock() {
+    if (__owns)
+      __m->unlock_shared();
+  }
+
+  void lock() {
+    __check_lockable();
+    __m->lock_shared();
+    __owns = true;
+  }
+  bool try_lock() {
+    __check_lockable();
+    return __owns = __m->try_lock_shared();
+  }
+  template<class R, class P> bool try_lock_for(const chrono::duration<R, P>& d) {
+    __check_lockable();
+    return __owns = __m->try_lock_shared_for(d);
+  }
+  template<class C, class D> bool try_lock_until(const chrono::time_point<C, D>& t) {
+    __check_lockable();
+    return __owns = __m->try_lock_shared_until(t);
+  }
+  void unlock() {
+    if (!__owns)
+      __throw_system_error(EPERM, "shared_lock not locked");
+    __m->unlock_shared();
+    __owns = false;
+  }
+  void swap(shared_lock& o) noexcept {
+    using __ac::swap;
+    swap(__m, o.__m);
+    swap(__owns, o.__owns);
+  }
+  M* release() noexcept {
+    M* m = __m;
+    __m = nullptr;
+    __owns = false;
+    return m;
+  }
+  bool owns_lock() const noexcept { return __owns; }
+  explicit operator bool() const noexcept { return __owns; }
+  M* mutex() const noexcept { return __m; }
+};
+template<class M> void swap(shared_lock<M>& a, shared_lock<M>& b) noexcept { a.swap(b); }
+
+__AC_END
+
+#endif
