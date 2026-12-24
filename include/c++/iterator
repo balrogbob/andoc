@@ -3,6 +3,7 @@
 #define _AC_ITERATOR
 
 #include <__ac/iterator_base.h>
+#include <__ac/streambuf_iterator.h>
 #include <__ac/string_fwd.h>
 #include <iosfwd>
 
@@ -170,84 +171,6 @@ public:
 private:
   ostream_type* __out;
   const Ch* __delim;
-};
-
-template<class Ch, class Tr>
-class istreambuf_iterator {
-public:
-  using iterator_category = input_iterator_tag;
-  using value_type = Ch;
-  using difference_type = typename Tr::off_type;
-  using pointer = Ch*;
-  using reference = Ch;
-  using char_type = Ch;
-  using traits_type = Tr;
-  using int_type = typename Tr::int_type;
-  using streambuf_type = basic_streambuf<Ch, Tr>;
-  using istream_type = basic_istream<Ch, Tr>;
-
-  class __proxy {
-    Ch __c;
-
-  public:
-    explicit __proxy(Ch c) : __c(c) {}
-    Ch operator*() const { return __c; }
-  };
-
-  constexpr istreambuf_iterator() noexcept : __sb(nullptr) {}
-  istreambuf_iterator(istream_type& s) noexcept : __sb(s.rdbuf()) {}
-  istreambuf_iterator(streambuf_type* sb) noexcept : __sb(sb) {}
-  Ch operator*() const { return Tr::to_char_type(__sb->sgetc()); }
-  istreambuf_iterator& operator++() {
-    __sb->sbumpc();
-    return *this;
-  }
-  __proxy operator++(int) { return __proxy(Tr::to_char_type(__sb->sbumpc())); }
-  bool equal(const istreambuf_iterator& o) const { return __at_end() == o.__at_end(); }
-  friend bool operator==(const istreambuf_iterator& a, const istreambuf_iterator& b) {
-    return a.equal(b);
-  }
-  friend bool operator!=(const istreambuf_iterator& a, const istreambuf_iterator& b) {
-    return !a.equal(b);
-  }
-
-private:
-  bool __at_end() const {
-    if (__sb && Tr::eq_int_type(__sb->sgetc(), Tr::eof()))
-      __sb = nullptr;
-    return !__sb;
-  }
-  mutable streambuf_type* __sb;
-};
-
-template<class Ch, class Tr>
-class ostreambuf_iterator {
-public:
-  using iterator_category = output_iterator_tag;
-  using value_type = void;
-  using difference_type = ptrdiff_t;
-  using pointer = void;
-  using reference = void;
-  using char_type = Ch;
-  using traits_type = Tr;
-  using streambuf_type = basic_streambuf<Ch, Tr>;
-  using ostream_type = basic_ostream<Ch, Tr>;
-
-  ostreambuf_iterator(ostream_type& s) noexcept : __sb(s.rdbuf()) {}
-  ostreambuf_iterator(streambuf_type* sb) noexcept : __sb(sb) {}
-  ostreambuf_iterator& operator=(Ch c) {
-    if (!__failed && Tr::eq_int_type(__sb->sputc(c), Tr::eof()))
-      __failed = true;
-    return *this;
-  }
-  ostreambuf_iterator& operator*() { return *this; }
-  ostreambuf_iterator& operator++() { return *this; }
-  ostreambuf_iterator& operator++(int) { return *this; }
-  bool failed() const noexcept { return __failed; }
-
-private:
-  streambuf_type* __sb;
-  bool __failed = false;
 };
 
 __AC_END
