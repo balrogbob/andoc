@@ -874,13 +874,19 @@ static bool agg_indirect(Type *ty) {
 // address). Integers in x0..x7, floats in v0..v7, composites in x registers,
 // HFAs in v registers, larger composites by reference (their address in an x
 // register or stack slot), the rest on the stack in argument order. Returns
-// the stack bytes needed. aggr may be NULL (no composite arguments).
-static int64_t classify_args(int n, const IrType *types, Type **aggr, ArgLoc *out) {
+// the stack bytes needed. aggr may be NULL (no composite arguments). With sret,
+// the first is the address of a C++ class result, which goes in x8.
+static int64_t classify_args(int n, const IrType *types, Type **aggr, bool sret, ArgLoc *out) {
   int ngrn = 0, nsrn = 0;
   int64_t nsaa = 0;
   for (int i = 0; i < n; i++) {
     ArgLoc *L = &out[i];
     memset(L, 0, sizeof(*L));
+    if (sret && !i) {
+      L->reg = X8;
+      L->nregs = 1;
+      continue;
+    }
     Type *ty = aggr ? aggr[i] : NULL;
     if (!ty) {
       bool fp = irt_is_fp(types[i]);
@@ -965,7 +971,7 @@ static ArgLoc *call_locs(IrInst *in, int64_t *outgoing) {
     types[i] = in->args[i].type;
     aggr[i] = in->args[i].aggr;
   }
-  int64_t cur = align_to((uint64_t)classify_args(n, types, aggr, locs), 16);
+  int64_t cur = align_to((uint64_t)classify_args(n, types, aggr, in->is_sret, locs), 16);
   for (int i = 0; i < n; i++)
     if (locs[i].byref) {
       locs[i].copy = cur;
@@ -1143,7 +1149,7 @@ static void layout_frame(void) {
   }
 
   PARAM_LOC = xcalloc(F->nparams ? F->nparams : 1, sizeof(ArgLoc));
-  classify_args(F->nparams, F->param_types, F->param_aggr, PARAM_LOC);
+  classify_args(F->nparams, F->param_types, F->param_aggr, F->fn->ty->is_sret, PARAM_LOC);
 }
 
 //

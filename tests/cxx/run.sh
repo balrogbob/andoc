@@ -3,7 +3,8 @@
 #
 #   cases/*.cpp     the output and exit status must be those with g++
 #   interop/*.cpp   the file is compiled twice, with -DPART=1 and -DPART=2,
-#                   one of them by g++; the output must be that of g++ alone
+#                   one of them by g++ (clang++ for aarch64); the output must be
+#                   that of the other compiler alone
 #   mangle/*.cpp    the symbols must be those of g++
 #   errors/*.cpp    each snippet after a line "//# text" must be refused with
 #                   an error that contains the text
@@ -44,11 +45,42 @@ for arch in $arches; do
     target=--target=aarch64-linux-gnu
     link() { aarch64-linux-gnu-gcc "$@" "$lib" -lm; }
     run="qemu-aarch64 -L /usr/aarch64-linux-gnu"
+    other=
+    command -v clang++ >/dev/null && other="clang++ $target"
   else
     target=
     link() { $CXX "$@"; }
     run=
+    other=$CXX
   fi
+
+  for f in "$DIR"/interop/*.cpp; do
+    name=$(basename "$f" .cpp)
+    wanted "$name" || continue
+    [ -n "$other" ] || { echo "skip: interop $name ($arch) needs clang++"; continue; }
+    flags=$(flags_of "$f")
+    for p in 1 2; do
+      $other -w $flags -O1 -DPART=$p -c "$f" -o "$tmp/g$p.o" || bad "$name: $other"
+    done
+    link "$tmp/g1.o" "$tmp/g2.o" -o "$tmp/ref" || continue
+    execute $run "$tmp/ref"
+    mv "$tmp/out" "$tmp/want"
+    for o in 0 2; do
+      for p in 1 2; do
+        if ! "$ANDOC" $target -w $flags -O$o -DPART=$p -c "$f" -o "$tmp/a.o" 2> "$tmp/err" ||
+           ! link "$tmp/a.o" "$tmp/g$((3 - p)).o" -o "$tmp/a" 2>> "$tmp/err"; then
+          bad "interop $name part $p ($arch -O$o): $(head -3 "$tmp/err")"
+          continue
+        fi
+        execute $run "$tmp/a"
+        if cmp -s "$tmp/want" "$tmp/out"; then ok; else
+          bad "interop $name part $p ($arch -O$o)"
+          diff "$tmp/want" "$tmp/out" | head -5
+        fi
+      done
+    done
+  done
+
   for f in "$DIR"/cases/*.cpp; do
     name=$(basename "$f" .cpp)
     wanted "$name" || continue
@@ -67,32 +99,6 @@ for arch in $arches; do
       if cmp -s "$tmp/$name.want" "$tmp/out"; then ok; else
         bad "$name ($arch -O$o)"
         diff "$tmp/$name.want" "$tmp/out" | head -5
-      fi
-    done
-  done
-done
-
-for f in "$DIR"/interop/*.cpp; do
-  name=$(basename "$f" .cpp)
-  wanted "$name" || continue
-  flags=$(flags_of "$f")
-  for p in 1 2; do
-    $CXX -w $flags -O1 -DPART=$p -c "$f" -o "$tmp/g$p.o" || bad "$name: g++"
-  done
-  $CXX "$tmp/g1.o" "$tmp/g2.o" -o "$tmp/ref" || continue
-  execute "$tmp/ref"
-  mv "$tmp/out" "$tmp/want"
-  for o in 0 2; do
-    for p in 1 2; do
-      if ! "$ANDOC" -w $flags -O$o -DPART=$p -c "$f" -o "$tmp/a.o" 2> "$tmp/err" ||
-         ! $CXX "$tmp/a.o" "$tmp/g$((3 - p)).o" -o "$tmp/a" 2>> "$tmp/err"; then
-        bad "interop $name part $p -O$o: $(head -3 "$tmp/err")"
-        continue
-      fi
-      execute "$tmp/a"
-      if cmp -s "$tmp/want" "$tmp/out"; then ok; else
-        bad "interop $name part $p -O$o"
-        diff "$tmp/want" "$tmp/out" | head -5
       fi
     done
   done

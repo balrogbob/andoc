@@ -898,6 +898,14 @@ static bool is_fp_ty(Type *ty) {
   return ty->kind == TY_FLOAT || ty->kind == TY_DOUBLE || ty->kind == TY_LDOUBLE;
 }
 
+// The address of a C++ class result, the first parameter, goes in x8.
+static void classify_sret(ArgLoc *loc) {
+  memset(loc, 0, sizeof(*loc));
+  loc->kind = LOC_GP;
+  loc->reg = 8;
+  loc->nregs = 1;
+}
+
 static bool is_i128(Type *ty) {
   return ty && ty->kind == TY_INT128;
 }
@@ -2365,7 +2373,10 @@ static void gen_funcall(Node *node) {
   ArgState st = {0, 0, 0};
   int i = 0;
   for (Node *a = node->args; a; a = a->next, i++)
-    classify_arg(arg_type(a), &st, &locs[i]);
+    if (!i && node->func_ty->is_sret)
+      classify_sret(&locs[i]);
+    else
+      classify_arg(arg_type(a), &st, &locs[i]);
   int64_t S = align_to(st.nsaa, 16);
 
   Obj *direct = (node->lhs->kind == ND_VAR && node->lhs->var->is_function) ? node->lhs->var : NULL;
@@ -2758,7 +2769,10 @@ static void gen_function(Obj *fn) {
   ArgState ast = {0, 0, 0};
   for (Obj *p = fn->params; p; p = p->next) {
     ArgLoc L;
-    classify_arg(p->ty, &ast, &L);
+    if (p == fn->params && fn->ty->is_sret)
+      classify_sret(&L);
+    else
+      classify_arg(p->ty, &ast, &L);
     store_param(p, &L);
   }
   if (fn->is_variadic_def) {
