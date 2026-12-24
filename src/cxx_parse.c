@@ -804,7 +804,7 @@ static Type *apply_ops(Type *ty, Dop *op, Declarator *d) {
       break;
     case OP_LREF:
     case OP_RREF:
-      if (ty->kind == TY_VOID && ty != ty_auto && ty != ty_decltype_auto && uncv(ty) != ty_auto)
+      if (ty->kind == TY_VOID && !uses_auto(ty))
         error_tok(op->tok, "reference to void");
       ty = ref_to(ty, op->kind == OP_LREF ? 1 : 2);
       break;

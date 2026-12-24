@@ -880,7 +880,7 @@ static void return_statement(Token **rest, Token *tok) {
   Node *e = NULL;
   tok = tok->next;
   if (!is(tok, T_SEMI))
-    e = parse_init_clause(&tok, tok);
+    e = is(tok, T_LBRACE) ? braced_list(&tok, tok) : parse_expr(&tok, tok);
   *rest = skip_tok(tok, T_SEMI);
   bool no_type = fn->is_ctor || fn->is_dtor;
   if (fn->is_auto) {
