@@ -1,0 +1,7 @@
+library cleanup 1
+main caught 1
+library returned 4
+through the library: 3
+library cleanup 4
+library cleanup 5
+main caught 5

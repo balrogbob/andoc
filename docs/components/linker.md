@@ -1,6 +1,6 @@
 # Component: linker
 
-Files: `src/link.c`, `tests/link/` (shell script `tests/link/run.sh` and
+Files: `src/link.c`, `src/link_eh.c` (unwind tables), `tests/link/` (shell script `tests/link/run.sh` and
 its C sources).
 
 Interface: `LinkOptions` and `link_main()` in `src/andoc.h`, using the
@@ -51,9 +51,8 @@ Linux — decide by `target.os`), `PT_LOAD` segments (R: headers,
 `.dynsym` ... `.rodata`, `.eh_frame`; RX: `.text`, `.plt`; RW: relro part
 (`.init_array`, `.fini_array`, `.data.rel.ro`, `.dynamic`, `.got`) then
 `.got.plt`, `.data`, `.bss`), `PT_DYNAMIC`, `PT_TLS` (if `.tdata`/`.tbss`),
-`PT_GNU_RELRO`, `PT_GNU_STACK` (RW, not executable), `PT_GNU_EH_FRAME`
-optional (skip `.eh_frame_hdr` entirely if easier; then drop `.eh_frame`
-too, or keep `.eh_frame` without a header).
+`PT_GNU_RELRO`, `PT_GNU_STACK` (RW, not executable), and `PT_GNU_EH_FRAME`
+when there are unwind tables (`src/link_eh.c`; docs/CXX.md has the rule).
 Every `PT_LOAD` must have `p_offset % page_size == p_vaddr % page_size`;
 start each segment on a new `page_size` boundary in the address space
 (default 64 KiB: this keeps the output valid on 4 KiB- and 16 KiB-page
@@ -148,7 +147,7 @@ rename.
 Use the host compilers to make the inputs (`cc -c -fPIC`; for aarch64
 `aarch64-linux-gnu-gcc -c -fPIC`), link with andoc's linker through a
 small test driver `tests/link/ldtest.c` of yours (compile it together with
-`src/link.c src/elf_read.c src/elf_write.c src/util.c src/obj.c
+`src/link.c src/link_eh.c src/elf_read.c src/elf_write.c src/util.c src/obj.c
 src/target.c` and stubs `tests/link/stubs.c`; it parses a few ld-style
 flags into `LinkOptions` and calls `link_main`), then check:
 

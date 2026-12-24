@@ -322,6 +322,32 @@ static int NLIVE_VLA, CAP_LIVE_VLA;
 static int64_t BASE_SP_SLOT;
 static char *jump_target(char *name);
 static bool uses_dynamic_stack(void);
+
+// ND_TRY. The unwinder enters a function at a landing pad, with the registers
+// that the function saved, x29 above all, as they were at the call; x0 is the
+// exception's pointer and w1 the selector. The pads of a function come after
+// its last instruction. A pad restores sp, stores the two values in the
+// variables of its ND_TRY and jumps to the handler if the exception is meant
+// for it: the selector may be that of an ND_TRY further out.
+typedef struct Try Try;
+struct Try {
+  Try *next;        // the function's next ND_TRY
+  Try *outer;       // the ND_TRY around this one
+  Node *node;
+  EhPad pad;
+  char *enter;      // label: x0 and x1 hold the pointer and the selector
+  char *handler;
+};
+
+static EhFunc EH;          // unwind tables of the function
+static Try *ALL_TRY, **LAST_TRY;
+static Try *CUR_TRY;       // the ND_TRY whose body the code is in
+static Try *CUR_HANDLER;   // the ND_TRY whose handler the code is in
+static bool HAS_TRY;
+// Frame slot with the current sp for the landing pads of a function that moves
+// it, or 0.
+static int64_t CUR_SP_SLOT;
+static void note_sp(void);
 static void live_vla_push(int64_t slot);
 
 static uint32_t cur_word_at(int64_t at) { return buf_read_u32(TXT, at); }
@@ -584,6 +610,8 @@ static void scan_returns_twice(Node *n) {
     if (n->kind == ND_FUNCALL && n->lhs && n->lhs->kind == ND_VAR && n->lhs->var->ty->kind == TY_FUNC &&
         strstr(n->lhs->var->name, "setjmp"))
       RETURNS_TWICE = true;
+    if (n->kind == ND_TRY)
+      HAS_TRY = true;
     scan_returns_twice(n->lhs);
     scan_returns_twice(n->rhs);
     scan_returns_twice(n->cond);
@@ -1876,6 +1904,9 @@ static void gen_expr(Node *node) {
   switch (node->kind) {
   case ND_NULL_EXPR:
     return;
+  case ND_EH_SEL:
+    mov_imm(0, eh_type_id(node->var));
+    return;
   case ND_NUM:
     gen_num(node);
     return;
@@ -2003,6 +2034,7 @@ static void gen_expr(Node *node) {
       if (node->vla_storage)
         live_vla_push(slot);
     }
+    note_sp();
     E(a64_addsub_imm(true, false, false, 0, SP, 0, false));   // mov x0, sp
     return;
   case ND_BUILTIN:
@@ -2122,6 +2154,13 @@ static bool jumps_restore_sp(void) {
   return uses_dynamic_stack() && !CUR_FN->calls_alloca;
 }
 
+static void note_sp(void) {
+  if (!CUR_SP_SLOT)
+    return;
+  E(a64_addsub_imm(true, false, false, 9, SP, 0, false));   // mov x9, sp
+  st_gp(8, 9, FP, CUR_SP_SLOT);
+}
+
 static int save_sp(void) {
   int slot = alloc_frame(8, 8);
   E(a64_addsub_imm(true, false, false, 9, SP, 0, false));   // mov x9, sp
@@ -2132,6 +2171,7 @@ static int save_sp(void) {
 static void restore_sp(int slot) {
   ld_gp(8, false, 9, FP, slot);
   E(a64_addsub_imm(true, false, false, SP, 9, 0, false));   // mov sp, x9
+  note_sp();
 }
 
 // Jumps out of VLA scopes (C11 6.2.4: a VLA's storage lasts until its scope
@@ -2166,6 +2206,76 @@ static void emit_label_stubs(void) {
     define_label(l->stub);
     restore_sp(l->sp_slot ? l->sp_slot : BASE_SP_SLOT);
     b_label(l->name);
+  }
+}
+
+static void gen_try(Node *node) {
+  Try *t = xcalloc(1, sizeof(Try)), *handler = CUR_HANDLER;
+  t->outer = CUR_TRY;
+  t->node = node;
+  t->pad.cleanup = node->eh_cleanup;
+  eh_pad_types(&t->pad, node->eh_types, node->eh_ntypes);
+  if (CUR_TRY)
+    eh_pad_add(&t->pad, &CUR_TRY->pad);
+  t->enter = new_label_name("eh.enter");
+  t->handler = new_label_name("eh.handler");
+  *LAST_TRY = t;
+  LAST_TRY = &t->next;
+  ensure_local(node->eh_ptr);
+  ensure_local(node->eh_sel);
+
+  char *end = new_label_name("eh.end");
+  CUR_TRY = t;
+  gen_stmt(node->then);
+  CUR_TRY = t->outer;
+  b_label(end);
+  define_label(t->handler);
+  CUR_HANDLER = t;
+  gen_stmt(node->els);
+  CUR_HANDLER = handler;
+  define_label(end);
+}
+
+// Goes on with the exception of t outside of it.
+static void gen_resume(Try *t) {
+  obj_frame_addr(9, t->node->eh_ptr);
+  ld_gp(8, false, 0, 9, 0);
+  obj_frame_addr(9, t->node->eh_sel);
+  ld_gp(4, false, 1, 9, 0);
+  if (t->outer) {
+    b_label(t->outer->enter);
+    return;
+  }
+  int64_t call = here();
+  call_sym("_Unwind_Resume");
+  eh_call(&EH, call, here(), NULL);
+  E(a64_brk(1000));
+}
+
+static void emit_landing_pads(int frame) {
+  for (Try *t = ALL_TRY; t; t = t->next) {
+    Node *n = t->node;
+    t->pad.pos = here();
+    if (CUR_SP_SLOT)
+      ld_gp(8, false, 9, FP, CUR_SP_SLOT);
+    else
+      add_imm(9, FP, -frame);
+    E(a64_addsub_imm(true, false, false, SP, 9, 0, false));   // mov sp, x9
+    define_label(t->enter);
+    obj_frame_addr(9, n->eh_ptr);
+    st_gp(8, 0, 9, 0);
+    obj_frame_addr(9, n->eh_sel);
+    st_gp(4, 1, 9, 0);
+    if (n->eh_cleanup) {
+      b_label(t->handler);
+      continue;
+    }
+    for (int i = 0; i < n->eh_ntypes; i++) {
+      mov_imm(9, eh_type_id(n->eh_types[i]));
+      E(a64_addsub_reg(false, true, true, XZR, 1, 9));   // cmp w1, w9
+      bcond_label(CC_EQ, t->handler);
+    }
+    gen_resume(t);
   }
 }
 
@@ -2336,6 +2446,12 @@ static void gen_stmt(Node *node) {
   case ND_ASM:
     gen_asm(node);
     return;
+  case ND_TRY:
+    gen_try(node);
+    return;
+  case ND_EH_RESUME:
+    gen_resume(CUR_HANDLER);
+    return;
   default:
     gen_expr(node);
     return;
@@ -2484,10 +2600,13 @@ static void gen_funcall(Node *node) {
     ld_gp(8, false, IP0, FP, callee_slot);
 
   PUSH_DEPTH = base;
+  int64_t call = here();
   if (direct)
     call_sym_obj(obj_symbol(OUT, obj_symbol_name(direct)));
   else
     E(a64_blr(IP0));
+  if (!node->nothrow)
+    eh_call(&EH, call, here(), CUR_TRY ? &CUR_TRY->pad : NULL);
   if (S)
     add_imm(SP, SP, S);
 
@@ -2716,11 +2835,14 @@ static void gen_function(Obj *fn) {
   VA_SAVE = 0;
   VA_NGP = VA_NFP = 0;
   VA_STACK = 0;
-  RETURNS_TWICE = false;
+  RETURNS_TWICE = HAS_TRY = false;
   if (fn->body)
     scan_returns_twice(fn->body);
   CUR_RET_LABEL = new_label_name("ret");
   NLIVE_VLA = 0;
+  CUR_SP_SLOT = 0;
+  ALL_TRY = CUR_TRY = CUR_HANDLER = NULL;
+  LAST_TRY = &ALL_TRY;
 
   ObjSection *sec = fn->section ? obj_section(OUT, fn->section, SEC_PROGBITS, SECF_ALLOC | SECF_EXEC, 16)
                                 : TEXT_DEFAULT;
@@ -2732,8 +2854,13 @@ static void gen_function(Obj *fn) {
   ObjSymbol *sym = obj_symbol(OUT, obj_symbol_name(fn));
 
   // Prologue: stp x29, x30, [sp, #-16]!; mov x29, sp; sub sp, sp, #frame
+  eh_start(&EH, start);
   E(a64_pair(false, 1, FP, LR, SP, -16));
+  eh_cfa(&EH, here(), SP, 16);
+  eh_saved(&EH, here(), FP, false, -16);
+  eh_saved(&EH, here(), LR, false, -8);
   E(a64_addsub_imm(true, false, false, FP, SP, 0, false));
+  eh_cfa(&EH, here(), FP, 16);
   int64_t patch = here();
   E(a64_movz(true, IP0, 0, 0));
   E(a64_movk(true, IP0, 0, 1));
@@ -2742,6 +2869,9 @@ static void gen_function(Obj *fn) {
     BASE_SP_SLOT = alloc_frame(8, 8);
     E(a64_addsub_imm(true, false, false, 9, SP, 0, false));   // mov x9, sp
     st_gp(8, 9, FP, BASE_SP_SLOT);
+    if (HAS_TRY)
+      CUR_SP_SLOT = alloc_frame(8, 8);
+    note_sp();
   }
 
   Type *rt = fn->ty->return_ty;
@@ -2786,6 +2916,7 @@ static void gen_function(Obj *fn) {
   for (int i = 0; i < nsaves; i++)
     saves[i] = alloc_frame(16, 16);
   asm_fn_save(OUT, TEXT, fn, saves, false);
+  asm_fn_unwind(&EH, here(), fn, saves);
 
   if (fn->body)
     gen_stmt(fn->body);
@@ -2799,12 +2930,14 @@ static void gen_function(Obj *fn) {
   emit_label_stubs();
 
   int total = (int)align_to(CUR_FRAME, 16);
+  emit_landing_pads(total);
   buf_patch_u32(TXT, patch, a64_movz(true, IP0, total & 0xFFFF, 0));
   buf_patch_u32(TXT, patch + 4, a64_movk(true, IP0, (total >> 16) & 0xFFFF, 1));
   resolve_labels();
 
   obj_define(sym, TEXT, start, here() - start, ST_FUNC);
   set_binding(sym, fn);
+  eh_emit(OUT, TEXT, &EH, here());
 }
 
 //
@@ -3229,5 +3362,6 @@ void codegen_arm64(Obj *prog, ObjFile *out) {
       continue;
     gen_function(fn);
   }
+  eh_finish();
   emit_global_data(prog, out);
 }

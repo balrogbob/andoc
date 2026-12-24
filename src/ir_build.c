@@ -46,8 +46,18 @@ typedef struct {
   HashMap vars;          // Obj * -> VarInfo *
   HashMap labels;        // unique_label string -> IrBlock *
   HashMap cases;         // ND_CASE node * -> IrBlock *
+  struct Try *cur_try;       // the ND_TRY whose body is being built
+  struct Try *cur_handler;   // the ND_TRY whose handler is being built
   IrInst *last_cbr;      // the IR_CBR emit_cbr made last (gen_cond_br_h sets its hint)
 } Ctx;
+
+typedef struct Try {
+  struct Try *outer;     // the ND_TRY around this one
+  Node *node;
+  EhPad pad;             // what enters it
+  IrBlock *lpad;         // its landing pad, once a call needs one
+  IrBlock *enter;        // where the variables have the pointer and the selector
+} Try;
 
 // The two parts of a complex value.
 typedef struct { int re, im; } Pair;
@@ -373,6 +383,10 @@ static void scan(Ctx *c, Node *n) {
       break;
     case ND_FUNCALL:
       scan_call(c, n);
+      break;
+    case ND_TRY:
+      note_local(c, n->eh_ptr);
+      note_local(c, n->eh_sel);
       break;
     default:
       break;
@@ -758,6 +772,7 @@ static Pair gen_pair(Ctx *c, Node *n);
 static void gen_effects(Ctx *c, Node *n);
 static int gen_expr(Ctx *c, Node *n);
 static void gen_stmt(Ctx *c, Node *n);
+static IrBlock *landing_pad(Ctx *c, Try *t);
 
 // Address of an lvalue (or of an aggregate-valued expression).
 static IrAddr gen_addr(Ctx *c, Node *n) {
@@ -1192,6 +1207,9 @@ static int gen_call(Ctx *c, Node *n, Pair *pair) {
   in->unproto = ft->is_oldstyle;
   in->is_sret = ft->is_sret;
   in->is_noreturn = noret;
+  in->nothrow = n->nothrow;
+  if (c->cur_try && !n->nothrow)
+    in->target[1] = landing_pad(c, c->cur_try);
   if (!direct)
     in->a = vop(c, fp);
   if (ret_agg) {
@@ -1212,6 +1230,8 @@ static int gen_call(Ctx *c, Node *n, Pair *pair) {
   if (noret) {
     emit(c, IR_UNREACHABLE, IRT_I32);
     c->cur = NULL;
+  } else if (c->cur_try && !n->nothrow) {
+    place(c, alloc_block(c));
   }
   if (ret_agg)
     return agg_addr;
@@ -1482,6 +1502,11 @@ static int gen_expr(Ctx *c, Node *n) {
     return -1;
   case ND_NUM:
     return gen_num(c, n);
+  case ND_EH_SEL: {
+    int d = new_vreg(c, IRT_I32);
+    const_into(c, d, eh_type_id(n->var));
+    return d;
+  }
   case ND_VAR:
     if (n->var->is_local) {
       VarInfo *vi = var_info(c, n->var);
@@ -1724,6 +1749,92 @@ static void gen_asm(Ctx *c, Node *n) {
   free(out);
 }
 
+// --- Exceptions ------------------------------------------------------------
+
+static IrBlock *landing_pad(Ctx *c, Try *t) {
+  if (!t->lpad) {
+    t->lpad = alloc_block(c);
+    t->lpad->pad = ir_copy_pad(&t->pad);
+  }
+  return t->lpad;
+}
+
+static void set_local(Ctx *c, Obj *v, int val) {
+  VarInfo *vi = var_info(c, v);
+  if (vi->promoted)
+    emit_mov(c, vi->vreg, val);
+  else
+    store_value(c, (IrAddr){.kind = IRA_SLOT, .slot = vi->slot}, v->ty, val, false);
+}
+
+static int get_local(Ctx *c, Obj *v) {
+  VarInfo *vi = var_info(c, v);
+  return vi->promoted ? vi->vreg : load_value(c, (IrAddr){.kind = IRA_SLOT, .slot = vi->slot}, v->ty, false);
+}
+
+// Goes on with the exception of t outside of it.
+static void gen_resume(Ctx *c, Try *t) {
+  int ptr = get_local(c, t->node->eh_ptr), sel = get_local(c, t->node->eh_sel);
+  if (t->outer) {
+    set_local(c, t->outer->node->eh_ptr, ptr);
+    set_local(c, t->outer->node->eh_sel, sel);
+    jump(c, t->outer->enter);
+    return;
+  }
+  IrInst *in = emit(c, IR_RESUME, IRT_I64);
+  in->a = vop(c, ptr);
+  in->b = vop(c, sel);
+  c->cur = NULL;
+}
+
+// The landing pad stores the pointer and the selector in the variables of the
+// ND_TRY. The handler is then entered only if the exception is meant for it:
+// the selector may be that of an ND_TRY further out.
+static void gen_try(Ctx *c, Node *n) {
+  Try *t = xcalloc(1, sizeof(Try)), *handler = c->cur_handler;
+  t->outer = c->cur_try;
+  t->node = n;
+  t->pad.cleanup = n->eh_cleanup;
+  eh_pad_types(&t->pad, n->eh_types, n->eh_ntypes);
+  if (t->outer)
+    eh_pad_add(&t->pad, &t->outer->pad);
+  t->enter = alloc_block(c);
+
+  IrBlock *end = alloc_block(c);
+  c->cur_try = t;
+  gen_stmt(c, n->then);
+  c->cur_try = t->outer;
+  jump(c, end);
+  if (t->lpad) {
+    place(c, t->lpad);
+    int val[2];
+    for (int i = 0; i < 2; i++) {
+      IrInst *in = emit(c, IR_LPAD, i ? IRT_I32 : IRT_I64);
+      in->has_dst = true;
+      in->dst = val[i] = new_vreg(c, in->type);
+      in->imm = i;
+    }
+    set_local(c, n->eh_ptr, val[0]);
+    set_local(c, n->eh_sel, val[1]);
+  }
+  place(c, t->enter);
+  c->cur_handler = t;
+  if (!n->eh_cleanup) {
+    IrBlock *body = alloc_block(c);
+    int sel = get_local(c, n->eh_sel);
+    for (int i = 0; i < n->eh_ntypes; i++) {
+      IrBlock *next = alloc_block(c);
+      emit_cbr(c, IRC_EQ, sel, ir_imm_op(eh_type_id(n->eh_types[i]), IRT_I32), body, next);
+      place(c, next);
+    }
+    gen_resume(c, t);
+    place(c, body);
+  }
+  gen_stmt(c, n->els);
+  c->cur_handler = handler;
+  place(c, end);
+}
+
 static void gen_stmt(Ctx *c, Node *n) {
   if (!n)
     return;
@@ -1801,6 +1912,12 @@ static void gen_stmt(Ctx *c, Node *n) {
   case ND_EXPR_STMT:
     if (n->lhs)
       gen_effects(c, n->lhs);
+    return;
+  case ND_TRY:
+    gen_try(c, n);
+    return;
+  case ND_EH_RESUME:
+    gen_resume(c, c->cur_handler);
     return;
   default:
     if (n->ty)

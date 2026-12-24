@@ -757,6 +757,10 @@ void add_type(Node *node) {
     node->ty = ty_void;
     return;
 
+  case ND_EH_SEL:
+    node->ty = ty_int;
+    return;
+
   case ND_NUM:
   case ND_VAR:
   case ND_VLA_PTR:

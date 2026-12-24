@@ -12,10 +12,6 @@ void codegen(Obj *prog, ObjFile *out) {
     codegen_arm64(prog, out);
 }
 
-int data_reloc_type(void) {
-  return target.arch == ARCH_X86_64 ? R_X86_64_64 : R_AARCH64_ABS64;
-}
-
 static void set_binding(ObjSymbol *sym, Obj *var) {
   if (var->is_static)
     sym->bind = SB_LOCAL;

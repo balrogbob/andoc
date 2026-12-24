@@ -16,12 +16,13 @@
 #                                                  libc.so, libm.so, ... stubs
 #   OUT/lib/ARCH/crtbegin_dynamic.o, crtend_android.o, crtbegin_so.o, crtend_so.o
 #   OUT/lib/ARCH/libandoc_c23.a                    C23 library functions
+#   OUT/lib/ARCH/libandocxx.a                      C++ runtime (exceptions)
 #   OUT/lib/ARCH/libandoc_rt.a                     helper routines (from
 #                                                  lib/ARCH/ if built with
 #                                                  `make rt`, else the NDK's
 #                                                  compiler-rt builtins)
 set -eu
-[ $# = 4 ] || { sed -n 2,22p "$0"; exit 2; }
+[ $# = 4 ] || { sed -n 2,23p "$0"; exit 2; }
 NDK=$1 ARCH=$2 API=$3 OUT=$4
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 case $ARCH in aarch64|x86_64) ;; *) echo "unknown ARCH '$ARCH'" >&2; exit 2;; esac
@@ -58,7 +59,9 @@ done
 
 if [ -f "$ROOT/lib/$ARCH/libandoc_rt.a" ]; then
   cp "$ROOT/lib/$ARCH/libandoc_rt.a" "$OUT/lib/$ARCH/"
-  [ -f "$ROOT/lib/$ARCH/libandoc_c23.a" ] && cp "$ROOT/lib/$ARCH/libandoc_c23.a" "$OUT/lib/$ARCH/"
+  for f in libandoc_c23.a libandocxx.a; do
+    [ ! -f "$ROOT/lib/$ARCH/$f" ] || cp "$ROOT/lib/$ARCH/$f" "$OUT/lib/$ARCH/"
+  done
 else
   RT=$(ls "$TC"/lib/clang/*/lib/linux/libclang_rt.builtins-$ARCH-android.a 2>/dev/null | head -1)
   [ -n "$RT" ] && cp "$RT" "$OUT/lib/$ARCH/libandoc_rt.a"

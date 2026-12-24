@@ -91,6 +91,25 @@ for src in "$ROOT"/tests/c/*.c; do
   if [ -n "$probs" ]; then note "FAIL $ARCH/$t ($probs)"; else note "PASS $ARCH/$t"; fi
 done
 
+# Exceptions (tests/cxx/eh): programs with libandocxx.a, and what they print.
+# abi.cpp and mix.cpp are compiled by the NDK's clang++.
+mkdir -p "$OUT/eh"
+EH=$ROOT/tests/cxx/eh
+eh() {  # NAME ANDOC-ARGS...: links OUT/eh/NAME
+  local t=$1; shift
+  if "$ANDOC" $TGT $CF -fandoc-eh "$@" -o "$OUT/eh/$t" > "$OUT/log/eh-$t.log" 2>&1; then
+    cp "$EH/expected/$t.txt" "$OUT/eh/$t.txt"; note "PASS $ARCH/eh-$t"
+  else
+    note "FAIL $ARCH/eh-$t"; sed 's/^/    /' "$OUT/log/eh-$t.log" | head -15
+  fi
+}
+for t in basic regs system ptr; do eh $t "$EH/$t.c"; done
+for t in abi mix; do
+  $TC/bin/clang++ --target=$ARCH-linux-android$API -std=c++17 -w -O2 -fPIC -c -o "$OUT/eh-$t.o" "$EH/$t.cpp" || exit 1
+done
+eh abi "$OUT/eh-abi.o"
+eh mix "$EH/mix.c" "$OUT/eh-mix.o"
+
 if [ -n "$CHAQ" ]; then
   case $ARCH in aarch64) ABI=arm64-v8a;; x86_64) ABI=x86_64;; esac
   PYINC=$CHAQ/include/python3.13 PYLIB=$CHAQ/jniLibs/$ABI

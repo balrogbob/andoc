@@ -99,10 +99,11 @@ expect "--version names Clang and its version first" sh -c \
   "'$ANDOC' --version | head -1 | grep -Eq '^[^0-9]*clang version 12\.0\.0 '"
 expect "the linker says that it is like GNU's" sh -c "'$ANDOC' -Wl,--version | grep -q GNU"
 probe="-Werror=unknown-warning-option -Werror=unused-command-line-argument"
-for o in -fno-strict-aliasing -fwrapv -fvisibility=hidden -Wall -Werror=int-conversion -msse2 -std=c17; do
+for o in -fno-strict-aliasing -fwrapv -fvisibility=hidden -Wall -Werror=int-conversion -msse2 -std=c17 -fexceptions \
+         -funwind-tables -fasynchronous-unwind-tables; do
   expect "$o exists" "$ANDOC" $probe $o -c dep.c -o probe.o
 done
-for o in -fnonsense -Wnonsense -mavx512f -mavx2 -fopenmp -fexceptions; do
+for o in -fnonsense -Wnonsense -mavx512f -mavx2 -fopenmp; do
   expect_fail "$o does not" "unknown option '$o'" "$ANDOC" $probe $o -c dep.c -o probe.o
   expect "$o is ignored in a build" "$ANDOC" $o -c dep.c -o probe.o
 done

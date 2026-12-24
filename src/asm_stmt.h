@@ -141,6 +141,7 @@ typedef struct {
 // 16-byte places, and the code.
 int asm_fn_saves(Obj *fn);
 void asm_fn_save(ObjFile *o, ObjSection *sec, Obj *fn, int64_t *save, bool restore);
+void asm_fn_unwind(EhFunc *f, uint64_t at, Obj *fn, int64_t *save);   // says where they are, after the saves
 AsmPlan asm_direct_plan(AsmStmt *s, Node *inputs);
 // Whether memory operand i is (a part of) a local variable that is addressed
 // from the frame register. in[] then has the offset of the variable.

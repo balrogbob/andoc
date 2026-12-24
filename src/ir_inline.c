@@ -59,7 +59,7 @@ static int count_uses(IrFunc *f, int v) {
 static bool is_pure(IrInst *in) {
   switch (in->op) {
   case IR_LOAD: case IR_STORE: case IR_CALL: case IR_COPY: case IR_ZERO: case IR_PARAM:
-  case IR_RES2: case IR_ASM: case IR_ASMOUT:
+  case IR_RES2: case IR_ASM: case IR_ASMOUT: case IR_LPAD:
     return false;
   default:
     return !ir_is_terminator(in->op) && !in->is_volatile;
@@ -365,7 +365,7 @@ void ir_tail_recursion(IrFunc *f, int level) {
     IrBlock *b = f->blocks[bi];
     for (int k = 0; k < b->ninsts; k++) {
       IrInst *in = &b->insts[k];
-      if (in->op != IR_CALL || in->callee != f->fn || in->is_noreturn || in->variadic ||
+      if (in->op != IR_CALL || in->callee != f->fn || in->is_noreturn || in->variadic || in->target[1] ||
           in->nargs != f->nparams || in->nfixed != in->nargs || in->has_dst != f->has_ret)
         continue;
       if (call_has_aggr(in))
@@ -553,8 +553,49 @@ static bool may_inline(IrFunc *f, IrFunc *cf, IrInst *call, bool ret_cx, int dep
   return count_insts(cf) <= limit;
 }
 
+// Where the exceptions that leave an inlined body go on: the landing pad's
+// block without its IR_LPADs, which get the vregs *ptr and *sel. Returns NULL
+// if that block is there already, and the new block otherwise.
+static IrBlock *split_pad(IrBlock *pad, IrBlock **rest, int *ptr, int *sel) {
+  int n = 0;
+  *ptr = *sel = -1;
+  for (; pad->insts[n].op == IR_LPAD; n++)
+    *(pad->insts[n].imm ? sel : ptr) = pad->insts[n].dst;
+  if (pad->insts[n].op == IR_JMP) {
+    *rest = pad->insts[n].target[0];
+    return NULL;
+  }
+  IrBlock *b = *rest = calloc(1, sizeof(IrBlock));
+  b->ninsts = b->cap = pad->ninsts - n;
+  b->insts = calloc(b->ninsts, sizeof(IrInst));
+  memcpy(b->insts, pad->insts + n, sizeof(IrInst) * b->ninsts);
+  pad->ninsts = n;
+  ir_append(pad, IR_JMP)->target[0] = b;
+  return b;
+}
+
+static void push_block(IrBlock ***list, int *n, IrBlock *b) {
+  *list = realloc(*list, sizeof(IrBlock *) * (*n + 1));
+  (*list)[(*n)++] = b;
+}
+
+static void copy_operand(IrBlock *b, IrType t, int dst, IrOperand a) {
+  if (dst < 0)
+    return;
+  IrInst mv = mk_inst(a.kind == IRO_VREG ? IR_MOV : IR_CONST, t);
+  mv.has_dst = true;
+  mv.dst = dst;
+  if (a.kind == IRO_VREG)
+    mv.a = a;
+  else
+    mv.imm = a.imm;
+  *ir_append(b, mv.op) = mv;
+}
+
 // Replaces the call at b->insts[k] by a copy of cf's body. The copied
 // blocks are placed after b, followed by the continuation (the rest of b).
+// If the call has a landing pad, so do the calls of the copy: their own ones
+// also take what that pad takes, and what they pass on goes on after it.
 static void inline_call(IrFunc *f, int bi, int k, IrFunc *cf, int **depth) {
   IrBlock *b = f->blocks[bi];
   IrInst call = b->insts[k];
@@ -584,11 +625,35 @@ static void inline_call(IrFunc *f, int bi, int k, IrFunc *cf, int **depth) {
   jmp.target[0] = nb[0];
   *ir_append(b, IR_JMP) = jmp;
 
+  IrBlock *pad = call.target[1], *pad_rest = NULL, *pad_new = NULL;
+  int pad_ptr = -1, pad_sel = -1;
+  if (pad)
+    pad_new = split_pad(pad, &pad_rest, &pad_ptr, &pad_sel);
+
+  // Layout: the copies right after b, then the continuation.
+  IrBlock **all = NULL;
+  int nall = 0;
   for (int j = 0; j < nc; j++) {
-    IrBlock *src = cf->blocks[j];
+    IrBlock *src = cf->blocks[j], *dst = nb[j];
+    push_block(&all, &nall, dst);
+    if (src->pad) {
+      dst->pad = ir_copy_pad(src->pad);
+      if (pad)
+        eh_pad_add(dst->pad, pad->pad);
+    }
     for (int q = 0; q < src->ninsts; q++) {
       IrInst *s = &src->insts[q];
-      IrInst *d = ir_append(nb[j], s->op);
+      if (pad && q && s->op != IR_RES2 && s->op != IR_UNREACHABLE) {
+        // After a call that had no landing pad.
+        IrInst *p = &src->insts[q - 1 - (src->insts[q - 1].op == IR_RES2)];
+        if (p->op == IR_CALL && !p->nothrow && !p->target[1]) {
+          IrBlock *next = calloc(1, sizeof(IrBlock));
+          ir_append(dst, IR_JMP)->target[0] = next;
+          push_block(&all, &nall, next);
+          dst = next;
+        }
+      }
+      IrInst *d = ir_append(dst, s->op);
       *d = *s;
       if (d->has_dst)
         d->dst = vmap[d->dst];
@@ -617,6 +682,18 @@ static void inline_call(IrFunc *f, int bi, int k, IrFunc *cf, int **depth) {
       for (int t = 0; t < 2; t++)
         if (d->target[t])
           d->target[t] = nb[callee_index(cf, d->target[t])];
+      if (d->op == IR_CALL && !d->nothrow && !d->target[1]) {
+        d->target[1] = pad;
+        d->nothrow = call.nothrow;
+      }
+      if (d->op == IR_RESUME && pad) {
+        IrInst r = *d;
+        dst->ninsts--;
+        copy_operand(dst, IRT_I64, pad_ptr, r.a);
+        copy_operand(dst, IRT_I32, pad_sel, r.b);
+        ir_append(dst, IR_JMP)->target[0] = pad_rest;
+        continue;
+      }
       if (d->op == IR_PARAM) {
         // The argument of the call, read at the entry of the copy.
         IrOperand arg = call.args[d->imm];
@@ -640,11 +717,11 @@ static void inline_call(IrFunc *f, int bi, int k, IrFunc *cf, int **depth) {
             mv.dst = im;
             mv.a = d->b;
             d->b = (IrOperand){0};
-            *ir_append(nb[j], IR_MOV) = mv;
+            *ir_append(dst, IR_MOV) = mv;
           }
           IrInst jj = mk_inst(IR_JMP, IRT_I32);
           jj.target[0] = cont;
-          *ir_append(nb[j], IR_JMP) = jj;
+          *ir_append(dst, IR_JMP) = jj;
         } else {
           d->op = IR_JMP;
           d->has_a = false;
@@ -654,16 +731,17 @@ static void inline_call(IrFunc *f, int bi, int k, IrFunc *cf, int **depth) {
     }
   }
 
-  // Layout: copies right after b, then the continuation.
-  IrBlock **all = calloc(nc + 1, sizeof(IrBlock *));
-  int *ins_depth = calloc(nc + 1, sizeof(int));
-  for (int j = 0; j < nc; j++) {
-    all[j] = nb[j];
-    ins_depth[j] = (*depth)[bi] + 1;
-  }
-  all[nc] = cont;
-  ins_depth[nc] = (*depth)[bi];
-  splice_blocks(f, bi, all, nc + 1, ins_depth, depth);
+  int ncopy = nall;
+  push_block(&all, &nall, cont);
+  if (pad_new)
+    push_block(&all, &nall, pad_new);
+  int *ins_depth = calloc(nall, sizeof(int));
+  for (int j = 0; j < nall; j++)
+    ins_depth[j] = (*depth)[bi] + (j < ncopy);
+  for (int j = 0; pad_new && j < f->nblocks; j++)
+    if (f->blocks[j] == pad)
+      ins_depth[nall - 1] = (*depth)[j];
+  splice_blocks(f, bi, all, nall, ins_depth, depth);
 }
 
 void ir_inline(IrFunc *f, IrLookup lookup, int level) {

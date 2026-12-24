@@ -1260,6 +1260,15 @@ void asm_fn_save(ObjFile *o, ObjSection *sec, Obj *fn, int64_t *save, bool resto
   asm_emit_buf(o, sec, &b, NULL);
 }
 
+void asm_fn_unwind(EhFunc *f, uint64_t at, Obj *fn, int64_t *save) {
+  uint32_t mask[2];
+  callee_saved(fn->asm_clobber, mask);
+  for (int c = 0; c < 2; c++)
+    for (int r = 0; r < 32; r++)
+      if (mask[c] >> r & 1)
+        eh_saved(f, at, r, c == AC_FP, *save++ - 16);   // the CFA is the frame register + 16
+}
+
 void asm_direct(ObjFile *o, ObjSection *sec, AsmStmt *s, AsmPlan *p, int64_t *in, int64_t *save,
                 AsmRefs *refs, int id) {
   ByteBuf b = {0};

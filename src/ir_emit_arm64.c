@@ -1801,6 +1801,8 @@ static void emit_copy_zero(IrInst *in) {
   bcond_back(CC_NE, loop);
   copy_chunks(zero, X0, 0, X1, 0, n & 7);
 }
+static EhFunc EH;
+
 // Call. Order: result address saved (if the result comes back in registers),
 // composite copies (x16 only), stack arguments (they may use x16 as a temp),
 // register arguments straight into x0..x7 / v0..v7, x8 for an indirect result,
@@ -1878,12 +1880,15 @@ static void emit_call(IrInst *in) {
     load_reg(in->b.vreg, false, X8);
   if (!in->callee)
     load_reg(in->a.vreg, false, X17);
+  int64_t begin = here();
   if (in->callee) {
     obj_reloc(SEC, here(), R_AARCH64_CALL26, obj_symbol(OUT, obj_symbol_name(in->callee)), 0);
     E(a64_bl(0));
   } else {
     E(a64_blr(X17));
   }
+  if (!in->nothrow)
+    eh_call(&EH, begin, here(), in->target[1] ? in->target[1]->pad : NULL);
   if (in->has_dst) {
     if (irt_is_fp(in->type)) {
       int fd = fp_dst(in->dst);
@@ -2112,6 +2117,13 @@ static void emit_inst(IrInst *in) {
     fp_done(in->dst, fd);
     break;
   }
+  case IR_LPAD:   // no vreg is in x0 or x1
+    if (loc_of(in->dst)->kind != IRL_NONE) {
+      int rd = gp_dst(in->dst);
+      mov_gp(true, rd, in->imm ? X1 : X0);
+      gp_done(in->dst, rd);
+    }
+    break;
   case IR_CXMUL: emit_cxmul(in); break;
   case IR_VLOAD: emit_vload(in); break;
   case IR_VSTORE: emit_vstore(in); break;
@@ -2238,6 +2250,15 @@ static void emit_terminator(IrInst *in, int next) {
       load_reg(in->a.vreg, irt_is_fp(F->ret_type), irt_is_fp(F->ret_type) ? V0 : X0);
     emit_epilogue();
     break;
+  case IR_RESUME: {
+    load_reg(in->a.vreg, false, X0);
+    int64_t begin = here();
+    obj_reloc(SEC, begin, R_AARCH64_CALL26, obj_symbol(OUT, "_Unwind_Resume"), 0);
+    E(a64_bl(0));
+    eh_call(&EH, begin, here(), NULL);
+    E(a64_brk(1000));
+    break;
+  }
   case IR_UNREACHABLE:
   case IR_TRAP:
     E(a64_brk(1000));
@@ -2268,7 +2289,13 @@ static bool patch_fixups(void) {
   return true;
 }
 
-// Prologue for the frame shape, then the callee-saved saves.
+static void saved_frame_record(void) {
+  eh_saved(&EH, here(), FP, false, -PARAM_OFF);
+  eh_saved(&EH, here(), LR, false, -PARAM_OFF + 8);
+}
+
+// Prologue for the frame shape, then the callee-saved saves. The incoming
+// stack arguments start at the CFA, so it is BASE + PARAM_OFF.
 static void emit_prologue(void) {
   switch (FRAME_MODE) {
   case FM_NONE:
@@ -2278,20 +2305,27 @@ static void emit_prologue(void) {
     break;
   case FM_BOTTOM:
     E(a64_pair(false, 1, FP, LR, SP, -FRAME_SIZE));     // stp x29, x30, [sp, #-FRAME]!
+    eh_cfa(&EH, here(), SP, FRAME_SIZE);
+    saved_frame_record();
     E(a64_addsub_imm(true, false, false, FP, SP, 0, false));   // mov x29, sp
     break;
   case FM_TOP:
     add_imm(SP, SP, -FRAME_SIZE);
+    eh_cfa(&EH, here(), SP, FRAME_SIZE);
     if (FRAME_SIZE - 16 <= 504) {
       E(a64_pair(false, 0, FP, LR, SP, FRAME_SIZE - 16));   // stp x29, x30, [sp, #FRAME-16]
+      saved_frame_record();
       add_imm(FP, SP, FRAME_SIZE - 16);
     } else {
       add_imm(X16, SP, FRAME_SIZE - 16);
       E(a64_pair(false, 0, FP, LR, X16, 0));
+      saved_frame_record();
       mov_gp(true, FP, X16);
     }
     break;
   }
+  if (FRAME_MODE != FM_NONE)
+    eh_cfa(&EH, here(), BASE, PARAM_OFF);
   if (X8_SLOT >= 0)
     st_gp(8, X8, BASE, slot_off(X8_SLOT));   // the result pointer, before anything can reuse x8
   for (int i = 0; i < NSAVED; i++) {
@@ -2299,6 +2333,7 @@ static void emit_prologue(void) {
       st_fp(8, SAVED[i].reg, BASE, SAVED[i].off);
     else
       st_gp(8, SAVED[i].reg, BASE, SAVED[i].off);
+    eh_saved(&EH, here(), SAVED[i].reg, SAVED[i].fp, SAVED[i].off - PARAM_OFF);
   }
 }
 
@@ -2319,6 +2354,8 @@ static bool emit_body(void) {
     IrBlock *blk = F->blocks[b];
     ZBLK++;
     BLOCK_POS[b] = here();
+    if (blk->pad)
+      blk->pad->pos = here();
     for (int k = 0; k < blk->ninsts; k++) {
       IrInst *in = &blk->insts[k];
       int d = ir_inst_def(in);
@@ -2417,6 +2454,7 @@ bool ir_emit_arm64(IrFunc *f, ObjFile *out) {
   while (TXT->len % 16)
     E(A64_NOP);
   int64_t start = here();
+  eh_start(&EH, start);
   ObjSymbol *sym = obj_symbol(out, obj_symbol_name(fn));
 
   make_aggr_slots(f);
@@ -2442,6 +2480,7 @@ bool ir_emit_arm64(IrFunc *f, ObjFile *out) {
   RDEF = NULL;
   obj_define(sym, SEC, start, here() - start, ST_FUNC);
   set_binding(sym, fn);
+  eh_emit(out, SEC, &EH, here());
   fn->stack_size = (int)FRAME_SIZE;
   for (int b = 0; b < f->nblocks; b++)
     for (int k = 0; k < f->blocks[b]->ninsts; k++) {
