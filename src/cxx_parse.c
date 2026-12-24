@@ -2283,7 +2283,7 @@ static void static_member(Token **rest, Token *tok, CxxClass *c, Spec *s, Declar
   v->ty = ty;
   v->access = cur_access;
   v->is_static_member = true;
-  v->is_inline = s->is_inline || (s->is_constexpr && opt_cxx_version >= 201703);
+  v->is_inline = s->is_inline || s->is_constexpr;     // before C++17 too, where a definition may follow
   v->is_constexpr = s->is_constexpr;
   v->is_internal = c->is_internal || is_internal_scope(c->scope);
   v->is_tls = s->is_tls;

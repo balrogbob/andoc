@@ -1132,7 +1132,7 @@ static CxxFunc *usual_delete(Type *elem, bool array, bool global, bool *sized, b
       else
         ok = false;
     }
-    if (!ok)
+    if (!ok || (s && !f->cls && opt_cxx_version < 201402))
       continue;
     bool known = elem->size >= 0 && !(is_class(elem) && !elem->cls->is_complete);
     if (s && !known)

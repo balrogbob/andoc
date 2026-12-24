@@ -406,6 +406,36 @@ printf 'int x;\nasm("nop\\n"\n    "frobnicate");\n' > bad3.c
 expect_fail "and in top-level asm" "bad3.c:2:5: error: unknown instruction 'frobnicate'" "$ANDOC" -c bad3.c
 expect_fail "top-level asm has no operands" "cannot have operands" sh -c "echo 'asm(\"nop\" : : );' | '$ANDOC' -x c -c - -o y.o"
 
+# --- C++ --------------------------------------------------------------------
+
+cat > prog.cc <<'EOF'
+extern "C" int puts(const char *);
+struct S { S() { puts("made"); } ~S() { puts("gone"); } } s;
+#if __cplusplus < STD
+#error too old
+#endif
+int main() {
+  static_assert(sizeof 'a' == 1, "C++");
+#ifdef __EXCEPTIONS
+  try { throw 1; } catch (int) { puts("caught"); }
+#endif
+}
+EOF
+printf 'made\ncaught\ngone\n' > want.txt
+printf 'made\ngone\n' > want-no-eh.txt
+for ext in cpp cxx C c++ ii; do
+  sed 's/STD/201703L/' prog.cc > "p.$ext"
+  expect ".$ext is C++" sh -c "'$ANDOC' p.$ext -o cxx1 && ./cxx1 | cmp - want.txt"
+done
+expect "-x c++" sh -c "'$ANDOC' -std=gnu++11 -DSTD=201103L -x c++ - -o cxx1 < prog.cc && ./cxx1 | cmp - want.txt"
+expect "-std=c++20" sh -c "'$ANDOC' -std=c++20 -DSTD=202002L prog.cc -o cxx1 && ./cxx1 | cmp - want.txt"
+expect "-fno-exceptions" sh -c "'$ANDOC' -fno-exceptions -DSTD=1 prog.cc -o cxx1 && ./cxx1 | cmp - want-no-eh.txt"
+ln -sf "$ANDOC" bin/andoc++
+cp prog.cc prog-as.c
+expect "andoc++ takes .c as C++" sh -c "bin/andoc++ -DSTD=1 prog-as.c -o cxx1 && ./cxx1 | cmp - want.txt"
+echo 'int f(int class) { return class; }' > inc.c
+expect "C and C++ in one command" sh -c "'$ANDOC' -DSTD=1 prog.cc inc.c -o cxx1 && ./cxx1 | cmp - want.txt"
+
 # --- ar personality ---------------------------------------------------------
 
 printf 'AAAA' > a.o

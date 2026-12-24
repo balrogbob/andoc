@@ -142,6 +142,8 @@ static Obj *local_of(Node *n) {
 static bool is_done_with(Node *e) {
   if (!is_movable(e))
     return false;
+  if (opt_cxx_version >= 202002 && !cx.try_depth && local_of(e)->is_by_ptr)
+    return true;                       // a parameter
   for (Cleanup *c = cx.cleanups; c != cx.try_cleanups; c = c->up)
     if (c->obj && local_of(c->obj) == local_of(e))
       return true;
