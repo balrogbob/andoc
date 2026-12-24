@@ -367,13 +367,23 @@ typedef struct CxxInfo {
 
 // Something to undo when a block is left: destruction of an object, or a mark
 // that a jump may not pass because a variable was initialized.
+typedef enum {
+  CL_OBJECT,               // destroy obj
+  CL_BASE,                 // destroy obj, which is a base of the current object
+  CL_CATCH,                // __cxa_end_catch
+} CleanupKind;
+
 struct Cleanup {
   Cleanup *up;
   Node *obj;
   Type *ty;                // NULL: only a mark
   Obj *flag;               // set when the object exists, or NULL
+  CleanupKind kind;
+  Obj *undone;             // set by a jump that has undone it, if what follows can throw
+  bool may_throw;          // undoing it or something further out can throw
   Node **after;            // where the statements after its initialization go
   bool is_result;          // the variable is the function's result: `return` leaves it alone
+  bool only_unwind;        // a part of an object under construction: only exceptions undo it
   Token *tok;
 };
 
@@ -383,7 +393,8 @@ struct Temp {
   Temp *up;
   Obj *var;
   Type *ty;
-  Obj *flag;
+  Obj *flag;               // set while it exists, or NULL
+  Node *mark;              // where to set a flag if it needs one for exceptions, or NULL
   bool is_bound;           // a reference is bound to it
 };
 
@@ -402,6 +413,10 @@ typedef struct Cx {
   int uneval;              // > 0: in decltype, sizeof, noexcept, typeid
   int const_ctx;           // > 0: in a constant expression
   Cleanup *cleanups;
+  Cleanup *body_cleanups;  // destructor: the members and bases, which `return` leaves to its end
+  int try_depth;           // > 0: in the body of a try block
+  Cleanup *try_cleanups;   // what was alive at its start
+  bool rethrows;           // in a handler of a whole constructor or destructor
   char *brk_label, *cont_label;
   Cleanup *brk_cleanups, *cont_cleanups;
   Node *switch_node;
@@ -600,7 +615,7 @@ Node *field_node(Node *obj, Member *m, bool is_mutable, Token *tok);
 Node *member_function_ptr(CxxFunc *fn, Type *ty, Token *tok);
 Node *member_ptr_truth(Node *e, Token *tok);
 bool has_effects(Node *n);
-bool calls_function(Node *n, bool only_throwing);
+bool calls_function(Node *n);
 Node *zero_value(Type *ty, Token *tok);
 Node *num_void(Token *tok);
 Node *as_void(Node *n, Token *tok);
@@ -663,11 +678,22 @@ bool has_destroyed_temps(void);
 Node *finish_expr(Node *e);                     // destroys the temporaries of a full-expression
 Node *full_expr_value(Node *e);
 void extend_temps(bool is_static, Decl *owner, Node **pre);
-void push_cleanup(Node *obj, Type *ty, Obj *flag, Token *tok);
+Cleanup *push_cleanup(CleanupKind kind, Node *obj, Type *ty, Obj *flag, Token *tok);
+bool is_active(Cleanup *c);
+Node *flag_value(Obj *flag, int v, Token *tok);
 Node *run_cleanups(Cleanup *from, Cleanup *to, bool is_return); // statements
-Node *cleanup_region(Node *stmts, Node *undo);
+bool unwinding(void);
+bool may_throw(Node *n);
+Node *new_try(Node *body, Node *handler, Token *tok);
+Node *cleanup_try(Node *body, Node *undo, Token *tok);
+Node *try_expr(Node *e, Node *undo, Token *tok);
+Node *noexcept_body(Node *body, Token *tok);
+Node *call_runtime(char *name, Type *ret, Node *arg, Token *tok);
+Node *throw_expr(Token **rest, Token *tok);
+bool is_throw(Node *n);
 void close_scope(Cleanup *to);
-Node *array_loop(Node *arr, Node *n, Type *elem, bool backwards, Node *(*f)(Node *elem, void *arg), void *arg, Token *tok);
+typedef enum { FORWARDS, BACKWARDS, CONSTRUCTS } LoopKind;
+Node *array_loop(Node *arr, Node *n, Type *elem, LoopKind kind, Node *(*f)(Node *elem, void *arg), void *arg, Token *tok);
 
 Node *new_expr(Token **rest, Token *tok, bool global);
 Node *delete_expr(Token **rest, Token *tok, bool global);
@@ -693,7 +719,7 @@ Obj *ctor_obj(CxxFunc *fn);
 Obj *dtor_obj(CxxFunc *fn, int kind);
 void ctor_prologue(CxxFunc *fn, Token **rest, Token *tok, bool complete);
 void dtor_prologue(CxxFunc *fn, bool complete);
-void dtor_epilogue(CxxFunc *fn, bool complete);
+Node *destroy_base(Node *obj, CxxClass *b, Token *tok);
 void defaulted_body(CxxFunc *fn, bool complete);
 Node *direct_base(Node *obj, Base *b, Token *tok);
 Node *subobject(Node *obj, int64_t off, Type *ty, Token *tok);

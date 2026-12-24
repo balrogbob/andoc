@@ -893,8 +893,6 @@ static Node *primary(Token **rest, Token *tok) {
   }
   case T_LBRACKET:
     error_tok(tok, "lambda expressions are not supported yet");
-  case T_THROW:
-    error_tok(tok, "exceptions are not supported yet");
   }
   if (starts_type(tok)) {
     Type *ty;
@@ -2295,23 +2293,23 @@ static Node *sizeof_expr(Token **rest, Token *tok) {
   return num(is_align ? elem_type(ty)->align : ty->size, ty_uintptr, start);
 }
 
-// Whether evaluating n calls a function, or one that may throw.
-bool calls_function(Node *n, bool only_throwing) {
+// Whether evaluating n calls a function.
+bool calls_function(Node *n) {
   if (!n)
     return false;
-  if (n->kind == ND_FUNCALL && !(only_throwing && n->nothrow))
+  if (n->kind == ND_FUNCALL)
     return true;
   if (n->kind == ND_CXX_PRV)
-    return calls_function(n->cxx->init, only_throwing);
+    return calls_function(n->cxx->init);
   for (int i = 0; n->kind == ND_CXX_LIST && i < n->cxx->n; i++)
-    if (calls_function(n->cxx->elems[i], only_throwing))
+    if (calls_function(n->cxx->elems[i]))
       return true;
   for (Node *a = n->kind == ND_FUNCALL ? n->args : n->kind == ND_STMT_EXPR || n->kind == ND_BLOCK ? n->body : NULL; a; a = a->next)
-    if (calls_function(a, only_throwing))
+    if (calls_function(a))
       return true;
-  return calls_function(n->lhs, only_throwing) || calls_function(n->rhs, only_throwing) ||
-         calls_function(n->cond, only_throwing) || calls_function(n->then, only_throwing) ||
-         calls_function(n->els, only_throwing);
+  return calls_function(n->lhs) || calls_function(n->rhs) ||
+         calls_function(n->cond) || calls_function(n->then) ||
+         calls_function(n->els);
 }
 
 static Node *address_of(Token **rest, Token *tok) {
@@ -2406,7 +2404,7 @@ static Node *parse_unary(Token **rest, Token *tok) {
       Node *e = parse_expr(&t, t);
       cx.uneval--;
       *rest = skip_tok(t, T_RPAREN);
-      return num(!calls_function(e, true), ty_bool, tok);
+      return num(!may_throw(e), ty_bool, tok);
     }
     case T_NEW:
       return new_expr(rest, tok, false);
@@ -2514,6 +2512,12 @@ Node *conditional(Node *c, Node *a, Node *b, Token *tok) {
     b = convert(b, uncv(a->ty), NULL, tok);
   else if (a->kind == ND_CXX_SET)
     a = load(a), b = load(b);
+  if (is_throw(a) != is_throw(b) && (is_throw(a) ? b : a)->ty->kind != TY_VOID) {
+    // The value, and its category, are those of the other operand.
+    bool first = is_throw(a);
+    Node *t = first ? cond_node(c, a, num_void(tok), ty_void, tok) : cond_node(c, num_void(tok), b, ty_void, tok);
+    return comma(t, first ? b : a);
+  }
   if (a->ty->kind == TY_VOID || b->ty->kind == TY_VOID) {
     if (a->ty->kind != b->ty->kind)
       bad_operands(T_QUESTION, a, b, tok);
@@ -2639,7 +2643,7 @@ Node *parse_conditional(Token **rest, Token *tok) {
 
 Node *parse_assign(Token **rest, Token *tok) {
   if (is(tok, T_THROW))
-    error_tok(tok, "exceptions are not supported yet");
+    return throw_expr(rest, tok);
   Node *a = parse_conditional(&tok, tok);
   if (tok->kind == TK_PUNCT && tok->val >= T_ASSIGN && (tok->val <= T_OR_EQ || is(tok, T_SHL_EQ) || is(tok, T_SHR_EQ))) {
     Token *op = tok;

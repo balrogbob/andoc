@@ -654,6 +654,9 @@ static void exec(Node *n) {
     for (Node *s = n->body; s && !stopped(); s = s->next)
       exec(s);
     return;
+  case ND_TRY:
+    exec(n->then);
+    return;
   case ND_EXPR_STMT:
     if (!frame->seek)
       eval_node(n->lhs);

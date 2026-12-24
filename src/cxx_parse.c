@@ -1481,8 +1481,9 @@ CxxFunc *declare_function(Spec *s, Declarator *d) {
 
 // From the ':' or '{' of a function's body to after its '}'.
 static Token *skip_body(Token *tok) {
-  if (is(tok, T_TRY))
-    error_tok(tok, "exceptions are not supported yet");
+  bool has_handlers = is(tok, T_TRY);
+  if (has_handlers)
+    tok = tok->next;
   if (is(tok, T_COLON)) {
     tok = tok->next;
     for (;;) {
@@ -1501,7 +1502,16 @@ static Token *skip_body(Token *tok) {
   }
   if (!is(tok, T_LBRACE))
     error_tok(tok, "expected '{'");
-  return skip_balanced(tok);
+  tok = skip_balanced(tok);
+  if (has_handlers && !is(tok, T_CATCH))
+    error_tok(tok, "expected 'catch'");
+  while (has_handlers && is(tok, T_CATCH)) {
+    skip_tok(tok->next, T_LPAREN);
+    tok = skip_balanced(tok->next);
+    skip_tok(tok, T_LBRACE);
+    tok = skip_balanced(tok);
+  }
+  return tok;
 }
 
 // The definition of fn, whose body starts at tok: "= default", "= delete" or
@@ -1838,6 +1848,10 @@ Node *local_static(Decl *v, Token **rest, Token *tok, bool constant) {
     return new_if(arith(T_EQ, load(var_node(g, t)), num(0, ty_llong, t), t), body, NULL, t);
   }
   Node *arg = addr_of(var_node(g, t));
+  if (code && unwinding() && may_throw(code)) {
+    Node *abort = addr_of(var_node(g, t));
+    code = try_expr(code, raw_call(fn_ref(runtime_fn("__cxa_guard_abort", ty_void, 1, gp), t), ty_void, &abort, 1, t), t);
+  }
   if (code)
     push_stmt(&tail, expr_stmt(code, t));
   if (undo)

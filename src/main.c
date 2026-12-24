@@ -994,9 +994,9 @@ static void cxx_macros(void) {
     int since;
   } table[] = {
     {"__GNUG__", "4", 0}, {"_GNU_SOURCE", "1", 0}, {"__GXX_WEAK__", "1", 0}, {"__GXX_RTTI", "1", 0},
-    {"__EXCEPTIONS", "1", 0}, {"__GXX_EXPERIMENTAL_CXX0X__", "1", 0}, {"__GXX_ABI_VERSION", "1018", 0},
+    {"__GXX_EXPERIMENTAL_CXX0X__", "1", 0}, {"__GXX_ABI_VERSION", "1018", 0},
     {"__STDCPP_DEFAULT_NEW_ALIGNMENT__", "16", 0}, {"__STDCPP_THREADS__", "1", 0},
-    {"__cpp_exceptions", "199711L", 0}, {"__cpp_rtti", "199711L", 0}, {"__cpp_unicode_characters", "200704L", 0},
+    {"__cpp_rtti", "199711L", 0}, {"__cpp_unicode_characters", "200704L", 0},
     {"__cpp_raw_strings", "200710L", 0}, {"__cpp_unicode_literals", "200710L", 0},
     {"__cpp_user_defined_literals", "200809L", 0}, {"__cpp_threadsafe_static_init", "200806L", 0},
     {"__cpp_range_based_for", "200907L", 0}, {"__cpp_static_assert", "200410L", 0}, {"__cpp_decltype", "200707L", 0},
@@ -1019,6 +1019,10 @@ static void cxx_macros(void) {
   undef_macro("__STDC_VERSION__");
   undef_macro("__GNUC_STDC_INLINE__");
   define_macro("__cplusplus", format("%dL", opt_cxx_version));
+  if (opt_exceptions) {
+    define_macro("__EXCEPTIONS", "1");
+    define_macro("__cpp_exceptions", "199711L");
+  }
   if (opt_std && startswith(opt_std, "c++"))
     define_macro("__STRICT_ANSI__", "1");
   for (size_t i = 0; i < sizeof(table) / sizeof(table[0]); i++)
@@ -1038,8 +1042,10 @@ static void add_cxx_include_dir(void) {
 
 // Global state, set up in this order inside each compile.
 static void setup_compiler(Lang lang) {
-  if (lang == LANG_CXX)
+  if (lang == LANG_CXX) {
     opt_cxx_version = cxx_std();
+    opt_unwind_tables = true;
+  }
   init_types();
   init_macros();
   if (lang == LANG_CXX) {
@@ -1558,8 +1564,8 @@ static void cc_parse(StringArray *args) {
     else if (!strcmp(a, "-fvisibility=default")) opt_visibility_hidden = false;
     else if (!strcmp(a, "-fdelete-null-pointer-checks")) opt_delete_null_checks = true;
     else if (!strcmp(a, "-fno-delete-null-pointer-checks")) opt_delete_null_checks = false;
-    else if (!strcmp(a, "-fexceptions")) unwind_opts |= 1;
-    else if (!strcmp(a, "-fno-exceptions")) unwind_opts &= ~1;
+    else if (!strcmp(a, "-fexceptions")) opt_exceptions = true, unwind_opts |= 1;
+    else if (!strcmp(a, "-fno-exceptions")) opt_exceptions = false, unwind_opts &= ~1;
     else if (!strcmp(a, "-funwind-tables")) unwind_opts |= 2;
     else if (!strcmp(a, "-fno-unwind-tables")) unwind_opts &= ~2;
     else if (!strcmp(a, "-fasynchronous-unwind-tables")) unwind_opts |= 4;

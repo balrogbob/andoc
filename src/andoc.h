@@ -278,6 +278,7 @@ struct Token {
 // when it is at least 202311.
 extern int opt_c_version;
 extern int opt_cxx_version;   // C++: 201103, 201402, 201703 or 202002; 0 in C
+extern bool opt_exceptions;   // C++: not -fno-exceptions
 
 bool equal(Token *tok, char *op);           // tok's text == op
 Token *skip(Token *tok, char *op);          // error unless equal(tok, op)
