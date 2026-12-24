@@ -11,6 +11,7 @@
 //   cxx_const.c   constant evaluation
 //   cxx_mangle.c  Itanium C++ ABI names
 //   cxx_lambda.c  lambda-expressions
+//   cxx_bind.c    structured bindings
 //
 // The front end works on C++ types and lowers calls when it makes them: a
 // reference is a pointer (Type.ref), `this` and the address of a class result
@@ -30,6 +31,7 @@ typedef struct Cleanup Cleanup;
 typedef struct Jump Jump;
 typedef struct Lambda Lambda;
 typedef struct Capture Capture;
+typedef struct Binding Binding;
 
 #define PUSH(arr, n, cap, x) \
   do { \
@@ -163,6 +165,8 @@ struct Decl {
   Decl *anon_field;    // D_VAR: member of an anonymous union in a function
   int discriminator;   // local entity: number among those of the same name in its function
   Capture *capture;    // D_VAR: an init-capture
+  Binding *binding;    // D_VAR: a name of a structured binding
+  Decl **bindings;     // D_VAR: the variable of one: its names, then NULL
 };
 
 static inline Decl *real_decl(Decl *d) {
@@ -748,6 +752,15 @@ Node *captured(Decl *d, Token *tok);             // NULL if d is no variable of 
 Node *captured_this(Token *tok);
 Node *captured_constant(Node *n);                // n, or the value of the constant that it is
 void lambda_body(CxxFunc *fn);                   // of the functions besides operator()
+
+//
+// cxx_bind.c
+//
+
+Node *binding_expr(Decl *d, Token *tok);
+bool is_automatic_binding(Decl *d);
+Node *copy_bound_array(Node *dst, Type **ty, Node *e, Token *tok);
+void bind_names(Decl **names, Decl *v);
 
 //
 // cxx_class.c

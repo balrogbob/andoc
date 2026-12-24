@@ -97,6 +97,9 @@ static Node *init_with(Node *dst, Type **ty, Node *e, Token *tok) {
   if (uses_auto(*ty)) {
     if (e->kind == ND_CXX_LIST)
       error_tok(tok, "'auto' with a braced list needs std::initializer_list, which is not supported yet");
+    Node *copy = copy_bound_array(dst, ty, e, tok);
+    if (copy)
+      return copy;
     *ty = deduce_auto(*ty, e, tok);
     set_dst(dst, *ty);
   }
@@ -292,7 +295,7 @@ static void local_static_variable(Token **rest, Token *tok, Decl *v, Attr *attr,
     push(n);
 }
 
-static void check_redeclared(Name *name, Token *tok) {
+void check_redeclared(Name *name, Token *tok) {
   Decl *old = declared_here(cx.scope, name);
   if (!old && cx.scope == cx.body_scope)
     old = declared_here(cx.scope->parent, name);     // a parameter
@@ -312,6 +315,7 @@ static Decl *local_variable(Token **rest, Token *tok, Spec *s, Declarator *d) {
     ty = cv_type(ty, true, false);
   Decl *v = new_decl(D_VAR, d->name, d->tok, cx.scope);
   v->ty = ty;
+  v->bindings = d->bindings;
   v->is_constexpr = s->is_constexpr;
   v->is_tls = s->is_tls;
   bool sized = !uses_auto(ty) && !is_unsized(ty);
@@ -399,8 +403,14 @@ static void local_declaration(Token **rest, Token *tok) {
     *rest = tok->next;
     return;
   }
-  if (is(tok, T_LBRACKET) || (is(tok, T_AND) && is(tok->next, T_LBRACKET)) || (is(tok, T_ANDAND) && is(tok->next, T_LBRACKET)))
-    error_tok(tok, "structured bindings are not supported yet");
+  if (starts_binding(tok)) {
+    Declarator d;
+    Decl **names = parse_binding(&tok, tok, &s, &d);
+    Decl *v = local_variable(&tok, tok, &s, &d);
+    bind_names(names, v);
+    *rest = skip_tok(tok, T_SEMI);
+    return;
+  }
   for (;;) {
     Declarator d;
     parse_declarator(&tok, tok, &d, s.ty, NAMED | MAY_INIT);
@@ -675,10 +685,12 @@ static void range_for(Token **rest, Token *tok, Token *colon, Token *start) {
   enter_block(&b, start);
   Spec sp;
   parse_specifiers(&tok, tok, &sp, IN_BLOCK);
-  if (is(tok, T_LBRACKET) || is(tok->next, T_LBRACKET))
-    error_tok(tok, "structured bindings are not supported yet");
   Declarator d;
-  parse_declarator(&tok, tok, &d, sp.ty, NAMED);
+  Decl **names = NULL;
+  if (starts_binding(tok))
+    names = parse_binding(&tok, tok, &sp, &d);
+  else
+    parse_declarator(&tok, tok, &d, sp.ty, NAMED);
   if (tok != colon || !sp.ty)
     error_tok(tok, "expected ':'");
   Decl *v = new_decl(D_VAR, d.name, d.tok, cx.scope);
@@ -689,6 +701,8 @@ static void range_for(Token **rest, Token *tok, Token *colon, Token *start) {
   v->var->align = v->ty->align;
   initialized(v, init, false);
   bind_decl(cx.scope, d.name, v);
+  if (names)
+    bind_names(names, v);
   push(substatement(rest, t));
   n->then = leave_block(&b);
   leave_loop(&s);

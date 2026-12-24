@@ -116,9 +116,11 @@ Type *try_type_specifier(Token **rest, Token *tok) {
       *rest = skip_tok(t->next, T_RPAREN);
       return ty_decltype_auto;
     }
-    if (t->kind == TK_IDENT && is(t->next, T_RPAREN) && cx.closure) {    // of a capture: the variable's type
+    if (t->kind == TK_IDENT && is(t->next, T_RPAREN)) {
       Decl *d = lookup(name_of(t), LK_ALL);
-      if (d && d->kind == D_VAR && !lookup_ambiguous && !uses_auto(real_decl(d)->ty)) {
+      // What a capture or structured binding stands for has another type.
+      if (d && !lookup_ambiguous && real_decl(d)->kind == D_VAR && (cx.closure || real_decl(d)->binding) &&
+          !uses_auto(real_decl(d)->ty)) {
         *rest = t->next->next;
         return real_decl(d)->ty;
       }
@@ -1914,7 +1916,8 @@ static void variable(Token **rest, Token *tok, Spec *s, Declarator *d) {
   } else {
     v = new_decl(D_VAR, d->name, d->tok, sc);
     v->ty = ty;
-    v->is_extern_c = linkage_c;
+    v->bindings = d->bindings;
+    v->is_extern_c = linkage_c && !d->bindings;
     v->is_internal = is_internal_scope(sc) || s->is_static ||
                      (is_const_object(ty) && !s->is_extern && !s->is_inline && !linkage_c);
     if (linkage_c && !s->is_static)
@@ -2946,6 +2949,14 @@ static Token *top_declaration(Token *tok) {
     s.is_extern = true;
   if (s.is_friend || s.is_virtual || s.is_mutable || s.is_explicit || s.is_register)
     error_tok(s.start, "invalid specifier at namespace scope");
+  if (starts_binding(tok)) {
+    Declarator d;
+    Decl **names = parse_binding(&tok, tok, &s, &d);
+    variable(&tok, tok, &s, &d);
+    Decl *v = declared_here(cx.scope, d.name);
+    bind_names(names, v);
+    return skip_tok(tok, T_SEMI);
+  }
   for (bool first = true;; first = false) {
     Declarator d;
     parse_declarator(&tok, tok, &d, s.ty, NAMED | MAY_INIT);

@@ -58,7 +58,7 @@ static bool reaches(Lambda *l, Decl *d) {
 }
 
 static bool is_automatic(Decl *d) {
-  return d->kind == D_VAR && (d->capture || (d->var && d->var->is_local));
+  return d->kind == D_VAR && (d->capture || (d->var && d->var->is_local) || is_automatic_binding(d));
 }
 
 // Whether the variable's value is known without the variable.

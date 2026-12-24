@@ -22,6 +22,7 @@ typedef struct {
   bool typed;            // there was a type specifier
   bool is_ctor, is_dtor;
   Type *conversion;      // conversion function: its type
+  Decl **bindings;       // the names of a structured binding, then NULL
   Param *params;         // of the function that the name is
   int nparams;
   bool has_noexcept;
@@ -58,6 +59,10 @@ typedef struct {
   Cleanup *cleanups;
   Node *block;
 } Block;
+
+void check_redeclared(Name *name, Token *tok);
+bool starts_binding(Token *tok);                                       // cxx_bind.c
+Decl **parse_binding(Token **rest, Token *tok, Spec *s, Declarator *d);
 
 void enter_block(Block *b, Token *tok);
 Node *leave_block(Block *b);

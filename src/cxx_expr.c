@@ -327,7 +327,8 @@ Node *load(Node *n) {
   if (n->kind == ND_VAR && n->var->cval) {
     Node *c = dup_node(n->var->cval);
     c->tok = n->tok;
-    return c;
+    // A reference may have become a pointer to the first element.
+    return ty->kind == TY_PTR ? set_cat(retype(c, uncv(ty)), CAT_PRVALUE) : c;
   }
   if (ty->kind == TY_VOID)
     return n;
@@ -544,6 +545,8 @@ Node *decl_expr(Decl *d, Token *tok) {
     if (n)
       return n;
   }
+  if (d->binding)
+    return binding_expr(d, tok);
   Obj *o = d->var;
   if (d->anon_field) {
     Node *n = field_node(var_node(o, tok), d->anon_field->member, false, tok);

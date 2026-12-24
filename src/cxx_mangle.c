@@ -511,9 +511,16 @@ static void variable(Mangler *m, Decl *d) {
   if (nested)
     puts_(m, "N");
   prefix(m, sc);
-  if (internal_mark(d->is_internal, sc))
+  if (internal_mark(d->is_internal, sc) && !d->bindings)
     puts_(m, "L");
-  source_name(m, d->name);
+  if (d->bindings) {
+    puts_(m, "DC");
+    for (Decl **b = d->bindings; *b; b++)
+      source_name(m, (*b)->name);
+    puts_(m, "E");
+  } else {
+    source_name(m, d->name);
+  }
   if (nested)
     puts_(m, "E");
   discriminator(m, disc);
@@ -532,7 +539,7 @@ char *mangle_function(CxxFunc *fn, char *special) {
 }
 
 char *mangle_variable(Decl *d) {
-  if (d->is_extern_c || (d->scope == global_ns && !d->is_internal))
+  if (d->is_extern_c || (d->scope == global_ns && !d->is_internal && !d->bindings))
     return d->name->s;
   Mangler m = {0};
   puts_(&m, "_Z");
