@@ -501,7 +501,11 @@ noreturn void error_at(char *loc, char *fmt, ...) {
   exit(1);
 }
 
+jmp_buf *error_trap;
+
 noreturn void error_tok(Token *tok, char *fmt, ...) {
+  if (error_trap)
+    longjmp(*error_trap, 1);
   va_list ap;
   va_start(ap, fmt);
   verror_at("error", tok->filename, tok->file->contents, tok->line_no, tok->loc, fmt, ap);
@@ -510,7 +514,7 @@ noreturn void error_tok(Token *tok, char *fmt, ...) {
 }
 
 void warn_tok(Token *tok, char *fmt, ...) {
-  if (opt_quiet_warnings)
+  if (opt_quiet_warnings || error_trap)
     return;
   va_list ap;
   va_start(ap, fmt);
@@ -549,8 +553,8 @@ bool diag_known(char *a) {
   static char *names[] = {
     "all", "extra", "error", "pedantic", "fatal-errors", "attributes", "compare-distinct-pointer-types",
     "deprecated-declarations", "discarded-qualifiers", "excess-initializers", "implicit-function-declaration",
-    "incompatible-pointer-types", "int-conversion", "invalid-noreturn", "missing-declarations",
-    "pointer-integer-compare", "pointer-sign", "return-mismatch", "unused-result",
+    "incompatible-pointer-types", "int-conversion", "invalid-noreturn", "missing-declarations", "narrowing",
+    "pointer-integer-compare", "pointer-sign", "return-mismatch", "unused-result", "write-strings",
     // about options, for the driver
     "unknown-warning-option", "unused-command-line-argument", "ignored-optimization-argument", "invalid-pch"};
   a += 2;
@@ -643,6 +647,11 @@ void diag_tok(Token *tok, int level, char *opt, char *fmt, ...) {
     level = DG_ERROR;
   else if (st == DS_NO_ERROR || (st == DS_ON && level == DG_OFF))
     level = DG_WARN;
+  if (error_trap) {
+    if (level == DG_ERROR)
+      longjmp(*error_trap, 1);
+    return;
+  }
   if (level == DG_OFF || (level == DG_WARN && opt_quiet_warnings) || in_system_header(use->file))
     return;
   va_list ap;

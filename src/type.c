@@ -35,6 +35,10 @@ Type *complex_types;
 static Type *complex_of[TY_LDOUBLE + 1][2];   // by component kind and signedness
 
 Type *ty_nullptr;    // nullptr_t
+Type *ty_wchar;
+Type *ty_char8;
+Type *ty_char16;
+Type *ty_char32;
 static Type *va_list_ty;
 
 // Follow copy_type() links back to the type the copies were made from.
@@ -55,6 +59,13 @@ static Type *new_type(TypeKind kind, int size, int align) {
 static Type *new_unsigned(TypeKind kind, int size) {
   Type *ty = new_type(kind, size, size);
   ty->is_unsigned = true;
+  return ty;
+}
+
+static Type *new_char_type(Type *like, int chr) {
+  Type *ty = new_type(like->kind, like->size, like->align);
+  ty->is_unsigned = like->is_unsigned;
+  ty->chr = chr;
   return ty;
 }
 
@@ -93,6 +104,12 @@ void init_types(void) {
   ty_nullptr = pointer_to(ty_void);
   ty_nullptr->is_nullptr = true;
   va_list_ty = NULL;
+
+  bool wchar16 = target.os == OS_WINDOWS && !target.posix;
+  ty_wchar = new_char_type(wchar16 ? ty_ushort : target.arch == ARCH_ARM64 ? ty_uint : ty_int, 1);
+  ty_char8 = new_char_type(ty_uchar, 2);
+  ty_char16 = new_char_type(ty_ushort, 3);
+  ty_char32 = new_char_type(ty_uint, 4);
 }
 
 bool is_integer(Type *ty) {

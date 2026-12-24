@@ -333,6 +333,8 @@ typedef struct IrInst {
                      // floating arguments also go in integer registers)
   bool is_noreturn;
   bool nothrow;      // IR_CALL: no exception leaves it
+  bool is_sret;      // IR_CALL: the first argument is the address of a C++ class
+                     // result (Type.is_sret)
   bool split_copy;   // IR_MOV: a copy that split_loops (ir_regalloc.c) put
                      // on a loop's entry or exit edge. The allocator's copy
                      // coalescing, copy sinking and rotation sinking leave

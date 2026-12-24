@@ -1205,6 +1205,7 @@ static int gen_call(Ctx *c, Node *n, Pair *pair) {
   in->nfixed = nfixed;
   in->variadic = variadic;
   in->unproto = ft->is_oldstyle;
+  in->is_sret = ft->is_sret;
   in->is_noreturn = noret;
   in->nothrow = n->nothrow;
   if (c->cur_try && !n->nothrow)
