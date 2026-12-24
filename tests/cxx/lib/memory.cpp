@@ -165,3 +165,12 @@ int main() {
   CHECK(Node::live == 0 && Counted::live == 0);
   std::printf("memory ok\n");
 }
+
+// shared_ptr<void> from every source.
+void void_pointers(int* p) {
+  std::shared_ptr<void> a(p, [](void*) {});
+  std::shared_ptr<void> b(new int);
+  std::shared_ptr<void> c = std::make_shared<int>(1);
+  a.reset(p, [](void*) {});
+  std::shared_ptr<const void> d(a);
+}

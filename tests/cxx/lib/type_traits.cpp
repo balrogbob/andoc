@@ -115,3 +115,7 @@ int main() {
               double(F::infinity()), double(F::quiet_NaN()));
   CHECK(!std::numeric_limits<Empty>::is_specialized);
 }
+
+enum Narrow : short { narrow };
+static_assert(std::is_same<std::underlying_type<Narrow>::type, short>::value, "");
+static_assert(std::is_same<std::underlying_type<const Narrow>::type, short>::value, "");

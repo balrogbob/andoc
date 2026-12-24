@@ -329,12 +329,11 @@ template<class T> struct decay {
 };
 template<class T> using decay_t = typename decay<T>::type;
 
-template<class T> struct underlying_type {};
 namespace __detail {
 template<class T, bool = is_enum_v<T>> struct __underlying {};
 template<class T> struct __underlying<T, true> { using type = __underlying_type(T); };
 }
-template<class T> struct underlying_type<const T> : __detail::__underlying<T> {};
+template<class T> struct underlying_type : __detail::__underlying<T> {};
 template<class T> using underlying_type_t = typename __detail::__underlying<T>::type;
 
 namespace __detail {

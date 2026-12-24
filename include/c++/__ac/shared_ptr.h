@@ -141,9 +141,14 @@ private:
   template<class U> friend class weak_ptr;
 
   // May Y* be owned by (or converted to) a shared_ptr<T>?
-  template<class Y> static constexpr bool __from_raw =
-      is_array_v<T> ? is_convertible_v<Y (*)[], element_type (*)[]>
-                    : is_convertible_v<Y*, T*>;
+  // A function, so that only the branch for this T is formed.
+  template<class Y> static constexpr bool __from_raw_test() {
+    if constexpr (is_array_v<T>)
+      return is_convertible_v<Y (*)[], element_type (*)[]>;
+    else
+      return is_convertible_v<Y*, T*>;
+  }
+  template<class Y> static constexpr bool __from_raw = __from_raw_test<Y>();
   template<class Y> static constexpr bool __compatible =
       is_convertible_v<typename shared_ptr<Y>::element_type*, element_type*>;
 

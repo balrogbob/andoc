@@ -120,6 +120,18 @@ inline constexpr bool __from_optional =
     is_constructible_v<T, optional<U>&&> || is_constructible_v<T, const optional<U>&&> ||
     is_convertible_v<optional<U>&, T> || is_convertible_v<const optional<U>&, T> ||
     is_convertible_v<optional<U>&&, T> || is_convertible_v<const optional<U>&&, T>;
+
+// Whether optional<T> converts from an optional<U> holding an ARG. Nothing is
+// asked about U == T: the copy and move members handle that, and asking would
+// recurse for a T constructible from anything.
+template<class T, class U, class ARG> constexpr bool __from_other() {
+  if constexpr (is_same_v<T, U>)
+    return false;
+  else if constexpr (!is_constructible_v<T, ARG>)
+    return false;
+  else
+    return !__from_optional<T, U>;
+}
 }
 
 template<class T>
@@ -160,8 +172,7 @@ public:
   explicit constexpr optional(U&& v) : Base(in_place, forward<U>(v)) {}
 
 #define __AC_FROM(EXPLICIT, NOT, SRC, ARG, GET)                                     \
-  template<class U, enable_if_t<!is_same_v<T, U> && is_constructible_v<T, ARG> &&   \
-                                !__detail::__from_optional<T, U> &&                 \
+  template<class U, enable_if_t<__detail::__from_other<T, U, ARG>() &&             \
                                 NOT is_convertible_v<ARG, T>, int> = 0>             \
   EXPLICIT optional(SRC o) : Base() {                                               \
     if (o)                                                                          \
@@ -190,9 +201,8 @@ public:
       this->__construct(forward<U>(v));
     return *this;
   }
-  template<class U, enable_if_t<!is_same_v<T, U> && is_constructible_v<T, const U&> &&
-                                is_assignable_v<T&, const U&> &&
-                                !__detail::__from_optional<T, U>, int> = 0>
+  template<class U, enable_if_t<__detail::__from_other<T, U, const U&>() &&
+                                is_assignable_v<T&, const U&>, int> = 0>
   optional& operator=(const optional<U>& o) {
     if (!o)
       this->__destroy();
@@ -202,9 +212,8 @@ public:
       this->__construct(*o);
     return *this;
   }
-  template<class U, enable_if_t<!is_same_v<T, U> && is_constructible_v<T, U> &&
-                                is_assignable_v<T&, U> &&
-                                !__detail::__from_optional<T, U>, int> = 0>
+  template<class U, enable_if_t<__detail::__from_other<T, U, U>() &&
+                                is_assignable_v<T&, U>, int> = 0>
   optional& operator=(optional<U>&& o) {
     if (!o)
       this->__destroy();

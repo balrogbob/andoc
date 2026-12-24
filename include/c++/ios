@@ -4,6 +4,10 @@
 
 #include <__ac/char_traits.h>
 #include <__ac/locale_core.h>
+// Not required here, but programs expect them from the streams.
+#include <cstdint>
+#include <cstdio>
+#include <exception>
 #include <iosfwd>
 #include <system_error>
 

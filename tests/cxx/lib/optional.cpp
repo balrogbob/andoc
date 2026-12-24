@@ -1,4 +1,5 @@
 // <optional>, <variant> and <any>.
+#include <tuple>
 #include <any>
 #include <memory>
 #include <optional>
@@ -182,4 +183,15 @@ int main() {
   variant();
   any();
   std::printf("optional ok\n");
+}
+
+// Copying an optional of a tuple must not ask whether the tuple converts from it.
+void optional_of_tuple() {
+  struct M { M(int) {} };
+  struct C { C() = default; C(const C&) = default; };
+  std::optional<std::tuple<M, C>> a;
+  std::optional<std::tuple<M, C>> b = a;
+  auto c = std::move(b);
+  a = c;
+  a = std::move(c);
 }
