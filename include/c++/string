@@ -5,6 +5,7 @@
 #include <__ac/alloc.h>
 #include <__ac/ebo.h>
 #include <initializer_list>
+#include <stdexcept>
 #include <string_view>
 
 #if __BYTE_ORDER__ != __ORDER_LITTLE_ENDIAN__
@@ -718,7 +719,10 @@ __AC_STR operator+(const __AC_STR& a, __AC_STR&& b) { return __ac::move(b.insert
 template<class C, class Tr, class A>
 __AC_STR operator+(const C* a, __AC_STR&& b) { return __ac::move(b.insert(0, a)); }
 template<class C, class Tr, class A>
-__AC_STR operator+(C a, __AC_STR&& b) { return __ac::move(b.insert(b.begin(), a), b); }
+__AC_STR operator+(C a, __AC_STR&& b) {
+  b.insert(b.begin(), a);
+  return __ac::move(b);
+}
 
 #define __AC_COMPARE(op, expr)                                                           \
   template<class C, class Tr, class A>                                                   \

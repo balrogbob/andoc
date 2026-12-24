@@ -1,0 +1,516 @@
+// <vector>
+#ifndef _AC_VECTOR
+#define _AC_VECTOR
+
+#include <__ac/alloc.h>
+#include <__ac/ebo.h>
+#include <__ac/hash.h>
+#include <initializer_list>
+
+__AC_BEGIN
+
+template<class T, class A = allocator<T>>
+class vector : private __detail::__ebo<A> {
+  using Alloc = __detail::__ebo<A>;
+  using AT = allocator_traits<A>;
+  static constexpr bool __trivial =
+      is_trivially_copyable_v<T> && __detail::__plain_alloc<A, T>;
+
+  T* __first = nullptr;
+  T* __last = nullptr;
+  T* __cap = nullptr;
+
+public:
+  using value_type = T;
+  using allocator_type = A;
+  using size_type = size_t;
+  using difference_type = ptrdiff_t;
+  using reference = T&;
+  using const_reference = const T&;
+  using pointer = T*;
+  using const_pointer = const T*;
+  using iterator = T*;
+  using const_iterator = const T*;
+  using reverse_iterator = __ac::reverse_iterator<T*>;
+  using const_reverse_iterator = __ac::reverse_iterator<const T*>;
+
+  vector() noexcept(noexcept(A())) : Alloc() {}
+  explicit vector(const A& a) noexcept : Alloc(0, a) {}
+  explicit vector(size_type n, const A& a = A()) : Alloc(0, a) {
+    __allocate(n);
+    __AC_TRY { __last = __detail::__uninit_fill(__alloc(), __first, n); }
+    __AC_CATCH_ALL { __release(); __AC_RETHROW; }
+  }
+  vector(size_type n, const T& v, const A& a = A()) : Alloc(0, a) {
+    __allocate(n);
+    __AC_TRY { __last = __detail::__uninit_fill(__alloc(), __first, n, v); }
+    __AC_CATCH_ALL { __release(); __AC_RETHROW; }
+  }
+  template<class I, __detail::__require_input<I> = 0>
+  vector(I first, I last, const A& a = A()) : Alloc(0, a) {
+    __construct_range(first, last);
+  }
+  vector(const vector& o) : Alloc(0, AT::select_on_container_copy_construction(o.__alloc())) {
+    __construct_range(o.__first, o.__last);
+  }
+  vector(const vector& o, const A& a) : Alloc(0, a) { __construct_range(o.__first, o.__last); }
+  vector(vector&& o) noexcept : Alloc(0, __ac::move(o.__alloc())) { __steal(o); }
+  vector(vector&& o, const A& a) : Alloc(0, a) {
+    if (a == o.__alloc())
+      __steal(o);
+    else
+      __construct_range(__ac::make_move_iterator(o.__first),
+                        __ac::make_move_iterator(o.__last));
+  }
+  vector(initializer_list<T> l, const A& a = A()) : Alloc(0, a) {
+    __construct_range(l.begin(), l.end());
+  }
+  ~vector() {
+    __detail::__alloc_destroy(__alloc(), __first, __last);
+    __release();
+  }
+
+  vector& operator=(const vector& o) {
+    if (this == &o)
+      return *this;
+    if constexpr (AT::propagate_on_container_copy_assignment::value) {
+      if (__alloc() != o.__alloc())
+        __discard();
+      __alloc() = o.__alloc();
+    }
+    __assign(o.__first, o.size());
+    return *this;
+  }
+  vector& operator=(vector&& o) noexcept(
+      AT::propagate_on_container_move_assignment::value || AT::is_always_equal::value) {
+    if (this == &o)
+      return *this;
+    if constexpr (!AT::propagate_on_container_move_assignment::value &&
+                  !AT::is_always_equal::value) {
+      if (__alloc() != o.__alloc()) {
+        __assign(__ac::make_move_iterator(o.__first), o.size());
+        return *this;
+      }
+    }
+    __discard();
+    if constexpr (AT::propagate_on_container_move_assignment::value)
+      __alloc() = __ac::move(o.__alloc());
+    __steal(o);
+    return *this;
+  }
+  vector& operator=(initializer_list<T> l) {
+    __assign(l.begin(), l.size());
+    return *this;
+  }
+  void assign(size_type n, const T& v) {
+    if (n > capacity()) {
+      vector t(n, v, __alloc());
+      __swap_storage(t);
+    } else if (n <= size()) {
+      T copy(v);
+      __ac::fill_n(__first, n, copy);
+      __erase_to(__first + n);
+    } else {
+      T copy(v);
+      __ac::fill(__first, __last, copy);
+      __last = __detail::__uninit_fill(__alloc(), __last, n - size(), copy);
+    }
+  }
+  template<class I, __detail::__require_input<I> = 0>
+  void assign(I first, I last) {
+    if constexpr (__detail::__is_forward<I>) {
+      __assign(first, static_cast<size_type>(__ac::distance(first, last)));
+    } else {
+      T* p = __first;
+      for (; first != last && p != __last; ++first, (void)++p)
+        *p = *first;
+      if (first == last)
+        __erase_to(p);
+      else
+        for (; first != last; ++first)
+          emplace_back(*first);
+    }
+  }
+  void assign(initializer_list<T> l) { __assign(l.begin(), l.size()); }
+  allocator_type get_allocator() const noexcept { return __alloc(); }
+
+  // Iterators and elements.
+  iterator begin() noexcept { return __first; }
+  const_iterator begin() const noexcept { return __first; }
+  const_iterator cbegin() const noexcept { return __first; }
+  iterator end() noexcept { return __last; }
+  const_iterator end() const noexcept { return __last; }
+  const_iterator cend() const noexcept { return __last; }
+  reverse_iterator rbegin() noexcept { return reverse_iterator(__last); }
+  const_reverse_iterator rbegin() const noexcept { return const_reverse_iterator(__last); }
+  const_reverse_iterator crbegin() const noexcept { return rbegin(); }
+  reverse_iterator rend() noexcept { return reverse_iterator(__first); }
+  const_reverse_iterator rend() const noexcept { return const_reverse_iterator(__first); }
+  const_reverse_iterator crend() const noexcept { return rend(); }
+
+  T* data() noexcept { return __first; }
+  const T* data() const noexcept { return __first; }
+  T& operator[](size_type i) { return __first[i]; }
+  const T& operator[](size_type i) const { return __first[i]; }
+  T& at(size_type i) {
+    if (i >= size())
+      __throw_out_of_range("vector::at");
+    return __first[i];
+  }
+  const T& at(size_type i) const {
+    if (i >= size())
+      __throw_out_of_range("vector::at");
+    return __first[i];
+  }
+  T& front() { return *__first; }
+  const T& front() const { return *__first; }
+  T& back() { return __last[-1]; }
+  const T& back() const { return __last[-1]; }
+
+  // Capacity.
+  size_type size() const noexcept { return static_cast<size_type>(__last - __first); }
+  size_type capacity() const noexcept { return static_cast<size_type>(__cap - __first); }
+  [[nodiscard]] bool empty() const noexcept { return __first == __last; }
+  size_type max_size() const noexcept {
+    size_type m = AT::max_size(__alloc()), d = size_type(-1) / 2 / sizeof(T);
+    return m < d ? m : d;
+  }
+  void reserve(size_type n) {
+    if (n > capacity()) {
+      if (n > max_size())
+        __throw_length_error("vector::reserve");
+      __reallocate(n);
+    }
+  }
+  void shrink_to_fit() {
+    if (__cap != __last) {
+      if (__first == __last)
+        __discard();
+      else
+        __reallocate(size());
+    }
+  }
+  void resize(size_type n) { __resize(n); }
+  void resize(size_type n, const T& v) { __resize(n, v); }
+
+  // Modifiers.
+  template<class... Args>
+  T& emplace_back(Args&&... args) {
+    if (__last != __cap) {
+      AT::construct(__alloc(), __last, forward<Args>(args)...);
+      ++__last;
+    } else {
+      __grow_insert(size(), forward<Args>(args)...);
+    }
+    return __last[-1];
+  }
+  void push_back(const T& v) { emplace_back(v); }
+  void push_back(T&& v) { emplace_back(__ac::move(v)); }
+  void pop_back() {
+    --__last;
+    AT::destroy(__alloc(), __last);
+  }
+  template<class... Args>
+  iterator emplace(const_iterator at, Args&&... args) {
+    size_type i = static_cast<size_type>(at - __first);
+    if (__last == __cap) {
+      __grow_insert(i, forward<Args>(args)...);
+    } else if (i == size()) {
+      AT::construct(__alloc(), __last, forward<Args>(args)...);
+      ++__last;
+    } else {
+      // Built first: the arguments may refer to an element that moves.
+      T value(forward<Args>(args)...);
+      T* p = __first + i;
+      AT::construct(__alloc(), __last, __ac::move(__last[-1]));
+      ++__last;
+      __ac::move_backward(p, __last - 2, __last - 1);
+      *p = __ac::move(value);
+    }
+    return __first + i;
+  }
+  iterator insert(const_iterator at, const T& v) { return emplace(at, v); }
+  iterator insert(const_iterator at, T&& v) { return emplace(at, __ac::move(v)); }
+  iterator insert(const_iterator at, size_type n, const T& v) {
+    size_type i = static_cast<size_type>(at - __first);
+    if (n == 0)
+      return __first + i;
+    // Appended and rotated into place; v may be an element.
+    T copy(v);
+    __reserve_more(n);
+    size_type old = size();
+    __last = __detail::__uninit_fill(__alloc(), __last, n, copy);
+    __rotate(__first + i, __first + old, __last);
+    return __first + i;
+  }
+  template<class I, __detail::__require_input<I> = 0>
+  iterator insert(const_iterator at, I first, I last) {
+    size_type i = static_cast<size_type>(at - __first);
+    size_type old = size();
+    if constexpr (__detail::__is_forward<I>) {
+      __reserve_more(static_cast<size_type>(__ac::distance(first, last)));
+      __last = __detail::__uninit_copy(__alloc(), first, last, __last);
+    } else {
+      for (; first != last; ++first)
+        emplace_back(*first);
+    }
+    __rotate(__first + i, __first + old, __last);
+    return __first + i;
+  }
+  iterator insert(const_iterator at, initializer_list<T> l) {
+    return insert(at, l.begin(), l.end());
+  }
+  iterator erase(const_iterator at) { return erase(at, at + 1); }
+  iterator erase(const_iterator from, const_iterator to) {
+    T* f = __first + (from - __first);
+    if (from != to)
+      __erase_to(__ac::move(__first + (to - __first), __last, f));
+    return f;
+  }
+  void swap(vector& o) noexcept(
+      AT::propagate_on_container_swap::value || AT::is_always_equal::value) {
+    __swap_storage(o);
+    if constexpr (AT::propagate_on_container_swap::value) {
+      using __ac::swap;
+      swap(__alloc(), o.__alloc());
+    }
+  }
+  void clear() noexcept { __erase_to(__first); }
+
+private:
+  A& __alloc() noexcept { return Alloc::__get(); }
+  const A& __alloc() const noexcept { return Alloc::__get(); }
+
+  // Allocates room for n into the empty vector.
+  void __allocate(size_type n) {
+    if (n) {
+      if (n > max_size())
+        __throw_length_error("vector too long");
+      __first = __last = AT::allocate(__alloc(), n);
+      __cap = __first + n;
+    }
+  }
+  void __release() noexcept {
+    if (__first)
+      AT::deallocate(__alloc(), __first, capacity());
+  }
+  void __discard() noexcept {
+    __detail::__alloc_destroy(__alloc(), __first, __last);
+    __release();
+    __first = __last = __cap = nullptr;
+  }
+  void __steal(vector& o) noexcept {
+    __first = o.__first;
+    __last = o.__last;
+    __cap = o.__cap;
+    o.__first = o.__last = o.__cap = nullptr;
+  }
+  void __swap_storage(vector& o) noexcept {
+    T* f = __first;
+    T* l = __last;
+    T* c = __cap;
+    __steal(o);
+    o.__first = f;
+    o.__last = l;
+    o.__cap = c;
+  }
+  void __erase_to(T* p) noexcept {
+    __detail::__alloc_destroy(__alloc(), p, __last);
+    __last = p;
+  }
+  template<class I>
+  void __construct_range(I first, I last) {
+    __AC_TRY {
+      if constexpr (__detail::__is_forward<I>) {
+        __allocate(static_cast<size_type>(__ac::distance(first, last)));
+        __last = __detail::__uninit_copy(__alloc(), first, last, __first);
+      } else {
+        for (; first != last; ++first)
+          emplace_back(*first);
+      }
+    }
+    __AC_CATCH_ALL {
+      __discard();
+      __AC_RETHROW;
+    }
+  }
+  // Replaces the contents by n elements from first.
+  template<class I>
+  void __assign(I first, size_type n) {
+    if (n > capacity()) {
+      vector t(__alloc());
+      t.__allocate(n);
+      I last = first;
+      __ac::advance(last, n);
+      t.__last = __detail::__uninit_copy(t.__alloc(), first, last, t.__first);
+      __swap_storage(t);
+    } else if (n <= size()) {
+      __erase_to(__ac::copy_n(first, n, __first));
+    } else {
+      I mid = first;
+      __ac::advance(mid, size());
+      __ac::copy(first, mid, __first);
+      I last = mid;
+      __ac::advance(last, n - size());
+      __last = __detail::__uninit_copy(__alloc(), mid, last, __last);
+    }
+  }
+  size_type __next_capacity(size_type more) const {
+    size_type n = size(), max = max_size();
+    if (more > max - n)
+      __throw_length_error("vector too long");
+    size_type want = n + (n > more ? n : more);
+    return want < n || want > max ? max : want;
+  }
+  void __reserve_more(size_type n) {
+    if (n > static_cast<size_type>(__cap - __last))
+      __reallocate(__next_capacity(n));
+  }
+  // Moves the elements to a new block of the given capacity.
+  void __reallocate(size_type cap) {
+    size_type n = size();
+    T* d = AT::allocate(__alloc(), cap);
+    __AC_TRY {
+      __detail::__relocate(__alloc(), __first, __last, d);
+    }
+    __AC_CATCH_ALL {
+      AT::deallocate(__alloc(), d, cap);
+      __AC_RETHROW;
+    }
+    __release();
+    __first = d;
+    __last = d + n;
+    __cap = d + cap;
+  }
+  // Grows and constructs a new element at index i; on a throw nothing changes.
+  template<class... Args>
+  void __grow_insert(size_type i, Args&&... args) {
+    size_type n = size(), cap = __next_capacity(1);
+    T* d = AT::allocate(__alloc(), cap);
+    if constexpr (__trivial) {
+      __AC_TRY { AT::construct(__alloc(), d + i, forward<Args>(args)...); }
+      __AC_CATCH_ALL { AT::deallocate(__alloc(), d, cap); __AC_RETHROW; }
+      if (i)
+        __builtin_memcpy(static_cast<void*>(d), static_cast<const void*>(__first),
+                         i * sizeof(T));
+      if (n - i)
+        __builtin_memcpy(static_cast<void*>(d + i + 1), static_cast<const void*>(__first + i),
+                         (n - i) * sizeof(T));
+    } else {
+      T* built = d + i;  // [built, end) is what exists in the new block
+      T* end = d + i;
+      __AC_TRY {
+        AT::construct(__alloc(), d + i, forward<Args>(args)...);
+        ++end;
+        __move_into(__first, __first + i, d);
+        built = d;
+        __move_into(__first + i, __last, end);
+      }
+      __AC_CATCH_ALL {
+        __detail::__alloc_destroy(__alloc(), built, end);
+        AT::deallocate(__alloc(), d, cap);
+        __AC_RETHROW;
+      }
+      __detail::__alloc_destroy(__alloc(), __first, __last);
+    }
+    __release();
+    __first = d;
+    __last = d + n + 1;
+    __cap = d + cap;
+  }
+  // Constructs at d from [f, l), moving if that cannot throw; advances d past
+  // the elements made. A throw destroys those of this call only.
+  void __move_into(T* f, T* l, T* d) {
+    if constexpr (!is_nothrow_move_constructible_v<T> && is_copy_constructible_v<T>)
+      __detail::__uninit_copy(__alloc(), static_cast<const T*>(f), static_cast<const T*>(l), d);
+    else
+      __detail::__uninit_copy(__alloc(), __ac::make_move_iterator(f),
+                              __ac::make_move_iterator(l), d);
+  }
+  static void __rotate(T* first, T* middle, T* last) {
+    if (first == middle || middle == last)
+      return;
+    auto reverse = [](T* a, T* b) {
+      for (; a < b && a < --b; ++a)
+        __ac::iter_swap(a, b);
+    };
+    reverse(first, middle);
+    reverse(middle, last);
+    reverse(first, last);
+  }
+  template<class... V>
+  void __resize(size_type n, const V&... v) {
+    size_type len = size();
+    if (n <= len) {
+      __erase_to(__first + n);
+    } else if (n <= capacity()) {
+      __last = __detail::__uninit_fill(__alloc(), __last, n - len, v...);
+    } else {
+      // The new elements first: v may refer to an old one.
+      size_type cap = __next_capacity(n - len);
+      T* d = AT::allocate(__alloc(), cap);
+      __AC_TRY {
+        __detail::__uninit_fill(__alloc(), d + len, n - len, v...);
+        __AC_TRY { __detail::__relocate(__alloc(), __first, __last, d); }
+        __AC_CATCH_ALL {
+          __detail::__alloc_destroy(__alloc(), d + len, d + n);
+          __AC_RETHROW;
+        }
+      }
+      __AC_CATCH_ALL {
+        AT::deallocate(__alloc(), d, cap);
+        __AC_RETHROW;
+      }
+      __release();
+      __first = d;
+      __last = d + n;
+      __cap = d + cap;
+    }
+  }
+};
+
+template<class I, class A = allocator<__detail::__iter_value<I>>,
+         __detail::__require_input<I> = 0>
+vector(I, I, A = A()) -> vector<__detail::__iter_value<I>, A>;
+
+template<class T, class A>
+bool operator==(const vector<T, A>& a, const vector<T, A>& b) {
+  return a.size() == b.size() && __ac::equal(a.begin(), a.end(), b.begin());
+}
+template<class T, class A>
+bool operator!=(const vector<T, A>& a, const vector<T, A>& b) { return !(a == b); }
+template<class T, class A>
+bool operator<(const vector<T, A>& a, const vector<T, A>& b) {
+  return __ac::lexicographical_compare(a.begin(), a.end(), b.begin(), b.end());
+}
+template<class T, class A>
+bool operator>(const vector<T, A>& a, const vector<T, A>& b) { return b < a; }
+template<class T, class A>
+bool operator<=(const vector<T, A>& a, const vector<T, A>& b) { return !(b < a); }
+template<class T, class A>
+bool operator>=(const vector<T, A>& a, const vector<T, A>& b) { return !(a < b); }
+template<class T, class A>
+void swap(vector<T, A>& a, vector<T, A>& b) noexcept(noexcept(a.swap(b))) { a.swap(b); }
+
+template<class T, class A, class P>
+typename vector<T, A>::size_type erase_if(vector<T, A>& v, P pred) {
+  auto first = __ac::find_if(v.begin(), v.end(), pred);
+  auto out = first;
+  if (first != v.end())
+    for (auto i = first; ++i != v.end();)
+      if (!pred(*i))
+        *out++ = __ac::move(*i);
+  auto n = v.end() - out;
+  v.erase(out, v.end());
+  return n;
+}
+template<class T, class A, class U>
+typename vector<T, A>::size_type erase(vector<T, A>& v, const U& value) {
+  return __ac::erase_if(v, [&](const auto& x) { return x == value; });
+}
+
+__AC_END
+
+#include <__ac/vector_bool.h>
+
+#endif
