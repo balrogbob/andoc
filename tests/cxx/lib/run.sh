@@ -9,6 +9,9 @@ CXXS=${CXXS:-"clang++ g++"}
 OPTS=${OPTS:-"-O0 -O2"}
 if [ $# -eq 0 ]; then set -- "$dir"/*.cpp; fi
 mkdir -p "$out"
+rt=lib/x86_64
+make -j2 rt >"$out/rt.log" 2>&1 || { echo "make rt failed: see $out/rt.log"; exit 1; }
+export ASAN_OPTIONS=allocator_may_return_null=1
 failed=0
 passed=0
 
@@ -43,7 +46,13 @@ config() {
       -o "$obj/$(basename "$f" .cpp).o" || exit 1
   done
   ar rcs "$obj/lib.a" "$obj"/*.o
-  "$cxx" -std=c++17 "$@" -c $dir/support/eh_shim.cpp -o "$obj/eh_shim.o" || exit 1
+  # Our ABI runtime, and nothing else but the C library. The sanitizers'
+  # runtimes need more: see the end of this file.
+  link=-nodefaultlibs
+  abi="$rt/libandocxx.a $rt/libandoc_rt.a -lm -lc"
+  case $name in
+  *-san) link=-nostdlib++ ;;
+  esac
   for t in $tests; do
     base=$(basename "$t" .cpp)
     std=$(sed -n 's|^// std: ||p' "$t")
@@ -57,8 +66,7 @@ config() {
     fi
     if "$cxx" -std=$std -nostdinc++ -isystem include/c++ -Wall -Wextra -Wno-unused-parameter -Wno-unused-local-typedef \
          "$@" -pthread -I$dir/support -c "$t" -o "$exe.o" &&
-       "$cxx" "$@" -pthread -nostdlib++ "$exe.o" "$obj/eh_shim.o" "$obj/lib.a" -lsupc++ -lm \
-         -o "$exe" &&
+       "$cxx" "$@" -pthread $link "$exe.o" "$obj/lib.a" $abi -o "$exe" &&
        "$exe" >"$exe.out" 2>&1 </dev/null && cmp -s "$exe.out" "$exe.ref.out"; then
       passed=$((passed + 1))
     else

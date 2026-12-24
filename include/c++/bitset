@@ -4,6 +4,7 @@
 
 #include <__ac/bit_iterator.h>
 #include <__ac/hash.h>
+#include <__ac/popcount.h>
 #include <__ac/throw.h>
 #include <iosfwd>
 #include <string>
@@ -79,7 +80,7 @@ public:
   size_t count() const noexcept {
     size_t n = 0;
     for (size_t i = 0; i < words; i++)
-      n += __builtin_popcountl(__w[i]);
+      n += __detail::__popcount(__w[i]);
     return n;
   }
   constexpr size_t size() const noexcept { return N; }

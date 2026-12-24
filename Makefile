@@ -27,6 +27,9 @@ libandoc.a: $(LIB_OBJS)
 RT_SRCS := $(sort $(wildcard runtime/*.c))
 # The C++ runtime (libandocxx.a), written in C.
 CXX_RT_SRCS := $(sort $(wildcard runtime/cxx/*.c))
+# The C++ library's compiled part. Nothing builds it yet: andoc++ will, into
+# libandocxx.a.
+CXX_LIB_SRCS := $(sort $(wildcard runtime/cxx/*.cpp))
 CXX_RT_FLAGS := -O2 -fPIC -fvisibility=hidden -fandoc-eh
 # C23 library functions, for the C libraries without them (libandoc_c23.a for
 # Android, libandoc_c23_gnu.a for Linux with glibc; part of the runtime

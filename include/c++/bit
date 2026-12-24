@@ -2,6 +2,7 @@
 #ifndef _AC_BIT
 #define _AC_BIT
 
+#include <__ac/popcount.h>
 #include <type_traits>
 
 __AC_BEGIN
@@ -31,10 +32,10 @@ bit_cast(const From& from) noexcept {
 template<class T, __detail::__if_unsigned<T> = 0>
 [[nodiscard]] constexpr int popcount(T x) noexcept {
   if constexpr (sizeof(T) > sizeof(unsigned long long))
-    return __builtin_popcountll(static_cast<unsigned long long>(x >> 64)) +
-           __builtin_popcountll(static_cast<unsigned long long>(x));
+    return __detail::__popcount(static_cast<unsigned long long>(x >> 64)) +
+           __detail::__popcount(static_cast<unsigned long long>(x));
   else
-    return __builtin_popcountll(x);
+    return __detail::__popcount(x);
 }
 template<class T, __detail::__if_unsigned<T> = 0>
 [[nodiscard]] constexpr int countl_zero(T x) noexcept {
