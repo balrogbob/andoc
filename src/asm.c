@@ -3019,6 +3019,7 @@ static const struct {
   {".sbttl", ignore, 0},       {".list", ignore, 0},        {".nolist", ignore, 0},    {".psize", ignore, 0},
   {".eject", ignore, 0},       {".addrsig", ignore, 0},     {".addrsig_sym", ignore, 0},
   {".gnu_attribute", ignore, 0}, {".att_mnemonic", ignore, 0},
+  {".aeabi_subsection", ignore, 0}, {".aeabi_attribute", ignore, 0},
 };
 
 // .dc.w VALUES; .dcb.w COUNT, VALUE; .ds.w COUNT

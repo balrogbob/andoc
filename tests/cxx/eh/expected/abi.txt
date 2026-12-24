@@ -1,16 +1,16 @@
-A <- AB: yes, (nil)
-B <- AB: yes, (nil)
-V <- D: yes, (nil)
+A <- AB: yes, null
+B <- AB: yes, null
+V <- D: yes, null
 A <- Two: no
-A1 <- Two: yes, (nil)
+A1 <- Two: yes, null
 B <- Priv: no
-A <- Priv: yes, (nil)
-V <- Big: yes, (nil)
-B <- Big: yes, (nil)
-V <- Tree: yes, (nil)
-V <- Hidden: yes, (nil)
+A <- Priv: yes, null
+V <- Big: yes, null
+B <- Big: yes, null
+V <- Tree: yes, null
+V <- Hidden: yes, null
 V1 <- Hidden: no
-Plain <- PlainD: yes, (nil)
+Plain <- PlainD: yes, null
 PlainD <- Plain: no
 A* <- AB*: yes, at 0
 B* <- AB*: yes, at 16

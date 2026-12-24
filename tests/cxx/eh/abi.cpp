@@ -73,7 +73,7 @@ template <class C, class E> static void match(const char *what) {
       E e;
       throw e;
     } catch (const C &c) {
-      printf("%s: yes, %p\n", what, (void *)0);
+      printf("%s: yes, null\n", what);
     }
   } catch (...) {
     printf("%s: no\n", what);
