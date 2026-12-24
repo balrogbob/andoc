@@ -1,0 +1,169 @@
+// <queue>
+#ifndef _AC_QUEUE
+#define _AC_QUEUE
+
+#include <__ac/alloc.h>
+#include <__ac/heap.h>
+#include <__ac/operators.h>
+#include <deque>
+#include <vector>
+
+__AC_BEGIN
+
+template<class T, class Container = deque<T>>
+class queue {
+public:
+  using container_type = Container;
+  using value_type = typename Container::value_type;
+  using size_type = typename Container::size_type;
+  using reference = typename Container::reference;
+  using const_reference = typename Container::const_reference;
+
+protected:
+  Container c;
+
+public:
+  queue() : c() {}
+  explicit queue(const Container& x) : c(x) {}
+  explicit queue(Container&& x) : c(__ac::move(x)) {}
+  template<class I, class = __detail::__iter_cat<I>>
+  queue(I first, I last) : c(first, last) {}
+  template<class A, enable_if_t<uses_allocator_v<Container, A>, int> = 0>
+  explicit queue(const A& a) : c(a) {}
+  template<class A, enable_if_t<uses_allocator_v<Container, A>, int> = 0>
+  queue(const Container& x, const A& a) : c(x, a) {}
+  template<class A, enable_if_t<uses_allocator_v<Container, A>, int> = 0>
+  queue(Container&& x, const A& a) : c(__ac::move(x), a) {}
+  template<class A, enable_if_t<uses_allocator_v<Container, A>, int> = 0>
+  queue(const queue& x, const A& a) : c(x.c, a) {}
+  template<class A, enable_if_t<uses_allocator_v<Container, A>, int> = 0>
+  queue(queue&& x, const A& a) : c(__ac::move(x.c), a) {}
+
+  bool empty() const { return c.empty(); }
+  size_type size() const { return c.size(); }
+  reference front() { return c.front(); }
+  const_reference front() const { return c.front(); }
+  reference back() { return c.back(); }
+  const_reference back() const { return c.back(); }
+  void push(const value_type& v) { c.push_back(v); }
+  void push(value_type&& v) { c.push_back(__ac::move(v)); }
+  template<class... A> decltype(auto) emplace(A&&... a) {
+    return c.emplace_back(forward<A>(a)...);
+  }
+  void pop() { c.pop_front(); }
+  void swap(queue& o) noexcept(is_nothrow_swappable_v<Container>) {
+    using __ac::swap;
+    swap(c, o.c);
+  }
+  const Container& __container() const noexcept { return c; }
+};
+
+template<class C, class = enable_if_t<!__detail::__is_alloc<C>>>
+queue(C) -> queue<typename C::value_type, C>;
+template<class C, class A, class = enable_if_t<uses_allocator_v<C, A>>>
+queue(C, A) -> queue<typename C::value_type, C>;
+template<class T, class C>
+bool operator==(const queue<T, C>& a, const queue<T, C>& b) { return a.__container() == b.__container(); }
+template<class T, class C>
+bool operator!=(const queue<T, C>& a, const queue<T, C>& b) { return a.__container() != b.__container(); }
+template<class T, class C>
+bool operator<(const queue<T, C>& a, const queue<T, C>& b) { return a.__container() < b.__container(); }
+template<class T, class C>
+bool operator>(const queue<T, C>& a, const queue<T, C>& b) { return a.__container() > b.__container(); }
+template<class T, class C>
+bool operator<=(const queue<T, C>& a, const queue<T, C>& b) { return a.__container() <= b.__container(); }
+template<class T, class C>
+bool operator>=(const queue<T, C>& a, const queue<T, C>& b) { return a.__container() >= b.__container(); }
+template<class T, class C, enable_if_t<is_swappable_v<C>, int> = 0>
+void swap(queue<T, C>& a, queue<T, C>& b) noexcept(noexcept(a.swap(b))) { a.swap(b); }
+template<class T, class C, class A>
+struct uses_allocator<queue<T, C>, A> : uses_allocator<C, A> {};
+
+template<class T, class Container = vector<T>,
+         class Compare = less<typename Container::value_type>>
+class priority_queue {
+public:
+  using container_type = Container;
+  using value_compare = Compare;
+  using value_type = typename Container::value_type;
+  using size_type = typename Container::size_type;
+  using reference = typename Container::reference;
+  using const_reference = typename Container::const_reference;
+
+protected:
+  Container c;
+  Compare comp;
+
+public:
+  priority_queue() : c(), comp() {}
+  explicit priority_queue(const Compare& x) : c(), comp(x) {}
+  priority_queue(const Compare& x, const Container& s) : c(s), comp(x) { __heapify(); }
+  priority_queue(const Compare& x, Container&& s) : c(__ac::move(s)), comp(x) { __heapify(); }
+  template<class I, class = __detail::__iter_cat<I>>
+  priority_queue(I first, I last, const Compare& x = Compare()) : c(first, last), comp(x) {
+    __heapify();
+  }
+  template<class I, class = __detail::__iter_cat<I>>
+  priority_queue(I first, I last, const Compare& x, const Container& s) : c(s), comp(x) {
+    c.insert(c.end(), first, last);
+    __heapify();
+  }
+  template<class I, class = __detail::__iter_cat<I>>
+  priority_queue(I first, I last, const Compare& x, Container&& s)
+      : c(__ac::move(s)), comp(x) {
+    c.insert(c.end(), first, last);
+    __heapify();
+  }
+  template<class A, enable_if_t<uses_allocator_v<Container, A>, int> = 0>
+  explicit priority_queue(const A& a) : c(a), comp() {}
+  template<class A, enable_if_t<uses_allocator_v<Container, A>, int> = 0>
+  priority_queue(const Compare& x, const A& a) : c(a), comp(x) {}
+
+  bool empty() const { return c.empty(); }
+  size_type size() const { return c.size(); }
+  const_reference top() const { return c.front(); }
+  void push(const value_type& v) {
+    c.push_back(v);
+    __ac::push_heap(c.begin(), c.end(), comp);
+  }
+  void push(value_type&& v) {
+    c.push_back(__ac::move(v));
+    __ac::push_heap(c.begin(), c.end(), comp);
+  }
+  template<class... A> void emplace(A&&... a) {
+    c.emplace_back(forward<A>(a)...);
+    __ac::push_heap(c.begin(), c.end(), comp);
+  }
+  void pop() {
+    __ac::pop_heap(c.begin(), c.end(), comp);
+    c.pop_back();
+  }
+  void swap(priority_queue& o)
+      noexcept(is_nothrow_swappable_v<Container> && is_nothrow_swappable_v<Compare>) {
+    using __ac::swap;
+    swap(c, o.c);
+    swap(comp, o.comp);
+  }
+
+private:
+  void __heapify() { __ac::make_heap(c.begin(), c.end(), comp); }
+};
+
+template<class Compare, class C, class = enable_if_t<!__detail::__is_alloc<Compare>>>
+priority_queue(Compare, C) -> priority_queue<typename C::value_type, C, Compare>;
+template<class I, class Compare = less<__detail::__iter_value<I>>,
+         class C = vector<__detail::__iter_value<I>>, class = __detail::__iter_cat<I>>
+priority_queue(I, I, Compare = Compare(), C = C())
+    -> priority_queue<__detail::__iter_value<I>, C, Compare>;
+template<class T, class C, class Cmp,
+         enable_if_t<is_swappable_v<C> && is_swappable_v<Cmp>, int> = 0>
+void swap(priority_queue<T, C, Cmp>& a, priority_queue<T, C, Cmp>& b)
+    noexcept(noexcept(a.swap(b))) {
+  a.swap(b);
+}
+template<class T, class C, class Cmp, class A>
+struct uses_allocator<priority_queue<T, C, Cmp>, A> : uses_allocator<C, A> {};
+
+__AC_END
+
+#endif

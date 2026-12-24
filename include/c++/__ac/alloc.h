@@ -201,6 +201,12 @@ struct allocator_arg_t { explicit allocator_arg_t() = default; };
 inline constexpr allocator_arg_t allocator_arg{};
 
 namespace __detail {
+// Tells deduction guides an allocator argument from a comparison or hash one.
+template<class A, class = void> inline constexpr bool __is_alloc = false;
+template<class A>
+inline constexpr bool __is_alloc<
+    A, void_t<typename A::value_type, decltype(declval<A&>().allocate(size_t()))>> = true;
+
 template<class T, class A, class = void> inline constexpr bool __uses_alloc = false;
 template<class T, class A>
 inline constexpr bool __uses_alloc<T, A, void_t<typename T::allocator_type>> =

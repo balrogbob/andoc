@@ -1,0 +1,1148 @@
+// <valarray>. Operators build their result at once, without expression
+// templates.
+#ifndef _AC_VALARRAY
+#define _AC_VALARRAY
+
+#include <__ac/algo_base.h>
+#include <__ac/move.h>
+#include <cmath>
+#include <initializer_list>
+#include <new>
+
+__AC_BEGIN
+
+template<class T> class valarray;
+template<class T> class slice_array;
+template<class T> class gslice_array;
+template<class T> class mask_array;
+template<class T> class indirect_array;
+
+class slice {
+  size_t __start = 0, __size = 0, __stride = 0;
+
+public:
+  slice() = default;
+  slice(size_t start, size_t size, size_t stride)
+      : __start(start), __size(size), __stride(stride) {}
+  size_t start() const { return __start; }
+  size_t size() const { return __size; }
+  size_t stride() const { return __stride; }
+  friend bool operator==(const slice& a, const slice& b) {
+    return a.__start == b.__start && a.__size == b.__size && a.__stride == b.__stride;
+  }
+};
+
+class gslice;
+
+template<class T>
+class valarray {
+  T* __p = nullptr;
+  size_t __n = 0;
+
+  static T* __alloc(size_t n) {
+    return n ? static_cast<T*>(::operator new(n * sizeof(T))) : nullptr;
+  }
+  // Fills the uninitialized array with make(i).
+  template<class F> void __build(size_t n, F make) {
+    __p = __alloc(n);
+    for (__n = 0; __n < n; __n++)
+      ::new (static_cast<void*>(__p + __n)) T(make(__n));
+  }
+  void __free() noexcept {
+    for (size_t i = 0; i < __n; i++)
+      __p[i].~T();
+    ::operator delete(static_cast<void*>(__p));
+    __p = nullptr;
+    __n = 0;
+  }
+  template<class F> valarray __map(F f) const {
+    valarray r;
+    r.__build(__n, [&](size_t i) { return f(__p[i]); });
+    return r;
+  }
+
+public:
+  using value_type = T;
+
+  valarray() = default;
+  explicit valarray(size_t n) {
+    __build(n, [](size_t) { return T(); });
+  }
+  valarray(const T& v, size_t n) {
+    __build(n, [&](size_t) -> const T& { return v; });
+  }
+  valarray(const T* p, size_t n) {
+    __build(n, [&](size_t i) -> const T& { return p[i]; });
+  }
+  valarray(const valarray& o) : valarray(o.__p, o.__n) {}
+  valarray(valarray&& o) noexcept : __p(o.__p), __n(o.__n) {
+    o.__p = nullptr;
+    o.__n = 0;
+  }
+  valarray(initializer_list<T> l) : valarray(l.begin(), l.size()) {}
+  valarray(const slice_array<T>& a);
+  valarray(const gslice_array<T>& a);
+  valarray(const mask_array<T>& a);
+  valarray(const indirect_array<T>& a);
+  ~valarray() { __free(); }
+
+  valarray& operator=(const valarray& o) {
+    if (this == &o)
+      return *this;
+    if (__n == o.__n) {
+      for (size_t i = 0; i < __n; i++)
+        __p[i] = o.__p[i];
+    } else {
+      valarray(o).swap(*this);
+    }
+    return *this;
+  }
+  valarray& operator=(valarray&& o) noexcept {
+    swap(o);
+    return *this;
+  }
+  valarray& operator=(initializer_list<T> l) { return *this = valarray(l); }
+  valarray& operator=(const T& v) {
+    for (size_t i = 0; i < __n; i++)
+      __p[i] = v;
+    return *this;
+  }
+  valarray& operator=(const slice_array<T>& a) { return *this = valarray(a); }
+  valarray& operator=(const gslice_array<T>& a) { return *this = valarray(a); }
+  valarray& operator=(const mask_array<T>& a) { return *this = valarray(a); }
+  valarray& operator=(const indirect_array<T>& a) { return *this = valarray(a); }
+
+  size_t size() const { return __n; }
+  const T& operator[](size_t i) const { return __p[i]; }
+  T& operator[](size_t i) { return __p[i]; }
+
+  valarray operator[](slice s) const;
+  slice_array<T> operator[](slice s);
+  valarray operator[](const gslice& s) const;
+  gslice_array<T> operator[](const gslice& s);
+  valarray operator[](const valarray<bool>& m) const;
+  mask_array<T> operator[](const valarray<bool>& m);
+  valarray operator[](const valarray<size_t>& at) const;
+  indirect_array<T> operator[](const valarray<size_t>& at);
+
+  valarray operator+() const { return __map([](const T& x) -> T { return +x; }); }
+  valarray operator-() const { return __map([](const T& x) -> T { return -x; }); }
+  valarray operator~() const { return __map([](const T& x) -> T { return ~x; }); }
+  valarray<bool> operator!() const {
+    valarray<bool> r(__n);
+    for (size_t i = 0; i < __n; i++)
+      r[i] = !__p[i];
+    return r;
+  }
+  valarray& operator*=(const T& v) {
+    T copy(v);
+    for (size_t i = 0; i < __n; i++)
+      __p[i] *= copy;
+    return *this;
+  }
+  valarray& operator*=(const valarray& v) {
+    for (size_t i = 0; i < __n; i++)
+      __p[i] *= v.__p[i];
+    return *this;
+  }
+  valarray& operator/=(const T& v) {
+    T copy(v);
+    for (size_t i = 0; i < __n; i++)
+      __p[i] /= copy;
+    return *this;
+  }
+  valarray& operator/=(const valarray& v) {
+    for (size_t i = 0; i < __n; i++)
+      __p[i] /= v.__p[i];
+    return *this;
+  }
+  valarray& operator%=(const T& v) {
+    T copy(v);
+    for (size_t i = 0; i < __n; i++)
+      __p[i] %= copy;
+    return *this;
+  }
+  valarray& operator%=(const valarray& v) {
+    for (size_t i = 0; i < __n; i++)
+      __p[i] %= v.__p[i];
+    return *this;
+  }
+  valarray& operator+=(const T& v) {
+    T copy(v);
+    for (size_t i = 0; i < __n; i++)
+      __p[i] += copy;
+    return *this;
+  }
+  valarray& operator+=(const valarray& v) {
+    for (size_t i = 0; i < __n; i++)
+      __p[i] += v.__p[i];
+    return *this;
+  }
+  valarray& operator-=(const T& v) {
+    T copy(v);
+    for (size_t i = 0; i < __n; i++)
+      __p[i] -= copy;
+    return *this;
+  }
+  valarray& operator-=(const valarray& v) {
+    for (size_t i = 0; i < __n; i++)
+      __p[i] -= v.__p[i];
+    return *this;
+  }
+  valarray& operator^=(const T& v) {
+    T copy(v);
+    for (size_t i = 0; i < __n; i++)
+      __p[i] ^= copy;
+    return *this;
+  }
+  valarray& operator^=(const valarray& v) {
+    for (size_t i = 0; i < __n; i++)
+      __p[i] ^= v.__p[i];
+    return *this;
+  }
+  valarray& operator&=(const T& v) {
+    T copy(v);
+    for (size_t i = 0; i < __n; i++)
+      __p[i] &= copy;
+    return *this;
+  }
+  valarray& operator&=(const valarray& v) {
+    for (size_t i = 0; i < __n; i++)
+      __p[i] &= v.__p[i];
+    return *this;
+  }
+  valarray& operator|=(const T& v) {
+    T copy(v);
+    for (size_t i = 0; i < __n; i++)
+      __p[i] |= copy;
+    return *this;
+  }
+  valarray& operator|=(const valarray& v) {
+    for (size_t i = 0; i < __n; i++)
+      __p[i] |= v.__p[i];
+    return *this;
+  }
+  valarray& operator<<=(const T& v) {
+    T copy(v);
+    for (size_t i = 0; i < __n; i++)
+      __p[i] <<= copy;
+    return *this;
+  }
+  valarray& operator<<=(const valarray& v) {
+    for (size_t i = 0; i < __n; i++)
+      __p[i] <<= v.__p[i];
+    return *this;
+  }
+  valarray& operator>>=(const T& v) {
+    T copy(v);
+    for (size_t i = 0; i < __n; i++)
+      __p[i] >>= copy;
+    return *this;
+  }
+  valarray& operator>>=(const valarray& v) {
+    for (size_t i = 0; i < __n; i++)
+      __p[i] >>= v.__p[i];
+    return *this;
+  }
+
+  T sum() const {
+    T r(__p[0]);
+    for (size_t i = 1; i < __n; i++)
+      r += __p[i];
+    return r;
+  }
+  T min() const {
+    size_t at = 0;
+    for (size_t i = 1; i < __n; i++)
+      if (__p[i] < __p[at])
+        at = i;
+    return __p[at];
+  }
+  T max() const {
+    size_t at = 0;
+    for (size_t i = 1; i < __n; i++)
+      if (__p[at] < __p[i])
+        at = i;
+    return __p[at];
+  }
+  valarray shift(int by) const {
+    valarray r;
+    r.__build(__n, [&](size_t i) {
+      ptrdiff_t j = static_cast<ptrdiff_t>(i) + by;
+      return j >= 0 && static_cast<size_t>(j) < __n ? __p[j] : T();
+    });
+    return r;
+  }
+  valarray cshift(int by) const {
+    valarray r;
+    ptrdiff_t n = static_cast<ptrdiff_t>(__n);
+    r.__build(__n, [&](size_t i) -> const T& {
+      return __p[((static_cast<ptrdiff_t>(i) + by) % n + n) % n];
+    });
+    return r;
+  }
+  valarray apply(T f(T)) const { return __map([f](const T& x) -> T { return f(x); }); }
+  valarray apply(T f(const T&)) const { return __map([f](const T& x) -> T { return f(x); }); }
+  void resize(size_t n, T v = T()) {
+    __free();
+    __build(n, [&](size_t) -> const T& { return v; });
+  }
+  void swap(valarray& o) noexcept {
+    using __ac::swap;
+    swap(__p, o.__p);
+    swap(__n, o.__n);
+  }
+
+  T* __data() const { return __p; }
+};
+
+template<class T, size_t N> valarray(const T (&)[N], size_t) -> valarray<T>;
+
+// A generalized slice is turned into the list of indices it selects.
+class gslice {
+  size_t __start = 0;
+  valarray<size_t> __size, __stride;
+
+public:
+  gslice() = default;
+  gslice(size_t start, const valarray<size_t>& size, const valarray<size_t>& stride)
+      : __start(start), __size(size), __stride(stride) {}
+  size_t start() const { return __start; }
+  valarray<size_t> size() const { return __size; }
+  valarray<size_t> stride() const { return __stride; }
+  valarray<size_t> __indices() const {
+    size_t dims = __size.size(), total = dims ? 1 : 0;
+    for (size_t d = 0; d < dims; d++)
+      total *= __size[d];
+    valarray<size_t> r(total);
+    for (size_t i = 0; i < total; i++) {
+      size_t at = __start, rest = i;
+      for (size_t d = dims; d--;) {
+        at += rest % __size[d] * __stride[d];
+        rest /= __size[d];
+      }
+      r[i] = at;
+    }
+    return r;
+  }
+};
+
+template<class T>
+class slice_array {
+  T* __p;
+  slice __s;
+  slice_array(T* p, slice s) : __p(p), __s(s) {}
+
+  friend class valarray<T>;
+
+public:
+  using value_type = T;
+  slice_array() = delete;
+  slice_array(const slice_array&) = default;
+  const slice_array& operator=(const slice_array& o) const {
+    for (size_t i = 0; i < __count(); i++)
+      __p[__at(i)] = o.__p[o.__at(i)];
+    return *this;
+  }
+  void operator=(const valarray<T>& v) const {
+    for (size_t i = 0; i < __count(); i++)
+      __p[__at(i)] = v[i];
+  }
+  void operator*=(const valarray<T>& v) const {
+    for (size_t i = 0; i < __count(); i++)
+      __p[__at(i)] *= v[i];
+  }
+  void operator/=(const valarray<T>& v) const {
+    for (size_t i = 0; i < __count(); i++)
+      __p[__at(i)] /= v[i];
+  }
+  void operator%=(const valarray<T>& v) const {
+    for (size_t i = 0; i < __count(); i++)
+      __p[__at(i)] %= v[i];
+  }
+  void operator+=(const valarray<T>& v) const {
+    for (size_t i = 0; i < __count(); i++)
+      __p[__at(i)] += v[i];
+  }
+  void operator-=(const valarray<T>& v) const {
+    for (size_t i = 0; i < __count(); i++)
+      __p[__at(i)] -= v[i];
+  }
+  void operator^=(const valarray<T>& v) const {
+    for (size_t i = 0; i < __count(); i++)
+      __p[__at(i)] ^= v[i];
+  }
+  void operator&=(const valarray<T>& v) const {
+    for (size_t i = 0; i < __count(); i++)
+      __p[__at(i)] &= v[i];
+  }
+  void operator|=(const valarray<T>& v) const {
+    for (size_t i = 0; i < __count(); i++)
+      __p[__at(i)] |= v[i];
+  }
+  void operator<<=(const valarray<T>& v) const {
+    for (size_t i = 0; i < __count(); i++)
+      __p[__at(i)] <<= v[i];
+  }
+  void operator>>=(const valarray<T>& v) const {
+    for (size_t i = 0; i < __count(); i++)
+      __p[__at(i)] >>= v[i];
+  }
+  void operator=(const T& v) const {
+    for (size_t i = 0; i < __count(); i++)
+      __p[__at(i)] = v;
+  }
+  size_t __count() const { return __s.size(); }
+  size_t __at(size_t i) const { return __s.start() + i * __s.stride(); }
+};
+
+template<class T>
+class gslice_array {
+  T* __p;
+  valarray<size_t> __ix;
+  gslice_array(T* p, valarray<size_t> ix) : __p(p), __ix(__ac::move(ix)) {}
+
+  friend class valarray<T>;
+
+public:
+  using value_type = T;
+  gslice_array() = delete;
+  gslice_array(const gslice_array&) = default;
+  const gslice_array& operator=(const gslice_array& o) const {
+    for (size_t i = 0; i < __count(); i++)
+      __p[__at(i)] = o.__p[o.__at(i)];
+    return *this;
+  }
+  void operator=(const valarray<T>& v) const {
+    for (size_t i = 0; i < __count(); i++)
+      __p[__at(i)] = v[i];
+  }
+  void operator*=(const valarray<T>& v) const {
+    for (size_t i = 0; i < __count(); i++)
+      __p[__at(i)] *= v[i];
+  }
+  void operator/=(const valarray<T>& v) const {
+    for (size_t i = 0; i < __count(); i++)
+      __p[__at(i)] /= v[i];
+  }
+  void operator%=(const valarray<T>& v) const {
+    for (size_t i = 0; i < __count(); i++)
+      __p[__at(i)] %= v[i];
+  }
+  void operator+=(const valarray<T>& v) const {
+    for (size_t i = 0; i < __count(); i++)
+      __p[__at(i)] += v[i];
+  }
+  void operator-=(const valarray<T>& v) const {
+    for (size_t i = 0; i < __count(); i++)
+      __p[__at(i)] -= v[i];
+  }
+  void operator^=(const valarray<T>& v) const {
+    for (size_t i = 0; i < __count(); i++)
+      __p[__at(i)] ^= v[i];
+  }
+  void operator&=(const valarray<T>& v) const {
+    for (size_t i = 0; i < __count(); i++)
+      __p[__at(i)] &= v[i];
+  }
+  void operator|=(const valarray<T>& v) const {
+    for (size_t i = 0; i < __count(); i++)
+      __p[__at(i)] |= v[i];
+  }
+  void operator<<=(const valarray<T>& v) const {
+    for (size_t i = 0; i < __count(); i++)
+      __p[__at(i)] <<= v[i];
+  }
+  void operator>>=(const valarray<T>& v) const {
+    for (size_t i = 0; i < __count(); i++)
+      __p[__at(i)] >>= v[i];
+  }
+  void operator=(const T& v) const {
+    for (size_t i = 0; i < __count(); i++)
+      __p[__at(i)] = v;
+  }
+  size_t __count() const { return __ix.size(); }
+  size_t __at(size_t i) const { return __ix[i]; }
+};
+
+template<class T>
+class mask_array {
+  T* __p;
+  valarray<size_t> __ix;
+  mask_array(T* p, valarray<size_t> ix) : __p(p), __ix(__ac::move(ix)) {}
+
+  friend class valarray<T>;
+
+public:
+  using value_type = T;
+  mask_array() = delete;
+  mask_array(const mask_array&) = default;
+  const mask_array& operator=(const mask_array& o) const {
+    for (size_t i = 0; i < __count(); i++)
+      __p[__at(i)] = o.__p[o.__at(i)];
+    return *this;
+  }
+  void operator=(const valarray<T>& v) const {
+    for (size_t i = 0; i < __count(); i++)
+      __p[__at(i)] = v[i];
+  }
+  void operator*=(const valarray<T>& v) const {
+    for (size_t i = 0; i < __count(); i++)
+      __p[__at(i)] *= v[i];
+  }
+  void operator/=(const valarray<T>& v) const {
+    for (size_t i = 0; i < __count(); i++)
+      __p[__at(i)] /= v[i];
+  }
+  void operator%=(const valarray<T>& v) const {
+    for (size_t i = 0; i < __count(); i++)
+      __p[__at(i)] %= v[i];
+  }
+  void operator+=(const valarray<T>& v) const {
+    for (size_t i = 0; i < __count(); i++)
+      __p[__at(i)] += v[i];
+  }
+  void operator-=(const valarray<T>& v) const {
+    for (size_t i = 0; i < __count(); i++)
+      __p[__at(i)] -= v[i];
+  }
+  void operator^=(const valarray<T>& v) const {
+    for (size_t i = 0; i < __count(); i++)
+      __p[__at(i)] ^= v[i];
+  }
+  void operator&=(const valarray<T>& v) const {
+    for (size_t i = 0; i < __count(); i++)
+      __p[__at(i)] &= v[i];
+  }
+  void operator|=(const valarray<T>& v) const {
+    for (size_t i = 0; i < __count(); i++)
+      __p[__at(i)] |= v[i];
+  }
+  void operator<<=(const valarray<T>& v) const {
+    for (size_t i = 0; i < __count(); i++)
+      __p[__at(i)] <<= v[i];
+  }
+  void operator>>=(const valarray<T>& v) const {
+    for (size_t i = 0; i < __count(); i++)
+      __p[__at(i)] >>= v[i];
+  }
+  void operator=(const T& v) const {
+    for (size_t i = 0; i < __count(); i++)
+      __p[__at(i)] = v;
+  }
+  size_t __count() const { return __ix.size(); }
+  size_t __at(size_t i) const { return __ix[i]; }
+};
+
+template<class T>
+class indirect_array {
+  T* __p;
+  valarray<size_t> __ix;
+  indirect_array(T* p, valarray<size_t> ix) : __p(p), __ix(__ac::move(ix)) {}
+
+  friend class valarray<T>;
+
+public:
+  using value_type = T;
+  indirect_array() = delete;
+  indirect_array(const indirect_array&) = default;
+  const indirect_array& operator=(const indirect_array& o) const {
+    for (size_t i = 0; i < __count(); i++)
+      __p[__at(i)] = o.__p[o.__at(i)];
+    return *this;
+  }
+  void operator=(const valarray<T>& v) const {
+    for (size_t i = 0; i < __count(); i++)
+      __p[__at(i)] = v[i];
+  }
+  void operator*=(const valarray<T>& v) const {
+    for (size_t i = 0; i < __count(); i++)
+      __p[__at(i)] *= v[i];
+  }
+  void operator/=(const valarray<T>& v) const {
+    for (size_t i = 0; i < __count(); i++)
+      __p[__at(i)] /= v[i];
+  }
+  void operator%=(const valarray<T>& v) const {
+    for (size_t i = 0; i < __count(); i++)
+      __p[__at(i)] %= v[i];
+  }
+  void operator+=(const valarray<T>& v) const {
+    for (size_t i = 0; i < __count(); i++)
+      __p[__at(i)] += v[i];
+  }
+  void operator-=(const valarray<T>& v) const {
+    for (size_t i = 0; i < __count(); i++)
+      __p[__at(i)] -= v[i];
+  }
+  void operator^=(const valarray<T>& v) const {
+    for (size_t i = 0; i < __count(); i++)
+      __p[__at(i)] ^= v[i];
+  }
+  void operator&=(const valarray<T>& v) const {
+    for (size_t i = 0; i < __count(); i++)
+      __p[__at(i)] &= v[i];
+  }
+  void operator|=(const valarray<T>& v) const {
+    for (size_t i = 0; i < __count(); i++)
+      __p[__at(i)] |= v[i];
+  }
+  void operator<<=(const valarray<T>& v) const {
+    for (size_t i = 0; i < __count(); i++)
+      __p[__at(i)] <<= v[i];
+  }
+  void operator>>=(const valarray<T>& v) const {
+    for (size_t i = 0; i < __count(); i++)
+      __p[__at(i)] >>= v[i];
+  }
+  void operator=(const T& v) const {
+    for (size_t i = 0; i < __count(); i++)
+      __p[__at(i)] = v;
+  }
+  size_t __count() const { return __ix.size(); }
+  size_t __at(size_t i) const { return __ix[i]; }
+};
+
+namespace __detail {
+inline valarray<size_t> __mask_indices(const valarray<bool>& m) {
+  size_t n = 0;
+  for (size_t i = 0; i < m.size(); i++)
+    n += m[i];
+  valarray<size_t> r(n);
+  for (size_t i = 0, k = 0; i < m.size(); i++)
+    if (m[i])
+      r[k++] = i;
+  return r;
+}
+}
+
+template<class T>
+valarray<T>::valarray(const slice_array<T>& a) {
+  __build(a.__count(), [&](size_t i) -> const T& { return a.__p[a.__at(i)]; });
+}
+template<class T>
+valarray<T>::valarray(const gslice_array<T>& a) {
+  __build(a.__count(), [&](size_t i) -> const T& { return a.__p[a.__at(i)]; });
+}
+template<class T>
+valarray<T>::valarray(const mask_array<T>& a) {
+  __build(a.__count(), [&](size_t i) -> const T& { return a.__p[a.__at(i)]; });
+}
+template<class T>
+valarray<T>::valarray(const indirect_array<T>& a) {
+  __build(a.__count(), [&](size_t i) -> const T& { return a.__p[a.__at(i)]; });
+}
+template<class T>
+slice_array<T> valarray<T>::operator[](slice s) { return slice_array<T>(__p, s); }
+template<class T>
+valarray<T> valarray<T>::operator[](slice s) const {
+  return valarray(slice_array<T>(__p, s));
+}
+template<class T>
+gslice_array<T> valarray<T>::operator[](const gslice& s) { return gslice_array<T>(__p, s.__indices()); }
+template<class T>
+valarray<T> valarray<T>::operator[](const gslice& s) const {
+  return valarray(gslice_array<T>(__p, s.__indices()));
+}
+template<class T>
+mask_array<T> valarray<T>::operator[](const valarray<bool>& m) { return mask_array<T>(__p, __detail::__mask_indices(m)); }
+template<class T>
+valarray<T> valarray<T>::operator[](const valarray<bool>& m) const {
+  return valarray(mask_array<T>(__p, __detail::__mask_indices(m)));
+}
+template<class T>
+indirect_array<T> valarray<T>::operator[](const valarray<size_t>& at) { return indirect_array<T>(__p, at); }
+template<class T>
+valarray<T> valarray<T>::operator[](const valarray<size_t>& at) const {
+  return valarray(indirect_array<T>(__p, at));
+}
+
+template<class T> valarray<T> operator*(const valarray<T>& a, const valarray<T>& b) {
+  valarray<T> r(a.size());
+  for (size_t i = 0; i < a.size(); i++)
+    r[i] = a[i] * b[i];
+  return r;
+}
+template<class T>
+valarray<T> operator*(const valarray<T>& a, const typename valarray<T>::value_type& b) {
+  valarray<T> r(a.size());
+  for (size_t i = 0; i < a.size(); i++)
+    r[i] = a[i] * b;
+  return r;
+}
+template<class T>
+valarray<T> operator*(const typename valarray<T>::value_type& a, const valarray<T>& b) {
+  valarray<T> r(b.size());
+  for (size_t i = 0; i < b.size(); i++)
+    r[i] = a * b[i];
+  return r;
+}
+template<class T> valarray<T> operator/(const valarray<T>& a, const valarray<T>& b) {
+  valarray<T> r(a.size());
+  for (size_t i = 0; i < a.size(); i++)
+    r[i] = a[i] / b[i];
+  return r;
+}
+template<class T>
+valarray<T> operator/(const valarray<T>& a, const typename valarray<T>::value_type& b) {
+  valarray<T> r(a.size());
+  for (size_t i = 0; i < a.size(); i++)
+    r[i] = a[i] / b;
+  return r;
+}
+template<class T>
+valarray<T> operator/(const typename valarray<T>::value_type& a, const valarray<T>& b) {
+  valarray<T> r(b.size());
+  for (size_t i = 0; i < b.size(); i++)
+    r[i] = a / b[i];
+  return r;
+}
+template<class T> valarray<T> operator%(const valarray<T>& a, const valarray<T>& b) {
+  valarray<T> r(a.size());
+  for (size_t i = 0; i < a.size(); i++)
+    r[i] = a[i] % b[i];
+  return r;
+}
+template<class T>
+valarray<T> operator%(const valarray<T>& a, const typename valarray<T>::value_type& b) {
+  valarray<T> r(a.size());
+  for (size_t i = 0; i < a.size(); i++)
+    r[i] = a[i] % b;
+  return r;
+}
+template<class T>
+valarray<T> operator%(const typename valarray<T>::value_type& a, const valarray<T>& b) {
+  valarray<T> r(b.size());
+  for (size_t i = 0; i < b.size(); i++)
+    r[i] = a % b[i];
+  return r;
+}
+template<class T> valarray<T> operator+(const valarray<T>& a, const valarray<T>& b) {
+  valarray<T> r(a.size());
+  for (size_t i = 0; i < a.size(); i++)
+    r[i] = a[i] + b[i];
+  return r;
+}
+template<class T>
+valarray<T> operator+(const valarray<T>& a, const typename valarray<T>::value_type& b) {
+  valarray<T> r(a.size());
+  for (size_t i = 0; i < a.size(); i++)
+    r[i] = a[i] + b;
+  return r;
+}
+template<class T>
+valarray<T> operator+(const typename valarray<T>::value_type& a, const valarray<T>& b) {
+  valarray<T> r(b.size());
+  for (size_t i = 0; i < b.size(); i++)
+    r[i] = a + b[i];
+  return r;
+}
+template<class T> valarray<T> operator-(const valarray<T>& a, const valarray<T>& b) {
+  valarray<T> r(a.size());
+  for (size_t i = 0; i < a.size(); i++)
+    r[i] = a[i] - b[i];
+  return r;
+}
+template<class T>
+valarray<T> operator-(const valarray<T>& a, const typename valarray<T>::value_type& b) {
+  valarray<T> r(a.size());
+  for (size_t i = 0; i < a.size(); i++)
+    r[i] = a[i] - b;
+  return r;
+}
+template<class T>
+valarray<T> operator-(const typename valarray<T>::value_type& a, const valarray<T>& b) {
+  valarray<T> r(b.size());
+  for (size_t i = 0; i < b.size(); i++)
+    r[i] = a - b[i];
+  return r;
+}
+template<class T> valarray<T> operator^(const valarray<T>& a, const valarray<T>& b) {
+  valarray<T> r(a.size());
+  for (size_t i = 0; i < a.size(); i++)
+    r[i] = a[i] ^ b[i];
+  return r;
+}
+template<class T>
+valarray<T> operator^(const valarray<T>& a, const typename valarray<T>::value_type& b) {
+  valarray<T> r(a.size());
+  for (size_t i = 0; i < a.size(); i++)
+    r[i] = a[i] ^ b;
+  return r;
+}
+template<class T>
+valarray<T> operator^(const typename valarray<T>::value_type& a, const valarray<T>& b) {
+  valarray<T> r(b.size());
+  for (size_t i = 0; i < b.size(); i++)
+    r[i] = a ^ b[i];
+  return r;
+}
+template<class T> valarray<T> operator&(const valarray<T>& a, const valarray<T>& b) {
+  valarray<T> r(a.size());
+  for (size_t i = 0; i < a.size(); i++)
+    r[i] = a[i] & b[i];
+  return r;
+}
+template<class T>
+valarray<T> operator&(const valarray<T>& a, const typename valarray<T>::value_type& b) {
+  valarray<T> r(a.size());
+  for (size_t i = 0; i < a.size(); i++)
+    r[i] = a[i] & b;
+  return r;
+}
+template<class T>
+valarray<T> operator&(const typename valarray<T>::value_type& a, const valarray<T>& b) {
+  valarray<T> r(b.size());
+  for (size_t i = 0; i < b.size(); i++)
+    r[i] = a & b[i];
+  return r;
+}
+template<class T> valarray<T> operator|(const valarray<T>& a, const valarray<T>& b) {
+  valarray<T> r(a.size());
+  for (size_t i = 0; i < a.size(); i++)
+    r[i] = a[i] | b[i];
+  return r;
+}
+template<class T>
+valarray<T> operator|(const valarray<T>& a, const typename valarray<T>::value_type& b) {
+  valarray<T> r(a.size());
+  for (size_t i = 0; i < a.size(); i++)
+    r[i] = a[i] | b;
+  return r;
+}
+template<class T>
+valarray<T> operator|(const typename valarray<T>::value_type& a, const valarray<T>& b) {
+  valarray<T> r(b.size());
+  for (size_t i = 0; i < b.size(); i++)
+    r[i] = a | b[i];
+  return r;
+}
+template<class T> valarray<T> operator<<(const valarray<T>& a, const valarray<T>& b) {
+  valarray<T> r(a.size());
+  for (size_t i = 0; i < a.size(); i++)
+    r[i] = a[i] << b[i];
+  return r;
+}
+template<class T>
+valarray<T> operator<<(const valarray<T>& a, const typename valarray<T>::value_type& b) {
+  valarray<T> r(a.size());
+  for (size_t i = 0; i < a.size(); i++)
+    r[i] = a[i] << b;
+  return r;
+}
+template<class T>
+valarray<T> operator<<(const typename valarray<T>::value_type& a, const valarray<T>& b) {
+  valarray<T> r(b.size());
+  for (size_t i = 0; i < b.size(); i++)
+    r[i] = a << b[i];
+  return r;
+}
+template<class T> valarray<T> operator>>(const valarray<T>& a, const valarray<T>& b) {
+  valarray<T> r(a.size());
+  for (size_t i = 0; i < a.size(); i++)
+    r[i] = a[i] >> b[i];
+  return r;
+}
+template<class T>
+valarray<T> operator>>(const valarray<T>& a, const typename valarray<T>::value_type& b) {
+  valarray<T> r(a.size());
+  for (size_t i = 0; i < a.size(); i++)
+    r[i] = a[i] >> b;
+  return r;
+}
+template<class T>
+valarray<T> operator>>(const typename valarray<T>::value_type& a, const valarray<T>& b) {
+  valarray<T> r(b.size());
+  for (size_t i = 0; i < b.size(); i++)
+    r[i] = a >> b[i];
+  return r;
+}
+template<class T> valarray<bool> operator&&(const valarray<T>& a, const valarray<T>& b) {
+  valarray<bool> r(a.size());
+  for (size_t i = 0; i < a.size(); i++)
+    r[i] = a[i] && b[i];
+  return r;
+}
+template<class T>
+valarray<bool> operator&&(const valarray<T>& a, const typename valarray<T>::value_type& b) {
+  valarray<bool> r(a.size());
+  for (size_t i = 0; i < a.size(); i++)
+    r[i] = a[i] && b;
+  return r;
+}
+template<class T>
+valarray<bool> operator&&(const typename valarray<T>::value_type& a, const valarray<T>& b) {
+  valarray<bool> r(b.size());
+  for (size_t i = 0; i < b.size(); i++)
+    r[i] = a && b[i];
+  return r;
+}
+template<class T> valarray<bool> operator||(const valarray<T>& a, const valarray<T>& b) {
+  valarray<bool> r(a.size());
+  for (size_t i = 0; i < a.size(); i++)
+    r[i] = a[i] || b[i];
+  return r;
+}
+template<class T>
+valarray<bool> operator||(const valarray<T>& a, const typename valarray<T>::value_type& b) {
+  valarray<bool> r(a.size());
+  for (size_t i = 0; i < a.size(); i++)
+    r[i] = a[i] || b;
+  return r;
+}
+template<class T>
+valarray<bool> operator||(const typename valarray<T>::value_type& a, const valarray<T>& b) {
+  valarray<bool> r(b.size());
+  for (size_t i = 0; i < b.size(); i++)
+    r[i] = a || b[i];
+  return r;
+}
+template<class T> valarray<bool> operator==(const valarray<T>& a, const valarray<T>& b) {
+  valarray<bool> r(a.size());
+  for (size_t i = 0; i < a.size(); i++)
+    r[i] = a[i] == b[i];
+  return r;
+}
+template<class T>
+valarray<bool> operator==(const valarray<T>& a, const typename valarray<T>::value_type& b) {
+  valarray<bool> r(a.size());
+  for (size_t i = 0; i < a.size(); i++)
+    r[i] = a[i] == b;
+  return r;
+}
+template<class T>
+valarray<bool> operator==(const typename valarray<T>::value_type& a, const valarray<T>& b) {
+  valarray<bool> r(b.size());
+  for (size_t i = 0; i < b.size(); i++)
+    r[i] = a == b[i];
+  return r;
+}
+template<class T> valarray<bool> operator!=(const valarray<T>& a, const valarray<T>& b) {
+  valarray<bool> r(a.size());
+  for (size_t i = 0; i < a.size(); i++)
+    r[i] = a[i] != b[i];
+  return r;
+}
+template<class T>
+valarray<bool> operator!=(const valarray<T>& a, const typename valarray<T>::value_type& b) {
+  valarray<bool> r(a.size());
+  for (size_t i = 0; i < a.size(); i++)
+    r[i] = a[i] != b;
+  return r;
+}
+template<class T>
+valarray<bool> operator!=(const typename valarray<T>::value_type& a, const valarray<T>& b) {
+  valarray<bool> r(b.size());
+  for (size_t i = 0; i < b.size(); i++)
+    r[i] = a != b[i];
+  return r;
+}
+template<class T> valarray<bool> operator<(const valarray<T>& a, const valarray<T>& b) {
+  valarray<bool> r(a.size());
+  for (size_t i = 0; i < a.size(); i++)
+    r[i] = a[i] < b[i];
+  return r;
+}
+template<class T>
+valarray<bool> operator<(const valarray<T>& a, const typename valarray<T>::value_type& b) {
+  valarray<bool> r(a.size());
+  for (size_t i = 0; i < a.size(); i++)
+    r[i] = a[i] < b;
+  return r;
+}
+template<class T>
+valarray<bool> operator<(const typename valarray<T>::value_type& a, const valarray<T>& b) {
+  valarray<bool> r(b.size());
+  for (size_t i = 0; i < b.size(); i++)
+    r[i] = a < b[i];
+  return r;
+}
+template<class T> valarray<bool> operator>(const valarray<T>& a, const valarray<T>& b) {
+  valarray<bool> r(a.size());
+  for (size_t i = 0; i < a.size(); i++)
+    r[i] = a[i] > b[i];
+  return r;
+}
+template<class T>
+valarray<bool> operator>(const valarray<T>& a, const typename valarray<T>::value_type& b) {
+  valarray<bool> r(a.size());
+  for (size_t i = 0; i < a.size(); i++)
+    r[i] = a[i] > b;
+  return r;
+}
+template<class T>
+valarray<bool> operator>(const typename valarray<T>::value_type& a, const valarray<T>& b) {
+  valarray<bool> r(b.size());
+  for (size_t i = 0; i < b.size(); i++)
+    r[i] = a > b[i];
+  return r;
+}
+template<class T> valarray<bool> operator<=(const valarray<T>& a, const valarray<T>& b) {
+  valarray<bool> r(a.size());
+  for (size_t i = 0; i < a.size(); i++)
+    r[i] = a[i] <= b[i];
+  return r;
+}
+template<class T>
+valarray<bool> operator<=(const valarray<T>& a, const typename valarray<T>::value_type& b) {
+  valarray<bool> r(a.size());
+  for (size_t i = 0; i < a.size(); i++)
+    r[i] = a[i] <= b;
+  return r;
+}
+template<class T>
+valarray<bool> operator<=(const typename valarray<T>::value_type& a, const valarray<T>& b) {
+  valarray<bool> r(b.size());
+  for (size_t i = 0; i < b.size(); i++)
+    r[i] = a <= b[i];
+  return r;
+}
+template<class T> valarray<bool> operator>=(const valarray<T>& a, const valarray<T>& b) {
+  valarray<bool> r(a.size());
+  for (size_t i = 0; i < a.size(); i++)
+    r[i] = a[i] >= b[i];
+  return r;
+}
+template<class T>
+valarray<bool> operator>=(const valarray<T>& a, const typename valarray<T>::value_type& b) {
+  valarray<bool> r(a.size());
+  for (size_t i = 0; i < a.size(); i++)
+    r[i] = a[i] >= b;
+  return r;
+}
+template<class T>
+valarray<bool> operator>=(const typename valarray<T>::value_type& a, const valarray<T>& b) {
+  valarray<bool> r(b.size());
+  for (size_t i = 0; i < b.size(); i++)
+    r[i] = a >= b[i];
+  return r;
+}
+template<class T> valarray<T> abs(const valarray<T>& a) {
+  valarray<T> r(a.size());
+  for (size_t i = 0; i < a.size(); i++)
+    r[i] = __ac::abs(a[i]);
+  return r;
+}
+template<class T> valarray<T> exp(const valarray<T>& a) {
+  valarray<T> r(a.size());
+  for (size_t i = 0; i < a.size(); i++)
+    r[i] = __ac::exp(a[i]);
+  return r;
+}
+template<class T> valarray<T> log(const valarray<T>& a) {
+  valarray<T> r(a.size());
+  for (size_t i = 0; i < a.size(); i++)
+    r[i] = __ac::log(a[i]);
+  return r;
+}
+template<class T> valarray<T> log10(const valarray<T>& a) {
+  valarray<T> r(a.size());
+  for (size_t i = 0; i < a.size(); i++)
+    r[i] = __ac::log10(a[i]);
+  return r;
+}
+template<class T> valarray<T> sqrt(const valarray<T>& a) {
+  valarray<T> r(a.size());
+  for (size_t i = 0; i < a.size(); i++)
+    r[i] = __ac::sqrt(a[i]);
+  return r;
+}
+template<class T> valarray<T> sin(const valarray<T>& a) {
+  valarray<T> r(a.size());
+  for (size_t i = 0; i < a.size(); i++)
+    r[i] = __ac::sin(a[i]);
+  return r;
+}
+template<class T> valarray<T> cos(const valarray<T>& a) {
+  valarray<T> r(a.size());
+  for (size_t i = 0; i < a.size(); i++)
+    r[i] = __ac::cos(a[i]);
+  return r;
+}
+template<class T> valarray<T> tan(const valarray<T>& a) {
+  valarray<T> r(a.size());
+  for (size_t i = 0; i < a.size(); i++)
+    r[i] = __ac::tan(a[i]);
+  return r;
+}
+template<class T> valarray<T> asin(const valarray<T>& a) {
+  valarray<T> r(a.size());
+  for (size_t i = 0; i < a.size(); i++)
+    r[i] = __ac::asin(a[i]);
+  return r;
+}
+template<class T> valarray<T> acos(const valarray<T>& a) {
+  valarray<T> r(a.size());
+  for (size_t i = 0; i < a.size(); i++)
+    r[i] = __ac::acos(a[i]);
+  return r;
+}
+template<class T> valarray<T> atan(const valarray<T>& a) {
+  valarray<T> r(a.size());
+  for (size_t i = 0; i < a.size(); i++)
+    r[i] = __ac::atan(a[i]);
+  return r;
+}
+template<class T> valarray<T> sinh(const valarray<T>& a) {
+  valarray<T> r(a.size());
+  for (size_t i = 0; i < a.size(); i++)
+    r[i] = __ac::sinh(a[i]);
+  return r;
+}
+template<class T> valarray<T> cosh(const valarray<T>& a) {
+  valarray<T> r(a.size());
+  for (size_t i = 0; i < a.size(); i++)
+    r[i] = __ac::cosh(a[i]);
+  return r;
+}
+template<class T> valarray<T> tanh(const valarray<T>& a) {
+  valarray<T> r(a.size());
+  for (size_t i = 0; i < a.size(); i++)
+    r[i] = __ac::tanh(a[i]);
+  return r;
+}
+template<class T> valarray<T> atan2(const valarray<T>& a, const valarray<T>& b) {
+  valarray<T> r(a.size());
+  for (size_t i = 0; i < a.size(); i++)
+    r[i] = __ac::atan2(a[i], b[i]);
+  return r;
+}
+template<class T> valarray<T> atan2(const valarray<T>& a, const typename valarray<T>::value_type& b) {
+  valarray<T> r(a.size());
+  for (size_t i = 0; i < a.size(); i++)
+    r[i] = __ac::atan2(a[i], b);
+  return r;
+}
+template<class T> valarray<T> atan2(const typename valarray<T>::value_type& a, const valarray<T>& b) {
+  valarray<T> r(b.size());
+  for (size_t i = 0; i < b.size(); i++)
+    r[i] = __ac::atan2(a, b[i]);
+  return r;
+}
+template<class T> valarray<T> pow(const valarray<T>& a, const valarray<T>& b) {
+  valarray<T> r(a.size());
+  for (size_t i = 0; i < a.size(); i++)
+    r[i] = __ac::pow(a[i], b[i]);
+  return r;
+}
+template<class T> valarray<T> pow(const valarray<T>& a, const typename valarray<T>::value_type& b) {
+  valarray<T> r(a.size());
+  for (size_t i = 0; i < a.size(); i++)
+    r[i] = __ac::pow(a[i], b);
+  return r;
+}
+template<class T> valarray<T> pow(const typename valarray<T>::value_type& a, const valarray<T>& b) {
+  valarray<T> r(b.size());
+  for (size_t i = 0; i < b.size(); i++)
+    r[i] = __ac::pow(a, b[i]);
+  return r;
+}
+template<class T> void swap(valarray<T>& a, valarray<T>& b) noexcept { a.swap(b); }
+template<class T> T* begin(valarray<T>& a) { return a.__data(); }
+template<class T> const T* begin(const valarray<T>& a) { return a.__data(); }
+template<class T> T* end(valarray<T>& a) { return a.__data() + a.size(); }
+template<class T> const T* end(const valarray<T>& a) { return a.__data() + a.size(); }
+
+__AC_END
+
+#endif
