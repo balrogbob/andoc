@@ -1,0 +1,206 @@
+// <sstream>
+#ifndef _AC_SSTREAM
+#define _AC_SSTREAM
+
+#include <istream>
+
+__AC_BEGIN
+
+template<class C, class Tr, class A>
+class basic_stringbuf : public basic_streambuf<C, Tr> {
+  using Base = basic_streambuf<C, Tr>;
+
+public:
+  using int_type = typename Tr::int_type;
+  using pos_type = typename Tr::pos_type;
+  using off_type = typename Tr::off_type;
+  using allocator_type = A;
+  using string_type = basic_string<C, Tr, A>;
+
+private:
+  // In output mode the string is stretched to its capacity; __len is the
+  // part that has been written.
+  string_type __s;
+  size_t __len = 0;
+  ios_base::openmode __mode = ios_base::in | ios_base::out;
+
+  size_t __written() const {
+    size_t p = this->pptr() ? this->pptr() - this->pbase() : 0;
+    return p > __len ? p : __len;
+  }
+  void __set_areas(size_t get, size_t put) {
+    C* p = &__s[0];
+    if (__mode & ios_base::out) {
+      this->setp(p, p + __s.size());
+      while (put > 0x40000000) {
+        this->pbump(0x40000000);
+        put -= 0x40000000;
+      }
+      this->pbump(static_cast<int>(put));
+    }
+    if (__mode & ios_base::in)
+      this->setg(p, p + get, p + __len);
+  }
+  void __init() {
+    __len = __s.size();
+    if (__mode & ios_base::out)
+      __s.resize(__s.capacity());
+    __set_areas(0, __mode & (ios_base::ate | ios_base::app) ? __len : 0);
+  }
+
+public:
+  basic_stringbuf() : basic_stringbuf(ios_base::in | ios_base::out) {}
+  explicit basic_stringbuf(ios_base::openmode mode) : __mode(mode) { __init(); }
+  explicit basic_stringbuf(const string_type& s,
+                           ios_base::openmode mode = ios_base::in | ios_base::out)
+      : __s(s), __mode(mode) {
+    __init();
+  }
+  basic_stringbuf(const basic_stringbuf&) = delete;
+  basic_stringbuf(basic_stringbuf&& o) : __mode(o.__mode) { swap(o); }
+  basic_stringbuf& operator=(basic_stringbuf&& o) {
+    swap(o);
+    return *this;
+  }
+  void swap(basic_stringbuf& o) {
+    size_t g = this->gptr() ? this->gptr() - this->eback() : 0;
+    size_t p = this->pptr() ? this->pptr() - this->pbase() : 0;
+    size_t og = o.gptr() ? o.gptr() - o.eback() : 0;
+    size_t op = o.pptr() ? o.pptr() - o.pbase() : 0;
+    size_t len = __written(), olen = o.__written();
+    Base::swap(o);
+    __s.swap(o.__s);
+    ios_base::openmode m = __mode;
+    __mode = o.__mode;
+    o.__mode = m;
+    __len = olen;
+    o.__len = len;
+    __set_areas(og, op);
+    o.__set_areas(g, p);
+  }
+
+  string_type str() const {
+    size_t n = __mode & ios_base::out ? __written() : __mode & ios_base::in ? __len : 0;
+    return string_type(__s.data(), n, __s.get_allocator());
+  }
+  void str(const string_type& s) {
+    __s = s;
+    __init();
+  }
+#if __cplusplus >= 202002L
+  basic_string_view<C, Tr> view() const noexcept {
+    size_t n = __mode & ios_base::out ? __written() : __mode & ios_base::in ? __len : 0;
+    return basic_string_view<C, Tr>(__s.data(), n);
+  }
+#endif
+
+protected:
+  int_type underflow() override {
+    if (!(__mode & ios_base::in))
+      return Tr::eof();
+    __len = __written();
+    this->setg(this->eback(), this->gptr(), &__s[0] + __len);
+    return this->gptr() < this->egptr() ? Tr::to_int_type(*this->gptr()) : Tr::eof();
+  }
+  int_type pbackfail(int_type c = Tr::eof()) override {
+    if (this->eback() == this->gptr())
+      return Tr::eof();
+    if (Tr::eq_int_type(c, Tr::eof())) {
+      this->gbump(-1);
+      return Tr::not_eof(c);
+    }
+    if (!Tr::eq(Tr::to_char_type(c), this->gptr()[-1]) && !(__mode & ios_base::out))
+      return Tr::eof();
+    this->gbump(-1);
+    *this->gptr() = Tr::to_char_type(c);
+    return c;
+  }
+  int_type overflow(int_type c = Tr::eof()) override {
+    if (!(__mode & ios_base::out))
+      return Tr::eof();
+    if (Tr::eq_int_type(c, Tr::eof()))
+      return Tr::not_eof(c);
+    size_t get = this->gptr() ? this->gptr() - this->eback() : 0;
+    size_t put = this->pptr() - this->pbase();
+    __len = __written();
+    __s.push_back(Tr::to_char_type(c));
+    __s.resize(__s.capacity());
+    if (put + 1 > __len)
+      __len = put + 1;
+    __set_areas(get, put + 1);
+    return c;
+  }
+  pos_type seekoff(off_type off, ios_base::seekdir way, ios_base::openmode which) override {
+    bool in = which & __mode & ios_base::in, out = which & __mode & ios_base::out;
+    if ((!in && !out) || (in && out && way == ios_base::cur))
+      return pos_type(off_type(-1));
+    __len = __written();
+    off_type from = 0;
+    if (way == ios_base::cur)
+      from = in ? this->gptr() - this->eback() : this->pptr() - this->pbase();
+    else if (way == ios_base::end)
+      from = __len;
+    off_type to = from + off;
+    if (to < 0 || to > static_cast<off_type>(__len))
+      return pos_type(off_type(-1));
+    size_t get = this->gptr() ? this->gptr() - this->eback() : 0;
+    size_t put = this->pptr() ? this->pptr() - this->pbase() : 0;
+    __set_areas(in ? to : get, out ? to : put);
+    return pos_type(to);
+  }
+  pos_type seekpos(pos_type pos, ios_base::openmode which) override {
+    return seekoff(off_type(pos), ios_base::beg, which);
+  }
+};
+
+#define __AC_STREAM(Name, Base, default_mode, forced)                                   \
+  template<class C, class Tr, class A>                                                  \
+  class Name : public Base<C, Tr> {                                                     \
+    basic_stringbuf<C, Tr, A> __sb;                                                     \
+                                                                                        \
+  public:                                                                               \
+    using string_type = basic_string<C, Tr, A>;                                         \
+    Name() : Name(default_mode) {}                                                      \
+    explicit Name(ios_base::openmode mode) : Base<C, Tr>(&__sb), __sb(mode | forced) {} \
+    explicit Name(const string_type& s, ios_base::openmode mode = default_mode)         \
+        : Base<C, Tr>(&__sb), __sb(s, mode | forced) {}                                 \
+    Name(Name&& o) : Base<C, Tr>(__ac::move(o)), __sb(__ac::move(o.__sb)) {             \
+      this->set_rdbuf(&__sb);                                                           \
+    }                                                                                   \
+    Name& operator=(Name&& o) {                                                         \
+      Base<C, Tr>::operator=(__ac::move(o));                                            \
+      __sb = __ac::move(o.__sb);                                                        \
+      return *this;                                                                     \
+    }                                                                                   \
+    void swap(Name& o) {                                                                \
+      Base<C, Tr>::swap(o);                                                             \
+      __sb.swap(o.__sb);                                                                \
+    }                                                                                   \
+    basic_stringbuf<C, Tr, A>* rdbuf() const {                                          \
+      return const_cast<basic_stringbuf<C, Tr, A>*>(&__sb);                             \
+    }                                                                                   \
+    string_type str() const { return __sb.str(); }                                      \
+    void str(const string_type& s) { __sb.str(s); }                                     \
+    __AC_VIEW                                                                           \
+  };
+#if __cplusplus >= 202002L
+#define __AC_VIEW basic_string_view<C, Tr> view() const noexcept { return __sb.view(); }
+#else
+#define __AC_VIEW
+#endif
+__AC_STREAM(basic_istringstream, basic_istream, ios_base::in, ios_base::in)
+__AC_STREAM(basic_ostringstream, basic_ostream, ios_base::out, ios_base::out)
+__AC_STREAM(basic_stringstream, basic_iostream, ios_base::in | ios_base::out,
+            ios_base::openmode(0))
+#undef __AC_STREAM
+#undef __AC_VIEW
+
+extern template class basic_stringbuf<char>;
+extern template class basic_stringbuf<wchar_t>;
+extern template class basic_istringstream<char>;
+extern template class basic_ostringstream<char>;
+extern template class basic_stringstream<char>;
+
+__AC_END
+
+#endif

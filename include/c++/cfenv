@@ -1,0 +1,17 @@
+// <cfenv>
+#ifndef _AC_CFENV
+#define _AC_CFENV
+
+#include <__ac/config.h>
+#include <fenv.h>
+
+__AC_BEGIN
+
+using ::fenv_t; using ::fexcept_t; using ::feclearexcept; using ::fegetexceptflag;
+using ::feraiseexcept; using ::fesetexceptflag; using ::fetestexcept; using ::fegetround;
+using ::fesetround; using ::fegetenv; using ::feholdexcept; using ::fesetenv;
+using ::feupdateenv;
+
+__AC_END
+
+#endif

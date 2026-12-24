@@ -1,0 +1,734 @@
+// <algorithm>
+#ifndef _AC_ALGORITHM
+#define _AC_ALGORITHM
+
+#include <__ac/algo_base.h>
+#include <__ac/binary_search.h>
+#include <__ac/heap.h>
+#include <__ac/search.h>
+#include <__ac/sort.h>
+#include <__ac/urbg.h>
+#include <initializer_list>
+
+__AC_BEGIN
+
+namespace __detail {
+size_t __rand_below(size_t n);  // from rand()
+}
+
+// Queries.
+template<class I, class P>
+constexpr bool all_of(I first, I last, P pred) {
+  for (; first != last; ++first)
+    if (!pred(*first))
+      return false;
+  return true;
+}
+template<class I, class P>
+constexpr bool any_of(I first, I last, P pred) {
+  for (; first != last; ++first)
+    if (pred(*first))
+      return true;
+  return false;
+}
+template<class I, class P>
+constexpr bool none_of(I first, I last, P pred) { return !__ac::any_of(first, last, pred); }
+template<class I, class F>
+constexpr F for_each(I first, I last, F f) {
+  for (; first != last; ++first)
+    f(*first);
+  return f;
+}
+template<class I, class N, class F>
+constexpr I for_each_n(I first, N n, F f) {
+  for (; n > 0; --n, (void)++first)
+    f(*first);
+  return first;
+}
+template<class I, class P>
+constexpr I find_if_not(I first, I last, P pred) {
+  for (; first != last; ++first)
+    if (!pred(*first))
+      return first;
+  return first;
+}
+template<class A, class B, class P>
+constexpr A find_end(A first, A last, B first2, B last2, P pred) {
+  A result = last;
+  if (first2 == last2)
+    return result;
+  for (;;) {
+    auto m = __detail::__search(first, last, first2, last2, pred);
+    if (m.first == last)
+      return result;
+    result = m.first;
+    first = m.first;
+    ++first;
+  }
+}
+template<class A, class B>
+constexpr A find_end(A first, A last, B first2, B last2) {
+  return __ac::find_end(first, last, first2, last2, equal_to<>());
+}
+template<class A, class B, class P>
+constexpr A find_first_of(A first, A last, B first2, B last2, P pred) {
+  for (; first != last; ++first)
+    for (B j = first2; j != last2; ++j)
+      if (pred(*first, *j))
+        return first;
+  return last;
+}
+template<class A, class B>
+constexpr A find_first_of(A first, A last, B first2, B last2) {
+  return __ac::find_first_of(first, last, first2, last2, equal_to<>());
+}
+template<class I, class P>
+constexpr I adjacent_find(I first, I last, P pred) {
+  if (first == last)
+    return last;
+  for (I next = first; ++next != last; first = next)
+    if (pred(*first, *next))
+      return first;
+  return last;
+}
+template<class I>
+constexpr I adjacent_find(I first, I last) {
+  return __ac::adjacent_find(first, last, equal_to<>());
+}
+template<class I, class T>
+constexpr __detail::__iter_diff<I> count(I first, I last, const T& v) {
+  __detail::__iter_diff<I> n = 0;
+  for (; first != last; ++first)
+    if (*first == v)
+      ++n;
+  return n;
+}
+template<class I, class P>
+constexpr __detail::__iter_diff<I> count_if(I first, I last, P pred) {
+  __detail::__iter_diff<I> n = 0;
+  for (; first != last; ++first)
+    if (pred(*first))
+      ++n;
+  return n;
+}
+template<class A, class B, class P>
+constexpr pair<A, B> mismatch(A first, A last, B first2, P pred) {
+  while (first != last && pred(*first, *first2))
+    ++first, (void)++first2;
+  return pair<A, B>(first, first2);
+}
+template<class A, class B>
+constexpr pair<A, B> mismatch(A first, A last, B first2) {
+  return __ac::mismatch(first, last, first2, equal_to<>());
+}
+template<class A, class B, class P>
+constexpr pair<A, B> mismatch(A first, A last, B first2, B last2, P pred) {
+  while (first != last && first2 != last2 && pred(*first, *first2))
+    ++first, (void)++first2;
+  return pair<A, B>(first, first2);
+}
+template<class A, class B>
+constexpr pair<A, B> mismatch(A first, A last, B first2, B last2) {
+  return __ac::mismatch(first, last, first2, last2, equal_to<>());
+}
+template<class I, class N, class T, class P>
+constexpr I search_n(I first, I last, N count, const T& v, P pred) {
+  if (count <= 0)
+    return first;
+  for (; first != last; ++first) {
+    if (!pred(*first, v))
+      continue;
+    I i = first;
+    N n = 1;
+    for (;;) {
+      if (n == count)
+        return first;
+      if (++i == last)
+        return last;
+      if (!pred(*i, v))
+        break;
+      ++n;
+    }
+    first = i;
+  }
+  return last;
+}
+template<class I, class N, class T>
+constexpr I search_n(I first, I last, N count, const T& v) {
+  return __ac::search_n(first, last, count, v, equal_to<>());
+}
+template<class A, class B, class P>
+constexpr bool is_permutation(A first, A last, B first2, P pred) {
+  for (; first != last && pred(*first, *first2); ++first, (void)++first2) {
+  }
+  if (first == last)
+    return true;
+  B last2 = first2;
+  __ac::advance(last2, __ac::distance(first, last));
+  for (A i = first; i != last; ++i) {
+    bool seen = false;
+    for (A j = first; j != i && !seen; ++j)
+      seen = pred(*j, *i);
+    if (seen)
+      continue;
+    ptrdiff_t n2 = 0;
+    for (B j = first2; j != last2; ++j)
+      if (pred(*i, *j))
+        ++n2;
+    if (n2 == 0)
+      return false;
+    ptrdiff_t n1 = 1;
+    A j = i;
+    for (++j; j != last; ++j)
+      if (pred(*i, *j))
+        ++n1;
+    if (n1 != n2)
+      return false;
+  }
+  return true;
+}
+template<class A, class B>
+constexpr bool is_permutation(A first, A last, B first2) {
+  return __ac::is_permutation(first, last, first2, equal_to<>());
+}
+template<class A, class B, class P>
+constexpr bool is_permutation(A first, A last, B first2, B last2, P pred) {
+  if (__ac::distance(first, last) != __ac::distance(first2, last2))
+    return false;
+  return __ac::is_permutation(first, last, first2, pred);
+}
+template<class A, class B>
+constexpr bool is_permutation(A first, A last, B first2, B last2) {
+  return __ac::is_permutation(first, last, first2, last2, equal_to<>());
+}
+
+// Modifying.
+template<class I, class O, class P>
+constexpr O copy_if(I first, I last, O d, P pred) {
+  for (; first != last; ++first)
+    if (pred(*first)) {
+      *d = *first;
+      ++d;
+    }
+  return d;
+}
+template<class I, class O, class F>
+constexpr O transform(I first, I last, O d, F f) {
+  for (; first != last; ++first, (void)++d)
+    *d = f(*first);
+  return d;
+}
+template<class A, class B, class O, class F>
+constexpr O transform(A first, A last, B first2, O d, F f) {
+  for (; first != last; ++first, (void)++first2, (void)++d)
+    *d = f(*first, *first2);
+  return d;
+}
+template<class I, class P, class T>
+constexpr void replace_if(I first, I last, P pred, const T& v) {
+  for (; first != last; ++first)
+    if (pred(*first))
+      *first = v;
+}
+template<class I, class T>
+constexpr void replace(I first, I last, const T& old, const T& v) {
+  for (; first != last; ++first)
+    if (*first == old)
+      *first = v;
+}
+template<class I, class O, class P, class T>
+constexpr O replace_copy_if(I first, I last, O d, P pred, const T& v) {
+  for (; first != last; ++first, (void)++d) {
+    if (pred(*first))
+      *d = v;
+    else
+      *d = *first;
+  }
+  return d;
+}
+template<class I, class O, class T>
+constexpr O replace_copy(I first, I last, O d, const T& old, const T& v) {
+  return __ac::replace_copy_if(first, last, d, [&](auto&& x) { return x == old; }, v);
+}
+template<class I, class F>
+constexpr void generate(I first, I last, F f) {
+  for (; first != last; ++first)
+    *first = f();
+}
+template<class O, class N, class F>
+constexpr O generate_n(O first, N n, F f) {
+  for (; n > 0; --n, (void)++first)
+    *first = f();
+  return first;
+}
+template<class I, class P>
+constexpr I remove_if(I first, I last, P pred) {
+  first = __ac::find_if(first, last, pred);
+  if (first != last)
+    for (I i = first; ++i != last;)
+      if (!pred(*i)) {
+        *first = __ac::move(*i);
+        ++first;
+      }
+  return first;
+}
+template<class I, class T>
+constexpr I remove(I first, I last, const T& v) {
+  return __ac::remove_if(first, last, [&](auto&& x) { return x == v; });
+}
+template<class I, class O, class P>
+constexpr O remove_copy_if(I first, I last, O d, P pred) {
+  for (; first != last; ++first)
+    if (!pred(*first)) {
+      *d = *first;
+      ++d;
+    }
+  return d;
+}
+template<class I, class O, class T>
+constexpr O remove_copy(I first, I last, O d, const T& v) {
+  return __ac::remove_copy_if(first, last, d, [&](auto&& x) { return x == v; });
+}
+template<class I, class P>
+constexpr I unique(I first, I last, P pred) {
+  first = __ac::adjacent_find(first, last, pred);
+  if (first == last)
+    return last;
+  I i = first;
+  for (++i; ++i != last;)
+    if (!pred(*first, *i))
+      *++first = __ac::move(*i);
+  return ++first;
+}
+template<class I>
+constexpr I unique(I first, I last) { return __ac::unique(first, last, equal_to<>()); }
+template<class I, class O, class P>
+constexpr O unique_copy(I first, I last, O d, P pred) {
+  if (first == last)
+    return d;
+  __detail::__iter_value<I> v = *first;
+  *d = v;
+  ++d;
+  while (++first != last)
+    if (!pred(v, *first)) {
+      v = *first;
+      *d = v;
+      ++d;
+    }
+  return d;
+}
+template<class I, class O>
+constexpr O unique_copy(I first, I last, O d) {
+  return __ac::unique_copy(first, last, d, equal_to<>());
+}
+template<class I, class O>
+constexpr O reverse_copy(I first, I last, O d) {
+  while (first != last) {
+    *d = *--last;
+    ++d;
+  }
+  return d;
+}
+template<class I, class O>
+constexpr O rotate_copy(I first, I middle, I last, O d) {
+  return __ac::copy(first, middle, __ac::copy(middle, last, d));
+}
+template<class I, class G>
+void shuffle(I first, I last, G&& g) {
+  for (auto n = last - first; n > 1; --n)
+    __ac::iter_swap(first + (n - 1), first + __detail::__uniform_bits(g, n - 1));
+}
+template<class I, class F>
+void random_shuffle(I first, I last, F&& r) {
+  for (auto n = last - first; n > 1; --n)
+    __ac::iter_swap(first + (n - 1), first + r(n));
+}
+template<class I>
+void random_shuffle(I first, I last) {
+  __ac::random_shuffle(first, last,
+                       [](auto n) { return __detail::__rand_below(static_cast<size_t>(n)); });
+}
+template<class I, class O, class N, class G>
+O sample(I first, I last, O d, N n, G&& g) {
+  if constexpr (__detail::__is_forward<I>) {
+    // Selection sampling: keeps the order.
+    N left = static_cast<N>(__ac::distance(first, last));
+    for (n = __ac::min(n, left); n > 0; ++first, (void)--left)
+      if (__detail::__uniform_bits(g, left - 1) < static_cast<unsigned long long>(n)) {
+        *d = *first;
+        ++d;
+        --n;
+      }
+    return d;
+  } else {
+    // Reservoir sampling.
+    N seen = 0;
+    for (; first != last && seen < n; ++first, (void)++seen)
+      d[seen] = *first;
+    for (N i = seen; first != last; ++first, (void)++i) {
+      auto at = __detail::__uniform_bits(g, i);
+      if (at < static_cast<unsigned long long>(n))
+        d[at] = *first;
+    }
+    return d + seen;
+  }
+}
+
+// Partitions.
+template<class I, class P>
+constexpr bool is_partitioned(I first, I last, P pred) {
+  first = __ac::find_if_not(first, last, pred);
+  return __ac::find_if(first, last, pred) == last;
+}
+template<class I, class P>
+constexpr I partition(I first, I last, P pred) {
+  first = __ac::find_if_not(first, last, pred);
+  if (first != last)
+    for (I i = first; ++i != last;)
+      if (pred(*i)) {
+        __ac::iter_swap(first, i);
+        ++first;
+      }
+  return first;
+}
+template<class I, class A, class B, class P>
+constexpr pair<A, B> partition_copy(I first, I last, A yes, B no, P pred) {
+  for (; first != last; ++first) {
+    if (pred(*first)) {
+      *yes = *first;
+      ++yes;
+    } else {
+      *no = *first;
+      ++no;
+    }
+  }
+  return pair<A, B>(yes, no);
+}
+namespace __detail {
+template<class I, class P>
+I __stable_partition(I first, ptrdiff_t n, P& pred) {
+  if (n == 1) {
+    I next = first;
+    return pred(*first) ? ++next : first;
+  }
+  I mid = first;
+  __ac::advance(mid, n / 2);
+  I a = __stable_partition(first, n / 2, pred);
+  I b = __stable_partition(mid, n - n / 2, pred);
+  return __ac::rotate(a, mid, b);
+}
+}
+template<class I, class P>
+I stable_partition(I first, I last, P pred) {
+  ptrdiff_t n = __ac::distance(first, last);
+  return n ? __detail::__stable_partition(first, n, pred) : first;
+}
+
+// Partial sorting.
+template<class I, class C>
+constexpr void partial_sort(I first, I middle, I last, C comp) {
+  auto n = middle - first;
+  if (n == 0)
+    return;
+  __ac::make_heap(first, middle, comp);
+  for (I i = middle; i < last; ++i)
+    if (comp(*i, *first)) {
+      __detail::__iter_value<I> v = __ac::move(*i);
+      *i = __ac::move(*first);
+      __detail::__sift_down(first, decltype(n)(0), n, __ac::move(v), comp);
+    }
+  __ac::sort_heap(first, middle, comp);
+}
+template<class I>
+constexpr void partial_sort(I first, I middle, I last) {
+  __ac::partial_sort(first, middle, last, less<>());
+}
+template<class I, class R, class C>
+constexpr R partial_sort_copy(I first, I last, R out, R out_last, C comp) {
+  R end = out;
+  for (; first != last && end != out_last; ++first, (void)++end)
+    *end = *first;
+  __ac::make_heap(out, end, comp);
+  auto n = end - out;
+  if (n > 0)
+    for (; first != last; ++first)
+      if (comp(*first, *out))
+        __detail::__sift_down(out, decltype(n)(0), n, __detail::__iter_value<R>(*first), comp);
+  __ac::sort_heap(out, end, comp);
+  return end;
+}
+template<class I, class R>
+constexpr R partial_sort_copy(I first, I last, R out, R out_last) {
+  return __ac::partial_sort_copy(first, last, out, out_last, less<>());
+}
+template<class I, class C>
+constexpr void nth_element(I first, I nth, I last, C comp) {
+  if (nth == last)
+    return;
+  int depth = 2 * __detail::__log2(size_t(last - first));
+  while (last - first > 16) {
+    if (depth-- == 0) {
+      __ac::partial_sort(first, nth + 1, last, comp);
+      return;
+    }
+    I p = __detail::__split(first, last, comp);
+    if (nth < p)
+      last = p;
+    else
+      first = p;
+  }
+  __detail::__insertion_sort(first, last, comp);
+}
+template<class I>
+constexpr void nth_element(I first, I nth, I last) {
+  __ac::nth_element(first, nth, last, less<>());
+}
+template<class I, class C>
+constexpr I is_sorted_until(I first, I last, C comp) {
+  if (first != last)
+    for (I next = first; ++next != last; first = next)
+      if (comp(*next, *first))
+        return next;
+  return last;
+}
+template<class I>
+constexpr I is_sorted_until(I first, I last) {
+  return __ac::is_sorted_until(first, last, less<>());
+}
+template<class I, class C>
+constexpr bool is_sorted(I first, I last, C comp) {
+  return __ac::is_sorted_until(first, last, comp) == last;
+}
+template<class I>
+constexpr bool is_sorted(I first, I last) { return __ac::is_sorted(first, last, less<>()); }
+
+// Sorted ranges.
+template<class A, class B, class O, class C>
+constexpr O merge(A first, A last, B first2, B last2, O d, C comp) {
+  for (; first != last && first2 != last2; ++d) {
+    if (comp(*first2, *first)) {
+      *d = *first2;
+      ++first2;
+    } else {
+      *d = *first;
+      ++first;
+    }
+  }
+  return __ac::copy(first2, last2, __ac::copy(first, last, d));
+}
+template<class A, class B, class O>
+constexpr O merge(A first, A last, B first2, B last2, O d) {
+  return __ac::merge(first, last, first2, last2, d, less<>());
+}
+template<class A, class B, class C>
+constexpr bool includes(A first, A last, B first2, B last2, C comp) {
+  for (; first2 != last2; ++first) {
+    if (first == last || comp(*first2, *first))
+      return false;
+    if (!comp(*first, *first2))
+      ++first2;
+  }
+  return true;
+}
+template<class A, class B>
+constexpr bool includes(A first, A last, B first2, B last2) {
+  return __ac::includes(first, last, first2, last2, less<>());
+}
+template<class A, class B, class O, class C>
+constexpr O set_union(A first, A last, B first2, B last2, O d, C comp) {
+  for (; first != last && first2 != last2; ++d) {
+    if (comp(*first2, *first)) {
+      *d = *first2;
+      ++first2;
+    } else {
+      if (!comp(*first, *first2))
+        ++first2;
+      *d = *first;
+      ++first;
+    }
+  }
+  return __ac::copy(first2, last2, __ac::copy(first, last, d));
+}
+template<class A, class B, class O>
+constexpr O set_union(A first, A last, B first2, B last2, O d) {
+  return __ac::set_union(first, last, first2, last2, d, less<>());
+}
+template<class A, class B, class O, class C>
+constexpr O set_intersection(A first, A last, B first2, B last2, O d, C comp) {
+  while (first != last && first2 != last2) {
+    if (comp(*first, *first2)) {
+      ++first;
+    } else {
+      if (!comp(*first2, *first)) {
+        *d = *first;
+        ++d;
+        ++first;
+      }
+      ++first2;
+    }
+  }
+  return d;
+}
+template<class A, class B, class O>
+constexpr O set_intersection(A first, A last, B first2, B last2, O d) {
+  return __ac::set_intersection(first, last, first2, last2, d, less<>());
+}
+template<class A, class B, class O, class C>
+constexpr O set_difference(A first, A last, B first2, B last2, O d, C comp) {
+  while (first != last && first2 != last2) {
+    if (comp(*first, *first2)) {
+      *d = *first;
+      ++d;
+      ++first;
+    } else {
+      if (!comp(*first2, *first))
+        ++first;
+      ++first2;
+    }
+  }
+  return __ac::copy(first, last, d);
+}
+template<class A, class B, class O>
+constexpr O set_difference(A first, A last, B first2, B last2, O d) {
+  return __ac::set_difference(first, last, first2, last2, d, less<>());
+}
+template<class A, class B, class O, class C>
+constexpr O set_symmetric_difference(A first, A last, B first2, B last2, O d, C comp) {
+  while (first != last && first2 != last2) {
+    if (comp(*first, *first2)) {
+      *d = *first;
+      ++d;
+      ++first;
+    } else if (comp(*first2, *first)) {
+      *d = *first2;
+      ++d;
+      ++first2;
+    } else {
+      ++first;
+      ++first2;
+    }
+  }
+  return __ac::copy(first2, last2, __ac::copy(first, last, d));
+}
+template<class A, class B, class O>
+constexpr O set_symmetric_difference(A first, A last, B first2, B last2, O d) {
+  return __ac::set_symmetric_difference(first, last, first2, last2, d, less<>());
+}
+
+// Extremes.
+template<class I, class C>
+constexpr I min_element(I first, I last, C comp) {
+  I best = first;
+  if (first != last)
+    while (++first != last)
+      if (comp(*first, *best))
+        best = first;
+  return best;
+}
+template<class I>
+constexpr I min_element(I first, I last) { return __ac::min_element(first, last, less<>()); }
+template<class I, class C>
+constexpr I max_element(I first, I last, C comp) {
+  I best = first;
+  if (first != last)
+    while (++first != last)
+      if (comp(*best, *first))
+        best = first;
+  return best;
+}
+template<class I>
+constexpr I max_element(I first, I last) { return __ac::max_element(first, last, less<>()); }
+// The first of the smallest and the last of the largest.
+template<class I, class C>
+constexpr pair<I, I> minmax_element(I first, I last, C comp) {
+  pair<I, I> r(first, first);
+  if (first != last)
+    while (++first != last) {
+      if (comp(*first, *r.first))
+        r.first = first;
+      else if (!comp(*first, *r.second))
+        r.second = first;
+    }
+  return r;
+}
+template<class I>
+constexpr pair<I, I> minmax_element(I first, I last) {
+  return __ac::minmax_element(first, last, less<>());
+}
+template<class T, class C>
+constexpr T min(initializer_list<T> l, C comp) {
+  return *__ac::min_element(l.begin(), l.end(), comp);
+}
+template<class T>
+constexpr T min(initializer_list<T> l) { return __ac::min(l, less<>()); }
+template<class T, class C>
+constexpr T max(initializer_list<T> l, C comp) {
+  return *__ac::max_element(l.begin(), l.end(), comp);
+}
+template<class T>
+constexpr T max(initializer_list<T> l) { return __ac::max(l, less<>()); }
+template<class T, class C>
+constexpr pair<const T&, const T&> minmax(const T& a, const T& b, C comp) {
+  return comp(b, a) ? pair<const T&, const T&>(b, a) : pair<const T&, const T&>(a, b);
+}
+template<class T>
+constexpr pair<const T&, const T&> minmax(const T& a, const T& b) {
+  return __ac::minmax(a, b, less<>());
+}
+template<class T, class C>
+constexpr pair<T, T> minmax(initializer_list<T> l, C comp) {
+  auto r = __ac::minmax_element(l.begin(), l.end(), comp);
+  return pair<T, T>(*r.first, *r.second);
+}
+template<class T>
+constexpr pair<T, T> minmax(initializer_list<T> l) { return __ac::minmax(l, less<>()); }
+template<class T, class C>
+constexpr const T& clamp(const T& v, const T& lo, const T& hi, C comp) {
+  return comp(v, lo) ? lo : comp(hi, v) ? hi : v;
+}
+template<class T>
+constexpr const T& clamp(const T& v, const T& lo, const T& hi) {
+  return __ac::clamp(v, lo, hi, less<>());
+}
+
+// Permutations.
+template<class I, class C>
+constexpr bool next_permutation(I first, I last, C comp) {
+  if (first == last)
+    return false;
+  I i = last;
+  if (first == --i)
+    return false;
+  for (;;) {
+    I next = i;
+    if (comp(*--i, *next)) {
+      I j = last;
+      while (!comp(*i, *--j)) {
+      }
+      __ac::iter_swap(i, j);
+      __ac::reverse(next, last);
+      return true;
+    }
+    if (i == first) {
+      __ac::reverse(first, last);
+      return false;
+    }
+  }
+}
+template<class I>
+constexpr bool next_permutation(I first, I last) {
+  return __ac::next_permutation(first, last, less<>());
+}
+template<class I, class C>
+constexpr bool prev_permutation(I first, I last, C comp) {
+  return __ac::next_permutation(first, last,
+                                [&](auto&& a, auto&& b) { return bool(comp(b, a)); });
+}
+template<class I>
+constexpr bool prev_permutation(I first, I last) {
+  return __ac::prev_permutation(first, last, less<>());
+}
+
+__AC_END
+
+#endif

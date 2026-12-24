@@ -1,0 +1,283 @@
+// <map>
+#ifndef _AC_MAP
+#define _AC_MAP
+
+#include <__ac/tree.h>
+#include <__ac/throw.h>
+#include <tuple>
+#include <__ac/operators.h>
+
+__AC_BEGIN
+
+template<class Key, class T, class Compare = less<Key>,
+         class Alloc = allocator<pair<const Key, T>>>
+class map;
+template<class Key, class T, class Compare = less<Key>,
+         class Alloc = allocator<pair<const Key, T>>>
+class multimap;
+
+template<class Key, class T, class Compare, class Alloc>
+class map : public __detail::__tree<pair<const Key, T>, Key, __detail::__key_first, Compare, Alloc, false> {
+  using Base = __detail::__tree<pair<const Key, T>, Key, __detail::__key_first, Compare, Alloc, false>;
+
+public:
+  using typename Base::value_type;
+  using typename Base::iterator;
+  using typename Base::const_iterator;
+  using mapped_type = T;
+
+  class value_compare {
+    friend class map;
+
+  protected:
+    Compare comp;
+    value_compare(Compare c) : comp(c) {}
+
+  public:
+    bool operator()(const value_type& a, const value_type& b) const {
+      return comp(a.first, b.first);
+    }
+  };
+  value_compare value_comp() const { return value_compare(this->__comp()); }
+
+  map() : map(Compare()) {}
+  explicit map(const Compare& c, const Alloc& a = Alloc()) : Base(c, a) {}
+  explicit map(const Alloc& a) : Base(Compare(), a) {}
+  template<class I>
+  map(I first, I last, const Compare& c = Compare(), const Alloc& a = Alloc()) : Base(c, a) {
+    this->insert(first, last);
+  }
+  template<class I>
+  map(I first, I last, const Alloc& a) : map(first, last, Compare(), a) {}
+  map(initializer_list<value_type> l, const Compare& c = Compare(), const Alloc& a = Alloc())
+      : Base(c, a) {
+    this->insert(l);
+  }
+  map(initializer_list<value_type> l, const Alloc& a) : map(l, Compare(), a) {}
+  map(const map&) = default;
+  map(map&&) = default;
+  map(const map& o, const Alloc& a) : Base(o, a) {}
+  map(map&& o, const Alloc& a) : Base(static_cast<Base&&>(o), a) {}
+  map& operator=(const map&) = default;
+  map& operator=(map&&) = default;
+  map& operator=(initializer_list<value_type> l) {
+    this->clear();
+    this->insert(l);
+    return *this;
+  }
+
+  using Base::insert;
+  template<class P, enable_if_t<is_constructible_v<value_type, P&&>, int> = 0>
+  auto insert(P&& v) { return this->emplace(static_cast<P&&>(v)); }
+  template<class P, enable_if_t<is_constructible_v<value_type, P&&>, int> = 0>
+  iterator insert(const_iterator hint, P&& v) {
+    return this->emplace_hint(hint, static_cast<P&&>(v));
+  }
+
+  T& operator[](const Key& k) { return try_emplace(k).first->second; }
+  T& operator[](Key&& k) { return try_emplace(__ac::move(k)).first->second; }
+  T& at(const Key& k) {
+    iterator it = this->find(k);
+    if (it == this->end())
+      __throw_out_of_range("map::at");
+    return it->second;
+  }
+  const T& at(const Key& k) const { return const_cast<map*>(this)->at(k); }
+
+  template<class... A> pair<iterator, bool> try_emplace(const Key& k, A&&... a) {
+    return this->__insert_key(k, piecewise_construct, __ac::forward_as_tuple(k),
+                              __ac::forward_as_tuple(forward<A>(a)...));
+  }
+  template<class... A> pair<iterator, bool> try_emplace(Key&& k, A&&... a) {
+    return this->__insert_key(k, piecewise_construct, __ac::forward_as_tuple(__ac::move(k)),
+                              __ac::forward_as_tuple(forward<A>(a)...));
+  }
+  template<class... A> iterator try_emplace(const_iterator hint, const Key& k, A&&... a) {
+    return this->__insert_key_hint(hint, k, piecewise_construct, __ac::forward_as_tuple(k),
+                                   __ac::forward_as_tuple(forward<A>(a)...));
+  }
+  template<class... A> iterator try_emplace(const_iterator hint, Key&& k, A&&... a) {
+    return this->__insert_key_hint(hint, k, piecewise_construct,
+                                   __ac::forward_as_tuple(__ac::move(k)),
+                                   __ac::forward_as_tuple(forward<A>(a)...));
+  }
+  template<class M> pair<iterator, bool> insert_or_assign(const Key& k, M&& v) {
+    auto r = try_emplace(k, forward<M>(v));
+    if (!r.second)
+      r.first->second = forward<M>(v);
+    return r;
+  }
+  template<class M> pair<iterator, bool> insert_or_assign(Key&& k, M&& v) {
+    auto r = try_emplace(__ac::move(k), forward<M>(v));
+    if (!r.second)
+      r.first->second = forward<M>(v);
+    return r;
+  }
+  template<class M> iterator insert_or_assign(const_iterator hint, const Key& k, M&& v) {
+    size_t before = this->size();
+    iterator it = try_emplace(hint, k, forward<M>(v));
+    if (this->size() == before)
+      it->second = forward<M>(v);
+    return it;
+  }
+  template<class M> iterator insert_or_assign(const_iterator hint, Key&& k, M&& v) {
+    size_t before = this->size();
+    iterator it = try_emplace(hint, __ac::move(k), forward<M>(v));
+    if (this->size() == before)
+      it->second = forward<M>(v);
+    return it;
+  }
+};
+
+template<class I, class K = remove_const_t<typename __detail::__iter_value<I>::first_type>,
+         class V = typename __detail::__iter_value<I>::second_type, class C = less<K>,
+         class A = allocator<pair<const K, V>>, class = enable_if_t<!__detail::__is_alloc<C>>>
+map(I, I, C = C(), A = A()) -> map<K, V, C, A>;
+template<class K, class V, class C = less<K>, class A = allocator<pair<const K, V>>,
+         class = enable_if_t<!__detail::__is_alloc<C>>>
+map(initializer_list<pair<K, V>>, C = C(), A = A()) -> map<remove_const_t<K>, V, C, A>;
+template<class K, class T, class C, class A>
+bool operator==(const map<K, T, C, A>& a, const map<K, T, C, A>& b) {
+  return a.size() == b.size() && __ac::equal(a.begin(), a.end(), b.begin());
+}
+template<class K, class T, class C, class A>
+bool operator!=(const map<K, T, C, A>& a, const map<K, T, C, A>& b) {
+  return !(a == b);
+}
+template<class K, class T, class C, class A>
+bool operator<(const map<K, T, C, A>& a, const map<K, T, C, A>& b) {
+  return __ac::lexicographical_compare(a.begin(), a.end(), b.begin(), b.end());
+}
+template<class K, class T, class C, class A>
+bool operator>(const map<K, T, C, A>& a, const map<K, T, C, A>& b) {
+  return b < a;
+}
+template<class K, class T, class C, class A>
+bool operator<=(const map<K, T, C, A>& a, const map<K, T, C, A>& b) {
+  return !(b < a);
+}
+template<class K, class T, class C, class A>
+bool operator>=(const map<K, T, C, A>& a, const map<K, T, C, A>& b) {
+  return !(a < b);
+}
+template<class K, class T, class C, class A>
+void swap(map<K, T, C, A>& a, map<K, T, C, A>& b) noexcept(noexcept(a.swap(b))) { a.swap(b); }
+template<class K, class T, class C, class A, class Pred>
+size_t erase_if(map<K, T, C, A>& c, Pred pred) {
+  size_t before = c.size();
+  for (auto it = c.begin(); it != c.end();) {
+    if (pred(*it))
+      it = c.erase(it);
+    else
+      ++it;
+  }
+  return before - c.size();
+}
+
+template<class Key, class T, class Compare, class Alloc>
+class multimap : public __detail::__tree<pair<const Key, T>, Key, __detail::__key_first, Compare, Alloc, true> {
+  using Base = __detail::__tree<pair<const Key, T>, Key, __detail::__key_first, Compare, Alloc, true>;
+
+public:
+  using typename Base::value_type;
+  using typename Base::iterator;
+  using typename Base::const_iterator;
+  using mapped_type = T;
+
+  class value_compare {
+    friend class multimap;
+
+  protected:
+    Compare comp;
+    value_compare(Compare c) : comp(c) {}
+
+  public:
+    bool operator()(const value_type& a, const value_type& b) const {
+      return comp(a.first, b.first);
+    }
+  };
+  value_compare value_comp() const { return value_compare(this->__comp()); }
+
+  multimap() : multimap(Compare()) {}
+  explicit multimap(const Compare& c, const Alloc& a = Alloc()) : Base(c, a) {}
+  explicit multimap(const Alloc& a) : Base(Compare(), a) {}
+  template<class I>
+  multimap(I first, I last, const Compare& c = Compare(), const Alloc& a = Alloc()) : Base(c, a) {
+    this->insert(first, last);
+  }
+  template<class I>
+  multimap(I first, I last, const Alloc& a) : multimap(first, last, Compare(), a) {}
+  multimap(initializer_list<value_type> l, const Compare& c = Compare(), const Alloc& a = Alloc())
+      : Base(c, a) {
+    this->insert(l);
+  }
+  multimap(initializer_list<value_type> l, const Alloc& a) : multimap(l, Compare(), a) {}
+  multimap(const multimap&) = default;
+  multimap(multimap&&) = default;
+  multimap(const multimap& o, const Alloc& a) : Base(o, a) {}
+  multimap(multimap&& o, const Alloc& a) : Base(static_cast<Base&&>(o), a) {}
+  multimap& operator=(const multimap&) = default;
+  multimap& operator=(multimap&&) = default;
+  multimap& operator=(initializer_list<value_type> l) {
+    this->clear();
+    this->insert(l);
+    return *this;
+  }
+
+  using Base::insert;
+  template<class P, enable_if_t<is_constructible_v<value_type, P&&>, int> = 0>
+  auto insert(P&& v) { return this->emplace(static_cast<P&&>(v)); }
+  template<class P, enable_if_t<is_constructible_v<value_type, P&&>, int> = 0>
+  iterator insert(const_iterator hint, P&& v) {
+    return this->emplace_hint(hint, static_cast<P&&>(v));
+  }
+};
+
+template<class I, class K = remove_const_t<typename __detail::__iter_value<I>::first_type>,
+         class V = typename __detail::__iter_value<I>::second_type, class C = less<K>,
+         class A = allocator<pair<const K, V>>, class = enable_if_t<!__detail::__is_alloc<C>>>
+multimap(I, I, C = C(), A = A()) -> multimap<K, V, C, A>;
+template<class K, class V, class C = less<K>, class A = allocator<pair<const K, V>>,
+         class = enable_if_t<!__detail::__is_alloc<C>>>
+multimap(initializer_list<pair<K, V>>, C = C(), A = A()) -> multimap<remove_const_t<K>, V, C, A>;
+template<class K, class T, class C, class A>
+bool operator==(const multimap<K, T, C, A>& a, const multimap<K, T, C, A>& b) {
+  return a.size() == b.size() && __ac::equal(a.begin(), a.end(), b.begin());
+}
+template<class K, class T, class C, class A>
+bool operator!=(const multimap<K, T, C, A>& a, const multimap<K, T, C, A>& b) {
+  return !(a == b);
+}
+template<class K, class T, class C, class A>
+bool operator<(const multimap<K, T, C, A>& a, const multimap<K, T, C, A>& b) {
+  return __ac::lexicographical_compare(a.begin(), a.end(), b.begin(), b.end());
+}
+template<class K, class T, class C, class A>
+bool operator>(const multimap<K, T, C, A>& a, const multimap<K, T, C, A>& b) {
+  return b < a;
+}
+template<class K, class T, class C, class A>
+bool operator<=(const multimap<K, T, C, A>& a, const multimap<K, T, C, A>& b) {
+  return !(b < a);
+}
+template<class K, class T, class C, class A>
+bool operator>=(const multimap<K, T, C, A>& a, const multimap<K, T, C, A>& b) {
+  return !(a < b);
+}
+template<class K, class T, class C, class A>
+void swap(multimap<K, T, C, A>& a, multimap<K, T, C, A>& b) noexcept(noexcept(a.swap(b))) { a.swap(b); }
+template<class K, class T, class C, class A, class Pred>
+size_t erase_if(multimap<K, T, C, A>& c, Pred pred) {
+  size_t before = c.size();
+  for (auto it = c.begin(); it != c.end();) {
+    if (pred(*it))
+      it = c.erase(it);
+    else
+      ++it;
+  }
+  return before - c.size();
+}
+
+__AC_END
+
+#endif

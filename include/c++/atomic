@@ -1,0 +1,270 @@
+// <atomic>
+#ifndef _AC_ATOMIC
+#define _AC_ATOMIC
+
+#include <__ac/config.h>
+#include <cstddef>
+#include <cstdint>
+#include <type_traits>
+
+__AC_BEGIN
+
+enum memory_order : int {
+  memory_order_relaxed = __ATOMIC_RELAXED,
+  memory_order_consume = __ATOMIC_CONSUME,
+  memory_order_acquire = __ATOMIC_ACQUIRE,
+  memory_order_release = __ATOMIC_RELEASE,
+  memory_order_acq_rel = __ATOMIC_ACQ_REL,
+  memory_order_seq_cst = __ATOMIC_SEQ_CST
+};
+
+template<class T> T kill_dependency(T v) noexcept { return v; }
+
+namespace __detail {
+// The order of the load in a compare-exchange given only one order.
+constexpr int __failure_order(memory_order m) noexcept {
+  return m == memory_order_acq_rel ? __ATOMIC_ACQUIRE
+         : m == memory_order_release ? __ATOMIC_RELAXED
+                                     : int(m);
+}
+
+// The operations every atomic<T> has, with and without volatile.
+template<class T>
+struct __atomic_base {
+  static constexpr size_t __align =
+      (sizeof(T) & (sizeof(T) - 1)) || sizeof(T) > 16 || sizeof(T) < alignof(T) ? alignof(T)
+                                                                                : sizeof(T);
+  alignas(__align) T __v;
+
+  static constexpr bool is_always_lock_free = __atomic_always_lock_free(sizeof(T), 0);
+  __atomic_base() noexcept = default;
+  constexpr __atomic_base(T v) noexcept : __v(v) {}
+  __atomic_base(const __atomic_base&) = delete;
+  __atomic_base& operator=(const __atomic_base&) = delete;
+
+#define __AC_OPS(VOLATILE)                                                             \
+  bool is_lock_free() const VOLATILE noexcept { return __atomic_is_lock_free(sizeof(T), 0); } \
+  void store(T v, memory_order m = memory_order_seq_cst) VOLATILE noexcept {           \
+    __atomic_store(&__v, &v, m);                                                       \
+  }                                                                                    \
+  T load(memory_order m = memory_order_seq_cst) const VOLATILE noexcept {              \
+    alignas(T) unsigned char r[sizeof(T)];                                             \
+    __atomic_load(&__v, reinterpret_cast<T*>(r), m);                                   \
+    return *reinterpret_cast<T*>(r);                                                   \
+  }                                                                                    \
+  operator T() const VOLATILE noexcept { return load(); }                              \
+  T exchange(T v, memory_order m = memory_order_seq_cst) VOLATILE noexcept {           \
+    alignas(T) unsigned char r[sizeof(T)];                                             \
+    __atomic_exchange(&__v, &v, reinterpret_cast<T*>(r), m);                           \
+    return *reinterpret_cast<T*>(r);                                                   \
+  }                                                                                    \
+  bool compare_exchange_strong(T& expected, T desired, memory_order ok,                \
+                               memory_order fail) VOLATILE noexcept {                  \
+    return __atomic_compare_exchange(&__v, &expected, &desired, false, ok, fail);      \
+  }                                                                                    \
+  bool compare_exchange_strong(T& expected, T desired,                                 \
+                               memory_order m = memory_order_seq_cst) VOLATILE noexcept { \
+    return __atomic_compare_exchange(&__v, &expected, &desired, false, m,              \
+                                     __failure_order(m));                              \
+  }                                                                                    \
+  bool compare_exchange_weak(T& expected, T desired, memory_order ok,                  \
+                             memory_order fail) VOLATILE noexcept {                    \
+    return __atomic_compare_exchange(&__v, &expected, &desired, true, ok, fail);       \
+  }                                                                                    \
+  bool compare_exchange_weak(T& expected, T desired,                                   \
+                             memory_order m = memory_order_seq_cst) VOLATILE noexcept { \
+    return __atomic_compare_exchange(&__v, &expected, &desired, true, m,               \
+                                     __failure_order(m));                              \
+  }
+  __AC_OPS()
+  __AC_OPS(volatile)
+#undef __AC_OPS
+};
+
+template<class T, bool = is_integral_v<T> && !is_same_v<T, bool>>
+struct __atomic_arith : __atomic_base<T> {
+  using __atomic_base<T>::__atomic_base;
+};
+template<class T>
+struct __atomic_arith<T, true> : __atomic_base<T> {
+  using __atomic_base<T>::__atomic_base;
+  using difference_type = T;
+
+#define __AC_FETCH(name, op, builtin, VOLATILE)                                  \
+  T fetch_##name(T v, memory_order m = memory_order_seq_cst) VOLATILE noexcept { \
+    return __atomic_fetch_##builtin(&this->__v, v, m);                           \
+  }                                                                              \
+  T operator op(T v) VOLATILE noexcept {                                         \
+    return __atomic_##builtin##_fetch(&this->__v, v, __ATOMIC_SEQ_CST);          \
+  }
+#define __AC_ARITH(VOLATILE)                                                     \
+  __AC_FETCH(add, +=, add, VOLATILE)                                             \
+  __AC_FETCH(sub, -=, sub, VOLATILE)                                             \
+  __AC_FETCH(and, &=, and, VOLATILE)                                             \
+  __AC_FETCH(or, |=, or, VOLATILE)                                               \
+  __AC_FETCH(xor, ^=, xor, VOLATILE)                                             \
+  T operator++(int) VOLATILE noexcept { return fetch_add(1); }                   \
+  T operator--(int) VOLATILE noexcept { return fetch_sub(1); }                   \
+  T operator++() VOLATILE noexcept { return *this += 1; }                        \
+  T operator--() VOLATILE noexcept { return *this -= 1; }
+  __AC_ARITH()
+  __AC_ARITH(volatile)
+#undef __AC_ARITH
+#undef __AC_FETCH
+};
+
+template<class T>
+struct __atomic_pointer : __atomic_base<T*> {
+  using __atomic_base<T*>::__atomic_base;
+  using difference_type = ptrdiff_t;
+
+#define __AC_PTR(VOLATILE)                                                                \
+  T* fetch_add(ptrdiff_t n, memory_order m = memory_order_seq_cst) VOLATILE noexcept {    \
+    return __atomic_fetch_add(&this->__v, n * ptrdiff_t(sizeof(T)), m);                   \
+  }                                                                                       \
+  T* fetch_sub(ptrdiff_t n, memory_order m = memory_order_seq_cst) VOLATILE noexcept {    \
+    return __atomic_fetch_sub(&this->__v, n * ptrdiff_t(sizeof(T)), m);                   \
+  }                                                                                       \
+  T* operator+=(ptrdiff_t n) VOLATILE noexcept { return fetch_add(n) + n; }               \
+  T* operator-=(ptrdiff_t n) VOLATILE noexcept { return fetch_sub(n) - n; }               \
+  T* operator++(int) VOLATILE noexcept { return fetch_add(1); }                           \
+  T* operator--(int) VOLATILE noexcept { return fetch_sub(1); }                           \
+  T* operator++() VOLATILE noexcept { return *this += 1; }                                \
+  T* operator--() VOLATILE noexcept { return *this -= 1; }
+  __AC_PTR()
+  __AC_PTR(volatile)
+#undef __AC_PTR
+};
+}
+
+template<class T>
+struct atomic : __detail::__atomic_arith<T> {
+  static_assert(is_trivially_copyable_v<T>);
+  using value_type = T;
+  using __detail::__atomic_arith<T>::__atomic_arith;
+  atomic() noexcept = default;
+  T operator=(T v) noexcept {
+    this->store(v);
+    return v;
+  }
+  T operator=(T v) volatile noexcept {
+    this->store(v);
+    return v;
+  }
+};
+template<class T>
+struct atomic<T*> : __detail::__atomic_pointer<T> {
+  using value_type = T*;
+  using __detail::__atomic_pointer<T>::__atomic_pointer;
+  atomic() noexcept = default;
+  T* operator=(T* v) noexcept {
+    this->store(v);
+    return v;
+  }
+  T* operator=(T* v) volatile noexcept {
+    this->store(v);
+    return v;
+  }
+};
+
+struct atomic_flag {
+  bool __v = false;
+  atomic_flag() noexcept = default;
+  constexpr atomic_flag(bool v) noexcept : __v(v) {}
+  atomic_flag(const atomic_flag&) = delete;
+  atomic_flag& operator=(const atomic_flag&) = delete;
+  bool test_and_set(memory_order m = memory_order_seq_cst) noexcept {
+    return __atomic_test_and_set(&__v, m);
+  }
+  bool test_and_set(memory_order m = memory_order_seq_cst) volatile noexcept {
+    return __atomic_test_and_set(&__v, m);
+  }
+  void clear(memory_order m = memory_order_seq_cst) noexcept { __atomic_clear(&__v, m); }
+  void clear(memory_order m = memory_order_seq_cst) volatile noexcept { __atomic_clear(&__v, m); }
+};
+#define ATOMIC_FLAG_INIT {false}
+#define ATOMIC_VAR_INIT(v) {v}
+
+inline bool atomic_flag_test_and_set(atomic_flag* f) noexcept { return f->test_and_set(); }
+inline bool atomic_flag_test_and_set_explicit(atomic_flag* f, memory_order m) noexcept {
+  return f->test_and_set(m);
+}
+inline void atomic_flag_clear(atomic_flag* f) noexcept { f->clear(); }
+inline void atomic_flag_clear_explicit(atomic_flag* f, memory_order m) noexcept { f->clear(m); }
+
+inline void atomic_thread_fence(memory_order m) noexcept { __atomic_thread_fence(m); }
+inline void atomic_signal_fence(memory_order m) noexcept { __atomic_signal_fence(m); }
+
+// The free functions; the value arguments do not take part in deduction.
+template<class T> bool atomic_is_lock_free(const atomic<T>* a) noexcept {
+  return a->is_lock_free();
+}
+template<class T> void atomic_init(atomic<T>* a, type_identity_t<T> v) noexcept {
+  a->store(v, memory_order_relaxed);
+}
+template<class T> void atomic_store(atomic<T>* a, type_identity_t<T> v) noexcept { a->store(v); }
+template<class T>
+void atomic_store_explicit(atomic<T>* a, type_identity_t<T> v, memory_order m) noexcept {
+  a->store(v, m);
+}
+template<class T> T atomic_load(const atomic<T>* a) noexcept { return a->load(); }
+template<class T> T atomic_load_explicit(const atomic<T>* a, memory_order m) noexcept {
+  return a->load(m);
+}
+template<class T> T atomic_exchange(atomic<T>* a, type_identity_t<T> v) noexcept {
+  return a->exchange(v);
+}
+template<class T>
+T atomic_exchange_explicit(atomic<T>* a, type_identity_t<T> v, memory_order m) noexcept {
+  return a->exchange(v, m);
+}
+#define __AC_CAS(kind)                                                                  \
+  template<class T>                                                                     \
+  bool atomic_compare_exchange_##kind(atomic<T>* a, type_identity_t<T>* e,              \
+                                      type_identity_t<T> d) noexcept {                  \
+    return a->compare_exchange_##kind(*e, d);                                           \
+  }                                                                                     \
+  template<class T>                                                                     \
+  bool atomic_compare_exchange_##kind##_explicit(atomic<T>* a, type_identity_t<T>* e,   \
+                                                 type_identity_t<T> d, memory_order ok, \
+                                                 memory_order fail) noexcept {          \
+    return a->compare_exchange_##kind(*e, d, ok, fail);                                 \
+  }
+__AC_CAS(weak)
+__AC_CAS(strong)
+#undef __AC_CAS
+#define __AC_FREE(name)                                                                 \
+  template<class T>                                                                     \
+  T atomic_fetch_##name(atomic<T>* a, typename atomic<T>::difference_type v) noexcept { \
+    return a->fetch_##name(v);                                                          \
+  }                                                                                     \
+  template<class T>                                                                     \
+  T atomic_fetch_##name##_explicit(atomic<T>* a, typename atomic<T>::difference_type v, \
+                                   memory_order m) noexcept {                           \
+    return a->fetch_##name(v, m);                                                       \
+  }
+__AC_FREE(add)
+__AC_FREE(sub)
+__AC_FREE(and)
+__AC_FREE(or)
+__AC_FREE(xor)
+#undef __AC_FREE
+
+#define __AC_ALIAS(name, T) using atomic_##name = atomic<T>;
+__AC_ALIAS(bool, bool) __AC_ALIAS(char, char) __AC_ALIAS(schar, signed char)
+__AC_ALIAS(uchar, unsigned char) __AC_ALIAS(short, short) __AC_ALIAS(ushort, unsigned short)
+__AC_ALIAS(int, int) __AC_ALIAS(uint, unsigned) __AC_ALIAS(long, long)
+__AC_ALIAS(ulong, unsigned long) __AC_ALIAS(llong, long long)
+__AC_ALIAS(ullong, unsigned long long) __AC_ALIAS(char16_t, char16_t)
+__AC_ALIAS(char32_t, char32_t) __AC_ALIAS(wchar_t, wchar_t) __AC_ALIAS(int8_t, int8_t)
+__AC_ALIAS(uint8_t, uint8_t) __AC_ALIAS(int16_t, int16_t) __AC_ALIAS(uint16_t, uint16_t)
+__AC_ALIAS(int32_t, int32_t) __AC_ALIAS(uint32_t, uint32_t) __AC_ALIAS(int64_t, int64_t)
+__AC_ALIAS(uint64_t, uint64_t) __AC_ALIAS(intptr_t, intptr_t)
+__AC_ALIAS(uintptr_t, uintptr_t) __AC_ALIAS(size_t, size_t)
+__AC_ALIAS(ptrdiff_t, ptrdiff_t) __AC_ALIAS(intmax_t, intmax_t)
+__AC_ALIAS(uintmax_t, uintmax_t)
+#undef __AC_ALIAS
+
+__AC_END
+
+#endif

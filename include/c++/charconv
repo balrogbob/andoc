@@ -1,0 +1,132 @@
+// <charconv>
+#ifndef _AC_CHARCONV
+#define _AC_CHARCONV
+
+#include <__ac/errc.h>
+#include <type_traits>
+
+__AC_BEGIN
+
+enum class chars_format { scientific = 1, fixed = 2, hex = 4, general = fixed | scientific };
+constexpr chars_format operator&(chars_format a, chars_format b) noexcept {
+  return chars_format(int(a) & int(b));
+}
+constexpr chars_format operator|(chars_format a, chars_format b) noexcept {
+  return chars_format(int(a) | int(b));
+}
+constexpr chars_format operator^(chars_format a, chars_format b) noexcept {
+  return chars_format(int(a) ^ int(b));
+}
+constexpr chars_format operator~(chars_format a) noexcept { return chars_format(~int(a)); }
+constexpr chars_format& operator&=(chars_format& a, chars_format b) noexcept { return a = a & b; }
+constexpr chars_format& operator|=(chars_format& a, chars_format b) noexcept { return a = a | b; }
+constexpr chars_format& operator^=(chars_format& a, chars_format b) noexcept { return a = a ^ b; }
+
+struct to_chars_result {
+  char* ptr;
+  errc ec;
+};
+struct from_chars_result {
+  const char* ptr;
+  errc ec;
+};
+
+namespace __detail {
+template<class T> inline constexpr bool __charconv_int =
+    is_integral_v<T> && !is_same_v<remove_cv_t<T>, bool>;
+// The value of a digit, 36 or more for a character that is none.
+constexpr int __digit_value(char c) noexcept {
+  if (c >= '0' && c <= '9')
+    return c - '0';
+  if (c >= 'a' && c <= 'z')
+    return c - 'a' + 10;
+  if (c >= 'A' && c <= 'Z')
+    return c - 'A' + 10;
+  return 99;
+}
+}
+
+template<class T, enable_if_t<__detail::__charconv_int<T>, int> = 0>
+to_chars_result to_chars(char* first, char* last, T value, int base = 10) noexcept {
+  using U = make_unsigned_t<T>;
+  U u = static_cast<U>(value);
+  if constexpr (is_signed_v<T>)
+    if (value < 0) {
+      if (first == last)
+        return {last, errc::value_too_large};
+      *first++ = '-';
+      u = static_cast<U>(U(0) - u);
+    }
+  char buf[sizeof(T) * 8];
+  char* end = buf + sizeof buf;
+  char* p = end;
+  do {
+    *--p = "0123456789abcdefghijklmnopqrstuvwxyz"[u % static_cast<U>(base)];
+    u = static_cast<U>(u / static_cast<U>(base));
+  } while (u);
+  if (end - p > last - first)
+    return {last, errc::value_too_large};
+  __builtin_memcpy(first, p, end - p);
+  return {first + (end - p), errc()};
+}
+to_chars_result to_chars(char*, char*, bool, int = 10) = delete;
+
+template<class T, enable_if_t<__detail::__charconv_int<T>, int> = 0>
+from_chars_result from_chars(const char* first, const char* last, T& value,
+                             int base = 10) noexcept {
+  using U = make_unsigned_t<T>;
+  const char* p = first;
+  bool negative = false;
+  if constexpr (is_signed_v<T>)
+    if (p != last && *p == '-') {
+      negative = true;
+      ++p;
+    }
+  // The largest magnitude that fits.
+  U limit = static_cast<U>(~U(0));
+  if constexpr (is_signed_v<T>)
+    limit = static_cast<U>((limit >> 1) + (negative ? 1 : 0));
+  U u = 0;
+  bool overflow = false;
+  const char* digits = p;
+  for (; p != last; ++p) {
+    int d = __detail::__digit_value(*p);
+    if (d >= base)
+      break;
+    if (u > static_cast<U>((limit - d) / base))
+      overflow = true;
+    else
+      u = static_cast<U>(u * base + d);
+  }
+  if (p == digits)
+    return {first, errc::invalid_argument};
+  if (overflow)
+    return {p, errc::result_out_of_range};
+  value = static_cast<T>(negative ? static_cast<U>(U(0) - u) : u);
+  return {p, errc()};
+}
+
+// Floating point: the shortest text that reads back the same, unless a
+// precision is given.
+to_chars_result to_chars(char* first, char* last, float value) noexcept;
+to_chars_result to_chars(char* first, char* last, double value) noexcept;
+to_chars_result to_chars(char* first, char* last, long double value) noexcept;
+to_chars_result to_chars(char* first, char* last, float value, chars_format fmt) noexcept;
+to_chars_result to_chars(char* first, char* last, double value, chars_format fmt) noexcept;
+to_chars_result to_chars(char* first, char* last, long double value, chars_format fmt) noexcept;
+to_chars_result to_chars(char* first, char* last, float value, chars_format fmt,
+                         int precision) noexcept;
+to_chars_result to_chars(char* first, char* last, double value, chars_format fmt,
+                         int precision) noexcept;
+to_chars_result to_chars(char* first, char* last, long double value, chars_format fmt,
+                         int precision) noexcept;
+from_chars_result from_chars(const char* first, const char* last, float& value,
+                             chars_format fmt = chars_format::general) noexcept;
+from_chars_result from_chars(const char* first, const char* last, double& value,
+                             chars_format fmt = chars_format::general) noexcept;
+from_chars_result from_chars(const char* first, const char* last, long double& value,
+                             chars_format fmt = chars_format::general) noexcept;
+
+__AC_END
+
+#endif

@@ -1,0 +1,18 @@
+// <iostream>. The narrow and wide streams write through stdio, so they stay in
+// step with it, and are flushed when the program exits.
+#ifndef _AC_IOSTREAM
+#define _AC_IOSTREAM
+
+#include <istream>
+#include <ostream>
+
+__AC_BEGIN
+
+extern istream cin;
+extern ostream cout, cerr, clog;
+extern wistream wcin;
+extern wostream wcout, wcerr, wclog;
+
+__AC_END
+
+#endif

@@ -1,0 +1,16 @@
+// <cinttypes>
+#ifndef _AC_CINTTYPES
+#define _AC_CINTTYPES
+
+#include <__ac/config.h>
+#include <cstdint>
+#include <inttypes.h>
+
+__AC_BEGIN
+
+using ::imaxdiv_t; using ::imaxabs; using ::imaxdiv; using ::strtoimax; using ::strtoumax;
+using ::wcstoimax; using ::wcstoumax;
+
+__AC_END
+
+#endif

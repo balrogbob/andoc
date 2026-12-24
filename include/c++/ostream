@@ -1,0 +1,411 @@
+// <ostream>
+#ifndef _AC_OSTREAM
+#define _AC_OSTREAM
+
+#include <__ac/num_format.h>
+#include <__ac/unique_ptr.h>
+#include <ios>
+#include <string_view>
+
+__AC_BEGIN
+
+template<class C, class Tr>
+class basic_ostream : virtual public basic_ios<C, Tr> {
+public:
+  using char_type = C;
+  using traits_type = Tr;
+  using int_type = typename Tr::int_type;
+  using pos_type = typename Tr::pos_type;
+  using off_type = typename Tr::off_type;
+
+  explicit basic_ostream(basic_streambuf<C, Tr>* sb) { this->init(sb); }
+  ~basic_ostream() override = default;
+
+  // Guards one output operation: flushes the tied stream before, and for
+  // unitbuf the stream itself after.
+  class sentry {
+    basic_ostream& __os;
+    bool __ok = false;
+
+  public:
+    explicit sentry(basic_ostream& os) : __os(os) {
+      if (os.tie() && os.good())
+        os.tie()->flush();
+      if (os.good())
+        __ok = true;
+      else
+        os.setstate(ios_base::failbit);
+    }
+    sentry(const sentry&) = delete;
+    ~sentry() {
+      if ((__os.flags() & ios_base::unitbuf) && __os.good() && __os.rdbuf()->pubsync() == -1)
+        __os.__setstate_nothrow(ios_base::badbit);
+    }
+    explicit operator bool() const { return __ok; }
+  };
+
+  basic_ostream& operator<<(basic_ostream& (*f)(basic_ostream&)) { return f(*this); }
+  basic_ostream& operator<<(basic_ios<C, Tr>& (*f)(basic_ios<C, Tr>&)) {
+    f(*this);
+    return *this;
+  }
+  basic_ostream& operator<<(ios_base& (*f)(ios_base&)) {
+    f(*this);
+    return *this;
+  }
+
+  basic_ostream& operator<<(bool v);
+  basic_ostream& operator<<(short v) {
+    return __signed_num(v, static_cast<unsigned short>(v));
+  }
+  basic_ostream& operator<<(unsigned short v) { return __unsigned_num(v); }
+  basic_ostream& operator<<(int v) { return __signed_num(v, static_cast<unsigned>(v)); }
+  basic_ostream& operator<<(unsigned v) { return __unsigned_num(v); }
+  basic_ostream& operator<<(long v) { return __signed_num(v, static_cast<unsigned long>(v)); }
+  basic_ostream& operator<<(unsigned long v) { return __unsigned_num(v); }
+  basic_ostream& operator<<(long long v) {
+    return __signed_num(v, static_cast<unsigned long long>(v));
+  }
+  basic_ostream& operator<<(unsigned long long v) { return __unsigned_num(v); }
+  basic_ostream& operator<<(float v) { return __float(v); }
+  basic_ostream& operator<<(double v) { return __float(v); }
+  basic_ostream& operator<<(long double v);
+  basic_ostream& operator<<(const void* p);
+  basic_ostream& operator<<(nullptr_t) { return __text("nullptr", 7); }
+  basic_ostream& operator<<(basic_streambuf<C, Tr>* sb);
+
+  basic_ostream& put(C c);
+  basic_ostream& write(const C* s, streamsize n);
+  basic_ostream& flush();
+  pos_type tellp() {
+    if (this->fail())
+      return pos_type(off_type(-1));
+    return this->rdbuf()->pubseekoff(0, ios_base::cur, ios_base::out);
+  }
+  basic_ostream& seekp(pos_type pos) {
+    if (!this->fail() &&
+        this->rdbuf()->pubseekpos(pos, ios_base::out) == pos_type(off_type(-1)))
+      this->setstate(ios_base::failbit);
+    return *this;
+  }
+  basic_ostream& seekp(off_type off, ios_base::seekdir way) {
+    if (!this->fail() &&
+        this->rdbuf()->pubseekoff(off, way, ios_base::out) == pos_type(off_type(-1)))
+      this->setstate(ios_base::failbit);
+    return *this;
+  }
+
+  // Writes n characters padded to the width; a sign or base prefix of
+  // `prefix` characters stays in front with std::internal.
+  basic_ostream& __put_field(const C* s, size_t n, size_t prefix = 0);
+  // The same for narrow text.
+  basic_ostream& __text(const char* s, size_t n, size_t prefix = 0);
+
+protected:
+  basic_ostream() = default;
+  basic_ostream(basic_ostream&& o) { this->move(o); }
+  basic_ostream& operator=(basic_ostream&& o) {
+    swap(o);
+    return *this;
+  }
+  void swap(basic_ostream& o) { basic_ios<C, Tr>::swap(o); }
+
+private:
+  basic_ostream& __unsigned_num(unsigned long long v) { return __integer(v, false, false); }
+  // Octal and hexadecimal show the bits of the type.
+  basic_ostream& __signed_num(long long v, unsigned long long bits) {
+    if (this->flags() & (ios_base::oct | ios_base::hex))
+      return __integer(bits, false, false);
+    return __integer(v < 0 ? 0 - static_cast<unsigned long long>(v) : v, v < 0, true);
+  }
+  basic_ostream& __integer(unsigned long long magnitude, bool negative, bool is_signed);
+  basic_ostream& __float(double v);
+  basic_ostream& __number(const char* s, size_t n, size_t prefix, bool group);
+};
+
+template<class C, class Tr>
+basic_ostream<C, Tr>& basic_ostream<C, Tr>::__put_field(const C* s, size_t n, size_t prefix) {
+  sentry guard(*this);
+  if (!guard)
+    return *this;
+  streamsize width = this->width(0);
+  size_t pad = width > 0 && static_cast<size_t>(width) > n ? width - n : 0;
+  ios_base::fmtflags adjust = this->flags() & ios_base::adjustfield;
+  __AC_TRY {
+    basic_streambuf<C, Tr>* sb = this->rdbuf();
+    auto text = [&](const C* p, size_t k) {
+      return sb->sputn(p, k) == static_cast<streamsize>(k);
+    };
+    auto fill = [&](size_t k) {
+      C c = this->fill();
+      while (k--)
+        if (Tr::eq_int_type(sb->sputc(c), Tr::eof()))
+          return false;
+      return true;
+    };
+    bool ok;
+    if (!pad)
+      ok = text(s, n);
+    else if (adjust == ios_base::left)
+      ok = text(s, n) && fill(pad);
+    else if (adjust == ios_base::internal)
+      ok = text(s, prefix) && fill(pad) && text(s + prefix, n - prefix);
+    else
+      ok = fill(pad) && text(s, n);
+    if (!ok)
+      this->setstate(ios_base::badbit);
+  } __AC_CATCH_ALL {
+    this->__caught();
+  }
+  return *this;
+}
+
+template<class C, class Tr>
+basic_ostream<C, Tr>& basic_ostream<C, Tr>::__text(const char* s, size_t n, size_t prefix) {
+  if constexpr (is_same_v<C, char>) {
+    return __put_field(s, n, prefix);
+  } else {
+    basic_string<C, Tr> wide(n, C());
+    for (size_t i = 0; i < n; i++)
+      wide[i] = this->widen(s[i]);
+    return __put_field(wide.data(), n, prefix);
+  }
+}
+
+// A number in the "C" locale's form, adjusted for an imbued numpunct.
+template<class C, class Tr>
+basic_ostream<C, Tr>& basic_ostream<C, Tr>::__number(const char* s, size_t n, size_t prefix,
+                                                   bool group) {
+  const numpunct<C>* punct = this->__numpunct();
+  if (!punct)
+    return __text(s, n, prefix);
+  // Digits of the integer part, in the groups the facet asks for.
+  size_t end = prefix;
+  while (group && end < n && s[end] >= '0' && s[end] <= '9')
+    end++;
+  if (group && (this->flags() & ios_base::basefield) == ios_base::hex)
+    while (end < n && __ac::isxdigit(static_cast<unsigned char>(s[end])))
+      end++;
+  basic_string<C, Tr> out;
+  for (size_t i = n; i-- > end;)
+    out.push_back(s[i] == '.' ? punct->decimal_point() : this->widen(s[i]));
+  string grouping = punct->grouping();
+  size_t at = 0;
+  int in_group = 0;
+  for (size_t i = end; i-- > prefix;) {
+    if (!grouping.empty() && grouping[at] > 0 && grouping[at] != 127 &&
+        in_group == grouping[at]) {
+      out.push_back(punct->thousands_sep());
+      in_group = 0;
+      if (at + 1 < grouping.size())
+        at++;
+    }
+    out.push_back(this->widen(s[i]));
+    in_group++;
+  }
+  for (size_t i = prefix; i--;)
+    out.push_back(this->widen(s[i]));
+  for (size_t i = 0, j = out.size(); i + 1 < j; i++) {
+    C t = out[i];
+    out[i] = out[--j];
+    out[j] = t;
+  }
+  return __put_field(out.data(), out.size(), prefix);
+}
+
+template<class C, class Tr>
+basic_ostream<C, Tr>& basic_ostream<C, Tr>::__integer(unsigned long long magnitude,
+                                                    bool negative, bool is_signed) {
+  char buf[__detail::__int_chars];
+  size_t prefix = 0;
+  const char* s = __detail::__format_int(buf, magnitude, negative, is_signed, this->flags(),
+                                         prefix);
+  return __number(s, buf + sizeof buf - s, prefix, true);
+}
+
+template<class C, class Tr>
+basic_ostream<C, Tr>& basic_ostream<C, Tr>::__float(double v) {
+  __detail::__float_text t(v, this->flags(), this->precision());
+  return __number(t.data(), t.size(), t.prefix(), true);
+}
+template<class C, class Tr>
+basic_ostream<C, Tr>& basic_ostream<C, Tr>::operator<<(long double v) {
+  __detail::__float_text t(v, this->flags(), this->precision());
+  return __number(t.data(), t.size(), t.prefix(), true);
+}
+
+template<class C, class Tr>
+basic_ostream<C, Tr>& basic_ostream<C, Tr>::operator<<(bool v) {
+  if (!(this->flags() & ios_base::boolalpha))
+    return __signed_num(v, v);
+  if (const numpunct<C>* punct = this->__numpunct()) {
+    auto name = v ? punct->truename() : punct->falsename();
+    return __put_field(name.data(), name.size());
+  }
+  return v ? __text("true", 4) : __text("false", 5);
+}
+
+template<class C, class Tr>
+basic_ostream<C, Tr>& basic_ostream<C, Tr>::operator<<(const void* p) {
+  ios_base::fmtflags keep = this->flags();
+  this->flags((keep & ~(ios_base::basefield | ios_base::uppercase | ios_base::showpos)) |
+              ios_base::hex | ios_base::showbase);
+  __integer(reinterpret_cast<size_t>(p), false, false);
+  this->flags(keep);
+  return *this;
+}
+
+template<class C, class Tr>
+basic_ostream<C, Tr>& basic_ostream<C, Tr>::operator<<(basic_streambuf<C, Tr>* sb) {
+  sentry guard(*this);
+  if (!guard)
+    return *this;
+  if (!sb) {
+    this->setstate(ios_base::badbit);
+    return *this;
+  }
+  bool any = false;
+  __AC_TRY {
+    for (int_type c = sb->sgetc(); !Tr::eq_int_type(c, Tr::eof()); c = sb->snextc()) {
+      if (Tr::eq_int_type(this->rdbuf()->sputc(Tr::to_char_type(c)), Tr::eof()))
+        break;
+      any = true;
+    }
+  } __AC_CATCH_ALL {
+    this->setstate(ios_base::failbit);
+  }
+  if (!any)
+    this->setstate(ios_base::failbit);
+  return *this;
+}
+
+template<class C, class Tr>
+basic_ostream<C, Tr>& basic_ostream<C, Tr>::put(C c) {
+  sentry guard(*this);
+  if (guard) {
+    __AC_TRY {
+      if (Tr::eq_int_type(this->rdbuf()->sputc(c), Tr::eof()))
+        this->setstate(ios_base::badbit);
+    } __AC_CATCH_ALL {
+      this->__caught();
+    }
+  }
+  return *this;
+}
+template<class C, class Tr>
+basic_ostream<C, Tr>& basic_ostream<C, Tr>::write(const C* s, streamsize n) {
+  sentry guard(*this);
+  if (guard && n > 0) {
+    __AC_TRY {
+      if (this->rdbuf()->sputn(s, n) != n)
+        this->setstate(ios_base::badbit);
+    } __AC_CATCH_ALL {
+      this->__caught();
+    }
+  }
+  return *this;
+}
+template<class C, class Tr>
+basic_ostream<C, Tr>& basic_ostream<C, Tr>::flush() {
+  if (this->rdbuf()) {
+    __AC_TRY {
+      if (this->rdbuf()->pubsync() == -1)
+        this->setstate(ios_base::badbit);
+    } __AC_CATCH_ALL {
+      this->__caught();
+    }
+  }
+  return *this;
+}
+
+// Characters and strings.
+template<class C, class Tr>
+basic_ostream<C, Tr>& operator<<(basic_ostream<C, Tr>& os, C c) {
+  return os.__put_field(&c, 1);
+}
+template<class C, class Tr>
+basic_ostream<C, Tr>& operator<<(basic_ostream<C, Tr>& os, char c) {
+  return os.__text(&c, 1);
+}
+template<class Tr>
+basic_ostream<char, Tr>& operator<<(basic_ostream<char, Tr>& os, char c) {
+  return os.__put_field(&c, 1);
+}
+template<class Tr>
+basic_ostream<char, Tr>& operator<<(basic_ostream<char, Tr>& os, signed char c) {
+  return os << static_cast<char>(c);
+}
+template<class Tr>
+basic_ostream<char, Tr>& operator<<(basic_ostream<char, Tr>& os, unsigned char c) {
+  return os << static_cast<char>(c);
+}
+template<class C, class Tr>
+basic_ostream<C, Tr>& operator<<(basic_ostream<C, Tr>& os, const C* s) {
+  if (!s)
+    os.setstate(ios_base::badbit);
+  else
+    os.__put_field(s, Tr::length(s));
+  return os;
+}
+template<class C, class Tr>
+basic_ostream<C, Tr>& operator<<(basic_ostream<C, Tr>& os, const char* s) {
+  if (!s)
+    os.setstate(ios_base::badbit);
+  else
+    os.__text(s, __builtin_strlen(s));
+  return os;
+}
+template<class Tr>
+basic_ostream<char, Tr>& operator<<(basic_ostream<char, Tr>& os, const char* s) {
+  if (!s)
+    os.setstate(ios_base::badbit);
+  else
+    os.__put_field(s, Tr::length(s));
+  return os;
+}
+template<class Tr>
+basic_ostream<char, Tr>& operator<<(basic_ostream<char, Tr>& os, const signed char* s) {
+  return os << reinterpret_cast<const char*>(s);
+}
+template<class Tr>
+basic_ostream<char, Tr>& operator<<(basic_ostream<char, Tr>& os, const unsigned char* s) {
+  return os << reinterpret_cast<const char*>(s);
+}
+template<class C, class Tr, class A>
+basic_ostream<C, Tr>& operator<<(basic_ostream<C, Tr>& os, const basic_string<C, Tr, A>& s) {
+  return os.__put_field(s.data(), s.size());
+}
+template<class C, class Tr>
+basic_ostream<C, Tr>& operator<<(basic_ostream<C, Tr>& os, basic_string_view<C, Tr> s) {
+  return os.__put_field(s.data(), s.size());
+}
+template<class C, class Tr, class T, class D>
+auto operator<<(basic_ostream<C, Tr>& os, const unique_ptr<T, D>& p) -> decltype(os << p.get()) {
+  return os << p.get();
+}
+
+// Writing to a temporary stream.
+template<class S, class T,
+         enable_if_t<!is_lvalue_reference_v<S> && is_base_of_v<ios_base, S>, int> = 0,
+         class = decltype(declval<S&>() << declval<const T&>())>
+S&& operator<<(S&& os, const T& v) {
+  os << v;
+  return static_cast<S&&>(os);
+}
+
+template<class C, class Tr>
+basic_ostream<C, Tr>& endl(basic_ostream<C, Tr>& os) {
+  os.put(os.widen('\n'));
+  return os.flush();
+}
+template<class C, class Tr>
+basic_ostream<C, Tr>& ends(basic_ostream<C, Tr>& os) { return os.put(C()); }
+template<class C, class Tr>
+basic_ostream<C, Tr>& flush(basic_ostream<C, Tr>& os) { return os.flush(); }
+
+extern template class basic_ostream<char>;
+extern template class basic_ostream<wchar_t>;
+
+__AC_END
+
+#endif

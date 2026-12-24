@@ -1,0 +1,14 @@
+// <clocale>
+#ifndef _AC_CLOCALE
+#define _AC_CLOCALE
+
+#include <__ac/config.h>
+#include <locale.h>
+
+__AC_BEGIN
+
+using ::lconv; using ::setlocale; using ::localeconv;
+
+__AC_END
+
+#endif

@@ -1,0 +1,139 @@
+// <array>
+#ifndef _AC_ARRAY
+#define _AC_ARRAY
+
+#include <__ac/algo_base.h>
+#include <__ac/throw.h>
+
+__AC_BEGIN
+
+namespace __detail {
+// Storage of a zero-sized array: nothing to read, but a valid iterator.
+struct __empty_array {};
+}
+
+template<class T, size_t N>
+struct array {
+  using value_type = T;
+  using size_type = size_t;
+  using difference_type = ptrdiff_t;
+  using reference = T&;
+  using const_reference = const T&;
+  using pointer = T*;
+  using const_pointer = const T*;
+  using iterator = T*;
+  using const_iterator = const T*;
+  using reverse_iterator = __ac::reverse_iterator<T*>;
+  using const_reverse_iterator = __ac::reverse_iterator<const T*>;
+
+  conditional_t<N != 0, T, __detail::__empty_array> __v[N != 0 ? N : 1];
+
+  constexpr T* data() noexcept {
+    if constexpr (N) return __v;
+    else return nullptr;
+  }
+  constexpr const T* data() const noexcept {
+    if constexpr (N) return __v;
+    else return nullptr;
+  }
+  constexpr iterator begin() noexcept { return data(); }
+  constexpr const_iterator begin() const noexcept { return data(); }
+  constexpr const_iterator cbegin() const noexcept { return data(); }
+  constexpr iterator end() noexcept { return data() + N; }
+  constexpr const_iterator end() const noexcept { return data() + N; }
+  constexpr const_iterator cend() const noexcept { return data() + N; }
+  constexpr reverse_iterator rbegin() noexcept { return reverse_iterator(end()); }
+  constexpr const_reverse_iterator rbegin() const noexcept {
+    return const_reverse_iterator(end());
+  }
+  constexpr const_reverse_iterator crbegin() const noexcept { return rbegin(); }
+  constexpr reverse_iterator rend() noexcept { return reverse_iterator(begin()); }
+  constexpr const_reverse_iterator rend() const noexcept {
+    return const_reverse_iterator(begin());
+  }
+  constexpr const_reverse_iterator crend() const noexcept { return rend(); }
+
+  constexpr size_type size() const noexcept { return N; }
+  constexpr size_type max_size() const noexcept { return N; }
+  [[nodiscard]] constexpr bool empty() const noexcept { return N == 0; }
+
+  constexpr T& operator[](size_type i) noexcept { return data()[i]; }
+  constexpr const T& operator[](size_type i) const noexcept { return data()[i]; }
+  constexpr T& at(size_type i) {
+    if (i >= N)
+      __throw_out_of_range("array::at");
+    return data()[i];
+  }
+  constexpr const T& at(size_type i) const {
+    if (i >= N)
+      __throw_out_of_range("array::at");
+    return data()[i];
+  }
+  constexpr T& front() noexcept { return data()[0]; }
+  constexpr const T& front() const noexcept { return data()[0]; }
+  constexpr T& back() noexcept { return data()[N - 1]; }
+  constexpr const T& back() const noexcept { return data()[N - 1]; }
+
+  constexpr void fill(const T& v) { __ac::fill_n(begin(), N, v); }
+  constexpr void swap(array& o) noexcept(N == 0 || is_nothrow_swappable_v<T>) {
+    if constexpr (N != 0)
+      __ac::swap_ranges(begin(), end(), o.begin());
+  }
+};
+
+template<class T, class... U> array(T, U...)
+    -> array<enable_if_t<(is_same_v<T, U> && ...), T>, 1 + sizeof...(U)>;
+
+template<class T, size_t N>
+constexpr bool operator==(const array<T, N>& a, const array<T, N>& b) {
+  return __ac::equal(a.begin(), a.end(), b.begin());
+}
+template<class T, size_t N>
+constexpr bool operator!=(const array<T, N>& a, const array<T, N>& b) { return !(a == b); }
+template<class T, size_t N>
+constexpr bool operator<(const array<T, N>& a, const array<T, N>& b) {
+  return __ac::lexicographical_compare(a.begin(), a.end(), b.begin(), b.end());
+}
+template<class T, size_t N>
+constexpr bool operator>(const array<T, N>& a, const array<T, N>& b) { return b < a; }
+template<class T, size_t N>
+constexpr bool operator<=(const array<T, N>& a, const array<T, N>& b) { return !(b < a); }
+template<class T, size_t N>
+constexpr bool operator>=(const array<T, N>& a, const array<T, N>& b) { return !(a < b); }
+template<class T, size_t N>
+constexpr enable_if_t<N == 0 || is_swappable_v<T>> swap(array<T, N>& a, array<T, N>& b)
+    noexcept(noexcept(a.swap(b))) {
+  a.swap(b);
+}
+
+template<class T, size_t N>
+struct tuple_size<array<T, N>> : integral_constant<size_t, N> {};
+template<size_t I, class T, size_t N>
+struct tuple_element<I, array<T, N>> {
+  static_assert(I < N, "array index out of range");
+  using type = T;
+};
+template<size_t I, class T, size_t N>
+constexpr T& get(array<T, N>& a) noexcept {
+  static_assert(I < N, "array index out of range");
+  return a.__v[I];
+}
+template<size_t I, class T, size_t N>
+constexpr const T& get(const array<T, N>& a) noexcept {
+  static_assert(I < N, "array index out of range");
+  return a.__v[I];
+}
+template<size_t I, class T, size_t N>
+constexpr T&& get(array<T, N>&& a) noexcept {
+  static_assert(I < N, "array index out of range");
+  return __ac::move(a.__v[I]);
+}
+template<size_t I, class T, size_t N>
+constexpr const T&& get(const array<T, N>&& a) noexcept {
+  static_assert(I < N, "array index out of range");
+  return __ac::move(a.__v[I]);
+}
+
+__AC_END
+
+#endif
