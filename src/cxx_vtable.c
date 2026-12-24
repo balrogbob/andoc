@@ -285,16 +285,6 @@ static bool find_overrider(CxxClass *c, int64_t at, CxxClass *l, CxxFunc *fn, Cx
   return true;
 }
 
-// The function that a call of fn on an object of class c reaches.
-Decl *final_overrider(CxxClass *c, CxxFunc *fn) {
-  for (; c; c = c->nbases == 1 ? c->bases[0].cls : NULL) {
-    CxxFunc *f = declared_in(c, fn);
-    if (f)
-      return f->decl;
-  }
-  return fn->decl;
-}
-
 //
 // The virtual table group
 //
@@ -886,7 +876,7 @@ Node *ctor_vtt_arg(CxxClass *base, Token *tok) {
 //
 
 // The vtable pointer of a dynamic object, as an lvalue of type const void **.
-Node *vptr_of(Node *obj, Token *tok) {
+static Node *vptr_of(Node *obj, Token *tok) {
   return deref(retype(addr_of(obj), pointer_to(pointer_to(ty_void))), tok);
 }
 

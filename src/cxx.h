@@ -153,7 +153,6 @@ struct Decl {
   bool by_ptr;         // parameter or result object: var is its address
   Decl *inner;         // D_FIELD of an anonymous union: the field there; `member` is the union
   Token *init_tok;     // static member: '=' or '{' of the initializer in the class, parsed on demand
-  Type *type_of_enum;  // D_ENUMERATOR
   int64_t val;
   Scope *ns;           // D_NAMESPACE
   CxxFunc *fn;         // D_FUNC
@@ -220,7 +219,6 @@ struct CxxFunc {
   Attr attr;
   Obj *obj;                // the function; base object constructor or destructor (C2, D2)
   Obj *complete;           // C1, D1
-  Obj *deleting;           // D0
   int vindex;              // virtual: index in the vtable of cls, from the address point
   LocalName *local_names;
   struct TArgs *targs;     // specialization of a template
@@ -280,7 +278,6 @@ struct CxxClass {
   int nfuncs, cap_funcs;
   Decl *ctors;             // overload set
   Decl *dtor;
-  Decl *conversions;       // conversion functions declared here
   CxxClass **friends;
   int nfriends, cap_friends;
   CxxFunc **friend_fns;
@@ -365,6 +362,12 @@ typedef struct CxxInfo {
 // so that a nested body, or a template's replay, saves it by assignment.
 //
 
+typedef enum {
+  CL_OBJECT,               // destroy obj
+  CL_BASE,                 // destroy obj, which is a base of the current object
+  CL_CATCH,                // __cxa_end_catch
+} CleanupKind;
+
 // Something to undo when a block is left: destruction of an object, or a mark
 // that a jump may not pass because a variable was initialized.
 struct Cleanup {
@@ -372,8 +375,12 @@ struct Cleanup {
   Node *obj;
   Type *ty;                // NULL: only a mark
   Obj *flag;               // set when the object exists, or NULL
+  CleanupKind kind;
+  Obj *undone;             // set by a jump that has undone it, if what follows can throw
+  bool may_throw;          // undoing it or something further out can throw
   Node **after;            // where the statements after its initialization go
   bool is_result;          // the variable is the function's result: `return` leaves it alone
+  bool only_unwind;        // a part of an object under construction: only exceptions undo it
   Token *tok;
 };
 
@@ -383,7 +390,8 @@ struct Temp {
   Temp *up;
   Obj *var;
   Type *ty;
-  Obj *flag;
+  Obj *flag;               // set while it exists, or NULL
+  Node *mark;              // where to set a flag if it needs one for exceptions, or NULL
   bool is_bound;           // a reference is bound to it
 };
 
@@ -402,6 +410,10 @@ typedef struct Cx {
   int uneval;              // > 0: in decltype, sizeof, noexcept, typeid
   int const_ctx;           // > 0: in a constant expression
   Cleanup *cleanups;
+  Cleanup *body_cleanups;  // destructor: the members and bases, which `return` leaves to its end
+  int try_depth;           // > 0: in the body of a try block
+  Cleanup *try_cleanups;   // what was alive at its start
+  bool rethrows;           // in a handler of a whole constructor or destructor
   char *brk_label, *cont_label;
   Cleanup *brk_cleanups, *cont_cleanups;
   Node *switch_node;
@@ -468,7 +480,6 @@ Type *parse_type_id_new(Token **rest, Token *tok, bool parens, Node **count); //
 Type *parse_type_specifiers(Token **rest, Token *tok);           // simple-type-specifier and the like
 Type *try_type_specifier(Token **rest, Token *tok);              // one name; NULL if it is no type
 Name *operator_id(Token **rest, Token *tok, Type **conv);        // after `operator`
-Type *conversion_type_id(Token **rest, Token *tok);
 void ensure_body(CxxFunc *fn);
 void use_function(CxxFunc *fn);
 void need_type(CxxFunc *fn, Token *tok);
@@ -484,12 +495,10 @@ Obj *variant_obj(CxxFunc *fn, char *variant);
 void begin_function(CxxFunc *fn, Obj *obj);
 void set_return_type(Type *ty);
 int local_discriminator(CxxFunc *fn, Name *name);
-void inject_anonymous(Scope *sc, CxxClass *a, Member *m);
 Node *register_destructor(Obj *o, Type *ty, Token *tok);
 bool uses_auto(Type *ty);
 Decl *lookup_nonmember(Name *name);
 void push(Node *n);
-Node *init_with(Node *dst, Type **ty, Node *e, Token *tok);
 Node *new_block(Node *stmts, Token *tok);
 Node *new_if(Node *cond, Node *then, Node *els, Token *tok);
 void push_stmt(Node ***tail, Node *n);
@@ -536,11 +545,9 @@ Node *decl_expr(Decl *d, Token *tok);           // of a variable, by its C++ typ
 Node *cast(Node *n, Type *ty);                  // no checks
 Node *comma(Node *a, Node *b);
 Node *assign_node(Node *dst, Node *val);
-Node *this_expr(Token *tok);
 Node *arith(int op, Node *a, Node *b, Token *tok);  // built-in operator
 Node *binary_op(int op, Node *a, Node *b, Token *tok);  // overloaded or built in
 Node *unary_op(int op, Node *a, bool postfix, Token *tok);
-Node *member_expr(Node *obj, Decl *d, CxxClass *naming, Token *tok);
 Node *call_expr(Node *fn, Node **args, int n, Token *tok);
 Node *call_member(Node *obj, Name *name, Node **args, int n, Token *tok); // NULL: no such member
 Node *call_function(CxxFunc *fn, Node *obj, Node **args, int n, bool direct, Token *tok);
@@ -564,7 +571,6 @@ typedef struct Ics {
   bool to_void;
   CxxFunc *conv;           // user-defined conversion
   bool ambiguous;
-  bool list_init_list;
 } Ics;
 enum { ICS_BAD, ICS_STD, ICS_USER, ICS_ELLIPSIS };
 enum { RANK_EXACT, RANK_PROMOTION, RANK_CONVERSION };
@@ -596,11 +602,10 @@ int64_t base_offset(CxxClass *c, CxxClass *base, Token *tok);
 Node *retype(Node *n, Type *ty);
 Node *view_as(Node *n, Type *ty);
 Node *raw_member(Node *obj, Member *m);
-Node *field_node(Node *obj, Member *m, bool is_mutable, Token *tok);
 Node *member_function_ptr(CxxFunc *fn, Type *ty, Token *tok);
 Node *member_ptr_truth(Node *e, Token *tok);
 bool has_effects(Node *n);
-bool calls_function(Node *n, bool only_throwing);
+bool calls_function(Node *n);
 Node *zero_value(Type *ty, Token *tok);
 Node *num_void(Token *tok);
 Node *as_void(Node *n, Token *tok);
@@ -611,22 +616,15 @@ Node *make_call(Node *callee, Type *fty, CxxFunc *fn, Node *this_ptr, Node *vtt,
 Node *function_set(Decl *d, Node *obj, Scope *naming, bool qualified, Token *tok);
 Node *conditional(Node *c, Node *a, Node *b, Token *tok);
 Node *discard(Node *e);
-Node *downcast(Node *p, int64_t off, Type *ty, Token *tok);
-Node *const_cast_to(Node *e, Type *ty, Token *tok);
-Node *reinterpret_cast_to(Node *e, Type *ty, Token *tok);
 bool static_cast_fits(Node *e, Type *t);
-Type *arith_type(Type *a, Type *b);
 Node *parse_unary_operand(Token **rest, Token *tok);
 Node *upcast(Node *glvalue, CxxClass *to, Token *tok, bool unchecked);
 Node *upcast_ptr(Node *p, CxxClass *to, Token *tok);
-Node *static_cast_to(Node *e, Type *ty, Token *tok);
 Type *decltype_of(Node *e, bool paren);
 bool is_null_constant(Node *e);
-Node *pseudo_destructor(Node *obj, Type *ty, Token *tok);
 Node *copy_glvalue(Node *n);                    // the same lvalue, for a second use
 Node *save_glvalue(Node *n, Node **pre);        // evaluated once, usable many times
 Node *save_value(Node *n, Node **pre);
-Node *string_literal(Token **rest, Token *tok);
 
 //
 // cxx_init.c
@@ -644,7 +642,6 @@ Node *copy_trivially(Node *dst, Node *src, Token *tok);
 Node *zero_object(Node *dst, Token *tok);
 Node *construct(Node *dst, CxxFunc *ctor, Node **args, int n, bool base, Token *tok);
 
-Node *init_empty(Node *dst, Type *ty, Token *tok);              // {}
 Node *init_array_list(Node *dst, Type **ty, Node *list, Token *tok);
 Node *default_member_init(CxxClass *c, Field *f, Node *dst, Node *self);
 Node *member_object(Node *obj, Member *m, Token *tok);
@@ -663,11 +660,21 @@ bool has_destroyed_temps(void);
 Node *finish_expr(Node *e);                     // destroys the temporaries of a full-expression
 Node *full_expr_value(Node *e);
 void extend_temps(bool is_static, Decl *owner, Node **pre);
-void push_cleanup(Node *obj, Type *ty, Obj *flag, Token *tok);
+Cleanup *push_cleanup(CleanupKind kind, Node *obj, Type *ty, Obj *flag, Token *tok);
+bool is_active(Cleanup *c);
 Node *run_cleanups(Cleanup *from, Cleanup *to, bool is_return); // statements
-Node *cleanup_region(Node *stmts, Node *undo);
+bool unwinding(void);
+bool may_throw(Node *n);
+Node *new_try(Node *body, Node *handler, Token *tok);
+Node *cleanup_try(Node *body, Node *undo, Token *tok);
+Node *try_expr(Node *e, Node *undo, Token *tok);
+Node *noexcept_body(Node *body, Token *tok);
+Node *call_runtime(char *name, Type *ret, Node *arg, Token *tok);
+Node *throw_expr(Token **rest, Token *tok);
+bool is_throw(Node *n);
 void close_scope(Cleanup *to);
-Node *array_loop(Node *arr, Node *n, Type *elem, bool backwards, Node *(*f)(Node *elem, void *arg), void *arg, Token *tok);
+typedef enum { FORWARDS, BACKWARDS, CONSTRUCTS } LoopKind;
+Node *array_loop(Node *arr, Node *n, Type *elem, LoopKind kind, Node *(*f)(Node *elem, void *arg), void *arg, Token *tok);
 
 Node *new_expr(Token **rest, Token *tok, bool global);
 Node *delete_expr(Token **rest, Token *tok, bool global);
@@ -693,7 +700,7 @@ Obj *ctor_obj(CxxFunc *fn);
 Obj *dtor_obj(CxxFunc *fn, int kind);
 void ctor_prologue(CxxFunc *fn, Token **rest, Token *tok, bool complete);
 void dtor_prologue(CxxFunc *fn, bool complete);
-void dtor_epilogue(CxxFunc *fn, bool complete);
+Node *destroy_base(Node *obj, CxxClass *b, Token *tok);
 void defaulted_body(CxxFunc *fn, bool complete);
 Node *direct_base(Node *obj, Base *b, Token *tok);
 Node *subobject(Node *obj, int64_t off, Type *ty, Token *tok);
@@ -707,14 +714,12 @@ int64_t type_trait(char *name, Type **ty, int n, Token *tok, bool *known);
 void assign_vtable_slots(CxxClass *c);
 void add_implicit_virtuals(CxxClass *c);
 void find_abstract(CxxClass *c);
-Decl *final_overrider(CxxClass *c, CxxFunc *fn);
 Obj *vtable_of(CxxClass *c);
 Obj *vtt_of(CxxClass *c);
 Obj *typeinfo_of(Type *ty, Token *tok);
 bool emit_pending_vtables(void);
 void virtual_defined(CxxFunc *fn);
 void set_vptrs(CxxClass *c, bool complete, Token *tok);
-Node *vptr_of(Node *obj, Token *tok);
 Node *vbase_glvalue(Node *obj, CxxClass *vb, Token *tok);
 Node *virtual_callee(Node **this_ptr, CxxFunc *fn, Token *tok, int slot);
 Node *ctor_vtt_arg(CxxClass *base, Token *tok);

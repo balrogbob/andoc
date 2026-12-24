@@ -94,8 +94,16 @@ const int *f(); int *g() { return const_cast<double *>(f()); }
 struct A {}; int f() { return A(); }
 //# not supported yet
 template <class T> T f(T);
-//# not supported yet
-void f() { throw 1; }
+//# expected 'catch'
+void f() { try { } }
+//# after 'catch (...)'
+void f() { try { } catch (...) { } catch (int) { } }
+//# passes the initialization
+void f() { goto l; try { l:; } catch (...) { } }
+//# in a handler of a constructor
+struct A { A() try { } catch (...) { return; } };
+//# abstract
+struct A { virtual void f() = 0; }; void f(A &a) { throw a; }
 //# not supported yet
 void f() { auto l = [] { return 1; }; }
 //# operands

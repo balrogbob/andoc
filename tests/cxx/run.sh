@@ -11,6 +11,7 @@
 #
 # A line "// flags: ..." gives options for both compilers. For aarch64 there
 # is no g++ to compare with: the output must be that of g++ on x86_64.
+# These are tests of the compiler alone: headers are the C library's.
 # Environment: ANDOC, ANDOC_RESOURCE_DIR, CXX.
 set -u
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
@@ -67,7 +68,7 @@ for arch in $arches; do
     mv "$tmp/out" "$tmp/want"
     for o in 0 2; do
       for p in 1 2; do
-        if ! "$ANDOC" $target -w $flags -O$o -DPART=$p -c "$f" -o "$tmp/a.o" 2> "$tmp/err" ||
+        if ! "$ANDOC" -nostdinc++ $target -w $flags -O$o -DPART=$p -c "$f" -o "$tmp/a.o" 2> "$tmp/err" ||
            ! link "$tmp/a.o" "$tmp/g$((3 - p)).o" -o "$tmp/a" 2>> "$tmp/err"; then
           bad "interop $name part $p ($arch -O$o): $(head -3 "$tmp/err")"
           continue
@@ -91,7 +92,7 @@ for arch in $arches; do
       mv "$tmp/out" "$tmp/$name.want"
     fi
     for o in 0 2; do
-      if ! "$ANDOC" $target -w $flags -O$o -c "$f" -o "$tmp/a.o" 2> "$tmp/err" || ! link "$tmp/a.o" -o "$tmp/a" 2>> "$tmp/err"; then
+      if ! "$ANDOC" -nostdinc++ $target -w $flags -O$o -c "$f" -o "$tmp/a.o" 2> "$tmp/err" || ! link "$tmp/a.o" -o "$tmp/a" 2>> "$tmp/err"; then
         bad "$name ($arch -O$o): $(head -3 "$tmp/err")"
         continue
       fi
@@ -109,7 +110,7 @@ for f in "$DIR"/mangle/*.cpp; do
   wanted "$name" || continue
   flags=$(flags_of "$f")
   $CXX -w $flags -c "$f" -o "$tmp/g.o" || { bad "$name: g++"; continue; }
-  if ! "$ANDOC" -w $flags -c "$f" -o "$tmp/a.o" 2> "$tmp/err"; then
+  if ! "$ANDOC" -nostdinc++ -w $flags -c "$f" -o "$tmp/a.o" 2> "$tmp/err"; then
     bad "mangle $name: $(head -3 "$tmp/err")"
     continue
   fi
@@ -133,7 +134,7 @@ for f in "$DIR"/errors/*.cpp; do
   awk -v d="$tmp/errors" '/^\/\/# /{ n++; print substr($0, 5) > sprintf("%s/%03d.txt", d, n); next } n { print > sprintf("%s/%03d.cpp", d, n) }' "$f"
   for s in "$tmp"/errors/*.cpp; do
     want=$(cat "${s%.cpp}.txt")
-    "$ANDOC" -w $(flags_of "$f") -c "$s" -o "$tmp/a.o" 2> "$tmp/err"
+    "$ANDOC" -nostdinc++ -w $(flags_of "$f") -c "$s" -o "$tmp/a.o" 2> "$tmp/err"
     st=$?
     if [ $st = 1 ] && grep -qF -- "$want" "$tmp/err"; then ok; else
       bad "errors $name: '$want' (status $st)"

@@ -1,10 +1,13 @@
 // cxx_init.c - initialization, temporaries, destruction, new and delete.
 //
-// Whatever has to be undone when an exception passes goes through two places:
-// finish_expr() for the temporaries of a full-expression and close_scope() for
-// the variables of a block. cleanup_region() is where they will put an ND_TRY.
+// Whatever exists for a while gets its destruction in two places, and with it
+// the ND_TRY for exceptions that pass: finish_expr() for the temporaries of a
+// full-expression and close_scope() for the variables of a block. The parts of
+// an array, aggregate or new object that is not complete yet have their own.
 #include "cxx.h"
 #include "cxx_parse.h"
+
+static Node *init_empty(Node *dst, Type *ty, Token *tok);
 
 //
 // Class prvalues: the initialization of an object that is not chosen yet
@@ -142,6 +145,9 @@ Node *materialize(Node *n) {
       if (cx.cond) {
         e->flag = plain_temp(ty_char, tok);
         init = comma(init, flag_value(e->flag, 1, tok));
+      } else if (unwinding()) {
+        e->mark = num_void(tok);
+        init = comma(init, e->mark);
       }
     }
     cx.temps = e;
@@ -165,9 +171,27 @@ static Node *undo_object(Node *obj, Type *ty, Obj *flag, Token *tok) {
   return c;
 }
 
-// The end of a full-expression: destroys its temporaries.
+// Gives the temporary a flag that tells whether it exists.
+static void need_flag(Temp *t) {
+  if (t->flag || !t->mark)
+    return;
+  t->flag = plain_temp(ty_char, t->mark->tok);
+  *t->mark = *flag_value(t->flag, 1, t->mark->tok);
+}
+
+// The end of a full-expression, whose value is not wanted: destroys its
+// temporaries.
 Node *finish_expr(Node *e) {
   Node *undo = NULL, *flags = NULL;
+  if (has_destroyed_temps() && unwinding() && may_throw(e)) {
+    Node *unwind = NULL;
+    for (Temp *t = cx.temps; t; t = t->up)
+      if (needs_destroy(t->ty)) {
+        need_flag(t);
+        unwind = comma(unwind, undo_object(var_node(t->var, t->var->tok), t->ty, t->flag, t->var->tok));
+      }
+    e = try_expr(e, unwind, e->tok);
+  }
   for (Temp *t = cx.temps; t; t = t->up) {
     if (!needs_destroy(t->ty))
       continue;
@@ -251,9 +275,10 @@ void extend_temps(bool is_static, Decl *owner, Node **pre) {
       if (needs_destroy(t->ty))
         *pre = comma(*pre, register_destructor(o, t->ty, o->tok));
     } else if (needs_destroy(t->ty)) {
+      need_flag(t);                    // the cleanup begins before the initialization
       if (t->flag)
         *pre = comma(*pre, flag_value(t->flag, 0, o->tok));
-      push_cleanup(var_node(o, o->tok), t->ty, t->flag, o->tok);
+      push_cleanup(CL_OBJECT, var_node(o, o->tok), t->ty, t->flag, o->tok);
     }
   }
 }
@@ -284,59 +309,91 @@ Node *destroy(Node *obj, Type *ty, Token *tok) {
   if (!needs_destroy(ty))
     return NULL;
   if (ty->kind == TY_ARRAY)
-    return array_loop(obj, num((int64_t)ty->size / elem_type(ty)->size, ty_intptr, tok), elem_type(ty), true,
+    return array_loop(obj, num((int64_t)ty->size / elem_type(ty)->size, ty_intptr, tok), elem_type(ty), BACKWARDS,
                       destroy_element, tok, tok);
   CxxFunc *d = find_dtor(ty->cls);
   use_function(d);
   Node *self = retype(addr_of(obj), pointer_to(uncv(ty)));
   Node *c = raw_call(fn_ref(dtor_obj(d, 1), tok), ty_void, &self, 1, tok);
-  c->nothrow = true;
+  c->nothrow = d->ty->is_noexcept;
   return c;
 }
 
-// Something a scope's end has to destroy, or with ty NULL a mark that jumps
-// must not pass.
-void push_cleanup(Node *obj, Type *ty, Obj *flag, Token *tok) {
+// Something a scope's end has to undo, or with ty NULL a mark that jumps must
+// not pass.
+Cleanup *push_cleanup(CleanupKind kind, Node *obj, Type *ty, Obj *flag, Token *tok) {
   Cleanup *c = xcalloc(1, sizeof(Cleanup));
   c->up = cx.cleanups;
+  c->kind = kind;
   c->obj = obj;
   c->ty = ty && needs_destroy(ty) ? ty : NULL;
   c->flag = flag;
   c->tok = tok;
-  c->after = cx.stmts;
   if (c->ty)
     check_dtor(ty, tok);
+  c->may_throw = (c->up && c->up->may_throw) || (c->ty && !find_dtor(elem_type(ty)->cls)->ty->is_noexcept);
+  if (c->may_throw && is_active(c) && unwinding()) {
+    c->undone = plain_temp(ty_char, tok);
+    push(expr_stmt(flag_value(c->undone, 0, tok), tok));
+  }
+  c->after = cx.stmts;
   cx.cleanups = c;
+  return c;
 }
 
-// The statements that destroy what is in scope at `from` and not at `to`.
+// Whether there is anything to do for it.
+bool is_active(Cleanup *c) {
+  return c->ty || c->kind == CL_CATCH;
+}
+
+static Node *undo_cleanup(Cleanup *c) {
+  Node *n = c->kind == CL_CATCH ? call_runtime("__cxa_end_catch", ty_void, NULL, c->tok)
+            : c->kind == CL_BASE ? destroy_base(copy_glvalue(c->obj), c->ty->cls, c->tok)
+                                 : undo_object(copy_glvalue(c->obj), c->ty, c->flag, c->tok);
+  return expr_stmt(n, c->tok);
+}
+
+// The statements that undo what is in scope at `from` and not at `to`.
 // What `return` leaves is not the variable that is the result.
 Node *run_cleanups(Cleanup *from, Cleanup *to, bool is_return) {
   Node head = {0}, *cur = &head;
-  for (Cleanup *c = from; c != to; c = c->up)
-    if (c->ty && !(is_return && c->is_result))
-      cur = cur->next = expr_stmt(undo_object(copy_glvalue(c->obj), c->ty, c->flag, c->tok), c->tok);
+  for (Cleanup *c = from; c != to; c = c->up) {
+    if (!is_active(c) || c->only_unwind || (is_return && c->is_result))
+      continue;
+    if (c->undone)
+      cur = cur->next = expr_stmt(flag_value(c->undone, 1, c->tok), c->tok);
+    cur = cur->next = undo_cleanup(c);
+  }
   return head.next;
 }
 
-// The statements of a region during which an object lives, and what destroys
-// it. With exceptions this becomes an ND_TRY.
-Node *cleanup_region(Node *stmts, Node *undo) {
-  Node **p = &stmts;
-  while (*p)
-    p = &(*p)->next;
-  *p = undo;
-  return stmts;
-}
-
 // The end of a block: every variable's region begins after the statement that
-// initialized it.
+// initialized it. If something in the region can throw, it becomes an ND_TRY.
 void close_scope(Cleanup *to) {
-  for (Cleanup *c = cx.cleanups; c != to; c = c->up)
-    if (c->ty)
-      *c->after = cleanup_region(*c->after, run_cleanups(c, c->up, false));
   while (*cx.stmts)
     cx.stmts = &(*cx.stmts)->next;
+  bool unwinds = unwinding(), throws = false;
+  Node **seen = cx.stmts;              // from here on it is known
+  for (Cleanup *c = cx.cleanups; c != to; c = c->up) {
+    if (!is_active(c))
+      continue;
+    for (Node **p = c->after; unwinds && !throws && p != seen; p = &(*p)->next)
+      throws = may_throw(*p);
+    seen = c->after;
+    if (throws) {
+      Node *undo = undo_cleanup(c);
+      if (c->undone)
+        undo = new_if(arith(T_EQ, load(var_node(c->undone, c->tok)), num(0, ty_int, c->tok), c->tok), undo, NULL, c->tok);
+      Node *n = cleanup_try(new_block(*c->after, c->tok), undo, c->tok);
+      *c->after = n;
+      cx.stmts = &n->next;
+    }
+    if (!c->only_unwind) {
+      Node *undo = undo_cleanup(c);
+      throws |= unwinds && may_throw(undo);
+      push(undo);
+    }
+  }
   cx.cleanups = to;
 }
 
@@ -344,9 +401,10 @@ void close_scope(Cleanup *to) {
 // Loops over arrays
 //
 
-// Runs f on each of the n elements (of type elem) of the object arr, last to
-// first if backwards.
-Node *array_loop(Node *arr, Node *n, Type *elem, bool backwards, Node *(*f)(Node *elem, void *arg), void *arg, Token *tok) {
+// Runs f on each of the n elements (of type elem) of the object arr. If f
+// constructs them, an exception destroys those that exist.
+Node *array_loop(Node *arr, Node *n, Type *elem, LoopKind kind, Node *(*f)(Node *elem, void *arg), void *arg, Token *tok) {
+  bool backwards = kind == BACKWARDS;
   Type *pt = pointer_to(elem);
   Obj *p = plain_temp(pt, tok), *end = plain_temp(pt, tok);
   Node *base = retype(addr_of(arr), pt);
@@ -375,7 +433,16 @@ Node *array_loop(Node *arr, Node *n, Type *elem, bool backwards, Node *(*f)(Node
   e->ty = ty_void;
   Node *all = expr_stmt(start, tok);
   all->next = expr_stmt(last, tok);
-  all->next->next = loop;
+  Node **end_of = &all->next->next;
+  if (kind == CONSTRUCTS && needs_destroy(elem) && unwinding() && may_throw(body)) {
+    Obj *first = plain_temp(pt, tok);
+    *end_of = expr_stmt(assign_node(var_node(first, tok), set_cat(var_node(p, tok), CAT_PRVALUE)), tok);
+    end_of = &(*end_of)->next;
+    Node *done = arith(T_MINUS, set_cat(var_node(p, tok), CAT_PRVALUE), set_cat(var_node(first, tok), CAT_PRVALUE), tok);
+    Node *undo = array_loop(deref(set_cat(var_node(first, tok), CAT_PRVALUE), tok), done, elem, BACKWARDS, destroy_element, tok, tok);
+    loop = cleanup_try(new_block(loop, tok), expr_stmt(undo, tok), tok);
+  }
+  *end_of = loop;
   e->body = new_block(all, tok);
   return e;
 }
@@ -505,7 +572,7 @@ static Node *init_element(Node *e, void *arg) {
 
 static Node *each_element(Node *dst, Type *ty, Node *(*init)(Node *, Type *, Token *), Token *tok) {
   ElemInit a = {tok, uncv(elem_type(ty)), init};
-  return array_loop(dst, num(element_count(ty), ty_intptr, tok), a.ty, false, init_element, &a, tok);
+  return array_loop(dst, num(element_count(ty), ty_intptr, tok), a.ty, CONSTRUCTS, init_element, &a, tok);
 }
 
 // The default constructor that `T x;` calls.
@@ -773,36 +840,86 @@ static bool zero_is_enough(Type *ty) {
   return ty->cls->trivial_default && ty->cls->is_pod && !ty->cls->has_member_ptr;
 }
 
+// The parts of an aggregate or array that is being initialized, which an
+// exception has to destroy: what has been done is noted after each.
+typedef struct {
+  NodeList list;
+  struct Part {
+    Node *obj;
+    Type *ty;
+    Node *mark;
+  } *made;
+  int n, cap;
+} Parts;
+
+static void add_part(Parts *p, Node *init, Node *obj, Type *ty, Token *tok) {
+  add(&p->list, init);
+  if (!obj || !needs_destroy(ty) || !unwinding())
+    return;
+  Node *mark = num_void(tok);
+  add(&p->list, mark);
+  struct Part part = {obj, uncv(ty), mark};
+  PUSH(p->made, p->n, p->cap, part);
+}
+
+// All of it as one expression. arr is the array whose elements the parts are,
+// or NULL.
+static Node *join_parts(Parts *p, Node *arr, Type *ty, Token *tok) {
+  if (p->n && p->made[p->n - 1].mark == p->list.v[p->list.n - 1])
+    p->n--;                            // nothing comes after it
+  Node *n = join(&p->list);
+  if (!p->n || !may_throw(n))
+    return n;
+  Node *undo = NULL, *start = NULL;
+  if (arr) {
+    Obj *count = plain_temp(ty_intptr, tok);
+    Type *elem = uncv(elem_type(ty));
+    for (int i = 0; i < p->n; i++)
+      *p->made[i].mark = *assign_node(var_node(count, tok), num((i + 1) * element_count(ty->base), ty_intptr, tok));
+    start = assign_node(var_node(count, tok), num(0, ty_intptr, tok));
+    check_dtor(elem, tok);
+    undo = array_loop(copy_glvalue(arr), set_cat(var_node(count, tok), CAT_PRVALUE), elem, BACKWARDS, destroy_element, tok, tok);
+  } else {
+    for (int i = 0; i < p->n; i++) {
+      Obj *flag = plain_temp(ty_char, tok);
+      *p->made[i].mark = *flag_value(flag, 1, tok);
+      start = comma(start, flag_value(flag, 0, tok));
+      check_dtor(p->made[i].ty, tok);
+      undo = comma(undo_object(p->made[i].obj, p->made[i].ty, flag, tok), undo);
+    }
+  }
+  return comma(start, try_expr(n, undo, tok));
+}
+
 static Node *init_aggregate(Node *dst, Type *ty, Cursor *cur, Token *tok) {
-  NodeList l = {0};
+  Parts l = {0};
   if (ty->kind == TY_ARRAY) {
     int64_t len = ty->array_len;
     if (len > cur->n - cur->i && zero_is_enough(ty->base) && !is_hole(dst)) {
       Node *z = copy_glvalue(dst);
       z->ty = ty;
-      add(&l, zero_object(z, tok));
+      add(&l.list, zero_object(z, tok));
       for (int64_t i = 0; i < len && cur->i < cur->n; i++)
-        add(&l, init_next(element(dst, i, tok), ty->base, cur, tok));
-      return join(&l);
+        add(&l.list, init_next(element(dst, i, tok), ty->base, cur, tok));
+      return join(&l.list);
     }
     int64_t i = 0;
     for (; i < len && cur->i < cur->n; i++)
-      add(&l, init_next(element(dst, i, tok), ty->base, cur, tok));
+      add_part(&l, init_next(element(dst, i, tok), ty->base, cur, tok), element(dst, i, tok), ty->base, tok);
     if (i < len) {
       Node *rest = element(dst, i, tok);
       Type *t = array_of(ty->base, len - i);
       rest = deref(retype(addr_of(rest), pointer_to(t)), tok);
-      add(&l, init_empty(rest, t, tok));
+      add(&l.list, init_empty(rest, t, tok));
     }
-    return join(&l);
+    return join_parts(&l, dst, ty, tok);
   }
   CxxClass *c = ty->cls;
   for (int i = 0; i < c->nbases; i++) {
     Node *b = direct_base(copy_glvalue(dst), &c->bases[i], tok);
-    if (cur->i < cur->n)
-      add(&l, init_next(b, c->bases[i].ty, cur, tok));
-    else
-      add(&l, init_empty(b, c->bases[i].ty, tok));
+    Node *made = copy_glvalue(b);
+    Node *init = cur->i < cur->n ? init_next(b, c->bases[i].ty, cur, tok) : init_empty(b, c->bases[i].ty, tok);
+    add_part(&l, init, made, c->bases[i].ty, tok);
   }
   bool any = false;
   for (int i = 0; i < c->nfields; i++) {
@@ -814,17 +931,17 @@ static Node *init_aggregate(Node *dst, Type *ty, Cursor *cur, Token *tok) {
     if (cur->names && cur->i < cur->n) {
       Node *m = member_object(dst, f->member, tok);
       if (f->decl && f->decl->name == cur->names[cur->i]) {
-        add(&l, init_next(m, f->member->ty, cur, tok));
+        add_part(&l, init_next(m, f->member->ty, cur, tok), f->decl ? member_object(dst, f->member, tok) : NULL, f->member->ty, tok);
         any = true;
         continue;
       }
       if (f->anon && lookup_class(f->anon, cur->names[cur->i], LK_ALL)) {
-        add(&l, init_aggregate(m, f->member->ty, cur, tok));
+        add(&l.list, init_aggregate(m, f->member->ty, cur, tok));
         any = true;
         continue;
       }
       if (!c->is_union)
-        add(&l, init_missing(c, f, m, dst, tok));
+        add_part(&l, init_missing(c, f, m, dst, tok), f->decl ? member_object(dst, f->member, tok) : NULL, f->member->ty, tok);
       continue;
     }
     if (c->is_union && cur->i >= cur->n) {
@@ -836,15 +953,15 @@ static Node *init_aggregate(Node *dst, Type *ty, Cursor *cur, Token *tok) {
     any = true;
     Node *m = member_object(dst, f->member, tok);
     if (cur->i < cur->n)
-      add(&l, init_next(m, f->member->ty, cur, tok));
+      add_part(&l, init_next(m, f->member->ty, cur, tok), f->decl ? member_object(dst, f->member, tok) : NULL, f->member->ty, tok);
     else
-      add(&l, init_missing(c, f, m, dst, tok));
+      add_part(&l, init_missing(c, f, m, dst, tok), f->decl ? member_object(dst, f->member, tok) : NULL, f->member->ty, tok);
   }
-  return join(&l);
+  return join_parts(&l, NULL, NULL, tok);
 }
 
 // Initialization with {}.
-Node *init_empty(Node *dst, Type *ty, Token *tok) {
+static Node *init_empty(Node *dst, Type *ty, Token *tok) {
   Type *e = elem_type(ty);
   if (is_class(e)) {
     require_complete(e, tok);
@@ -865,16 +982,16 @@ Node *init_array_list(Node *dst, Type **ty, Node *list, Token *tok) {
     return init_string(dst, ty, x->elems[0], tok);
   Cursor cur = {x->elems, x->n, 0};
   if ((*ty)->array_len < 0) {
-    NodeList l = {0};
+    Parts l = {0};
     Type *e = (*ty)->base;
     int64_t i = 0;
     dst->ty = *ty;
     for (; cur.i < cur.n; i++)
-      add(&l, init_next(element(dst, i, tok), e, &cur, tok));
+      add_part(&l, init_next(element(dst, i, tok), e, &cur, tok), element(dst, i, tok), e, tok);
     if (!i)
       error_tok(tok, "an array of unknown size is initialized with {}");
     *ty = array_of(e, i);
-    return join(&l);
+    return join_parts(&l, dst, *ty, tok);
   }
   Node *n = x->n ? init_aggregate(dst, *ty, &cur, tok) : init_empty(dst, *ty, tok);
   if (cur.i < cur.n)
@@ -1017,7 +1134,7 @@ static CxxFunc *usual_delete(Type *elem, bool array, bool global, bool *sized, b
       else
         ok = false;
     }
-    if (!ok)
+    if (!ok || (s && !f->cls && opt_cxx_version < 201402))
       continue;
     bool known = elem->size >= 0 && !(is_class(elem) && !elem->cls->is_complete);
     if (s && !known)
@@ -1064,12 +1181,45 @@ static Node *new_value(Node *e, void *arg) {
   return init_value(e, a->ty, a->tok);
 }
 
+// A placement argument that can be used twice.
+static Node *save_argument(Node *e, Node **pre) {
+  if (e->kind == ND_CXX_LIST)
+    return e;
+  if (e->kind == ND_CXX_SET)
+    e = load(e);
+  return is_glvalue(e) || is_class(e->ty) ? save_glvalue(materialize(e), pre) : save_value(e, pre);
+}
+
+// The operator delete whose parameters are those of the operator new f, called
+// with the same arguments; NULL if there is none.
+static Node *placement_delete(Decl *set, CxxFunc *f, Node **args, int n, Token *tok) {
+  for (Decl *d = set; d; d = d->next) {
+    CxxFunc *del = real_decl(d)->fn;
+    if (!del || del->nparams != f->nparams)
+      continue;
+    int i = 1;
+    while (i < f->nparams && same_type(uncv(del->params[i].ty), uncv(f->params[i].ty)))
+      i++;
+    if (i == f->nparams)
+      return call_function(del, NULL, args, n, true, tok);
+  }
+  return NULL;
+}
+
+// new (T) or, as with new (T{}) U, a placement argument that begins with a type.
+static void try_new_type(void *arg) {
+  Node *count = NULL;
+  Token *tok = arg;
+  parse_type_id_new(&tok, tok, true, &count);
+  skip_tok(tok, T_RPAREN);
+}
+
 Node *new_expr(Token **rest, Token *tok, bool global) {
   Token *start = tok;
   tok = tok->next;
   Node **placement = NULL;
   int nplace = 0;
-  if (is(tok, T_LPAREN) && !starts_type(tok->next))
+  if (is(tok, T_LPAREN) && (!starts_type(tok->next) || !cxx_try(try_new_type, tok->next)))
     nplace = parse_args(&tok, tok, &placement);
   Type *ty;
   Node *count = NULL;
@@ -1148,10 +1298,13 @@ Node *new_expr(Token **rest, Token *tok, bool global) {
     all[k++] = num(elem->align, align_val_decl->ty, start);
   for (int i = 0; i < nplace; i++)
     all[k++] = placement[i];
+  if (nplace && unwinding())           // the operator delete may need them again
+    for (int i = k - nplace; i < k; i++)
+      all[i] = save_argument(all[i], &pre);
   CxxFunc *f = overload(set, NULL, NULL, all, k, false, start, aligned);
   if (!f && aligned) {
-    for (int i = 0; i < nplace; i++)
-      all[1 + i] = placement[i];
+    for (int i = 1; i <= nplace; i++)
+      all[i] = all[i + 1];
     f = overload(set, NULL, NULL, all, --k, false, start, false);
   }
   bool reserved = !f->cls && f->nparams == 2 && f->params[1].ty->kind == TY_PTR && f->params[1].ty->base->kind == TY_VOID;
@@ -1161,13 +1314,27 @@ Node *new_expr(Token **rest, Token *tok, bool global) {
     all[0] = size->kind == ND_NUM ? num(size->val + cookie, ty_uintptr, start)
                                   : arith(T_PLUS, size, num(cookie, ty_uintptr, start), start);
   check_access(f->decl, is_class(elem) && f->cls ? elem->cls : NULL, start);
+  Node **again = xcalloc(k, sizeof(Node *));
+  for (int i = 0; i < k && nplace && unwinding(); i++)
+    again[i] = copy_glvalue(all[i]);
+  if (array && known < 0) {
+    // The size of the array has to fit.
+    int64_t most = (INT64_MAX - cookie) / MAX(elem->size * inner, 1);
+    Node *bad = new_node(ND_COND, start);
+    bad->cond = arith(T_GT, copy_glvalue(total), num(most * inner, ty_uintptr, start), start);
+    bad->then = raw_call(fn_ref(runtime_fn("__cxa_throw_bad_array_new_length", ty_void, 0), start), ty_void, NULL, 0, start);
+    bad->els = num_void(start);
+    bad->ty = ty_void;
+    pre = comma(pre, bad);
+  }
   Node *mem = call_function(f, NULL, all, k, true, start);
 
   Type *pt = pointer_to(uncv(elem));
   Obj *p = plain_temp(pt, start);
   Node *make = NULL;
+  Obj *raw = p;
   if (cookie) {
-    Obj *raw = plain_temp(pointer_to(ty_char), start);
+    raw = plain_temp(pointer_to(ty_char), start);
     pre = comma(pre, assign_node(var_node(raw, start), cast(mem, raw->ty)));
     Node *base = set_cat(var_node(raw, start), CAT_PRVALUE);
     Node *at = arith(T_PLUS, base, num(cookie, ty_intptr, start), start);
@@ -1196,8 +1363,11 @@ Node *new_expr(Token **rest, Token *tok, bool global) {
       int64_t done = list->cxx->n * inner;
       Node *rest = deref(arith(T_PLUS, addr_of(copy_glvalue(obj)), num(done, ty_intptr, start), start), start);
       NewInit a = {start, uncv(elem)};
-      init = comma(init, array_loop(rest, arith(T_MINUS, copy_glvalue(total), num(done, ty_uintptr, start), start), a.ty,
-                                    false, new_value, &a, start));
+      Node *more = array_loop(rest, arith(T_MINUS, copy_glvalue(total), num(done, ty_uintptr, start), start), a.ty,
+                                    CONSTRUCTS, new_value, &a, start);
+      if (needs_destroy(elem) && unwinding() && may_throw(more))
+        more = try_expr(more, destroy(deref(retype(addr_of(copy_glvalue(obj)), pointer_to(t)), start), t, start), start);
+      init = comma(init, more);
     }
   } else if (n > 0) {
     error_tok(start, "an array is initialized with a braced list");
@@ -1206,13 +1376,30 @@ Node *new_expr(Token **rest, Token *tok, bool global) {
     NewInit a = {start, uncv(elem)};
     bool trivial = is_class(elem) ? pick_default(elem->cls, start)->is_trivial : true;
     if (!trivial)
-      init = array_loop(obj, copy_glvalue(total), a.ty, false, value ? new_value : new_default, &a, start);
+      init = array_loop(obj, copy_glvalue(total), a.ty, CONSTRUCTS, value ? new_value : new_default, &a, start);
     else if (value && !elem->mclass) {
       Type *vp = pointer_to(ty_void);
       Node *a3[] = {retype(addr_of(obj), vp), num(0, ty_int, start),
                     arith(T_STAR, copy_glvalue(total), num(elem->size, ty_uintptr, start), start)};
       init = raw_call(fn_ref(runtime_fn("memset", vp, 3, vp, ty_int, ty_uintptr), start), vp, a3, 3, start);
+      init->nothrow = true;
     }
+  }
+  if (init && !reserved && unwinding() && may_throw(init)) {
+    Node *mem = set_cat(var_node(raw, start), CAT_PRVALUE), *undo = NULL;
+    if (nplace) {
+      again[0] = cast(mem, pointer_to(ty_void));
+      undo = placement_delete(allocation_set(elem, array ? T_DELETE_ARRAY : T_DELETE, global), f, again, k, start);
+    } else {
+      CxxFunc *del = usual_delete(elem, array, global, &sized, &al);
+      Node *size = array ? arith(T_PLUS, arith(T_STAR, copy_glvalue(total), num(elem->size, ty_uintptr, start), start),
+                                 num(cookie, ty_uintptr, start), start)
+                         : num(elem->size, ty_uintptr, start);
+      if (del)
+        undo = call_delete(del, mem, size, sized, al, elem, start);
+    }
+    if (undo)
+      init = try_expr(init, undo, start);
   }
   init = comma(make, init);
   if (init && f->ty->is_noexcept && !reserved) {        // may return a null pointer
@@ -1266,6 +1453,7 @@ Node *delete_expr(Token **rest, Token *tok, bool global) {
       Node *self = PTR();
       Node *callee = virtual_callee(&self, d, start, 1);
       act = raw_call(callee, ty_void, &self, 1, start);
+      act->nothrow = d->ty->is_noexcept;
     }
   } else {
     CxxFunc *f = usual_delete(elem, array, global, &sized, &aligned);
@@ -1274,6 +1462,8 @@ Node *delete_expr(Token **rest, Token *tok, bool global) {
     Node *size = num(complete ? elem->size : 1, ty_uintptr, start);
     if (!array) {
       act = complete ? destroy(deref(PTR(), start), elem, start) : NULL;
+      if (unwinding() && may_throw(act))
+        act = try_expr(act, call_delete(f, PTR(), size, sized, aligned, elem, start), start);
       act = comma(act, call_delete(f, PTR(), size, sized, aligned, elem, start));
     } else {
       bool wanted = complete && (needs_destroy(elem) || (sized && f->cls));
@@ -1284,7 +1474,7 @@ Node *delete_expr(Token **rest, Token *tok, bool global) {
         Node *slot = arith(T_MINUS, cast(PTR(), pointer_to(ty_uintptr)), num(1, ty_intptr, start), start);
         act = assign_node(var_node(n, start), load(deref(slot, start)));
         if (needs_destroy(elem))
-          act = comma(act, array_loop(deref(PTR(), start), set_cat(var_node(n, start), CAT_PRVALUE), elem, true, destroy_element, start, start));
+          act = comma(act, array_loop(deref(PTR(), start), set_cat(var_node(n, start), CAT_PRVALUE), elem, BACKWARDS, destroy_element, start, start));
         mem = arith(T_MINUS, cast(PTR(), pointer_to(ty_char)), num(cookie, ty_intptr, start), start);
         size = arith(T_PLUS, arith(T_STAR, set_cat(var_node(n, start), CAT_PRVALUE), size, start), num(cookie, ty_uintptr, start), start);
       } else if (sized && !f->cls) {

@@ -11,7 +11,6 @@ struct Jump {
 };
 
 static void statement(Token **rest, Token *tok);
-static void compound(Token **rest, Token *tok);
 
 //
 // Statement lists: cx.stmts is where the next statement goes
@@ -41,14 +40,7 @@ Node *new_if(Node *cond, Node *then, Node *els, Token *tok) {
   return n;
 }
 
-typedef struct {
-  Scope *scope;
-  Node **stmts;
-  Cleanup *cleanups;
-  Node *block;
-} Block;
-
-static void enter_block(Block *b, Token *tok) {
+void enter_block(Block *b, Token *tok) {
   b->scope = cx.scope;
   b->stmts = cx.stmts;
   b->cleanups = cx.cleanups;
@@ -57,7 +49,7 @@ static void enter_block(Block *b, Token *tok) {
   cx.stmts = &b->block->body;
 }
 
-static Node *leave_block(Block *b) {
+Node *leave_block(Block *b) {
   close_scope(b->cleanups);
   cx.scope = b->scope;
   cx.stmts = b->stmts;
@@ -101,7 +93,7 @@ static void set_dst(Node *dst, Type *ty) {
 }
 
 // Initializes dst as `T dst = e` does; *ty gets what it leaves open.
-Node *init_with(Node *dst, Type **ty, Node *e, Token *tok) {
+static Node *init_with(Node *dst, Type **ty, Node *e, Token *tok) {
   if (uses_auto(*ty)) {
     if (e->kind == ND_CXX_LIST)
       error_tok(tok, "'auto' with a braced list needs std::initializer_list, which is not supported yet");
@@ -225,9 +217,7 @@ static void initialized(Decl *v, Node *init, bool constant) {
   }
   push_expr(comma(pre, init), v->tok);
   if (init || needs_destroy(ty))
-    push_cleanup(variable_node(v), ty, NULL, v->tok);
-  if (cx.cleanups && v->by_ptr)
-    cx.cleanups->is_result = true;
+    push_cleanup(CL_OBJECT, variable_node(v), ty, NULL, v->tok)->is_result = v->by_ptr;
 }
 
 // A variable without a name, for the compiler's own use, with the type and
@@ -869,8 +859,8 @@ void set_return_type(Type *ty) {
 }
 
 // Whether e names a variable of this function that `return` can move from.
-static bool is_movable(Node *e) {
-  Obj *o = e->kind == ND_VAR ? e->var : e->kind == ND_DEREF && e->lhs->kind == ND_VAR && e->lhs->var->is_by_ptr ? e->lhs->var : NULL;
+bool is_movable(Node *e) {
+  Obj *o = e->kind == ND_VAR ? e->var : e->kind == ND_DEREF && e->lhs->kind == ND_VAR && (e->lhs->var->is_by_ptr || e->lhs->var == cx.sret) ? e->lhs->var : NULL;
   return o && o->is_local && is_class(e->ty) && !e->ty->is_volatile && e->cat != CAT_XVALUE;
 }
 
@@ -899,7 +889,13 @@ static void return_statement(Token **rest, Token *tok) {
         error_tok(start, "a function without a result returns a value");
       push_expr(e, start);
     }
-    push(run_cleanups(cx.cleanups, NULL, true));
+    if (cx.rethrows) {
+      if (fn->is_ctor)
+        error_tok(start, "return in a handler of a constructor");
+      push(expr_stmt(call_runtime("__cxa_rethrow", ty_void, NULL, start), start));
+      return;
+    }
+    push(run_cleanups(cx.cleanups, cx.body_cleanups, true));
     if (cx.end_label) {
       n->kind = ND_GOTO;
       n->unique_label = cx.end_label;
@@ -983,7 +979,7 @@ static void return_statement(Token **rest, Token *tok) {
   v = full_expr_value(v);
   bool any = false;
   for (Cleanup *c = cx.cleanups; c; c = c->up)
-    any |= c->ty != NULL;
+    any |= is_active(c);
   if (any && v->kind != ND_NUM) {
     Obj *t = plain_temp(uncv(v->ty), start);
     push(expr_stmt(assign_node(var_node(t, start), v), start));
@@ -999,7 +995,7 @@ static void return_statement(Token **rest, Token *tok) {
 // Statements
 //
 
-static void compound(Token **rest, Token *tok) {
+void compound(Token **rest, Token *tok) {
   tok = skip_tok(tok, T_LBRACE);
   while (!is(tok, T_RBRACE)) {
     if (tok->kind == TK_EOF)
@@ -1073,7 +1069,8 @@ static void statement(Token **rest, Token *tok) {
     goto_statement(rest, tok);
     return;
   case T_TRY:
-    error_tok(tok, "exceptions are not supported yet");
+    try_statement(rest, tok);
+    return;
   case T_ASM:
     push(asm_node(rest, tok));
     return;
@@ -1219,34 +1216,48 @@ static void function_code(CxxFunc *fn, Obj *obj, bool complete) {
   cx.body_scope = cx.scope;
   if (tok && (returns_by_address(fn->ty->return_ty) || uses_auto(fn->ty->return_ty)))
     cx.result_name = result_variable(tok);
+  Node *try = tok && is(tok, T_TRY) ? new_try(new_block(NULL, tok), NULL, tok) : NULL;
+  if (try) {
+    tok = tok->next;
+    cx.stmts = &try->then->body;
+    cx.try_depth++;
+  }
   if (fn->is_ctor && !(fn->is_defaulted && fn->nparams)) {
     ctor_prologue(fn, &tok, tok, complete);
   } else if (fn->is_dtor) {
     dtor_prologue(fn, complete);
+    cx.body_cleanups = cx.cleanups;
     cx.end_label = new_label();
   }
   if (tok)
     compound(&tok, tok);
   else if (!fn->is_dtor && !(fn->is_ctor && (!fn->nparams || fn->inherited_from)))
     defaulted_body(fn, complete);
-  close_scope(NULL);
-  if (uses_auto(fn->ty->return_ty))
-    set_return_type(ty_void);
   if (fn->is_dtor) {
+    close_scope(cx.body_cleanups);
     Node *l = new_node(ND_LABEL, fn->tok);
     l->unique_label = cx.end_label;
     l->lhs = new_block(NULL, fn->tok);
     push(l);
-    dtor_epilogue(fn, complete);
-    close_scope(NULL);
   }
+  close_scope(NULL);
+  if (try) {
+    cx.stmts = &body->body;
+    cx.scope = cx.scope->parent;
+    cx.try_depth--;
+    cx.rethrows = fn->is_ctor || fn->is_dtor;
+    handlers(&tok, tok, try, cx.rethrows);
+    push(try);
+  }
+  if (uses_auto(fn->ty->return_ty))
+    set_return_type(ty_void);
   if (fn->is_extern_c && !strcmp(fn->name->s, "main")) {
     Node *r = new_node(ND_RETURN, fn->tok);
     r->lhs = num(0, ty_int, fn->tok);
     push(r);
   }
   resolve_jumps();
-  obj->body = body;
+  obj->body = fn->ty->is_noexcept ? noexcept_body(body, fn->tok) : body;
 }
 
 static void make_alias(Obj *o, Obj *to) {
@@ -1266,9 +1277,13 @@ static void deleting_dtor(CxxFunc *fn) {
   cx.stmts = &body->body;
   Node *self = set_cat(var_node(cx.this_obj, tok), CAT_PRVALUE);
   Node *whole = destroy(deref(self, tok), fn->cls->ty, tok);
+#define DELETE() delete_object(fn->cls->ty, set_cat(var_node(cx.this_obj, tok), CAT_PRVALUE), tok)
+  if (unwinding() && may_throw(whole))
+    whole = try_expr(whole, DELETE(), tok);
   if (whole)
     push(expr_stmt(whole, tok));
-  push(expr_stmt(delete_object(fn->cls->ty, set_cat(var_node(cx.this_obj, tok), CAT_PRVALUE), tok), tok));
+  push(expr_stmt(DELETE(), tok));
+#undef DELETE
   obj->body = body;
 }
 

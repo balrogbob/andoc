@@ -37,7 +37,6 @@ extern Type *ty_decltype_auto;
 void parse_specifiers(Token **rest, Token *tok, Spec *s, int where);
 void parse_declarator(Token **rest, Token *tok, Declarator *d, Type *base, int mode);
 Token *skip_attributes(Token *tok);
-void any_attributes(Token **rest, Token *tok, Attr *attr);
 bool is_plain_auto(Type *ty);
 Type *deduce_auto(Type *ty, Node *e, Token *tok);
 
@@ -46,11 +45,23 @@ Type *deduce_auto(Type *ty, Node *e, Token *tok);
 Token *common_declaration(Token *tok);
 CxxFunc *declare_function(Spec *s, Declarator *d);
 void declare_typedef(Spec *s, Declarator *d);
-void define_static(Decl *v, Token **rest, Token *tok, bool constant);  // from '=', '(', '{', or what ends a declaration
 Obj *var_obj(Decl *v);
 void symbol_attributes(Obj *o, Attr *a);
 Node *parse_initializer(Token **rest, Token *tok, Node *dst, Type **ty, bool *is_list); // cxx_stmt.c
 bool in_system_header(Token *tok);
+typedef struct {
+  Scope *scope;
+  Node **stmts;
+  Cleanup *cleanups;
+  Node *block;
+} Block;
+
+void enter_block(Block *b, Token *tok);
+Node *leave_block(Block *b);
+void compound(Token **rest, Token *tok);
+bool is_movable(Node *e);
+void try_statement(Token **rest, Token *tok);                          // cxx_except.c
+void handlers(Token **rest, Token *tok, Node *n, bool again);
 void parse_body(CxxFunc *fn);                                          // cxx_stmt.c
 Node *local_static(Decl *v, Token **rest, Token *tok, bool constant);
 Token *declarator_end(Token *tok, Declarator *d);

@@ -2,6 +2,11 @@
 #include "cxx.h"
 #include "cxx_parse.h"
 
+static Node *static_cast_to(Node *e, Type *ty, Token *tok);
+static Node *reinterpret_cast_to(Node *e, Type *ty, Token *tok);
+static Node *downcast(Node *p, int64_t off, Type *ty, Token *tok);
+static Node *const_cast_to(Node *e, Type *ty, Token *tok);
+
 static Node *parse_cast(Token **rest, Token *tok);
 static Node *parse_unary(Token **rest, Token *tok);
 static Node *try_static_cast(Node *e, Type *ty, bool unchecked, Token *tok);
@@ -163,7 +168,7 @@ Node *raw_member(Node *obj, Member *m) {
 }
 
 // Member m of the object: a reference member is what it refers to.
-Node *field_node(Node *obj, Member *m, bool is_mutable, Token *tok) {
+static Node *field_node(Node *obj, Member *m, bool is_mutable, Token *tok) {
   Node *n = new_node(ND_MEMBER, tok);
   n->lhs = obj;
   n->member = m;
@@ -333,7 +338,7 @@ Node *load(Node *n) {
   return n;
 }
 
-Node *this_expr(Token *tok) {
+static Node *this_expr(Token *tok) {
   if (!cx.this_obj && !cx.this_cls)
     error_tok(tok, "'this' is not available here");
   Type *ty = pointer_to(cv_type(cx.this_cls->ty, cx.this_cv & 1, cx.this_cv & 2));
@@ -351,7 +356,7 @@ Node *this_expr(Token *tok) {
 // Literals
 //
 
-Node *string_literal(Token **rest, Token *tok) {
+static Node *string_literal(Token **rest, Token *tok) {
   Token *first = tok, *suffix = NULL;
   for (Token *t = tok; t->kind == TK_STR; t = t->next)
     if (t->loc[t->len - 1] != '"')
@@ -568,7 +573,7 @@ Node *function_set(Decl *d, Node *obj, Scope *naming, bool qualified, Token *tok
 }
 
 // Member d of the object obj (a glvalue), which was looked up in `naming`.
-Node *member_expr(Node *obj, Decl *d, CxxClass *naming, Token *tok) {
+static Node *member_expr(Node *obj, Decl *d, CxxClass *naming, Token *tok) {
   check_access(d, naming, tok);
   warn_if_deprecated(d, tok);
   Decl *r = real_decl(d);
@@ -893,8 +898,6 @@ static Node *primary(Token **rest, Token *tok) {
   }
   case T_LBRACKET:
     error_tok(tok, "lambda expressions are not supported yet");
-  case T_THROW:
-    error_tok(tok, "exceptions are not supported yet");
   }
   if (starts_type(tok)) {
     Type *ty;
@@ -1634,7 +1637,7 @@ static Type *composite_pointer(Node *a, Node *b) {
     return NULL;
   bool c = x->base->is_const || y->base->is_const, v = x->base->is_volatile || y->base->is_volatile;
   if (x->base->kind == TY_FUNC || y->base->kind == TY_FUNC)
-    return same_type(x->base, y->base) ? x : NULL;
+    return converts(a, y) ? y : converts(b, x) ? x : NULL;
   Type *t = same_type_nocv(x->base, y->base) ? x->base
             : x->base->kind == TY_VOID       ? x->base
             : y->base->kind == TY_VOID       ? y->base
@@ -1643,12 +1646,10 @@ static Type *composite_pointer(Node *a, Node *b) {
                                                                                                 : NULL;
   if (!t && x->base->kind == TY_PTR && y->base->kind == TY_PTR) {
     // T** and const T* const*
-    Type *q = pointer_to(cv_type(x->base, true, false));
     if (converts(b, pointer_to(cv_type(y->base, true, false))) && converts(a, y))
       return y;
     if (converts(b, x))
       return x;
-    q = q;
   }
   return t ? pointer_to(cv_type(t, c, v)) : NULL;
 }
@@ -1672,7 +1673,7 @@ static Node *pointer_offset(Node *p, Node *i, bool minus, Token *tok) {
   return typed(minus ? ND_SUB : ND_ADD, p, i, p->ty, tok);
 }
 
-Type *arith_type(Type *a, Type *b) {
+static Type *arith_type(Type *a, Type *b) {
   if (is_integer(a))
     a = promote(a);
   if (is_integer(b))
@@ -2019,7 +2020,7 @@ Node *unary_op(int op, Node *a, bool postfix, Token *tok) {
 // Casts
 //
 
-Node *const_cast_to(Node *e, Type *ty, Token *tok) {
+static Node *const_cast_to(Node *e, Type *ty, Token *tok) {
   if (e->kind == ND_CXX_SET || e->kind == ND_CXX_LIST)
     return NULL;
   if (is_ref(ty)) {
@@ -2043,7 +2044,7 @@ Node *const_cast_to(Node *e, Type *ty, Token *tok) {
   return cast(e, uncv(ty));
 }
 
-Node *reinterpret_cast_to(Node *e, Type *ty, Token *tok) {
+static Node *reinterpret_cast_to(Node *e, Type *ty, Token *tok) {
   if (e->kind == ND_CXX_LIST)
     return NULL;
   if (e->kind == ND_CXX_SET) {
@@ -2169,7 +2170,7 @@ static Node *try_static_cast(Node *e, Type *ty, bool unchecked, Token *tok) {
 }
 
 // The pointer p to a base moved back to the object of the class it is in.
-Node *downcast(Node *p, int64_t off, Type *ty, Token *tok) {
+static Node *downcast(Node *p, int64_t off, Type *ty, Token *tok) {
   if (!off)
     return cast(p, ty);
   bool nonnull = p->kind == ND_ADDR;
@@ -2186,7 +2187,7 @@ Node *downcast(Node *p, int64_t off, Type *ty, Token *tok) {
   return comma(pre, c);
 }
 
-Node *static_cast_to(Node *e, Type *ty, Token *tok) {
+static Node *static_cast_to(Node *e, Type *ty, Token *tok) {
   Node *r = try_static_cast(e, ty, false, tok);
   if (!r)
     error_tok(tok, "invalid cast from '%s' to '%s'", e->kind == ND_CXX_SET ? "<function>" : cxx_type_str(e->ty),
@@ -2295,23 +2296,23 @@ static Node *sizeof_expr(Token **rest, Token *tok) {
   return num(is_align ? elem_type(ty)->align : ty->size, ty_uintptr, start);
 }
 
-// Whether evaluating n calls a function, or one that may throw.
-bool calls_function(Node *n, bool only_throwing) {
+// Whether evaluating n calls a function.
+bool calls_function(Node *n) {
   if (!n)
     return false;
-  if (n->kind == ND_FUNCALL && !(only_throwing && n->nothrow))
+  if (n->kind == ND_FUNCALL)
     return true;
   if (n->kind == ND_CXX_PRV)
-    return calls_function(n->cxx->init, only_throwing);
+    return calls_function(n->cxx->init);
   for (int i = 0; n->kind == ND_CXX_LIST && i < n->cxx->n; i++)
-    if (calls_function(n->cxx->elems[i], only_throwing))
+    if (calls_function(n->cxx->elems[i]))
       return true;
   for (Node *a = n->kind == ND_FUNCALL ? n->args : n->kind == ND_STMT_EXPR || n->kind == ND_BLOCK ? n->body : NULL; a; a = a->next)
-    if (calls_function(a, only_throwing))
+    if (calls_function(a))
       return true;
-  return calls_function(n->lhs, only_throwing) || calls_function(n->rhs, only_throwing) ||
-         calls_function(n->cond, only_throwing) || calls_function(n->then, only_throwing) ||
-         calls_function(n->els, only_throwing);
+  return calls_function(n->lhs) || calls_function(n->rhs) ||
+         calls_function(n->cond) || calls_function(n->then) ||
+         calls_function(n->els);
 }
 
 static Node *address_of(Token **rest, Token *tok) {
@@ -2406,7 +2407,7 @@ static Node *parse_unary(Token **rest, Token *tok) {
       Node *e = parse_expr(&t, t);
       cx.uneval--;
       *rest = skip_tok(t, T_RPAREN);
-      return num(!calls_function(e, true), ty_bool, tok);
+      return num(!may_throw(e), ty_bool, tok);
     }
     case T_NEW:
       return new_expr(rest, tok, false);
@@ -2514,6 +2515,12 @@ Node *conditional(Node *c, Node *a, Node *b, Token *tok) {
     b = convert(b, uncv(a->ty), NULL, tok);
   else if (a->kind == ND_CXX_SET)
     a = load(a), b = load(b);
+  if (is_throw(a) != is_throw(b) && (is_throw(a) ? b : a)->ty->kind != TY_VOID) {
+    // The value, and its category, are those of the other operand.
+    bool first = is_throw(a);
+    Node *t = first ? cond_node(c, a, num_void(tok), ty_void, tok) : cond_node(c, num_void(tok), b, ty_void, tok);
+    return comma(t, first ? b : a);
+  }
   if (a->ty->kind == TY_VOID || b->ty->kind == TY_VOID) {
     if (a->ty->kind != b->ty->kind)
       bad_operands(T_QUESTION, a, b, tok);
@@ -2639,7 +2646,7 @@ Node *parse_conditional(Token **rest, Token *tok) {
 
 Node *parse_assign(Token **rest, Token *tok) {
   if (is(tok, T_THROW))
-    error_tok(tok, "exceptions are not supported yet");
+    return throw_expr(rest, tok);
   Node *a = parse_conditional(&tok, tok);
   if (tok->kind == TK_PUNCT && tok->val >= T_ASSIGN && (tok->val <= T_OR_EQ || is(tok, T_SHL_EQ) || is(tok, T_SHR_EQ))) {
     Token *op = tok;

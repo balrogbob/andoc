@@ -3,6 +3,8 @@
 #include "cxx.h"
 #include "cxx_parse.h"
 
+static void inject_anonymous(Scope *sc, CxxClass *a, Member *m);
+
 Type *ty_auto;
 Decl *align_val_decl;
 Type *ty_decltype_auto;
@@ -311,7 +313,7 @@ static void parse_alignas(Token **rest, Token *tok, Attr *attr) {
   *rest = skip_tok(tok, T_RPAREN);
 }
 
-void any_attributes(Token **rest, Token *tok, Attr *attr) {
+static void any_attributes(Token **rest, Token *tok, Attr *attr) {
   for (;; ) {
     if (is_attr_list(tok) || is(tok, T_ATTRIBUTE))
       parse_attributes(&tok, tok, attr);
@@ -883,7 +885,7 @@ Type *parse_type_id_new(Token **rest, Token *tok, bool parens, Node **count) {
   return d.ty;
 }
 
-Type *conversion_type_id(Token **rest, Token *tok) {
+static Type *conversion_type_id(Token **rest, Token *tok) {
   Spec s;
   parse_specifiers(&tok, tok, &s, IN_TYPE_ID);
   if (!s.ty)
@@ -1481,8 +1483,9 @@ CxxFunc *declare_function(Spec *s, Declarator *d) {
 
 // From the ':' or '{' of a function's body to after its '}'.
 static Token *skip_body(Token *tok) {
-  if (is(tok, T_TRY))
-    error_tok(tok, "exceptions are not supported yet");
+  bool has_handlers = is(tok, T_TRY);
+  if (has_handlers)
+    tok = tok->next;
   if (is(tok, T_COLON)) {
     tok = tok->next;
     for (;;) {
@@ -1501,7 +1504,16 @@ static Token *skip_body(Token *tok) {
   }
   if (!is(tok, T_LBRACE))
     error_tok(tok, "expected '{'");
-  return skip_balanced(tok);
+  tok = skip_balanced(tok);
+  if (has_handlers && !is(tok, T_CATCH))
+    error_tok(tok, "expected 'catch'");
+  while (has_handlers && is(tok, T_CATCH)) {
+    skip_tok(tok->next, T_LPAREN);
+    tok = skip_balanced(tok->next);
+    skip_tok(tok, T_LBRACE);
+    tok = skip_balanced(tok);
+  }
+  return tok;
 }
 
 // The definition of fn, whose body starts at tok: "= default", "= delete" or
@@ -1725,7 +1737,7 @@ static Node *static_init(Decl *v, Token **rest, Token *tok, bool constant, Node 
   return code;
 }
 
-void define_static(Decl *v, Token **rest, Token *tok, bool constant) {
+static void define_static(Decl *v, Token **rest, Token *tok, bool constant) {
   Obj *saved_fn = cur_fn, *saved_owner = cur_ref_owner;
   cur_fn = cur_ref_owner = init_function();
   Obj *o = var_obj(v);
@@ -1838,6 +1850,10 @@ Node *local_static(Decl *v, Token **rest, Token *tok, bool constant) {
     return new_if(arith(T_EQ, load(var_node(g, t)), num(0, ty_llong, t), t), body, NULL, t);
   }
   Node *arg = addr_of(var_node(g, t));
+  if (code && unwinding() && may_throw(code)) {
+    Node *abort = addr_of(var_node(g, t));
+    code = try_expr(code, raw_call(fn_ref(runtime_fn("__cxa_guard_abort", ty_void, 1, gp), t), ty_void, &abort, 1, t), t);
+  }
   if (code)
     push_stmt(&tail, expr_stmt(code, t));
   if (undo)
@@ -2239,7 +2255,7 @@ static void add_anonymous(CxxClass *c, Type *ty, Token *tok) {
   inject_anonymous(c->scope, ty->cls, m);
 }
 
-void inject_anonymous(Scope *sc, CxxClass *a, Member *m) {
+static void inject_anonymous(Scope *sc, CxxClass *a, Member *m) {
   a->is_anonymous = true;
   for (Decl *d = a->scope->decls; d; d = d->scope_next) {
     if (d->kind != D_FIELD || !d->name)
@@ -2269,7 +2285,7 @@ static void static_member(Token **rest, Token *tok, CxxClass *c, Spec *s, Declar
   v->ty = ty;
   v->access = cur_access;
   v->is_static_member = true;
-  v->is_inline = s->is_inline || (s->is_constexpr && opt_cxx_version >= 201703);
+  v->is_inline = s->is_inline || s->is_constexpr;     // before C++17 too, where a definition may follow
   v->is_constexpr = s->is_constexpr;
   v->is_internal = c->is_internal || is_internal_scope(c->scope);
   v->is_tls = s->is_tls;

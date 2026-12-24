@@ -165,7 +165,6 @@ static Node *sample(Type *ty, bool is_const, bool move, Token *tok) {
   return set_cat(n, move ? CAT_XVALUE : CAT_LVALUE);
 }
 
-static void destroy_base(Node *obj, CxxClass *b, Token *tok);
 static Node *call_base_assign(CxxClass *b, Node *dst, Node *src, Token *tok);
 static bool trivially_assignable(CxxClass *c);
 static bool is_standard_layout(CxxClass *c);
@@ -359,7 +358,7 @@ static void declare_special(CxxClass *c) {
       if (!f->is_user_provided && !f->is_deleted && f->is_defined)
         apply_verdict(f, judge_class(c, SM_DTOR, false, tok));
       if (!f->has_noexcept_spec)
-        f->ty->is_noexcept = true;
+        f->ty->is_noexcept = judge_class(c, SM_DTOR, false, tok).is_noexcept;
     }
   if (!copy) {
     CxxFunc *f = implicit_member(c, SM_COPY, copies_const(c, SM_COPY));
@@ -1034,6 +1033,14 @@ static MemInit *parse_mem_inits(Token **rest, Token *tok, CxxClass *c) {
   return head.next;
 }
 
+// Whether a function returns the object that init makes: it could write to the
+// padding at its end, where something else is if the object is a base.
+static bool is_returned(Node *init) {
+  while (init && init->kind == ND_COMMA)
+    init = init->rhs;
+  return init && (init->kind == ND_ASSIGN || (init->kind == ND_FUNCALL && init->lhs->ty->is_sret));
+}
+
 // Calls a constructor of base b for the subobject.
 static Node *construct_base(CxxClass *b, Node *dst, Node **args, int n, bool braced, Token *tok) {
   Node *src = n == 1 ? args[0] : NULL;
@@ -1045,7 +1052,8 @@ static Node *construct_base(CxxClass *b, Node *dst, Node **args, int n, bool bra
     list->cxx->n = n;
     return init_list(dst, b->ty, list, false, tok);
   }
-  if (src && src->kind == ND_CXX_PRV && src->ty->cls == b && !b->nvbases && b->dsize == b->ty->size)
+  if (src && src->kind == ND_CXX_PRV && src->ty->cls == b && !b->nvbases &&
+      (b->dsize == b->ty->size || !is_returned(src->cxx->init)))
     return init_from_prvalue(dst, src);
   if (!b->ctors)
     return NULL;
@@ -1103,6 +1111,13 @@ static bool names_field(MemInit *m, Decl *field) {
   return d == field;
 }
 
+// A base or member that a constructor has finished: from here on an exception
+// destroys it.
+static void built(Node *obj, Type *ty, CleanupKind kind, Token *tok) {
+  if (needs_destroy(ty) && !is_ref(ty) && unwinding())
+    push_cleanup(kind, obj, uncv(ty), NULL, tok)->only_unwind = true;
+}
+
 // Initializes the members of c, whose object is obj.
 static void init_fields(CxxClass *c, Node *obj, MemInit *list, Token *tok) {
   bool done = false;
@@ -1139,6 +1154,8 @@ static void init_fields(CxxClass *c, Node *obj, MemInit *list, Token *tok) {
                   f->decl->name->s);
       emit_expr(init_default(dst, ty, tok), tok);
     }
+    if (!c->is_union)
+      built(member_object(obj, f->member, tok), ty, CL_OBJECT, tok);
   }
 }
 
@@ -1157,6 +1174,7 @@ void ctor_prologue(CxxFunc *fn, Token **rest, Token *tok, bool complete) {
     if (f == fn)
       error_tok(list->tok, "the constructor delegates to itself");
     emit_expr(construct(self(at), f, args, n, !complete, list->tok), list->tok);
+    built(self(at), c->ty, complete ? CL_OBJECT : CL_BASE, at);
     return;
   }
   if (c->is_union) {
@@ -1178,6 +1196,7 @@ void ctor_prologue(CxxFunc *fn, Token **rest, Token *tok, bool complete) {
       CxxClass *b = v->cls;
       Node *dst = subobject(self(at), v->offset, b->ty, at);
       emit_expr(init_base(b, dst, list, at), at);
+      built(subobject(self(at), v->offset, b->ty, at), b->ty, CL_BASE, at);
     }
   for (int i = 0; i < c->nbases; i++) {
     Base *b = &c->bases[i];
@@ -1193,6 +1212,7 @@ void ctor_prologue(CxxFunc *fn, Token **rest, Token *tok, bool complete) {
     } else {
       emit_expr(init_base(b->cls, dst, list, at), at);
     }
+    built(direct_base(self(at), b, at), b->ty, CL_BASE, at);
   }
   for (MemInit *m = list; m; m = m->next)
     if (m->base && !m->used) {
@@ -1206,42 +1226,36 @@ void ctor_prologue(CxxFunc *fn, Token **rest, Token *tok, bool complete) {
   init_fields(c, self(at), list, at);
 }
 
+// What a destructor does before its body: from there on the members and bases
+// are to be destroyed, last to first.
 void dtor_prologue(CxxFunc *fn, bool complete) {
-  set_vptrs(fn->cls, complete, fn->tok);
-}
-
-// Destroys members and bases, last to first.
-void dtor_epilogue(CxxFunc *fn, bool complete) {
   CxxClass *c = fn->cls;
   Token *tok = fn->tok;
-  for (int i = c->nfields - 1; i >= 0 && !c->is_union; i--) {
-    Field *f = &c->fields[i];
-    if (!f->decl || !needs_destroy(f->member->ty))
-      continue;
-    check_dtor(f->member->ty, tok);
-    push(expr_stmt(destroy(member_object(self(tok), f->member, tok), uncv(f->member->ty), tok), tok));
-  }
-  for (int i = c->nbases - 1; i >= 0; i--)
-    if (!c->bases[i].is_virtual)
-      destroy_base(direct_base(self(tok), &c->bases[i], tok), c->bases[i].cls, tok);
-  for (int i = c->nvbases - 1; i >= 0 && complete; i--) {
+  set_vptrs(c, complete, tok);
+  for (int i = 0; i < c->nvbases && complete; i++) {
     VBase *v = &c->vbases[c->vorder[i]];
-    destroy_base(subobject(self(tok), v->offset, v->cls->ty, tok), v->cls, tok);
+    push_cleanup(CL_BASE, subobject(self(tok), v->offset, v->cls->ty, tok), v->cls->ty, NULL, tok);
+  }
+  for (int i = 0; i < c->nbases; i++)
+    if (!c->bases[i].is_virtual)
+      push_cleanup(CL_BASE, direct_base(self(tok), &c->bases[i], tok), c->bases[i].cls->ty, NULL, tok);
+  for (int i = 0; i < c->nfields && !c->is_union; i++) {
+    Field *f = &c->fields[i];
+    if (f->decl && needs_destroy(f->member->ty))
+      push_cleanup(CL_OBJECT, member_object(self(tok), f->member, tok), uncv(f->member->ty), NULL, tok);
   }
 }
 
-static void destroy_base(Node *obj, CxxClass *b, Token *tok) {
-  if (b->trivial_dtor)
-    return;
+// Calls the destructor of a base for the subobject obj.
+Node *destroy_base(Node *obj, CxxClass *b, Token *tok) {
   CxxFunc *d = find_dtor(b);
-  check_dtor(b->ty, tok);
   Node *args[2] = {addr_of(obj)};
   int n = 1;
   if (b->nvbases)
     args[n++] = ctor_vtt_arg(b, tok);
   Node *c = raw_call(fn_ref(func_obj(d), tok), ty_void, args, n, tok);
-  c->nothrow = true;
-  push(expr_stmt(c, tok));
+  c->nothrow = d->ty->is_noexcept;
+  return c;
 }
 
 // The object of a direct base, whose name may be ambiguous.
@@ -1321,7 +1335,7 @@ static void copy_member(Node *dst, Node *src, Type *ty, bool assign, bool move, 
     CopyArg a = {.assign = assign, .move = move, .tok = tok};
     a.from = plain_temp(pointer_to(e->is_const || !src->ty->base->is_const ? e : cv_type(e, true, false)), tok);
     push(expr_stmt(assign_node(var_node(a.from, tok), retype(addr_of(src), a.from->ty)), tok));
-    push(expr_stmt(array_loop(dst, num(ty->size / e->size, ty_intptr, tok), uncv(e), false, copy_element, &a, tok), tok));
+    push(expr_stmt(array_loop(dst, num(ty->size / e->size, ty_intptr, tok), uncv(e), assign ? FORWARDS : CONSTRUCTS, copy_element, &a, tok), tok));
     return;
   }
   set_cat(src, move ? CAT_XVALUE : CAT_LVALUE);
@@ -1346,7 +1360,7 @@ static Node *equal_part(Node *a, Node *b, Token *tok) {
   c.from = plain_temp(pointer_to(e), tok);
   Node *n = assign_node(var_node(c.same, tok), num(1, ty_bool, tok));
   n = comma(n, assign_node(var_node(c.from, tok), retype(addr_of(b), c.from->ty)));
-  n = comma(n, array_loop(a, num(a->ty->size / e->size, ty_intptr, tok), e, false, equal_element, &c, tok));
+  n = comma(n, array_loop(a, num(a->ty->size / e->size, ty_intptr, tok), e, FORWARDS, equal_element, &c, tok));
   return comma(n, set_cat(var_node(c.same, tok), CAT_PRVALUE));
 }
 
@@ -1368,7 +1382,7 @@ static void defaulted_comparison(CxxFunc *fn, CxxClass *c) {
   }
 #undef LEFT
   Node *r = new_node(ND_RETURN, tok);
-  r->lhs = finish_expr(fn->name->op == T_NE ? arith(T_EQ, contextual_bool(same), num(0, ty_bool, tok), tok) : same);
+  r->lhs = full_expr_value(fn->name->op == T_NE ? arith(T_EQ, contextual_bool(same), num(0, ty_bool, tok), tok) : same);
   push(r);
 }
 
@@ -1400,6 +1414,7 @@ void defaulted_body(CxxFunc *fn, bool complete) {
         CxxClass *b = v->cls;
         Node *src = set_cat(vbase_glvalue(decl_expr(from, tok), b, tok), move ? CAT_XVALUE : CAT_LVALUE);
         emit_expr(construct_base(b, subobject(self(tok), v->offset, b->ty, tok), &src, 1, false, tok), tok);
+        built(subobject(self(tok), v->offset, b->ty, tok), b->ty, CL_BASE, tok);
       }
     for (int i = 0; i < c->nbases; i++) {
       Base *b = &c->bases[i];
@@ -1411,6 +1426,8 @@ void defaulted_body(CxxFunc *fn, bool complete) {
         emit_expr(call_base_assign(b->cls, dst, src, tok), tok);
       else
         emit_expr(construct_base(b->cls, dst, &src, 1, false, tok), tok);
+      if (!assign)
+        built(direct_base(self(tok), b, tok), b->ty, CL_BASE, tok);
     }
     if (!assign)
       set_vptrs(c, complete, tok);
@@ -1425,6 +1442,8 @@ void defaulted_body(CxxFunc *fn, bool complete) {
       s->ty = is_ref(f->member->ty) ? f->member->ty : cv_type(f->member->ty, src->ty->is_const && !f->is_mutable, false);
       bool mv = move && !(is_ref(f->member->ty) && f->member->ty->ref == 1);
       copy_member(member_object(self(tok), f->member, tok), s, f->member->ty, assign, mv, tok);
+      if (!assign)
+        built(member_object(self(tok), f->member, tok), f->member->ty, CL_OBJECT, tok);
     }
   }
   if (assign) {
@@ -1618,6 +1637,6 @@ static bool try_trait(int kind, Type **ty, int n, bool trivially, bool nothrow, 
   bool ok = cxx_try(run_trait, &t);
   cx = saved;
   if (ok && (trivially || nothrow))
-    ok = !calls_function(t.result, nothrow);
+    ok = nothrow ? !may_throw(t.result) : !calls_function(t.result);
   return ok;
 }
