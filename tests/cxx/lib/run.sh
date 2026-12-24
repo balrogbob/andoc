@@ -69,6 +69,19 @@ config() {
   done
 }
 
+# Every header must compile on its own.
+for cxx in $CXXS; do
+  for h in include/c++/*; do
+    [ -f "$h" ] || continue
+    if ! echo "#include <$(basename "$h")>" |
+         "$cxx" -std=c++17 -nostdinc++ -isystem include/c++ $(toolchain "$cxx") -fsyntax-only \
+           -x c++ -; then
+      echo "FAIL $cxx <$(basename "$h")> alone"
+      failed=$((failed + 1))
+    fi
+  done
+done
+
 tests=$*
 for cxx in $CXXS; do
   for opt in $OPTS; do

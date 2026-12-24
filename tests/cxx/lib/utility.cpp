@@ -1,5 +1,6 @@
 // <utility>, <tuple> and <array>.
 #include <array>
+#include <exception>
 #include <tuple>
 #include <utility>
 #include <test.h>

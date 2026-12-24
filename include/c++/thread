@@ -10,6 +10,7 @@
 #include <iosfwd>
 #include <pthread.h>
 #include <sched.h>
+#include <__ac/exception_base.h>
 #include <tuple>
 
 __AC_BEGIN
