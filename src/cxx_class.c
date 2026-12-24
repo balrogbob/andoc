@@ -786,7 +786,7 @@ void layout_class(CxxClass *c) {
     if (!(f->member->is_bitfield && f->member->bit_width == 0))
       empty = false;
     c->has_empty_part |= is_class(e) && e->cls->has_empty_part;
-    c->has_member_ptr |= e->mclass || (is_class(e) && e->cls->has_member_ptr);
+    c->has_member_ptr |= (e->mclass && e->base->kind != TY_FUNC) || (is_class(e) && e->cls->has_member_ptr);
     if (f->member->ty->kind == TY_ARRAY && f->member->ty->array_len < 0 && i != c->nfields - 1)
       error_tok(f->member->tok, "a flexible array member must be the last one");
   }
@@ -1122,7 +1122,8 @@ void ctor_prologue(CxxFunc *fn, Token **rest, Token *tok, bool complete) {
     inherited = xcalloc(fn->nparams + 1, sizeof(Node *));
     for (int i = 0; i < fn->nparams; i++) {
       Node *p = decl_expr(fn->param_decls[i], at);
-      inherited[i] = is_ref(fn->params[i].ty) && fn->params[i].ty->ref == 1 ? p : set_cat(p, CAT_XVALUE);
+      // The base's constructor gets the very objects that were passed.
+      inherited[i] = is_ref(fn->params[i].ty) || is_class(p->ty) ? p : load(p);
     }
   }
   if (complete)
@@ -1139,7 +1140,9 @@ void ctor_prologue(CxxFunc *fn, Token **rest, Token *tok, bool complete) {
     if (inherited && fn->inherited_from->cls == b->cls) {
       CxxFunc *f = fn->inherited_from;
       use_function(f);
-      emit_expr(construct(dst, f, inherited, fn->nparams, true, at), at);
+      Node *obj = retype(addr_of(dst), pointer_to(b->cls->ty));
+      Node *vtt = b->cls->nvbases ? ctor_vtt_arg(b->cls, at) : NULL;
+      emit_expr(make_call(fn_ref(func_obj(f), at), f->ty, f, obj, vtt, inherited, fn->nparams, at), at);
     } else {
       emit_expr(init_base(b->cls, dst, list, at), at);
     }

@@ -1074,11 +1074,34 @@ static Node *parse_postfix(Token **rest, Token *tok) {
   return n;
 }
 
+// { .a = 1, .b{2} }
+static void designated_list(Token **rest, Token *tok, CxxInfo *x) {
+  int cap = 0, cap2 = 0, n = 0;
+  do {
+    tok = tok->next;
+    if (is(tok, T_RBRACE))
+      break;
+    if (!is(tok, T_DOT) || tok->next->kind != TK_IDENT)
+      error_tok(tok, "designated and other initializers cannot be mixed");
+    Name *name = name_of(tok->next);
+    tok = tok->next->next;
+    if (is(tok, T_DOT) || is(tok, T_LBRACKET))
+      error_tok(tok, "nested designators are not allowed in C++");
+    Node *e = parse_init_clause(&tok, is(tok, T_ASSIGN) ? tok->next : tok);
+    PUSH(x->elems, x->n, cap, e);
+    PUSH(x->names, n, cap2, name);
+  } while (is(tok, T_COMMA));
+  *rest = skip_tok(tok, T_RBRACE);
+}
+
 Node *braced_list(Token **rest, Token *tok) {
   Node *n = new_node(ND_CXX_LIST, tok);
   n->ty = ty_void;
   n->cxx = xcalloc(1, sizeof(CxxInfo));
-  n->cxx->n = parse_args(rest, tok, &n->cxx->elems);
+  if (is(tok->next, T_DOT))
+    designated_list(rest, tok, n->cxx);
+  else
+    n->cxx->n = parse_args(rest, tok, &n->cxx->elems);
   return n;
 }
 
@@ -1095,7 +1118,7 @@ int parse_args(Token **rest, Token *tok, Node ***args) {
         break;
     }
     if (is(tok, T_DOT) && end == T_RBRACE)
-      error_tok(tok, "designated initializers are not supported yet");
+      error_tok(tok, "designated and other initializers cannot be mixed");
     if (n == cap) {
       cap = cap ? cap * 2 : 4;
       a = realloc(a, cap * sizeof(Node *));
@@ -1638,7 +1661,8 @@ Type *arith_type(Type *a, Type *b) {
 
 Node *arith(int op, Node *a, Node *b, Token *tok) {
   Node *oa = a, *ob = b;
-  Type *va = a->kind == ND_MEMBER ? value_type(a) : NULL, *vb = b->kind == ND_MEMBER ? value_type(b) : NULL;
+  Type *va = a->kind == ND_MEMBER && a->member->is_bitfield ? value_type(a) : NULL;
+  Type *vb = b->kind == ND_MEMBER && b->member->is_bitfield ? value_type(b) : NULL;
   if (op == T_ANDAND || op == T_OROR)
     return typed(op == T_ANDAND ? ND_LOGAND : ND_LOGOR, contextual_bool(a), contextual_bool(b), ty_bool, tok);
   if ((op == T_EQ || op == T_NE) &&

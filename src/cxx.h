@@ -352,6 +352,7 @@ typedef struct CxxInfo {
   Node *dests;             // nodes in init, linked by `next`, that stand for the object
   // ND_CXX_LIST
   Node **elems;
+  Name **names;            // of designated initializers, or NULL
   int n;
   // ND_LABEL
   Cleanup *cleanups;       // what is alive there
@@ -459,7 +460,7 @@ Scope *nested_name(Token **rest, Token *tok);   // A::B:: ; NULL if there is non
 bool starts_type(Token *tok);
 bool starts_declaration(Token *tok);
 Type *parse_type_id(Token **rest, Token *tok);
-Type *parse_type_id_new(Token **rest, Token *tok, Node **count); // of a new-expression
+Type *parse_type_id_new(Token **rest, Token *tok, bool parens, Node **count); // of a new-expression
 Type *parse_type_specifiers(Token **rest, Token *tok);           // simple-type-specifier and the like
 Type *try_type_specifier(Token **rest, Token *tok);              // one name; NULL if it is no type
 Name *operator_id(Token **rest, Token *tok, Type **conv);        // after `operator`

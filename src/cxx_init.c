@@ -65,6 +65,8 @@ Node *init_from_prvalue(Node *dst, Node *prv) {
   return x->init;
 }
 
+static Node *each_element(Node *dst, Type *ty, Node *(*init)(Node *, Type *, Token *), Token *tok);
+
 static Node *comma_list(Node **v, int n) {
   if (n == 0)
     return NULL;
@@ -388,7 +390,42 @@ static int64_t element_count(Type *ty) {
 // Initialization
 //
 
+static bool has_member_ptr(Type *ty) {
+  ty = elem_type(ty);
+  return is_class(ty) ? ty->cls->has_member_ptr : ty->mclass && ty->base->kind != TY_FUNC;
+}
+
+static Node *zero_element(Node *dst, Type *ty, Token *tok) {
+  return zero_object(dst, tok);
+}
+
+// Zero bytes are not a null pointer to a data member.
+static Node *null_member_ptrs(Node *dst, Token *tok) {
+  Type *ty = dst->ty;
+  if (ty->kind == TY_ARRAY)
+    return each_element(dst, ty, zero_element, tok);
+  NodeList l = {0};
+  CxxClass *c = ty->cls;
+  for (int i = 0; i < c->nbases; i++)
+    if (has_member_ptr(c->bases[i].ty))
+      add(&l, null_member_ptrs(upcast(copy_glvalue(dst), c->bases[i].cls, tok, true), tok));
+  for (int i = 0; i < c->nfields && !(c->is_union && i); i++)
+    if (has_member_ptr(c->fields[i].member->ty))
+      add(&l, zero_object(member_object(dst, c->fields[i].member, tok), tok));
+  return join(&l);
+}
+
+static Node *zero_bytes(Node *dst, Token *tok);
+
 Node *zero_object(Node *dst, Token *tok) {
+  if ((dst->ty->kind == TY_ARRAY || is_class(dst->ty)) && has_member_ptr(dst->ty)) {
+    Node *z = zero_bytes(copy_glvalue(dst), tok);
+    return comma(z, null_member_ptrs(dst, tok));
+  }
+  return zero_bytes(dst, tok);
+}
+
+static Node *zero_bytes(Node *dst, Token *tok) {
   int64_t size = dst->ty->size;
   if (dst->ty->kind != TY_ARRAY && !is_struct_or_union(dst->ty))
     return assign_node(dst, zero_value(dst->ty, tok));
@@ -654,6 +691,7 @@ Node *init_direct(Node *dst, Type *ty, Node **args, int n, Token *tok) {
 typedef struct {
   Node **el;
   int n, i;
+  Name **names;     // designated initializers
 } Cursor;
 
 static Node *init_aggregate(Node *dst, Type *ty, Cursor *cur, Token *tok);
@@ -772,6 +810,22 @@ static Node *init_aggregate(Node *dst, Type *ty, Cursor *cur, Token *tok) {
       continue;
     if (c->is_union && any)
       break;
+    if (cur->names && cur->i < cur->n) {
+      Node *m = member_object(dst, f->member, tok);
+      if (f->decl && f->decl->name == cur->names[cur->i]) {
+        add(&l, init_next(m, f->member->ty, cur, tok));
+        any = true;
+        continue;
+      }
+      if (f->anon && lookup_class(f->anon, cur->names[cur->i], LK_ALL)) {
+        add(&l, init_aggregate(m, f->member->ty, cur, tok));
+        any = true;
+        continue;
+      }
+      if (!c->is_union)
+        add(&l, init_missing(c, f, m, dst, tok));
+      continue;
+    }
     if (c->is_union && cur->i >= cur->n) {
       // The member with a default initializer, or the first.
       for (int k = i; k < c->nfields; k++)
@@ -831,6 +885,8 @@ Node *init_list(Node *dst, Type *ty, Node *list, bool copy, Token *tok) {
   CxxInfo *x = list->cxx;
   if (is_ref(ty))
     return init_reference(dst, ty, list, tok);
+  if (x->names && !is_class(ty))
+    error_tok(tok, "only a class can have designated initializers");
   if (ty->kind == TY_ARRAY)
     return init_array_list(dst, &ty, list, tok);
   if (!is_class(ty)) {
@@ -849,12 +905,17 @@ Node *init_list(Node *dst, Type *ty, Node *list, bool copy, Token *tok) {
   if (e && e->kind != ND_CXX_LIST && e->kind != ND_CXX_SET && is_class(e->ty) && derived_from(e->ty->cls, c))
     return copy ? init_copy(dst, ty, e, tok) : init_direct(dst, ty, &e, 1, tok);
   if (c->is_aggregate) {
-    Cursor cur = {x->elems, x->n, 0};
+    Cursor cur = {x->elems, x->n, 0, x->names};
     Node *n = init_aggregate(dst, ty, &cur, tok);
+    if (cur.i < cur.n && x->names)
+      error_tok(cur.el[cur.i]->tok, "the designator '%s' names no member of '%s' after the one before it", x->names[cur.i]->s,
+                cxx_type_str(ty));
     if (cur.i < cur.n)
       error_tok(cur.el[cur.i]->tok, "too many initializers for '%s'", cxx_type_str(ty));
     return n;
   }
+  if (x->names)
+    error_tok(tok, "'%s' is no aggregate and cannot have designated initializers", cxx_type_str(ty));
   if (x->n == 0 && default_ctor(c))
     return init_value(dst, ty, tok);
   CxxFunc *f = overload(c->ctors, NULL, NULL, x->elems, x->n, false, tok, false);
@@ -1000,10 +1061,10 @@ Node *new_expr(Token **rest, Token *tok, bool global) {
   Type *ty;
   Node *count = NULL;
   if (is(tok, T_LPAREN)) {
-    ty = parse_type_id_new(&tok, tok->next, &count);
+    ty = parse_type_id_new(&tok, tok->next, true, &count);
     tok = skip_tok(tok, T_RPAREN);
   } else {
-    ty = parse_type_id_new(&tok, tok, &count);
+    ty = parse_type_id_new(&tok, tok, false, &count);
   }
   Node **args = NULL, *list = NULL;
   int n = -1;
@@ -1116,10 +1177,15 @@ Node *new_expr(Token **rest, Token *tok, bool global) {
     else
       init = init_default(obj, uncv(ty), start);
   } else if (list && list->cxx->n) {
-    if (known < 0)
-      error_tok(start, "an initializer list for an array of variable size is not supported yet");
-    Type *t = count ? array_of(ty->base, known / inner) : ty;
+    Type *t = !count ? ty : array_of(ty->base, known < 0 ? list->cxx->n : known / inner);
     init = init_array_list(deref(retype(addr_of(obj), pointer_to(t)), start), &t, list, start);
+    if (known < 0) {                    // the others, whose number is not known
+      int64_t done = list->cxx->n * inner;
+      Node *rest = deref(arith(T_PLUS, addr_of(copy_glvalue(obj)), num(done, ty_intptr, start), start), start);
+      NewInit a = {start, uncv(elem)};
+      init = comma(init, array_loop(rest, arith(T_MINUS, copy_glvalue(total), num(done, ty_uintptr, start), start), a.ty,
+                                    false, new_value, &a, start));
+    }
   } else if (n > 0) {
     error_tok(start, "an array is initialized with a braced list");
   } else {

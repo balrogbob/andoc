@@ -869,13 +869,14 @@ Type *parse_type_id(Token **rest, Token *tok) {
   return d.ty;
 }
 
-Type *parse_type_id_new(Token **rest, Token *tok, Node **count) {
+Type *parse_type_id_new(Token **rest, Token *tok, bool parens, Node **count) {
   Spec s;
   parse_specifiers(&tok, tok, &s, IN_TYPE_ID);
   if (!s.ty)
     error_tok(tok, "expected a type");
   Declarator d;
-  parse_declarator(rest, tok, &d, s.ty, ABSTRACT | NEW_TYPE);
+  bool full = parens && is(tok, T_LPAREN);
+  parse_declarator(rest, tok, &d, s.ty, full ? ABSTRACT : ABSTRACT | NEW_TYPE);
   *count = d.count;
   return d.ty;
 }

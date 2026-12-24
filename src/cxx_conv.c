@@ -562,6 +562,12 @@ static bool hidden_by(CxxFunc *fn, Decl *set) {
   return false;
 }
 
+// Between functions with equal conversions: a class's own constructor goes
+// before an inherited one.
+static bool preferred(CxxFunc *a, CxxFunc *b) {
+  return a->is_ctor && b->is_ctor && !a->inherited_from && b->inherited_from;
+}
+
 static Cand *best_candidate(Cands *cs, bool *ambiguous) {
   *ambiguous = false;
   if (!cs->n)
@@ -574,7 +580,7 @@ static Cand *best_candidate(Cands *cs, bool *ambiguous) {
       better |= c < 0;
       worse |= c > 0;
     }
-    if (better && !worse)
+    if (better ? !worse : !worse && preferred(cs->c[k].fn, cs->c[best].fn))
       best = k;
   }
   for (int k = 0; k < cs->n; k++) {
@@ -586,7 +592,7 @@ static Cand *best_candidate(Cands *cs, bool *ambiguous) {
       better |= c < 0;
       worse |= c > 0;
     }
-    if (!better || worse)
+    if (worse || (!better && !preferred(cs->c[best].fn, cs->c[k].fn)))
       *ambiguous = true;
   }
   return &cs->c[best];
