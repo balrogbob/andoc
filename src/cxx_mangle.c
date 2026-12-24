@@ -6,6 +6,7 @@
 typedef struct {
   Scope *scope;
   Type *ty;
+  Type *mclass;              // ty is the function type of a pointer to a member of this
   bool is_template;          // the template's name without its arguments
 } Sub;
 
@@ -55,10 +56,19 @@ static void put_seq(Mangler *m, int n, int base) {
   put(m, b + i, sizeof(b) - i);
 }
 
-static bool write_sub(Mangler *m, Scope *sc, Type *ty, bool is_template) {
+// Whether two types, which same_type() finds equal, are so in `noexcept` too.
+static bool same_noexcept(Type *a, Type *b) {
+  while (a->kind != TY_FUNC && a->base && b->base) {
+    a = a->base;
+    b = b->base;
+  }
+  return a->kind != TY_FUNC || a->is_noexcept == b->is_noexcept;
+}
+
+static bool write_type_sub(Mangler *m, Type *ty, Type *mclass) {
   for (int i = 0; i < m->nsubs; i++) {
     Sub *s = &m->subs[i];
-    if (sc ? s->scope == sc && s->is_template == is_template : s->ty && same_type(s->ty, ty)) {
+    if (s->ty && s->mclass == mclass && same_type(s->ty, ty) && same_noexcept(s->ty, ty)) {
       puts_(m, "S");
       put_seq(m, i, 36);
       return true;
@@ -67,8 +77,20 @@ static bool write_sub(Mangler *m, Scope *sc, Type *ty, bool is_template) {
   return false;
 }
 
-static void add_sub(Mangler *m, Scope *sc, Type *ty, bool is_template) {
-  Sub s = {sc, ty, is_template};
+static bool write_sub(Mangler *m, Scope *sc, bool is_template) {
+  for (int i = 0; i < m->nsubs; i++) {
+    Sub *s = &m->subs[i];
+    if (s->scope == sc && s->is_template == is_template) {
+      puts_(m, "S");
+      put_seq(m, i, 36);
+      return true;
+    }
+  }
+  return false;
+}
+
+static void add_sub(Mangler *m, Scope *sc, bool is_template) {
+  Sub s = {.scope = sc, .is_template = is_template};
   PUSH(m->subs, m->nsubs, m->cap_subs, s);
 }
 
@@ -135,12 +157,12 @@ static void prefix(Mangler *m, Scope *sc) {
     puts_(m, "St");
     return;
   }
-  if (write_sub(m, sc, NULL, false))
+  if (write_sub(m, sc, false))
     return;
   TArgs *args = sc->kind == SC_CLASS ? sc->cls->targs : NULL;
-  if (args && write_sub(m, sc, NULL, true)) {
+  if (args && write_sub(m, sc, true)) {
     template_args(m, args);
-    add_sub(m, sc, NULL, false);
+    add_sub(m, sc, false);
     return;
   }
   prefix(m, sc->parent);
@@ -156,10 +178,10 @@ static void prefix(Mangler *m, Scope *sc) {
     source_name(m, sc->name);
   }
   if (args) {
-    add_sub(m, sc, NULL, true);
+    add_sub(m, sc, true);
     template_args(m, args);
   }
-  add_sub(m, sc, NULL, false);
+  add_sub(m, sc, false);
 }
 
 static void discriminator(Mangler *m, int n) {
@@ -178,7 +200,7 @@ static int local_prefix(Mangler *m, Scope *sc, Decl *entity) {
   if (!fn)
     return 0;
   puts_(m, "Z");
-  encoding(m, fn, fn->is_ctor ? "C1" : fn->is_dtor ? "D1" : NULL);
+  encoding(m, fn, fn->is_ctor ? "C4" : fn->is_dtor ? "D4" : NULL);
   puts_(m, "E");
   Decl *d = entity;
   for (; !is_root(sc); sc = sc->parent)
@@ -189,7 +211,7 @@ static int local_prefix(Mangler *m, Scope *sc, Decl *entity) {
 
 // The name of a class or enumeration.
 static void type_name(Mangler *m, Decl *d, Scope *own) {
-  if (write_sub(m, own, NULL, false))
+  if (write_sub(m, own, false))
     return;
   Scope *up = d->scope;
   while (up->kind == SC_ENUM)
@@ -205,7 +227,7 @@ static void type_name(Mangler *m, Decl *d, Scope *own) {
     if (nested)
       puts_(m, "E");
     discriminator(m, disc);
-    add_sub(m, own, NULL, false);
+    add_sub(m, own, false);
     return;
   }
   bool nested = !is_root(up) && !is_std(up);
@@ -215,18 +237,18 @@ static void type_name(Mangler *m, Decl *d, Scope *own) {
   if (own->kind == SC_CLASS && own->cls->name)
     name = own->cls->name;
   TArgs *args = own->kind == SC_CLASS ? own->cls->targs : NULL;
-  if (!args || !write_sub(m, own, NULL, true)) {
+  if (!args || !write_sub(m, own, true)) {
     prefix(m, up);
     if (name)
       source_name(m, name);
     else
       unqualified_type(m, d);
     if (args)
-      add_sub(m, own, NULL, true);
+      add_sub(m, own, true);
   }
   if (args)
     template_args(m, args);
-  add_sub(m, own, NULL, false);
+  add_sub(m, own, false);
   if (nested)
     puts_(m, "E");
 }
@@ -273,7 +295,14 @@ static void cv(Mangler *m, bool c, bool v) {
     puts_(m, "K");
 }
 
+// mclass: the class of a pointer to a member function of type ty.
+static void type_in(Mangler *m, Type *ty, Type *mclass);
+
 static void type(Mangler *m, Type *ty) {
+  type_in(m, ty, NULL);
+}
+
+static void type_in(Mangler *m, Type *ty, Type *mclass) {
   bool qualified = (ty->is_const || ty->is_volatile) && ty->kind != TY_ARRAY && ty->kind != TY_FUNC;
   if (!qualified && ty->kind != TY_ENUM && !ty->mclass) {
     char *b = builtin_type(ty);
@@ -290,7 +319,7 @@ static void type(Mangler *m, Type *ty) {
     type_name(m, ty->decl, ty->decl->ns);
     return;
   }
-  if (write_sub(m, NULL, ty, false))
+  if (write_type_sub(m, ty, mclass))
     return;
   if (qualified) {
     cv(m, ty->is_const, ty->is_volatile);
@@ -298,7 +327,7 @@ static void type(Mangler *m, Type *ty) {
   } else if (ty->mclass) {
     puts_(m, "M");
     type(m, ty->mclass);
-    type(m, ty->base);
+    type_in(m, ty->base, ty->base->kind == TY_FUNC ? ty->mclass : NULL);
   } else if (ty->kind == TY_PTR) {
     puts_(m, ty->ref == 1 ? "R" : ty->ref == 2 ? "O" : "P");
     type(m, ty->base);
@@ -324,7 +353,8 @@ static void type(Mangler *m, Type *ty) {
   } else {
     puts_(m, "u5other");
   }
-  add_sub(m, NULL, ty, false);
+  Sub s = {.ty = ty, .mclass = mclass};
+  PUSH(m->subs, m->nsubs, m->cap_subs, s);
 }
 
 static void operator_code(Mangler *m, CxxFunc *fn) {

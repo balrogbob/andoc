@@ -365,6 +365,15 @@ static void add_functions(VTableLayout *v, CxxClass *c, int64_t off) {
         } else {
           e.adj.this_adj = at - off;
         }
+      } else if (f->cls == c) {
+        // It may override a function of a virtual base at the same place.
+        CxxClass *vb = NULL;
+        for (CxxClass *p = c; p->primary && !e.forced; p = p->primary) {
+          if (p->primary_virtual)
+            vb = p->primary;
+          e.adj.this_vcall = vb ? vcall_place(vb, f) : 0;
+          e.forced = e.adj.this_vcall != 0;
+        }
       }
     }
     add_entry(v, e);
@@ -557,7 +566,8 @@ static bool needs_thunk(Adjust *a) {
 
 // The function that adjusts and calls fn.
 static Obj *thunk(CxxFunc *fn, Obj *target, Adjust *a) {
-  char *name = mangle_thunk(target->name, a->this_adj, a->this_vcall, a->ret_adj || a->ret_vbase, a->ret_adj, a->ret_vbase);
+  char *to = fn->is_dtor && target == func_obj(fn) ? mangle_function(fn, "D1") : target->name;
+  char *name = mangle_thunk(to, a->this_adj, a->this_vcall, a->ret_adj || a->ret_vbase, a->ret_adj, a->ret_vbase);
   Obj *o = find_global_obj(name);
   if (o && o->is_definition)
     return o;
@@ -696,7 +706,7 @@ void virtual_defined(CxxFunc *fn) {
   for (int i = 0; i < v->n; i++)
     if (v->e[i].kind == VE_FUNC && v->e[i].fn == fn && needs_thunk(&v->e[i].adj)) {
       Obj *t = thunk(fn, fn->is_dtor ? dtor_obj(fn, v->e[i].dtor) : func_obj(fn), &v->e[i].adj);
-      t->is_inline = false;
+      t->is_inline = t->is_weak = false;
     }
 }
 

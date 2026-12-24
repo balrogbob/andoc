@@ -674,6 +674,10 @@ static void apply_std_attr(Attr *attr, Token *name, Token *open) {
       attr->noreturn_tok = name;
     }
     // unsequenced and reproducible promise what the optimizer does not use.
+  } else if (opt_cxx_version && attr_is(name, "no_unique_address")) {
+    attr->is_overlapping = true;
+  } else if (opt_cxx_version && (attr_is(name, "likely") || attr_is(name, "unlikely") || attr_is(name, "carries_dependency"))) {
+    // no effect
   } else {
     diag_tok(name, DG_WARN, "attributes", "unknown attribute '%.*s' ignored", name->len, name->loc);
   }

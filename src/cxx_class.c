@@ -714,6 +714,20 @@ static void place_field(Layout *l, Field *f, int64_t *bits) {
     m->align = align;
     if (f->decl || target.arch == ARCH_ARM64)
       l->align = MAX(l->align, align);
+  } else if (f->is_overlapping) {
+    CxxClass *e = ty->cls;
+    int64_t end = (*bits + 7) / 8, off = e->is_empty ? 0 : align_to(end, align);
+    if (e->is_empty && visit_empties(&l->empties, e, 0, true, conflicts))
+      off = align_to(end, align);
+    while (visit_empties(&l->empties, e, off, true, conflicts))
+      off += align;
+    visit_empties(&l->empties, e, off, true, record);
+    m->offset = off;
+    m->align = align;
+    if (!e->is_empty)
+      *bits = (off + e->dsize) * 8;
+    l->size = MAX(l->size, off + ty->size);
+    l->align = MAX(l->align, align);
   } else {
     int64_t off = c->is_union ? 0 : align_to((*bits + 7) / 8, align);
     while (visit_empty_type(&l->empties, ty, off, conflicts))
@@ -783,7 +797,7 @@ void layout_class(CxxClass *c) {
   for (int i = 0; i < c->nfields; i++) {
     Field *f = &c->fields[i];
     Type *e = elem_type(f->member->ty);
-    if (!(f->member->is_bitfield && f->member->bit_width == 0))
+    if (!(f->member->is_bitfield && f->member->bit_width == 0) && !(f->is_overlapping && e->cls->is_empty))
       empty = false;
     c->has_empty_part |= is_class(e) && e->cls->has_empty_part;
     c->has_member_ptr |= (e->mclass && e->base->kind != TY_FUNC) || (is_class(e) && e->cls->has_member_ptr);

@@ -373,9 +373,10 @@ Node *array_loop(Node *arr, Node *n, Type *elem, bool backwards, Node *(*f)(Node
   }
   Node *e = new_node(ND_STMT_EXPR, tok);
   e->ty = ty_void;
-  e->body = expr_stmt(start, tok);
-  e->body->next = expr_stmt(last, tok);
-  e->body->next->next = loop;
+  Node *all = expr_stmt(start, tok);
+  all->next = expr_stmt(last, tok);
+  all->next->next = loop;
+  e->body = new_block(all, tok);
   return e;
 }
 

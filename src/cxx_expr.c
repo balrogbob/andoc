@@ -695,7 +695,7 @@ static Node *offset_of(Token **rest, Token *tok) {
   t = skip_tok(t, T_COMMA);
   require_complete(ty, tok);
   cx.uneval++;
-  Node *n = deref(num(4096, pointer_to(ty), tok), tok);
+  Node *n = var_node(new_obj("", ty, tok), tok);      // an object to measure
   for (bool first = true; !is(t, T_RPAREN); first = false) {
     if (is(t, T_LBRACKET)) {
       Node *i = parse_expr(&t, t->next);
@@ -713,9 +713,12 @@ static Node *offset_of(Token **rest, Token *tok) {
   }
   cx.uneval--;
   *rest = t->next;
-  Node *off = arith(T_MINUS, cast(addr_of(n), ty_intptr), num(4096, ty_intptr, tok), tok);
-  int64_t v = const_int(off, "offsetof");
-  return num(v, ty_uintptr, tok);
+  Node *v;
+  cx.uneval++;
+  if (!const_value(addr_of(n), &v))
+    error_tok(tok, "the offset is not a constant");
+  cx.uneval--;
+  return num(v->kind == ND_ADD ? v->rhs->val : 0, ty_uintptr, tok);
 }
 
 static Node *name_expr(Token **rest, Token *tok) {
@@ -801,8 +804,8 @@ static Node *statement_expr(Token **rest, Token *tok) {
   Node *block = statement_expr_block(&tok, tok->next);
   cx.temps = temps;
   *rest = skip_tok(tok, T_RPAREN);
-  n->body = block->body;
-  Node *last = n->body;
+  n->body = block;
+  Node *last = block->body;
   while (last && last->next)
     last = last->next;
   n->ty = last && last->kind == ND_EXPR_STMT ? last->lhs->ty : ty_void;
@@ -1231,7 +1234,7 @@ Node *class_value(Node *e) {
     return e;
   }
   Node *init = e->cxx->init, *d = e->cxx->dests;
-  if (init->kind == ND_ASSIGN && init->lhs == d && !d->next)
+  if (init && init->kind == ND_ASSIGN && init->lhs == d && !d->next)
     return init->rhs;
   Node *g = materialize(e);
   g->is_literal = true;

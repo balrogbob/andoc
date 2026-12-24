@@ -27,6 +27,7 @@ typedef struct {
   bool is_gnu_inline;
   bool is_overloadable; // Clang's overloadable (see check_redeclaration)
   bool is_packed;
+  bool is_overlapping; // C++: [[no_unique_address]]
   bool is_dllimport;  // __declspec(dllimport)
   bool is_dllexport;  // __declspec(dllexport)
   bool is_constexpr;  // C23 constexpr object (see check_constexpr_decl)

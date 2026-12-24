@@ -107,13 +107,15 @@ for f in "$DIR"/mangle/*.cpp; do
     bad "mangle $name: $(head -3 "$tmp/err")"
     continue
   fi
-  # Which symbols of the C library and which section kinds are used may differ.
+  # Which section kinds are used may differ, and g++ emits a second name (C1,
+  # D1) for weak constructors and destructors.
   for c in g a; do
-    nm "$tmp/$c.o" | sed 's/^[0-9a-f ]\{17\}//' | awk '{ print ($1 == "U" ? "U" : "D"), $2 }' | grep ' _Z' | sort -u > "$tmp/$c.sym"
+    nm "$tmp/$c.o" | sed 's/^[0-9a-f ]\{17\}//' | awk '/[CD]5E/ { next } $1 == "W" { gsub(/C1E/, "C2E"); gsub(/D1E/, "D2E") } { print ($1 == "U" ? "U" : "D"), $2 }' |
+      grep ' _Z' | grep -v __static_initialization | sort -u > "$tmp/$c.sym"
   done
   if cmp -s "$tmp/g.sym" "$tmp/a.sym"; then ok; else
     bad "mangle $name"
-    diff "$tmp/g.sym" "$tmp/a.sym" | head -10
+    diff "$tmp/g.sym" "$tmp/a.sym" | head -${LINES_SHOWN:-10}
   fi
 done
 

@@ -490,6 +490,8 @@ void parse_specifiers(Token **rest, Token *tok, Spec *s, int where) {
   *rest = tok;
   return;
 two:
+  if (s->defines_type)
+    error_tok(tok, "expected ';' after the type's definition");
   error_tok(tok, "two or more data types in declaration");
 }
 
@@ -1690,7 +1692,7 @@ static Node *static_init(Decl *v, Token **rest, Token *tok, bool constant, Node 
   Node *pre = NULL;
   extend_temps(true, v, &pre);
   init = comma(pre, init);
-  bool is_const = (!cx.temps) && const_object(o, ty, init);
+  bool is_const = !has_destroyed_temps() && const_object(o, ty, init);
   if (!is_const && constant)
     error_tok(is(start, T_SEMI) || is(start, T_COMMA) ? v->tok : start,
               "the initializer of '%s' is not a constant expression", v->name->s);
@@ -1713,13 +1715,14 @@ static Node *static_init(Decl *v, Token **rest, Token *tok, bool constant, Node 
 }
 
 void define_static(Decl *v, Token **rest, Token *tok, bool constant) {
-  Obj *saved_fn = cur_fn;
-  cur_fn = init_function();
+  Obj *saved_fn = cur_fn, *saved_owner = cur_ref_owner;
+  cur_fn = cur_ref_owner = init_function();
   Obj *o = var_obj(v);
   Node *undo;
   Node *code = static_init(v, rest, tok, constant, &undo);
   v->is_init = true;
   if (code || undo) {
+    add_ref(o);
     if (v->is_tls)
       error_tok(v->tok, "dynamic initialization of thread_local variables is not supported yet");
     Node *b = new_block(NULL, v->tok);
@@ -1745,6 +1748,7 @@ void define_static(Decl *v, Token **rest, Token *tok, bool constant) {
     cx.temps = NULL;
   }
   cur_fn = saved_fn;
+  cur_ref_owner = saved_owner;
   // Constants and inline variables are emitted when something uses them.
   if ((v->is_inline || v->is_internal) && !code && !undo && !v->attr_used)
     o->emit_on_use = !o->is_definition;
@@ -2183,6 +2187,7 @@ static void add_field(CxxClass *c, Spec *s, Declarator *d, Token *width, Token *
   f.member = m;
   f.init = init;
   f.is_mutable = s->is_mutable;
+  f.is_overlapping = (s->attr.is_overlapping || d->attr.is_overlapping) && is_class(ty) && !c->is_union;
   if (width) {
     if (!is_integer(ty))
       error_tok(at, "a bit-field needs an integer type");
@@ -2195,7 +2200,7 @@ static void add_field(CxxClass *c, Spec *s, Declarator *d, Token *width, Token *
   }
   if (d->name) {
     Decl *old = declared_here(c->scope, d->name);
-    if (old && !old->is_tag)
+    if (old && !old->is_tag && !(old->is_injected && !c->ctors))
       error_tok(at, "duplicate member '%s'", d->name->s);
     Decl *e = new_decl(D_FIELD, d->name, at, c->scope);
     e->ty = ty;

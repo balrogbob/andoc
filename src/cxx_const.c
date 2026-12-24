@@ -614,7 +614,7 @@ static Value eval_node(Node *n) {
   }
   case ND_STMT_EXPR: {
     Value v = {0};
-    for (Node *s = n->body; s; s = s->next) {
+    for (Node *s = n->body->body; s; s = s->next) {
       if (!s->next && s->kind == ND_EXPR_STMT)
         v = eval_node(s->lhs);
       else

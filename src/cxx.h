@@ -248,6 +248,7 @@ typedef struct {
   Member *member;
   Token *init;             // default member initializer: '=' or '{'
   bool is_mutable;
+  bool is_overlapping;     // [[no_unique_address]]
   bool is_absent;          // a bit-field of width 0
   CxxClass *anon;          // anonymous union or struct
 } Field;
