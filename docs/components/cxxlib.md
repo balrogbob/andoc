@@ -12,8 +12,15 @@ names of.
 
 `tests/cxx/lib/run.sh` builds each test with clang++ and g++, at -O0, -O2 and
 with the sanitizers where installed, against this library and against the
-system's, and compares the output. `CXXS`, `OPTS`, `SAN=0` narrow it. Until
-the ABI runtime exists the tests link `-lsupc++`.
+system's, and compares the output. `CXXS`, `OPTS`, `SAN=0` narrow it. They
+link `libandocxx.a` (`make rt`, which needs `./andoc`) and nothing else but
+the C library; only the sanitizers' builds add the sanitizers' runtimes.
+
+## Building the compiled part
+
+The files of `runtime/cxx/*.cpp` (`CXX_LIB_SRCS` in the Makefile) are not built
+yet: andoc++ is to add them to `libandocxx.a`. They are C++17, compiled with
+`-nostdinc++ -isystem include/c++`; their object names differ from the C files'.
 
 ## What andoc++ must provide
 
@@ -74,20 +81,16 @@ The driver should predefine `PYBIND11_BUILD_ABI` (for example
 `"_andocxx"`): pybind11 refuses to compile with a standard library it does not
 know.
 
-## What the compiled part expects from the ABI runtime
+## What comes from the ABI runtime
 
-* `operator new` and `delete` (all forms), `std::nothrow`,
-  `std::get_new_handler` and `set_new_handler`.
-* The `type_info` class's destructor and the `__cxxabiv1` type_info vtables;
-  `__cxa_demangle` and `__cxa_current_exception_type` (`<cxxabi.h>`).
-* `std::terminate`, `set_terminate`, `get_terminate`,
-  `std::uncaught_exception(s)`.
-* `__cxa_current_primary_exception`, `__cxa_rethrow_primary_exception`,
-  `__cxa_increment_exception_refcount`,
-  `__cxa_decrement_exception_refcount` (`runtime/cxx/abi.h`), for
-  `std::exception_ptr`.
+The C files of `runtime/cxx/` ([CXX.md](../CXX.md), "Exceptions") provide
+`operator new` and `delete`, the new handler, `std::terminate` and its handler,
+the `type_info` classes, the `__cxa_*` functions (exception_ptr's among them),
+`__cxa_demangle`, and the only definitions of the destructors and `what()` of
+`std::exception` and the classes of `<new>`, `<typeinfo>` and `<stdexcept>`.
 
-The destructors and `what()` of the exception classes are defined weak here.
+g++ without `-mpopcnt` turns `__builtin_popcount` in a user's program into a
+call into libgcc; the headers count bits themselves there.
 
 ## Not there, or different
 
@@ -95,9 +98,10 @@ The destructors and `what()` of the exception classes are defined weak here.
   `<scoped_allocator>`, `<strstream>`, `<tgmath>`, and the C++20 ones
   (`<compare>`, `<concepts>`, `<coroutine>`, `<format>`, `<ranges>`, ...)
   except `<bit>`, `<span>` and `<version>`.
-* Iterators of `vector`, `string`, `string_view`, `array` and `span` are plain
-  pointers, so an unqualified call such as `sort(v.begin(), v.end())` does not
-  find `std::sort` as it does with libstdc++.
+* Iterators of `vector` and `string` are a class over a pointer
+  (`__ac/wrap_iter.h`); those of `string_view`, `array`, `span` and
+  `initializer_list` are plain pointers, so an unqualified call such as
+  `sort(a.begin(), a.end())` on an `array` does not find `std::sort`.
 * `<locale>`: only the "C" locale, with `ctype` and `numpunct`; no money,
   time, message, collate, codecvt, `num_get` or `num_put` facets, and no
   `get_money`, `put_money`, `get_time`.
@@ -127,27 +131,49 @@ the best of five `-fsyntax-only` runs in milliseconds, ours / libstdc++.
 
 | Header | Tokens | libstdc++ | Ratio | clang++ | g++ |
 |---|---|---|---|---|---|
-| `<type_traits>` | 7980 | 12870 | 1.6x | 16 / 21 | 8 / 12 |
-| `<utility>` | 11560 | 18349 | 1.6x | 19 / 24 | 10 / 15 |
-| `<cmath>` | 40350 | 101006 | 2.5x | 39 / 86 | 27 / 67 |
-| `<memory>` | 33457 | 110394 | 3.3x | 34 / 94 | 21 / 69 |
-| `<functional>` | 30048 | 161689 | 5.4x | 32 / 129 | 20 / 104 |
-| `<algorithm>` | 33786 | 71064 | 2.1x | 32 / 57 | 20 / 38 |
-| `<string>` | 43092 | 114672 | 2.7x | 48 / 110 | 36 / 91 |
-| `<vector>` | 31005 | 90999 | 2.9x | 35 / 78 | 22 / 58 |
-| `<optional>` | 17596 | 28022 | 1.6x | 26 / 37 | 14 / 23 |
-| `<variant>` | 19855 | 35919 | 1.8x | 28 / 41 | 15 / 27 |
-| `<map>` | 36389 | 88923 | 2.4x | 37 / 76 | 24 / 55 |
-| `<unordered_map>` | 37616 | 100473 | 2.7x | 37 / 90 | 25 / 70 |
-| `<array>` | 20529 | 40366 | 2.0x | 26 / 42 | 14 / 26 |
-| `<tuple>` | 16390 | 30314 | 1.8x | 24 / 36 | 13 / 22 |
-| `<atomic>` | 12430 | 25680 | 2.1x | 23 / 38 | 12 / 24 |
-| `<mutex>` | 31681 | 65176 | 2.1x | 44 / 72 | 28 / 51 |
-| `<thread>` | 37778 | 79989 | 2.1x | 42 / 81 | 29 / 55 |
-| `<chrono>` | 16626 | 35465 | 2.1x | 30 / 46 | 18 / 31 |
-| `<random>` | 80988 | 235904 | 2.9x | 66 / 206 | 54 / 176 |
-| `<iostream>` | 70637 | 162220 | 2.3x | 69 / 162 | 54 / 131 |
-| `<sstream>` | 72897 | 166481 | 2.3x | 70 / 167 | 56 / 133 |
-| `<fstream>` | 73906 | 172352 | 2.3x | 70 / 173 | 56 / 140 |
-| `<filesystem>` | 87962 | 240653 | 2.7x | 92 / 274 | 75 / 227 |
-| `<regex>` | 70564 | 313206 | 4.4x | 70 / 303 | 54 / 251 |
+| `<type_traits>` | 7980 | 12870 | 1.6x | 28 / 32 | 15 / 21 |
+| `<utility>` | 11560 | 18349 | 1.6x | 33 / 43 | 21 / 30 |
+| `<cmath>` | 40350 | 101006 | 2.5x | 68 / 155 | 53 / 122 |
+| `<memory>` | 34372 | 110394 | 3.2x | 62 / 215 | 47 / 104 |
+| `<functional>` | 30952 | 161689 | 5.2x | 53 / 224 | 35 / 172 |
+| `<algorithm>` | 34721 | 71064 | 2.0x | 48 / 90 | 36 / 63 |
+| `<string>` | 44067 | 114672 | 2.6x | 77 / 165 | 56 / 134 |
+| `<vector>` | 31980 | 90999 | 2.8x | 53 / 128 | 33 / 85 |
+| `<optional>` | 17596 | 28022 | 1.6x | 36 / 50 | 22 / 41 |
+| `<variant>` | 19855 | 35919 | 1.8x | 41 / 60 | 24 / 39 |
+| `<map>` | 37304 | 88923 | 2.4x | 70 / 148 | 49 / 84 |
+| `<unordered_map>` | 38531 | 100473 | 2.6x | 69 / 173 | 43 / 126 |
+| `<array>` | 21433 | 40366 | 1.9x | 43 / 71 | 28 / 45 |
+| `<tuple>` | 16390 | 30314 | 1.8x | 38 / 60 | 24 / 44 |
+| `<atomic>` | 12430 | 25680 | 2.1x | 44 / 59 | 25 / 49 |
+| `<mutex>` | 31681 | 65176 | 2.1x | 66 / 119 | 42 / 111 |
+| `<thread>` | 37778 | 79989 | 2.1x | 80 / 151 | 62 / 110 |
+| `<chrono>` | 16626 | 35465 | 2.1x | 43 / 70 | 28 / 49 |
+| `<random>` | 81963 | 235904 | 2.9x | 110 / 376 | 85 / 265 |
+| `<iostream>` | 71612 | 162220 | 2.3x | 120 / 281 | 108 / 219 |
+| `<sstream>` | 73872 | 166481 | 2.3x | 100 / 243 | 106 / 213 |
+| `<fstream>` | 74881 | 172352 | 2.3x | 130 / 279 | 97 / 226 |
+| `<filesystem>` | 88937 | 240653 | 2.7x | 142 / 430 | 122 / 352 |
+| `<regex>` | 71610 | 313206 | 4.4x | 96 / 514 | 81 / 442 |
+
+## Run time
+
+g++ 13 `-O2` on x86_64, best of runs, milliseconds, ours / libstdc++.
+
+| Work | Ours | libstdc++ | Ratio |
+|---|---|---|---|
+| `vector` push_back | 13 | 18 | 0.74 |
+| `std::sort` of a `vector` | 79 | 79 | 1.00 |
+| iterating a `vector` | 34 | 37 | 0.92 |
+| `string` append | 6 | 11 | 0.51 |
+| `string::find` | 31 | 29 | 1.06 |
+| `map` insert and find | 160 | 197 | 0.81 |
+| `unordered_map<unsigned>` insert and find | 73 | 102 | 0.71 |
+| `unordered_map<string>` with `to_string` | 49 | 36 | 1.36 |
+| `ostringstream << int` | 20 | 18 | 1.13 |
+| `ostringstream << double` | 23 | 26 | 0.88 |
+| call through `std::function` | 52 | 54 | 0.97 |
+| `shared_ptr` assignment, same owner | 1.2 | 1.2 | 0.98 |
+
+`shared_ptr` counts are always atomic; libstdc++ on glibc skips that while the
+process has one thread.

@@ -173,4 +173,9 @@ void void_pointers(int* p) {
   std::shared_ptr<void> c = std::make_shared<int>(1);
   a.reset(p, [](void*) {});
   std::shared_ptr<const void> d(a);
+  // Assigning from a pointer with the same owner changes the pointer only.
+  auto pair = std::make_shared<std::pair<int, int>>(1, 2);
+  std::shared_ptr<int> x(pair, &pair->first), y(pair, &pair->second);
+  x = y;
+  CHECK(*x == 2 && pair.use_count() == 3);
 }
