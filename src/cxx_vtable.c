@@ -285,16 +285,6 @@ static bool find_overrider(CxxClass *c, int64_t at, CxxClass *l, CxxFunc *fn, Cx
   return true;
 }
 
-// The function that a call of fn on an object of class c reaches.
-static Decl *final_overrider(CxxClass *c, CxxFunc *fn) {
-  for (; c; c = c->nbases == 1 ? c->bases[0].cls : NULL) {
-    CxxFunc *f = declared_in(c, fn);
-    if (f)
-      return f->decl;
-  }
-  return fn->decl;
-}
-
 //
 // The virtual table group
 //
