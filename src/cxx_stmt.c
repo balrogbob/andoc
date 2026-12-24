@@ -153,7 +153,7 @@ Node *parse_initializer(Token **rest, Token *tok, Node *dst, Type **ty, bool *is
     if (uses_auto(*ty)) {
       if (n != 1)
         error_tok(tok, "'auto' needs one initializer");
-      return init_with(dst, ty, args[0], tok);
+      return init_with(dst, ty, args[0], args[0]->tok);
     }
     if (is_unsized(*ty)) {
       if (!list && !(n == 1 && args[0]->tok->kind == TK_STR))
@@ -885,7 +885,7 @@ static void return_statement(Token **rest, Token *tok) {
   bool no_type = fn->is_ctor || fn->is_dtor;
   if (fn->is_auto) {
     Type *t = !e ? ty_void : e->kind != ND_CXX_SET && e->kind != ND_CXX_LIST && e->ty->kind == TY_VOID
-                                 ? ty_void : deduce_auto(cx.declared_ret, e, start);
+                                 ? ty_void : deduce_auto(cx.declared_ret, e, start->next);
     if (uses_auto(fn->ty->return_ty))
       set_return_type(t);
     else if (!same_type(uncv(t), fn->ty->return_ty))

@@ -1103,13 +1103,14 @@ static Type *substitute_auto(Type *p, Type *with) {
   return cv_type(t, p->is_const && p->kind != TY_FUNC, p->is_volatile && p->kind != TY_FUNC);
 }
 
-// The type of a variable declared as ty and initialized with e.
+// The type of a variable declared as ty and initialized with e, which starts at
+// tok.
 Type *deduce_auto(Type *ty, Node *e, Token *tok) {
   Type *root = ty;
   while (root->origin)
     root = root->origin;
   if (root == ty_decltype_auto)
-    return decltype_of(e, false);
+    return decltype_of(e, is(tok, T_LPAREN) && (is(skip_balanced(tok), T_SEMI) || is(skip_balanced(tok), T_COMMA)));
   if (e->kind == ND_CXX_LIST)
     error_tok(tok, "cannot deduce 'auto' from a braced list");
   if (e->ty == ty_void && e->kind != ND_CXX_SET)
@@ -1392,6 +1393,13 @@ CxxFunc *declare_function(Spec *s, Declarator *d) {
     fn->is_user_provided = true;
     fn->params = d->params;
     fn->nparams = d->nparams;
+    if (!d->nparams && d->ty->params) {          // its type has a name
+      int cap = 0;
+      for (Type *t = d->ty->params; t; t = t->next) {
+        Param p = {.ty = t};
+        PUSH(fn->params, fn->nparams, cap, p);
+      }
+    }
     fn->is_ctor = d->is_ctor;
     fn->is_dtor = d->is_dtor;
     fn->is_conversion = d->conversion != NULL;
