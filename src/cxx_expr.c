@@ -168,7 +168,7 @@ Node *raw_member(Node *obj, Member *m) {
 }
 
 // Member m of the object: a reference member is what it refers to.
-static Node *field_node(Node *obj, Member *m, bool is_mutable, Token *tok) {
+Node *field_node(Node *obj, Member *m, bool is_mutable, Token *tok) {
   Node *n = new_node(ND_MEMBER, tok);
   n->lhs = obj;
   n->member = m;
@@ -313,6 +313,11 @@ Node *load(Node *n) {
     return n;
   if (is_class(ty))
     return n;
+  if (cx.closure) {
+    Node *v = captured_constant(n);
+    if (v != n)
+      return v;
+  }
   if (n->kind == ND_COMMA) {
     n->rhs = load(n->rhs);
     n->ty = n->rhs->ty;
@@ -338,9 +343,11 @@ Node *load(Node *n) {
   return n;
 }
 
-static Node *this_expr(Token *tok) {
+Node *this_expr(Token *tok) {
   if (!cx.this_obj && !cx.this_cls)
     error_tok(tok, "'this' is not available here");
+  if (!cx.this_obj && cx.closure)
+    return captured_this(tok);
   Type *ty = pointer_to(cv_type(cx.this_cls->ty, cx.this_cv & 1, cx.this_cv & 2));
   if (!cx.this_obj) {           // in a declaration: only its type matters
     Node *z = num(0, ty, tok);
@@ -532,6 +539,11 @@ Node *decl_expr(Decl *d, Token *tok) {
     return num(d->val, d->ty, tok);
   if (d->is_tentative_auto || (d->ty && uses_auto(d->ty)))
     error_tok(tok, "'%s' is used in its own initializer", d->name->s);
+  if (cx.closure && (d->capture || d->scope->fn != cx.fn)) {
+    Node *n = captured(d, tok);
+    if (n)
+      return n;
+  }
   Obj *o = d->var;
   if (d->anon_field) {
     Node *n = field_node(var_node(o, tok), d->anon_field->member, false, tok);
@@ -541,6 +553,8 @@ Node *decl_expr(Decl *d, Token *tok) {
   }
   if (!o)
     o = d->is_param ? d->var = new_obj(d->name ? d->name->s : "", d->ty, tok) : var_obj(d);
+  if (o->is_local && cx.access_fn && !cx.uneval && !o->cval)
+    error_tok(tok, "a default argument cannot use the local variable '%s'", d->name->s);
   if (o->is_local && d->scope->fn != cx.fn && !cx.uneval) {
     if (o->cval)
       return dup_node(o->cval);
@@ -594,6 +608,15 @@ static bool this_is(CxxClass *c) {
   return cx.this_cls && derived_from(cx.this_cls, c);
 }
 
+// The object of `this` in a lambda, for overload resolution only.
+static Node *unknown_this(Token *tok) {
+  Type *ty = cv_type(cx.this_cls->ty, cx.this_cv & 1, cx.this_cv & 2);
+  Node *n = typed(ND_DEREF, num(0, pointer_to(ty), tok), NULL, ty, tok);
+  n->cxx = xcalloc(1, sizeof(CxxInfo));
+  n->cxx->is_this = true;
+  return n;
+}
+
 static Node *named(Decl *d, Scope *naming, bool qualified, Token *tok) {
   if (lookup_ambiguous)
     error_tok(tok, "reference to '%s' is ambiguous", d->name->s);
@@ -601,8 +624,16 @@ static Node *named(Decl *d, Scope *naming, bool qualified, Token *tok) {
   if (d->kind == D_FUNC) {
     Node *obj = NULL;
     CxxClass *c = d->scope->kind == SC_CLASS ? d->scope->cls : NULL;
-    if (c && this_is(c))
-      obj = deref(this_expr(tok), tok);
+    if (c && this_is(c)) {
+      bool all_static = true;
+      for (Decl *e = d; e; e = e->next)
+        all_static &= e->fn->is_static;
+      // Whether a lambda needs `this` depends on the function that is chosen.
+      if (!cx.closure || cx.this_obj)
+        obj = deref(this_expr(tok), tok);
+      else if (!all_static)
+        obj = d->next ? unknown_this(tok) : deref(this_expr(tok), tok);
+    }
     Node *n = function_set(d, obj, naming, qualified, tok);
     n->cxx->adl = !qualified && !c && d->scope->kind != SC_BLOCK;
     return n;
@@ -897,7 +928,7 @@ static Node *primary(Token **rest, Token *tok) {
     return r;
   }
   case T_LBRACKET:
-    error_tok(tok, "lambda expressions are not supported yet");
+    return lambda_expr(rest, tok);
   }
   if (starts_type(tok)) {
     Type *ty;
@@ -1329,6 +1360,7 @@ static Node *default_argument(CxxFunc *fn, int i, Token *tok) {
   cx.this_obj = NULL;
   cx.this_cls = NULL;
   cx.access_fn = fn;
+  cx.context = lambda_context(NULL, fn, i);
   p->in_default = true;
   Token *end;
   Node *e = parse_init_clause(&end, p->def);
@@ -1365,6 +1397,10 @@ Node *call_function(CxxFunc *fn, Node *obj, Node **args, int n, bool direct, Tok
   if (fn->decl->deprecated && !fn->decl->is_builtin)
     warn_if_deprecated(fn->decl, tok);
   need_type(fn, tok);
+  if (fn->is_conversion && fn->cls->lambda) {     // known without a call
+    Node *f = load(fn_expr(fn->cls->lambda->invoker, tok));
+    return obj && has_effects(obj) ? comma(obj, f) : f;
+  }
   if (fn->is_trivial && fn->name->op == T_ASSIGN && obj) {
     Node *pre = NULL;
     Node *src = materialize(convert_known(args[0], fn->params[0].ty, NULL, tok));
@@ -1566,6 +1602,8 @@ Node *call_expr(Node *f, Node **args, int n, Token *tok) {
       }
     if (fn->cls && !fn->is_static && !x->object)
       error_tok(f->tok, "'%s' needs an object", func_str(fn));
+    if (x->object && x->object->cxx && x->object->cxx->is_this)
+      x->object = fn->is_static ? NULL : deref(this_expr(f->tok), f->tok);
     return call_function(fn, x->object, args, n, x->qualified, f->tok);
   }
   if (is_class(f->ty)) {
@@ -1807,6 +1845,8 @@ static void check_modifiable(Node *a, Token *tok) {
     error_tok(tok, "not an lvalue");
   if (a->ty->kind == TY_FUNC || a->ty->kind == TY_ARRAY || a->ty->kind == TY_VOID || a->kind == ND_CXX_SET)
     error_tok(tok, "cannot assign to a value of type '%s'", a->kind == ND_CXX_SET ? "<function>" : cxx_type_str(a->ty));
+  if (a->ty->is_const && a->cxx && a->cxx->capture && a->cxx->capture->is_copy && !a->cxx->capture->member->ty->is_const)
+    error_tok(tok, "a captured copy cannot be changed in a lambda that is not mutable");
   if (a->ty->is_const)
     error_tok(tok, "cannot assign to an object of the const type '%s'", cxx_type_str(a->ty));
 }

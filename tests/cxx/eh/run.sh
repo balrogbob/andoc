@@ -6,7 +6,8 @@
 #
 # arm64 programs run under qemu-aarch64. The C++ sides are built by g++ and
 # clang++, whichever exist; for arm64 only clang++ is used. N random programs
-# (default 20) are compared with g++'s; see stress.py.
+# (default 20) are compared with g++'s; see stress.py. So are N C++ programs
+# with lambdas; see lambdas.py.
 set -u
 
 ROOT=$(cd "$(dirname "$0")/../../.." && pwd)
@@ -123,6 +124,7 @@ if have g++; then
     done
     [ $ok = 1 ] && pass "stress $i"
   done
+  if python3 "$SRC/lambdas.py" --count $seeds; then pass "lambdas"; else bad "lambdas"; fi
 fi
 
 [ $fail = 0 ] && echo "all exception tests passed"

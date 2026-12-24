@@ -10,6 +10,7 @@
 //   cxx_vtable.c  virtual tables, thunks, RTTI
 //   cxx_const.c   constant evaluation
 //   cxx_mangle.c  Itanium C++ ABI names
+//   cxx_lambda.c  lambda-expressions
 //
 // The front end works on C++ types and lowers calls when it makes them: a
 // reference is a pointer (Type.ref), `this` and the address of a class result
@@ -27,6 +28,8 @@ typedef struct CxxClass CxxClass;
 typedef struct CxxFunc CxxFunc;
 typedef struct Cleanup Cleanup;
 typedef struct Jump Jump;
+typedef struct Lambda Lambda;
+typedef struct Capture Capture;
 
 #define PUSH(arr, n, cap, x) \
   do { \
@@ -159,6 +162,7 @@ struct Decl {
   Member *member;      // D_FIELD
   Decl *anon_field;    // D_VAR: member of an anonymous union in a function
   int discriminator;   // local entity: number among those of the same name in its function
+  Capture *capture;    // D_VAR: an init-capture
 };
 
 static inline Decl *real_decl(Decl *d) {
@@ -180,7 +184,9 @@ typedef struct {
 typedef struct LocalName {
   struct LocalName *next;
   Name *name;
+  Token *tok;          // NULL: counts the entities; else the closure at tok, whose number is n
   int n;               // entities of this name in the function, less one
+  bool is_closure;     // the name stands for the parameters
 } LocalName;
 
 struct CxxFunc {
@@ -194,7 +200,7 @@ struct CxxFunc {
   Decl **param_decls;      // while the body is parsed
   Decl *decl;
 
-  bool is_static, is_virtual, is_pure, is_final, is_override, is_explicit, is_inline, is_constexpr;
+  bool is_static, is_virtual, is_pure, is_final, is_override, is_explicit, is_inline, is_constexpr, is_consteval;
   bool is_ctor, is_dtor, is_conversion;
   bool is_deleted;
   bool is_defaulted;       // explicitly or implicitly
@@ -309,6 +315,8 @@ struct CxxClass {
   bool trivial_dtor, trivial_copy, trivial_move, trivial_assign, trivial_move_assign, trivial_default;
   bool by_address;         // passed and returned by address (non-trivial for the purposes of calls)
 
+  Lambda *lambda;          // closure type
+
   // vtable
   CxxFunc **vfuncs;        // of the primary vtable: a slot each; a destructor has two
   int nvfuncs, cap_vfuncs;
@@ -355,6 +363,9 @@ typedef struct CxxInfo {
   int n;
   // ND_LABEL
   Cleanup *cleanups;       // what is alive there
+  // a captured variable: ND_MEMBER of the closure, or ND_DEREF of that
+  Capture *capture;
+  bool is_this;            // stands for *this
 } CxxInfo;
 
 //
@@ -401,6 +412,7 @@ typedef struct Cx {
   int seq_limit;           // names declared later are not visible
   CxxFunc *fn;             // whose body is being parsed
   Obj *this_obj;
+  Obj *closure;            // body of a lambda: its `this`; this_cls is the enclosing function's
   CxxClass *this_cls;
   int this_cv;
   Obj *sret;               // address of the class result
@@ -428,6 +440,7 @@ typedef struct Cx {
   int in_ctor_init;
   Obj *func_str, *pretty_str;
   CxxFunc *access_fn;      // default argument: the function it belongs to
+  struct LambdaContext *context;   // what closures are named after, if not cx.fn
 } Cx;
 
 extern Cx cx;
@@ -494,7 +507,7 @@ Obj *runtime_fn(char *name, Type *ret, int nparams, ...);
 Obj *variant_obj(CxxFunc *fn, char *variant);
 void begin_function(CxxFunc *fn, Obj *obj);
 void set_return_type(Type *ty);
-int local_discriminator(CxxFunc *fn, Name *name);
+int local_discriminator(LocalName **names, Name *name);
 Node *register_destructor(Obj *o, Type *ty, Token *tok);
 bool uses_auto(Type *ty);
 Decl *lookup_nonmember(Name *name);
@@ -502,6 +515,8 @@ void push(Node *n);
 Node *new_block(Node *stmts, Token *tok);
 Node *new_if(Node *cond, Node *then, Node *els, Token *tok);
 void push_stmt(Node ***tail, Node *n);
+void return_value(Node *v, Token *tok);          // of a function that the compiler writes
+Node **pass_params(CxxFunc *fn, Token *tok);
 void later(CxxFunc *fn);
 
 //
@@ -542,6 +557,7 @@ Node *addr_of(Node *n);
 Node *deref(Node *p, Token *tok);               // an lvalue
 Node *var_node(Obj *var, Token *tok);
 Node *decl_expr(Decl *d, Token *tok);           // of a variable, by its C++ type
+Node *this_expr(Token *tok);
 Node *cast(Node *n, Type *ty);                  // no checks
 Node *comma(Node *a, Node *b);
 Node *assign_node(Node *dst, Node *val);
@@ -602,6 +618,7 @@ int64_t base_offset(CxxClass *c, CxxClass *base, Token *tok);
 Node *retype(Node *n, Type *ty);
 Node *view_as(Node *n, Type *ty);
 Node *raw_member(Node *obj, Member *m);
+Node *field_node(Node *obj, Member *m, bool is_mutable, Token *tok);
 Node *member_function_ptr(CxxFunc *fn, Type *ty, Token *tok);
 Node *member_ptr_truth(Node *e, Token *tok);
 bool has_effects(Node *n);
@@ -645,6 +662,7 @@ Node *construct(Node *dst, CxxFunc *ctor, Node **args, int n, bool base, Token *
 Node *init_array_list(Node *dst, Type **ty, Node *list, Token *tok);
 Node *default_member_init(CxxClass *c, Field *f, Node *dst, Node *self);
 Node *member_object(Node *obj, Member *m, Token *tok);
+Node *init_members(Node **inits, Node **objs, Type **ty, int n, Token *tok); // one after the other
 void check_narrowing(Node *e, Type *ty, Token *tok);
 
 bool is_hole(Node *n);
@@ -682,6 +700,56 @@ Node *delete_object(Type *ty, Node *p, Token *tok);
 extern Decl *align_val_decl;                    // std::align_val_t
 
 //
+// cxx_lambda.c
+//
+
+// A variable, or `this`, that a closure holds.
+struct Capture {
+  Capture *next;
+  Decl *entity;            // the variable; NULL for `this` and an init-capture
+  Decl *var;               // init-capture: its name in the body
+  Token *tok;
+  Member *member;
+  Node *init;              // init-capture: void, constructs the member
+  bool is_this;            // `this`, or the object it points to
+  bool is_copy;
+  bool is_implicit;
+  int uses;                // implicit: how often more than its constant value is used
+};
+
+struct Lambda {
+  CxxClass *cls;
+  CxxFunc *op, *invoker, *conversion;
+  Token *tok;
+  int mode;                // T_ASSIGN, T_AND: the capture-default; else 0
+  Capture *captures, **tail;
+  CxxClass *this_cls;      // of the enclosing member function
+  int this_cv;
+  struct LambdaContext *context;
+  int number;              // among the closures of its context with the same parameters
+};
+
+// Where closures outside of function bodies are: they are numbered and named
+// by it. It is made anew each time its tokens are parsed.
+typedef struct LambdaContext {
+  Decl *var;               // initializer of a variable or data member
+  CxxFunc *fn;             // default argument `arg` of a function
+  int arg;
+  LocalName *names;
+} LambdaContext;
+
+Node *lambda_expr(Token **rest, Token *tok);
+Token *find_lambda_body(Token *tok);             // of a lambda-expression behind tok, or NULL
+void number_closures(Token *tok, Token *end);    // in cx.fn, before they are parsed
+void forget_local_names(CxxFunc *fn);
+LambdaContext *closure_context(Scope *sc);       // what a closure outside of a function body is named after
+LambdaContext *lambda_context(Decl *var, CxxFunc *fn, int arg);
+Node *captured(Decl *d, Token *tok);             // NULL if d is no variable of an enclosing function
+Node *captured_this(Token *tok);
+Node *captured_constant(Node *n);                // n, or the value of the constant that it is
+void lambda_body(CxxFunc *fn);                   // of the functions besides operator()
+
+//
 // cxx_class.c
 //
 
@@ -704,6 +772,7 @@ Node *destroy_base(Node *obj, CxxClass *b, Token *tok);
 void defaulted_body(CxxFunc *fn, bool complete);
 Node *direct_base(Node *obj, Base *b, Token *tok);
 Node *subobject(Node *obj, int64_t off, Type *ty, Token *tok);
+Node *copy_array(Node *dst, Node *src, Type *ty, bool assign, bool move, Token *tok); // a void expression
 bool is_polymorphic(CxxClass *c);
 int64_t type_trait(char *name, Type **ty, int n, Token *tok, bool *known);
 
@@ -747,5 +816,6 @@ char *mangle_ctor_vtable(CxxClass *c, int64_t offset, CxxClass *base);
 char *mangle_thunk(char *target, int64_t this_adj, int64_t vcall, bool covariant, int64_t ret_adj, int64_t ret_vbase);
 char *mangle_guard(Decl *d);
 char *mangle_ref_temp(Decl *d, int n);
+char *mangle_params(Type *fty);
 
 #endif

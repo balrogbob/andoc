@@ -37,6 +37,9 @@ extern Type *ty_decltype_auto;
 void parse_specifiers(Token **rest, Token *tok, Spec *s, int where);
 void parse_declarator(Token **rest, Token *tok, Declarator *d, Type *base, int mode);
 Token *skip_attributes(Token *tok);
+void any_attributes(Token **rest, Token *tok, Attr *attr);
+Param *parse_params(Token **rest, Token *tok, int *n, bool *variadic);
+bool is_noexcept_spec(Token **rest, Token *tok);
 bool is_plain_auto(Type *ty);
 Type *deduce_auto(Type *ty, Node *e, Token *tok);
 

@@ -23,7 +23,6 @@ static int ninline, cap_inline;
 
 static Type *class_specifier(Token **rest, Token *tok, Spec *s);
 static Type *enum_specifier(Token **rest, Token *tok, Spec *s);
-static Param *parse_params(Token **rest, Token *tok, int *n, bool *variadic);
 
 static void merge_attributes(Attr *to, Attr *a);
 static void add_alias(Scope *sc, Decl *e, Decl *set);
@@ -116,6 +115,13 @@ Type *try_type_specifier(Token **rest, Token *tok) {
     if (is(t, T_AUTO)) {
       *rest = skip_tok(t->next, T_RPAREN);
       return ty_decltype_auto;
+    }
+    if (t->kind == TK_IDENT && is(t->next, T_RPAREN) && cx.closure) {    // of a capture: the variable's type
+      Decl *d = lookup(name_of(t), LK_ALL);
+      if (d && d->kind == D_VAR && !lookup_ambiguous && !uses_auto(real_decl(d)->ty)) {
+        *rest = t->next->next;
+        return real_decl(d)->ty;
+      }
     }
     Token *end;
     cx.uneval++;
@@ -313,7 +319,7 @@ static void parse_alignas(Token **rest, Token *tok, Attr *attr) {
   *rest = skip_tok(tok, T_RPAREN);
 }
 
-static void any_attributes(Token **rest, Token *tok, Attr *attr) {
+void any_attributes(Token **rest, Token *tok, Attr *attr) {
   for (;; ) {
     if (is_attr_list(tok) || is(tok, T_ATTRIBUTE))
       parse_attributes(&tok, tok, attr);
@@ -626,7 +632,7 @@ static bool is_param_list(Token *tok) {
   return cxx_try(try_params, &p);
 }
 
-static bool is_noexcept_spec(Token **rest, Token *tok) {
+bool is_noexcept_spec(Token **rest, Token *tok) {
   if (is(tok, T_THROW)) {
     tok = tok->next;
     bool none = is(tok, T_LPAREN) && is(tok->next, T_RPAREN);
@@ -967,7 +973,7 @@ static Token *skip_initializer(Token *tok, int end) {
   return tok;
 }
 
-static Param *parse_params(Token **rest, Token *tok, int *n, bool *variadic) {
+Param *parse_params(Token **rest, Token *tok, int *n, bool *variadic) {
   tok = skip_tok(tok, T_LPAREN);
   Param *params = NULL;
   int cap = 0;
@@ -1706,7 +1712,11 @@ static Node *static_init(Decl *v, Token **rest, Token *tok, bool constant, Node 
   v->is_tentative_auto = uses_auto(ty);
   bool is_list;
   Token *start = tok;
+  LambdaContext *context = cx.context;
+  if (!v->scope->fn)
+    cx.context = lambda_context(v, NULL, 0);
   Node *init = parse_initializer(&tok, tok, dst, &ty, &is_list);
+  cx.context = context;
   *rest = tok;
   v->is_tentative_auto = false;
   v->ty = ty;
@@ -2328,7 +2338,8 @@ void ensure_static_init(Decl *v) {
   v->is_defined = true;
   Cx saved = cx;
   cx.scope = v->scope;
-  require_complete(v->ty, v->tok);
+  if (!uses_auto(v->ty))
+    require_complete(v->ty, v->tok);
   define_static(v, &t, t, false);
   cx = saved;
 }

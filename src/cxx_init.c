@@ -779,6 +779,7 @@ Node *default_member_init(CxxClass *c, Field *f, Node *dst, Node *self) {
     cx.this_cls = c;
     cx.this_cv = 0;
   }
+  cx.context = lambda_context(f->decl, NULL, 0);
   Token *end;
   Type *ty = f->member->ty;
   bool is_list;
@@ -889,6 +890,14 @@ static Node *join_parts(Parts *p, Node *arr, Type *ty, Token *tok) {
     }
   }
   return comma(start, try_expr(n, undo, tok));
+}
+
+// Joins the initializations of the members objs, of which there may be none.
+Node *init_members(Node **inits, Node **objs, Type **ty, int n, Token *tok) {
+  Parts l = {0};
+  for (int i = 0; i < n; i++)
+    add_part(&l, inits[i], objs[i], ty[i], tok);
+  return join_parts(&l, NULL, NULL, tok);
 }
 
 static Node *init_aggregate(Node *dst, Type *ty, Cursor *cur, Token *tok) {

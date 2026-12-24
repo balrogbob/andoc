@@ -182,14 +182,14 @@ Node *parse_initializer(Token **rest, Token *tok, Node *dst, Type **ty, bool *is
 // Local variables
 //
 
-int local_discriminator(CxxFunc *fn, Name *name) {
-  for (LocalName *l = fn->local_names; l; l = l->next)
-    if (l->name == name)
+int local_discriminator(LocalName **names, Name *name) {
+  for (LocalName *l = *names; l; l = l->next)
+    if (l->name == name && !l->is_closure)
       return ++l->n;
   LocalName *l = xcalloc(1, sizeof(LocalName));
   l->name = name;
-  l->next = fn->local_names;
-  fn->local_names = l;
+  l->next = *names;
+  *names = l;
   return 0;
 }
 
@@ -251,6 +251,13 @@ static Name *result_variable(Token *tok) {
       if (t->kind != TK_IDENT || !is(t->next, T_SEMI) || (name && name != name_of(t)))
         return NULL;
       name = name_of(t);
+    } else if (is(tok->next, T_LBRACKET)) {
+      Token *body = find_lambda_body(tok);
+      if (body) {                        // up to its last token
+        Token *end = skip_balanced(body);
+        for (tok = body; tok->next != end;)
+          tok = tok->next;
+      }
     }
   }
 }
@@ -269,7 +276,7 @@ static bool is_result(Decl *v) {
 }
 
 static void local_static_variable(Token **rest, Token *tok, Decl *v, Attr *attr, bool constant) {
-  v->discriminator = local_discriminator(cx.fn, v->name);
+  v->discriminator = local_discriminator(&cx.fn->local_names, v->name);
   CxxFunc *fn = cx.fn;
   while (fn->cls && fn->cls->fn)
     fn = fn->cls->fn;
@@ -864,6 +871,29 @@ bool is_movable(Node *e) {
   return o && o->is_local && is_class(e->ty) && !e->ty->is_volatile && e->cat != CAT_XVALUE;
 }
 
+// Returns v, a value of the return type, where nothing is left to undo.
+void return_value(Node *v, Token *tok) {
+  Type *ret = cx.fn->ty->return_ty;
+  Node *n = new_node(ND_RETURN, tok);
+  if (ret->kind == TY_VOID) {
+    push_expr(v, tok);
+  } else if (returns_by_address(ret)) {
+    push_expr(init_from_prvalue(deref(set_cat(var_node(cx.sret, tok), CAT_PRVALUE), tok), as_prvalue(v)), tok);
+    n->lhs = set_cat(var_node(cx.sret, tok), CAT_PRVALUE);
+  } else if (is_ref(ret)) {
+    n->lhs = retype(addr_of(v), ret);
+  } else {
+    if (is_class(ret))
+      v = class_value(v);
+    cx.temps = NULL;
+    if (cur_fn->ty->return_ty->kind == TY_VOID)
+      push(expr_stmt(v, tok));
+    else
+      n->lhs = v;
+  }
+  push(n);
+}
+
 static void return_statement(Token **rest, Token *tok) {
   Token *start = tok;
   CxxFunc *fn = cx.fn;
@@ -1153,7 +1183,7 @@ void begin_function(CxxFunc *fn, Obj *obj) {
   cur_fn = cur_ref_owner = obj;
   memset(&cur_labels, 0, sizeof(cur_labels));
   pending_gotos = NULL;
-  fn->local_names = NULL;
+  forget_local_names(fn);
 
   // The first parameter is the last to be made.
   fn->param_decls = xcalloc(fn->nparams + 1, sizeof(Decl *));
@@ -1181,6 +1211,15 @@ void begin_function(CxxFunc *fn, Obj *obj) {
     cx.this_obj = new_param("this", pointer_to(c->ty), fn->tok);
     cx.this_cls = c;
     cx.this_cv = fn->ty->is_const | fn->ty->is_volatile << 1;
+    if (c->lambda && c->lambda->op == fn) {
+      cx.closure = cx.this_obj;
+      cx.this_obj = NULL;
+      cx.this_cls = c->lambda->this_cls;
+      cx.this_cv = c->lambda->this_cv;
+      for (Capture *x = c->lambda->captures; x; x = x->next)
+        if (x->is_this && x->is_copy && fn->ty->is_const)
+          cx.this_cv |= 1;
+    }
   }
   if (returns_by_address(fn->ty->return_ty))
     cx.sret = new_param("", pointer_to(uncv(fn->ty->return_ty)), fn->tok);

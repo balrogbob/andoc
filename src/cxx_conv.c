@@ -161,10 +161,10 @@ bool same_params(Type *a, Type *b) {
 }
 
 static char *class_name(CxxClass *c) {
-  char *s = c->name ? c->name->s : c->is_union ? "<unnamed union>" : "<unnamed class>";
+  char *s = c->name ? c->name->s : c->lambda ? "<lambda>" : c->is_union ? "<unnamed union>" : "<unnamed class>";
   for (Scope *sc = c->decl->scope; sc && (sc->kind == SC_NAMESPACE || sc->kind == SC_CLASS); sc = sc->parent)
-    if (sc->name)
-      s = format("%s::%s", sc->name->s, s);
+    if (sc->name || (sc->kind == SC_CLASS && sc->cls->lambda))
+      s = format("%s::%s", sc->name ? sc->name->s : "<lambda>", s);
   return s;
 }
 
@@ -216,7 +216,7 @@ char *cxx_type_str(Type *ty) {
 }
 
 char *func_str(CxxFunc *fn) {
-  char *s = fn->name->s;
+  char *s = fn->name->len || !fn->cls ? fn->name->s : fn->cls->lambda ? "<lambda>" : "<unnamed class>";
   if (fn->is_conversion)
     s = format("operator %s", cxx_type_str(fn->ty->return_ty));
   if (fn->is_dtor)
