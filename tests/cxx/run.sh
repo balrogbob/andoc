@@ -47,7 +47,7 @@ for arch in $arches; do
     link() { aarch64-linux-gnu-gcc "$@" "$lib" -lm; }
     run="qemu-aarch64 -L /usr/aarch64-linux-gnu"
     other=
-    command -v clang++ >/dev/null && other="clang++ $target"
+    command -v clang++ >/dev/null && other="clang++ $target -nostdinc++"
   else
     target=
     link() { $CXX "$@"; }
@@ -114,10 +114,11 @@ for f in "$DIR"/mangle/*.cpp; do
     bad "mangle $name: $(head -3 "$tmp/err")"
     continue
   fi
+  # Versions of g++ differ in the L (internal linkage) in unnamed namespaces.
   # Which section kinds are used may differ, and g++ emits a second name (C1,
   # D1) for weak constructors and destructors.
   for c in g a; do
-    nm "$tmp/$c.o" | sed 's/^[0-9a-f ]\{17\}//' | awk '/[CD]5E/ { next } $1 == "W" { gsub(/C1E/, "C2E"); gsub(/D1E/, "D2E") } { print ($1 == "U" ? "U" : "D"), $2 }' |
+    nm "$tmp/$c.o" | sed 's/^[0-9a-f ]\{17\}//' | awk '/[CD]5E/ { next } $1 == "W" { gsub(/C1E/, "C2E"); gsub(/D1E/, "D2E") } { gsub(/_GLOBAL__N_1L/, "_GLOBAL__N_1") } { print ($1 == "U" ? "U" : "D"), $2 }' |
       grep ' _Z' | grep -v __static_initialization | sort -u > "$tmp/$c.sym"
   done
   if cmp -s "$tmp/g.sym" "$tmp/a.sym"; then ok; else
