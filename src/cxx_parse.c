@@ -3,6 +3,8 @@
 #include "cxx.h"
 #include "cxx_parse.h"
 
+static void inject_anonymous(Scope *sc, CxxClass *a, Member *m);
+
 Type *ty_auto;
 Decl *align_val_decl;
 Type *ty_decltype_auto;
@@ -311,7 +313,7 @@ static void parse_alignas(Token **rest, Token *tok, Attr *attr) {
   *rest = skip_tok(tok, T_RPAREN);
 }
 
-void any_attributes(Token **rest, Token *tok, Attr *attr) {
+static void any_attributes(Token **rest, Token *tok, Attr *attr) {
   for (;; ) {
     if (is_attr_list(tok) || is(tok, T_ATTRIBUTE))
       parse_attributes(&tok, tok, attr);
@@ -883,7 +885,7 @@ Type *parse_type_id_new(Token **rest, Token *tok, bool parens, Node **count) {
   return d.ty;
 }
 
-Type *conversion_type_id(Token **rest, Token *tok) {
+static Type *conversion_type_id(Token **rest, Token *tok) {
   Spec s;
   parse_specifiers(&tok, tok, &s, IN_TYPE_ID);
   if (!s.ty)
@@ -1735,7 +1737,7 @@ static Node *static_init(Decl *v, Token **rest, Token *tok, bool constant, Node 
   return code;
 }
 
-void define_static(Decl *v, Token **rest, Token *tok, bool constant) {
+static void define_static(Decl *v, Token **rest, Token *tok, bool constant) {
   Obj *saved_fn = cur_fn, *saved_owner = cur_ref_owner;
   cur_fn = cur_ref_owner = init_function();
   Obj *o = var_obj(v);
@@ -2253,7 +2255,7 @@ static void add_anonymous(CxxClass *c, Type *ty, Token *tok) {
   inject_anonymous(c->scope, ty->cls, m);
 }
 
-void inject_anonymous(Scope *sc, CxxClass *a, Member *m) {
+static void inject_anonymous(Scope *sc, CxxClass *a, Member *m) {
   a->is_anonymous = true;
   for (Decl *d = a->scope->decls; d; d = d->scope_next) {
     if (d->kind != D_FIELD || !d->name)

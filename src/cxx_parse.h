@@ -37,7 +37,6 @@ extern Type *ty_decltype_auto;
 void parse_specifiers(Token **rest, Token *tok, Spec *s, int where);
 void parse_declarator(Token **rest, Token *tok, Declarator *d, Type *base, int mode);
 Token *skip_attributes(Token *tok);
-void any_attributes(Token **rest, Token *tok, Attr *attr);
 bool is_plain_auto(Type *ty);
 Type *deduce_auto(Type *ty, Node *e, Token *tok);
 
@@ -46,7 +45,6 @@ Type *deduce_auto(Type *ty, Node *e, Token *tok);
 Token *common_declaration(Token *tok);
 CxxFunc *declare_function(Spec *s, Declarator *d);
 void declare_typedef(Spec *s, Declarator *d);
-void define_static(Decl *v, Token **rest, Token *tok, bool constant);  // from '=', '(', '{', or what ends a declaration
 Obj *var_obj(Decl *v);
 void symbol_attributes(Obj *o, Attr *a);
 Node *parse_initializer(Token **rest, Token *tok, Node *dst, Type **ty, bool *is_list); // cxx_stmt.c

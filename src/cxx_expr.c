@@ -2,6 +2,11 @@
 #include "cxx.h"
 #include "cxx_parse.h"
 
+static Node *static_cast_to(Node *e, Type *ty, Token *tok);
+static Node *reinterpret_cast_to(Node *e, Type *ty, Token *tok);
+static Node *downcast(Node *p, int64_t off, Type *ty, Token *tok);
+static Node *const_cast_to(Node *e, Type *ty, Token *tok);
+
 static Node *parse_cast(Token **rest, Token *tok);
 static Node *parse_unary(Token **rest, Token *tok);
 static Node *try_static_cast(Node *e, Type *ty, bool unchecked, Token *tok);
@@ -163,7 +168,7 @@ Node *raw_member(Node *obj, Member *m) {
 }
 
 // Member m of the object: a reference member is what it refers to.
-Node *field_node(Node *obj, Member *m, bool is_mutable, Token *tok) {
+static Node *field_node(Node *obj, Member *m, bool is_mutable, Token *tok) {
   Node *n = new_node(ND_MEMBER, tok);
   n->lhs = obj;
   n->member = m;
@@ -333,7 +338,7 @@ Node *load(Node *n) {
   return n;
 }
 
-Node *this_expr(Token *tok) {
+static Node *this_expr(Token *tok) {
   if (!cx.this_obj && !cx.this_cls)
     error_tok(tok, "'this' is not available here");
   Type *ty = pointer_to(cv_type(cx.this_cls->ty, cx.this_cv & 1, cx.this_cv & 2));
@@ -351,7 +356,7 @@ Node *this_expr(Token *tok) {
 // Literals
 //
 
-Node *string_literal(Token **rest, Token *tok) {
+static Node *string_literal(Token **rest, Token *tok) {
   Token *first = tok, *suffix = NULL;
   for (Token *t = tok; t->kind == TK_STR; t = t->next)
     if (t->loc[t->len - 1] != '"')
@@ -568,7 +573,7 @@ Node *function_set(Decl *d, Node *obj, Scope *naming, bool qualified, Token *tok
 }
 
 // Member d of the object obj (a glvalue), which was looked up in `naming`.
-Node *member_expr(Node *obj, Decl *d, CxxClass *naming, Token *tok) {
+static Node *member_expr(Node *obj, Decl *d, CxxClass *naming, Token *tok) {
   check_access(d, naming, tok);
   warn_if_deprecated(d, tok);
   Decl *r = real_decl(d);
@@ -1668,7 +1673,7 @@ static Node *pointer_offset(Node *p, Node *i, bool minus, Token *tok) {
   return typed(minus ? ND_SUB : ND_ADD, p, i, p->ty, tok);
 }
 
-Type *arith_type(Type *a, Type *b) {
+static Type *arith_type(Type *a, Type *b) {
   if (is_integer(a))
     a = promote(a);
   if (is_integer(b))
@@ -2015,7 +2020,7 @@ Node *unary_op(int op, Node *a, bool postfix, Token *tok) {
 // Casts
 //
 
-Node *const_cast_to(Node *e, Type *ty, Token *tok) {
+static Node *const_cast_to(Node *e, Type *ty, Token *tok) {
   if (e->kind == ND_CXX_SET || e->kind == ND_CXX_LIST)
     return NULL;
   if (is_ref(ty)) {
@@ -2039,7 +2044,7 @@ Node *const_cast_to(Node *e, Type *ty, Token *tok) {
   return cast(e, uncv(ty));
 }
 
-Node *reinterpret_cast_to(Node *e, Type *ty, Token *tok) {
+static Node *reinterpret_cast_to(Node *e, Type *ty, Token *tok) {
   if (e->kind == ND_CXX_LIST)
     return NULL;
   if (e->kind == ND_CXX_SET) {
@@ -2165,7 +2170,7 @@ static Node *try_static_cast(Node *e, Type *ty, bool unchecked, Token *tok) {
 }
 
 // The pointer p to a base moved back to the object of the class it is in.
-Node *downcast(Node *p, int64_t off, Type *ty, Token *tok) {
+static Node *downcast(Node *p, int64_t off, Type *ty, Token *tok) {
   if (!off)
     return cast(p, ty);
   bool nonnull = p->kind == ND_ADDR;
@@ -2182,7 +2187,7 @@ Node *downcast(Node *p, int64_t off, Type *ty, Token *tok) {
   return comma(pre, c);
 }
 
-Node *static_cast_to(Node *e, Type *ty, Token *tok) {
+static Node *static_cast_to(Node *e, Type *ty, Token *tok) {
   Node *r = try_static_cast(e, ty, false, tok);
   if (!r)
     error_tok(tok, "invalid cast from '%s' to '%s'", e->kind == ND_CXX_SET ? "<function>" : cxx_type_str(e->ty),

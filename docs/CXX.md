@@ -20,13 +20,19 @@ templates; few need concepts, and coroutines are rare. The common headers are
 
 | File | Contents |
 |---|---|
-| `src/cxx.h` | the C++ front end's own structures: scopes, declarations, templates |
-| `src/cxx_parse.c` | declarations, classes, statements |
-| `src/cxx_expr.c` | expressions, conversions, overload resolution |
-| `src/cxx_class.c` | layout, vtables, special member functions, RTTI |
-| `src/cxx_template.c` | templates: deduction, specialization, instantiation |
-| `src/cxx_const.c` | the constexpr evaluator |
+| `src/cxx.h`, `src/cxx_parse.h` | the C++ front end's own structures: scopes, declarations, classes, parser state |
+| `src/cxx_names.c` | names, scopes, lookup; `cxx_try` and the saved parser state |
+| `src/cxx_parse.c` | declarations: specifiers, declarators, namespaces, class bodies, functions, variables |
+| `src/cxx_stmt.c` | function bodies, statements, local variables |
+| `src/cxx_expr.c` | expressions, casts, operators |
+| `src/cxx_conv.c` | implicit conversions, overload resolution |
+| `src/cxx_init.c` | initialization, temporaries, destruction, `new` and `delete` |
+| `src/cxx_class.c` | class hierarchy and layout, special member functions, what constructors and destructors do around their bodies |
+| `src/cxx_vtable.c` | vtables, thunks, RTTI |
+| `src/cxx_except.c` | `throw`, `try`, `noexcept`, lowered to `ND_TRY` |
+| `src/cxx_const.c` | constant evaluation, on the lowered tree |
 | `src/cxx_mangle.c` | Itanium C++ ABI names |
+| `src/cxx_template.c` | templates: deduction, specialization, instantiation (milestone 3) |
 | `include/c++/` | the standard library's headers |
 | `runtime/cxx/` | `libandocxx.a`: the library's compiled part, the C++ ABI functions, the unwinder |
 
@@ -39,6 +45,12 @@ both need through `src/parse.h`.
 The C++ front end lowers everything C++ to nodes that C has: a reference is a
 pointer, a member function takes `this` as its first parameter, a virtual call
 goes through a table. The one exception is exception handling, below.
+
+Two kinds of cleanup exist while a function is parsed: the variables of a scope
+(`Cleanup`, undone by `close_scope`) and the temporaries of a full-expression
+(`Temp`, undone by `finish_expr`). Both put the destructor calls on the normal
+path and, if something in between can throw, an `ND_TRY` around it. The parts of
+an object that is not complete yet are cleanups for exceptions alone.
 
 ## Names
 
@@ -199,9 +211,11 @@ Each header can be tested without andoc++, with
 
 ## Milestones
 
-1. **Core:** namespaces, references, overloading, classes with constructors and
-   destructors, inheritance, virtual functions, operators, new and delete.
-2. **Exceptions:** tables, unwinder, ABI runtime, both back ends, both linkers.
+1. **Core** (done): namespaces, references, overloading, classes with
+   constructors and destructors, inheritance, virtual functions, operators, new
+   and delete, `auto`, `if constexpr`, constexpr functions.
+2. **Exceptions** (done): tables, unwinder, ABI runtime, both back ends, both
+   linkers, and `throw`, `try`, `noexcept` and destructors in the front end.
 3. **Templates:** functions, classes, specializations, variadics, SFINAE.
 4. **C++11 to 17:** lambdas, constexpr, `auto`, structured bindings,
    `if constexpr`, class template argument deduction.

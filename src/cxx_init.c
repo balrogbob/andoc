@@ -7,6 +7,8 @@
 #include "cxx.h"
 #include "cxx_parse.h"
 
+static Node *init_empty(Node *dst, Type *ty, Token *tok);
+
 //
 // Class prvalues: the initialization of an object that is not chosen yet
 //
@@ -111,7 +113,7 @@ bool needs_destroy(Type *ty) {
   return is_class(ty) && !ty->cls->trivial_dtor;
 }
 
-Node *flag_value(Obj *flag, int v, Token *tok) {
+static Node *flag_value(Obj *flag, int v, Token *tok) {
   return assign_node(var_node(flag, tok), num(v, ty_char, tok));
 }
 
@@ -959,7 +961,7 @@ static Node *init_aggregate(Node *dst, Type *ty, Cursor *cur, Token *tok) {
 }
 
 // Initialization with {}.
-Node *init_empty(Node *dst, Type *ty, Token *tok) {
+static Node *init_empty(Node *dst, Type *ty, Token *tok) {
   Type *e = elem_type(ty);
   if (is_class(e)) {
     require_complete(e, tok);

@@ -93,7 +93,7 @@ static void set_dst(Node *dst, Type *ty) {
 }
 
 // Initializes dst as `T dst = e` does; *ty gets what it leaves open.
-Node *init_with(Node *dst, Type **ty, Node *e, Token *tok) {
+static Node *init_with(Node *dst, Type **ty, Node *e, Token *tok) {
   if (uses_auto(*ty)) {
     if (e->kind == ND_CXX_LIST)
       error_tok(tok, "'auto' with a braced list needs std::initializer_list, which is not supported yet");
