@@ -1240,6 +1240,7 @@ static PVal ex_primary(bool ev) {
   }
   if (t->kind == TK_IDENT) {
     ex_pos++;
+    r.v = opt_cxx_version && equal(t, "true");
     return r;
   }
   if (t->kind == TK_EOF)

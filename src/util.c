@@ -501,7 +501,11 @@ noreturn void error_at(char *loc, char *fmt, ...) {
   exit(1);
 }
 
+jmp_buf *error_trap;
+
 noreturn void error_tok(Token *tok, char *fmt, ...) {
+  if (error_trap)
+    longjmp(*error_trap, 1);
   va_list ap;
   va_start(ap, fmt);
   verror_at("error", tok->filename, tok->file->contents, tok->line_no, tok->loc, fmt, ap);
@@ -510,7 +514,7 @@ noreturn void error_tok(Token *tok, char *fmt, ...) {
 }
 
 void warn_tok(Token *tok, char *fmt, ...) {
-  if (opt_quiet_warnings)
+  if (opt_quiet_warnings || error_trap)
     return;
   va_list ap;
   va_start(ap, fmt);
@@ -643,6 +647,11 @@ void diag_tok(Token *tok, int level, char *opt, char *fmt, ...) {
     level = DG_ERROR;
   else if (st == DS_NO_ERROR || (st == DS_ON && level == DG_OFF))
     level = DG_WARN;
+  if (error_trap) {
+    if (level == DG_ERROR)
+      longjmp(*error_trap, 1);
+    return;
+  }
   if (level == DG_OFF || (level == DG_WARN && opt_quiet_warnings) || in_system_header(use->file))
     return;
   va_list ap;

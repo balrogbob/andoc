@@ -1,0 +1,58 @@
+// cxx_parse.h - what cxx_parse.c and cxx_stmt.c share: declaration
+// specifiers and declarators.
+#ifndef CXX_PARSE_H
+#define CXX_PARSE_H
+#include "cxx.h"
+
+typedef struct {
+  Token *start;
+  Type *ty;              // NULL: none (constructor, destructor, conversion function)
+  Attr attr;
+  bool is_typedef, is_static, is_extern, is_inline, is_constexpr, is_constinit, is_virtual, is_explicit;
+  bool is_friend, is_mutable, is_tls, is_register;
+  bool has_auto;
+  bool defines_type;     // a class or enumeration is declared in it
+} Spec;
+
+typedef struct {
+  Type *ty;
+  Name *name;            // NULL: abstract
+  Token *tok;
+  Scope *qual;           // the scope named before it, or NULL
+  bool typed;            // there was a type specifier
+  bool is_ctor, is_dtor;
+  Type *conversion;      // conversion function: its type
+  Param *params;         // of the function that the name is
+  int nparams;
+  bool has_noexcept;
+  Attr attr;
+  Node *count;           // new-expression: the first bound of an array
+} Declarator;
+
+enum { IN_NAMESPACE, IN_BLOCK, IN_CLASS, IN_PARAM, IN_TYPE_ID };         // parse_specifiers
+enum { NAMED = 1, ABSTRACT = 2, MAY_INIT = 4, NEW_TYPE = 8 };            // parse_declarator
+
+extern Type *ty_decltype_auto;
+
+void parse_specifiers(Token **rest, Token *tok, Spec *s, int where);
+void parse_declarator(Token **rest, Token *tok, Declarator *d, Type *base, int mode);
+Token *skip_attributes(Token *tok);
+void any_attributes(Token **rest, Token *tok, Attr *attr);
+bool is_plain_auto(Type *ty);
+Type *deduce_auto(Type *ty, Node *e, Token *tok);
+
+// A declaration that is no function definition and no block-scope variable.
+// Returns the token after it, or NULL if tok starts something else.
+Token *common_declaration(Token *tok);
+CxxFunc *declare_function(Spec *s, Declarator *d);
+void declare_typedef(Spec *s, Declarator *d);
+void define_static(Decl *v, Token **rest, Token *tok, bool constant);  // from '=', '(', '{', or what ends a declaration
+Obj *var_obj(Decl *v);
+void symbol_attributes(Obj *o, Attr *a);
+Node *parse_initializer(Token **rest, Token *tok, Node *dst, Type **ty, bool *is_list); // cxx_stmt.c
+bool in_system_header(Token *tok);
+void parse_body(CxxFunc *fn);                                          // cxx_stmt.c
+Node *local_static(Decl *v, Token **rest, Token *tok, bool constant);
+Token *declarator_end(Token *tok, Declarator *d);
+
+#endif

@@ -1,0 +1,2995 @@
+// cxx_parse.c - declarations of C++: specifiers, declarators, namespaces,
+// classes, enumerations, functions and variables.
+#include "cxx.h"
+#include "cxx_parse.h"
+
+Type *ty_auto;
+Decl *align_val_decl;
+Type *ty_decltype_auto;
+static bool linkage_c;             // in extern "C"
+static HashMap c_functions;        // functions with C linkage, by name
+static Access cur_access;          // of the members being declared
+static Obj *init_fn;               // runs the dynamic initializers of the file
+static Node **init_tail;
+static CxxFunc **class_bodies;     // member functions defined in the classes being parsed
+static int nclass_bodies, cap_class_bodies;
+static int class_depth;
+static CxxFunc **work;             // functions whose bodies are wanted
+static int nwork, cap_work;
+static CxxFunc **inline_fns;       // functions of the program with a body not looked at yet
+static int ninline, cap_inline;
+
+static Type *class_specifier(Token **rest, Token *tok, Spec *s);
+static Type *enum_specifier(Token **rest, Token *tok, Spec *s);
+static Param *parse_params(Token **rest, Token *tok, int *n, bool *variadic);
+
+static void merge_attributes(Attr *to, Attr *a);
+static void add_alias(Scope *sc, Decl *e, Decl *set);
+static void add_using(Scope *sc, Scope *ns);
+static Token *static_assertion(Token *tok);
+static Token *skip_initializer_at(Token *tok);
+static Token *pragma(Token *tok);
+static Token *top_declaration(Token *tok);
+static bool single_linkage;        // extern "C" without braces: declares only
+
+bool in_system_header(Token *tok) {
+  static File *last;
+  static bool last_result;
+  while (tok->origin)
+    tok = tok->origin;
+  if (tok->file == last)
+    return last_result;
+  last = tok->file;
+  last_result = false;
+  for (int i = 0; last->name && i < system_header_dirs.len && !last_result; i++) {
+    size_t n = strlen(system_header_dirs.data[i]);
+    last_result = n && startswith(last->name, system_header_dirs.data[i]) && is_path_sep(last->name[n]);
+  }
+  return last_result;
+}
+
+//
+// Names of types
+//
+
+// The namespace or class before a `::`, or NULL when tok does not start a
+// nested-name-specifier. *rest is the token after the last `::`.
+Scope *nested_name(Token **rest, Token *tok) {
+  Scope *sc = NULL;
+  if (is(tok, T_SCOPE)) {
+    sc = global_ns;
+    tok = tok->next;
+  } else if (is(tok, T_DECLTYPE)) {
+    Token *t = skip_balanced(tok->next);
+    if (!is(t, T_SCOPE))
+      return NULL;
+    Type *ty = try_type_specifier(&t, tok);
+    if (!is_class(ty))
+      error_tok(tok, "'%s' is not a class", cxx_type_str(ty));
+    require_complete(ty, tok);
+    sc = ty->cls->scope;
+    tok = t->next;
+  } else if (tok->kind != TK_IDENT || !is(tok->next, T_SCOPE)) {
+    return NULL;
+  }
+  while (tok->kind == TK_IDENT && is(tok->next, T_SCOPE)) {
+    Decl *d = sc ? lookup_in(sc, name_of(tok), LK_SCOPE) : lookup(name_of(tok), LK_SCOPE);
+    if (!d)
+      error_tok(tok, "'%s' is not a namespace or class", name_of(tok)->s);
+    if (d->kind == D_NAMESPACE) {
+      sc = d->ns;
+    } else {
+      if (sc)
+        check_access(d, sc->cls, tok);
+      Type *ty = uncv(d->ty);
+      if (is_class(ty)) {
+        if (!ty->cls->is_defined && !cx.scope->cls)
+          require_complete(ty, tok);
+        sc = ty->cls->scope;
+      } else if (ty->kind == TY_ENUM && ty->decl && ty->decl->ns) {
+        sc = ty->decl->ns;
+      } else {
+        error_tok(tok, "'%s' is not a class or namespace", name_of(tok)->s);
+      }
+    }
+    tok = tok->next->next;
+  }
+  *rest = tok;
+  return sc;
+}
+
+// Skips what nested_name() would read, without looking anything up.
+static Token *skip_nested_name(Token *tok) {
+  if (is(tok, T_SCOPE))
+    tok = tok->next;
+  while (tok->kind == TK_IDENT && is(tok->next, T_SCOPE))
+    tok = tok->next->next;
+  return tok;
+}
+
+// A type named at tok (a qualified name, decltype or typeof), or NULL.
+Type *try_type_specifier(Token **rest, Token *tok) {
+  if (is(tok, T_DECLTYPE)) {
+    Token *t = skip_tok(tok->next, T_LPAREN);
+    if (is(t, T_AUTO)) {
+      *rest = skip_tok(t->next, T_RPAREN);
+      return ty_decltype_auto;
+    }
+    Token *end;
+    cx.uneval++;
+    bool paren = is(t, T_LPAREN) && is(skip_balanced(t), T_RPAREN);
+    Node *e = parse_expr(&end, t);
+    Type *ty = decltype_of(e, paren);
+    cx.uneval--;
+    *rest = skip_tok(end, T_RPAREN);
+    return ty;
+  }
+  if (is(tok, T_TYPEOF)) {
+    Token *t = skip_tok(tok->next, T_LPAREN);
+    Type *ty;
+    cx.uneval++;
+    if (starts_type(t))
+      ty = nonref(parse_type_id(&t, t));
+    else
+      ty = parse_expr(&t, t)->ty;
+    cx.uneval--;
+    *rest = skip_tok(t, T_RPAREN);
+    return ty;
+  }
+  Token *start = tok;
+  bool type_name = is(tok, T_TYPENAME);
+  if (type_name)
+    tok = tok->next;
+  Decl *d;
+  if (is(tok, T_SCOPE) || (tok->kind == TK_IDENT && is(tok->next, T_SCOPE))) {
+    Scope *sc = nested_name(&tok, tok);
+    if (tok->kind != TK_IDENT)
+      return NULL;
+    d = lookup_in(sc, name_of(tok), LK_ALL);
+    if (d && d->kind != D_TYPE)
+      return NULL;
+    if (!d) {
+      if (type_name || sc->kind != SC_CLASS)
+        error_tok(tok, "no type '%s' in '%s'", name_of(tok)->s, sc->name ? sc->name->s : "the global namespace");
+      return NULL;
+    }
+    check_access(d, sc->cls, tok);
+  } else {
+    if (tok->kind != TK_IDENT)
+      return NULL;
+    if (name_of(tok)->s[0] == '_' && is(tok->next, T_LPAREN) && equal(tok, "__underlying_type")) {
+      Token *t;
+      Type *ty = parse_type_id(&t, tok->next->next);
+      if (ty->kind != TY_ENUM || !ty->enum_base)
+        error_tok(tok, "'%s' is not a complete enumeration", cxx_type_str(ty));
+      *rest = skip_tok(t, T_RPAREN);
+      return ty->enum_base;
+    }
+    d = lookup(name_of(tok), LK_ALL);
+    if (!d || d->kind != D_TYPE)
+      return NULL;
+    check_access(d, NULL, tok);
+  }
+  if (lookup_ambiguous)
+    error_tok(tok, "reference to '%s' is ambiguous", name_of(tok)->s);
+  warn_if_deprecated(d, start);
+  *rest = tok->next;
+  return d->ty;
+}
+
+static bool is_type_keyword(Token *tok) {
+  if (tok->kind != TK_KEYWORD)
+    return false;
+  switch (tok->val) {
+  case T_VOID: case T_BOOL: case T_CHAR: case T_SHORT: case T_INT: case T_LONG: case T_FLOAT: case T_DOUBLE:
+  case T_SIGNED: case T_UNSIGNED: case T_WCHAR: case T_CHAR8: case T_CHAR16: case T_CHAR32: case T_INT128:
+  case T_VA_LIST: case T_STRUCT: case T_CLASS: case T_UNION: case T_ENUM: case T_CONST: case T_VOLATILE:
+  case T_AUTO: case T_TYPENAME: case T_DECLTYPE: case T_TYPEOF: case T_RESTRICT:
+    return true;
+  }
+  return false;
+}
+
+static bool names_type(Token *tok) {
+  if (tok->kind != TK_IDENT && !is(tok, T_SCOPE))
+    return false;
+  if (tok->kind == TK_IDENT && !is(tok->next, T_SCOPE)) {
+    Decl *d = lookup(name_of(tok), LK_ALL);
+    return (d && d->kind == D_TYPE) || (is(tok->next, T_LPAREN) && equal(tok, "__underlying_type"));
+  }
+  Token *t;
+  Scope *sc = nested_name(&t, tok);
+  if (!sc || t->kind != TK_IDENT)
+    return false;
+  Decl *d = lookup_in(sc, name_of(t), LK_ALL);
+  if (d && d->kind == D_TYPE)   // A::A names the constructor, unless something follows that a type can have
+    return !(sc->cls && d->is_injected && is(t->next, T_LPAREN));
+  return false;
+}
+
+// Whether a type starts at tok.
+bool starts_type(Token *tok) {
+  return is_type_keyword(tok) || names_type(tok);
+}
+
+static void function_ready(CxxFunc *fn);
+
+static bool is_decl_keyword(Token *tok) {
+  if (tok->kind != TK_KEYWORD)
+    return false;
+  switch (tok->val) {
+  case T_TYPEDEF: case T_STATIC: case T_EXTERN: case T_INLINE: case T_CONSTEXPR: case T_CONSTEVAL: case T_CONSTINIT:
+  case T_THREAD_LOCAL: case T_REGISTER: case T_MUTABLE: case T_VIRTUAL: case T_EXPLICIT: case T_FRIEND:
+  case T_USING: case T_NAMESPACE: case T_STATIC_ASSERT: case T_ALIGNAS: case T_ATTRIBUTE: case T_EXTENSION:
+    return true;
+  }
+  return false;
+}
+
+typedef struct {
+  Token *tok;
+} TryDecl;
+
+static void try_declaration(void *arg) {
+  Token *tok = ((TryDecl *)arg)->tok;
+  Spec s;
+  parse_specifiers(&tok, tok, &s, IN_BLOCK);
+  Declarator d;
+  parse_declarator(&tok, tok, &d, s.ty, NAMED);
+  switch (tok->kind == TK_PUNCT ? tok->val : is(tok, T_ASM) ? T_SEMI : 0) {
+  case T_SEMI: case T_ASSIGN: case T_COMMA: case T_LBRACE: case T_COLON:
+    return;
+  case T_LPAREN:
+    if (d.ty->kind != TY_FUNC)
+      return;
+  }
+  error_tok(tok, "not a declaration");
+}
+
+// Whether a statement that starts at tok is a declaration. A type followed by
+// '(' can also start an expression: T(a).f(), T(5). It is a declaration if it
+// reads as one.
+bool starts_declaration(Token *tok) {
+  while (is(tok, T_EXTENSION))
+    tok = tok->next;
+  if (is_decl_keyword(tok))
+    return true;
+  if (!starts_type(tok))
+    return is_attr_list(tok) && !is(skip_attributes(tok), T_SEMI) && starts_declaration(skip_attributes(tok));
+  Token *t = tok;
+  if (is(t, T_CONST) || is(t, T_VOLATILE) || is(t, T_STRUCT) || is(t, T_CLASS) || is(t, T_UNION) || is(t, T_ENUM) ||
+      is(t, T_AUTO))
+    return !(is(t, T_AUTO) && (is(t->next, T_LPAREN) || is(t->next, T_LBRACE)));
+  if (is(t, T_DECLTYPE) || is(t, T_TYPEOF)) {
+    t = skip_balanced(t->next);
+  } else if (is_type_keyword(t) && !is(t, T_TYPENAME)) {
+    while (is_type_keyword(t))
+      t = t->next;
+  } else {
+    if (is(t, T_TYPENAME))
+      t = t->next;
+    t = skip_nested_name(t)->next;
+  }
+  if (is(t, T_LBRACE))
+    return false;
+  if (is(t, T_SCOPE))        // decltype(x)::
+    return false;
+  if (!is(t, T_LPAREN))
+    return true;
+  TryDecl arg = {tok};
+  return cxx_try(try_declaration, &arg);
+}
+
+Token *skip_attributes(Token *tok) {
+  for (;;) {
+    if (is_attr_list(tok))
+      tok = skip_balanced(tok);
+    else if (is(tok, T_ATTRIBUTE))
+      tok = skip_balanced(tok->next);
+    else
+      return tok;
+  }
+}
+
+//
+// Specifiers
+//
+
+static void parse_alignas(Token **rest, Token *tok, Attr *attr) {
+  tok = skip_tok(tok->next, T_LPAREN);
+  int64_t n;
+  if (starts_type(tok)) {
+    Type *ty = parse_type_id(&tok, tok);
+    require_complete(ty, tok);
+    n = nonref(ty)->align;
+  } else {
+    n = parse_const_int(&tok, tok, NULL);
+  }
+  if (n < 0 || (n & (n - 1)))
+    error_tok(tok, "requested alignment is not a power of 2");
+  attr->align = MAX(attr->align, (int)n);
+  *rest = skip_tok(tok, T_RPAREN);
+}
+
+void any_attributes(Token **rest, Token *tok, Attr *attr) {
+  for (;; ) {
+    if (is_attr_list(tok) || is(tok, T_ATTRIBUTE))
+      parse_attributes(&tok, tok, attr);
+    else if (is(tok, T_ALIGNAS))
+      parse_alignas(&tok, tok, attr);
+    else
+      break;
+  }
+  *rest = tok;
+}
+
+enum { SP_SIGNED = 1, SP_UNSIGNED = 2, SP_SHORT = 4, SP_LONG = 8, SP_LLONG = 16, SP_INT = 32, SP_CHAR = 64,
+       SP_DOUBLE = 128, SP_INT128 = 256 };
+
+static Type *arithmetic_type(int f, Token *tok) {
+  bool u = f & SP_UNSIGNED;
+  switch (f & ~(SP_SIGNED | SP_UNSIGNED | SP_INT)) {
+  case 0: return u ? ty_uint : ty_int;
+  case SP_SHORT: return u ? ty_ushort : ty_short;
+  case SP_LONG: return u ? ty_ulong : ty_long;
+  case SP_LLONG: return u ? ty_ullong : ty_llong;
+  }
+  if (f & SP_INT)
+    error_tok(tok, "invalid type");
+  switch (f) {
+  case SP_CHAR: return ty_char;
+  case SP_CHAR | SP_SIGNED: return ty_schar;
+  case SP_CHAR | SP_UNSIGNED: return ty_uchar;
+  case SP_DOUBLE: return ty_double;
+  case SP_DOUBLE | SP_LONG: return ty_ldouble;
+  case SP_INT128: case SP_INT128 | SP_SIGNED: return ty_int128;
+  case SP_INT128 | SP_UNSIGNED: return ty_uint128;
+  }
+  error_tok(tok, "invalid type");
+}
+
+// Whether the declaration at tok names a constructor, destructor or
+// conversion function, which have no type specifier.
+static bool names_ctor(Token *tok) {
+  CxxClass *c = cx.scope->kind == SC_CLASS ? cx.scope->cls : NULL;
+  if (is(tok, T_TILDE) || is(tok, T_OPERATOR))
+    return true;
+  if (c && tok->kind == TK_IDENT && name_of(tok) == c->name && is(tok->next, T_LPAREN))
+    return true;
+  if (tok->kind != TK_IDENT || !is(tok->next, T_SCOPE))
+    return false;
+  Token *t = tok, *last = NULL;
+  while (t->kind == TK_IDENT && is(t->next, T_SCOPE)) {
+    last = t;
+    t = t->next->next;
+  }
+  if (is(t, T_TILDE) || is(t, T_OPERATOR))
+    return is(t, T_TILDE) || !starts_type(tok) ;
+  if (t->kind != TK_IDENT || !is(t->next, T_LPAREN) || name_of(t) != name_of(last))
+    return false;
+  Scope *sc = nested_name(&t, tok);
+  return sc && sc->kind == SC_CLASS && sc->cls->name == name_of(t);
+}
+
+void parse_specifiers(Token **rest, Token *tok, Spec *s, int where) {
+  memset(s, 0, sizeof(*s));
+  s->start = tok;
+  int f = 0;
+  bool c = false, v = false;
+  Type *ty = NULL;
+  for (;; tok = tok->next) {
+    if (tok->kind == TK_KEYWORD) {
+      switch (tok->val) {
+      case T_TYPEDEF: s->is_typedef = true; continue;
+      case T_STATIC: s->is_static = true; continue;
+      case T_EXTERN:
+        if (tok->next->kind == TK_STR)
+          error_tok(tok, "a linkage specification is not allowed here");
+        s->is_extern = true;
+        continue;
+      case T_INLINE: s->is_inline = true; continue;
+      case T_CONSTEXPR: case T_CONSTEVAL: s->is_constexpr = true; continue;
+      case T_CONSTINIT: s->is_constinit = true; continue;
+      case T_VIRTUAL: s->is_virtual = true; continue;
+      case T_EXPLICIT:
+        s->is_explicit = true;
+        if (is(tok->next, T_LPAREN) && opt_cxx_version >= 202002) {
+          Token *t;
+          s->is_explicit = parse_const_int(&t, tok->next->next, NULL);
+          if (!is(t, T_RPAREN))
+            error_tok(t, "expected ')'");
+          tok = t;
+        }
+        continue;
+      case T_FRIEND: s->is_friend = true; continue;
+      case T_MUTABLE: s->is_mutable = true; continue;
+      case T_THREAD_LOCAL: s->is_tls = true; continue;
+      case T_REGISTER: s->is_register = true; continue;
+      case T_EXTENSION: case T_RESTRICT: continue;
+      case T_CONST: c = true; continue;
+      case T_VOLATILE: v = true; continue;
+      case T_ATTRIBUTE: case T_ALIGNAS: {
+        Token *t;
+        any_attributes(&t, tok, &s->attr);
+        tok = t;
+        goto again;
+      }
+      case T_VOID: if (ty || f) goto two; ty = ty_void; continue;
+      case T_BOOL: if (ty || f) goto two; ty = ty_bool; continue;
+      case T_FLOAT: if (ty || f) goto two; ty = ty_float; continue;
+      case T_WCHAR: if (ty || f) goto two; ty = ty_wchar; continue;
+      case T_CHAR8: if (ty || f) goto two; ty = ty_char8; continue;
+      case T_CHAR16: if (ty || f) goto two; ty = ty_char16; continue;
+      case T_CHAR32: if (ty || f) goto two; ty = ty_char32; continue;
+      case T_VA_LIST: if (ty || f) goto two; ty = va_list_type(); continue;
+      case T_AUTO:
+        if (ty || f)
+          goto two;
+        ty = ty_auto;
+        s->has_auto = true;
+        continue;
+      case T_CHAR: f |= SP_CHAR; continue;
+      case T_INT: f |= SP_INT; continue;
+      case T_DOUBLE: f |= SP_DOUBLE; continue;
+      case T_SHORT: f |= SP_SHORT; continue;
+      case T_LONG: f = f & SP_LONG ? (f & ~SP_LONG) | SP_LLONG : f | SP_LONG; continue;
+      case T_SIGNED: f |= SP_SIGNED; continue;
+      case T_UNSIGNED: f |= SP_UNSIGNED; continue;
+      case T_INT128: f |= SP_INT128; continue;
+      case T_CLASS: case T_STRUCT: case T_UNION: case T_ENUM: {
+        if (ty || f)
+          goto two;
+        Token *t;
+        ty = is(tok, T_ENUM) ? enum_specifier(&t, tok, s) : class_specifier(&t, tok, s);
+        tok = t;
+        goto again;
+      }
+      case T_DECLTYPE: case T_TYPEOF: case T_TYPENAME: {
+        if (ty || f)
+          break;
+        Token *t = tok;
+        ty = try_type_specifier(&t, tok);
+        if (!ty)
+          error_tok(tok, "expected a type");
+        s->has_auto |= ty == ty_decltype_auto;
+        tok = t;
+        goto again;
+      }
+      }
+      break;
+    }
+    if (is_attr_list(tok)) {
+      any_attributes(&tok, tok, &s->attr);
+      goto again;
+    }
+    if (ty || f || (tok->kind != TK_IDENT && !is(tok, T_SCOPE)))
+      break;
+    if (where != IN_TYPE_ID && where != IN_PARAM && names_ctor(tok))
+      break;
+    Token *t = tok;
+    Type *t2 = names_type(tok) ? try_type_specifier(&t, tok) : NULL;
+    if (!t2)
+      break;
+    ty = t2;
+    tok = t;
+  again:
+    // tok is already the next token: undo the loop's step
+    ;
+    static Token before[1];
+    before->next = tok;
+    before->kind = TK_EOF;
+    tok = before;
+  }
+  if (f && ty)
+    goto two;
+  if (f)
+    ty = arithmetic_type(f, tok);
+  if (ty)
+    ty = cv_type(ty, c, v);
+  s->ty = ty;
+  *rest = tok;
+  return;
+two:
+  error_tok(tok, "two or more data types in declaration");
+}
+
+// A type at the start of a functional cast or in decltype: one simple type.
+Type *parse_type_specifiers(Token **rest, Token *tok) {
+  if (is_type_keyword(tok) && !is(tok, T_DECLTYPE) && !is(tok, T_TYPENAME) && !is(tok, T_TYPEOF)) {
+    int f = 0;
+    static struct { int id, flag; } flags[] = {
+      {T_CHAR, SP_CHAR}, {T_INT, SP_INT}, {T_DOUBLE, SP_DOUBLE}, {T_SHORT, SP_SHORT}, {T_SIGNED, SP_SIGNED},
+      {T_UNSIGNED, SP_UNSIGNED}, {T_INT128, SP_INT128}, {T_LONG, SP_LONG}};
+    for (bool any = true; any; ) {
+      any = false;
+      for (size_t i = 0; i < sizeof(flags) / sizeof(*flags); i++)
+        if (is(tok, flags[i].id)) {
+          f = flags[i].flag == SP_LONG && (f & SP_LONG) ? (f & ~SP_LONG) | SP_LLONG : f | flags[i].flag;
+          tok = tok->next;
+          any = true;
+          break;
+        }
+    }
+    if (f) {
+      *rest = tok;
+      return arithmetic_type(f, tok);
+    }
+    *rest = tok->next;
+    switch (tok->val) {
+    case T_VOID: return ty_void;
+    case T_BOOL: return ty_bool;
+    case T_FLOAT: return ty_float;
+    case T_WCHAR: return ty_wchar;
+    case T_CHAR8: return ty_char8;
+    case T_CHAR16: return ty_char16;
+    case T_CHAR32: return ty_char32;
+    case T_VA_LIST: return va_list_type();
+    case T_AUTO: return ty_auto;
+    }
+    error_tok(tok, "expected a simple type");
+  }
+  return try_type_specifier(rest, tok);
+}
+
+//
+// Declarators
+//
+
+typedef enum { OP_PTR, OP_LREF, OP_RREF, OP_MPTR, OP_ARRAY, OP_FUNC } DopKind;
+
+// One operator of a declarator. The list goes from the specifier's type
+// outwards to the type of the name.
+typedef struct Dop Dop;
+struct Dop {
+  Dop *next;
+  DopKind kind;
+  Token *tok;
+  bool c, v;
+  CxxClass *cls;
+  int64_t len;         // -1: []
+  Node *count;         // new-expression: a length that is no constant
+  Param *params;
+  int nparams;
+  bool variadic, is_noexcept;
+  int ref;
+  Type *trailing;
+};
+
+static bool ptr_operator(Token **rest, Token *tok, Dop *op) {
+  op->tok = tok;
+  if (is(tok, T_STAR)) {
+    op->kind = OP_PTR;
+  } else if (is(tok, T_AND)) {
+    op->kind = OP_LREF;
+  } else if (is(tok, T_ANDAND)) {
+    op->kind = OP_RREF;
+  } else if ((tok->kind == TK_IDENT && is(tok->next, T_SCOPE)) || is(tok, T_SCOPE)) {
+    if (!is(skip_nested_name(tok), T_STAR))
+      return false;
+    Scope *sc = nested_name(&tok, tok);
+    if (sc->kind != SC_CLASS)
+      error_tok(tok, "a pointer to a member needs a class");
+    op->kind = OP_MPTR;
+    op->cls = sc->cls;
+  } else {
+    return false;
+  }
+  tok = tok->next;
+  for (;;) {
+    if (is(tok, T_CONST))
+      op->c = true;
+    else if (is(tok, T_VOLATILE))
+      op->v = true;
+    else if (is_attr_list(tok) || is(tok, T_ATTRIBUTE)) {
+      tok = skip_attributes(tok);
+      continue;
+    } else if (!is(tok, T_RESTRICT))
+      break;
+    tok = tok->next;
+  }
+  *rest = tok;
+  return true;
+}
+
+typedef struct {
+  Token *tok, *end;
+  int allow;
+} TryParams;
+
+static void try_params(void *arg) {
+  TryParams *p = arg;
+  int n;
+  bool variadic;
+  Token *t;
+  Scope *saved = cx.scope;
+  cx.scope = new_scope(SC_PARAMS, cx.scope, NULL);
+  parse_params(&t, p->tok, &n, &variadic);
+  cx.scope = saved;
+  p->end = t;
+  if (is(t, T_LPAREN) || (t->kind != TK_PUNCT && t->kind != TK_KEYWORD) || is(t, T_DOT) || is(t, T_INC))
+    error_tok(t, "not a parameter list");
+}
+
+// Whether the '(' at tok after a declarator's name starts a parameter list and
+// not an initializer.
+static bool is_param_list(Token *tok) {
+  Token *t = tok->next;
+  if (is(t, T_RPAREN) || is(t, T_ELLIPSIS))
+    return true;
+  if (!starts_type(t) && !is(t, T_REGISTER) && !is_attr_list(t))
+    return false;
+  TryParams p = {tok};
+  return cxx_try(try_params, &p);
+}
+
+static bool is_noexcept_spec(Token **rest, Token *tok) {
+  if (is(tok, T_THROW)) {
+    tok = tok->next;
+    bool none = is(tok, T_LPAREN) && is(tok->next, T_RPAREN);
+    if (!none && opt_cxx_version >= 201703)
+      error_tok(tok, "dynamic exception specifications are not allowed in C++17");
+    *rest = skip_balanced(tok);
+    return none;
+  }
+  tok = tok->next;
+  if (!is(tok, T_LPAREN)) {
+    *rest = tok;
+    return true;
+  }
+  if ((is(tok->next, T_TRUE) || is(tok->next, T_FALSE)) && is(tok->next->next, T_RPAREN)) {
+    *rest = tok->next->next->next;
+    return is(tok->next, T_TRUE);
+  }
+  cx.uneval++;
+  int64_t v = parse_const_int(&tok, tok->next, NULL);
+  cx.uneval--;
+  *rest = skip_tok(tok, T_RPAREN);
+  return v != 0;
+}
+
+// The suffixes of a declarator: parameter lists and array bounds. *out is the
+// first in reading order.
+static Dop *suffixes(Token **rest, Token *tok, Declarator *d, int mode) {
+  Dop *list = NULL;
+  for (;;) {
+    Dop *op = xcalloc(1, sizeof(Dop));
+    op->tok = tok;
+    if (is(tok, T_LBRACKET) && !is(tok->next, T_LBRACKET)) {
+      op->kind = OP_ARRAY;
+      if (is(tok->next, T_RBRACKET)) {
+        op->len = -1;
+        tok = tok->next->next;
+      } else if (mode & NEW_TYPE && !(list && list->kind == OP_ARRAY)) {
+        op->count = parse_expr(&tok, tok->next);
+        tok = skip_tok(tok, T_RBRACKET);
+      } else {
+        Token *at = tok->next;
+        Type *ty;
+        op->len = parse_const_int(&tok, at, &ty);
+        if (op->len < 0 || op->len > INT32_MAX)
+          error_tok(at, "the size of an array is negative or too large");
+        tok = skip_tok(tok, T_RBRACKET);
+      }
+    } else if (is(tok, T_LPAREN) && !(mode & NEW_TYPE) && (!(mode & MAY_INIT) || is_param_list(tok))) {
+      op->kind = OP_FUNC;
+      Scope *saved = cx.scope;
+      cx.scope = new_scope(SC_PARAMS, cx.scope, NULL);
+      op->params = parse_params(&tok, tok, &op->nparams, &op->variadic);
+      for (;;) {
+        if (is(tok, T_CONST))
+          op->c = true;
+        else if (is(tok, T_VOLATILE))
+          op->v = true;
+        else if (is(tok, T_AND) || is(tok, T_ANDAND))
+          op->ref = is(tok, T_AND) ? 1 : 2;
+        else
+          break;
+        tok = tok->next;
+      }
+      while (is(tok, T_NOEXCEPT) || is(tok, T_THROW)) {
+        d->has_noexcept = true;
+        op->is_noexcept = is_noexcept_spec(&tok, tok);
+      }
+      if (is_attr_list(tok))
+        any_attributes(&tok, tok, &d->attr);
+      if (is(tok, T_ARROW))
+        op->trailing = parse_type_id(&tok, tok->next);
+      cx.scope = saved;
+    } else {
+      break;
+    }
+    op->next = list;       // read outside in: the last suffix applies first
+    list = op;
+  }
+  *rest = tok;
+  return list;
+}
+
+static void declarator_id(Token **rest, Token *tok, Declarator *d) {
+  if (is(tok, T_SCOPE) || (tok->kind == TK_IDENT && is(tok->next, T_SCOPE))) {
+    d->qual = nested_name(&tok, tok);
+    cx.scope = d->qual;
+  }
+  d->tok = tok;
+  if (is(tok, T_TILDE)) {
+    CxxClass *c = cx.scope->cls;
+    if (cx.scope->kind != SC_CLASS || tok->next->kind != TK_IDENT ||
+        (name_of(tok->next) != c->name && !is_class(lookup(name_of(tok->next), LK_TYPE) ? lookup(name_of(tok->next), LK_TYPE)->ty : ty_int)))
+      error_tok(tok, "expected the name of the class after '~'");
+    d->is_dtor = true;
+    d->name = c->name;
+    *rest = tok->next->next;
+    return;
+  }
+  if (is(tok, T_OPERATOR)) {
+    d->name = operator_id(rest, tok->next, &d->conversion);
+    return;
+  }
+  if (tok->kind != TK_IDENT)
+    error_tok(tok, "expected a name");
+  d->name = name_of(tok);
+  if (cx.scope->kind == SC_CLASS && d->name == cx.scope->cls->name && !d->typed)
+    d->is_ctor = true;
+  *rest = tok->next;
+}
+
+static bool starts_declarator_id(Token *tok) {
+  return tok->kind == TK_IDENT || is(tok, T_SCOPE) || is(tok, T_OPERATOR) || is(tok, T_TILDE);
+}
+
+static Dop *declarator_ops(Token **rest, Token *tok, Declarator *d, int mode) {
+  Dop *head = NULL, **tail = &head;
+  tok = skip_attributes(tok);
+  for (;;) {
+    Dop *op = xcalloc(1, sizeof(Dop));
+    if (!ptr_operator(&tok, tok, op))
+      break;
+    *tail = op;
+    tail = &op->next;
+  }
+  if (is(tok, T_ELLIPSIS) && (mode & NAMED))
+    error_tok(tok, "templates are not supported yet");
+
+  Dop *inner = NULL;
+  int suffix_mode = mode;
+  if (is(tok, T_LPAREN) && !(mode & NEW_TYPE) &&
+      !((mode & ABSTRACT) && (is(tok->next, T_RPAREN) || is(tok->next, T_ELLIPSIS) || starts_type(tok->next)) &&
+        !is(skip_nested_name(tok->next), T_STAR))) {
+    inner = declarator_ops(&tok, tok->next, d, mode & ~MAY_INIT);
+    tok = skip_tok(tok, T_RPAREN);
+    if (!d->name)
+      suffix_mode &= ~MAY_INIT;
+  } else if ((mode & NAMED) && starts_declarator_id(tok)) {
+    declarator_id(&tok, tok, d);
+    any_attributes(&tok, tok, &d->attr);
+    if (d->is_ctor || d->is_dtor || d->conversion)
+      suffix_mode &= ~MAY_INIT;
+  } else if (!(mode & ABSTRACT)) {
+    error_tok(tok, "expected a name");
+  }
+  *tail = suffixes(&tok, tok, d, suffix_mode);
+  while (*tail)
+    tail = &(*tail)->next;
+  *tail = inner;
+  *rest = tok;
+  return head;
+}
+
+static Type *function_type(Type *ret, Dop *op) {
+  Type *f = func_type(ret);
+  Type **tail = &f->params;
+  for (int i = 0; i < op->nparams; i++) {
+    Type *p = copy_type(uncv(op->params[i].ty));
+    p->next = NULL;
+    *tail = p;
+    tail = &p->next;
+  }
+  f->is_variadic = op->variadic;
+  f->is_const = op->c;
+  f->is_volatile = op->v;
+  f->ref = op->ref;
+  f->is_noexcept = op->is_noexcept;
+  return f;
+}
+
+static Type *apply_ops(Type *ty, Dop *op, Declarator *d) {
+  for (; op; op = op->next) {
+    switch (op->kind) {
+    case OP_PTR:
+      if (is_ref(ty))
+        error_tok(op->tok, "pointer to a reference");
+      ty = cv_type(pointer_to(ty), op->c, op->v);
+      break;
+    case OP_LREF:
+    case OP_RREF:
+      if (ty->kind == TY_VOID && ty != ty_auto && ty != ty_decltype_auto && uncv(ty) != ty_auto)
+        error_tok(op->tok, "reference to void");
+      ty = ref_to(ty, op->kind == OP_LREF ? 1 : 2);
+      break;
+    case OP_MPTR:
+      if (is_ref(ty) || ty->kind == TY_VOID)
+        error_tok(op->tok, "pointer to a member of type '%s'", cxx_type_str(ty));
+      ty = cv_type(member_ptr_to(ty, op->cls), op->c, op->v);
+      break;
+    case OP_ARRAY:
+      if (is_ref(ty) || ty->kind == TY_FUNC || (ty->kind == TY_VOID && !uses_auto(ty)))
+        error_tok(op->tok, "array of '%s'", cxx_type_str(ty));
+      if (ty->kind == TY_ARRAY && ty->array_len < 0)
+        error_tok(op->tok, "array of arrays of unknown size");
+      if (op->count) {
+        d->count = op->count;
+        ty = array_of(ty, -1);
+        break;
+      }
+      if (is_class(ty))
+        require_complete(ty, op->tok);
+      if (op->len > 0 && ty->size > 0 && op->len > INT32_MAX / ty->size)
+        error_tok(op->tok, "the array is too large");
+      ty = array_of(ty, op->len);
+      break;
+    case OP_FUNC:
+      if (ty->kind == TY_FUNC || ty->kind == TY_ARRAY)
+        error_tok(op->tok, "a function cannot return '%s'", cxx_type_str(ty));
+      if (op->trailing) {
+        if (uncv(ty) != ty_auto)
+          error_tok(op->tok, "a trailing return type needs 'auto'");
+        ty = op->trailing;
+      }
+      if (!op->next && d) {
+        d->params = op->params;
+        d->nparams = op->nparams;
+      }
+      ty = function_type(ty, op);
+      break;
+    }
+  }
+  return ty;
+}
+
+void parse_declarator(Token **rest, Token *tok, Declarator *d, Type *base, int mode) {
+  memset(d, 0, sizeof(*d));
+  d->typed = base != NULL;
+  Scope *saved = cx.scope;
+  Dop *ops = declarator_ops(rest, tok, d, mode);
+  cx.scope = saved;
+  if (!base)
+    base = d->conversion ? d->conversion : ty_void;
+  d->ty = apply_ops(base, ops, d);
+  if (!d->tok)
+    d->tok = tok;
+}
+
+Type *parse_type_id(Token **rest, Token *tok) {
+  Spec s;
+  parse_specifiers(&tok, tok, &s, IN_TYPE_ID);
+  if (!s.ty)
+    error_tok(tok, "expected a type");
+  Declarator d;
+  parse_declarator(rest, tok, &d, s.ty, ABSTRACT);
+  return d.ty;
+}
+
+Type *parse_type_id_new(Token **rest, Token *tok, Node **count) {
+  Spec s;
+  parse_specifiers(&tok, tok, &s, IN_TYPE_ID);
+  if (!s.ty)
+    error_tok(tok, "expected a type");
+  Declarator d;
+  parse_declarator(rest, tok, &d, s.ty, ABSTRACT | NEW_TYPE);
+  *count = d.count;
+  return d.ty;
+}
+
+Type *conversion_type_id(Token **rest, Token *tok) {
+  Spec s;
+  parse_specifiers(&tok, tok, &s, IN_TYPE_ID);
+  if (!s.ty)
+    error_tok(tok, "expected a type");
+  Dop *head = NULL, **tail = &head;
+  for (;;) {
+    Dop *op = xcalloc(1, sizeof(Dop));
+    if (!ptr_operator(&tok, tok, op))
+      break;
+    *tail = op;
+    tail = &op->next;
+  }
+  *rest = tok;
+  return apply_ops(s.ty, head, NULL);
+}
+
+// What follows `operator`: its name, or the type of a conversion function.
+Name *operator_id(Token **rest, Token *tok, Type **conv) {
+  int op = 0;
+  if (tok->kind == TK_STR) {
+    // operator""_x, or operator"" _x
+    if (tok->ty->array_len != 1)
+      error_tok(tok, "expected an empty string literal after 'operator'");
+    char *p = tok->loc + tok->len;
+    char *q = p;
+    while (q[-1] != '"')
+      q--;
+    int len = p - q;
+    tok = tok->next;
+    if (!len) {
+      if (tok->kind != TK_IDENT && tok->kind != TK_KEYWORD)
+        error_tok(tok, "expected a literal suffix");
+      q = tok->loc;
+      len = tok->len;
+      tok = tok->next;
+    }
+    *rest = tok;
+    char *s = format("operator\"\"%.*s", len, q);
+    Name *n = intern_name(s, strlen(s));
+    n->op = T_LITERAL;
+    return n;
+  }
+  if (is(tok, T_NEW) || is(tok, T_DELETE)) {
+    op = tok->val;
+    tok = tok->next;
+    if (is(tok, T_LBRACKET)) {
+      op = op == T_NEW ? T_NEW_ARRAY : T_DELETE_ARRAY;
+      tok = skip_tok(tok->next, T_RBRACKET);
+    }
+  } else if (is(tok, T_LPAREN)) {
+    op = T_CALL;
+    tok = skip_tok(tok->next, T_RPAREN);
+  } else if (is(tok, T_LBRACKET)) {
+    op = T_INDEX;
+    tok = skip_tok(tok->next, T_RBRACKET);
+  } else if (tok->kind == TK_PUNCT && ((tok->val >= T_TILDE && tok->val <= T_DEC) || is(tok, T_COMMA) ||
+                                       is(tok, T_ARROW) || is(tok, T_ARROW_STAR))) {
+    op = tok->val;
+    tok = tok->next;
+  } else {
+    *conv = conversion_type_id(rest, tok);
+    return operator_name(T_CONVERSION);
+  }
+  *rest = tok;
+  return operator_name(op);
+}
+
+// The end of a default argument or a default member initializer: the ',' or
+// closing token at the same depth.
+static Token *skip_initializer(Token *tok, int end) {
+  while (!is(tok, T_COMMA) && !is(tok, end)) {
+    if (tok->kind == TK_EOF || is(tok, T_SEMI))
+      error_tok(tok, "expected '%s'", token_spelling(end));
+    if (is(tok, T_LPAREN) || is(tok, T_LBRACE) || is(tok, T_LBRACKET))
+      tok = skip_balanced(tok);
+    else
+      tok = tok->next;
+  }
+  return tok;
+}
+
+static Param *parse_params(Token **rest, Token *tok, int *n, bool *variadic) {
+  tok = skip_tok(tok, T_LPAREN);
+  Param *params = NULL;
+  int cap = 0;
+  *n = 0;
+  *variadic = false;
+  if (is(tok, T_VOID) && is(tok->next, T_RPAREN)) {
+    *rest = tok->next->next;
+    return NULL;
+  }
+  while (!is(tok, T_RPAREN)) {
+    if (*n) {
+      if (is(tok, T_ELLIPSIS)) {
+        *variadic = true;
+        tok = tok->next;
+        break;
+      }
+      tok = skip_tok(tok, T_COMMA);
+    }
+    if (is(tok, T_ELLIPSIS)) {
+      *variadic = true;
+      tok = tok->next;
+      break;
+    }
+    Token *at = tok;
+    Spec s;
+    parse_specifiers(&tok, tok, &s, IN_PARAM);
+    if (!s.ty)
+      error_tok(tok, "expected a type");
+    if (s.is_typedef || s.is_static || s.is_extern || s.is_inline || s.is_virtual)
+      error_tok(at, "invalid specifier for a parameter");
+    if (s.has_auto)
+      error_tok(at, "templates are not supported yet");
+    Declarator d;
+    parse_declarator(&tok, tok, &d, s.ty, NAMED | ABSTRACT);
+    tok = skip_attributes(tok);
+    Param p = {0};
+    p.ty = d.ty;
+    if (p.ty->kind == TY_ARRAY)
+      p.ty = pointer_to(p.ty->base);
+    else if (p.ty->kind == TY_FUNC)
+      p.ty = pointer_to(p.ty);
+    else if (p.ty->kind == TY_VOID)
+      error_tok(d.tok, "a parameter of type void");
+    p.name = d.name;
+    p.tok = d.tok;
+    if (d.name) {
+      // Visible to later parameters and to a trailing return type.
+      Decl *v = new_decl(D_VAR, d.name, d.tok, cx.scope);
+      if (cx.scope->kind == SC_PARAMS) {
+        if (lookup_here(cx.scope, d.name, LK_ALL))
+          error_tok(d.tok, "redefinition of parameter '%s'", d.name->s);
+        v->ty = p.ty;
+        v->is_param = true;
+        bind_decl(cx.scope, d.name, v);
+      }
+    }
+    if (is(tok, T_ASSIGN)) {
+      p.def = tok->next;
+      p.def_scope = cx.scope;
+      p.def_seq = ++decl_seq;
+      tok = skip_initializer(tok->next, T_RPAREN);
+    }
+    PUSH(params, *n, cap, p);
+  }
+  *rest = skip_tok(tok, T_RPAREN);
+  return params;
+}
+
+//
+// Placeholders
+//
+
+bool uses_auto(Type *ty) {
+  for (; ty; ty = ty->kind == TY_FUNC ? ty->return_ty : ty->base) {
+    Type *t = ty;
+    while (t->origin)
+      t = t->origin;
+    if (t == ty_auto || t == ty_decltype_auto)
+      return true;
+  }
+  return false;
+}
+
+bool is_plain_auto(Type *ty) {
+  while (ty->origin)
+    ty = ty->origin;
+  return ty == ty_auto;
+}
+
+// Matches the declared type p with the type a; *found is what stands for auto.
+static bool match_auto(Type *p, Type *a, Type **found) {
+  if (is_plain_auto(p)) {
+    if (a->kind == TY_VOID)
+      return false;
+    Type *t = a;
+    if (p->is_const || p->is_volatile)     // const auto: a's own qualifiers go into p's
+      t = uncv(a);
+    if (*found && !same_type(*found, t))
+      return false;
+    *found = t;
+    return true;
+  }
+  if (p->kind != a->kind || p->mclass != a->mclass)
+    return false;
+  if (p->kind == TY_FUNC) {
+    Type *x = p->params, *y = a->params;
+    for (; x && y; x = x->next, y = y->next)
+      if (!same_type(x, y))
+        return false;
+    return !x && !y && match_auto(p->return_ty, a->return_ty, found);
+  }
+  if (p->base && a->base)
+    return match_auto(p->base, a->base, found);
+  return same_type(p, a);
+}
+
+static Type *substitute_auto(Type *p, Type *with) {
+  if (is_plain_auto(p))
+    return cv_type(with, p->is_const, p->is_volatile);
+  if (!uses_auto(p))
+    return p;
+  Type *t;
+  if (p->kind == TY_FUNC) {
+    t = copy_type(p);
+    t->origin = NULL;
+    t->return_ty = substitute_auto(p->return_ty, with);
+  } else if (p->mclass) {
+    t = member_ptr_to(substitute_auto(p->base, with), p->mclass->cls);
+  } else if (p->kind == TY_ARRAY) {
+    t = array_of(substitute_auto(p->base, with), p->array_len);
+  } else {
+    Type *b = substitute_auto(p->base, with);
+    t = p->ref ? ref_to(b, p->ref) : pointer_to(b);
+  }
+  return cv_type(t, p->is_const && p->kind != TY_FUNC, p->is_volatile && p->kind != TY_FUNC);
+}
+
+// The type of a variable declared as ty and initialized with e.
+Type *deduce_auto(Type *ty, Node *e, Token *tok) {
+  Type *root = ty;
+  while (root->origin)
+    root = root->origin;
+  if (root == ty_decltype_auto)
+    return decltype_of(e, false);
+  if (e->kind == ND_CXX_LIST)
+    error_tok(tok, "cannot deduce 'auto' from a braced list");
+  if (e->ty == ty_void && e->kind != ND_CXX_SET)
+    error_tok(tok, "'auto' deduced as void");
+  Type *found = NULL;
+  Type *a = e->ty;
+  if (e->kind == ND_CXX_SET) {
+    Decl *d = e->cxx->set;
+    if (d->next || (d->fn->cls && !d->fn->is_static))
+      error_tok(tok, "cannot deduce 'auto' from an overloaded function");
+    a = d->fn->ty;
+  }
+  Type *p = ty;
+  if (is_ref(p)) {
+    if (p->ref == 2 && is_plain_auto(p->base) && !p->base->is_const && !p->base->is_volatile)  // forwarding reference
+      return cat_of(e) == CAT_LVALUE ? ref_to(a, 1) : ref_to(a, 2);
+    p = p->base;
+    if (is_plain_auto(p) && !p->is_const && !p->is_volatile)
+      found = a;
+    else if (!match_auto(p, a, &found))
+      error_tok(tok, "cannot deduce '%s' from '%s'", cxx_type_str(ty), cxx_type_str(a));
+  } else {
+    if (a->kind == TY_ARRAY)
+      a = pointer_to(a->base);
+    else if (a->kind == TY_FUNC)
+      a = pointer_to(a);
+    a = uncv(a);
+    if (!match_auto(p, a, &found))
+      error_tok(tok, "cannot deduce '%s' from '%s'", cxx_type_str(ty), cxx_type_str(a));
+  }
+  return substitute_auto(ty, found ? found : a);
+}
+
+//
+// Functions
+//
+
+CxxFunc *new_function(Name *name, Token *tok, Scope *scope, Type *ty) {
+  CxxFunc *fn = xcalloc(1, sizeof(CxxFunc));
+  fn->name = name;
+  fn->tok = tok;
+  fn->scope = scope;
+  fn->cls = scope->kind == SC_CLASS ? scope->cls : NULL;
+  fn->ty = ty;
+  fn->body_scope = scope;
+  return fn;
+}
+
+Decl *add_function(Scope *sc, CxxFunc *fn) {
+  Decl *d = new_decl(D_FUNC, fn->name, fn->tok, sc);
+  d->fn = fn;
+  d->ty = fn->ty;
+  d->is_extern_c = fn->is_extern_c;
+  if (!fn->decl)
+    fn->decl = d;
+  if (fn->cls && sc == fn->scope) {
+    PUSH(fn->cls->funcs, fn->cls->nfuncs, fn->cls->cap_funcs, fn);
+    d->is_static_member = fn->is_static;
+  }
+  if (fn->is_ctor && sc == fn->scope) {
+    Decl **p = &fn->cls->ctors;
+    while (*p)
+      p = &(*p)->next;
+    *p = d;
+  } else if (fn->is_dtor) {
+    fn->cls->dtor = d;
+  } else {
+    bind_decl(sc, fn->name, d);
+  }
+  return d;
+}
+
+static bool is_internal_scope(Scope *sc) {
+  for (; sc; sc = sc->parent)
+    if ((sc->kind == SC_NAMESPACE && !sc->name && sc->parent) || (sc->kind == SC_CLASS && sc->cls->is_internal))
+      return true;
+  return false;
+}
+
+// Applies what the attributes of a declaration say about its symbol.
+void symbol_attributes(Obj *o, Attr *a) {
+  o->is_weak |= a->is_weak;
+  o->is_used_attr |= a->is_used;
+  o->is_noinline |= a->is_noinline;
+  o->is_always_inline |= a->is_always_inline;
+  o->is_noreturn |= a->is_noreturn;
+  o->constructor_prio = MAX(o->constructor_prio, a->ctor_prio);
+  o->destructor_prio = MAX(o->destructor_prio, a->dtor_prio);
+  if (a->visibility)
+    o->is_hidden = a->visibility == 2;
+  if (a->visibility == 3)
+    o->is_protected = true;
+  if (a->section)
+    o->section = a->section;
+  if (a->is_dllexport)
+    o->is_dllexport = true;
+  if (a->alias) {
+    o->alias_target = a->alias;
+    o->is_definition = true;
+  }
+}
+
+static void set_linkage(Obj *o, bool internal, bool is_weak_def) {
+  if (internal) {
+    o->is_static = true;
+  } else if (is_weak_def) {
+    o->is_weak = true;
+  }
+  if (!internal && (vis_cur == 2 || opt_visibility_hidden))
+    o->is_hidden = true;
+}
+
+// The object of a function: its symbol and lowered type. Constructors and
+// destructors get that of the base object variant.
+Obj *func_obj(CxxFunc *fn) {
+  if (fn->obj)
+    return fn->obj;
+  char *name = fn->is_extern_c ? fn->name->s
+               : mangle_function(fn, fn->is_ctor ? "C2" : fn->is_dtor ? "D2" : NULL);
+  Type *ty = lowered_type(fn, fn->ty, fn->cls, fn->is_ctor || fn->is_dtor);
+  Obj *o = find_global_obj(name);
+  if (o && o->is_placeholder)
+    o->ty = ty;
+  if (!o) {
+    o = new_obj(name, ty, fn->tok);
+    add_global(o);
+  }
+  o->is_placeholder = false;
+  o->is_function = true;
+  if (fn->attr.asm_name)
+    o->asm_name = fn->attr.asm_name;
+  fn->obj = o;
+  o->fn = fn;
+  set_linkage(o, fn->is_internal, fn->is_inline);
+  o->is_inline |= fn->is_inline;
+  symbol_attributes(o, &fn->attr);
+  return o;
+}
+
+// Another symbol of a constructor or destructor: C1, D1 or D0.
+Obj *variant_obj(CxxFunc *fn, char *variant) {
+  Obj *base = func_obj(fn);
+  char *name = mangle_function(fn, variant);
+  Obj *o = find_global_obj(name);
+  if (!o) {
+    o = new_obj(name, lowered_type(fn, fn->ty, fn->cls, false), fn->tok);
+    add_global(o);
+  }
+  o->fn = fn;
+  o->is_function = true;
+  o->is_static = base->is_static;
+  o->is_weak = base->is_weak;
+  o->is_inline = base->is_inline;
+  o->is_hidden = base->is_hidden;
+  return o;
+}
+
+void later(CxxFunc *fn) {
+  if (fn->is_used)
+    return;
+  fn->is_used = true;
+  if (fn->is_defined && !fn->is_done)
+    PUSH(work, nwork, cap_work, fn);
+}
+
+void use_function(CxxFunc *fn) {
+  if (fn->is_deleted || cx.uneval)
+    return;
+  later(fn);
+}
+
+CxxFunc *declare_builtin_function(Name *name, Type *ret, Type **params, int n) {
+  Type *ty = func_type(ret);
+  Type **tail = &ty->params;
+  CxxFunc *fn = new_function(name, NULL, global_ns, ty);
+  fn->params = xcalloc(n, sizeof(Param));
+  fn->nparams = n;
+  for (int i = 0; i < n; i++) {
+    fn->params[i].ty = params[i];
+    *tail = copy_type(params[i]);
+    tail = &(*tail)->next;
+  }
+  static Token none;
+  none.loc = name->s;
+  none.len = name->len;
+  none.filename = "<builtin>";
+  static File file = {.name = "<builtin>", .contents = "\n", .display_name = "<builtin>"};
+  none.file = &file;
+  fn->tok = &none;
+  add_function(global_ns, fn);
+  return fn;
+}
+
+// A function of the runtime library.
+Obj *runtime_fn(char *name, Type *ret, int nparams, ...) {
+  Obj *o = find_global_obj(name);
+  if (!o) {
+    Type *ty = func_type(ret);
+    Type **tail = &ty->params;
+    va_list ap;
+    va_start(ap, nparams);
+    for (int i = 0; i < nparams; i++) {
+      *tail = copy_type(va_arg(ap, Type *));
+      tail = &(*tail)->next;
+    }
+    va_end(ap);
+    o = new_obj(name, ty, NULL);
+    o->is_function = true;
+    o->is_extern = true;
+    o->is_placeholder = true;
+    add_global(o);
+  }
+  return o;
+}
+
+// Gives the declaration at `d` its place: a new function, or an earlier
+// declaration of the same one.
+CxxFunc *declare_function(Spec *s, Declarator *d) {
+  Scope *sc = d->qual ? d->qual : cx.scope;
+  Scope *bind = sc;
+  if (s->is_friend && !d->qual)
+    sc = bind = enclosing_ns(cx.scope);
+  if (sc->kind == SC_BLOCK || sc->kind == SC_PARAMS) {
+    sc = enclosing_ns(sc);
+  }
+  CxxClass *c = sc->kind == SC_CLASS ? sc->cls : NULL;
+  bool c_linkage = linkage_c && !c;
+  bool is_main = sc == global_ns && !strcmp(d->name->s, "main") && !c;
+
+  if (d->is_ctor || d->is_dtor) {
+    if (s->ty)
+      error_tok(d->tok, "a constructor or destructor has no return type");
+    if (d->is_dtor && d->nparams)
+      error_tok(d->tok, "a destructor has no parameters");
+    if (d->ty->is_const || d->ty->is_volatile || d->ty->ref)
+      error_tok(d->tok, "a constructor or destructor cannot have cv- or ref-qualifiers");
+  } else if (!s->ty && !d->conversion && !is_main) {
+    error_tok(d->tok, "a declaration needs a type");
+  }
+  if (is_main && !same_type(d->ty->return_ty, ty_int))
+    error_tok(d->tok, "main must return int");
+
+  Decl *set = d->is_ctor ? c->ctors : d->is_dtor ? c->dtor : declared_here(sc, d->name);
+  if (set && set->kind != D_FUNC) {
+    if (set->is_tag)
+      set = NULL;
+    else
+      error_tok(d->tok, "redeclaration of '%s' as a different kind of entity", d->name->s);
+  }
+  CxxFunc *fn = NULL;
+  for (Decl *e = set; e && !fn; e = e->next) {
+    CxxFunc *f = e->fn;
+    if (e->target)
+      continue;
+    if (c_linkage && f->is_extern_c && !c) {
+      if (!same_params(f->ty, d->ty))
+        error_tok(d->tok, "conflicting declaration of '%s' with C linkage", d->name->s);
+      fn = f;
+    } else if (same_params(f->ty, d->ty) && f->ty->is_const == d->ty->is_const &&
+               f->ty->is_volatile == d->ty->is_volatile && f->ty->ref == d->ty->ref &&
+               (!d->conversion || same_type(f->ty->return_ty, d->ty->return_ty))) {
+      fn = f;
+    } else if (is_main) {
+      error_tok(d->tok, "main cannot be overloaded");
+    }
+  }
+  if (fn) {
+    if (!same_type(fn->ty->return_ty, d->ty->return_ty) && !fn->is_auto && !uses_auto(d->ty->return_ty)) {
+      if (fn->decl->is_builtin)
+        fn->ty = d->ty;
+      else
+        error_tok(d->tok, "'%s' is redeclared with the return type '%s'", func_str(fn), cxx_type_str(d->ty->return_ty));
+    }
+    if (c && !d->qual && !s->is_friend)
+      error_tok(d->tok, "'%s' cannot be overloaded with an equal declaration", func_str(fn));
+  } else {
+    if (d->qual && !(s->is_friend && !c))
+      error_tok(d->tok, "no member function or function '%s' matches this declaration", d->name->s);
+    fn = new_function(d->name, d->tok, sc, d->ty);
+    fn->params = d->params;
+    fn->nparams = d->nparams;
+    fn->is_ctor = d->is_ctor;
+    fn->is_dtor = d->is_dtor;
+    fn->is_conversion = d->conversion != NULL;
+    fn->is_extern_c = c_linkage || is_main;
+    fn->is_static = c && (s->is_static || d->name->op == T_NEW || d->name->op == T_DELETE ||
+                          d->name->op == T_NEW_ARRAY || d->name->op == T_DELETE_ARRAY);
+    fn->is_internal = is_internal_scope(sc) || (!c && s->is_static);
+    if (c_linkage && !s->is_static)
+      fn->is_internal = false;
+    fn->is_auto = uses_auto(d->ty->return_ty);
+    fn->is_local = c && c->fn;
+    if (c_linkage) {
+      // The same C function may be declared in several namespaces.
+      CxxFunc *same = hashmap_get(&c_functions, d->name->s);
+      if (same && same_params(same->ty, d->ty)) {
+        fn = same;
+      } else {
+        hashmap_put(&c_functions, d->name->s, fn);
+      }
+    }
+    if (d->name->op && !c && !d->conversion && d->name->op != T_LITERAL) {
+      bool ok = d->name->op == T_NEW || d->name->op == T_DELETE || d->name->op == T_NEW_ARRAY || d->name->op == T_DELETE_ARRAY;
+      for (int i = 0; i < d->nparams && !ok; i++) {
+        Type *t = nonref(d->params[i].ty);
+        ok = is_class(t) || t->kind == TY_ENUM;
+      }
+      if (!ok)
+        error_tok(d->tok, "an operator function needs a parameter of class or enumeration type");
+      if (d->name->op == T_ASSIGN || d->name->op == T_CALL || d->name->op == T_INDEX || d->name->op == T_ARROW)
+        error_tok(d->tok, "'%s' must be a member function", d->name->s);
+    }
+    Decl *dl = add_function(bind == cx.scope && bind->kind != SC_CLASS && bind->kind != SC_NAMESPACE ? cx.scope : sc, fn);
+    if (s->is_friend && !d->qual)
+      dl->is_hidden = true;
+    if (cx.scope->kind == SC_CLASS && !s->is_friend)
+      dl->access = cur_access;
+    if (!c && bind->kind != sc->kind)
+      dl->scope = sc;
+  }
+  if (!s->is_friend)
+    for (Decl *e = d->is_ctor || d->is_dtor ? NULL : declared_here(sc, d->name); e; e = e->next)
+      if (e->fn == fn)
+        e->is_hidden = false;
+
+  fn->is_inline |= s->is_inline || s->is_constexpr;
+  fn->is_constexpr |= s->is_constexpr;
+  fn->is_explicit |= s->is_explicit;
+  fn->is_virtual |= s->is_virtual;
+  fn->has_noexcept_spec |= d->has_noexcept;
+  if (d->has_noexcept)
+    fn->ty->is_noexcept |= d->ty->is_noexcept;
+  if (s->attr.deprecated)
+    fn->decl->deprecated = s->attr.deprecated;
+  else if (d->attr.deprecated)
+    fn->decl->deprecated = d->attr.deprecated;
+
+  // Default arguments accumulate over the declarations of one scope.
+  if (d->params != fn->params)
+    for (int i = 0; i < d->nparams; i++) {
+      if (d->params[i].def) {
+        if (fn->params[i].def && !s->is_friend)
+          error_tok(d->params[i].tok, "redefinition of a default argument");
+        fn->params[i].def = d->params[i].def;
+        fn->params[i].def_scope = d->params[i].def_scope;
+        fn->params[i].def_seq = d->params[i].def_seq;
+      }
+    }
+  for (int i = 1; i < fn->nparams; i++)
+    if (fn->params[i - 1].def && !fn->params[i].def)
+      error_tok(fn->params[i].tok, "a default argument is missing for parameter %d", i + 1);
+  merge_attributes(&fn->attr, &s->attr);
+  merge_attributes(&fn->attr, &d->attr);
+  if (fn->obj)
+    symbol_attributes(fn->obj, &fn->attr);
+  return fn;
+}
+
+// From the ':' or '{' of a function's body to after its '}'.
+static Token *skip_body(Token *tok) {
+  if (is(tok, T_TRY))
+    error_tok(tok, "exceptions are not supported yet");
+  if (is(tok, T_COLON)) {
+    tok = tok->next;
+    for (;;) {
+      while (!is(tok, T_LPAREN) && !is(tok, T_LBRACE)) {
+        if (tok->kind == TK_EOF || is(tok, T_SEMI))
+          error_tok(tok, "expected a member initializer");
+        tok = tok->next;
+      }
+      tok = skip_balanced(tok);
+      if (is(tok, T_ELLIPSIS))
+        tok = tok->next;
+      if (!is(tok, T_COMMA))
+        break;
+      tok = tok->next;
+    }
+  }
+  if (!is(tok, T_LBRACE))
+    error_tok(tok, "expected '{'");
+  return skip_balanced(tok);
+}
+
+// The definition of fn, whose body starts at tok: "= default", "= delete" or
+// a body that is parsed later.
+static void function_body(Token **rest, Token *tok, CxxFunc *fn, Declarator *d) {
+  if (fn->is_defined || fn->is_deleted)
+    error_tok(d->tok, "redefinition of '%s'", func_str(fn));
+  // The definition's parameter names are those the body uses.
+  for (int i = 0; i < fn->nparams && fn->params != d->params; i++) {
+    fn->params[i].name = d->params[i].name;
+    fn->params[i].tok = d->params[i].tok;
+    fn->params[i].ty = d->params[i].ty;
+  }
+  if (is(tok, T_ASSIGN) && is(tok->next, T_DELETE)) {
+    fn->is_deleted = true;
+    *rest = skip_tok(tok->next->next, T_SEMI);
+    return;
+  }
+  if (is(tok, T_ASSIGN) && is(tok->next, T_DEFAULT)) {
+    if (!is_defaultable(fn))
+      error_tok(tok, "'%s' cannot be defaulted", func_str(fn));
+    fn->is_defaulted = true;
+    fn->is_defined = true;
+    if (cx.scope->kind == SC_CLASS)
+      fn->is_inline = true;
+    else
+      fn->is_user_provided = true;
+    fn->seq = decl_seq;
+    *rest = skip_tok(tok->next->next, T_SEMI);
+    return;
+  }
+  fn->tok = d->tok;
+  fn->body = tok;
+  fn->body_scope = fn->scope;
+  fn->is_user_provided = true;
+  if (cx.scope->kind == SC_CLASS) {
+    fn->is_inline = true;
+    if (!fn->cls)
+      fn->body_scope = cx.scope;     // friend defined in a class
+  } else if (cx.scope->kind == SC_NAMESPACE && !fn->cls) {
+    fn->body_scope = cx.scope;
+  }
+  fn->is_defined = true;
+  fn->seq = decl_seq;
+  *rest = skip_body(tok);
+  if (cx.scope->kind == SC_CLASS) {
+    PUSH(class_bodies, nclass_bodies, cap_class_bodies, fn);
+    return;
+  }
+  function_ready(fn);
+}
+
+// A function whose definition has been read. An inline one is parsed when
+// somebody uses it, or at the end of the file to find its errors.
+static void function_ready(CxxFunc *fn) {
+  if (!fn->is_inline || fn->attr.is_used) {
+    if (fn->obj)
+      fn->obj->is_inline = false;
+    fn->is_used = true;
+    ensure_body(fn);
+    return;
+  }
+  if (fn->is_used)
+    PUSH(work, nwork, cap_work, fn);
+  else if (!in_system_header(fn->tok))
+    PUSH(inline_fns, ninline, cap_inline, fn);
+}
+
+// Parses the body of fn if that has not been done.
+void ensure_body(CxxFunc *fn) {
+  if (fn->is_done || fn->is_parsing || !fn->is_defined || fn->is_deleted)
+    return;
+  fn->is_parsing = true;
+  bool saved_c = linkage_c;
+  linkage_c = false;
+  parse_body(fn);
+  linkage_c = saved_c;
+  fn->is_parsing = false;
+  fn->is_done = true;
+}
+
+// A use of fn whose type must be known: deduces an `auto` return type.
+void need_type(CxxFunc *fn, Token *tok) {
+  if (!fn->is_auto)
+    return;
+  if (fn->is_defined && !fn->is_parsing)
+    ensure_body(fn);
+  if (fn->is_auto)
+    error_tok(tok, "use of '%s' before its return type is deduced", fn->name->s);
+}
+
+static void merge_attributes(Attr *to, Attr *a) {
+  to->is_weak |= a->is_weak;
+  to->is_used |= a->is_used;
+  to->is_noinline |= a->is_noinline;
+  to->is_always_inline |= a->is_always_inline;
+  to->is_noreturn |= a->is_noreturn;
+  to->is_dllexport |= a->is_dllexport;
+  to->visibility = a->visibility ? a->visibility : to->visibility;
+  to->ctor_prio = MAX(to->ctor_prio, a->ctor_prio);
+  to->dtor_prio = MAX(to->dtor_prio, a->dtor_prio);
+  to->section = a->section ? a->section : to->section;
+  to->alias = a->alias ? a->alias : to->alias;
+  to->asm_name = a->asm_name ? a->asm_name : to->asm_name;
+  to->nodiscard = a->nodiscard ? a->nodiscard : to->nodiscard;
+  to->align = MAX(to->align, a->align);
+}
+
+// asm("name") and attributes after a declarator.
+Token *declarator_end(Token *tok, Declarator *d) {
+  for (;;) {
+    if (is(tok, T_ASM)) {
+      tok = skip_tok(tok->next, T_LPAREN);
+      if (tok->kind != TK_STR)
+        error_tok(tok, "expected a string literal");
+      d->attr.asm_name = concat_strings(&tok, tok)->str;
+      tok = skip_tok(tok, T_RPAREN);
+    } else if (is(tok, T_ATTRIBUTE) || is_attr_list(tok)) {
+      any_attributes(&tok, tok, &d->attr);
+    } else {
+      return tok;
+    }
+  }
+}
+
+//
+// Variables with static storage
+//
+
+// The function that initializes the file's variables at start-up.
+static Obj *init_function(void) {
+  if (!init_fn) {
+    Type *ty = func_type(ty_void);
+    init_fn = new_obj(".cxx_init", ty, NULL);
+    init_fn->is_function = true;
+    init_fn->is_static = true;
+    init_fn->body = new_node(ND_BLOCK, NULL);
+    init_tail = &init_fn->body->body;
+  }
+  return init_fn;
+}
+
+static void run_at_start(Node *stmts) {
+  Obj *fn = init_function();
+  if (!fn->is_definition) {
+    fn->is_definition = true;
+    fn->constructor_prio = 65535;
+    fn->name = "_GLOBAL__sub_I_init";
+    add_global(fn);
+  }
+  *init_tail = stmts;
+  while (*init_tail)
+    init_tail = &(*init_tail)->next;
+}
+
+// The object of a variable with linkage or static storage.
+Obj *var_obj(Decl *v) {
+  while (v->target)
+    v = v->target;
+  if (v->var)
+    return v->var;
+  char *name = v->is_extern_c ? v->name->s : mangle_variable(v);
+  Obj *o = find_global_obj(name);
+  if (!o) {
+    o = new_obj(name, v->ty, v->tok);
+    add_global(o);
+  }
+  v->var = o;
+  set_linkage(o, v->is_internal, false);
+  return o;
+}
+
+static bool is_const_object(Type *ty) {
+  ty = elem_type(ty);
+  return ty->is_const && !ty->is_volatile;
+}
+
+// Makes obj, whose initializer starts at tok, a definition with the bytes of
+// its value or with code that initializes it. With `constant`, it must be a
+// constant expression. In a function the code is left in *code.
+static Node *static_init(Decl *v, Token **rest, Token *tok, bool constant, Node **undo) {
+  Obj *o = v->var;
+  Obj *saved_owner = cur_ref_owner;
+  cur_ref_owner = o;
+  Temp *temps = cx.temps;
+  cx.temps = NULL;
+  Type *ty = v->ty;
+  Node *dst = var_node(o, v->tok);
+  dst->ty = ty;
+  v->is_tentative_auto = uses_auto(ty);
+  bool is_list;
+  Token *start = tok;
+  Node *init = parse_initializer(&tok, tok, dst, &ty, &is_list);
+  *rest = tok;
+  v->is_tentative_auto = false;
+  v->ty = ty;
+  o->ty = ty;
+  o->align = MAX(o->align, ty->align);
+  Node *pre = NULL;
+  extend_temps(true, v, &pre);
+  init = comma(pre, init);
+  bool is_const = (!cx.temps) && const_object(o, ty, init);
+  if (!is_const && constant)
+    error_tok(is(start, T_SEMI) || is(start, T_COMMA) ? v->tok : start,
+              "the initializer of '%s' is not a constant expression", v->name->s);
+  if (is_const && !is_const_object(ty) && !is_ref(ty)) {
+    o->cval = NULL;
+    o->is_constant = false;
+  }
+  Node *code = NULL;
+  if (!is_const && init) {
+    code = finish_expr(init);
+    o->init_data = NULL;
+    o->rel = NULL;
+  }
+  cx.temps = temps;
+  cur_ref_owner = saved_owner;
+  *undo = NULL;
+  if (needs_destroy(ty) && !o->is_no_destroy)
+    *undo = register_destructor(o, ty, v->tok);
+  return code;
+}
+
+void define_static(Decl *v, Token **rest, Token *tok, bool constant) {
+  Obj *saved_fn = cur_fn;
+  cur_fn = init_function();
+  Obj *o = var_obj(v);
+  Node *undo;
+  Node *code = static_init(v, rest, tok, constant, &undo);
+  v->is_init = true;
+  if (code || undo) {
+    if (v->is_tls)
+      error_tok(v->tok, "dynamic initialization of thread_local variables is not supported yet");
+    Node *b = new_block(NULL, v->tok);
+    Node **tail = &b->body;
+    if (code)
+      push_stmt(&tail, expr_stmt(code, v->tok));
+    if (undo)
+      push_stmt(&tail, expr_stmt(undo, v->tok));
+    if (v->is_inline && !v->is_internal) {
+      // Another file may have the same variable: whoever comes first does it.
+      Obj *g = new_obj(mangle_guard(v), ty_llong, v->tok);
+      g->is_definition = true;
+      g->is_weak = true;
+      add_global(g);
+      Node *flag = cast(var_node(g, v->tok), ty_char);
+      Node *set = assign_node(deref(cast(addr_of(var_node(g, v->tok)), pointer_to(ty_char)), v->tok),
+                              num(1, ty_char, v->tok));
+      Node *then = expr_stmt(set, v->tok);
+      then->next = b;
+      b = new_if(arith(T_EQ, flag, num(0, ty_char, v->tok), v->tok), new_block(then, v->tok), NULL, v->tok);
+    }
+    run_at_start(b);
+    cx.temps = NULL;
+  }
+  cur_fn = saved_fn;
+  // Constants and inline variables are emitted when something uses them.
+  if ((v->is_inline || v->is_internal) && !code && !undo && !v->attr_used)
+    o->emit_on_use = !o->is_definition;
+  else
+    o->is_definition = true;
+}
+
+// Code that has the object destroyed at exit.
+Node *register_destructor(Obj *o, Type *ty, Token *tok) {
+  Type *vp = pointer_to(ty_void);
+  Type *fp = pointer_to(func_type(ty_void));
+  Obj *handle = find_global_obj("__dso_handle");
+  if (!handle) {
+    handle = new_obj("__dso_handle", ty_char, tok);
+    handle->is_hidden = true;
+    handle->is_extern = true;
+    add_global(handle);
+  }
+  Node *args[3];
+  if (ty->kind != TY_ARRAY) {
+    CxxFunc *d = find_dtor(ty->cls);
+    check_access(d->decl, NULL, tok);
+    use_function(d);
+    args[0] = cast(fn_ref(dtor_obj(d, 1), tok), fp);
+    args[1] = cast(addr_of(var_node(o, tok)), vp);
+  } else {
+    // A function that destroys the elements.
+    Obj *fn = new_obj(format("__tcf_%d", unique_counter++), func_type(ty_void), tok);
+    fn->ty->params = copy_type(vp);
+    fn->is_function = fn->is_static = fn->is_definition = true;
+    SavedState s;
+    save_state(&s);
+    cx.temps = NULL;
+    cx.cleanups = NULL;
+    cx.cond = 0;
+    cur_fn = cur_ref_owner = fn;
+    fn->params = new_lvar("", vp, tok);
+    fn->body = new_block(expr_stmt(destroy(var_node(o, tok), ty, tok), tok), tok);
+    restore_state(&s);
+    add_global(fn);
+    args[0] = cast(fn_ref(fn, tok), fp);
+    args[1] = num(0, vp, tok);
+  }
+  args[2] = cast(addr_of(var_node(handle, tok)), vp);
+  Obj *f = o->is_tls ? runtime_fn("__cxa_thread_atexit", ty_int, 3, fp, vp, vp)
+                     : runtime_fn("__cxa_atexit", ty_int, 3, fp, vp, vp);
+  return raw_call(fn_ref(f, tok), ty_int, args, 3, tok);
+}
+
+// A variable of function f with static storage: code that initializes it the
+// first time control gets there, or NULL.
+Node *local_static(Decl *v, Token **rest, Token *tok, bool constant) {
+  Obj *o = v->var;
+  Node *undo;
+  Node *code = static_init(v, rest, tok, constant, &undo);
+  o->is_definition = true;
+  if (!code && !undo)
+    return NULL;
+  Obj *g = new_obj(mangle_guard(v), ty_llong, v->tok);
+  g->is_definition = true;
+  g->is_static = o->is_static;
+  g->is_weak = o->is_weak;
+  g->is_hidden = o->is_hidden;
+  g->is_tls = o->is_tls;
+  add_global(g);
+  Token *t = v->tok;
+  Type *gp = pointer_to(ty_llong);
+  Node *body = new_block(NULL, t);
+  Node **tail = &body->body;
+  if (o->is_tls) {
+    push_stmt(&tail, expr_stmt(assign_node(var_node(g, t), num(1, ty_llong, t)), t));
+    if (code)
+      push_stmt(&tail, expr_stmt(code, t));
+    if (undo)
+      push_stmt(&tail, expr_stmt(undo, t));
+    return new_if(arith(T_EQ, load(var_node(g, t)), num(0, ty_llong, t), t), body, NULL, t);
+  }
+  Node *arg = addr_of(var_node(g, t));
+  if (code)
+    push_stmt(&tail, expr_stmt(code, t));
+  if (undo)
+    push_stmt(&tail, expr_stmt(undo, t));
+  push_stmt(&tail, expr_stmt(raw_call(fn_ref(runtime_fn("__cxa_guard_release", ty_void, 1, gp), t), ty_void, &arg, 1, t), t));
+  Node *arg2 = addr_of(var_node(g, t));
+  Node *acquire = raw_call(fn_ref(runtime_fn("__cxa_guard_acquire", ty_int, 1, gp), t), ty_int, &arg2, 1, t);
+  Node *inner = new_if(acquire, body, NULL, t);
+  Node *first = new_node(ND_ATOMIC_LOAD, t);    // the ABI's flag is the first byte
+  first->lhs = cast(addr_of(var_node(g, t)), pointer_to(ty_uchar));
+  first->ty = ty_uchar;
+  return new_if(arith(T_EQ, first, num(0, ty_uchar, t), t), new_block(inner, t), NULL, t);
+}
+
+static bool starts_initializer(Token *tok) {
+  return is(tok, T_ASSIGN) || is(tok, T_LBRACE) || is(tok, T_LPAREN);
+}
+
+static void variable(Token **rest, Token *tok, Spec *s, Declarator *d) {
+  Scope *sc = d->qual ? d->qual : cx.scope;
+  Type *ty = d->ty;
+  if (ty->kind == TY_VOID && !uses_auto(ty))
+    error_tok(d->tok, "variable '%s' has type void", d->name->s);
+  if (d->name->op)
+    error_tok(d->tok, "'%s' is not a variable's name", d->name->s);
+  if (s->is_constexpr)
+    ty = cv_type(ty, !is_ref(ty), false);
+  bool has_init = starts_initializer(tok);
+  Decl *v = declared_here(sc, d->name);
+  if (v && v->is_tag)
+    v = NULL;
+  if (v && v->target && !d->qual)
+    v = NULL;
+  if (d->qual && (!v || v->kind != D_VAR))
+    error_tok(d->tok, "no variable '%s' in '%s'", d->name->s, sc->name ? sc->name->s : "the global namespace");
+  if (v) {
+    if (v->kind != D_VAR)
+      error_tok(d->tok, "redeclaration of '%s' as a different kind of entity", d->name->s);
+    bool same = same_type(v->ty, ty) || uses_auto(ty) ||
+                (v->ty->kind == TY_ARRAY && ty->kind == TY_ARRAY && same_type(v->ty->base, ty->base) &&
+                 (v->ty->array_len < 0 || ty->array_len < 0));
+    if (!same)
+      error_tok(d->tok, "'%s' is redeclared with the type '%s'", d->name->s, cxx_type_str(ty));
+    if (ty->kind != TY_ARRAY || ty->array_len >= 0)
+      v->ty = ty;
+    if (v->is_defined && !s->is_extern && !(v->is_static_member && v->is_inline && !has_init))
+      error_tok(d->tok, "redefinition of '%s'", d->name->s);
+  } else {
+    v = new_decl(D_VAR, d->name, d->tok, sc);
+    v->ty = ty;
+    v->is_extern_c = linkage_c;
+    v->is_internal = is_internal_scope(sc) || s->is_static ||
+                     (is_const_object(ty) && !s->is_extern && !s->is_inline && !linkage_c);
+    if (linkage_c && !s->is_static)
+      v->is_internal = false;
+    v->is_tls = s->is_tls || s->attr.is_tls;
+    bind_decl(sc, d->name, v);
+  }
+  v->is_inline |= s->is_inline;
+  v->is_constexpr |= s->is_constexpr;
+  if (s->attr.deprecated || d->attr.deprecated)
+    v->deprecated = s->attr.deprecated ? s->attr.deprecated : d->attr.deprecated;
+  Attr attr = s->attr;
+  merge_attributes(&attr, &d->attr);
+
+  Obj *o = var_obj(v);
+  if (attr.asm_name)
+    o->asm_name = attr.asm_name;
+  symbol_attributes(o, &attr);
+  o->align = MAX(o->align, attr.align);
+  o->is_tls |= v->is_tls;
+  v->attr_used |= attr.is_used;
+  if (v->is_inline && !v->is_internal)
+    o->is_weak = true;
+  if (s->is_extern && !has_init) {
+    o->is_extern = !v->is_defined;
+    if (o->ty->size < 0 || o->ty->array_len < 0)
+      o->ty = v->ty;
+    *rest = tok;
+    return;
+  }
+  if (v->is_static_member && v->is_init && !has_init) {   // the value was given in the class
+    o->is_definition = true;
+    v->is_defined = true;
+    *rest = tok;
+    return;
+  }
+  if (!uses_auto(v->ty) && !(v->ty->kind == TY_ARRAY && has_init))
+    require_complete(v->ty, d->tok);
+  v->is_defined = true;
+  Scope *saved = cx.scope;
+  if (d->qual)
+    cx.scope = d->qual;
+  define_static(v, rest, tok, s->is_constexpr || s->is_constinit);
+  cx.scope = saved;
+}
+
+void declare_typedef(Spec *s, Declarator *d) {
+  if (d->qual)
+    error_tok(d->tok, "a typedef name cannot be qualified");
+  Decl *old = declared_here(cx.scope, d->name);
+  if (old && (old->kind != D_TYPE || !same_type(old->ty, d->ty)))
+    error_tok(d->tok, "redeclaration of '%s'", d->name->s);
+  if (old && !old->is_injected)
+    return;
+  Decl *t = new_decl(D_TYPE, d->name, d->tok, cx.scope);
+  t->ty = d->ty;
+  t->access = cur_access;
+  t->deprecated = s->attr.deprecated;
+  // typedef struct { } T: the class gets the name T.
+  Type *ty = d->ty;
+  if (is_class(ty) && !ty->cls->name && !ty->cls->is_anonymous && s->defines_type) {
+    ty->cls->name = d->name;
+  } else if (ty->kind == TY_ENUM && ty->decl && !ty->decl->name && s->defines_type) {
+    ty->decl->name = d->name;
+  }
+  bind_decl(cx.scope, d->name, t);
+}
+
+//
+// Enumerations
+//
+
+static Type *integral_base(int64_t lo, uint64_t hi) {
+  // The first of these that holds every value (what g++ chooses).
+  if (lo >= 0)
+    return hi <= UINT32_MAX ? ty_uint : target.long_size == 8 ? ty_ulong : ty_ullong;
+  return lo >= INT32_MIN && hi <= INT32_MAX ? ty_int : target.long_size == 8 ? ty_long : ty_llong;
+}
+
+static void set_enum_type(Type *ty, Type *base) {
+  ty->enum_base = base;
+  ty->size = base->size;
+  ty->align = base->align;
+  ty->is_unsigned = base->is_unsigned;
+  ty->array_len = 0;
+  complete_copies(ty);
+}
+
+static Type *enum_specifier(Token **rest, Token *tok, Spec *s) {
+  tok = tok->next;
+  bool scoped = is(tok, T_CLASS) || is(tok, T_STRUCT);
+  if (scoped)
+    tok = tok->next;
+  Attr attr;
+  init_attr(&attr);
+  any_attributes(&tok, tok, &attr);
+  Scope *qual = NULL;
+  Token *name = NULL;
+  if (is(tok, T_SCOPE) || (tok->kind == TK_IDENT && is(tok->next, T_SCOPE)))
+    qual = nested_name(&tok, tok);
+  if (tok->kind == TK_IDENT) {
+    name = tok;
+    tok = tok->next;
+  }
+  Type *base = NULL;
+  if (is(tok, T_COLON)) {
+    Spec bs;
+    parse_specifiers(&tok, tok->next, &bs, IN_TYPE_ID);
+    if (!bs.ty || !is_integer(bs.ty) || bs.ty->kind == TY_ENUM)
+      error_tok(tok, "the underlying type of an enumeration must be an integer type");
+    base = uncv(bs.ty);
+  } else if (scoped) {
+    base = ty_int;
+  }
+  bool defines = is(tok, T_LBRACE);
+  bool declares = is(tok, T_SEMI) && base;
+  Scope *sc = qual ? qual : cx.scope;
+  while (!qual && (sc->kind == SC_PARAMS))
+    sc = sc->parent;
+  Type *ty = NULL;
+  if (name) {
+    Decl *d = defines || declares ? NULL : qual ? lookup_in(sc, name_of(name), LK_TYPE) : lookup(name_of(name), LK_TYPE);
+    if (defines || declares) {
+      Decl *e = lookup_here(sc, name_of(name), LK_TYPE);
+      d = e && e->is_tag ? e : NULL;
+    }
+    if (d) {
+      ty = d->ty;
+      if (ty->kind != TY_ENUM)
+        error_tok(name, "'%s' is not an enumeration", name_of(name)->s);
+    } else if (!defines && !declares) {
+      error_tok(name, "use of undeclared enumeration '%s'", name_of(name)->s);
+    }
+  } else if (!defines) {
+    error_tok(tok, "expected an enumeration's name or '{'");
+  }
+  if (!defines && !declares) {
+    *rest = tok;
+    return ty;
+  }
+  s->defines_type = true;
+  Decl *d;
+  if (!ty) {
+    ty = enum_type();
+    d = new_decl(D_TYPE, name ? name_of(name) : NULL, name ? name : tok, sc);
+    d->is_tag = true;
+    d->ty = ty;
+    d->access = cur_access;
+    d->ns = new_scope(SC_ENUM, sc, d->name);
+    d->deprecated = attr.deprecated;
+    ty->decl = d;
+    ty->is_scoped = scoped;
+    if (!d->name)
+      number_unnamed(d, sc);
+    bind_decl(sc, d->name, d);
+    if (base)
+      set_enum_type(ty, base);
+  } else {
+    d = ty->decl;
+    if (ty->is_scoped != scoped || (base && ty->enum_base && !same_type(base, ty->enum_base)))
+      error_tok(name, "'%s' is redeclared differently", name_of(name)->s);
+    if (defines && ty->decl->is_defined)
+      error_tok(name, "redefinition of '%s'", name_of(name)->s);
+  }
+  if (!defines) {
+    *rest = tok;
+    return ty;
+  }
+  ty->decl->is_defined = true;
+
+  // Until the closing brace the enumerators have the type of their values.
+  tok = tok->next;
+  int64_t val = 0, lo = 0;
+  uint64_t hi = 0;
+  bool is_unsigned = false;
+  Decl **list = NULL;
+  int n = 0, cap = 0;
+  Scope *saved = cx.scope;
+  cx.scope = d->ns;
+  while (!is(tok, T_RBRACE)) {
+    if (tok->kind != TK_IDENT)
+      error_tok(tok, "expected an enumerator");
+    Token *nm = tok;
+    Attr a;
+    init_attr(&a);
+    any_attributes(&tok, tok->next, &a);
+    if (is(tok, T_ASSIGN)) {
+      Type *vt;
+      Token *at = tok->next;
+      val = parse_const_int(&tok, at, &vt);
+      is_unsigned = vt->is_unsigned && val < 0;
+      if (base && truncate_int(val, base) != val && !(base->is_unsigned && base->size == 8))
+        error_tok(at, "the enumerator's value does not fit in '%s'", cxx_type_str(base));
+    }
+    if (val < 0 && !is_unsigned)
+      lo = MIN(lo, val);
+    else
+      hi = MAX(hi, (uint64_t)val);
+    Decl *e = new_decl(D_ENUMERATOR, name_of(nm), nm, d->ns);
+    e->val = val;
+    e->ty = base ? ty : is_unsigned ? ty_ulong : val >= INT32_MIN && val <= INT32_MAX ? ty_int : ty_long;
+    e->deprecated = a.deprecated;
+    e->access = cur_access;
+    if (declared_here(d->ns, e->name) || (!scoped && declared_here(sc, e->name) && !declared_here(sc, e->name)->is_tag))
+      error_tok(nm, "redefinition of '%s'", e->name->s);
+    bind_decl(d->ns, e->name, e);
+    if (!scoped) {
+      Decl *u = xcalloc(1, sizeof(Decl));
+      *u = *e;
+      u->scope = sc;
+      u->scope_next = NULL;
+      u->target = e;
+      bind_decl(sc, e->name, u);
+      PUSH(list, n, cap, u);
+    }
+    PUSH(list, n, cap, e);
+    val++;
+    is_unsigned = is_unsigned && val != 0;
+    if (!is(tok, T_COMMA))
+      break;
+    tok = tok->next;
+  }
+  cx.scope = saved;
+  tok = skip_tok(tok, T_RBRACE);
+  any_attributes(&tok, tok, &attr);
+  if (!base)
+    set_enum_type(ty, attr.is_packed ? lo >= 0 && hi <= 255 ? ty_uchar : lo >= -128 && hi <= 127 ? ty_schar
+                                       : lo >= 0 && hi <= 65535 ? ty_ushort : lo >= -32768 && hi <= 32767 ? ty_short
+                                       : integral_base(lo, hi)
+                                     : integral_base(lo, hi));
+  for (int i = 0; i < n; i++)
+    list[i]->ty = ty;
+  free(list);
+  *rest = tok;
+  return ty;
+}
+
+//
+// Classes
+//
+
+static void base_clause(Token **rest, Token *tok, CxxClass *c) {
+  int cap = 0;
+  do {
+    tok = tok->next;
+    Base b = {0};
+    b.access = c->is_class ? AC_PRIVATE : AC_PUBLIC;
+    tok = skip_attributes(tok);
+    for (;; tok = tok->next) {
+      if (is(tok, T_VIRTUAL))
+        b.is_virtual = true;
+      else if (is(tok, T_PUBLIC))
+        b.access = AC_PUBLIC;
+      else if (is(tok, T_PROTECTED))
+        b.access = AC_PROTECTED;
+      else if (is(tok, T_PRIVATE))
+        b.access = AC_PRIVATE;
+      else
+        break;
+    }
+    b.tok = tok;
+    Type *ty = try_type_specifier(&tok, tok);
+    if (!ty || !is_class(ty))
+      error_tok(b.tok, "expected the name of a class");
+    ty = uncv(ty);
+    require_complete(ty, b.tok);
+    if (ty->cls->is_union || ty->cls->is_final)
+      error_tok(b.tok, "'%s' cannot be a base class", cxx_type_str(ty));
+    if (c->is_union)
+      error_tok(b.tok, "a union cannot have base classes");
+    b.cls = ty->cls;
+    b.ty = ty;
+    for (int i = 0; i < c->nbases; i++)
+      if (c->bases[i].cls == b.cls)
+        error_tok(b.tok, "'%s' is a direct base more than once", cxx_type_str(ty));
+    PUSH(c->bases, c->nbases, cap, b);
+  } while (is(tok, T_COMMA));
+  *rest = tok;
+}
+
+static void add_field(CxxClass *c, Spec *s, Declarator *d, Token *width, Token *init) {
+  Type *ty = d->ty;
+  Token *at = d->tok;
+  if (ty->kind == TY_FUNC || ty->kind == TY_VOID)
+    error_tok(at, "member '%s' has the type '%s'", d->name ? d->name->s : "", cxx_type_str(ty));
+  if (uses_auto(ty))
+    error_tok(at, "a member cannot be declared 'auto'");
+  bool flexible = ty->kind == TY_ARRAY && ty->array_len < 0;
+  if (!flexible)
+    require_complete(ty, at);
+  if (is_class(elem_type(ty)) && elem_type(ty)->cls->is_abstract)
+    error_tok(at, "member of the abstract type '%s'", cxx_type_str(ty));
+  if (c->is_union && is_ref(ty))
+    error_tok(at, "a union cannot have a reference member");
+  if (s->is_static || s->is_virtual)
+    error_tok(at, "invalid specifier for a member");
+  Member *m = xcalloc(1, sizeof(Member));
+  m->ty = ty;
+  m->tok = at;
+  m->name = d->name ? d->tok : NULL;
+  m->align = MAX(s->attr.align, d->attr.align);
+  m->is_packed_member = s->attr.is_packed || d->attr.is_packed;
+  Field f = {0};
+  f.member = m;
+  f.init = init;
+  f.is_mutable = s->is_mutable;
+  if (width) {
+    if (!is_integer(ty))
+      error_tok(at, "a bit-field needs an integer type");
+    Token *t;
+    int64_t w = parse_const_int(&t, width, NULL);
+    if (w < 0 || (w == 0 && d->name))
+      error_tok(width, "invalid width of a bit-field");
+    m->is_bitfield = true;
+    m->bit_width = MIN(w, 65535);
+  }
+  if (d->name) {
+    Decl *old = declared_here(c->scope, d->name);
+    if (old && !old->is_tag)
+      error_tok(at, "duplicate member '%s'", d->name->s);
+    Decl *e = new_decl(D_FIELD, d->name, at, c->scope);
+    e->ty = ty;
+    e->member = m;
+    e->access = cur_access;
+    e->is_mutable = s->is_mutable;
+    e->deprecated = s->attr.deprecated;
+    bind_decl(c->scope, d->name, e);
+    f.decl = e;
+  } else if (!width) {
+    error_tok(at, "expected a member's name");
+  }
+  PUSH(c->fields, c->nfields, c->cap_fields, f);
+}
+
+// The names of an anonymous union or struct belong to the class around it.
+static void add_anonymous(CxxClass *c, Type *ty, Token *tok) {
+  Member *m = xcalloc(1, sizeof(Member));
+  m->ty = ty;
+  m->tok = tok;
+  Field f = {.member = m, .anon = ty->cls};
+  PUSH(c->fields, c->nfields, c->cap_fields, f);
+  inject_anonymous(c->scope, ty->cls, m);
+}
+
+void inject_anonymous(Scope *sc, CxxClass *a, Member *m) {
+  a->is_anonymous = true;
+  for (Decl *d = a->scope->decls; d; d = d->scope_next) {
+    if (d->kind != D_FIELD || !d->name)
+      continue;
+    if (declared_here(sc, d->name) && !declared_here(sc, d->name)->is_tag)
+      error_tok(d->tok, "duplicate member '%s'", d->name->s);
+    Decl *e = xcalloc(1, sizeof(Decl));
+    *e = *d;
+    e->next = NULL;
+    e->scope_next = NULL;
+    e->scope = sc;
+    e->access = cur_access;
+    e->member = m;
+    e->inner = d;
+    bind_decl(sc, d->name, e);
+  }
+}
+
+static void static_member(Token **rest, Token *tok, CxxClass *c, Spec *s, Declarator *d) {
+  Type *ty = d->ty;
+  if (s->is_constexpr)
+    ty = cv_type(ty, true, false);
+  Decl *old = declared_here(c->scope, d->name);
+  if (old && !old->is_tag)
+    error_tok(d->tok, "duplicate member '%s'", d->name->s);
+  Decl *v = new_decl(D_VAR, d->name, d->tok, c->scope);
+  v->ty = ty;
+  v->access = cur_access;
+  v->is_static_member = true;
+  v->is_inline = s->is_inline || (s->is_constexpr && opt_cxx_version >= 201703);
+  v->is_constexpr = s->is_constexpr;
+  v->is_internal = c->is_internal || is_internal_scope(c->scope);
+  v->is_tls = s->is_tls;
+  v->deprecated = s->attr.deprecated;
+  bind_decl(c->scope, d->name, v);
+  if (starts_initializer(tok)) {
+    if (!v->is_inline && !is_const_object(ty))
+      error_tok(tok, "a static member that is not inline is initialized outside of the class");
+    if (v->is_inline && !v->is_constexpr) {     // may use members declared later
+      v->init_tok = tok;
+      *rest = skip_initializer_at(tok);
+      return;
+    }
+    Obj *o = var_obj(v);
+    o->is_weak = v->is_inline && !v->is_internal;
+    define_static(v, rest, tok, true);
+    if (!v->is_inline)
+      o->is_definition = o->emit_on_use = false;
+    else
+      v->is_defined = true;
+    return;
+  }
+  if (v->is_inline) {
+    if (s->is_constexpr)
+      error_tok(d->tok, "a constexpr static member needs an initializer");
+    v->init_tok = tok;
+  }
+  *rest = tok;
+}
+
+// Defines an inline static member whose initializer waited for the end of the
+// class, or for its first use.
+void ensure_static_init(Decl *v) {
+  Token *t = v->init_tok;
+  if (!t)
+    return;
+  v->init_tok = NULL;
+  Obj *o = var_obj(v);
+  o->is_weak = !v->is_internal;
+  v->is_defined = true;
+  Cx saved = cx;
+  cx.scope = v->scope;
+  require_complete(v->ty, v->tok);
+  define_static(v, &t, t, false);
+  cx = saved;
+}
+
+static void define_inline_members(CxxClass *c) {
+  for (Decl *v = c->scope->decls; v; v = v->scope_next)
+    if (v->kind == D_VAR && !v->target)
+      ensure_static_init(v);
+}
+
+static void add_friend_class(CxxClass *c, CxxClass *f) {
+  PUSH(c->friends, c->nfriends, c->cap_friends, f);
+}
+
+// using Base::Base: a constructor here for each of the base's.
+static void inherit_ctors(CxxClass *c, CxxClass *b, Token *tok) {
+  bool direct = false;
+  for (int i = 0; i < c->nbases; i++)
+    direct |= c->bases[i].cls == b;
+  if (!direct)
+    error_tok(tok, "'%s' is not a direct base", b->name->s);
+  for (Decl *d = b->ctors; d; d = d->next) {
+    CxxFunc *f = d->fn;
+    if (f->nparams == 0 || is_copy_ctor(f, false) || is_copy_ctor(f, true) || f->is_implicit)
+      continue;
+    CxxFunc *g = new_function(c->name, tok, c->scope, f->ty);
+    g->params = f->params;
+    g->nparams = f->nparams;
+    g->is_ctor = true;
+    g->is_inline = true;
+    g->is_internal = c->is_internal;
+    g->is_explicit = f->is_explicit;
+    g->is_constexpr = f->is_constexpr;
+    g->is_deleted = f->is_deleted;
+    g->is_defined = true;
+    g->is_user_provided = true;
+    g->inherited_from = f;
+    g->seq = decl_seq;
+    add_function(c->scope, g)->access = d->access;
+  }
+}
+
+static Token *using_declaration(Token *tok) {
+  tok = tok->next;
+  if (is(tok, T_NAMESPACE)) {
+    Token *t = tok->next;
+    Scope *sc = NULL;
+    if (is(t, T_SCOPE) || is(t->next, T_SCOPE))
+      sc = nested_name(&t, t);
+    if (t->kind != TK_IDENT)
+      error_tok(t, "expected a namespace's name");
+    Decl *d = sc ? lookup_in(sc, name_of(t), LK_SCOPE) : lookup(name_of(t), LK_SCOPE);
+    if (!d || d->kind != D_NAMESPACE)
+      error_tok(t, "'%s' is not a namespace", name_of(t)->s);
+    add_using(cx.scope, d->ns);
+    return skip_tok(skip_attributes(t->next), T_SEMI);
+  }
+  if (is(tok, T_ENUM)) {
+    Token *t;
+    Type *ty = try_type_specifier(&t, tok->next);
+    if (!ty || ty->kind != TY_ENUM || !ty->decl)
+      error_tok(tok, "expected an enumeration's name");
+    for (Decl *e = ty->decl->ns->decls; e; e = e->scope_next)
+      add_alias(cx.scope, e, e);
+    return skip_tok(t, T_SEMI);
+  }
+  if (tok->kind == TK_IDENT && (is(tok->next, T_ASSIGN) || is_attr_list(tok->next) || is(tok->next, T_ATTRIBUTE))) {
+    Token *name = tok;
+    Spec s = {0};
+    any_attributes(&tok, tok->next, &s.attr);
+    tok = skip_tok(tok, T_ASSIGN);
+    s.is_typedef = true;
+    Declarator d = {0};
+    s.defines_type = (is(tok, T_STRUCT) || is(tok, T_CLASS) || is(tok, T_UNION) || is(tok, T_ENUM)) && is(tok->next, T_LBRACE);
+    d.ty = parse_type_id(&tok, tok);
+    d.name = name_of(name);
+    d.tok = name;
+    declare_typedef(&s, &d);
+    return skip_tok(tok, T_SEMI);
+  }
+  for (;;) {
+    if (is(tok, T_TYPENAME))
+      tok = tok->next;
+    Scope *sc = nested_name(&tok, tok);
+    if (!sc)
+      error_tok(tok, "expected a qualified name");
+    CxxClass *here = cx.scope->kind == SC_CLASS ? cx.scope->cls : NULL;
+    Token *at = tok;
+    Name *name;
+    if (is(tok, T_OPERATOR)) {
+      Type *conv = NULL;
+      name = operator_id(&tok, tok->next, &conv);
+    } else {
+      if (tok->kind != TK_IDENT)
+        error_tok(tok, "expected a name");
+      name = name_of(tok);
+      tok = tok->next;
+    }
+    if (here && sc->kind == SC_CLASS && name == sc->cls->name) {
+      inherit_ctors(here, sc->cls, at);
+    } else {
+      Decl *d = lookup_in(sc, name, LK_ALL);
+      if (!d)
+        error_tok(at, "'%s' is not declared there", name->s);
+      if (here && (sc->kind != SC_CLASS || !derived_from(here, sc->cls)) && d->kind != D_ENUMERATOR)
+        error_tok(at, "a using-declaration in a class must name a member of a base class");
+      if (!here && sc->kind == SC_CLASS && d->kind != D_ENUMERATOR)
+        error_tok(at, "a using-declaration for a member needs a class");
+      check_access(d, sc->cls, at);
+      for (Decl *e = d; e; e = e->next)
+        add_alias(cx.scope, e, d);
+      Decl *tag = lookup_in(sc, name, LK_TYPE);
+      if (tag && tag != d)
+        add_alias(cx.scope, tag, tag);
+    }
+    if (is(tok, T_ELLIPSIS))
+      error_tok(tok, "templates are not supported yet");
+    if (!is(tok, T_COMMA))
+      break;
+    tok = tok->next;
+  }
+  return skip_tok(tok, T_SEMI);
+}
+
+// Declares in sc what e declares elsewhere.
+static void add_alias(Scope *sc, Decl *e, Decl *set) {
+  while (e->target && e->kind != D_ENUMERATOR)
+    e = e->target;
+  Decl *old = declared_here(sc, e->name);
+  if (old && e->kind != D_FUNC) {
+    Decl *o = old;
+    while (o->target)
+      o = o->target;
+    if (o == e || (e->kind == D_TYPE && old->kind == D_TYPE && same_type(e->ty, old->ty)))
+      return;
+    if (!old->is_tag && !e->is_tag)
+      error_tok(e->tok, "'%s' conflicts with a declaration in this scope", e->name->s);
+  }
+  for (Decl *o = old; o; o = o->next)
+    if (o->kind == D_FUNC && e->kind == D_FUNC && o->fn == e->fn)
+      return;
+  Decl *a = xcalloc(1, sizeof(Decl));
+  *a = *e;
+  a->target = e;
+  a->next = NULL;
+  a->scope_next = NULL;
+  a->scope = sc->kind == SC_CLASS ? sc : e->scope;
+  a->seq = ++decl_seq;
+  a->is_hidden = false;
+  a->access = cur_access;
+  bind_decl(sc, e->name, a);
+}
+
+static void add_using(Scope *sc, Scope *ns) {
+  for (int i = 0; i < sc->nusings; i++)
+    if (sc->usings[i] == ns)
+      return;
+  sc->usings = realloc(sc->usings, sizeof(Scope *) * (sc->nusings + 1));
+  sc->usings[sc->nusings++] = ns;
+}
+
+static void virt_specifiers(Token **rest, Token *tok, CxxFunc *fn) {
+  while (tok->kind == TK_IDENT && (equal(tok, "override") || equal(tok, "final"))) {
+    if (equal(tok, "override"))
+      fn->is_override = true;
+    else
+      fn->is_final = true;
+    tok = tok->next;
+  }
+  *rest = tok;
+}
+
+static bool is_pure_spec(Token *tok) {
+  return is(tok, T_ASSIGN) && tok->next->kind == TK_NUM && tok->next->len == 1 && *tok->next->loc == '0' &&
+         (is(tok->next->next, T_SEMI) || is(tok->next->next, T_COMMA));
+}
+
+static Token *template_declaration(Token *tok) {
+  if (!in_system_header(tok))
+    error_tok(tok, "templates are not supported yet");
+  while (!is(tok, T_SEMI)) {
+    if (tok->kind == TK_EOF)
+      error_tok(tok, "unexpected end of file");
+    if (is(tok, T_LBRACE))
+      return skip_balanced(tok);
+    tok = is(tok, T_LPAREN) ? skip_balanced(tok) : tok->next;
+  }
+  return tok->next;
+}
+
+// A declaration in a class. Returns the token after it.
+static Token *member_declaration(Token *tok, CxxClass *c) {
+  if (is(tok, T_SEMI))
+    return tok->next;
+  if (is(tok, T_USING))
+    return using_declaration(tok);
+  if (is(tok, T_STATIC_ASSERT))
+    return static_assertion(tok);
+  if (is(tok, T_TEMPLATE))
+    return template_declaration(tok);
+  Spec s;
+  parse_specifiers(&tok, tok, &s, IN_CLASS);
+  if (is(tok, T_SEMI)) {
+    if (s.is_friend) {
+      if (!s.ty || !is_class(s.ty))
+        error_tok(tok, "expected a class after 'friend'");
+      add_friend_class(c, s.ty->cls);
+    } else if (is_class(s.ty ? s.ty : ty_int) && !s.ty->cls->name && s.defines_type) {
+      if (s.ty->cls->is_union || s.ty->cls->is_defined)
+        add_anonymous(c, s.ty, tok);
+    }
+    return tok->next;
+  }
+  for (bool first = true;; first = false) {
+    Declarator d;
+    if (is(tok, T_COLON) && s.ty) {          // unnamed bit-field
+      memset(&d, 0, sizeof(d));
+      d.ty = s.ty;
+      d.tok = tok;
+    } else {
+      parse_declarator(&tok, tok, &d, s.ty, NAMED);
+    }
+    tok = declarator_end(tok, &d);
+    if (s.is_typedef) {
+      declare_typedef(&s, &d);
+    } else if (d.ty->kind == TY_FUNC) {
+      CxxFunc *fn = declare_function(&s, &d);
+      if (s.is_friend) {
+        PUSH(c->friend_fns, c->nfriend_fns, c->cap_friend_fns, fn);
+      } else {
+        if (d.qual)
+          error_tok(d.tok, "a member's declaration cannot be qualified");
+        virt_specifiers(&tok, tok, fn);
+        tok = declarator_end(tok, &d);
+        if (is_pure_spec(tok)) {
+          fn->is_pure = true;
+          tok = tok->next->next;
+        }
+      }
+      if (is(tok, T_LBRACE) || is(tok, T_COLON) || is(tok, T_TRY) ||
+          (is(tok, T_ASSIGN) && (is(tok->next, T_DEFAULT) || is(tok->next, T_DELETE)))) {
+        if (!first)
+          error_tok(tok, "expected ';'");
+        function_body(&tok, tok, fn, &d);
+        return is(tok, T_SEMI) ? tok->next : tok;
+      }
+    } else if (s.is_static) {
+      static_member(&tok, tok, c, &s, &d);
+    } else {
+      if (s.is_friend)
+        error_tok(d.tok, "a friend must be a class or a function");
+      if (d.is_ctor || !s.ty)
+        error_tok(d.tok, "a declaration needs a type");
+      Token *width = NULL, *init = NULL;
+      if (is(tok, T_COLON)) {
+        width = tok->next;
+        cx.uneval++;
+        Token *t;
+        parse_const_int(&t, width, NULL);
+        cx.uneval--;
+        tok = t;
+      }
+      if (is(tok, T_ASSIGN) || is(tok, T_LBRACE)) {
+        init = tok;
+        tok = skip_initializer_at(tok);
+      }
+      add_field(c, &s, &d, width, init);
+    }
+    if (!is(tok, T_COMMA))
+      break;
+    tok = tok->next;
+  }
+  return skip_tok(tok, T_SEMI);
+}
+
+// From an initializer's '=' or '{' to the ',' or ';' after it.
+static Token *skip_initializer_at(Token *tok) {
+  while (!is(tok, T_COMMA) && !is(tok, T_SEMI)) {
+    if (tok->kind == TK_EOF || is(tok, T_RBRACE))
+      error_tok(tok, "expected ';'");
+    tok = is(tok, T_LPAREN) || is(tok, T_LBRACE) || is(tok, T_LBRACKET) ? skip_balanced(tok) : tok->next;
+  }
+  return tok;
+}
+
+static void class_body(Token **rest, Token *tok, CxxClass *c) {
+  SavedState saved;
+  save_state(&saved);
+  Access saved_access = cur_access;
+  int first_body = nclass_bodies;
+  class_depth++;
+  cx.scope = c->scope;
+  cx.temps = NULL;
+  cur_access = c->is_class ? AC_PRIVATE : AC_PUBLIC;
+  bool saved_linkage = linkage_c;
+  linkage_c = false;
+  tok = skip_tok(tok, T_LBRACE);
+  while (!is(tok, T_RBRACE)) {
+    if ((is(tok, T_PUBLIC) || is(tok, T_PROTECTED) || is(tok, T_PRIVATE)) && is(tok->next, T_COLON)) {
+      cur_access = is(tok, T_PUBLIC) ? AC_PUBLIC : is(tok, T_PROTECTED) ? AC_PROTECTED : AC_PRIVATE;
+      tok = tok->next->next;
+      continue;
+    }
+    if (tok->kind == TK_EOF)
+      error_tok(tok, "expected '}'");
+    if (tok->kind == TK_IDENT && startswith(tok->loc, "__andoc_pragma_")) {
+      tok = pragma(tok);
+      continue;
+    }
+    tok = member_declaration(tok, c);
+  }
+  linkage_c = saved_linkage;
+  c->is_defined = true;
+  c->end_seq = decl_seq;
+  Attr attr;
+  init_attr(&attr);
+  any_attributes(&tok, tok->next, &attr);
+  c->packed |= attr.is_packed;
+  c->align = MAX(c->align, attr.align);
+  cur_access = AC_PUBLIC;
+  layout_class(c);
+  define_inline_members(c);
+  restore_state(&saved);
+  cur_access = saved_access;
+  if (--class_depth == 0 || cx.scope->kind == SC_BLOCK) {
+    // Now the classes are complete, and so is what their functions can see.
+    int n = nclass_bodies - first_body;
+    CxxFunc **list = xcalloc(n + 1, sizeof(CxxFunc *));
+    memcpy(list, class_bodies + first_body, n * sizeof(CxxFunc *));
+    nclass_bodies = first_body;
+    int depth = class_depth;
+    class_depth = 0;
+    for (int i = 0; i < n; i++) {
+      list[i]->seq = decl_seq;
+      function_ready(list[i]);
+    }
+    class_depth = depth;
+    free(list);
+  }
+  *rest = tok;
+}
+
+static Type *class_specifier(Token **rest, Token *tok, Spec *s) {
+  Token *key = tok;
+  TypeKind kind = is(tok, T_UNION) ? TY_UNION : TY_STRUCT;
+  Attr attr;
+  init_attr(&attr);
+  any_attributes(&tok, tok->next, &attr);
+  Scope *qual = NULL;
+  Token *name = NULL;
+  if (is(tok, T_SCOPE) || (tok->kind == TK_IDENT && is(tok->next, T_SCOPE)))
+    qual = nested_name(&tok, tok);
+  if (tok->kind == TK_IDENT) {
+    name = tok;
+    tok = tok->next;
+    if (is(tok, T_LT))
+      error_tok(tok, "templates are not supported yet");
+  }
+  bool is_final = tok->kind == TK_IDENT && equal(tok, "final") && (is(tok->next, T_LBRACE) || is(tok->next, T_COLON));
+  if (is_final)
+    tok = tok->next;
+  bool defines = is(tok, T_LBRACE) || is(tok, T_COLON);
+  if (is(tok, T_COLON) && name && tok->next->kind == TK_NUM)
+    defines = false;
+  bool declares = is(tok, T_SEMI) && !s->is_friend;
+  Scope *sc = qual ? qual : cx.scope;
+  if (!qual) {
+    while (sc->kind == SC_PARAMS || sc->kind == SC_ENUM)
+      sc = sc->parent;
+    if (!defines && !declares)
+      while (sc->kind == SC_CLASS)
+        sc = sc->parent;
+  }
+  Type *ty = NULL;
+  if (name) {
+    Decl *d;
+    if (defines || declares) {
+      d = lookup_here(sc, name_of(name), LK_TYPE);
+      if (d && d->kind == D_TYPE && !d->is_tag && !d->is_injected)
+        error_tok(name, "redeclaration of '%s' as a different kind of entity", name_of(name)->s);
+      if (d && d->is_injected)
+        d = NULL;
+    } else {
+      d = qual ? lookup_in(sc, name_of(name), LK_TYPE) : lookup(name_of(name), LK_TYPE);
+    }
+    if (d) {
+      ty = uncv(d->ty);
+      if (ty->kind != kind)
+        error_tok(name, "'%s' was declared as another kind of type", name_of(name)->s);
+    } else if (qual) {
+      error_tok(name, "no class '%s' there", name_of(name)->s);
+    }
+  } else if (!defines) {
+    error_tok(tok, "expected a class's name or '{'");
+  }
+  CxxClass *c = ty ? ty->cls : NULL;
+  if (!c) {
+    c = new_class(name ? name_of(name) : NULL, name ? name : key, sc, kind);
+    c->decl->access = cur_access;
+    c->is_internal = is_internal_scope(sc);
+    if (s->is_friend)
+      c->decl->is_hidden = false;
+    ty = c->ty;
+  }
+  if (attr.deprecated)
+    c->decl->deprecated = attr.deprecated;
+  if (attr.nodiscard)
+    ty->nodiscard = attr.nodiscard;
+  c->packed |= attr.is_packed;
+  c->align = MAX(c->align, attr.align);
+  if (attr.visibility)
+    c->visibility = attr.visibility;
+  *rest = tok;
+  if (!defines)
+    return ty;
+  if (c->is_defined || c->is_parsing)
+    error_tok(name ? name : key, "redefinition of '%s'", cxx_type_str(ty));
+  s->defines_type = true;
+  c->is_parsing = true;
+  c->is_class = is(key, T_CLASS);
+  c->is_final = is_final;
+  c->tok = name ? name : key;
+  c->pack = pack_cur;
+  if (is(tok, T_COLON))
+    base_clause(&tok, tok, c);
+  class_body(rest, tok, c);
+  c->is_parsing = false;
+  return ty;
+}
+
+//
+// Namespace scope
+//
+
+static Token *static_assertion(Token *tok) {
+  Token *start = tok;
+  tok = skip_tok(tok->next, T_LPAREN);
+  Node *e = contextual_bool(parse_conditional(&tok, tok));
+  int64_t v = const_int(e, "the condition of static_assert");
+  char *msg = NULL;
+  if (is(tok, T_COMMA)) {
+    tok = tok->next;
+    if (tok->kind != TK_STR)
+      error_tok(tok, "expected a string literal");
+    msg = concat_strings(&tok, tok)->str;
+  }
+  if (!v)
+    error_tok(start, "static assertion failed%s%s", msg ? ": " : "", msg ? msg : "");
+  return skip_tok(skip_tok(tok, T_RPAREN), T_SEMI);
+}
+
+static Token *pragma(Token *tok) {
+  if (equal(tok, "__andoc_pragma_pack"))
+    return pragma_pack(tok);
+  if (equal(tok, "__andoc_pragma_visibility"))
+    return pragma_visibility(tok);
+  if (equal(tok, "__andoc_pragma_weak"))
+    return pragma_weak(tok);
+  if (equal(tok, "__andoc_pragma_fenv"))
+    return pragma_fenv(tok);
+  return NULL;
+}
+
+static Token *declaration_list(Token *tok, int end) {
+  while (!is(tok, end)) {
+    if (tok->kind == TK_EOF)
+      error_tok(tok, "expected '%s'", token_spelling(end));
+    tok = top_declaration(tok);
+  }
+  return tok->next;
+}
+
+static Token *namespace_definition(Token *tok) {
+  bool is_inline = is(tok, T_INLINE);
+  if (is_inline)
+    tok = tok->next;
+  tok = skip_attributes(tok->next);
+  Scope *saved = cx.scope;
+  if (tok->kind == TK_IDENT && is(skip_attributes(tok->next), T_ASSIGN)) {     // alias
+    Token *name = tok;
+    Token *t = skip_attributes(tok->next)->next;
+    Scope *sc = NULL;
+    if (is(t, T_SCOPE) || is(t->next, T_SCOPE))
+      sc = nested_name(&t, t);
+    Decl *d = t->kind == TK_IDENT ? sc ? lookup_in(sc, name_of(t), LK_SCOPE) : lookup(name_of(t), LK_SCOPE) : NULL;
+    if (!d || d->kind != D_NAMESPACE)
+      error_tok(t, "expected a namespace's name");
+    Decl *old = declared_here(cx.scope, name_of(name));
+    if (old && (old->kind != D_NAMESPACE || old->ns != d->ns))
+      error_tok(name, "redeclaration of '%s'", name_of(name)->s);
+    if (!old) {
+      Decl *a = new_decl(D_NAMESPACE, name_of(name), name, cx.scope);
+      a->ns = d->ns;
+      bind_decl(cx.scope, a->name, a);
+    }
+    return skip_tok(t->next, T_SEMI);
+  }
+  for (;;) {
+    Scope *outer = cx.scope;
+    if (is(tok, T_INLINE)) {
+      is_inline = true;
+      tok = tok->next;
+    }
+    if (tok->kind != TK_IDENT) {
+      if (!outer->anon) {
+        outer->anon = new_scope(SC_NAMESPACE, outer, NULL);
+        add_using(outer, outer->anon);
+      }
+      cx.scope = outer->anon;
+      break;
+    }
+    Decl *d = declared_here(outer, name_of(tok));
+    if (d && d->kind != D_NAMESPACE)
+      error_tok(tok, "'%s' is not a namespace", name_of(tok)->s);
+    if (!d) {
+      d = new_decl(D_NAMESPACE, name_of(tok), tok, outer);
+      d->ns = new_scope(SC_NAMESPACE, outer, d->name);
+      d->ns->is_inline = is_inline;
+      bind_decl(outer, d->name, d);
+      if (is_inline)
+        add_using(outer, d->ns);
+      if (outer == global_ns && !strcmp(d->name->s, "std"))
+        std_ns = d->ns;
+    }
+    is_inline = false;
+    cx.scope = d->ns;
+    tok = skip_attributes(tok->next);
+    if (!is(tok, T_SCOPE))
+      break;
+    tok = tok->next;
+  }
+  int vis = vis_cur;
+  tok = declaration_list(skip_tok(tok, T_LBRACE), T_RBRACE);
+  vis_cur = vis;
+  cx.scope = saved;
+  return tok;
+}
+
+// Declarations that namespaces and blocks have in common.
+Token *common_declaration(Token *tok) {
+  switch (tok->kind == TK_KEYWORD ? tok->val : 0) {
+  case T_USING:
+    return using_declaration(tok);
+  case T_STATIC_ASSERT:
+    return static_assertion(tok);
+  case T_NAMESPACE:
+    if (cx.scope->kind != SC_NAMESPACE && !is(tok->next->next, T_ASSIGN))
+      error_tok(tok, "a namespace cannot be defined in a function");
+    return namespace_definition(tok);
+  case T_TEMPLATE:
+    return template_declaration(tok);
+  }
+  if (tok->kind == TK_IDENT && startswith(tok->loc, "__andoc_pragma_"))
+    return pragma(tok);
+  return NULL;
+}
+
+static Token *top_declaration(Token *tok) {
+  if (is(tok, T_SEMI))
+    return tok->next;
+  while (is(tok, T_EXTENSION))
+    tok = tok->next;
+  Token *t = common_declaration(tok);
+  if (t)
+    return t;
+  if (is(tok, T_INLINE) && is(tok->next, T_NAMESPACE))
+    return namespace_definition(tok);
+  if (is(tok, T_ASM))
+    return top_level_asm(tok);
+  if (is(tok, T_EXTERN) && is(tok->next, T_TEMPLATE))
+    return template_declaration(tok->next);
+  if (is(tok, T_EXTERN) && tok->next->kind == TK_STR) {
+    bool saved = linkage_c;
+    if (!strcmp(tok->next->str, "C"))
+      linkage_c = true;
+    else if (!strcmp(tok->next->str, "C++"))
+      linkage_c = false;
+    else
+      error_tok(tok->next, "unknown linkage");
+    tok = tok->next->next;
+    if (is(tok, T_LBRACE)) {
+      tok = declaration_list(tok->next, T_RBRACE);
+    } else {
+      single_linkage = true;
+      tok = top_declaration(tok);
+      single_linkage = false;
+    }
+    linkage_c = saved;
+    return tok;
+  }
+
+  Spec s;
+  bool only_declares = single_linkage;
+  single_linkage = false;
+  parse_specifiers(&tok, tok, &s, IN_NAMESPACE);
+  if (is(tok, T_SEMI)) {
+    if (!s.ty && s.start != tok && !is_attr_list(s.start) && !is(s.start, T_ATTRIBUTE))
+      error_tok(s.start, "a declaration that declares nothing");
+    if (s.ty && is_class(s.ty) && !s.ty->cls->name && s.ty->cls->is_union && s.is_static && s.defines_type)
+      error_tok(s.start, "anonymous unions at namespace scope are not supported yet");
+    return tok->next;
+  }
+  if (only_declares && !s.is_static)
+    s.is_extern = true;
+  if (s.is_friend || s.is_virtual || s.is_mutable || s.is_explicit || s.is_register)
+    error_tok(s.start, "invalid specifier at namespace scope");
+  for (bool first = true;; first = false) {
+    Declarator d;
+    parse_declarator(&tok, tok, &d, s.ty, NAMED | MAY_INIT);
+    tok = declarator_end(tok, &d);
+    if (!d.typed && d.ty->kind != TY_FUNC)
+      error_tok(d.tok, "'%s' does not name a type", d.name->s);
+    if (s.is_typedef) {
+      if (starts_initializer(tok))
+        error_tok(tok, "a typedef cannot be initialized");
+      declare_typedef(&s, &d);
+    } else if (d.ty->kind == TY_FUNC) {
+      CxxFunc *fn = declare_function(&s, &d);
+      if (is(tok, T_LBRACE) || is(tok, T_COLON) || is(tok, T_TRY) || is(tok, T_ASSIGN)) {
+        if (!first)
+          error_tok(tok, "expected ';'");
+        if (d.qual && d.qual->kind == SC_CLASS && !fn->cls->is_defined)
+          error_tok(d.tok, "the class is not complete");
+        function_body(&tok, tok, fn, &d);
+        return tok;
+      }
+      if (d.qual && !fn->is_defined && !fn->is_extern_c && d.qual->kind == SC_CLASS)
+        error_tok(d.tok, "a declaration of '%s' outside of its class must define it", d.name->s);
+    } else {
+      if (only_declares && starts_initializer(tok))
+        s.is_extern = false;
+      variable(&tok, tok, &s, &d);
+    }
+    if (!is(tok, T_COMMA))
+      break;
+    tok = tok->next;
+  }
+  return skip_tok(tok, T_SEMI);
+}
+
+static void declare_builtins(void) {
+  static struct { char *name; Type **ty; } types[] = {{"__int128_t", &ty_int128}, {"__uint128_t", &ty_uint128}};
+  for (size_t i = 0; i < sizeof(types) / sizeof(*types); i++) {
+    Decl *d = new_decl(D_TYPE, intern_name(types[i].name, strlen(types[i].name)), NULL, global_ns);
+    d->ty = *types[i].ty;
+    bind_decl(global_ns, d->name, d);
+  }
+  Decl *std = new_decl(D_NAMESPACE, intern_name("std", 3), NULL, global_ns);
+  std_ns = std->ns = new_scope(SC_NAMESPACE, global_ns, std->name);
+  bind_decl(global_ns, std->name, std);
+  Type *vp = pointer_to(ty_void);
+  align_val_decl = new_decl(D_TYPE, intern_name("align_val_t", 11), NULL, std_ns);
+  align_val_decl->is_tag = true;
+  align_val_decl->ty = enum_type();
+  align_val_decl->ty->decl = align_val_decl;
+  align_val_decl->ty->is_scoped = true;
+  align_val_decl->ns = new_scope(SC_ENUM, std_ns, align_val_decl->name);
+  set_enum_type(align_val_decl->ty, ty_uintptr);
+  bind_decl(std_ns, align_val_decl->name, align_val_decl);
+  for (int k = 0; k < 2; k++) {
+    declare_builtin_function(operator_name(k ? T_NEW_ARRAY : T_NEW), vp, &ty_uintptr, 1);
+    CxxFunc *d = declare_builtin_function(operator_name(k ? T_DELETE_ARRAY : T_DELETE), ty_void, &vp, 1);
+    d->ty->is_noexcept = true;
+    if (opt_cxx_version >= 201402) {
+      Type *ps[] = {vp, ty_uintptr};
+      declare_builtin_function(d->name, ty_void, ps, 2)->ty->is_noexcept = true;
+    }
+    if (opt_cxx_version >= 201703) {
+      Type *a = align_val_decl->ty;
+      Type *n2[] = {ty_uintptr, a}, *d2[] = {vp, a}, *d3[] = {vp, ty_uintptr, a};
+      declare_builtin_function(operator_name(k ? T_NEW_ARRAY : T_NEW), vp, n2, 2);
+      declare_builtin_function(d->name, ty_void, d2, 2)->ty->is_noexcept = true;
+      declare_builtin_function(d->name, ty_void, d3, 3)->ty->is_noexcept = true;
+    }
+  }
+  for (Decl *d = global_ns->decls; d; d = d->scope_next)
+    d->is_builtin = true;
+}
+
+Obj *cxx_parse(Token *tok) {
+  cxx_convert_tokens(tok);
+  parse_begin();
+  ty_auto = copy_type(ty_void);
+  ty_decltype_auto = copy_type(ty_void);
+  ty_auto->origin = ty_decltype_auto->origin = NULL;
+  global_ns = new_scope(SC_NAMESPACE, NULL, NULL);
+  cx.scope = global_ns;
+  cx.seq_limit = INT32_MAX;
+  declare_builtins();
+  while (tok->kind != TK_EOF)
+    tok = top_declaration(tok);
+
+  // Bodies that are used, what these use in turn, and vtables, which use the
+  // virtual functions. Then the inline functions that nothing uses.
+  for (int checked = 0, i = 0; i < nwork || emit_pending_vtables() || checked < ninline;) {
+    if (i < nwork)
+      ensure_body(work[i++]);
+    else if (checked < ninline)
+      ensure_body(inline_fns[checked++]);
+  }
+  return parse_end();
+}

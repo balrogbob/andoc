@@ -38,6 +38,7 @@
 #include <assert.h>
 #include <ctype.h>
 #include <errno.h>
+#include <setjmp.h>
 #include <stdarg.h>
 #include <stdbool.h>
 #include <stddef.h>
@@ -165,6 +166,7 @@ noreturn void error_at(char *loc, char *fmt, ...) __attribute__((format(ANDOC_PR
 noreturn void error_tok(Token *tok, char *fmt, ...) __attribute__((format(ANDOC_PRINTF, 2, 3)));
 void warn_tok(Token *tok, char *fmt, ...) __attribute__((format(ANDOC_PRINTF, 2, 3)));
 extern bool opt_quiet_warnings;   // -w
+extern jmp_buf *error_trap;       // when set, error_tok jumps there and prints nothing (C++: cxx_try)
 
 // Diagnostics with a -W name. The level is what happens without options:
 // DG_OFF nothing, DG_WARN a warning, DG_ERROR an error. -W<opt>, -Wno-<opt>,
@@ -258,7 +260,8 @@ struct Token {
   int len;
   Type *ty;         // TK_NUM / TK_STR type
   uint64_t *wide;   // TK_NUM of a _BitInt type wider than 64 bits: its limbs (ty->size bytes)
-  char *str;        // TK_STR contents, already decoded, with terminating NUL(s)
+  char *str;        // TK_STR contents, already decoded, with terminating NUL(s);
+                    // C++: the Name of an identifier, the ud-suffix of a TK_NUM
 
   File *file;
   char *filename;   // display name (honours #line)
@@ -274,6 +277,7 @@ struct Token {
 // C90); 201112 without -std=. Rules that conflict with older code apply only
 // when it is at least 202311.
 extern int opt_c_version;
+extern int opt_cxx_version;   // C++: 201103, 201402, 201703 or 202002; 0 in C
 
 bool equal(Token *tok, char *op);           // tok's text == op
 Token *skip(Token *tok, char *op);          // error unless equal(tok, op)
@@ -365,6 +369,12 @@ struct Obj {
   char *nodiscard;     // [[nodiscard]] / [[deprecated]] message ("" without one), or NULL
   char *deprecated;
   struct ConstexprVal *constval; // value of a constexpr object (parse.c), or NULL
+  Node *cval;          // C++: value of a constant variable of scalar type, or NULL
+  bool is_constant;    // C++: init_data and rel are its value for good
+  bool emit_on_use;    // C++: a definition once something refers to it
+  bool is_no_destroy;  // C++: [[clang::no_destroy]]
+  bool is_by_ptr;      // C++: parameter that is the address of its object
+  struct CxxFunc *fn;  // C++: the function this is a symbol of
 
   // Global variable
   bool is_tentative;
@@ -467,6 +477,10 @@ typedef enum {
   ND_EH_SEL,    // int: the selector value of the type_info object var (NULL: catch (...))
   ND_EH_RESUME, // goes on with the exception outside the ND_TRY whose handler this is in
   ND_COMPLEX,   // the complex value with the parts lhs and rhs; complex.c replaces it
+  // C++ expressions that exist only inside the front end (cxx.h)
+  ND_CXX_SET,   // names a set of overloaded functions, or a member function of lhs
+  ND_CXX_PRV,   // class prvalue without an object yet
+  ND_CXX_LIST,  // braced initializer list
 } NodeKind;
 
 typedef enum {
@@ -592,6 +606,9 @@ struct Node {
 
   bool is_literal;     // ND_COMMA(initialization, object) of a compound literal: an lvalue
 
+  uint8_t cat;         // C++: value category if it is not the one of the kind (cxx.h)
+  struct CxxInfo *cxx; // C++ nodes that no other module sees
+
   // Numeric literal
   int64_t val;
   long double fval;
@@ -607,6 +624,7 @@ typedef struct TopAsm {   // a top-level asm declaration
 extern TopAsm *top_asms;
 
 Obj *parse(Token *tok);   // returns the list of globals and functions
+Obj *cxx_parse(Token *tok);   // the same for C++
 // Look up a global by C name after parse() (used by codegen for refs).
 Obj *find_global(char *name);
 extern bool opt_fcommon;          // -fcommon
@@ -705,6 +723,17 @@ struct Type {
   bool is_variadic;
   bool is_oldstyle;  // K&R "int f()" declaration: unknown parameters
   Type *next;
+
+  // C++ (cxx.h). A reference is a TY_PTR; a member function's type has its cv
+  // in is_const and is_volatile.
+  uint8_t ref;       // 1: lvalue reference, 2: rvalue reference; TY_FUNC: ref-qualifier
+  uint8_t chr;       // wchar_t (1), char8_t (2), char16_t (3), char32_t (4)
+  bool is_scoped;    // enum class
+  bool is_noexcept;  // TY_FUNC
+  bool is_sret;      // TY_FUNC, lowered: the first parameter is the address of the result
+  struct CxxClass *cls;  // TY_STRUCT, TY_UNION
+  struct Decl *decl;     // TY_ENUM: its name
+  Type *mclass;      // pointer to member of this class; `base` is the member's type
 };
 
 struct Enumerator {
@@ -726,6 +755,7 @@ struct Member {
 
   // Bitfield
   bool is_bitfield;
+  bool is_packed_member;   // C++: declared packed
   char *deprecated;  // [[deprecated]] message, or NULL
   int bit_offset;  // bit offset inside the storage unit starting at `offset`
   int bf_unit;     // bytes one access reads or writes; 0: byte by byte
@@ -755,6 +785,10 @@ extern Type *ty_float;
 extern Type *ty_double;
 extern Type *ty_ldouble;
 extern Type *ty_nullptr;   // nullptr_t (C23)
+extern Type *ty_wchar;     // the distinct types of C++
+extern Type *ty_char8;
+extern Type *ty_char16;
+extern Type *ty_char32;
 
 // Type.array_len of a struct, union or enum that has no definition yet.
 #define INCOMPLETE_TAG (-2)
