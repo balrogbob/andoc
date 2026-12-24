@@ -2,9 +2,10 @@
 #ifndef _AC_TUPLE
 #define _AC_TUPLE
 
-#include <__ac/alloc.h>
+#include <__ac/pair.h>
 #include <__ac/ebo.h>
 #include <__ac/refwrap.h>
+#include <__ac/uses_alloc.h>
 
 __AC_BEGIN
 
