@@ -115,6 +115,12 @@ void alloc_commons(void);
 void define_dso_handle(void);
 void link_sort_init_isecs(ISec **a, int n);
 
+// link_eh.c
+ISec *eh_frame_merge(ISec **in, int n);
+uint64_t eh_frame_hdr_size(void);
+void eh_frame_hdr_write(uint8_t *hdr, uint64_t hdr_addr, const uint8_t *eh, uint64_t eh_addr,
+                        uint64_t size);
+
 // pe_write.c
 bool pe_add_def(char *path, char *text, bool as_library);
 void pe_prepare_entry(LinkOptions *o);

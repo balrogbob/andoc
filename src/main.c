@@ -758,6 +758,11 @@ static int link_cc(StringArray *resolved) {
     strarray_push(&inputs, lo.inputs.data[i]);
 
   if (std_libs) {
+    // The C++ runtime, which C code may use too (_Unwind_Backtrace). It has
+    // no names of the C library.
+    char *cxx = path_join(rt_dir, "libandocxx.a");
+    if (file_exists(cxx))
+      strarray_push(&inputs, cxx);
     char *rt = path_join(rt_dir, "libandoc_rt.a");
     if (file_exists(rt))
       strarray_push(&inputs, rt);
