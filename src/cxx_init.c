@@ -409,7 +409,7 @@ static Node *null_member_ptrs(Node *dst, Token *tok) {
   CxxClass *c = ty->cls;
   for (int i = 0; i < c->nbases; i++)
     if (has_member_ptr(c->bases[i].ty))
-      add(&l, null_member_ptrs(upcast(copy_glvalue(dst), c->bases[i].cls, tok, true), tok));
+      add(&l, null_member_ptrs(direct_base(copy_glvalue(dst), &c->bases[i], tok), tok));
   for (int i = 0; i < c->nfields && !(c->is_union && i); i++)
     if (has_member_ptr(c->fields[i].member->ty))
       add(&l, zero_object(member_object(dst, c->fields[i].member, tok), tok));
@@ -798,7 +798,7 @@ static Node *init_aggregate(Node *dst, Type *ty, Cursor *cur, Token *tok) {
   }
   CxxClass *c = ty->cls;
   for (int i = 0; i < c->nbases; i++) {
-    Node *b = upcast(copy_glvalue(dst), c->bases[i].cls, tok, true);
+    Node *b = direct_base(copy_glvalue(dst), &c->bases[i], tok);
     if (cur->i < cur->n)
       add(&l, init_next(b, c->bases[i].ty, cur, tok));
     else

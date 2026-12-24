@@ -1389,6 +1389,7 @@ CxxFunc *declare_function(Spec *s, Declarator *d) {
     if (d->qual && !(s->is_friend && !c))
       error_tok(d->tok, "no member function or function '%s' matches this declaration", d->name->s);
     fn = new_function(d->name, d->tok, sc, d->ty);
+    fn->is_user_provided = true;
     fn->params = d->params;
     fn->nparams = d->nparams;
     fn->is_ctor = d->is_ctor;
@@ -1506,6 +1507,7 @@ static void function_body(Token **rest, Token *tok, CxxFunc *fn, Declarator *d) 
   }
   if (is(tok, T_ASSIGN) && is(tok->next, T_DELETE)) {
     fn->is_deleted = true;
+    fn->is_user_provided = false;
     *rest = skip_tok(tok->next->next, T_SEMI);
     return;
   }
@@ -1514,10 +1516,10 @@ static void function_body(Token **rest, Token *tok, CxxFunc *fn, Declarator *d) 
       error_tok(tok, "'%s' cannot be defaulted", func_str(fn));
     fn->is_defaulted = true;
     fn->is_defined = true;
-    if (cx.scope->kind == SC_CLASS)
+    if (cx.scope->kind == SC_CLASS) {
       fn->is_inline = true;
-    else
-      fn->is_user_provided = true;
+      fn->is_user_provided = false;
+    }
     fn->seq = decl_seq;
     *rest = skip_tok(tok->next->next, T_SEMI);
     return;
@@ -1525,7 +1527,6 @@ static void function_body(Token **rest, Token *tok, CxxFunc *fn, Declarator *d) 
   fn->tok = d->tok;
   fn->body = tok;
   fn->body_scope = fn->scope;
-  fn->is_user_provided = true;
   if (cx.scope->kind == SC_CLASS) {
     fn->is_inline = true;
     if (!fn->cls)

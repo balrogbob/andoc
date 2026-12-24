@@ -273,6 +273,7 @@ struct CxxClass {
   int nbases;
   VBase *vbases;           // all virtual bases, direct and indirect
   int nvbases;
+  int *vorder;             // their order of construction
   Field *fields;
   int nfields, cap_fields;
   CxxFunc **funcs;         // all member functions, in order
@@ -692,6 +693,7 @@ void ctor_prologue(CxxFunc *fn, Token **rest, Token *tok, bool complete);
 void dtor_prologue(CxxFunc *fn, bool complete);
 void dtor_epilogue(CxxFunc *fn, bool complete);
 void defaulted_body(CxxFunc *fn, bool complete);
+Node *direct_base(Node *obj, Base *b, Token *tok);
 Node *subobject(Node *obj, int64_t off, Type *ty, Token *tok);
 bool is_polymorphic(CxxClass *c);
 int64_t type_trait(char *name, Type **ty, int n, Token *tok, bool *known);

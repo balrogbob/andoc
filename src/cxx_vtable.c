@@ -753,6 +753,7 @@ typedef struct {
   CxxClass *top;
   VttEntry *e;
   int n, cap;
+  int own;                      // the entries from here on (and the first) are for the class itself
   bool tables;                  // make the construction vtables
   CxxClass **seen;
   int nseen, cap_seen;
@@ -805,6 +806,7 @@ static void vtt_layout(Vtt *t, CxxClass *c, int64_t off) {
     if (!c->bases[i].is_virtual)
       vtt_layout(t, c->bases[i].cls, off + c->bases[i].offset);
   Seen seen = {0};
+  t->own = t->n;
   vtt_secondary(t, v, c, off, false, &seen);
   free(seen.v);
 }
@@ -904,11 +906,9 @@ static void set_vptr(VptrSetter *s, CxxClass *b, int64_t off, CxxClass *vbase, i
   Type *vp = pointer_to(ty_void);
   if (from_vtt) {
     int at = 0;
-    for (int i = 0; i < s->vtt.n; i++)
-      if (!(i && s->vtt.e[i].is_sub) && s->vtt.e[i].cls == b && s->vtt.e[i].off == off) {
-        at = i;
-        break;
-      }
+    if (b != c)
+      for (at = s->vtt.own; s->vtt.e[at].cls != b || s->vtt.e[at].off != off;)
+        at++;
     Node *p = set_cat(var_node(cx.vtt, tok), CAT_PRVALUE);
     if (at)
       p = plus(p, num((int64_t)at * ty_uintptr->size, ty_intptr, tok), tok);

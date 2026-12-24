@@ -612,6 +612,24 @@ static void collect_vbases(CxxClass *c, CxxClass *from) {
   }
 }
 
+// The order in which they are constructed: each after its own bases.
+static void order_vbases(CxxClass *c, CxxClass *from, int *n) {
+  for (int i = 0; i < from->nbases; i++) {
+    CxxClass *b = from->bases[i].cls;
+    if (b->nvbases)
+      order_vbases(c, b, n);
+    if (!from->bases[i].is_virtual)
+      continue;
+    int k = 0, j = 0;
+    while (c->vbases[k].cls != b)
+      k++;
+    while (j < *n && c->vorder[j] != k)
+      j++;
+    if (j == *n)
+      c->vorder[(*n)++] = k;
+  }
+}
+
 static bool nearly_empty(CxxClass *c) {
   return c->is_dynamic && c->nvsize == ty_uintptr->size && c->is_nearly_empty;
 }
@@ -785,6 +803,9 @@ void layout_class(CxxClass *c) {
   l.tail = &c->ty->members;
 
   collect_vbases(c, c);
+  int nordered = 0;
+  c->vorder = xcalloc(c->nvbases + 1, sizeof(int));
+  order_vbases(c, c, &nordered);
   find_virtuals(c);
 
   // Properties that depend only on the parts.
@@ -1142,15 +1163,16 @@ void ctor_prologue(CxxFunc *fn, Token **rest, Token *tok, bool complete) {
   }
   if (complete)
     for (int i = 0; i < c->nvbases; i++) {
-      CxxClass *b = c->vbases[i].cls;
-      Node *dst = subobject(self(at), c->vbases[i].offset, b->ty, at);
+      VBase *v = &c->vbases[c->vorder[i]];
+      CxxClass *b = v->cls;
+      Node *dst = subobject(self(at), v->offset, b->ty, at);
       emit_expr(init_base(b, dst, list, at), at);
     }
   for (int i = 0; i < c->nbases; i++) {
     Base *b = &c->bases[i];
     if (b->is_virtual)
       continue;
-    Node *dst = upcast(self(at), b->cls, at, true);
+    Node *dst = direct_base(self(at), b, at);
     if (inherited && fn->inherited_from->cls == b->cls) {
       CxxFunc *f = fn->inherited_from;
       use_function(f);
@@ -1190,9 +1212,11 @@ void dtor_epilogue(CxxFunc *fn, bool complete) {
   }
   for (int i = c->nbases - 1; i >= 0; i--)
     if (!c->bases[i].is_virtual)
-      destroy_base(upcast(self(tok), c->bases[i].cls, tok, true), c->bases[i].cls, tok);
-  for (int i = c->nvbases - 1; i >= 0 && complete; i--)
-    destroy_base(subobject(self(tok), c->vbases[i].offset, c->vbases[i].cls->ty, tok), c->vbases[i].cls, tok);
+      destroy_base(direct_base(self(tok), &c->bases[i], tok), c->bases[i].cls, tok);
+  for (int i = c->nvbases - 1; i >= 0 && complete; i--) {
+    VBase *v = &c->vbases[c->vorder[i]];
+    destroy_base(subobject(self(tok), v->offset, v->cls->ty, tok), v->cls, tok);
+  }
 }
 
 static void destroy_base(Node *obj, CxxClass *b, Token *tok) {
@@ -1210,6 +1234,13 @@ static void destroy_base(Node *obj, CxxClass *b, Token *tok) {
 }
 
 // The part of type ty at a fixed offset.
+// The object of a direct base, whose name may be ambiguous.
+Node *direct_base(Node *obj, Base *b, Token *tok) {
+  if (b->is_virtual)
+    return vbase_glvalue(obj, b->cls, tok);
+  return subobject(obj, b->offset, b->ty, tok);
+}
+
 Node *subobject(Node *obj, int64_t off, Type *ty, Token *tok) {
   Node *p = retype(addr_of(obj), pointer_to(ty));
   if (off) {
@@ -1306,16 +1337,17 @@ void defaulted_body(CxxFunc *fn, bool complete) {
   } else {
     if (!assign && complete)
       for (int i = 0; i < c->nvbases; i++) {
-        CxxClass *b = c->vbases[i].cls;
-        Node *src = set_cat(upcast(decl_expr(from, tok), b, tok, true), move ? CAT_XVALUE : CAT_LVALUE);
-        emit_expr(construct_base(b, subobject(self(tok), c->vbases[i].offset, b->ty, tok), &src, 1, false, tok), tok);
+        VBase *v = &c->vbases[c->vorder[i]];
+        CxxClass *b = v->cls;
+        Node *src = set_cat(vbase_glvalue(decl_expr(from, tok), b, tok), move ? CAT_XVALUE : CAT_LVALUE);
+        emit_expr(construct_base(b, subobject(self(tok), v->offset, b->ty, tok), &src, 1, false, tok), tok);
       }
     for (int i = 0; i < c->nbases; i++) {
       Base *b = &c->bases[i];
       if (b->is_virtual && !assign)
         continue;
-      Node *src = set_cat(upcast(decl_expr(from, tok), b->cls, tok, true), move ? CAT_XVALUE : CAT_LVALUE);
-      Node *dst = upcast(self(tok), b->cls, tok, true);
+      Node *src = set_cat(direct_base(decl_expr(from, tok), b, tok), move ? CAT_XVALUE : CAT_LVALUE);
+      Node *dst = direct_base(self(tok), b, tok);
       if (assign)
         emit_expr(call_base_assign(b->cls, dst, src, tok), tok);
       else
