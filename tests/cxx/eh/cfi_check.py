@@ -20,7 +20,8 @@ def frames(path):
             cies[m[1]] = (m[3].strip(), rows)
         else:
             cie = re.search(r"cie=([0-9a-f]+)", m[3])[1]
-            out.append((m[3].split("pc=")[1], rows, cies[cie]))
+            # gas may put a function's first instructions into a CIE of its own
+            out.append((m[3].split("pc=")[1], rows or cies[cie][1], cies[cie][0]))
     relocs = subprocess.run(["readelf", "-rW", path], capture_output=True, text=True).stdout
     part = re.search(r"section '\.rela\.eh_frame'.*\n.*\n((?:.+\n)*)", relocs)
     names = sorted(tuple(r.split()[2:]) for r in part[1].splitlines()) if part else []

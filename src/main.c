@@ -1327,7 +1327,8 @@ static bool known_option(char *a) {
     "unwind-tables", "exceptions", "stack-check", "lto", "ident", "builtin", "inline", "inline-functions", "unroll-loops",
     "tree-vectorize", "vectorize", "plt", "semantic-interposition", "message-length=", "openmp-simd", NULL};
   // Only the "no-" form is what andoc does.
-  static char *f_no_only[] = {"strict-aliasing", "strict-overflow", "lto", "stack-check", "gnu89-inline", "openmp-simd", "function-sections", "data-sections", "ident", NULL};
+  static char *f_no_only[] = {"strict-aliasing", "strict-overflow", "lto", "stack-check", "gnu89-inline",
+    "openmp-simd", "function-sections", "data-sections", "ident", NULL};
   static char *f_with_value[] = {"visibility=", "diagnostics-color=", "message-length=", NULL};
   static char *m_options[] = {"64", "sse", "sse2", "fpmath=sse", "cmodel=small", "arch=x86-64", "tune=generic",
     "arch=armv8-a", NULL};

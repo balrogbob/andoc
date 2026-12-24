@@ -7,7 +7,7 @@ OUT=${OUT:-tests/out/unit}
 mkdir -p "$OUT"
 CC=${CC:-cc}
 CF="-std=c11 -g -Wall -Wno-switch -Isrc"
-ASM="src/asm_stmt.c tests/unit/asm_stubs.c"
+ASM="src/asm_stmt.c src/eh_frame.c tests/unit/asm_stubs.c"
 fail=0
 build() { name=$1; shift; $CC $CF -o "$OUT/$name" "$@"; }
 run() { echo "== $*"; "$@" || fail=1; }

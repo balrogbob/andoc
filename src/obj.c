@@ -86,6 +86,10 @@ void obj_reloc(ObjSection *sec, uint64_t offset, int type, ObjSymbol *sym, int64
   sec->relocs[sec->nrelocs++] = (ObjReloc){offset, type, sym, addend};
 }
 
+int data_reloc_type(void) {
+  return target.arch == ARCH_X86_64 ? R_X86_64_64 : R_AARCH64_ABS64;
+}
+
 void obj_sec_reserve_bss(ObjSection *sec, uint64_t size, uint64_t align) {
   assert(sec->kind == SEC_NOBITS);
   if (sec->align < align)

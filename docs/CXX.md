@@ -104,17 +104,77 @@ to a handler that calls `std::terminate`, and destructors to cleanups.
 
 A call that cannot throw has `Node.nothrow` set and gets no entry. Inside an
 `ND_TRY`, the optimizing back end ends a block at every call that can throw,
-with the handler as its second successor.
+with the handler as its second successor (see "Exceptions" in `src/ir.h`).
+
+What the front end must see to:
+
+- `opt_unwind_tables` is set for a C++ file. Without it there are no tables, and
+  an exception that reaches such a function ends in `std::terminate`.
+- `eh_ptr` and `eh_sel` are locals of the function.
+- A call of the runtime that cannot throw, such as `__cxa_begin_catch` or
+  `__cxa_allocate_exception`, is marked `nothrow`. `__cxa_end_catch` can throw:
+  it runs the destructor of the exception object.
+- `noexcept` is an `ND_TRY` that catches everything and whose handler calls
+  `std::terminate`. An exception does not stop at a function without it.
+- A `goto` into a body or handler from outside is not allowed, as in C++.
+- The names of the runtime (`std::exception`, `std::type_info`, `std::bad_cast`,
+  `std::terminate`, ...) are outside the inline namespace of the library.
 
 ### Tables
 
-- `.eh_frame` for every function of a C++ file, and for C with `-fexceptions`
-  or `-funwind-tables`. The linker merges it and writes `.eh_frame_hdr` with
-  `PT_GNU_EH_FRAME`.
-- `.gcc_except_table` with the personality `__gxx_personality_v0`.
-- The unwinder is part of `libandocxx.a`, because an Android app cannot count on
-  one. It finds the tables with `dl_iterate_phdr`. It is linked into each shared
-  library with hidden symbols.
+- `.eh_frame` (`src/eh_frame.c`) for every function of a C++ file, and for C with
+  `-fexceptions`, `-funwind-tables` or `-fasynchronous-unwind-tables`. C has no
+  tables otherwise. The rules are exact in the prologue and body, not in
+  epilogues, where nothing is thrown. The optimizing back end's helpers for
+  complex multiplication never throw and have none.
+- `.gcc_except_table` with the personality `__gxx_personality_v0`. Types are
+  reached through `DW.ref.*` pointers, so the tables need no dynamic relocations.
+- `.cfi_*` in assembly files makes `.eh_frame` as well (`src/asm_cfi.c`), in an
+  `asm` of a C file only when C has tables too.
+- The linker (`src/link_eh.c`) merges `.eh_frame`: equal CIEs become one, entries
+  of discarded functions go away. It writes `.eh_frame_hdr`, a sorted table that
+  `PT_GNU_EH_FRAME` points to. It does so only if an input has tables that are
+  not those of the C library's or gcc's startup files and libraries, which always
+  have some. A program of plain C from andoc is therefore linked as before.
+
+### The runtime
+
+`runtime/cxx/` is written in C and becomes `lib/<arch>/libandocxx.a` (`make rt`).
+The driver links it after the user's files and before `libandoc_rt.a`, which it
+needs for thread-local variables; a program that uses nothing of it gets nothing.
+
+| File | Contents |
+| --- | --- |
+| `unwind.c`, `unwind_regs.c` | `_Unwind_*`: finds tables with `dl_iterate_phdr` |
+| `personality.c` | `__gxx_personality_v0`, the search in `.gcc_except_table` |
+| `exception.c` | `__cxa_throw` and its family, `std::terminate`, exception_ptr |
+| `typeinfo.c` | the classes of `std::type_info`, catch matching, `__dynamic_cast` |
+| `stdexcept.c` | `std::exception` and the exceptions of the language itself |
+| `new.c`, `vec.c`, `guard.c` | `operator new`, arrays, static initialization |
+
+- The unwinder is part of it because an Android app cannot count on one. It is
+  linked into each shared library with hidden symbols, so every library has its
+  own. Type objects are compared by name, so exceptions cross libraries.
+- It reads frames of gcc and clang: every CFA rule and expression, signal frames,
+  signed return addresses on arm64.
+- `struct _Unwind_Context` has the layout of libgcc's, so libstdc++'s personality
+  can work with this unwinder and this one with libgcc_s. LLVM's libunwind has
+  another layout: on Android, a library with its own libc++ must not be entered
+  by an exception of andoc++'s, nor the other way round.
+- An exception of another C++ runtime is caught by `catch (...)` only.
+- `std::uncaught_exceptions()` counts those of its own library.
+- There is no `__cxa_demangle` and no `__register_frame`.
+
+### Tests
+
+`tests/cxx/eh/run.sh`. The runtime and the back ends are tested from C with
+`-fandoc-eh`, which adds to C the statement
+
+    __andoc_try { ... } __andoc_catch(ptr, sel; type, ...; cleanup) { ... }
+
+with `__andoc_resume;`, `__andoc_sel(type)` and `__andoc_nothrow(call)`. It is for
+`runtime/cxx` and the tests, not for programs. `stress.py` writes random programs
+in this C and in C++ and compares their output with g++'s.
 
 ## The standard library
 

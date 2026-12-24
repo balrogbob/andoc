@@ -1005,6 +1005,7 @@ ObjSymbol *obj_local_symbol(ObjFile *o, char *name, ObjSection *sec, uint64_t va
 // Define sym at the current end of sec (or at `value`).
 void obj_define(ObjSymbol *sym, ObjSection *sec, uint64_t value, uint64_t size, SymType type);
 void obj_reloc(ObjSection *sec, uint64_t offset, int type, ObjSymbol *sym, int64_t addend);
+int data_reloc_type(void);                     // R_X86_64_64 or R_AARCH64_ABS64
 uint64_t obj_sec_size(ObjSection *sec);
 void obj_sec_reserve_bss(ObjSection *sec, uint64_t size, uint64_t align); // grow a NOBITS section
 
@@ -1022,7 +1023,6 @@ void codegen(Obj *prog, ObjFile *out);   // dispatches on target.arch (in codege
 // Helpers shared by both backends (codegen_common.c)
 char *obj_symbol_name(Obj *var);              // asm_name or name
 void emit_global_data(Obj *prog, ObjFile *out); // .data/.bss/.rodata/.tdata + data relocs
-int data_reloc_type(void);                     // R_X86_64_64 or R_AARCH64_ABS64
 
 // Windows x64 unwind information (target.ms_abi; codegen_common.c). A back end
 // records the prologue's operations in order, each with the offset just past
