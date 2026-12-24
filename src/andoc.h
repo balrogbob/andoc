@@ -617,7 +617,7 @@ extern bool opt_visibility_hidden;// -fvisibility=hidden
 extern int opt_level;
 extern bool opt_fast_math;        // -ffast-math / -Ofast: fp reassociation allowed
 extern bool opt_delete_null_checks; // -fdelete-null-pointer-checks (default): a dereferenced pointer is non-null
-extern bool opt_eh_test;          // -fandoc-eh-test: syntax for exceptions in C, for tests (see eh_test_stmt)
+extern bool opt_eh_syntax;          // -fandoc-eh: syntax for exceptions in C, for runtime/cxx and tests (see eh_syntax_stmt)
 extern bool opt_dump_ir;          // -fdump-ir: print the IR (or why a function fell back) to stderr
 
 //

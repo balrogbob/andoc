@@ -1,5 +1,5 @@
-// Exceptions in C, with the test-only syntax of -fandoc-eh-test (see
-// eh_test_stmt in src/parse.c).
+// Exceptions in C, with the test-only syntax of -fandoc-eh (see
+// eh_syntax_stmt in src/parse.c).
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>

@@ -1470,7 +1470,7 @@ static void cc_parse(StringArray *args) {
     else if (!strcmp(a, "-fno-unwind-tables")) unwind_opts &= ~2;
     else if (!strcmp(a, "-fasynchronous-unwind-tables")) unwind_opts |= 4;
     else if (!strcmp(a, "-fno-asynchronous-unwind-tables")) unwind_opts &= ~4;
-    else if (!strcmp(a, "-fandoc-eh-test")) opt_eh_test = true;
+    else if (!strcmp(a, "-fandoc-eh")) opt_eh_syntax = true;
     else if (!strcmp(a, "-fdump-ir")) opt_dump_ir = true;
     else if (!strcmp(a, "-ffast-math") || !strcmp(a, "-fassociative-math")) {
       opt_fast_math = true;
@@ -1508,7 +1508,7 @@ static void cc_parse(StringArray *args) {
       fprintf(stderr, "andoc: warning: ignoring unrecognized option '%s'\n", a);
     }
   }
-  opt_unwind_tables = unwind_opts || opt_eh_test;
+  opt_unwind_tables = unwind_opts || opt_eh_syntax;
 }
 
 //
