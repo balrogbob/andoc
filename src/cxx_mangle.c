@@ -1060,10 +1060,26 @@ static void construction(Mangler *m, Token **rest, Token *tok, Type *ty) {
     puts_(m, "E");
 }
 
+// operator+ as a name
+static void operator_expression(Mangler *m, Token **rest, Token *tok) {
+  Type *conv = NULL;
+  Name *op = operator_id(rest, tok->next, &conv);
+  puts_(m, "on");
+  puts_(m, conv ? "cv" : operator_code(op->op, false));
+}
+
 static void name_expression(Mangler *m, Token **rest, Token *tok) {
   DepName n;
   read_name(&n, rest, tok);
   tok = *rest;
+  if (is(tok, T_OPERATOR)) {           // the namespace is not told
+    if (n.ty) {
+      puts_(m, "sr");
+      type(m, n.ty);
+    }
+    operator_expression(m, rest, tok);
+    return;
+  }
   if (n.ty && !n.nparts) {
     construction(m, rest, tok, n.ty);
     return;
@@ -1318,7 +1334,8 @@ static void primary(Mangler *m, Token **rest, Token *tok) {
     }
     puts_(m, "E");
     *rest = tok->next;
-  } else if (tok->kind == TK_IDENT || is(tok, T_SCOPE) || is(tok, T_TYPENAME) || is(tok, T_DECLTYPE)) {
+  } else if (tok->kind == TK_IDENT || is(tok, T_SCOPE) || is(tok, T_TYPENAME) || is(tok, T_DECLTYPE) ||
+             is(tok, T_OPERATOR)) {
     name_expression(m, rest, tok);
   } else if (starts_type(tok)) {
     Type *ty = parse_type_specifiers(&tok, tok);
@@ -1356,10 +1373,7 @@ static void postfix(Mangler *m, Token **rest, Token *tok) {
         tok = tok->next;
       }
       if (is(tok, T_OPERATOR)) {
-        Type *conv = NULL;
-        Name *op = operator_id(&tok, tok->next, &conv);
-        puts_(m, "on");
-        puts_(m, conv ? "cv" : operator_code(op->op, false));
+        operator_expression(m, &tok, tok);
         continue;
       }
       source_name(m, name_of(tok));

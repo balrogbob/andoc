@@ -436,6 +436,50 @@ expect "andoc++ takes .c as C++" sh -c "bin/andoc++ -DSTD=1 prog-as.c -o cxx1 &&
 echo 'int f(int class) { return class; }' > inc.c
 expect "C and C++ in one command" sh -c "'$ANDOC' -DSTD=1 prog.cc inc.c -o cxx1 && ./cxx1 | cmp - want.txt"
 
+# What build tools of packages say to g++.
+expect "-std=c++11 and c++23" sh -c "'$ANDOC' -std=c++11 -DSTD=201103L prog.cc -o cxx1 && '$ANDOC' -std=c++23 -DSTD=202002L prog.cc -o cxx1"
+expect "-lstdc++ names our own library" sh -c \
+  "'$ANDOC' -DSTD=1 -stdlib=libstdc++ -static-libstdc++ -static-libgcc prog.cc -lstdc++ -lgcc_s -lm -o cxx1 && ./cxx1 | cmp - want.txt"
+cat > pylib.cc <<'EOF'
+#include <map>
+#include <string>
+#include <stdexcept>
+static std::map<std::string, int> names;
+inline int shared(int x) { static int n; return n += x; }
+int hidden_by_flag() { return shared(1); }
+thread_local std::string tls;
+extern "C" __attribute__((visibility("default"))) int entry(int k) {
+  try {
+    tls += "x";
+    names["a"] += k;
+    if (k > 1) throw std::runtime_error("k");
+  } catch (std::exception &e) { return -shared(1); }
+  return names["a"] + hidden_by_flag();
+}
+EOF
+echo 'int entry(int); int main(void) { return entry(1) == 2 && entry(2) == -2 ? 0 : 1; }' > pymain.c
+if command -v readelf >/dev/null; then
+  # defined FILE: its defined dynamic symbols; needed FILE: its DT_NEEDED
+  defined() { readelf -W --dyn-syms "$1" | awk '$7 != "UND" && $7 != "Ndx" && NF >= 8 { print $8 }' | sort | tr '\n' ' '; }
+  needed() { readelf -d "$1" | sed -n 's/.*NEEDED.*\[\(.*\)\]/\1/p' | sort | tr '\n' ' '; }
+  expect "a shared object of C++ files" sh -c \
+    "'$ANDOC' -fPIC -fvisibility=hidden -c pylib.cc && bin/andoc++ -shared pylib.o -lstdc++ -lc -lc -o libpylib.so && '$ANDOC' pymain.c -L. -lpylib -Wl,-rpath,. -o pymain && ./pymain"
+  expect "exports what it says ($(defined libpylib.so))" [ "$(defined libpylib.so)" = "entry " ]
+  expect "and needs no C++ library ($(needed libpylib.so))" sh -c "! echo '$(needed libpylib.so)' | grep -q 'stdc\|gcc\|libc\..*libc\.'"
+  "$ANDOC" -fPIC -fvisibility-inlines-hidden -shared pylib.cc -o libpylib.so
+  expect "-fvisibility-inlines-hidden" [ "$(defined libpylib.so)" = "_Z14hidden_by_flagv _ZTH3tls entry tls " ]
+  echo 'int a(void) { return 1; } __attribute__((visibility("default"))) int b(void) { return a(); }' > vis.c
+  "$ANDOC" -fPIC -fvisibility=hidden -shared vis.c -o libvis.so
+  expect "-fvisibility=hidden in C" [ "$(defined libvis.so)" = "b " ]
+  echo 'int c(void) { return 1; }' > excl.c
+  echo 'int c(void); int b(void) { return c(); }' > vis.c
+  "$ANDOC" -fPIC -c excl.c && bin/ar rcs libexcl.a excl.o
+  "$ANDOC" -fPIC -shared vis.c libexcl.a -o libvis.so
+  expect "a member of an archive is exported" [ "$(defined libvis.so)" = "b c " ]
+  "$ANDOC" -fPIC -shared vis.c libexcl.a -Wl,--exclude-libs,ALL -o libvis.so
+  expect "but not with --exclude-libs" [ "$(defined libvis.so)" = "b " ]
+fi
+
 # --- ar personality ---------------------------------------------------------
 
 printf 'AAAA' > a.o

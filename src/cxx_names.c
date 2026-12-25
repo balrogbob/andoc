@@ -533,10 +533,18 @@ static bool is_friend(CxxClass *c) {
       if (sc->kind == SC_CLASS && sc->cls == c->friends[i])
         return true;
   }
-  if (cx.fn)
-    for (int i = 0; i < c->nfriend_fns; i++)
-      if (c->friend_fns[i] == cx.fn)
+  // Closures and local classes have the access of the functions around them.
+  for (Scope *sc = cx.scope; sc; sc = sc->parent) {
+    for (int i = 0; sc->fn && i < c->nfriend_fns; i++)
+      if (c->friend_fns[i] == sc->fn)
         return true;
+    for (int i = 0; sc->fn && i < c->nfriend_tmpls; i++)
+      if (sc->fn->tmpl == c->friend_tmpls[i])
+        return true;
+  }
+  for (int i = 0; i < c->nfriend_fns; i++)
+    if (cx.fn && c->friend_fns[i] == cx.fn)
+      return true;
   for (int i = 0; i < c->nfriend_tmpls; i++) {
     if (cx.fn && cx.fn->tmpl == c->friend_tmpls[i])
       return true;
