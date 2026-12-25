@@ -649,6 +649,8 @@ static void apply_attr(Attr *attr, Token *name, Token *open) {
   } else if (attr_is(name, "always_inline")) {
     attr->is_always_inline = true;
   } else if (attr_is(name, "target") && arg) {
+    if (!attr->isa)
+      attr->isa = opt_isa | ISA_KNOWN;
     for (Token *t = arg; t->kind == TK_STR;) {
       char *s = concat_strings(&t, t)->str;
       if (!isa_target(s, &attr->isa))

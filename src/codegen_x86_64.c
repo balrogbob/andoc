@@ -4096,7 +4096,7 @@ static void gen_function(Obj *fn) {
     enc_mov_imm(code, RAX, 0);
   define_label(ret_label);
   asm_fn_save(out_obj, text_sec, fn, saves, true);
-  if (target.ms_abi || !in_ymm(rt))
+  if (target.ms_abi ? rt->kind != TY_VECTOR || rt->size != 32 : !in_ymm(rt))
     clean_upper();
   if (target.ms_abi) {
     // The canonical x64 epilogue: lea rsp, [rbp+0]; pops; ret (`leave` and

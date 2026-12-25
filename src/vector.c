@@ -1826,8 +1826,13 @@ static Node *lower_value(Node *n) {
       check_size(n->lhs->ty, tok);
   switch (n->kind) {
   case ND_INSN:
-    if ((n->insn->wide || n->insn->s.text[0] == 'v') && x86() && !(fn->isa & ISA_AVX) && !fn->avx_tok)
-      fn->avx_tok = tok;
+    if ((n->insn->wide || n->insn->s.text[0] == 'v') && x86() && !(fn->isa & ISA_AVX)) {
+      Insn *sse = insn_sse(n->insn);
+      if (sse)
+        n->insn = sse;
+      else if (!fn->avx_tok)
+        fn->avx_tok = tok;
+    }
     return NULL;
   case ND_VSPLAT:
     return splat(ty, lower(n->lhs));

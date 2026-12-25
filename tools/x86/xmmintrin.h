@@ -235,4 +235,18 @@ __x86_fn void _mm_maskmove_si64(__m64 __a, __m64 __m, char *__p) {
 __x86_fn void _mm_sfence(void) { __asm__ __volatile__("sfence" : : : "memory"); }
 __x86_fn void _mm_pause(void) { __asm__ __volatile__("pause"); }
 
+/* Comparisons by number. The name says what holds, whether it holds if one operand
+   is a NaN (unordered) or not (ordered), and whether a quiet NaN raises (signaling).
+   These are the numbers that SSE has; avxintrin.h has the others. */
+#define _CMP_EQ_OQ 0x00
+#define _CMP_LT_OS 0x01
+#define _CMP_LE_OS 0x02
+#define _CMP_UNORD_Q 0x03
+#define _CMP_NEQ_UQ 0x04
+#define _CMP_NLT_US 0x05
+#define _CMP_NLE_US 0x06
+#define _CMP_ORD_Q 0x07
+#define _mm_cmp_ps(a, b, n) __builtin_andoc_insn(__m128, "{mu}vcmpps %3, %2, %1, %0", (__m128)(a), (__m128)(b), (n))
+#define _mm_cmp_ss(a, b, n) __builtin_andoc_insn(__m128, "{m4}vcmpss %3, %2, %1, %0", (__m128)(a), (__m128)(b), (n))
+
 #endif

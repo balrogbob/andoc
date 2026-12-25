@@ -287,5 +287,7 @@ __x86_fn __m128d _mm_cvtpi32_pd(__m64 __a) { return __builtin_andoc_insn(__m128d
 __x86_fn void _mm_clflush(const void *__p) { __asm__ __volatile__("clflush %0" : : "m"(*(const char *)__p) : "memory"); }
 __x86_fn void _mm_lfence(void) { __asm__ __volatile__("lfence" : : : "memory"); }
 __x86_fn void _mm_mfence(void) { __asm__ __volatile__("mfence" : : : "memory"); }
+#define _mm_cmp_pd(a, b, n) __builtin_andoc_insn(__m128d, "{mu}vcmppd %3, %2, %1, %0", (__m128d)(a), (__m128d)(b), (n))
+#define _mm_cmp_sd(a, b, n) __builtin_andoc_insn(__m128d, "{m8}vcmpsd %3, %2, %1, %0", (__m128d)(a), (__m128d)(b), (n))
 
 #endif

@@ -18,4 +18,10 @@ typedef short __x86_hi __attribute__((__may_alias__, __aligned__(1)));
 typedef int __x86_si __attribute__((__may_alias__, __aligned__(1)));
 typedef long long __x86_di __attribute__((__may_alias__, __aligned__(1)));
 #define __x86_fn static __inline __attribute__((__always_inline__, __artificial__))
+/* Functions that need more than every x86_64 processor has, when it is no matter
+   of speed: only functions for processors with these features can call them. */
+#define __avx_fn __attribute__((__target__("avx"))) __x86_fn
+#define __avx2_fn __attribute__((__target__("avx2"))) __x86_fn
+#define __fma_fn __attribute__((__target__("fma"))) __x86_fn
+#define __f16c_fn __attribute__((__target__("f16c"))) __x86_fn
 #endif

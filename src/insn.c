@@ -218,6 +218,19 @@ Insn *insn_vex(Insn *in) {
   return in->vex;
 }
 
+Insn *insn_sse(Insn *in) {
+  char *t = in->s.text;
+  if (in->wide || strncmp(t, "vcmp", 4) || !in_words(t + 1, 5, "cmpps cmppd cmpss cmpsd") ||
+      strcmp(t + 6, " %3, %2, %1, %0") || (uint64_t)in->s.ops[3].imm_val > 7)
+    return NULL;
+  Insn v = *in;
+  v.code = NULL;
+  v.s.text = format("%.5s %%3, %%2, %%0", t + 1);
+  v.mem_aligned = v.mem_size == 16;
+  set_ties(&v);
+  return shared(&v);
+}
+
 Insn *new_insn(InsnKind kind, char *text, Type *ret, Node **args, Token *tok) {
   Insn in = {.kind = kind, .mem_modrm = -1};
   AsmOperand ops[INSN_MAXOPS] = {0};

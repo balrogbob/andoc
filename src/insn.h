@@ -40,6 +40,8 @@ Insn *new_insn(InsnKind kind, char *text, Type *ret, Node **args, Token *tok);
 // The same for a function with AVX: in the VEX encoding, where the result has a
 // register of its own. An instruction without that encoding is returned as it is.
 Insn *insn_vex(Insn *in);
+// The other way, for a comparison that SSE has too, else NULL.
+Insn *insn_sse(Insn *in);
 // Appends the instruction to sec. reg: the (first) register of each operand by its number;
 // of the memory operand, the register with its address.
 void insn_emit(ObjFile *o, ObjSection *sec, Insn *in, const int *reg, Token *tok);
