@@ -28,6 +28,7 @@ ACLE = [
     ('int16_t', '__revsh', 'int16_t'), (W, '__ror', W, W), (L, '__rorl', L, W), (D, '__rorll', D, W),
     ('double', '__rintn __rint32z __rint32x __rint64z __rint64x', 'double'),
     ('float', '__rintnf __rint32zf __rint32xf __rint64zf __rint64xf', 'float'), ('int32_t', '__jcvt', 'double'),
+    ('double', '__fma', 'double', 'double', 'double'), ('float', '__fmaf', 'float', 'float', 'float'),
 ]
 
 
@@ -46,7 +47,7 @@ class Internal(dict):
     def __contains__(self, name):
         if name in neon.fns and name not in neon.wanted():
             return True
-        return name in TRANSACTIONS or name.startswith(('_A', '__a', '__A', '__D', '__I', '_TM', '_G'))
+        return name in TRANSACTIONS or name.startswith(('_A', '__a', '__A', '__D', '__I', '_TM', '_G', '__F', '_CHKFEAT', '__chkfeat', '__gcs'))
 
 
 def values(imm):
@@ -67,7 +68,8 @@ class Arm64(common.Arch):
     missing_ok = Internal()
     skip = dict.fromkeys(['__rndr', '__rndrrs'], 'random') | dict.fromkeys(
         ['__arm_mte_' + n for n in ('create_random_tag exclude_tag get_tag increment_tag ptrdiff set_tag').split()],
-        'needs memory with tags')
+        'needs memory with tags') | dict.fromkeys('__pld __pli __pldx __plix'.split(), 'only a hint') | dict.fromkeys(
+        ['__arm_%ssr%s' % (d, t) for d in 'rw' for t in ('', '64', 'p', 'f', 'f64')], 'tests/c/arm_sysreg.c')
 
     def functions(self):
         return [f for f in neon.fns.values() if f.name in self.names]

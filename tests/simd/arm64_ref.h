@@ -1,5 +1,5 @@
-/* What gcc 13's <arm_neon.h> and <arm_acle.h> lack, for the expected results of tests/simd/arm64.py. */
-#if !defined(__A64) && __GNUC__ < 15
+/* What the <arm_neon.h> and <arm_acle.h> of gcc 13 to 15 lack, for the expected results of tests/simd/arm64.py. */
+#ifndef __A64
 #define CVT(r)                                                                               \
   static inline int64_t vcvt##r##s_s64_f32(float32_t a) { return vcvt##r##d_s64_f64(a); }     \
   static inline uint64_t vcvt##r##s_u64_f32(float32_t a) { return vcvt##r##d_u64_f64(a); }    \
@@ -58,4 +58,8 @@ static inline uint64_t __rorll(uint64_t x, uint32_t n) { return n %= 64, n ? x >
 static inline unsigned long __rorl(unsigned long x, uint32_t n) { return __rorll(x, n); }
 static inline double __rintn(double x) { return __builtin_roundeven(x); }
 static inline float __rintnf(float x) { return __builtin_roundevenf(x); }
+#if __GNUC__ < 14
+static inline double __fma(double x, double y, double z) { return __builtin_fma(x, y, z); }
+static inline float __fmaf(float x, float y, float z) { return __builtin_fmaf(x, y, z); }
+#endif
 #endif

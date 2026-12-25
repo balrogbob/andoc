@@ -50,6 +50,8 @@ __ARM_ACLE_FN unsigned long __rorl(unsigned long __x, uint32_t __n) { return __r
 /* Rounding: to nearest even; and to a whole number that fits in 32 or 64 bits
    (Armv8.5), toward zero (z) or in the current mode (x). */
 __ARM_ACLE_FN double __rintn(double __a) { return __builtin_andoc_insn(double, "frintn %d0, %d1", __a); }
+__ARM_ACLE_FN double __fma(double __a, double __b, double __c) { return __builtin_andoc_insn(double, "fmadd %d0, %d1, %d2, %d3", __a, __b, __c); }
+__ARM_ACLE_FN float __fmaf(float __a, float __b, float __c) { return __builtin_andoc_insn(float, "fmadd %s0, %s1, %s2, %s3", __a, __b, __c); }
 __ARM_ACLE_FN float __rintnf(float __a) { return __builtin_andoc_insn(float, "frintn %s0, %s1", __a); }
 __ARM_ACLE_FN double __rint32z(double __a) { return __builtin_andoc_insn(double, "frint32z %d0, %d1", __a); }
 __ARM_ACLE_FN float __rint32zf(float __a) { return __builtin_andoc_insn(float, "frint32z %s0, %s1", __a); }

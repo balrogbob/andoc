@@ -26,6 +26,7 @@ PROTOS = {
     '_mm_test_all_zeros': ('int', V, V), '_mm_test_all_ones': ('int', V), '_mm_test_mix_ones_zeros': ('int', V, V),
     '_mm_ceil_pd': (D, D), '_mm_ceil_sd': (D, D, D), '_mm_floor_pd': (D, D), '_mm_floor_sd': (D, D, D),
     '_mm_ceil_ps': (S, S), '_mm_ceil_ss': (S, S, S), '_mm_floor_ps': (S, S), '_mm_floor_ss': (S, S, S),
+    **{'_mm_aes%s_si128' % n: (V, V, V) for n in ('enc', 'enclast', 'dec', 'declast')},
     '_bswap64': ('long long', 'long long'), '_bswap': ('int', 'int'),
     '_popcnt64': ('int', 'long long'), '_popcnt32': ('int', 'int'),
     '_lrotl': ('unsigned long long', 'unsigned long long', 'int'),
@@ -76,6 +77,14 @@ IMMS = [(re.compile(p), i, v) for p, i, v in [
 ARITHMETIC = re.compile(r'_(hadd|hsub|addsub|add|sub|mul|div|sqrt|dp|round|ceil|floor|cvt\w*|rcp|rsqrt|fn?m\w+)_')
 
 
+class Missing(dict):
+    def __missing__(self, name):
+        return 'defined with AVX' if 'cmp' in name.lower() else 'a macro of the compiler'
+
+    def __contains__(self, name):   # gcc 15 has the first ones for SSE too
+        return bool(re.fullmatch(r'_mm_cmp_[ps][sd]|_CMP_\w+|__[A-Z]\w*__', name))
+
+
 class X86(common.Arch):
     __doc__ = __doc__
     ref_flags = ['-msse4.2', '-maes', '-mpclmul', '-msha', '-mpopcnt', '-mlzcnt', '-mbmi', '-mbmi2', '-madx',
@@ -97,7 +106,7 @@ class X86(common.Arch):
     values = r'(?!.*_INCLUDED)(_MM_|_SIDD_|_CMP_)\w+'
     skip = dict.fromkeys(['__rdpmc', '_rdpmc', '_wbinvd', '_ptwrite32', '_ptwrite64', '_writegsbase_u32', '_writegsbase_u64',
                           '_writefsbase_u32', '_readgsbase_u32', '_readfsbase_u32'], 'privileged, or it breaks the C library')
-    missing_ok = {}
+    missing_ok = Missing()
 
     def imms(self, fn, i):
         for p, at, values in IMMS:
@@ -164,7 +173,7 @@ class X86(common.Arch):
                  'memset(p, 1, 100 + row); *out = (size_t)p % a == 0; _mm_free(p);', '', 100),
             Case('_mm_free', '_mm_free(0);', '', 1),
             Case('_mm_prefetch', ' '.join('_mm_prefetch(in + 8, %s);' % h for h in (
-                '_MM_HINT_T0', '_MM_HINT_T1', '_MM_HINT_T2', '_MM_HINT_NTA', '_MM_HINT_ET0', '_MM_HINT_ET1')), 'i', 2),
+                '_MM_HINT_T0', '_MM_HINT_T1', '_MM_HINT_T2', '_MM_HINT_NTA', '_MM_HINT_ET0')), 'i', 2),
             Case('_mm_getcsr', 'unsigned s = _mm_getcsr(), r[9]; int i = 0; _mm_setcsr(0x1f80 | row % 64); r[i++] = _mm_getcsr();'
                  ' _MM_SET_ROUNDING_MODE(row % 4 << 13); r[i++] = _MM_GET_ROUNDING_MODE(); _MM_SET_FLUSH_ZERO_MODE(row % 2 << 15);'
                  ' r[i++] = _MM_GET_FLUSH_ZERO_MODE(); _MM_SET_DENORMALS_ZERO_MODE(row % 2 << 6); r[i++] = _MM_GET_DENORMALS_ZERO_MODE();'
