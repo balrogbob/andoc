@@ -255,14 +255,14 @@ static File *use_file(Token *tok) {
 }
 
 static Token *copy_token(Token *tok) {
-  Token *t = xcalloc(1, sizeof(Token));
+  Token *t = arena_alloc(sizeof(Token));
   *t = *tok;
   t->next = NULL;
   return t;
 }
 
 static Token *make_eof(Token *like) {
-  Token *t = xcalloc(1, sizeof(Token));
+  Token *t = arena_alloc(sizeof(Token));
   t->kind = TK_EOF;
   t->loc = like->loc;
   t->len = 0;
@@ -2238,8 +2238,8 @@ void split_embed(Token *t, int64_t n) {
     return;
   static int pos[257];
   File *f = embed_text(pos);
-  Token *rest = xcalloc(1, sizeof(Token));
-  Token *comma = xcalloc(1, sizeof(Token));
+  Token *rest = arena_alloc(sizeof(Token));
+  Token *comma = arena_alloc(sizeof(Token));
   *rest = *t;
   *comma = *t;
   rest->str = t->str + n;

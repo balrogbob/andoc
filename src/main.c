@@ -1444,7 +1444,7 @@ static bool known_option(char *a) {
     "unwind-tables", "exceptions", "stack-check", "lto", "ident", "builtin", "inline", "inline-functions", "unroll-loops",
     "tree-vectorize", "vectorize", "plt", "semantic-interposition", "message-length=", "openmp-simd", NULL};
   // Only the "no-" form is what andoc does.
-  static char *f_no_only[] = {"strict-aliasing", "strict-overflow", "lto", "stack-check", "gnu89-inline",
+  static char *f_no_only[] = {"strict-overflow", "lto", "stack-check", "gnu89-inline",
     "openmp-simd", "function-sections", "data-sections", "ident", NULL};
   static char *f_with_value[] = {"visibility=", "diagnostics-color=", "message-length=", NULL};
   static char *m_options[] = {"64", "sse", "sse2", "fpmath=sse", "cmodel=small", "arch=x86-64", "tune=generic",
@@ -1586,6 +1586,8 @@ static void cc_parse(StringArray *args) {
     else if (!strcmp(a, "-fno-common")) opt_fcommon = false;
     else if (!strcmp(a, "-fvisibility=hidden")) opt_visibility_hidden = true;
     else if (!strcmp(a, "-fvisibility=default")) opt_visibility_hidden = false;
+    else if (!strcmp(a, "-fstrict-aliasing")) opt_strict_aliasing = true;
+    else if (!strcmp(a, "-fno-strict-aliasing")) opt_strict_aliasing = false;
     else if (!strcmp(a, "-fdelete-null-pointer-checks")) opt_delete_null_checks = true;
     else if (!strcmp(a, "-fno-delete-null-pointer-checks")) opt_delete_null_checks = false;
     else if (!strcmp(a, "-fexceptions")) opt_exceptions = true, unwind_opts |= 1;

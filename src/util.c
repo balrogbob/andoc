@@ -52,6 +52,19 @@ void *xcalloc(size_t n, size_t size) {
   return p;
 }
 
+void *arena_alloc(size_t size) {
+  static char *cur, *end;
+  size = (size + 15) & ~(size_t)15;
+  if ((size_t)(end - cur) < size) {
+    size_t n = size > 1 << 20 ? size : 1 << 20;
+    cur = xcalloc(1, n);
+    end = cur + n;
+  }
+  char *p = cur;
+  cur += size;
+  return p;
+}
+
 bool startswith(const char *p, const char *q) {
   return strncmp(p, q, strlen(q)) == 0;
 }
@@ -316,7 +329,7 @@ uint32_t buf_read_u32(ByteBuf *b, size_t off) {
 // HashMap (open addressing, linear probing)
 //
 
-#define INIT_SIZE 16
+#define INIT_SIZE 16   // the capacity is always a power of 2
 #define HIGH_WATERMARK 70
 #define LOW_WATERMARK 50
 #define TOMBSTONE ((void *)-1)
@@ -362,7 +375,7 @@ static HashEntry *get_entry(HashMap *map, char *key, int keylen) {
     return NULL;
   uint64_t hash = fnv_hash(key, keylen);
   for (int i = 0; i < map->capacity; i++) {
-    HashEntry *ent = &map->buckets[(hash + i) % map->capacity];
+    HashEntry *ent = &map->buckets[(hash + i) & (map->capacity - 1)];
     if (match(ent, key, keylen))
       return ent;
     if (ent->key == NULL)
@@ -382,7 +395,7 @@ static HashEntry *get_or_insert_entry(HashMap *map, char *key, int keylen) {
   uint64_t hash = fnv_hash(key, keylen);
   HashEntry *tomb = NULL;
   for (int i = 0; i < map->capacity; i++) {
-    HashEntry *ent = &map->buckets[(hash + i) % map->capacity];
+    HashEntry *ent = &map->buckets[(hash + i) & (map->capacity - 1)];
     if (match(ent, key, keylen))
       return ent;
     if (ent->key == TOMBSTONE) {

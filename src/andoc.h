@@ -106,6 +106,7 @@ extern StringArray dll_exports;   // names of the __declspec(dllexport) definiti
 char *format(char *fmt, ...) __attribute__((format(ANDOC_PRINTF, 1, 2)));
 char *xstrndup(const char *s, size_t n);
 void *xcalloc(size_t n, size_t size);   // aborts on out-of-memory
+void *arena_alloc(size_t size);         // zeroed memory that is never freed
 bool startswith(const char *p, const char *q);
 bool endswith(const char *p, const char *q);
 uint64_t align_to(uint64_t n, uint64_t align);   // align must be a power of 2 (or 0/1)
@@ -282,7 +283,16 @@ extern int opt_c_version;
 extern int opt_cxx_version;   // C++: 201103, 201402, 201703 or 202002; 0 in C
 extern bool opt_exceptions;   // C++: not -fno-exceptions
 
-bool equal(Token *tok, char *op);           // tok's text == op
+bool same_text(Token *tok, char *op);
+// tok's text == op. Most calls are told apart by the first character (but a
+// punctuator can have another spelling, see same_text).
+static inline bool equal(Token *tok, char *op) {
+  char c = *tok->loc;
+  if (tok->len > 0 && c != *op &&
+      (tok->kind != TK_PUNCT || !(c == '<' || c == ':' || c == '%' || (unsigned)((c | 32) - 'a') < 26)))
+    return false;
+  return same_text(tok, op);
+}
 Token *skip(Token *tok, char *op);          // error unless equal(tok, op)
 bool consume(Token **rest, Token *tok, char *str);
 void convert_pp_tokens(Token *tok);         // TK_PP_NUM -> TK_NUM, idents -> keywords
@@ -604,6 +614,7 @@ struct Node {
   int eh_ntypes;
   bool eh_cleanup;  // the handler also runs for exceptions that others catch
   bool nothrow;     // ND_FUNCALL: cannot throw
+  bool exact;       // ND_DIV: a pointer difference, which has no remainder
 
   // Labels, gotos, switches: the innermost declaration of a variably modified
   // type in scope here (parse.c)
@@ -666,6 +677,7 @@ extern bool opt_visibility_hidden;// -fvisibility=hidden
 // The environment variable ANDOC_OPT_LEVEL overrides the command line.
 extern int opt_level;
 extern bool opt_fast_math;        // -ffast-math / -Ofast: fp reassociation allowed
+extern bool opt_strict_aliasing;    // -fstrict-aliasing (default): an object is only accessed as its own type (see alias_class)
 extern bool opt_delete_null_checks; // -fdelete-null-pointer-checks (default): a dereferenced pointer is non-null
 extern bool opt_eh_syntax;          // -fandoc-eh: syntax for exceptions in C, for runtime/cxx and tests (see eh_syntax_stmt)
 extern bool opt_dump_ir;          // -fdump-ir: print the IR (or why a function fell back) to stderr
