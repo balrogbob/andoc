@@ -188,6 +188,8 @@ Type *vector_of(Type *base, int len, char *name) {
   base = canonical(base);
   if (base->kind == TY_HALF)
     base = half_element[base->half];
+  if (base->kind == TY_LDOUBLE && base->size == 8)
+    base = ty_double;
   for (int i = 0; i < nvectors; i++) {
     Type *v = vectors[i];
     if (v->base == base && v->array_len == len && (v->vec_name && name ? !strcmp(v->vec_name, name) : v->vec_name == name))

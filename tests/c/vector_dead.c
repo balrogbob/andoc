@@ -32,8 +32,12 @@ int main(void) {
     return 1;
 #endif
   if (__builtin_nextafter(1.0, 2.0) <= 1 || __builtin_nextafterf(1, 0) >= 1 || __builtin_floor(-x) != -2 ||
-      __builtin_fmaxf(x, y) != 2 || __builtin_pow(y, 3) != 8 || __builtin_fma(x, y, 1) != 4 || __builtin_ceill(x) != 2)
+      __builtin_fmaxf(x, y) != 2 || __builtin_pow(y, 3) != 8 || __builtin_fma(x, y, 1) != 4)
     return 2;
+#if __LDBL_MANT_DIG__ != 53      // the Windows test links the ceill of mingw, whose long double is another type
+  if (__builtin_ceill(x) != 2)
+    return 3;
+#endif
   puts("OK");
   return 0;
 }
