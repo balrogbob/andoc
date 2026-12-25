@@ -637,7 +637,7 @@ static bool is_param_list(Token *tok) {
   Token *t = tok->next;
   if (is(t, T_RPAREN) || is(t, T_ELLIPSIS))
     return true;
-  if (!starts_type(t) && !is(t, T_REGISTER) && !is_attr_list(t))
+  if (!starts_type(t) && !is(t, T_REGISTER) && !is(t, T_ATTRIBUTE) && !is_attr_list(t))
     return false;
   TryParams p = {tok};
   return cxx_try(try_params, &p);
