@@ -132,15 +132,6 @@ static bool is_assignment(CxxFunc *fn, bool move) {
   return is_ref(p) && is_class(p->base) && p->base->cls == fn->cls && p->ref == (move ? 2 : 1);
 }
 
-// The class that a defaulted operator== or != (C++20) compares, or NULL.
-static CxxClass *compared_class(CxxFunc *fn) {
-  int op = fn->name->op, n = fn->nparams + (fn->cls && !fn->is_static);
-  if (opt_cxx_version < 202002 || (op != T_EQ && op != T_NE) || n != 2)
-    return NULL;
-  Type *a = nonref(fn->params[0].ty), *b = nonref(fn->params[fn->nparams - 1].ty);
-  return is_class(a) && same_type_nocv(a, b) && (!fn->cls || fn->is_static || fn->cls == a->cls) ? a->cls : NULL;
-}
-
 bool is_defaultable(CxxFunc *fn) {
   if (compared_class(fn))
     return true;
@@ -1284,7 +1275,6 @@ Node *subobject(Node *obj, int64_t off, Type *ty, Token *tok) {
 typedef struct {
   Obj *from;               // the address of the next element of the source
   bool assign, move;
-  Obj *same;               // for a comparison: whether all have been equal
   Token *tok;
 } CopyArg;
 
@@ -1348,49 +1338,6 @@ static void copy_member(Node *dst, Node *src, Type *ty, bool assign, bool move, 
   emit_expr(copy_part(dst, src, ty, assign, tok), tok);
 }
 
-static Node *equal_element(Node *elem, void *arg) {
-  CopyArg *a = arg;
-  Obj *same = a->same;
-  Node *b = deref(set_cat(var_node(a->from, a->tok), CAT_PRVALUE), a->tok);
-  Node *eq = arith(T_ANDAND, var_node(same, a->tok), binary_op(T_EQ, elem, set_cat(b, CAT_LVALUE), a->tok), a->tok);
-  return comma(finish_expr(assign_node(var_node(same, a->tok), eq)), unary_op(T_INC, var_node(a->from, a->tok), false, a->tok));
-}
-
-// a == b for a part of the objects being compared.
-static Node *equal_part(Node *a, Node *b, Token *tok) {
-  if (a->ty->kind != TY_ARRAY)
-    return contextual_bool(binary_op(T_EQ, a, b, tok));
-  CopyArg c = {.tok = tok, .same = plain_temp(ty_bool, tok)};
-  Type *e = elem_type(a->ty);
-  c.from = plain_temp(pointer_to(e), tok);
-  Node *n = assign_node(var_node(c.same, tok), num(1, ty_bool, tok));
-  n = comma(n, assign_node(var_node(c.from, tok), retype(addr_of(b), c.from->ty)));
-  n = comma(n, array_loop(a, num(a->ty->size / e->size, ty_intptr, tok), e, FORWARDS, equal_element, &c, tok));
-  return comma(n, set_cat(var_node(c.same, tok), CAT_PRVALUE));
-}
-
-static void defaulted_comparison(CxxFunc *fn, CxxClass *c) {
-  Token *tok = fn->tok;
-  Decl *b = fn->param_decls[fn->nparams - 1];
-#define LEFT (fn->nparams == 2 ? decl_expr(fn->param_decls[0], tok) : self(tok))
-  Node *same = num(1, ty_bool, tok);
-  if (fn->name->op == T_NE) {
-    same = binary_op(T_EQ, LEFT, decl_expr(b, tok), tok);
-  } else {
-    for (int i = 0; i < c->nbases; i++)
-      same = arith(T_ANDAND, same, equal_part(direct_base(LEFT, &c->bases[i], tok), direct_base(decl_expr(b, tok), &c->bases[i], tok), tok), tok);
-    for (int i = 0; i < c->nfields; i++)
-      if (c->fields[i].decl) {
-        Member *m = c->fields[i].member;
-        same = arith(T_ANDAND, same, equal_part(member_object(LEFT, m, tok), member_object(decl_expr(b, tok), m, tok), tok), tok);
-      }
-  }
-#undef LEFT
-  Node *r = new_node(ND_RETURN, tok);
-  r->lhs = full_expr_value(fn->name->op == T_NE ? arith(T_EQ, contextual_bool(same), num(0, ty_bool, tok), tok) : same);
-  push(r);
-}
-
 // The body of a defaulted function; the parameters and `this` are there.
 void defaulted_body(CxxFunc *fn, bool complete) {
   CxxClass *c = fn->cls;
@@ -1401,9 +1348,8 @@ void defaulted_body(CxxFunc *fn, bool complete) {
     lambda_body(fn);
     return;
   }
-  CxxClass *compared = compared_class(fn);
-  if (compared) {
-    defaulted_comparison(fn, compared);
+  if (compared_class(fn)) {
+    defaulted_comparison(fn);
     return;
   }
   if (fn->is_ctor && !fn->nparams) {

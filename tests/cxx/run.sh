@@ -9,7 +9,8 @@
 #   errors/*.cpp    each snippet after a line "//# text" must be refused with
 #                   an error that contains the text
 #
-# A line "// flags: ..." gives options for both compilers. For aarch64 there
+# A line "// flags: ..." gives options for both compilers; @root@ in it is the
+# source directory. For aarch64 there
 # is no g++ to compare with: the output must be that of g++ on x86_64.
 # These are tests of the compiler alone: headers are the C library's.
 # Environment: ANDOC, ANDOC_RESOURCE_DIR, CXX.
@@ -33,7 +34,7 @@ fail=0
 ok() { pass=$((pass + 1)); }
 bad() { fail=$((fail + 1)); echo "FAIL: $*"; }
 wanted() { [ "$names" = "  " ] || [[ "$names" == *" $1 "* ]]; }
-flags_of() { sed -n 's,^// flags: ,,p' "$1"; }
+flags_of() { sed -n "s,^// flags: ,,p" "$1" | sed "s,@root@,$ROOT,g"; }
 execute() { timeout 20 "$@" > "$tmp/out" 2>&1; echo "status $?" >> "$tmp/out"; }
 
 for arch in $arches; do

@@ -1546,6 +1546,7 @@ static void function_body(Token **rest, Token *tok, CxxFunc *fn, Declarator *d) 
       error_tok(tok, "'%s' cannot be defaulted", func_str(fn));
     fn->is_defaulted = true;
     fn->is_defined = true;
+    fn->is_constexpr |= compared_class(fn) != NULL;
     if (cx.scope->kind == SC_CLASS) {
       fn->is_inline = true;
       fn->is_user_provided = false;
@@ -2655,6 +2656,7 @@ static void class_body(Token **rest, Token *tok, CxxClass *c) {
     tok = member_declaration(tok, c);
   }
   linkage_c = saved_linkage;
+  implicit_equality(c);
   c->is_defined = true;
   c->end_seq = decl_seq;
   Attr attr;

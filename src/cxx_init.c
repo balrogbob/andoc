@@ -140,6 +140,7 @@ Node *materialize(Node *n) {
     e->up = cx.temps;
     e->var = t;
     e->ty = uncv(ty);
+    e->source = n;
     if (needs_destroy(ty)) {
       check_dtor(ty, tok);
       if (cx.cond) {
@@ -1103,11 +1104,11 @@ void check_narrowing(Node *e, Type *ty, Token *tok) {
     }
   }
   if (!known && !error_trap) {
-    diag_tok(tok, DG_WARN, "narrowing", "narrowing conversion from '%s' to '%s' in a braced list", cxx_type_str(e->ty),
+    diag_tok(tok, DG_WARN, "narrowing", "narrowing conversion from '%s' to '%s'", cxx_type_str(e->ty),
              cxx_type_str(ty));
     return;
   }
-  error_tok(tok, "narrowing conversion from '%s' to '%s' in a braced list", cxx_type_str(e->ty), cxx_type_str(ty));
+  error_tok(tok, "narrowing conversion from '%s' to '%s'", cxx_type_str(e->ty), cxx_type_str(ty));
 }
 
 //

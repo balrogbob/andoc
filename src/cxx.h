@@ -12,6 +12,7 @@
 //   cxx_mangle.c  Itanium C++ ABI names
 //   cxx_lambda.c  lambda-expressions
 //   cxx_bind.c    structured bindings
+//   cxx_compare.c operator<=> and defaulted comparisons
 //
 // The front end works on C++ types and lowers calls when it makes them: a
 // reference is a pointer (Type.ref), `this` and the address of a class result
@@ -208,6 +209,7 @@ struct CxxFunc {
   bool is_ctor, is_dtor, is_conversion;
   bool is_deleted;
   bool is_defaulted;       // explicitly or implicitly
+  bool is_judged;          // defaulted comparison: is_deleted and the return type are known
   bool is_implicit;        // declared by the compiler
   bool is_trivial;         // special member that does nothing but copy or nothing
   bool is_user_provided;
@@ -405,6 +407,7 @@ struct Temp {
   Temp *up;
   Obj *var;
   Type *ty;
+  Node *source;            // the prvalue it was made for
   Obj *flag;               // set while it exists, or NULL
   Node *mark;              // where to set a flag if it needs one for exceptions, or NULL
   bool is_bound;           // a reference is bound to it
@@ -610,7 +613,9 @@ enum { WANT_INTEGER, WANT_POINTER, WANT_ARITH, WANT_SCALAR };
 Node *to_builtin(Node *e, int want, Token *tok);
 Type *promote(Type *ty);
 CxxFunc *single_function(Node *set);
-Node *pick_operator(Decl *members, Decl *others, Node *obj, Node **all, int total, int op, Token *tok);
+Node *pick_operator(Decl *members, Decl *others, Node **all, int total, int op, Token *tok);
+void operator_functions(int op, Node **all, int n, Decl **members, Decl **others);
+bool has_operator(int op, Node **args, Token *tok);    // a function for the operands of the binary operator
 Decl *find_conversion(CxxClass *c, Type *ty);
 Node *convert_known(Node *e, Type *ty, char *what, Token *tok);
 CxxFunc *explicit_conversion(Node *e, Type *ty, Token *tok);
@@ -629,6 +634,7 @@ bool has_effects(Node *n);
 bool calls_function(Node *n);
 Node *zero_value(Type *ty, Token *tok);
 Node *num_void(Token *tok);
+Type *composite_pointer(Node *a, Node *b);
 Node *as_void(Node *n, Token *tok);
 Node *class_value(Node *e);
 bool passes_nothing(Type *ty);
@@ -761,6 +767,19 @@ Node *binding_expr(Decl *d, Token *tok);
 bool is_automatic_binding(Decl *d);
 Node *copy_bound_array(Node *dst, Type **ty, Node *e, Token *tok);
 void bind_names(Decl **names, Decl *v);
+
+//
+// cxx_compare.c
+//
+
+Node *three_way(Node *a, Node *b, Token *tok);
+bool is_rewritable(int op);
+bool is_rewrite_target(CxxFunc *fn);
+Node *rewritten(int op, Node *r, bool reversed, Token *tok);
+CxxClass *compared_class(CxxFunc *fn);
+bool comparison_exists(CxxFunc *fn);
+void defaulted_comparison(CxxFunc *fn);
+void implicit_equality(CxxClass *c);
 
 //
 // cxx_class.c

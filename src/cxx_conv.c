@@ -437,6 +437,7 @@ static Type *value_of(Node *e) {
 typedef struct {
   CxxFunc *fn;
   Ics *ics;       // [0] is the object's for a member function
+  signed char rewrite;  // 1: another operator stands for the one written, 2: with exchanged operands
 } Cand;
 
 typedef struct {
@@ -503,7 +504,7 @@ static void add_candidate(Cands *cs, CxxFunc *fn, Node *obj, CxxClass *via, Node
   }
   Ics *keep = xcalloc(n + 1, sizeof(Ics));
   memcpy(keep, ics, (n + 1) * sizeof(Ics));
-  cs->c[cs->n++] = (Cand){fn, keep};
+  cs->c[cs->n++] = (Cand){.fn = fn, .ics = keep};
   cs->nargs = n + 1;
 }
 
@@ -589,6 +590,12 @@ static bool preferred(CxxFunc *a, CxxFunc *b) {
   return a->is_ctor && b->is_ctor && !a->inherited_from && b->inherited_from;
 }
 
+// Between equal ones the operator that was written goes first, then one with the
+// operands in their order.
+static bool less_rewritten(Cand *a, Cand *b) {
+  return a->rewrite < b->rewrite && !preferred(b->fn, a->fn);
+}
+
 static Cand *best_candidate(Cands *cs, bool *ambiguous) {
   *ambiguous = false;
   if (!cs->n)
@@ -601,7 +608,7 @@ static Cand *best_candidate(Cands *cs, bool *ambiguous) {
       better |= c < 0;
       worse |= c > 0;
     }
-    if (better ? !worse : !worse && preferred(cs->c[k].fn, cs->c[best].fn))
+    if (better ? !worse : !worse && (preferred(cs->c[k].fn, cs->c[best].fn) || less_rewritten(&cs->c[k], &cs->c[best])))
       best = k;
   }
   for (int k = 0; k < cs->n; k++) {
@@ -613,7 +620,7 @@ static Cand *best_candidate(Cands *cs, bool *ambiguous) {
       better |= c < 0;
       worse |= c > 0;
     }
-    if (worse || (!better && !preferred(cs->c[best].fn, cs->c[k].fn)))
+    if (worse || (!better && !preferred(cs->c[best].fn, cs->c[k].fn) && !less_rewritten(&cs->c[best], &cs->c[k])))
       *ambiguous = true;
   }
   return &cs->c[best];
@@ -657,27 +664,76 @@ CxxFunc *overload(Decl *set, Decl *set2, Node *obj, Node **args, int n, bool no_
   return ambiguous || !c ? NULL : c->fn;
 }
 
-// Calls the operator function for the operands `all`, of which the first is
-// also the object of the member functions. NULL if none fits, or the built-in
-// operator is better: that needs an operand of class type if the function
-// takes a user-defined conversion.
-Node *pick_operator(Decl *members, Decl *others, Node *obj, Node **all, int total, int op, Token *tok) {
+// Adds the operator functions for the operands `all`, of which the first is also
+// the object of the member functions.
+static void add_operators(Cands *cs, Decl *members, Decl *others, Node **all, int total, int rewrite) {
+  int first = cs->n;
+  for (Decl *d = members; d; d = d->next)
+    if (!(d->target && hidden_by(d->fn, members)) && comparison_exists(d->fn))
+      add_candidate(cs, d->fn, all[0], d->target ? d->scope->cls : NULL, all + 1, total - 1, false);
+  for (Decl *d = others; d; d = d->next) {
+    if (!comparison_exists(d->fn))
+      continue;
+    int before = cs->n;
+    add_candidate(cs, d->fn, NULL, NULL, all, total, false);
+    if (cs->n > before)
+      cs->c[before].ics++;           // there is no object
+  }
+  if (!rewrite)
+    return;
+  int n = first;
+  for (int i = first; i < cs->n; i++) {
+    Cand c = cs->c[i];
+    if (!is_rewrite_target(c.fn))
+      continue;
+    c.rewrite = rewrite;
+    if (rewrite == 2) {              // in the order of the operands as written
+      Ics t = c.ics[0];
+      c.ics[0] = c.ics[1];
+      c.ics[1] = t;
+    }
+    cs->c[n++] = c;
+  }
+  cs->n = n;
+}
+
+// Finds the operator function for the operands, and those that may stand for it.
+static Cand *find_operator(Cands *cs, Decl *members, Decl *others, Node **all, int total, int op, bool *ambiguous) {
+  add_operators(cs, members, others, all, total, 0);
+  if (total == 2 && is_rewritable(op)) {
+    int other = op == T_EQ || op == T_NE ? T_EQ : T_SPACESHIP;
+    Node *swapped[2] = {all[1], all[0]};
+    for (int reversed = 0; reversed < 2; reversed++) {
+      if (other == op && !reversed)
+        continue;
+      Node **args = reversed ? swapped : all;
+      operator_functions(other, args, 2, &members, &others);
+      add_operators(cs, members, others, args, 2, 1 + reversed);
+    }
+  }
+  cs->nargs = total;
+  return best_candidate(cs, ambiguous);
+}
+
+bool has_operator(int op, Node **args, Token *tok) {
+  Decl *members, *others;
+  Cands cs = {0};
+  bool ambiguous;
+  (void)tok;
+  operator_functions(op, args, 2, &members, &others);
+  return find_operator(&cs, members, others, args, 2, op, &ambiguous) && !ambiguous;
+}
+
+// Calls the operator function for the operands. NULL if none fits, or the
+// built-in operator is better: that needs an operand of class type if the
+// function takes a user-defined conversion.
+Node *pick_operator(Decl *members, Decl *others, Node **all, int total, int op, Token *tok) {
   Cands cs = {0};
   bool any_class = false;
   for (int i = 0; i < total; i++)
     any_class |= all[i]->kind != ND_CXX_SET && all[i]->kind != ND_CXX_LIST && is_class(all[i]->ty);
-  for (Decl *d = members; d; d = d->next)
-    if (!(d->target && hidden_by(d->fn, members)))
-      add_candidate(&cs, d->fn, obj, d->target ? d->scope->cls : NULL, all + 1, total - 1, false);
-  for (Decl *d = others; d; d = d->next) {
-    int before = cs.n;
-    add_candidate(&cs, d->fn, NULL, NULL, all, total, false);
-    if (cs.n > before)
-      cs.c[before].ics++;           // there is no object
-  }
-  cs.nargs = total;
   bool ambiguous;
-  Cand *c = best_candidate(&cs, &ambiguous);
+  Cand *c = find_operator(&cs, members, others, all, total, op, &ambiguous);
   if (!c)
     return NULL;
   bool converts = false;
@@ -685,13 +741,21 @@ Node *pick_operator(Decl *members, Decl *others, Node *obj, Node **all, int tota
     converts |= c->ics[i].kind == ICS_USER;
   if (converts && !any_class)
     return NULL;
-  if (ambiguous)
-    report_overload(members ? members : others, &cs, true, all, total, tok);
   CxxFunc *fn = c->fn;
-  if (!fn->cls)
-    return call_function(fn, NULL, all, total, true, tok);
-  check_access(fn->decl, NULL, tok);
-  return call_function(fn, obj, all + 1, total - 1, false, tok);
+  if (ambiguous)
+    report_overload(fn->decl, &cs, true, all, total, tok);
+  int rewrite = c->rewrite;
+  Node *swapped[3] = {all[1], all[0]};
+  if (rewrite == 2)
+    all = swapped;
+  Node *r;
+  if (fn->cls) {
+    check_access(fn->decl, NULL, tok);
+    r = call_function(fn, materialize(all[0]), all + 1, total - 1, false, tok);
+  } else {
+    r = call_function(fn, NULL, all, total, true, tok);
+  }
+  return rewrite ? rewritten(op, r, rewrite == 2, tok) : r;
 }
 
 // Calls f for each conversion function of c that is not hidden.

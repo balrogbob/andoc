@@ -1668,7 +1668,7 @@ static noreturn void bad_operands(int op, Node *a, Node *b, Token *tok) {
 }
 
 // The type both pointers convert to, or NULL.
-static Type *composite_pointer(Node *a, Node *b) {
+Type *composite_pointer(Node *a, Node *b) {
   Type *x = a->ty, *y = b->ty;
   if (is_null_constant(a))
     return y;
@@ -1726,8 +1726,13 @@ static Node *operate(int op, Node *a, Node *b, Token *tok) {
   Node *oa = a, *ob = b;
   Type *va = a->kind == ND_MEMBER && a->member->is_bitfield ? value_type(a) : NULL;
   Type *vb = b->kind == ND_MEMBER && b->member->is_bitfield ? value_type(b) : NULL;
-  if (op == T_ANDAND || op == T_OROR)
-    return typed(op == T_ANDAND ? ND_LOGAND : ND_LOGOR, contextual_bool(a), contextual_bool(b), ty_bool, tok);
+  if (op == T_ANDAND || op == T_OROR) {
+    a = contextual_bool(a);              // first: it may make a temporary
+    cx.cond++;
+    b = contextual_bool(b);
+    cx.cond--;
+    return typed(op == T_ANDAND ? ND_LOGAND : ND_LOGOR, a, b, ty_bool, tok);
+  }
   if ((op == T_EQ || op == T_NE) &&
       ((a->kind == ND_CXX_SET && b->ty->mclass) || (b->kind == ND_CXX_SET && a->ty->mclass) || a->ty->mclass || b->ty->mclass)) {
     if (a->kind == ND_CXX_SET)
@@ -1819,7 +1824,10 @@ static Node *operate(int op, Node *a, Node *b, Token *tok) {
     return typed(kind, a, b, ty_bool, tok);
   }
   case T_SPACESHIP:
-    error_tok(tok, "operator<=> is not supported yet");
+    a = three_way(a, b, tok);
+    if (a)
+      return a;
+    bad_operands(op, oa, ob, tok);
   default:
     bad_operands(op, oa, ob, tok);
   }
@@ -1886,6 +1894,20 @@ static bool overloadable(Node *n) {
   return n->kind != ND_CXX_SET && n->kind != ND_CXX_LIST && (is_class(n->ty) || n->ty->kind == TY_ENUM);
 }
 
+// The functions that an operator with n operands may call: members of the first
+// one, and others.
+void operator_functions(int op, Node **all, int n, Decl **members, Decl **others) {
+  Name *name = operator_name(op);
+  *members = *others = NULL;
+  if (is_class(all[0]->ty) && all[0]->kind != ND_CXX_SET) {
+    *members = lookup_class(all[0]->ty->cls, name, LK_ALL);
+    if (*members && (*members)->kind != D_FUNC)
+      *members = NULL;
+  }
+  if (op != T_ASSIGN && op != T_CALL && op != T_INDEX && op != T_ARROW)
+    *others = adl_lookup(name, all, n, lookup_nonmember(name));
+}
+
 // Tries the operator functions for the operands; NULL if none fits.
 static Node *user_operator(int op, Node **args, int n, bool postfix, Token *tok) {
   bool any = false;
@@ -1893,28 +1915,17 @@ static Node *user_operator(int op, Node **args, int n, bool postfix, Token *tok)
     any |= overloadable(args[i]);
   if (!any)
     return NULL;
-  Name *name = operator_name(op);
   Node *zero = postfix ? num(0, ty_int, tok) : NULL;
   Node *all[3] = {args[0], n > 1 ? args[1] : zero, NULL};
   int total = n + postfix;
 
-  Decl *members = NULL, *others = NULL;
-  Node *obj = NULL;
-  if (is_class(args[0]->ty) && args[0]->kind != ND_CXX_SET) {
+  if (is_class(args[0]->ty) && args[0]->kind != ND_CXX_SET)
     require_complete(args[0]->ty, tok);
-    obj = args[0] = all[0] = materialize(args[0]);
-    members = lookup_class(args[0]->ty->cls, name, LK_ALL);
-    if (members && members->kind != D_FUNC)
-      members = NULL;
-  }
-  bool only_member = op == T_ASSIGN || op == T_CALL || op == T_INDEX || op == T_ARROW;
-  if (!only_member) {
-    others = lookup_nonmember(name);
-    others = adl_lookup(name, all, n, others);
-  }
-  if (!members && !others)
+  Decl *members, *others;
+  operator_functions(op, all, n, &members, &others);
+  if (!members && !others && !(n == 2 && is_rewritable(op)))
     return NULL;
-  return pick_operator(members, others, obj, all, total, op, tok);
+  return pick_operator(members, others, all, total, op, tok);
 }
 
 Node *binary_op(int op, Node *a, Node *b, Token *tok) {
@@ -1933,13 +1944,6 @@ Node *binary_op(int op, Node *a, Node *b, Token *tok) {
       return r;
     a = args[0];
     b = args[1];
-    if (op == T_NE && opt_cxx_version >= 202002 && (r = user_operator(T_EQ, args, 2, false, tok)))
-      return typed(ND_NOT, contextual_bool(r), NULL, ty_bool, tok);
-    if ((op == T_EQ || op == T_NE) && opt_cxx_version >= 202002) {
-      Node *swapped[2] = {args[1], args[0]};
-      if ((r = user_operator(T_EQ, swapped, 2, false, tok)))
-        return op == T_EQ ? r : typed(ND_NOT, contextual_bool(r), NULL, ty_bool, tok);
-    }
     if (op == T_COMMA)
       goto builtin;
     if (op == T_ANDAND || op == T_OROR)
@@ -2517,6 +2521,24 @@ static int precedence(Token *tok) {
   return 0;
 }
 
+// The left operand's temporary is made before those of the right operand, `b_top`
+// down to `a_top`, though it was not known before that it needs one.
+static void order_temps(Node *left, Temp *b_top, Temp *a_top) {
+  if (b_top == a_top)
+    return;
+  Temp **p = &cx.temps;
+  while (*p && *p != b_top && (*p)->source != left)
+    p = &(*p)->up;
+  if (!*p || *p == b_top)
+    return;
+  Temp *t = *p;
+  *p = t->up;
+  while (b_top->up != a_top)
+    b_top = b_top->up;
+  b_top->up = t;
+  t->up = a_top;
+}
+
 static Node *parse_binary(Token **rest, Token *tok, int min) {
   Node *a = parse_cast(&tok, tok);
   for (;;) {
@@ -2525,10 +2547,14 @@ static Node *parse_binary(Token **rest, Token *tok, int min) {
       break;
     Token *op = tok;
     bool lazy = is(op, T_ANDAND) || is(op, T_OROR);
+    Temp *a_top = cx.temps;
     cx.cond += lazy;
     Node *b = parse_binary(&tok, tok->next, p + 1);
     cx.cond -= lazy;
+    Temp *b_top = cx.temps;
+    Node *left = a;
     a = binary_op(op->val, a, b, op);
+    order_temps(left, b_top, a_top);
   }
   *rest = tok;
   return a;
