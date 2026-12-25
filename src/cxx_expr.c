@@ -2470,6 +2470,8 @@ static Node *const_cast_to(Node *e, Type *ty, Token *tok) {
       return NULL;
     return set_cat(view_as(materialize(e), ty->base), ty->ref == 1 ? CAT_LVALUE : CAT_XVALUE);
   }
+  if (ty->kind != TY_PTR && !ty->mclass)       // e is not used up yet
+    return NULL;
   e = load(e);
   Type *a = e->ty, *b = ty;
   if (a->kind == TY_PTR && b->kind == TY_PTR && a->is_nullptr && b->is_nullptr)
