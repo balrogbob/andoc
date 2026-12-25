@@ -12,15 +12,17 @@ names of.
 
 `tests/cxx/lib/run.sh` builds each test with clang++ and g++, at -O0, -O2 and
 with the sanitizers where installed, against this library and against the
-system's, and compares the output. `CXXS`, `OPTS`, `SAN=0` narrow it. They
+system's, and compares the output. `CXXS`, `OPTS`, `SAN=0` narrow it; `CXXS=$PWD/andoc` tests
+andoc++ itself. A test with `// needs: concepts` is skipped for a compiler without them. They
 link `libandocxx.a` (`make rt`, which needs `./andoc`) and nothing else but
 the C library; only the sanitizers' builds add the sanitizers' runtimes.
 
 ## Building the compiled part
 
-The files of `runtime/cxx/*.cpp` (`CXX_LIB_SRCS` in the Makefile) are not built
-yet: andoc++ is to add them to `libandocxx.a`. They are C++17, compiled with
-`-nostdinc++ -isystem include/c++`; their object names differ from the C files'.
+`make rt` compiles the files of `runtime/cxx/*.cpp` (`CXX_LIB_SRCS` in the
+Makefile) with andoc++ and adds them to `libandocxx.a`
+(`runtime/cxx/build_lib.sh`). They are C++17; their object names start with
+`lib_`, so that they differ from the C files'.
 
 ## What andoc++ must provide
 
@@ -77,9 +79,11 @@ Predefined macros: `__SIZE_TYPE__`, `__PTRDIFF_TYPE__`, `__WINT_TYPE__`,
 `__BYTE_ORDER__`, `__SIZEOF_INT128__`, `__STDCPP_DEFAULT_NEW_ALIGNMENT__`,
 `__cpp_exceptions`, `__cpp_rtti`, `__cpp_aligned_new`, `__cpp_char8_t`.
 
-The driver should predefine `PYBIND11_BUILD_ABI` (for example
-`"_andocxx"`): pybind11 refuses to compile with a standard library it does not
-know.
+The driver predefines `PYBIND11_BUILD_ABI` as `"_andocxx"`: pybind11 refuses to
+compile with a standard library it does not know.
+
+`bits/floatn.h` and `bits/math-vector.h` stand before glibc's files of the same
+name, which use `__float128` modes and vector types when `__GNUC__` is 11.
 
 ## What comes from the ABI runtime
 
@@ -96,8 +100,8 @@ call into libgcc; the headers count bits themselves there.
 
 * Headers: `<codecvt>`, `<cuchar>`, `<execution>`, `<memory_resource>`,
   `<scoped_allocator>`, `<strstream>`, `<tgmath>`, and the C++20 ones
-  (`<compare>`, `<concepts>`, `<coroutine>`, `<format>`, `<ranges>`, ...)
-  except `<bit>`, `<span>` and `<version>`.
+  (`<concepts>`, `<coroutine>`, `<format>`, `<ranges>`, ...)
+  except `<bit>`, `<compare>`, `<span>` and `<version>`.
 * Iterators of `vector` and `string` are a class over a pointer
   (`__ac/wrap_iter.h`); those of `string_view`, `array`, `span` and
   `initializer_list` are plain pointers, so an unqualified call such as

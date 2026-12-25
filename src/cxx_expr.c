@@ -63,7 +63,7 @@ Node *zero_value(Type *ty, Token *tok) {
 
 Node *var_node(Obj *var, Token *tok) {
   Node *n = new_var_node(var, tok);
-  if (!var->is_local && !cx.uneval)
+  if (!var->is_local && !cx.uneval && !cx.const_ctx)
     add_ref(var);
   return n;
 }
@@ -294,6 +294,19 @@ Node *assign_node(Node *dst, Node *val) {
   return n;
 }
 
+// A constant whose value was used needs no definition for that.
+static void drop_ref(Obj *var) {
+  if (var->is_local || cx.uneval || cx.const_ctx || !cur_ref_owner)
+    return;
+  StringArray *refs = &cur_ref_owner->refs;
+  for (int i = refs->len - 1; i >= 0 && i >= refs->len - 16; i--)
+    if (refs->data[i] == var->name) {
+      refs->len--;
+      memmove(refs->data + i, refs->data + i + 1, (refs->len - i) * sizeof(char *));
+      return;
+    }
+}
+
 // The value of a scalar glvalue; arrays and functions become pointers.
 Node *load(Node *n) {
   Type *ty = n->ty;
@@ -329,6 +342,8 @@ Node *load(Node *n) {
     return n;
   }
   if (n->kind == ND_VAR && n->var->cval) {
+    if (n->var->cval->kind == ND_NUM)
+      drop_ref(n->var);
     Node *c = dup_node(n->var->cval);
     c->tok = n->tok;
     // A reference may have become a pointer to the first element.
@@ -529,8 +544,14 @@ static Node *member_ptr_access(Node *obj, Node *p, Token *tok) {
   CxxClass *c = p->ty->mclass->cls;
   if (!is_class(obj->ty) || !derived_from(obj->ty->cls, c))
     error_tok(tok, "'%s' has no members of '%s'", cxx_type_str(obj->ty), cxx_type_str(c->ty));
+  bool is_lvalue = cat_of(obj) == CAT_LVALUE;
   obj = upcast(materialize(obj), c, tok, false);
   if (p->ty->kind == TY_STRUCT) {
+    Type *fn = p->ty->base;
+    if ((fn->ref == 1 && !is_lvalue && !(fn->is_const && !fn->is_volatile)) || (fn->ref == 2 && is_lvalue))
+      error_tok(tok, "a '%s' cannot be called on an %s", cxx_type_str(p->ty), is_lvalue ? "lvalue" : "rvalue");
+    if (!cv_covers(fn, obj->ty))
+      error_tok(tok, "a '%s' cannot be called on a '%s'", cxx_type_str(p->ty), cxx_type_str(obj->ty));
     Node *n = new_node(ND_CXX_SET, tok);
     n->ty = ty_void;
     n->cxx = xcalloc(1, sizeof(CxxInfo));
@@ -550,9 +571,14 @@ static Node *member_ptr_access(Node *obj, Node *p, Token *tok) {
 
 // An expression for a variable, by its declaration.
 Node *decl_expr(Decl *d, Token *tok) {
+  if (d->kind == D_PACK)
+    error_tok(tok, "the parameter pack '%s' is not expanded", d->name->s);
   d = real_decl(d);
   if (d->kind == D_ENUMERATOR)
-    return num(d->val, d->ty, tok);
+    return d->targ ? arg_value(d->targ, tok) : num(d->val, d->ty, tok);
+  if (d->kind == D_VAR && (d->init_tok || (d->in_template && !d->is_defined)) &&
+      (!cx.uneval || cx.const_ctx || uses_auto(d->ty) || (d->ty->kind == TY_ARRAY && d->ty->array_len < 0)))
+    ensure_static_init(d);
   if (d->is_tentative_auto || (d->ty && uses_auto(d->ty)))
     error_tok(tok, "'%s' is used in its own initializer", d->name->s);
   if (cx.closure && (d->capture || d->scope->fn != cx.fn)) {
@@ -578,8 +604,6 @@ Node *decl_expr(Decl *d, Token *tok) {
       return dup_node(o->cval);
     error_tok(tok, "'%s' is a variable of the enclosing function", d->name->s);
   }
-  if (d->init_tok && d->is_static_member)
-    ensure_static_init(d);
   Node *n = d->is_tls ? tls_variable(d, tok) : var_node(o, tok);
   if (is_ref(d->ty) || d->by_ptr) {
     if (o->cval && is_ref(d->ty) && cx.const_ctx)
@@ -639,6 +663,8 @@ static Node *named(Decl *d, Scope *naming, bool qualified, Token *tok) {
   if (lookup_ambiguous)
     error_tok(tok, "reference to '%s' is ambiguous", d->name->s);
   CxxClass *nc = naming && naming->kind == SC_CLASS ? naming->cls : NULL;
+  if (d->kind == D_PACK)
+    error_tok(tok, "the parameter pack '%s' is not expanded", d->name->s);
   if (d->kind == D_FUNC) {
     Node *obj = NULL;
     CxxClass *c = d->scope->kind == SC_CLASS ? d->scope->cls : NULL;
@@ -656,8 +682,9 @@ static Node *named(Decl *d, Scope *naming, bool qualified, Token *tok) {
     n->cxx->adl = !qualified && !c && d->scope->kind != SC_BLOCK;
     return n;
   }
-  if (d->kind == D_TYPE || d->kind == D_NAMESPACE)
-    error_tok(tok, "expected an expression, not the %s '%s'", d->kind == D_TYPE ? "type" : "namespace", d->name->s);
+  if (d->kind == D_TYPE || d->kind == D_NAMESPACE || d->kind == D_TEMPLATE)
+    error_tok(tok, "expected an expression, not the %s '%s'",
+              d->kind == D_TYPE ? "type" : d->kind == D_TEMPLATE ? "template" : "namespace", d->name->s);
   if (d->kind == D_FIELD) {
     Decl *r = real_decl(d);
     CxxClass *c = r->scope->cls;
@@ -678,8 +705,15 @@ static Node *functional_cast(Token **rest, Token *tok, Type *ty) {
   Node **args;
   if (is(tok, T_LBRACE)) {
     Node *list = braced_list(rest, tok);
+    if (placeholder_template(ty))
+      ty = deduce_class(ty, &list, 1, false, start);
     if (uses_auto(ty))
       error_tok(start, "'auto' is not allowed here");
+    CxxInfo *x = list->cxx;
+    if (ty->kind == TY_ENUM && ty->is_enum_fixed && x->n == 1 && x->elems[0]->kind != ND_CXX_LIST) {
+      Obj *t = plain_temp(uncv(ty), start);
+      return comma(init_list(var_node(t, start), ty, list, false, start), load(var_node(t, start)));
+    }
     if (is_ref(ty) || !is_class(ty))
       return is_ref(ty) ? convert(list, ty, NULL, start) : ty->kind == TY_VOID ? num_void(start) : convert(list, ty, NULL, start);
     require_complete(ty, start);
@@ -689,7 +723,9 @@ static Node *functional_cast(Token **rest, Token *tok, Type *ty) {
     return p;
   }
   int n = parse_args(rest, tok, &args);
-  if (n == 1)
+  if (placeholder_template(ty))
+    ty = deduce_class(ty, args, n, false, start);
+  if (n == 1 && !(args[0]->kind == ND_CXX_LIST && is_class(ty)))
     return static_cast_to(args[0], ty, start);
   if (n == 0 && ty->kind == TY_VOID)
     return num_void(start);
@@ -723,29 +759,39 @@ static Node *function_name_var(Token *tok) {
   return var_node(*var, tok);
 }
 
+static void explicit_args(Node *n, Token **rest, Token *lt);
+
 // A type trait like __is_class(T).
 static Node *trait(Token **rest, Token *tok) {
   Token *t = tok->next->next;
-  Type *ty[8];
-  int n = 0;
-  while (!is(t, T_RPAREN) && n < 8) {
-    if (n)
+  Type **ty = NULL;
+  int n = 0, cap = 0;
+  bool no_gt = cx.no_gt;
+  cx.no_gt = false;
+  for (bool first = true; !is(t, T_RPAREN); first = false) {
+    if (!first)
       t = skip_tok(t, T_COMMA);
-    if (!starts_type(t))
-      return NULL;
-    ty[n++] = parse_type_id(&t, t);
+    Expansion x;
+    if (cx.scope->has_packs && begin_expansion(&x, t)) {
+      Token *start = t;
+      while (next_element(&x)) {
+        Type *one = parse_type_id(&t, start);
+        PUSH(ty, n, cap, one);
+      }
+      t = x.end;
+      continue;
+    }
+    Type *one = parse_type_id(&t, t);
+    PUSH(ty, n, cap, one);
   }
-  bool known;
-  int64_t v = type_trait(name_of(tok)->s, ty, n, tok, &known);
-  if (!known)
-    return NULL;
+  cx.no_gt = no_gt;
+  int64_t v = type_trait(name_of(tok)->trait, ty, n, tok);
   *rest = skip_tok(t, T_RPAREN);
   return num(v, ty_bool, tok);
 }
 
 static bool is_trivially_copyable(Type *ty) {
-  bool known;
-  return type_trait("__is_trivially_copyable", &ty, 1, NULL, &known);
+  return type_trait(TR_TRIVIALLY_COPYABLE, &ty, 1, NULL);
 }
 
 // __builtin_bit_cast(T, e): the bytes of e as a T.
@@ -810,10 +856,32 @@ static Node *offset_of(Token **rest, Token *tok) {
   return num(v->kind == ND_ADD ? v->rhs->val : 0, ty_uintptr, tok);
 }
 
+// name<arguments>, where the name at tok means the template d.
+static Node *template_id(Token **rest, Token *at, Token *lt, Decl *d, Scope *sc) {
+  if (d->kind == D_TEMPLATE && d->tmpl->kind == TM_CONCEPT)
+    return num(concept_holds(d->tmpl, parse_template_args(rest, lt), at), ty_bool, at);
+  if (d->kind == D_TEMPLATE && d->tmpl->kind == TM_VAR) {
+    if (lookup_ambiguous)
+      error_tok(at, "reference to '%s' is ambiguous", d->name->s);
+    check_access(d, sc && sc->kind == SC_CLASS ? sc->cls : NULL, at);
+    return decl_expr(variable_specialization(rest, at, d), at);
+  }
+  Node *n = named(d, sc, sc != NULL, at);
+  explicit_args(n, rest, lt);
+  return n;
+}
+
+// Gives the functions of the set n the template arguments at lt.
+static void explicit_args(Node *n, Token **rest, Token *lt) {
+  n->cxx->targs = parse_template_args(rest, lt);
+  n->cxx->set = with_explicit_args(n->cxx->set, n->cxx->targs);
+}
+
+// __builtin_bit_cast(type, e): the bytes of e as an object of another type.
 static Node *name_expr(Token **rest, Token *tok) {
   Token *start = tok;
   Scope *sc = NULL;
-  if (is(tok, T_SCOPE) || is(tok, T_DECLTYPE) || (tok->kind == TK_IDENT && is(tok->next, T_SCOPE))) {
+  if (is(tok, T_SCOPE) || is(tok, T_DECLTYPE) || is_qualified(tok)) {
     sc = nested_name(&tok, tok);
     if (is(tok, T_NEW) || is(tok, T_DELETE)) {
       if (sc != global_ns)
@@ -834,9 +902,11 @@ static Node *name_expr(Token **rest, Token *tok) {
   }
   *rest = tok;
   Decl *d = sc ? lookup_in(sc, name, LK_ALL) : lookup(name, LK_ALL);
+  if (d && is(tok, T_LT) && names_template(d) && skip_angles(tok))
+    return template_id(rest, at, tok, d, sc);
   if (d)
     return named(d, sc, sc != NULL, at);
-  if (sc)
+  if (sc && !(sc == global_ns && startswith(name->s, "__builtin_")))
     error_tok(at, "'%s' is not a member of '%s'", name->s, sc->cls ? cxx_type_str(sc->cls->ty) : sc->name ? sc->name->s : "::");
   if (name->s[0] == '_' && name->s[1] == '_') {
     if (!strcmp(name->s, "__func__") || !strcmp(name->s, "__FUNCTION__") || !strcmp(name->s, "__PRETTY_FUNCTION__"))
@@ -873,22 +943,24 @@ static Node *name_expr(Token **rest, Token *tok) {
       }
       if (!strcmp(name->s, "__builtin_choose_expr") || !strcmp(name->s, "__builtin_types_compatible_p"))
         error_tok(at, "'%s' is not available in C++", name->s);
-      Node *n = trait(rest, at);
-      if (n)
-        return n;
-      n = builtin_expr(rest, at);
+      if (name->trait)
+        return trait(rest, at);
+      Node *n = builtin_expr(rest, at);
       if (n) {
         add_type(n);
         if (n->kind != ND_DEREF || is_class(n->ty))
           n->cat = CAT_PRVALUE;
         return n;
       }
+      *rest = tok;
       // Another function of the C library, if the program has declared it.
       Decl *f = startswith(name->s, "__builtin_") ? declared_here(global_ns, intern_name(name->s + 10, strlen(name->s) - 10)) : NULL;
       if (f && real_decl(f)->kind == D_FUNC && real_decl(f)->fn->is_extern_c)
         return named(f, NULL, false, at);
     }
   }
+  if (is_requires(at))
+    return requires_expr(rest, at);
   if (is(tok, T_LPAREN) && !conv) {        // may be found through the arguments
     Node *n = function_set(NULL, NULL, NULL, false, start);
     n->cxx->name = name;
@@ -904,9 +976,12 @@ static Node *statement_expr(Token **rest, Token *tok) {
   Token *start = tok;
   Node *n = new_node(ND_STMT_EXPR, start);
   Temp *temps = cx.temps;
+  bool no_gt = cx.no_gt;
+  cx.no_gt = false;
   cx.temps = NULL;
   Node *block = statement_expr_block(&tok, tok->next);
   cx.temps = temps;
+  cx.no_gt = no_gt;
   *rest = skip_tok(tok, T_RPAREN);
   n->body = block;
   Node *last = block->body;
@@ -914,6 +989,80 @@ static Node *statement_expr(Token **rest, Token *tok) {
     last = last->next;
   n->ty = last && last->kind == ND_EXPR_STMT ? last->lhs->ty : ty_void;
   return n;
+}
+
+// The bracket that closes the one tok is in.
+static Token *skip_to_close(Token *tok) {
+  while (!is(tok, T_RPAREN) && tok->kind != TK_EOF)
+    tok = is(tok, T_LPAREN) || is(tok, T_LBRACKET) || is(tok, T_LBRACE) ? skip_balanced(tok) : tok->next;
+  return tok;
+}
+
+// The '...' of the fold expression that starts with the parenthesis tok, or NULL.
+static Token *fold_dots(Token *tok) {
+  Token *dots = NULL, *end = element_end(tok->next, &dots);
+  return dots ? dots : is(end, T_COMMA) && is(end->next, T_ELLIPSIS) ? end->next : NULL;
+}
+
+// (pack op ...), (... op pack) and (a op ... op b), or NULL.
+static Node *fold(Token **rest, Token *tok) {
+  Token *start = tok->next, *dots = fold_dots(tok), *op = NULL;
+  if (!dots)
+    return NULL;
+  for (Token *t = start; t != dots; t = t->next)
+    op = t;
+  Token *close = dots->next;
+  Node *init = NULL;
+  Token *pattern = start, *pattern_end = op;
+  bool left = false;
+  if (dots == start) {
+    op = close;
+    pattern = op->next;
+    pattern_end = close = skip_to_close(pattern);
+    left = true;
+  } else if (!is(close, T_RPAREN)) {     // the pack is on either side
+    Token *second = close->next;
+    if (!is(close, op->val))
+      error_tok(close, "a fold expression has one operator");
+    close = skip_to_close(second);
+    Expansion x;
+    Token *t;
+    left = !has_pack(&x, start, op);
+    if (left) {
+      init = parse_cast(&t, start);
+      pattern = second;
+      pattern_end = close;
+    } else {
+      init = parse_cast(&t, second);
+    }
+  }
+  *rest = skip_tok(close, T_RPAREN);
+  Expansion x;
+  expand_range(&x, pattern, pattern_end);
+  Node **e = xcalloc(x.n + 2, sizeof(Node *));
+  int n = 0;
+  if (init && left)
+    e[n++] = init;
+  bool lazy = is(op, T_ANDAND) || is(op, T_OROR);
+  cx.cond += lazy;
+  while (next_element(&x)) {
+    Token *t;
+    e[n++] = parse_cast(&t, pattern);
+    if (t != pattern_end)
+      error_tok(t, "the operand of a fold expression needs parentheses");
+  }
+  cx.cond -= lazy;
+  if (init && !left)
+    e[n++] = init;
+  if (!n) {
+    if (!lazy && !is(op, T_COMMA))
+      error_tok(op, "a fold expression of an empty pack with '%s'", token_spelling(op->val));
+    return lazy ? num(is(op, T_ANDAND), ty_bool, op) : num_void(op);
+  }
+  Node *r = e[left ? 0 : n - 1];
+  for (int i = 1; i < n; i++)
+    r = left ? binary_op(op->val, r, e[i], op) : binary_op(op->val, e[n - 1 - i], r, op);
+  return r;
 }
 
 static Node *primary(Token **rest, Token *tok) {
@@ -951,7 +1100,16 @@ static Node *primary(Token **rest, Token *tok) {
   case T_LPAREN: {
     if (is(tok->next, T_LBRACE))
       return statement_expr(rest, tok);
-    Node *n = parse_expr(&tok, tok->next);
+    bool no_gt = cx.no_gt;
+    cx.no_gt = false;
+    Node *n = cx.scope->has_packs ? fold(&tok, tok) : NULL;
+    if (n) {
+      *rest = tok;
+      cx.no_gt = no_gt;
+      return n;
+    }
+    n = parse_expr(&tok, tok->next);
+    cx.no_gt = no_gt;
     *rest = skip_tok(tok, T_RPAREN);
     if (n->kind == ND_CXX_SET)
       n->cxx->adl = false;
@@ -981,9 +1139,13 @@ static Node *primary(Token **rest, Token *tok) {
   case T_REINTERPRET_CAST:
   case T_CONST_CAST: {
     tok = skip_tok(tok->next, T_LT);
+    bool no_gt = cx.no_gt;
+    cx.no_gt = true;
     Type *ty = parse_type_id(&tok, tok);
-    tok = skip_tok(skip_tok(tok, T_GT), T_LPAREN);
+    cx.no_gt = false;
+    tok = skip_tok(split_gt(tok)->next, T_LPAREN);
     Node *e = parse_expr(&tok, tok);
+    cx.no_gt = no_gt;
     *rest = skip_tok(tok, T_RPAREN);
     if (is(start, T_STATIC_CAST))
       return static_cast_to(e, ty, start);
@@ -998,11 +1160,10 @@ static Node *primary(Token **rest, Token *tok) {
   case T_LBRACKET:
     return lambda_expr(rest, tok);
   }
+  if (is(tok, T_DECLTYPE) && !starts_type(tok))
+    return name_expr(rest, tok);
   if (starts_type(tok)) {
-    Type *ty;
-    if (is(tok, T_DECLTYPE) && is(skip_balanced(tok->next), T_SCOPE))
-      return name_expr(rest, tok);
-    ty = parse_type_specifiers(&tok, tok);
+    Type *ty = parse_type_specifiers(&tok, tok);
     if (!ty || (!is(tok, T_LPAREN) && !is(tok, T_LBRACE)))
       error_tok(tok, "expected '(' after the type");
     return functional_cast(rest, tok, ty);
@@ -1058,13 +1219,13 @@ static Node *member_access(Token **rest, Token *tok, Node *obj, bool arrow) {
       error_tok(tok, "a function has no members");
   }
   tok = tok->next;
-  if (is(tok, T_TEMPLATE))
-    error_tok(tok, "templates are not supported yet");
+  bool is_template = is(tok, T_TEMPLATE);
+  if (is_template)
+    tok = tok->next;
 
   Token *t = tok;
   if (!is_class(obj->ty)) {          // p->~T() for a scalar
-    while (t->kind == TK_IDENT && is(t->next, T_SCOPE))
-      t = t->next->next;
+    t = skip_qualifiers(t);
     if (is(t, T_TILDE)) {
       Type *ty = parse_type_specifiers(&t, t->next);
       if (!ty || !same_type_nocv(ty, obj->ty))
@@ -1080,9 +1241,9 @@ static Node *member_access(Token **rest, Token *tok, Node *obj, bool arrow) {
   require_complete(obj->ty, op);
   Scope *sc = NULL;
   Scope *saved = cx.scope;
-  if (t->kind == TK_IDENT && is(t->next, T_SCOPE)) {
+  if (is_qualified(t)) {
     // The name before :: is looked up in the class, then here.
-    Decl *d = lookup_class(c, name_of(t), LK_SCOPE);
+    Decl *d = lookup_class(c, name_of(t), is(t->next, T_LT) ? LK_ALL : LK_SCOPE);
     if (d)
       cx.scope = c->scope;
     sc = nested_name(&t, t);
@@ -1098,11 +1259,15 @@ static Node *member_access(Token **rest, Token *tok, Node *obj, bool arrow) {
       Decl *d = lookup_class(c, name_of(t->next), LK_TYPE);
       if (!d)
         d = lookup(name_of(t->next), LK_TYPE);
-      if (!d || !same_type_nocv(d->ty, obj->ty)) {
-        if (!d || !sc || !is_class(d->ty) || !derived_from(c, d->ty->cls))
+      if (!d)
+        d = lookup(name_of(t->next), LK_ALL);
+      if (!d || !d->ty ? !d || !d->tmpl || d->tmpl != c->tmpl : !same_type_nocv(d->ty, obj->ty)) {
+        if (!d || !sc || !d->ty || !is_class(d->ty) || !derived_from(c, d->ty->cls))
           error_tok(t, "'%s' is not the type of the object", name_of(t->next)->s);
       }
       t = t->next->next;
+      if (is(t, T_LT) && skip_angles(t))
+        t = skip_angles(t)->next;
     }
     *rest = skip_tok(skip_tok(t, T_LPAREN), T_RPAREN);
     if (sc && sc->cls && sc->cls != c)
@@ -1135,8 +1300,18 @@ static Node *member_access(Token **rest, Token *tok, Node *obj, bool arrow) {
     error_tok(at, "member '%s' is ambiguous", name->s);
   if (d->kind == D_TYPE)
     error_tok(at, "'%s' is a type", name->s);
-  if (d->kind == D_FUNC)
-    return function_set(d, obj, naming->scope, sc != NULL, at);
+  if (d->kind == D_FUNC) {
+    Node *n = function_set(d, obj, naming->scope, sc != NULL, at);
+    if (is(t, T_LT) && names_template(d) && skip_angles(t))
+      explicit_args(n, rest, t);
+    return n;
+  }
+  if (d->kind == D_TEMPLATE && d->tmpl->kind == TM_VAR && is(t, T_LT)) {
+    check_access(d, naming, at);
+    return comma(has_effects(obj) ? obj : NULL, decl_expr(variable_specialization(rest, at, d), at));
+  }
+  if (d->kind == D_TEMPLATE)
+    error_tok(at, "'%s' is a template", name->s);
   check_protected(d, c, at);
   if (sc)
     obj = upcast(obj, naming, at, false);
@@ -1147,11 +1322,14 @@ static Node *parse_postfix(Token **rest, Token *tok) {
   Node *n = primary(&tok, tok);
   for (;;) {
     Token *op = tok;
-    if (tok->kind != TK_PUNCT)
+    if (tok->kind != TK_PUNCT || (is(tok, T_LBRACKET) && is(tok->next, T_LBRACKET)))   // "[[" starts attributes
       break;
     switch (tok->val) {
     case T_LBRACKET: {
+      bool no_gt = cx.no_gt;
+      cx.no_gt = false;
       Node *i = is(tok->next, T_LBRACE) ? braced_list(&tok, tok->next) : parse_expr(&tok, tok->next);
+      cx.no_gt = no_gt;
       tok = skip_tok(tok, T_RBRACKET);
       n = subscript(n, i, op);
       continue;
@@ -1261,23 +1439,31 @@ int parse_args(Token **rest, Token *tok, Node ***args) {
   int n = 0, cap = 0;
   Node **a = NULL;
   tok = tok->next;
-  while (!is(tok, end)) {
-    if (n) {
+  bool no_gt = cx.no_gt;
+  cx.no_gt = false;
+  for (bool first = true; !is(tok, end); first = false) {
+    if (!first) {
       tok = skip_tok(tok, T_COMMA);
       if (end == T_RBRACE && is(tok, T_RBRACE))
         break;
     }
     if (end == T_RBRACE && is_designator(tok))
       error_tok(tok, "designated and other initializers cannot be mixed");
-    if (n == cap) {
-      cap = cap ? cap * 2 : 4;
-      a = realloc(a, cap * sizeof(Node *));
+    Expansion x;
+    if (cx.scope->has_packs && begin_expansion(&x, tok)) {
+      while (next_element(&x)) {
+        Token *t;
+        Node *e = parse_init_clause(&t, tok);
+        PUSH(a, n, cap, e);
+      }
+      tok = x.end;
+      continue;
     }
-    a[n++] = parse_init_clause(&tok, tok);
-    if (is(tok, T_ELLIPSIS))
-      error_tok(tok, "templates are not supported yet");
+    Node *e = parse_init_clause(&tok, tok);
+    PUSH(a, n, cap, e);
   }
   *args = a;
+  cx.no_gt = no_gt;
   *rest = tok->next;
   return n;
 }
@@ -1464,20 +1650,21 @@ Node *make_call(Node *callee, Type *fty, CxxFunc *fn, Node *this_ptr, Node *vtt,
 // Parses the default argument for parameter i again.
 static Node *default_argument(CxxFunc *fn, int i, Token *tok) {
   Param *p = &fn->params[i];
-  if (p->in_default)
-    error_tok(tok, "a default argument uses itself");
+  for (DefaultArg *d = cx.defaults; d; d = d->up)
+    if (d->param == p)
+      error_tok(tok, "a default argument uses itself");
   Cx saved = cx;
+  DefaultArg self = {cx.defaults, p};
+  cx.defaults = &self;
   cx.scope = p->def_scope;
   cx.seq_limit = complete_class_limit(p->def_scope, p->def_seq);
   cx.this_obj = NULL;
   cx.this_cls = NULL;
   cx.access_fn = fn;
   cx.context = lambda_context(NULL, fn, i);
-  p->in_default = true;
   Token *end;
   Node *e = parse_init_clause(&end, p->def);
   Node *r = convert(e, p->ty, "a default argument", tok);
-  p->in_default = false;
   Temp *temps = cx.temps;
   Obj *f = cx.func_str, *g = cx.pretty_str;
   cx = saved;
@@ -1557,6 +1744,7 @@ static Node *plain_call(CxxFunc *fn, Node *obj, Node **args, int n, bool direct,
   if (fn->decl->deprecated && !fn->decl->is_builtin)
     warn_if_deprecated(fn->decl, tok);
   need_type(fn, tok);
+  need_noexcept(fn);
   if (fn->is_conversion && fn->cls->lambda) {     // known without a call
     Node *f = load(fn_expr(fn->cls->lambda->invoker, tok));
     return obj && has_effects(obj) ? comma(obj, f) : f;
@@ -1662,6 +1850,8 @@ static void associate_scope(Associated *a, Scope *sc) {
     a->ns[a->n++] = sc;
 }
 
+static void associate_args(Associated *a, TArgs *args);
+
 static void associate_class(Associated *a, CxxClass *c) {
   for (int i = 0; i < a->nclasses; i++)
     if (a->classes[i] == c)
@@ -1669,6 +1859,10 @@ static void associate_class(Associated *a, CxxClass *c) {
   if (a->nclasses < 64)
     a->classes[a->nclasses++] = c;
   associate_scope(a, c->decl->scope);
+  if (c->in_template && !c->is_complete)
+    complete_class(c, NULL);
+  if (c->targs)
+    associate_args(a, c->targs);
   for (int i = 0; i < c->nbases; i++)
     associate_class(a, c->bases[i].cls);
   if (c->outer) {
@@ -1696,9 +1890,21 @@ static void associate(Associated *a, Type *ty) {
   }
 }
 
+static void associate_args(Associated *a, TArgs *args) {
+  for (int i = 0; i < args->n; i++) {
+    TArg *t = &args->args[i];
+    if (t->pack)
+      associate_args(a, t->pack);
+    else if (t->tmpl)
+      associate_scope(a, t->tmpl->scope);
+    else if (t->ty && !t->is_value)
+      associate(a, t->ty);
+  }
+}
+
 static Decl *append_functions(Decl *list, Decl *more, bool hidden_too) {
   for (Decl *d = more; d; d = d->next) {
-    if (d->kind != D_FUNC || d->seq > cx.seq_limit || (d->is_hidden && !hidden_too))
+    if (d->kind != D_FUNC || d->seq > cx.adl_limit || (d->is_hidden && !hidden_too))
       continue;
     bool dup = false;
     for (Decl *e = list; e && !dup; e = e->next)
@@ -1741,6 +1947,14 @@ Decl *adl_lookup(Name *name, Node **args, int n, Decl *found) {
   Decl *list = append_functions(NULL, found, false);
   for (int i = 0; i < a.n; i++)
     list = adl_in(a.ns[i], name, list);
+  for (int i = 0; i < a.nclasses; i++)
+    for (Decl *d = a.classes[i]->hidden; d; d = d->next)
+      if (d->name == name) {
+        Decl *c = xcalloc(1, sizeof(Decl));
+        *c = *d;
+        c->next = list;
+        list = c;
+      }
   return list;
 }
 
@@ -1750,11 +1964,13 @@ Node *call_expr(Node *f, Node **args, int n, Token *tok) {
     if (x->pmf)
       return call_member_ptr(x->object, x->pmf, args, n, tok);
     Decl *set = x->adl ? adl_lookup(x->name, args, n, x->set) : x->set;
+    if (x->adl && x->targs)
+      set = with_explicit_args(set, x->targs);
     if (!set)
       error_tok(f->tok, "'%s' was not declared in this scope", x->name->s);
     CxxFunc *fn = overload(set, NULL, x->object, args, n, false, f->tok, false);
     for (Decl *d = set; d; d = d->next)
-      if (d->fn == fn) {
+      if (d->fn == fn || (d->fn->is_pattern && d->fn->tmpl == fn->tmpl)) {
         check_access(d, x->naming && x->naming->kind == SC_CLASS ? x->naming->cls : NULL, f->tok);
         if (x->object && is_class(x->object->ty))
           check_protected(d, x->object->ty->cls, f->tok);
@@ -1854,7 +2070,8 @@ Type *composite_pointer(Node *a, Node *b) {
 
 static Node *pointer_offset(Node *p, Node *i, bool minus, Token *tok) {
   Type *e = p->ty->base;
-  if (e->kind == TY_FUNC || (is_class(e) && !e->cls->is_complete) || (e->kind == TY_ARRAY && e->size < 0))
+  Type *elem = elem_type(e);
+  if (e->kind == TY_FUNC || (is_class(elem) && !is_complete(elem, tok)) || (e->kind == TY_ARRAY && e->size < 0))
     error_tok(tok, "arithmetic on a pointer to '%s'", cxx_type_str(e));
   int64_t size = MAX(e->size, 1);
   i = cast(i, ty_intptr);
@@ -2238,11 +2455,13 @@ static Node *const_cast_to(Node *e, Type *ty, Token *tok) {
     return e;
   if (a->kind != b->kind || (a->kind != TY_PTR && !a->mclass) || a->is_nullptr != b->is_nullptr)
     return NULL;
+  if (a->base->kind == TY_FUNC)
+    return NULL;
   while (a->kind == TY_PTR && b->kind == TY_PTR && !a->mclass && !b->mclass) {
     a = a->base;
     b = b->base;
   }
-  if (!same_type_nocv(a, b) || a->kind == TY_FUNC)
+  if (!same_type_nocv(a, b))
     return NULL;
   (void)tok;
   return cast(e, uncv(ty));
@@ -2461,7 +2680,13 @@ static void try_type_id(void *arg) {
 // (T) in front of an expression: returns the type and the token after ')'.
 static Type *cast_type(Token **rest, Token *tok) {
   TryTypeId t = {tok->next};
-  if (!starts_type(tok->next) || !cxx_try(try_type_id, &t))
+  if ((cx.scope->has_packs && fold_dots(tok)) || !starts_type(tok->next))
+    return NULL;
+  bool no_gt = cx.no_gt;
+  cx.no_gt = false;
+  bool ok = cxx_try(try_type_id, &t);
+  cx.no_gt = no_gt;
+  if (!ok)
     return NULL;
   *rest = t.end;
   return t.ty;
@@ -2471,8 +2696,12 @@ static Node *sizeof_expr(Token **rest, Token *tok) {
   Token *start = tok;
   bool is_align = is(tok, T_ALIGNOF);
   tok = tok->next;
-  if (is(tok, T_ELLIPSIS))
-    error_tok(tok, "templates are not supported yet");
+  if (is(tok, T_ELLIPSIS)) {
+    Token *name = skip_tok(tok->next, T_LPAREN);
+    int n = pack_size(name);
+    *rest = skip_tok(name->next, T_RPAREN);
+    return num(n, ty_uintptr, start);
+  }
   Type *ty = is(tok, T_LPAREN) ? cast_type(&tok, tok) : NULL;
   Node *e = NULL;
   if (ty && is(tok, T_LBRACE)) {
@@ -2519,12 +2748,16 @@ bool calls_function(Node *n) {
          calls_function(n->els);
 }
 
+static bool is_postfix(Token *tok) {
+  return is(tok, T_LPAREN) || is(tok, T_LBRACKET) || is(tok, T_DOT) || is(tok, T_ARROW) || is(tok, T_INC) || is(tok, T_DEC);
+}
+
 static Node *address_of(Token **rest, Token *tok) {
   Token *start = tok;
   tok = tok->next;
   // &C::member makes a pointer to a member.
-  Token *t = is(tok, T_SCOPE) ? tok->next : tok;
-  if (t->kind == TK_IDENT && is(t->next, T_SCOPE)) {
+  Token *t = tok;
+  if (is(tok, T_SCOPE) || is_qualified(tok)) {
     Scope *sc = nested_name(&t, tok);
     if (sc->kind == SC_CLASS && (t->kind == TK_IDENT || is(t, T_OPERATOR))) {
       Type *conv = NULL;
@@ -2533,6 +2766,9 @@ static Node *address_of(Token **rest, Token *tok) {
       if (at == t)
         t = t->next;
       Decl *d = lookup_in(sc, name, LK_ALL);
+      Token *angle = d && is(t, T_LT) && names_template(d) ? skip_angles(t) : NULL;
+      if (is_postfix(angle ? angle->next : t))
+        d = NULL;                      // the address of what a call or access gives
       if (d && real_decl(d)->kind == D_FIELD) {
         *rest = t;
         check_access(d, sc->cls, at);
@@ -2549,10 +2785,16 @@ static Node *address_of(Token **rest, Token *tok) {
       if (d && d->kind == D_FUNC) {
         *rest = t;
         Node *n = function_set(d, NULL, sc, true, at);
+        if (angle)
+          explicit_args(n, rest, t);
+        n->cxx->is_address = true;
         CxxFunc *fn = single_function(n);
         if (fn && fn->cls && !fn->is_static) {
           check_access(d, sc->cls, at);
           need_type(fn, at);
+          need_noexcept(fn);
+          if (cx.no_gt)                // as a template argument it is the function that matters
+            return n;
           return member_function_ptr(fn, member_ptr_to(fn->ty, fn->cls), at);
         }
         return n;
@@ -2565,6 +2807,7 @@ static Node *address_of(Token **rest, Token *tok) {
     if (fn && (!fn->cls || fn->is_static))
       return load(e);
     e->cxx->object = NULL;
+    e->cxx->is_address = true;
     return e;
   }
   return unary_op(T_AND, e, false, start);
@@ -2607,9 +2850,12 @@ static Node *parse_unary(Token **rest, Token *tok) {
       return sizeof_expr(rest, tok);
     case T_NOEXCEPT: {
       Token *t = skip_tok(tok->next, T_LPAREN);
+      bool no_gt = cx.no_gt;
+      cx.no_gt = false;
       cx.uneval++;
       Node *e = parse_expr(&t, t);
       cx.uneval--;
+      cx.no_gt = no_gt;
       *rest = skip_tok(t, T_RPAREN);
       return num(!may_throw(e), ty_bool, tok);
     }
@@ -2666,7 +2912,7 @@ Node *parse_unary_operand(Token **rest, Token *tok) {
 }
 
 static int precedence(Token *tok) {
-  if (tok->kind != TK_PUNCT)
+  if (tok->kind != TK_PUNCT || (cx.no_gt && (tok->val == T_GT || tok->val == T_SHR)))
     return 0;
   switch (tok->val) {
   case T_DOT_STAR: case T_ARROW_STAR: return 12;
@@ -2742,6 +2988,10 @@ static Node *cond_node(Node *c, Node *a, Node *b, Type *ty, Token *tok) {
 
 // c ? a : b
 Node *conditional(Node *c, Node *a, Node *b, Token *tok) {
+  if (a->kind == ND_CXX_SET && b->kind != ND_CXX_SET && is_null_constant(b))
+    a = load(a);
+  else if (b->kind == ND_CXX_SET && a->kind != ND_CXX_SET && is_null_constant(a))
+    b = load(b);
   if (a->kind == ND_CXX_SET && b->kind != ND_CXX_SET)
     a = convert(a, uncv(b->ty), NULL, tok);
   else if (b->kind == ND_CXX_SET && a->kind != ND_CXX_SET)
@@ -2937,12 +3187,28 @@ int64_t parse_const_int(Token **rest, Token *tok, Type **ty) {
   return v;
 }
 
+// The value of the atomic constraint from tok to end. It has no && or ||, or
+// is a whole expression.
+bool parse_atom(Token *tok, Token *end) {
+  Token *rest;
+  cx.const_ctx++;
+  Node *e = parse_binary(&rest, tok, 3);
+  if (rest != end)
+    e = parse_expr(&rest, tok);
+  if (e->kind == ND_CXX_SET || e->kind == ND_CXX_LIST || uncv(e->ty)->kind != TY_BOOL)
+    error_tok(tok, "a constraint must be of type bool");
+  bool v = const_int(load(e), "constraint");
+  cx.const_ctx--;
+  return v;
+}
+
 Type *decltype_of(Node *e, bool paren) {
   if (e->kind == ND_CXX_SET) {
     CxxFunc *fn = single_function(e);
     if (!fn)
       error_tok(e->tok, "decltype of an overloaded function");
     need_type(fn, e->tok);
+    need_noexcept(fn);
     return paren ? ref_to(fn->ty, 1) : fn->ty;
   }
   if (!paren) {

@@ -21,17 +21,25 @@ typedef struct {
   Scope *qual;           // the scope named before it, or NULL
   bool typed;            // there was a type specifier
   bool is_ctor, is_dtor;
+  bool defines;          // function: its body follows
   Type *conversion;      // conversion function: its type
   Decl **bindings;       // the names of a structured binding, then NULL
   Param *params;         // of the function that the name is
   int nparams;
+  FnPack *packs;
   bool has_noexcept;
+  Token *noexcept_tok;   // it waits: the '('
+  Scope *noexcept_scope;
+  Token *requires_tok;   // what follows `requires`, or NULL
+  Scope *requires_scope;
+  Scope *scope;          // that what follows the name is in
+  TArgs *targs;          // after the name, or NULL
   Attr attr;
   Node *count;           // new-expression: the first bound of an array
 } Declarator;
 
 enum { IN_NAMESPACE, IN_BLOCK, IN_CLASS, IN_PARAM, IN_TYPE_ID };         // parse_specifiers
-enum { NAMED = 1, ABSTRACT = 2, MAY_INIT = 4, NEW_TYPE = 8 };            // parse_declarator
+enum { NAMED = 1, ABSTRACT = 2, MAY_INIT = 4, NEW_TYPE = 8, DIRECT = 16 }; // parse_declarator
 
 extern Type *ty_decltype_auto;
 
@@ -39,7 +47,7 @@ void parse_specifiers(Token **rest, Token *tok, Spec *s, int where);
 void parse_declarator(Token **rest, Token *tok, Declarator *d, Type *base, int mode);
 Token *skip_attributes(Token *tok);
 void any_attributes(Token **rest, Token *tok, Attr *attr);
-Param *parse_params(Token **rest, Token *tok, int *n, bool *variadic);
+Param *parse_params(Token **rest, Token *tok, int *n, bool *variadic, FnPack **packs);
 bool is_noexcept_spec(Token **rest, Token *tok);
 bool is_plain_auto(Type *ty);
 extern Type *deduced_auto;
@@ -76,5 +84,12 @@ void handlers(Token **rest, Token *tok, Node *n, bool again);
 void parse_body(CxxFunc *fn);                                          // cxx_stmt.c
 Node *local_static(Decl *v, Token **rest, Token *tok, bool constant);
 Token *declarator_end(Token *tok, Declarator *d);
+Token *replay_declaration(Token *tok);             // in cx.scope, which may be SC_TEMPLATE
+void define_class(Token **rest, Token *tok, CxxClass *c, Token *key);  // tok follows the name
+Token *skip_body(Token *tok);
+void guide_declarator(Token **rest, Token *tok, Declarator *d);
+void merge_attributes(Attr *to, Attr *a);
+bool is_internal_scope(Scope *sc);
+CxxFunc *inherited_ctor(CxxClass *c, CxxFunc *f, Token *tok);
 
 #endif

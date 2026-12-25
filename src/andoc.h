@@ -167,6 +167,8 @@ noreturn void error_tok(Token *tok, char *fmt, ...) __attribute__((format(ANDOC_
 void warn_tok(Token *tok, char *fmt, ...) __attribute__((format(ANDOC_PRINTF, 2, 3)));
 extern bool opt_quiet_warnings;   // -w
 extern jmp_buf *error_trap;       // when set, error_tok jumps there and prints nothing (C++: cxx_try)
+extern void (*error_context)(void);  // called after an error's message
+void note_tok(Token *tok, char *fmt, ...) __attribute__((format(printf, 2, 3)));
 
 // Diagnostics with a -W name. The level is what happens without options:
 // DG_OFF nothing, DG_WARN a warning, DG_ERROR an error. -W<opt>, -Wno-<opt>,
@@ -376,6 +378,7 @@ struct Obj {
   bool is_no_destroy;  // C++: [[clang::no_destroy]]
   bool is_by_ptr;      // C++: parameter that is the address of its object
   struct CxxFunc *fn;  // C++: the function this is a symbol of
+  struct Decl *cxx_decl;  // C++: the variable with linkage
   void *eval;          // C++: the object in the constant evaluation that is running
 
   // Global variable
@@ -627,6 +630,33 @@ extern TopAsm *top_asms;
 
 Obj *parse(Token *tok);   // returns the list of globals and functions
 Obj *cxx_parse(Token *tok);   // the same for C++
+
+// The builtin type traits: those from SAME to NOTHROW_ASSIGNABLE take two
+// types, the CONSTRUCTIBLE ones any number and the others one.
+#define CXX_TRAITS(X) \
+  X(SAME, "is_same") X(BASE_OF, "is_base_of") X(CONVERTIBLE, "is_convertible") X(CONVERTIBLE_TO, "is_convertible_to") \
+  X(ASSIGNABLE, "is_assignable") X(TRIVIALLY_ASSIGNABLE, "is_trivially_assignable") \
+  X(NOTHROW_ASSIGNABLE, "is_nothrow_assignable") \
+  X(CONSTRUCTIBLE, "is_constructible") X(TRIVIALLY_CONSTRUCTIBLE, "is_trivially_constructible") \
+  X(NOTHROW_CONSTRUCTIBLE, "is_nothrow_constructible") \
+  X(CLASS, "is_class") X(UNION, "is_union") X(ENUM, "is_enum") X(EMPTY, "is_empty") X(POLYMORPHIC, "is_polymorphic") \
+  X(ABSTRACT, "is_abstract") X(FINAL, "is_final") X(AGGREGATE, "is_aggregate") X(POD, "is_pod") X(TRIVIAL, "is_trivial") \
+  X(TRIVIALLY_COPYABLE, "is_trivially_copyable") X(STANDARD_LAYOUT, "is_standard_layout") \
+  X(LITERAL_TYPE, "is_literal_type") X(DESTRUCTIBLE, "is_destructible") \
+  X(NOTHROW_DESTRUCTIBLE, "is_nothrow_destructible") X(TRIVIALLY_DESTRUCTIBLE, "is_trivially_destructible") \
+  X(TRIVIAL_DTOR, "has_trivial_destructor") X(VIRTUAL_DTOR, "has_virtual_destructor") \
+  X(TRIVIAL_COPY, "has_trivial_copy") X(TRIVIAL_CTOR, "has_trivial_constructor") \
+  X(TRIVIAL_ASSIGN, "has_trivial_assign") X(UNIQUE, "has_unique_object_representations")
+
+typedef enum {
+  TR_NONE,
+#define X(id, s) TR_##id,
+  CXX_TRAITS(X)
+#undef X
+  TR_COUNT,
+} TraitId;
+
+extern char *cxx_trait_names[];  // C++: "__is_same" at TR_SAME, ...
 // Look up a global by C name after parse() (used by codegen for refs).
 Obj *find_global(char *name);
 extern bool opt_fcommon;          // -fcommon
@@ -665,6 +695,7 @@ typedef enum {
   TY_VLA,     // variable-length array
   TY_STRUCT,
   TY_UNION,
+  TY_DEPENDENT, // C++: depends on template parameters; only in the front end's patterns
 } TypeKind;
 
 struct Type {
@@ -737,6 +768,9 @@ struct Type {
   bool is_sret;      // TY_FUNC, lowered: the first parameter is the address of the result
   struct CxxClass *cls;  // TY_STRUCT, TY_UNION
   struct Decl *decl;     // TY_ENUM: its name
+  struct Dep *dep;       // TY_DEPENDENT: what it is; TY_ARRAY, TY_FUNC: bound or noexcept that depends
+                         // on parameters; a placeholder for a class template: which
+  bool is_pack;          // in the parameters of a dependent TY_FUNC: followed by '...'
   Type *mclass;      // pointer to member of this class; `base` is the member's type
 };
 

@@ -92,8 +92,8 @@ struct A {}; struct B {}; B *f(A *a) { return static_cast<B *>(a); }
 const int *f(); int *g() { return const_cast<double *>(f()); }
 //# return
 struct A {}; int f() { return A(); }
-//# not supported yet
-template <class T> T f(T);
+//# expected ',' or '>'
+template <class T T f(T);
 //# expected 'catch'
 void f() { try { } }
 //# after 'catch (...)'
@@ -104,8 +104,6 @@ void f() { goto l; try { l:; } catch (...) { } }
 struct A { A() try { } catch (...) { return; } };
 //# abstract
 struct A { virtual void f() = 0; }; void f(A &a) { throw a; }
-//# not supported yet
-void f() { auto l = [](auto x) { return x; }; }
 //# operands
 struct A {}; void f(A a, A b) { a + b; }
 //# this

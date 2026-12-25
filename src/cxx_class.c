@@ -14,8 +14,8 @@ void number_unnamed(Decl *d, Scope *sc) {
   d->discriminator = sc->nunnamed++;
 }
 
-CxxClass *new_class(Name *name, Token *tok, Scope *parent, TypeKind kind) {
-  while (parent->kind == SC_PARAMS || parent->kind == SC_ENUM)
+CxxClass *new_class(Name *name, Token *tok, Scope *parent, TypeKind kind, Scope *inner) {
+  while (parent->kind == SC_PARAMS || parent->kind == SC_ENUM || parent->kind == SC_TEMPLATE)
     parent = parent->parent;
   CxxClass *c = xcalloc(1, sizeof(CxxClass));
   Type *ty = struct_type();
@@ -29,7 +29,8 @@ CxxClass *new_class(Name *name, Token *tok, Scope *parent, TypeKind kind) {
   c->is_union = kind == TY_UNION;
   c->fn = parent->fn;
   c->outer = parent->kind == SC_CLASS ? parent->cls : NULL;
-  c->scope = new_scope(SC_CLASS, parent, name);
+  c->scope = new_scope(SC_CLASS, inner ? inner : parent, name);
+  c->scope->has_packs = c->scope->parent->has_packs;
   c->scope->cls = c;
   Decl *d = new_decl(D_TYPE, name, tok, parent);
   d->is_tag = true;
@@ -39,7 +40,8 @@ CxxClass *new_class(Name *name, Token *tok, Scope *parent, TypeKind kind) {
     number_unnamed(d, parent);
   else if (c->fn)
     d->discriminator = local_discriminator(&c->fn->local_names, name);
-  bind_decl(parent, name, d);
+  if (!inner)
+    bind_decl(parent, name, d);
   if (name) {
     Decl *i = new_decl(D_TYPE, name, tok, c->scope);
     i->ty = ty;
@@ -49,8 +51,15 @@ CxxClass *new_class(Name *name, Token *tok, Scope *parent, TypeKind kind) {
   return c;
 }
 
+// Whether the class ty is complete, after an instantiation if that is needed.
+bool is_complete(Type *ty, Token *tok) {
+  return ty->cls->is_complete || (ty->cls->in_template && complete_class(ty->cls, tok));
+}
+
 void require_complete(Type *ty, Token *tok) {
   Type *e = elem_type(ty);
+  if (is_class(e) && e->cls->in_template && !e->cls->is_complete)
+    complete_class(e->cls, tok);
   if (ty->kind == TY_VOID || (ty->kind == TY_ARRAY && ty->array_len < 0) || (is_class(e) && !e->cls->is_complete) ||
       (e->kind == TY_ENUM && !e->enum_base))
     error_tok(tok, "'%s' is an incomplete type", cxx_type_str(ty));
@@ -59,6 +68,8 @@ void require_complete(Type *ty, Token *tok) {
 bool derived_from(CxxClass *c, CxxClass *base) {
   if (c == base)
     return true;
+  if (c->in_template && !c->is_complete)
+    complete_class(c, NULL);
   for (int i = 0; i < c->nbases; i++)
     if (derived_from(c->bases[i].cls, base))
       return true;
@@ -145,9 +156,21 @@ CxxFunc *find_dtor(CxxClass *c) {
 
 Decl *default_ctor(CxxClass *c) {
   for (Decl *d = c->ctors; d; d = d->next)
-    if (!d->fn->nparams || d->fn->params[0].def)
+    if (!d->fn->is_pattern && (!d->fn->nparams || d->fn->params[0].def))
       return d;
   return NULL;
+}
+
+static bool has_ctor_template(CxxClass *c) {
+  for (Decl *d = c->ctors; d; d = d->next)
+    if (d->fn->is_pattern)
+      return true;
+  return false;
+}
+
+// Whether a constructor, perhaps of a template, can be called without arguments.
+bool constructs_empty(CxxClass *c, Token *tok) {
+  return default_ctor(c) || (has_ctor_template(c) && overload(c->ctors, NULL, NULL, NULL, 0, false, tok, true));
 }
 
 // A value of the class for asking overload resolution what copies it.
@@ -765,7 +788,7 @@ static void place_field(Layout *l, Field *f, int64_t *bits) {
 
 // The ABI's "POD for the purposes of layout": what C++03 calls a POD.
 static bool layout_pod(CxxClass *c) {
-  if (c->nbases || c->is_dynamic)
+  if (c->nbases || c->is_dynamic || has_ctor_template(c))
     return false;
   for (int i = 0; i < c->nfuncs; i++) {
     CxxFunc *f = c->funcs[i];
@@ -938,12 +961,13 @@ void layout_class(CxxClass *c) {
     }
   }
 
-  c->is_aggregate = !c->has_user_ctor && !c->is_dynamic && !c->nvbases;
+  bool templates = has_ctor_template(c);
+  c->is_aggregate = !templates && !c->has_user_ctor && !c->is_dynamic && !c->nvbases;
   for (int i = 0; i < c->nfuncs; i++)
     if (c->funcs[i]->inherited_from || (c->funcs[i]->is_ctor && !c->funcs[i]->is_implicit && opt_cxx_version >= 202002))
       c->is_aggregate = false;
   if (c->has_direct_ctor && opt_cxx_version < 202002) {
-    bool provided = false;
+    bool provided = templates;
     for (int i = 0; i < c->nfuncs; i++)
       provided |= c->funcs[i]->is_ctor && !c->funcs[i]->is_implicit && (c->funcs[i]->is_user_provided || c->funcs[i]->is_explicit);
     c->is_aggregate = !provided && !c->is_dynamic;
@@ -966,6 +990,7 @@ void layout_class(CxxClass *c) {
 // The function's object for a whole object: the one for bases does as well if
 // there are no virtual bases.
 Obj *ctor_obj(CxxFunc *fn) {
+  fn->for_whole = true;
   return fn->cls->nvbases ? variant_obj(fn, "C1") : func_obj(fn);
 }
 
@@ -973,6 +998,8 @@ Obj *ctor_obj(CxxFunc *fn) {
 Obj *dtor_obj(CxxFunc *fn, int kind) {
   if (!kind)
     return variant_obj(fn, "D0");
+  fn->for_whole |= kind == 1;
+  fn->for_base |= kind == 2;
   return kind == 1 && fn->cls->nvbases ? variant_obj(fn, "D1") : func_obj(fn);
 }
 
@@ -991,12 +1018,37 @@ static void emit_expr(Node *e, Token *tok) {
 typedef struct MemInit MemInit;
 struct MemInit {
   MemInit *next;
+  Scope *scope;            // element of an expansion: with its packs
   Token *tok;            // the name
   Token *args;           // '(' or '{'
   CxxClass *base;
   Decl *field;
   bool used;
 };
+
+static MemInit *parse_mem_init(Token **rest, Token *tok, CxxClass *c, MemInit *before) {
+  MemInit *m = xcalloc(1, sizeof(MemInit));
+  m->tok = tok;
+  Decl *d = tok->kind == TK_IDENT && !is(tok->next, T_SCOPE) && !is(tok->next, T_LT) ?
+            lookup_here(c->scope, name_of(tok), LK_ALL) : NULL;
+  if (d && real_decl(d)->kind == D_FIELD) {
+    m->field = d;
+    tok = tok->next;
+  } else {
+    Type *ty = try_type_specifier(&tok, tok);
+    if (!ty || !is_class(ty))
+      error_tok(m->tok, "'%.*s' is not a member or base", m->tok->len, m->tok->loc);
+    m->base = ty->cls;
+  }
+  if (!is(tok, T_LPAREN) && !is(tok, T_LBRACE))
+    error_tok(tok, "expected '(' or '{'");
+  m->args = tok;
+  for (MemInit *o = before; o; o = o->next)
+    if ((m->base && o->base == m->base) || (m->field && o->field == m->field))
+      error_tok(m->tok, "more than one initializer for '%.*s'", m->tok->len, m->tok->loc);
+  *rest = skip_balanced(tok);
+  return m;
+}
 
 static MemInit *parse_mem_inits(Token **rest, Token *tok, CxxClass *c) {
   MemInit head = {0}, *cur = &head;
@@ -1006,27 +1058,23 @@ static MemInit *parse_mem_inits(Token **rest, Token *tok, CxxClass *c) {
   }
   do {
     tok = tok->next;
-    MemInit *m = cur = cur->next = xcalloc(1, sizeof(MemInit));
-    m->tok = tok;
-    Decl *d = tok->kind == TK_IDENT && !is(tok->next, T_SCOPE) ? lookup_here(c->scope, name_of(tok), LK_ALL) : NULL;
-    if (d && real_decl(d)->kind == D_FIELD) {
-      m->field = d;
-      tok = tok->next;
-    } else {
-      Type *ty = try_type_specifier(&tok, tok);
-      if (!ty || !is_class(ty))
-        error_tok(m->tok, "'%.*s' is not a member or base", m->tok->len, m->tok->loc);
-      m->base = ty->cls;
+    Token *end = NULL;                 // of an expansion
+    if (cx.scope->has_packs) {
+      end = after_name(tok);
+      end = is(end, T_LPAREN) || is(end, T_LBRACE) ? skip_balanced(end) : NULL;
     }
-    if (!is(tok, T_LPAREN) && !is(tok, T_LBRACE))
-      error_tok(tok, "expected '(' or '{'");
-    m->args = tok;
-    for (MemInit *o = head.next; o != m; o = o->next)
-      if ((m->base && o->base == m->base) || (m->field && o->field == m->field))
-        error_tok(m->tok, "more than one initializer for '%.*s'", m->tok->len, m->tok->loc);
-    tok = skip_balanced(tok);
-    if (is(tok, T_ELLIPSIS))
-      error_tok(tok, "templates are not supported yet");
+    if (end && is(end, T_ELLIPSIS)) {
+      Expansion x;
+      expand_range(&x, tok, end);
+      x.end = end->next;
+      while (next_element(&x)) {
+        cur = cur->next = parse_mem_init(&end, tok, c, head.next);
+        cur->scope = cx.scope;
+      }
+      tok = x.end;
+    } else {
+      cur = cur->next = parse_mem_init(&tok, tok, c, head.next);
+    }
   } while (is(tok, T_COMMA));
   for (MemInit *m = head.next; m; m = m->next)
     number_closures(m->args, skip_balanced(m->args));
@@ -1073,7 +1121,11 @@ static Node *init_base(CxxClass *b, Node *dst, MemInit *list, Token *tok) {
   m->used = true;
   Node **args;
   Token *end;
+  Scope *saved = cx.scope;
+  if (m->scope)
+    cx.scope = m->scope;
   int n = parse_args(&end, m->args, &args);
+  cx.scope = saved;
   if (n == 0 && b->trivial_default)
     return zero_object(dst, m->tok);
   return construct_base(b, dst, args, n, is(m->args, T_LBRACE), m->tok);
@@ -1201,6 +1253,7 @@ void ctor_prologue(CxxFunc *fn, Token **rest, Token *tok, bool complete) {
     if (inherited && fn->inherited_from->cls == b->cls) {
       CxxFunc *f = fn->inherited_from;
       use_function(f);
+      f->for_base = true;
       Node *obj = retype(addr_of(dst), pointer_to(b->cls->ty));
       Node *vtt = b->cls->nvbases ? ctor_vtt_arg(b->cls, at) : NULL;
       emit_expr(make_call(fn_ref(func_obj(f), at), f->ty, f, obj, vtt, inherited, fn->nparams, at), at);
@@ -1248,7 +1301,7 @@ Node *destroy_base(Node *obj, CxxClass *b, Token *tok) {
   int n = 1;
   if (b->nvbases)
     args[n++] = ctor_vtt_arg(b, tok);
-  Node *c = raw_call(fn_ref(func_obj(d), tok), ty_void, args, n, tok);
+  Node *c = raw_call(fn_ref(dtor_obj(d, 2), tok), ty_void, args, n, tok);
   c->nothrow = d->ty->is_noexcept;
   return c;
 }
@@ -1431,78 +1484,117 @@ static bool is_scalar(Type *ty) {
   return is_numeric(ty) || (ty->kind == TY_PTR && !ty->ref) || ty->mclass;
 }
 
-int64_t type_trait(char *name, Type **ty, int n, Token *tok, bool *known) {
-  *known = true;
-  Type *t = n ? ty[0] : NULL, *u = n > 1 ? ty[1] : NULL;
-  if (!t) {
-    *known = false;
-    return 0;
+static bool destructible(Type *ty, bool nothrow) {
+  Type *e = elem_type(ty);
+  if (is_ref(ty))
+    return true;
+  if (ty->kind == TY_VOID || ty->kind == TY_FUNC || (ty->kind == TY_ARRAY && ty->array_len < 0))
+    return false;
+  if (!is_class(e))
+    return true;
+  Decl *d = e->cls->dtor;
+  if (!d || d->fn->is_deleted || d->access != AC_PUBLIC)
+    return false;
+  if (nothrow)
+    need_noexcept(d->fn);
+  return !nothrow || d->fn->ty->is_noexcept;
+}
+
+// The bytes of an object that hold its value, or -1 if equal values may have
+// different bytes.
+static int64_t value_bytes(Type *ty) {
+  if (ty->kind == TY_ARRAY) {
+    int64_t n = ty->size < 0 ? -1 : value_bytes(ty->base);
+    return n < 0 ? -1 : n * ty->array_len;
   }
-  char *s = name + 2;
+  if (!is_class(ty))
+    return is_scalar(ty) && !is_flonum(ty) && ty->kind != TY_COMPLEX && ty->kind != TY_BITINT ? ty->size : -1;
+  CxxClass *c = ty->cls;
+  if (c->is_dynamic || c->nvbases || c->by_address)
+    return -1;
+  int64_t sum = 0, bits = 0;
+  for (int i = 0; i < c->nbases; i++) {
+    int64_t n = c->bases[i].cls->is_empty ? 0 : value_bytes(c->bases[i].cls->ty);
+    if (n < 0)
+      return -1;
+    sum += n;
+  }
+  for (int i = 0; i < c->nfields; i++) {
+    Member *m = c->fields[i].member;
+    if (m->is_bitfield) {
+      bits += m->bit_width;
+      continue;
+    }
+    int64_t n = value_bytes(m->ty);
+    if (n < 0 || (c->is_union && n != ty->size))
+      return -1;
+    sum = c->is_union ? n : sum + n;
+  }
+  return bits % 8 ? -1 : sum + bits / 8;
+}
+
+void init_traits(void) {
+  for (int i = 1; i < TR_COUNT; i++)
+    intern_name(cxx_trait_names[i], strlen(cxx_trait_names[i]))->trait = i;
+}
+
+int64_t type_trait(TraitId id, Type **ty, int n, Token *tok) {
+  bool constructs = id >= TR_CONSTRUCTIBLE && id <= TR_NOTHROW_CONSTRUCTIBLE;
+  bool two = id >= TR_SAME && id <= TR_NOTHROW_ASSIGNABLE;
+  if (constructs ? n < 1 : n != 1 + two)
+    error_tok(tok, "'%s' needs %s", cxx_trait_names[id], constructs ? "at least one type" : two ? "two types" : "one type");
+  Type *t = ty[0], *u = n > 1 ? ty[1] : NULL;
   CxxClass *c = is_class(t) ? t->cls : NULL;
-#define TRAIT(x) (!strcmp(s, x))
-  if (TRAIT("is_same") && u)
-    return same_type(t, u);
-  if (TRAIT("is_class"))
-    return c && !c->is_union;
-  if (TRAIT("is_union"))
-    return c && c->is_union;
-  if (TRAIT("is_enum"))
-    return t->kind == TY_ENUM;
-  if (TRAIT("is_base_of") && u)
-    return c && is_class(u) && !c->is_union && derived_from(u->cls, c);
+  switch (id) {
+  case TR_SAME: return same_type(t, u);
+  case TR_CLASS: return c && !c->is_union;
+  case TR_UNION: return c && c->is_union;
+  case TR_ENUM: return t->kind == TY_ENUM;
+  case TR_BASE_OF:
+    if (!c || !is_class(u) || c->is_union || u->cls->is_union)
+      return false;
+    if (same_type_nocv(t, u))
+      return true;
+    require_complete(u, tok);
+    return derived_from(u->cls, c);
+  default: break;
+  }
   Type *e = elem_type(t);
   CxxClass *ec = is_class(e) ? e->cls : NULL;
-  static char *whole[] = {"is_empty", "is_polymorphic", "is_abstract", "is_final", "is_aggregate", "is_pod", "is_trivial",
-                          "is_trivially_copyable", "is_standard_layout", "is_literal_type", "has_trivial_destructor",
-                          "has_virtual_destructor", "is_trivially_destructible", "has_trivial_copy", "has_trivial_constructor",
-                          "has_trivial_assign"};
-  bool listed = false;
-  for (size_t i = 0; i < sizeof(whole) / sizeof(*whole); i++)
-    listed |= TRAIT(whole[i]);
-  bool construct_trait = TRAIT("is_constructible") || TRAIT("is_trivially_constructible") || TRAIT("is_nothrow_constructible");
-  bool assign_trait = (TRAIT("is_assignable") || TRAIT("is_trivially_assignable") || TRAIT("is_nothrow_assignable")) && u;
-  bool convert_trait = (TRAIT("is_convertible_to") || TRAIT("is_convertible")) && u;
-  if (!listed && !construct_trait && !assign_trait && !convert_trait) {
-    *known = false;
-    return 0;
-  }
   if (ec)
     require_complete(e, tok);
-  if (TRAIT("is_empty"))
-    return c && !c->is_union && c->is_empty;
-  if (TRAIT("is_polymorphic"))
-    return c && is_polymorphic(c);
-  if (TRAIT("is_abstract"))
-    return c && c->is_abstract;
-  if (TRAIT("is_final"))
-    return c && c->is_final;
-  if (TRAIT("is_aggregate"))
-    return t->kind == TY_ARRAY || (c && c->is_aggregate);
-  if (TRAIT("has_virtual_destructor"))
-    return c && find_dtor(c)->is_virtual;
-  if (TRAIT("has_trivial_destructor") || TRAIT("is_trivially_destructible"))
-    return is_ref(t) || (ec ? ec->trivial_dtor && !find_dtor(ec)->is_deleted : is_scalar(e));
   bool copyable = ec ? !ec->by_address && !(ec->nvbases || ec->is_dynamic) && trivially_assignable(ec) : is_scalar(e);
-  if (TRAIT("is_trivially_copyable"))
-    return copyable;
-  if (TRAIT("is_trivial"))
-    return copyable && (!ec || ec->trivial_default);
-  if (TRAIT("is_standard_layout"))
-    return ec ? is_standard_layout(ec) : is_scalar(e);
-  if (TRAIT("is_pod"))
-    return ec ? copyable && ec->trivial_default && is_standard_layout(ec) : is_scalar(e);
-  if (TRAIT("is_literal_type"))
-    return !ec || ec->trivial_dtor;
-  if (TRAIT("has_trivial_copy"))
-    return ec ? ec->trivial_copy : is_scalar(e);
-  if (TRAIT("has_trivial_constructor"))
-    return ec ? ec->trivial_default : is_scalar(e);
-  if (TRAIT("has_trivial_assign"))
-    return !e->is_const && (ec ? ec->trivial_assign : is_scalar(e));
-#undef TRAIT
-  bool trivially = strstr(s, "trivially") != NULL, nothrow = strstr(s, "nothrow") != NULL;
-  return try_trait(construct_trait ? 0 : assign_trait ? 1 : 2, ty, n, trivially, nothrow, tok);
+  switch (id) {
+  case TR_EMPTY: return c && !c->is_union && c->is_empty;
+  case TR_POLYMORPHIC: return c && is_polymorphic(c);
+  case TR_ABSTRACT: return c && c->is_abstract;
+  case TR_FINAL: return c && c->is_final;
+  case TR_AGGREGATE: return t->kind == TY_ARRAY || (c && c->is_aggregate);
+  case TR_VIRTUAL_DTOR: return c && find_dtor(c)->is_virtual;
+  case TR_DESTRUCTIBLE: return destructible(t, false);
+  case TR_NOTHROW_DESTRUCTIBLE: return destructible(t, true);
+  case TR_TRIVIAL_DTOR:
+  case TR_TRIVIALLY_DESTRUCTIBLE:
+    return destructible(t, false) && (is_ref(t) || !ec || ec->trivial_dtor);
+  case TR_TRIVIALLY_COPYABLE: return copyable;
+  case TR_TRIVIAL: return copyable && (!ec || ec->trivial_default);
+  case TR_STANDARD_LAYOUT: return ec ? is_standard_layout(ec) : is_scalar(e);
+  case TR_POD: return ec ? copyable && ec->trivial_default && is_standard_layout(ec) : is_scalar(e);
+  case TR_LITERAL_TYPE: return !ec || ec->trivial_dtor;
+  case TR_TRIVIAL_COPY: return ec ? ec->trivial_copy : is_scalar(e);
+  case TR_TRIVIAL_CTOR: return ec ? ec->trivial_default : is_scalar(e);
+  case TR_TRIVIAL_ASSIGN: return !e->is_const && (ec ? ec->trivial_assign : is_scalar(e));
+  case TR_UNIQUE: return t->size > 0 && value_bytes(t) == t->size;
+  case TR_CONSTRUCTIBLE:
+  case TR_TRIVIALLY_CONSTRUCTIBLE:
+  case TR_NOTHROW_CONSTRUCTIBLE:
+    return try_trait(0, ty, n, id == TR_TRIVIALLY_CONSTRUCTIBLE, id == TR_NOTHROW_CONSTRUCTIBLE, tok);
+  case TR_ASSIGNABLE:
+  case TR_TRIVIALLY_ASSIGNABLE:
+  case TR_NOTHROW_ASSIGNABLE:
+    return try_trait(1, ty, n, id == TR_TRIVIALLY_ASSIGNABLE, id == TR_NOTHROW_ASSIGNABLE, tok);
+  default: return try_trait(2, ty, n, false, false, tok);
+  }
 }
 
 bool is_polymorphic(CxxClass *c) {
@@ -1563,7 +1655,7 @@ typedef struct {
 static void run_trait(void *arg) {
   TraitTry *t = arg;
   Token *tok = t->tok;
-  Node *args[8];
+  Node **args = xcalloc(t->n, sizeof(Node *));
   for (int i = 1; i < t->n; i++) {
     Type *a = t->ty[i];
     Type *v = nonref(a);
@@ -1571,11 +1663,15 @@ static void run_trait(void *arg) {
   }
   Type *ty = t->ty[0];
   if (t->kind == 0) {
-    if (ty->kind == TY_VOID || ty->kind == TY_FUNC)
+    if (ty->kind == TY_VOID || ty->kind == TY_FUNC || (ty->kind == TY_ARRAY && ty->array_len < 0))
       error_tok(tok, "not constructible");
     Obj *o = plain_temp(ty, tok);
     t->result = t->n == 1 ? init_value(var_node(o, tok), ty, tok) : init_direct(var_node(o, tok), ty, args, t->n - 1, tok);
-    check_dtor(ty, tok);
+    CxxFunc *d = is_class(elem_type(ty)) ? find_dtor(elem_type(ty)->cls) : NULL;
+    if (d && d->is_deleted)
+      error_tok(tok, "not destructible");
+    if (d)
+      check_access(d->decl, NULL, tok);
   } else if (t->kind == 1) {
     Type *v = nonref(ty);
     Node *dst = set_cat(deref(num(0, pointer_to(v), tok), tok), is_ref(ty) && ty->ref == 1 ? CAT_LVALUE : CAT_XVALUE);

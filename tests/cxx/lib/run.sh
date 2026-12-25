@@ -1,6 +1,8 @@
 #!/bin/sh
 # Builds each test of this directory against our library and against the
 # system's, and compares the output. Usage: run.sh [test.cpp...]
+# CXXS="$PWD/andoc" tests andoc++ itself, linked by g++; the output may
+# then be g++'s or clang++'s, which evaluates arguments in another order.
 # CXXS, OPTS and SAN=0 narrow the configurations. RT=0 takes the runtime that
 # is there: `make rt` disturbs other tests that run at the same time.
 cd "$(dirname "$0")/../../.." || exit 1
@@ -32,11 +34,31 @@ toolchain() {
   esac
 }
 
+is_andoc() { case $(basename "$1") in andoc*) return 0 ;; esac; return 1; }
+
+# like_clang <standard> <flags>: whether the output is that of clang++ with the
+# system's library.
+like_clang() {
+  [ -n "$(command -v clang++)" ] &&
+    clang++ $(toolchain clang++) -w -std=$1 $2 -pthread -I$dir/support "$t" -o "$exe.clang" -lstdc++fs &&
+    "$exe.clang" </dev/null 2>&1 | cmp -s - "$exe.out"
+}
+
 # config <compiler> <name> <flags...>
 config() {
   cxx=$1
-  name=$2
+  name=$(basename "$2")
   shift 2
+  ref=$cxx
+  ld=$cxx
+  concepts=1
+  if is_andoc "$cxx"; then
+    export ANDOC_RESOURCE_DIR="${ANDOC_RESOURCE_DIR:-$PWD}"
+    ld=g++
+    ref=g++
+    echo 'template<class T> concept C = true; static_assert(C<int>);' | "$cxx" -std=c++20 -fsyntax-only -x c++ - 2>/dev/null || concepts=0
+  fi
+  opt_flags=$*
   set -- "$@" $(toolchain "$cxx")
   obj=$out/$name
   mkdir -p "$obj"
@@ -58,7 +80,11 @@ config() {
     std=$(sed -n 's|^// std: ||p' "$t")
     std=${std:-c++17}
     exe=$obj/$base
-    if ! "$cxx" -std=$std "$@" -pthread -I$dir/support "$t" -o "$exe.ref" -lstdc++fs ||
+    if [ $concepts = 0 ] && grep -q '^// needs: concepts' "$t"; then
+      echo "skip $name $base: no concepts"
+      continue
+    fi
+    if ! $ref -std=$std "$@" -pthread -I$dir/support "$t" -o "$exe.ref" -lstdc++fs ||
        ! "$exe.ref" >"$exe.ref.out" 2>&1 </dev/null; then
       echo "FAIL $name $base (with the system's library)"
       failed=$((failed + 1))
@@ -66,8 +92,9 @@ config() {
     fi
     if "$cxx" -std=$std -nostdinc++ -isystem include/c++ -Wall -Wextra -Wno-unused-parameter -Wno-unused-local-typedefs \
          "$@" -pthread -I$dir/support -c "$t" -o "$exe.o" &&
-       "$cxx" "$@" -pthread $link "$exe.o" "$obj/lib.a" $abi -o "$exe" &&
-       "$exe" >"$exe.out" 2>&1 </dev/null && cmp -s "$exe.out" "$exe.ref.out"; then
+       $ld "$@" -pthread $link "$exe.o" "$obj/lib.a" $abi -o "$exe" &&
+       "$exe" >"$exe.out" 2>&1 </dev/null &&
+       { cmp -s "$exe.out" "$exe.ref.out" || { is_andoc "$cxx" && like_clang "$std" "$opt_flags"; }; }; then
       passed=$((passed + 1))
     else
       echo "FAIL $name $base"
@@ -98,6 +125,7 @@ for cxx in $CXXS; do
 done
 if [ "${SAN:-1}" = 1 ]; then
   for cxx in $CXXS; do
+    is_andoc "$cxx" && continue
     # Not every installation has the sanitizers' runtime.
     if echo 'int main() {}' | "$cxx" $(toolchain "$cxx") -fsanitize=address,undefined -x c++ - \
          -o "$out/probe" 2>/dev/null; then

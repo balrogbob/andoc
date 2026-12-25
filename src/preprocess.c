@@ -35,6 +35,7 @@ bool opt_pp_asm;
 
 // Builtin function names for __has_builtin (the parser implements them).
 const char *andoc_builtin_names[] = {
+  "__builtin_memchr",
   "__builtin_expect", "__builtin_expect_with_probability", "__builtin_unreachable",
   "__builtin_trap", "__builtin_constant_p", "__builtin_offsetof",
   "__builtin_types_compatible_p", "__builtin_choose_expr", "__builtin_va_start",
@@ -1442,11 +1443,28 @@ static bool name_in(char **list, char *name) {
   return false;
 }
 
+char *cxx_trait_names[] = {
+#define X(id, s) [TR_##id] = "__" s,
+  CXX_TRAITS(X)
+#undef X
+};
+
+static bool is_trait_name(char *s) {
+  for (int i = 1; i < TR_COUNT; i++)
+    if (!strcmp(cxx_trait_names[i], s))
+      return true;
+  return false;
+}
+
 static bool name_is_builtin(char *name) {
+  static char *cxx_names[] = {
+    "__builtin_addressof", "__builtin_launder", "__builtin_bit_cast", "__builtin_is_constant_evaluated",
+    "__type_pack_element", "__make_integer_seq", NULL,
+  };
   for (int i = 0; andoc_builtin_names[i]; i++)
     if (!strcmp(andoc_builtin_names[i], name))
       return true;
-  return false;
+  return opt_cxx_version && (name_in(cxx_names, name) || is_trait_name(name));
 }
 
 // Whether a bare identifier names a C keyword (the tokenizer's table is used).
@@ -1855,13 +1873,16 @@ static char *string_list_arg(Token *open, Token **after) {
 }
 
 // Reads ( "string" ) and returns the unescaped string.
-static char *string_arg(Token *open, Token **after) {
-  Token *t = skip(open, "(");
+static char *string_literal(Token *t, Token **after) {
   if (t->kind != TK_STR)
     error_tok(t, "expected a string literal");
   char *s = destringize(t);
   *after = skip(t->next, ")");
   return s;
+}
+
+static char *string_arg(Token *open, Token **after) {
+  return string_literal(skip(open, "("), after);
 }
 
 // #pragma (and _Pragma) with the pragma's tokens, EOF-terminated. Pragmas the
@@ -2475,8 +2496,10 @@ static Token *directive(Token *hash, Token **cur) {
 
 // _Pragma ( "string" ): behaves like #pragma with the destringized text.
 static Token *pragma_operator(Token *tok, Token **cur) {
-  Token *after;
-  char *text = string_arg(tok->next, &after);
+  Token *after, *arg = skip(tok->next, "(");
+  while (arg->kind == TK_IDENT && expand_macro(&arg, arg))
+    ;
+  char *text = string_literal(arg, &after);
   Token *line = scratch_tokens(tok, text);
   do_pragma(tok, line, cur);
   return after;

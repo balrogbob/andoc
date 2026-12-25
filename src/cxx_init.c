@@ -117,6 +117,31 @@ static Node *flag_value(Obj *flag, int v, Token *tok) {
   return assign_node(var_node(flag, tok), num(v, ty_char, tok));
 }
 
+// The new temporary t, which init initializes.
+static Node *new_temp(Obj *t, Type *ty, Node *init, Token *tok) {
+  if (!cx.uneval) {
+    Temp *e = xcalloc(1, sizeof(Temp));
+    e->up = cx.temps;
+    e->var = t;
+    e->ty = uncv(ty);
+    if (needs_destroy(ty)) {
+      check_dtor(ty, tok);
+      if (cx.cond) {
+        e->flag = plain_temp(ty_char, tok);
+        init = comma(init, flag_value(e->flag, 1, tok));
+      } else if (unwinding()) {
+        e->mark = num_void(tok);
+        init = comma(init, e->mark);
+      }
+    }
+    cx.temps = e;
+  }
+  Node *r = var_node(t, tok);
+  r->ty = ty;
+  r->cat = CAT_XVALUE;
+  return comma(init, r);
+}
+
 // The object n has: a glvalue is itself, a prvalue goes to a temporary.
 Node *materialize(Node *n) {
   if (n->kind == ND_CXX_LIST || n->ty->kind == TY_VOID)
@@ -135,28 +160,34 @@ Node *materialize(Node *n) {
   } else {
     init = assign_node(var_node(t, tok), n);
   }
-  if (!cx.uneval) {
-    Temp *e = xcalloc(1, sizeof(Temp));
-    e->up = cx.temps;
-    e->var = t;
-    e->ty = uncv(ty);
-    e->source = n;
-    if (needs_destroy(ty)) {
-      check_dtor(ty, tok);
-      if (cx.cond) {
-        e->flag = plain_temp(ty_char, tok);
-        init = comma(init, flag_value(e->flag, 1, tok));
-      } else if (unwinding()) {
-        e->mark = num_void(tok);
-        init = comma(init, e->mark);
-      }
-    }
-    cx.temps = e;
+  Node *r = new_temp(t, ty, init, tok);
+  if (!cx.uneval)
+    cx.temps->source = n;
+  return r;
+}
+
+// The std::initializer_list ty for a braced list: a temporary array holds the
+// elements.
+Node *list_object(Type *ty, Node *list, Token *tok) {
+  require_complete(ty, tok);
+  CxxClass *c = ty->cls;
+  if (c->nfields != 2)
+    error_tok(tok, "std::initializer_list is not the one of the library");
+  Node *dest;
+  Node *p = new_prvalue(ty, tok, &dest);
+  int n = list->cxx->n;
+  if (!n) {
+    p->cxx->init = zero_object(dest, tok);
+    return p;
   }
-  Node *r = var_node(t, tok);
-  r->ty = ty;
-  r->cat = CAT_XVALUE;
-  return comma(init, r);
+  Type *arr = array_of(uncv(initializer_list_elem(ty)), n);
+  Obj *t = new_lvar("", arr, tok);
+  Node *init = init_array_list(var_node(t, tok), &arr, list, tok);
+  Node *a = new_temp(t, arr, init, tok);
+  Member *first = c->fields[0].member, *size = c->fields[1].member;
+  Node *i = assign_node(member_object(dest, first, tok), cast(load(a), first->ty));
+  p->cxx->init = comma(i, assign_node(member_object(copy_glvalue(dest), size, tok), num(n, uncv(size->ty), tok)));
+  return p;
 }
 
 // What to run for an object when control leaves its lifetime.
@@ -590,6 +621,7 @@ Node *construct(Node *dst, CxxFunc *ctor, Node **args, int n, bool base, Token *
     p = new_prvalue(uncv(c->ty), tok, &at);
   Node *self = retype(addr_of(at), pointer_to(c->ty));
   Obj *f = base ? func_obj(ctor) : ctor_obj(ctor);
+  ctor->for_base |= base;
   Node *vtt = base && c->nvbases ? ctor_vtt_arg(c, tok) : NULL;
   Node *call = make_call(fn_ref(f, tok), ctor->ty, ctor, self, vtt, a, n, tok);
   if (!p)
@@ -697,7 +729,7 @@ static bool string_fits(Type *ty, Node *e) {
   if (!is_char_array(ty) || !is_string(e))
     return false;
   Type *a = uncv(ty->base), *b = uncv(e->ty->base);
-  return same_type(a, b) || (a->kind == TY_CHAR && !a->chr && (b == ty_char || b->chr == 2));
+  return same_type(a, b) || (a->kind == TY_CHAR && !a->chr && ((b->kind == TY_CHAR && !b->chr) || b->chr == 2));
 }
 
 static Node *init_string(Node *dst, Type **ty, Node *e, Token *tok) {
@@ -1187,6 +1219,12 @@ Node *init_list(Node *dst, Type *ty, Node *list, bool copy, Token *tok) {
   ty = uncv(ty);
   CxxClass *c = ty->cls;
   Node *e = x->n == 1 ? x->elems[0] : NULL;
+  if (initializer_list_elem(ty) && !(e && e->kind != ND_CXX_LIST && e->kind != ND_CXX_SET && is_class(e->ty) && e->ty->cls == c)) {
+    Node *p = list_object(ty, list, tok);
+    if (x->n && !cx.in_ctor_init && cx.temps)
+      cx.temps->is_bound = true;
+    return init_from_prvalue(dst, p);
+  }
   if (e && e->kind != ND_CXX_LIST && e->kind != ND_CXX_SET && is_class(e->ty) && derived_from(e->ty->cls, c))
     return copy ? init_copy(dst, ty, e, tok) : init_direct(dst, ty, &e, 1, tok);
   if (c->is_aggregate) {
@@ -1201,9 +1239,15 @@ Node *init_list(Node *dst, Type *ty, Node *list, bool copy, Token *tok) {
   }
   if (x->names)
     error_tok(tok, "'%s' is no aggregate and cannot have designated initializers", cxx_type_str(ty));
-  if (x->n == 0 && default_ctor(c))
+  if (x->n == 0 && constructs_empty(c, tok))
     return init_value(dst, ty, tok);
-  CxxFunc *f = overload(c->ctors, NULL, NULL, x->elems, x->n, false, tok, false);
+  CxxFunc *f = list_ctor(c, list, false, tok, true);
+  if (f) {
+    if (copy && f->is_explicit)
+      error_tok(tok, "the explicit constructor '%s' cannot be used here", func_str(f));
+    return construct(dst, f, &list, 1, false, tok);
+  }
+  f = overload(c->ctors, NULL, NULL, x->elems, x->n, false, tok, false);
   if (copy && f->is_explicit)
     error_tok(tok, "the explicit constructor '%s' cannot be used here", func_str(f));
   for (int i = 0; i < x->n && i < f->nparams; i++)
@@ -1213,10 +1257,11 @@ Node *init_list(Node *dst, Type *ty, Node *list, bool copy, Token *tok) {
 
 // In a braced list a conversion must not lose values.
 void check_narrowing(Node *e, Type *ty, Token *tok) {
-  if (e->kind == ND_CXX_LIST || e->kind == ND_CXX_SET || cx.uneval)
+  if (e->kind == ND_CXX_LIST || e->kind == ND_CXX_SET || (cx.uneval && !error_trap))
     return;
   Type *from = e->ty;
-  if (!is_real(ty) || !is_real(from) || ty->mclass || from->mclass || same_type_nocv(ty, from))
+  bool to_bool = ty->kind == TY_BOOL && (from->kind == TY_PTR || from->kind == TY_ARRAY || from->mclass) && !from->is_nullptr;
+  if (!to_bool && (!is_real(ty) || !is_real(from) || ty->mclass || from->mclass || same_type_nocv(ty, from)))
     return;
   if (e->kind == ND_MEMBER)
     from = value_type(e);
@@ -1225,7 +1270,9 @@ void check_narrowing(Node *e, Type *ty, Token *tok) {
   if (ty->kind == TY_ENUM)
     return;
   bool narrow;
-  if (is_flonum(from))
+  if (to_bool)
+    narrow = true;
+  else if (is_flonum(from))
     narrow = !is_flonum(ty) || ty->size < from->size;
   else if (is_flonum(ty))
     narrow = true;
@@ -1239,7 +1286,7 @@ void check_narrowing(Node *e, Type *ty, Token *tok) {
   if (!narrow)
     return;
   Node *v;
-  bool known = const_value(e, &v);
+  bool known = !to_bool && const_value(e, &v);
   if (known) {
     if (is_flonum(from) && is_flonum(ty))
       return;
@@ -1399,9 +1446,12 @@ Node *new_expr(Token **rest, Token *tok, bool global) {
   *rest = tok;
   if (uses_auto(ty)) {
     Node *e = n == 1 ? args[0] : list && list->cxx->n == 1 ? list->cxx->elems[0] : NULL;
-    if (!e)
+    if (placeholder_template(ty))
+      ty = deduce_class(ty, list ? &list : args, list ? 1 : MAX(n, 0), false, start);
+    else if (e)
+      ty = deduce_auto(ty, e, start);
+    else
       error_tok(start, "'new auto' needs one initializer");
-    ty = deduce_auto(ty, e, start);
   }
   if (is_ref(ty) || ty->kind == TY_FUNC || ty->kind == TY_VOID)
     error_tok(start, "new of the type '%s'", cxx_type_str(ty));
@@ -1611,7 +1661,7 @@ Node *delete_expr(Token **rest, Token *tok, bool global) {
   Obj *p = plain_temp(pointer_to(elem), start);
   pre = assign_node(var_node(p, start), cast(e, p->ty));
 #define PTR() set_cat(var_node(p, start), CAT_PRVALUE)
-  bool complete = !is_class(elem) || elem->cls->is_complete;
+  bool complete = !is_class(elem) || is_complete(elem, start);
   if (complete)
     check_dtor(elem, start);
   Node *act = NULL;

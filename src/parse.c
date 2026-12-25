@@ -5824,6 +5824,8 @@ static Type *lib_type(char *name) {
     { ps[0] = vp; ps[1] = cvp; ps[2] = sz; return mk_fn(vp, ps, 3, false); }
   if (!strcmp(name, "memset"))
     { ps[0] = vp; ps[1] = ty_int; ps[2] = sz; return mk_fn(vp, ps, 3, false); }
+  if (!strcmp(name, "memchr"))
+    { ps[0] = cvp; ps[1] = ty_int; ps[2] = sz; return mk_fn(vp, ps, 3, false); }
   if (!strcmp(name, "memcmp"))
     { ps[0] = cvp; ps[1] = cvp; ps[2] = sz; return mk_fn(ty_int, ps, 3, false); }
   if (!strcmp(name, "strlen"))
@@ -6047,6 +6049,16 @@ static Node *atomic_builtin(Token **rest, Token *tok, char *nm, Node **a, int n)
     error_tok(tok, "too few arguments to %s", nm);
   Node *p = a[0];
   Type *pt = unqual_pointee(p, tok);
+  if ((pt->kind == TY_STRUCT || pt->kind == TY_UNION) &&
+      (!strcmp(b, "__atomic_load") || !strcmp(b, "__atomic_store") || !strcmp(b, "__atomic_exchange") ||
+       !strcmp(b, "__atomic_compare_exchange"))) {
+    // As an integer of the same size.
+    pt = pt->size == 1 ? ty_uchar : pt->size == 2 ? ty_ushort : pt->size == 4 ? ty_uint : ty_ullong;
+    int nptrs = !strcmp(b, "__atomic_exchange") || !strcmp(b, "__atomic_compare_exchange") ? 3 : 2;
+    for (int i = 0; i < nptrs && i < n; i++)
+      a[i] = new_cast(a[i], pointer_to(pt));
+    p = a[0];
+  }
   Node *pv = p;
 
   if (!strcmp(b, "__atomic_load_n") || !strcmp(b, "__c11_atomic_load")) {

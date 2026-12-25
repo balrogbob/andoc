@@ -49,6 +49,7 @@ Name *operator_name(int op) {
 }
 
 static void init_names(void) {
+  init_traits();
   static struct {
     char *s;
     int id;
@@ -142,6 +143,7 @@ void save_state(SavedState *s) {
   s->cur_ref_owner = cur_ref_owner;
   s->cur_labels = cur_labels;
   s->pending_gotos = pending_gotos;
+  s->vis = vis_cur;
 }
 
 void restore_state(SavedState *s) {
@@ -150,6 +152,9 @@ void restore_state(SavedState *s) {
   cur_ref_owner = s->cur_ref_owner;
   cur_labels = s->cur_labels;
   pending_gotos = s->pending_gotos;
+  vis_cur = s->vis;
+  if (cx.stmts)
+    *cx.stmts = NULL;         // what a failed attempt has added
 }
 
 bool cxx_try(void (*f)(void *), void *arg) {
@@ -163,7 +168,10 @@ bool cxx_try(void (*f)(void *), void *arg) {
     return false;
   }
   error_trap = &here;
+  bool delay = cx.delay_access;
+  cx.delay_access = false;
   f(arg);
+  cx.delay_access = delay;
   error_trap = outer;
   free(s);
   return true;
@@ -179,6 +187,7 @@ struct Binding {
   Scope *scope;
   Name *name;
   Decl *decl;    // variable, functions, typedef, ...
+  Decl *last;    // of the functions
   Decl *tag;     // a class or enum hidden by decl
 };
 
@@ -234,7 +243,7 @@ Scope *new_scope(ScopeKind kind, Scope *parent, Name *name) {
   sc->name = name;
   sc->tail = &sc->decls;
   if (parent)
-    sc->fn = parent->fn;
+    sc->fn = parent->fn, sc->has_packs = parent->has_packs;
   return sc;
 }
 
@@ -258,14 +267,13 @@ void bind_decl(Scope *sc, Name *name, Decl *d) {
   if (d->is_tag && b->decl && !b->decl->is_tag) {
     b->tag = d;
   } else if (d->kind == D_FUNC && b->decl && b->decl->kind == D_FUNC) {
-    Decl *last = b->decl;
-    while (last->next)
-      last = last->next;
-    last->next = d;
+    b->last->next = d;
+    while (b->last->next)
+      b->last = b->last->next;
   } else {
     if (b->decl && b->decl->is_tag)
       b->tag = b->decl;
-    b->decl = d;
+    b->decl = b->last = d;
   }
 }
 
@@ -275,8 +283,21 @@ static bool matches(Decl *d, int what) {
   return d->kind == D_TYPE || (what == LK_SCOPE && d->kind == D_NAMESPACE);
 }
 
-static bool visible(Decl *d) {
-  return (d->seq <= cx.seq_limit || d->scope->fn) && !d->is_hidden;
+// Whether d, which is bound in sc, was declared before the place looked from.
+static bool visible(Decl *d, Scope *sc) {
+  return (d->seq <= cx.seq_limit || sc->kind != SC_NAMESPACE) && !d->is_hidden;
+}
+
+// The functions of the set d that are not declared too late.
+static Decl *earlier_functions(Decl *d) {
+  Decl head = {0}, *cur = &head;
+  for (; d && d->seq <= cx.seq_limit; d = d->next) {
+    Decl *c = xcalloc(1, sizeof(Decl));
+    *c = *d;
+    c->next = NULL;
+    cur = cur->next = c;
+  }
+  return head.next;
 }
 
 Decl *lookup_here(Scope *sc, Name *name, int what) {
@@ -284,9 +305,9 @@ Decl *lookup_here(Scope *sc, Name *name, int what) {
   if (!b)
     return NULL;
   for (Decl *d = b->decl; d; d = d->next)
-    if (visible(d) && matches(d, what))
-      return d;
-  return b->tag && visible(b->tag) ? b->tag : NULL;
+    if (visible(d, sc) && matches(d, what))
+      return d->kind == D_FUNC && sc->kind == SC_NAMESPACE && b->last->seq > cx.seq_limit ? earlier_functions(d) : d;
+  return b->tag && visible(b->tag, sc) ? b->tag : NULL;
 }
 
 Decl *declared_here(Scope *sc, Name *name) {
@@ -346,13 +367,20 @@ static Decl *lookup_ns(Scope *sc, Name *name, int what) {
   return d;
 }
 
-// In the class and, where it has no such member, in its bases.
-Decl *lookup_class(CxxClass *c, Name *name, int what) {
+static bool skipped_base;    // lookup() has passed over a base
+
+static Decl *lookup_member(CxxClass *c, Name *name, int what, bool skip_dependent) {
+  if (c->in_template && !c->is_complete)
+    complete_class(c, NULL);
   Decl *d = lookup_here(c->scope, name, what);
   if (d)
     return d;
   CxxClass *from = NULL;
   for (int i = 0; i < c->nbases; i++) {
+    if (skip_dependent && c->bases[i].is_dependent) {
+      skipped_base = true;
+      continue;
+    }
     Decl *e = lookup_class(c->bases[i].cls, name, what);
     if (!e)
       continue;
@@ -371,6 +399,11 @@ Decl *lookup_class(CxxClass *c, Name *name, int what) {
     }
   }
   return d;
+}
+
+// In the class and, where it has no such member, in its bases.
+Decl *lookup_class(CxxClass *c, Name *name, int what) {
+  return lookup_member(c, name, what, false);
 }
 
 Decl *lookup_in(Scope *sc, Name *name, int what) {
@@ -409,14 +442,14 @@ Decl *lookup_nonmember(Name *name) {
   return d && d->kind == D_FUNC ? d : NULL;
 }
 
-Decl *lookup(Name *name, int what) {
+static Decl *lookup_from(Name *name, int what, bool skip_dependent) {
   Scope *pending[64];
   int n = 0;
   lookup_ambiguous = false;
   for (Scope *sc = cx.scope; sc; sc = sc->parent) {
     Decl *d;
     if (sc->kind == SC_CLASS) {
-      d = lookup_class(sc->cls, name, what);
+      d = lookup_member(sc->cls, name, what, skip_dependent);
     } else {
       d = lookup_here(sc, name, what);
       for (int i = 0; i < sc->nusings && n < 64; i++) {
@@ -442,6 +475,14 @@ Decl *lookup(Name *name, int what) {
       return d;
   }
   return NULL;
+}
+
+// An unqualified name of a template is not looked up in bases that depend on
+// its parameters. One that is nowhere else is taken from there, though.
+Decl *lookup(Name *name, int what) {
+  skipped_base = false;
+  Decl *d = lookup_from(name, what, true);
+  return d || !skipped_base ? d : lookup_from(name, what, false);
 }
 
 Scope *enclosing_ns(Scope *sc) {
@@ -480,6 +521,13 @@ static bool is_friend(CxxClass *c) {
     for (int i = 0; i < c->nfriend_fns; i++)
       if (c->friend_fns[i] == cx.fn)
         return true;
+  for (int i = 0; i < c->nfriend_tmpls; i++) {
+    if (cx.fn && cx.fn->tmpl == c->friend_tmpls[i])
+      return true;
+    for (Scope *sc = cx.scope; sc; sc = sc->parent)
+      if (sc->kind == SC_CLASS && sc->cls->tmpl == c->friend_tmpls[i])
+        return true;
+  }
   return false;
 }
 
@@ -529,10 +577,7 @@ bool accessible(Decl *d, CxxClass *naming) {
     for (Scope *sc = cx.scope; sc; sc = sc->parent)
       if (sc->kind == SC_CLASS && derived_from(sc->cls, c))
         return true;
-    for (int i = 0; i < naming->nfriends; i++)
-      if (is_friend(naming))
-        return true;
-    return false;
+    return is_friend(naming);
   }
   return base_accessible(naming, c);
 }
@@ -559,12 +604,13 @@ void check_access(Decl *d, CxxClass *naming, Token *tok) {
   error_tok(tok, "'%s' is %s", d->fn ? func_str(d->fn) : d->name ? format("%s", d->name->s) : "member", how);
 }
 
-// The names in a declaration are used from the scope sc.
+// The names in a declaration are used from the scope sc, or from anywhere if it
+// is NULL.
 void check_delayed_access(Scope *sc) {
   cx.delay_access = false;
   Scope *saved = cx.scope;
   cx.scope = sc;
-  for (int i = 0; i < ndelayed; i++)
+  for (int i = 0; sc && i < ndelayed; i++)
     check_access(delayed[i].d, delayed[i].naming, delayed[i].tok);
   ndelayed = 0;
   cx.scope = saved;

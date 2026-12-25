@@ -7,8 +7,9 @@
 //
 // In a class or function template the tokens of the lambda are parsed again for
 // each specialization, as part of another function: its closure is numbered
-// there from the start. A generic lambda's operator() will be a member template
-// kept as its tokens. Its captures have to be known when the closure is made:
+// there from the start. A generic lambda's operator() is a member template,
+// declared with tokens made for it, in which a parameter's `auto` is the name of
+// a template parameter. Its captures have to be known when the closure is made:
 // they are the variables around it that the body's tokens name.
 #include "cxx.h"
 #include "cxx_parse.h"
@@ -31,8 +32,15 @@ LambdaContext *lambda_context(Decl *var, CxxFunc *fn, int arg) {
 // Captures
 //
 
-static Lambda *lambda_of(CxxFunc *fn) {
-  return fn && fn->cls && fn->cls->lambda && fn->cls->lambda->op == fn ? fn->cls->lambda : NULL;
+Lambda *lambda_of(CxxFunc *fn) {
+  Lambda *l = fn && fn->cls ? fn->cls->lambda : NULL;
+  return l && (fn == l->op || (l->tmpl && fn->tmpl == l->tmpl)) ? l : NULL;
+}
+
+// Whether d is a variable of fn itself.
+static bool owns(CxxFunc *fn, Decl *d) {
+  Lambda *l = lambda_of(fn);
+  return d->scope->fn == fn || (l && l->names && l->names == d->scope);
 }
 
 static Capture *add_capture(Lambda *l, Token *tok) {
@@ -49,7 +57,7 @@ static Capture *add_capture(Lambda *l, Token *tok) {
 // other lambdas in between.
 static bool reaches(Lambda *l, Decl *d) {
   for (CxxFunc *fn = l->cls->fn; fn;) {
-    if (fn == d->scope->fn)
+    if (owns(fn, d))
       return true;
     Lambda *up = lambda_of(fn);
     fn = up ? up->cls->fn : NULL;
@@ -76,7 +84,7 @@ static bool sees_const(Lambda *l, Decl *d) {
   Capture *c = up->captures;
   while (c && c->entity != d && c->var != d)
     c = c->next;
-  if (!c && d->scope->fn == up->op)
+  if (!c && owns(l->cls->fn, d))
     return false;
   if (c ? !c->is_copy : up->mode == T_AND)
     return c ? elem_type(nonref(c->member->ty))->is_const : sees_const(up, d);
@@ -120,8 +128,20 @@ static Capture *find_capture(Lambda *l, Decl *d, Token *tok) {
     return c;
   if (!l->mode && !(d && is_known(d)))
     error_tok(tok, d ? "'%s' is not captured" : "'this' is not captured", d ? d->name->s : "");
+  if (l->tmpl && l->cls->is_defined) {
+    for (c = l->loose; c; c = c->next)
+      if (c->entity == d)
+        return c;
+    c = xcalloc(1, sizeof(Capture));
+    c->tok = tok;
+    c->member = xcalloc(1, sizeof(Member));
+    capture_variable(l, c, d, false);
+    c->next = l->loose;
+    l->loose = c;
+    return c;
+  }
   Lambda *up = lambda_of(l->cls->fn);
-  if (up && !(d && d->scope->fn == up->op))
+  if (up && !(d && owns(l->cls->fn, d)))
     find_capture(up, d, tok);
   if (d && d->anon_field)
     error_tok(tok, "a member of an anonymous union cannot be captured");
@@ -134,6 +154,12 @@ static Capture *find_capture(Lambda *l, Decl *d, Token *tok) {
     c->member->ty = pointer_to(cv_type(l->this_cls->ty, l->this_cv & 1, l->this_cv & 2));
   }
   return c;
+}
+
+void check_captures(CxxFunc *fn) {
+  for (Capture *c = lambda_of(fn)->loose; c; c = c->next)
+    if (c->uses > 0)
+      error_tok(c->tok, "'%s' is not captured", c->entity->name->s);
 }
 
 // What a variable of an enclosing function is in the body of a lambda.
@@ -227,6 +253,17 @@ static void init_capture(Token **rest, Token *tok, Lambda *l, Scope *names, Node
   bind_decl(names, d->name, d);
 }
 
+static void capture_named(Lambda *l, Decl *d, bool by_ref, Token *tok) {
+  bool own = owns(cx.fn, d);
+  if (!own && !reaches(l, d))
+    error_tok(tok, "'%s' is a variable of the enclosing function", d->name->s);
+  if (d->anon_field)
+    error_tok(tok, "a member of an anonymous union cannot be captured");
+  if (!own || d->capture)
+    find_capture(lambda_of(cx.fn), d, tok);
+  capture_variable(l, add_capture(l, tok), d, by_ref);
+}
+
 static void parse_captures(Token **rest, Token *tok, Lambda *l, Scope *names, Node *object) {
   tok = skip_tok(tok, T_LBRACKET);
   if ((is(tok, T_ASSIGN) || is(tok, T_AND)) && ends_capture(tok->next)) {
@@ -263,15 +300,22 @@ static void parse_captures(Token **rest, Token *tok, Lambda *l, Scope *names, No
       continue;
     }
     if (is(tok, T_ELLIPSIS))
-      error_tok(tok, "templates are not supported yet");
+      error_tok(tok, "a pack of captures with initializers is not supported yet");
     if (tok->kind != TK_IDENT)
       error_tok(tok, "expected a capture");
     Name *name = name_of(tok);
     for (Capture *c = l->captures; c; c = c->next)
       if ((c->entity && c->entity->name == name) || (c->var && c->var->name == name))
         error_tok(tok, "'%s' is captured twice", name->s);
-    if (is(tok->next, T_ELLIPSIS))
-      error_tok(tok->next, "templates are not supported yet");
+    if (is(tok->next, T_ELLIPSIS)) {
+      Decl *d = lookup(name, LK_ALL);
+      if (!d || d->kind != D_PACK || d->is_type_pack)
+        error_tok(tok, "'%s' is no parameter pack", name->s);
+      for (int i = 0; i < d->nelems; i++)
+        capture_named(l, d->elems[i], by_ref, tok);
+      tok = tok->next->next;
+      continue;
+    }
     if (!ends_capture(tok->next)) {
       if (!is(tok->next, T_ASSIGN) && !is(tok->next, T_LPAREN) && !is(tok->next, T_LBRACE))
         error_tok(tok->next, "expected ',' or ']'");
@@ -285,13 +329,7 @@ static void parse_captures(Token **rest, Token *tok, Lambda *l, Scope *names, No
     if (d->kind != D_VAR)
       error_tok(tok, "'%s' is no variable and cannot be captured", name->s);
     if (is_automatic(d)) {
-      if (d->scope->fn != cx.fn && !reaches(l, d))
-        error_tok(tok, "'%s' is a variable of the enclosing function", name->s);
-      if (d->anon_field)
-        error_tok(tok, "a member of an anonymous union cannot be captured");
-      if (d->scope->fn != cx.fn || d->capture)
-        find_capture(lambda_of(cx.fn), d, tok);
-      capture_variable(l, add_capture(l, tok), d, by_ref);
+      capture_named(l, d, by_ref, tok);
     } else {
       diag_tok(tok, DG_WARN, NULL, "'%s' is not a local variable and needs no capture", name->s);
     }
@@ -303,16 +341,15 @@ static void parse_captures(Token **rest, Token *tok, Lambda *l, Scope *names, No
 // What is between the captures and the body. The result is operator() without
 // a class; its scope is that of the parameters.
 static CxxFunc *parse_signature(Token **rest, Token *tok, Token *start) {
-  if (is(tok, T_LT))
-    error_tok(tok, "templates are not supported yet");
   int n = 0;
   bool variadic = false, is_mutable = false, is_consteval = false;
   Param *params = NULL;
+  FnPack *packs = NULL;
   Attr attr;
   init_attr(&attr);
   any_attributes(&tok, tok, &attr);
   if (is(tok, T_LPAREN))
-    params = parse_params(&tok, tok, &n, &variadic);
+    params = parse_params(&tok, tok, &n, &variadic, &packs);
   Type *ty = func_type(ty_auto);
   CxxFunc *fn = new_function(operator_name(T_CALL), start, cx.scope, ty);
   for (;; tok = tok->next) {
@@ -344,12 +381,127 @@ static CxxFunc *parse_signature(Token **rest, Token *tok, Token *start) {
   ty->is_const = !is_mutable;
   fn->params = params;
   fn->nparams = n;
+  fn->packs = packs;
   fn->attr = attr;
   fn->is_auto = uses_auto(ty->return_ty);
   fn->is_inline = fn->is_defined = fn->is_user_provided = true;
   fn->is_constexpr = opt_cxx_version >= 201703;
   fn->is_consteval = is_consteval;
   return fn;
+}
+
+//
+// Generic lambdas
+//
+
+// Whether the lambda's parameters from the '(' or '<' at tok on make its
+// operator() a template.
+static bool is_generic(Token *tok) {
+  if (is(tok, T_LT))
+    return true;
+  if (!is(tok, T_LPAREN))
+    return false;
+  return has_auto_param(tok);
+}
+
+// Declares operator() of a generic lambda, whose parameters start at tok, as if
+// it were written in the class as
+//   template<class A, class... B> auto operator()(A x, B&... y) const {...}
+// Returns the token after the lambda-expression.
+static Token *declare_generic(Lambda *l, Token *tok, Token **body) {
+  Token *start = tok, *own = NULL;
+  Attr attr;
+  init_attr(&attr);
+  if (is(tok, T_LT)) {
+    own = tok;
+    tok = skip_angles(tok);
+    if (!tok)
+      error_tok(own, "expected '>'");
+    tok = tok->next;
+  }
+  Token *clause = own && is_requires(tok) ? tok : NULL, *clause_end = NULL;
+  if (clause)
+    clause_end = tok = skip_requires_clause(tok->next);
+  any_attributes(&tok, tok, &attr);
+  TokenList head = {.at = start}, sig = {.at = start};
+  head.tail = &head.first;
+  sig.tail = &sig.first;
+  add_id(&head, T_TEMPLATE);
+  add_id(&head, T_LT);
+  int n = 0;
+  if (own) {
+    n = own->next != skip_angles(own);
+    add_tokens(&head, own->next, skip_angles(own));
+  }
+  if (is(tok, T_LPAREN)) {
+    tok = name_auto_params(&head, &sig, tok, n);
+  } else {
+    add_id(&sig, T_LPAREN);
+    add_id(&sig, T_RPAREN);
+  }
+  head.at = start;
+  add_id(&head, T_GT);
+  if (clause)
+    add_tokens(&head, clause, clause_end);
+  bool is_mutable = false;
+  for (; is(tok, T_MUTABLE) || is(tok, T_CONSTEXPR) || is(tok, T_CONSTEVAL); tok = tok->next)
+    is_mutable |= is(tok, T_MUTABLE);
+  if (!is_mutable)
+    add_id(&sig, T_CONST);
+  if (opt_cxx_version >= 201703)
+    add_id(&head, T_CONSTEXPR);
+  add_id(&head, T_AUTO);
+  add_id(&head, T_OPERATOR);
+  add_id(&head, T_LPAREN);
+  add_id(&head, T_RPAREN);
+  *head.tail = sig.first;
+  *sig.tail = tok;
+  while (!is(tok, T_LBRACE)) {
+    if (tok->kind == TK_EOF || is(tok, T_SEMI))
+      error_tok(start, "expected '{'");
+    tok = is(tok, T_LPAREN) || is(tok, T_LBRACKET) ? skip_balanced(tok) : is_requires(tok) ? skip_requires_clause(tok->next) : tok->next;
+  }
+  *body = tok;
+  Cx saved = cx;
+  cx.scope = l->cls->scope;
+  cx.access = AC_PUBLIC;
+  cx.explicit_spec = 0;
+  template_declaration(head.first, false);
+  cx = saved;
+  l->op = declared_here(l->cls->scope, operator_name(T_CALL))->fn;
+  l->op->decl->seq = 0;
+  l->tmpl = l->op->tmpl;
+  parse_pattern(l->tmpl);
+  l->op->ty = l->tmpl->pattern;
+  return skip_balanced(*body);
+}
+
+// Captures what the body from tok to end names of the functions around l.
+static void capture_all(Lambda *l, Token *tok, Token *end) {
+  for (Token *prev = tok; tok != end; prev = tok, tok = tok->next) {
+    if (is(tok, T_THIS)) {
+      if (cx.this_cls)
+        find_capture(l, NULL, tok);
+      continue;
+    }
+    if (tok->kind != TK_IDENT || is(prev, T_DOT) || is(prev, T_ARROW) || is(prev, T_SCOPE))
+      continue;
+    Decl *d = lookup(name_of(tok), LK_ALL);
+    if (!d || lookup_ambiguous)
+      continue;
+    if (d->kind == D_PACK && !d->is_type_pack) {
+      for (int i = 0; i < d->nelems; i++)
+        if (is_automatic(d->elems[i]) && (d->elems[i]->capture || reaches(l, d->elems[i])))
+          find_capture(l, d->elems[i], tok);
+      continue;
+    }
+    bool is_member = d->scope && d->scope->kind == SC_CLASS && (d->kind == D_FIELD || (d->kind == D_FUNC && !d->fn->is_static));
+    d = real_decl(d);
+    if (is_member && cx.this_cls && derived_from(cx.this_cls, d->scope->cls))
+      find_capture(l, NULL, tok);
+    else if (is_automatic(d) && !d->anon_field && (d->capture || reaches(l, d)))
+      find_capture(l, d, tok);
+  }
 }
 
 //
@@ -481,7 +633,7 @@ static CxxFunc *closure_member(Lambda *l, Name *name, Type *ty) {
 // operator().
 static void add_conversion(Lambda *l) {
   CxxFunc *op = l->op;
-  if (l->captures || l->mode || op->ty->is_variadic || op->is_consteval)
+  if (l->captures || l->mode || op->ty->is_variadic || op->is_consteval || l->tmpl)
     return;
   Type *fty = copy_type(op->ty);
   fty->origin = NULL;
@@ -501,7 +653,7 @@ static void finish_class(Lambda *l) {
   Capture **p = &l->captures;
   while (*p) {
     Capture *x = *p;
-    if (x->is_implicit && x->entity && is_known(x->entity)) {
+    if (x->is_implicit && x->entity && is_known(x->entity) && !l->tmpl) {
       if (x->uses <= 0) {              // only its value was used
         *p = x->next;
         continue;
@@ -587,11 +739,15 @@ Node *lambda_expr(Token **rest, Token *tok) {
   l->context = cx.context;
   l->this_cls = cx.this_cls;
   l->this_cv = cx.this_cv;
-  CxxClass *c = l->cls = new_class(NULL, tok, cx.scope, TY_STRUCT);
+  bool generic = is_generic(skip_balanced(tok));
+  if (generic)
+    l->names = new_scope(SC_TEMPLATE, cx.scope, NULL);
+  CxxClass *c = l->cls = new_class(NULL, tok, cx.scope, TY_STRUCT,
+                                   generic ? l->names : cx.scope->kind == SC_TEMPLATE ? cx.scope : NULL);
   c->lambda = l;
   c->is_parsing = true;
-  c->scope->parent->nunnamed--;        // it has a number of its own kind
-  Scope *names = new_scope(SC_PARAMS, c->scope, NULL);
+  c->decl->scope->nunnamed--;          // it has a number of its own kind
+  Scope *names = generic ? l->names : new_scope(SC_PARAMS, c->scope, NULL);
   Node *object;
   Node *value = new_prvalue(old ? old->cls->ty : c->ty, tok, &object);
   parse_captures(&tok, tok, l, names, object);
@@ -609,6 +765,20 @@ Node *lambda_expr(Token **rest, Token *tok) {
     return closure_value(old, value, object);
   }
 
+  LocalName **counts = closure_context(c->scope) ? &cx.context->names :
+                       cx.fn && !cx.context ? &cx.fn->local_names : &loose_names;
+  if (generic) {
+    c->is_internal = is_internal(l);
+    Token *body;
+    *rest = declare_generic(l, tok, &body);
+    l->number = closure_number(counts, start, l->op->ty);
+    if (l->mode)
+      capture_all(l, body, *rest);
+    finish_class(l);
+    if (cx.context)
+      PUSH(reusable, nreusable, cap_reusable, l);
+    return closure_value(l, value, object);
+  }
   Scope *saved = cx.scope;
   cx.scope = new_scope(SC_PARAMS, cx.scope, NULL);
   CxxFunc *op = l->op = parse_signature(&tok, tok, start);
@@ -624,8 +794,6 @@ Node *lambda_expr(Token **rest, Token *tok) {
   op->seq = cx.seq_limit;
   op->is_local = c->fn != NULL;
   names->fn = op;
-  LocalName **counts = closure_context(c->scope) ? &cx.context->names :
-                       cx.fn && !cx.context ? &cx.fn->local_names : &loose_names;
   l->number = closure_number(counts, start, op->ty);
   c->is_internal = op->is_internal = is_internal(l);
   add_function(c->scope, op);

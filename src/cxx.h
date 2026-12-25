@@ -10,6 +10,8 @@
 //   cxx_vtable.c  virtual tables, thunks, RTTI
 //   cxx_const.c   constant evaluation
 //   cxx_mangle.c  Itanium C++ ABI names
+//   cxx_template.c  templates: parameters, specializations, instantiation, packs
+//   cxx_deduce.c  patterns of template declarations, deduction, partial ordering
 //   cxx_lambda.c  lambda-expressions
 //   cxx_bind.c    structured bindings
 //   cxx_compare.c operator<=> and defaulted comparisons
@@ -31,6 +33,11 @@ typedef struct CxxClass CxxClass;
 typedef struct CxxFunc CxxFunc;
 typedef struct Cleanup Cleanup;
 typedef struct Jump Jump;
+typedef struct Template Template;
+typedef struct TArgs TArgs;
+typedef struct TArg TArg;
+typedef struct Formula Formula;
+typedef struct Dep Dep;
 typedef struct Lambda Lambda;
 typedef struct Capture Capture;
 typedef struct Binding Binding;
@@ -94,6 +101,7 @@ struct Name {
   int len;
   int kw;           // TokenId of a keyword or alternative spelling, else 0
   int op;           // TokenId of an operator function's name, else 0
+  int trait;        // TraitId of a builtin type trait, else 0
 };
 
 Name *intern_name(char *s, int len);
@@ -107,7 +115,7 @@ char *token_spelling(int id);
 // Scopes and declarations
 //
 
-typedef enum { SC_NAMESPACE, SC_CLASS, SC_BLOCK, SC_PARAMS, SC_ENUM } ScopeKind;
+typedef enum { SC_NAMESPACE, SC_CLASS, SC_BLOCK, SC_PARAMS, SC_ENUM, SC_TEMPLATE } ScopeKind;
 
 struct Scope {
   bool is_joined;      // names of the scope above cannot be declared again here
@@ -124,9 +132,12 @@ struct Scope {
   int mark;            // lookup: visited
   Scope *anon;         // the unnamed namespace in this one
   int nunnamed;        // unnamed types in it
+  bool has_packs;      // parameter packs are bound here or further out
 };
 
-typedef enum { D_VAR, D_FUNC, D_TYPE, D_ENUMERATOR, D_NAMESPACE, D_FIELD } DeclKind;
+// D_TEMPLATE: a class, alias or variable template; a function template is a
+// D_FUNC whose fn has a tmpl. D_PACK: a parameter pack.
+typedef enum { D_VAR, D_FUNC, D_TYPE, D_ENUMERATOR, D_NAMESPACE, D_FIELD, D_TEMPLATE, D_PACK } DeclKind;
 typedef enum { AC_PUBLIC, AC_PROTECTED, AC_PRIVATE } Access;
 
 struct Decl {
@@ -171,6 +182,19 @@ struct Decl {
   Member *member;      // D_FIELD
   Decl *anon_field;    // D_VAR: member of an anonymous union in a function
   int discriminator;   // local entity: number among those of the same name in its function
+  Template *tmpl;      // D_TEMPLATE; D_VAR: the template it is a specialization of
+  TArgs *targs;        // D_FUNC in the set of f<...>: the explicit arguments; D_VAR: of the specialization
+  TArg *targ;          // D_ENUMERATOR that is a template parameter: its value
+  Scope *init_scope;   // where init_tok is parsed, if not in scope
+  int init_seq;
+  bool in_template;    // D_VAR: specialization, or static member of one
+  bool is_extern_inst; // D_VAR: an explicit instantiation elsewhere has it
+  bool wanted;         // D_VAR: its definition is looked for at the end of the file
+  Decl **elems;        // D_PACK: a declaration for each element
+  int nelems;
+  bool is_type_pack;   // D_PACK: of types or templates
+  bool is_template_pack;
+  Decl *pack;          // element of a pack in its expansion: the pack
   Capture *capture;    // D_VAR: an init-capture
   Binding *binding;    // D_VAR: a name of a structured binding
   Decl **bindings;     // D_VAR: the variable of one: its names, then NULL
@@ -193,7 +217,7 @@ typedef struct {
   Token *def;          // default argument: first token after '=', parsed at each use
   Scope *def_scope;    // in this scope
   int def_seq;
-  bool in_default;     // it is being parsed
+  bool is_pack;        // pattern: followed by '...'
 } Param;
 
 typedef struct LocalName {
@@ -240,18 +264,43 @@ struct CxxFunc {
 
   Attr attr;
   Obj *obj;                // the function; base object constructor or destructor (C2, D2)
-  Obj *complete;           // C1, D1
+  bool for_whole, for_base; // obj is used for whole objects, for bases
   int vindex;              // virtual: index in the vtable of cls, from the address point
   LocalName *local_names;
   char **abi_tags;
-  struct TArgs *targs;     // specialization of a template
+  struct FnPack *packs;    // parameters that are the elements of packs
+
+  Template *tmpl;          // a function template, or the one this is a specialization of
+  bool is_pattern;         // it is the template itself
+  bool is_guide;           // deduction guide that was written
+  bool in_template;        // specialization, or member of one: weak, and parsed when used
+  bool is_extern_inst;     // an explicit instantiation elsewhere has it
+  bool is_inline_decl;     // declared inline, or defined in its class
+  TArgs *targs;            // specialization of a template
+  Token *noexcept_tok;     // unparsed noexcept(...): the '('
+  Scope *noexcept_scope;
+  Token *requires_tok;     // no specialization of a template: what follows `requires`, or NULL
+  Scope *requires_scope;
+  int requires_seq;           // what it can see of the namespaces
+  bool is_satisfied, is_unsatisfied; // once that was evaluated
+  bool has_normal;
+  Formula *normal;
+  Token *used_at;          // specialization: what asked for it first
 };
+
+// Parameters first to first + n - 1 are the pack called name.
+typedef struct FnPack {
+  struct FnPack *next;
+  Name *name;
+  int first, n;
+} FnPack;
 
 typedef struct {
   CxxClass *cls;
   Type *ty;
   Access access;
   bool is_virtual;
+  bool is_dependent;       // named with template parameters: unqualified names are not looked up in it
   Token *tok;
   int64_t offset;          // non-virtual: in this class
   Member *member;          // NULL: empty or virtual
@@ -340,19 +389,172 @@ struct CxxClass {
   Obj *vtable, *vtt;
   struct VTableLayout *vlayout;
 
-  struct TArgs *targs;     // specialization of a template
+  // templates
+  Template *tmpl;          // it is a specialization of this
+  TArgs *targs;
+  bool in_template;        // a specialization, or a member class of one
+  bool is_explicit;        // explicit specialization: an ordinary class but for its name
+  bool is_extern_inst;     // its members are instantiated elsewhere
+  bool is_instantiating;
+  Token *def_key, *def;    // body that waits: the class-key, and what follows the name
+  int inst_seq;            // what its members can see of the namespaces around it
+  Template *partial;       // the partial specialization it is made from
+  TArgs *partial_args;     // that one's arguments
+  struct PulledName *pulled;   // out-of-line definitions that were looked for
+  bool has_dependent_base;
+  Decl *hidden;            // friends found through arguments of this class only, linked by next
+  Template **friend_tmpls;
+  int nfriend_tmpls, cap_friend_tmpls;
 };
 
-// Template arguments of a specialization, for mangling.
-typedef struct TArgs {
+//
+// Templates
+//
+
+typedef enum { TP_TYPE, TP_VALUE, TP_TEMPLATE } TParamKind;
+
+typedef struct TParams TParams;
+
+typedef struct {
+  TParamKind kind;
+  bool is_pack;
+  Name *name;              // may be NULL
+  Token *tok;
+  Token *type, *type_end;  // value: its declaration
+  Token *def;              // default argument, or NULL
+  TParams *def_names;      // the parameters whose names def uses
+  Scope *def_scope;        // the scope around those
+  int def_seq;             // names declared up to here are seen
+  TParams *inner;          // template: its parameters
+  Token *concept;          // type-constraint, or NULL
+  Type *ty;                // value: its type, if that depends on nothing
+} TParam;
+
+struct TParams {
   int n;
-  struct TArg {
-    Type *ty;              // the type, or the type of the value
-    bool is_value;
-    int64_t val;
-    struct TArgs *pack;
-  } *args;
-} TArgs;
+  TParam *p;
+  bool constrained;
+  Token *requires_tok;     // what follows `requires`, or NULL
+  Token *tok;
+  Scope *scope;            // where they stand for themselves
+};
+
+// A template argument. In a pattern it can depend on parameters: a type is
+// TY_DEPENDENT then, a value or template has `dep`.
+struct TArg {
+  Type *ty;                // the type, or the type of the value
+  bool is_value;
+  int64_t val;             // with obj: the offset
+  Decl *obj;               // the value is the address of this, or a pointer to this member
+  Node *node;              // value not yet converted to the parameter's type
+  Template *tmpl;
+  TArgs *pack;
+  Dep *dep;
+  bool is_expansion;       // pattern: followed by '...'
+};
+
+struct TArgs {
+  int n;
+  TArg *args;
+};
+
+typedef enum {
+  DEP_PARAM,               // parameter `index`
+  DEP_ID,                  // tmpl<args>
+  DEP_TOKENS,              // anything else: the tokens from tok to end in scope
+  DEP_EXPANSION,           // base...
+} DepKind;
+
+struct Dep {
+  DepKind kind;
+  int index;
+  bool is_pack;
+  bool is_class_param;     // of the class whose arguments are deduced: P&& is no forwarding reference
+  Template *tmpl;
+  TArgs *args;
+  Token *tok, *end;
+  Scope *scope;
+  char *mangled;           // DEP_TOKENS: once it was compared
+  Type *base;              // DEP_EXPANSION; DEP_TOKENS: what the alias stands for, or NULL
+};
+
+static inline bool is_dep(Type *ty) { return ty->kind == TY_DEPENDENT; }
+
+typedef enum { TM_CLASS, TM_FUNC, TM_ALIAS, TM_VAR, TM_CONCEPT, TM_PARAM } TemplateKind;
+
+// The definition outside of a class template of one of its members.
+typedef struct OutOfLine {
+  struct OutOfLine *next;
+  Name *name;
+  TParams *params;
+  Token *tok;              // the declaration without the first template<...>
+  Scope *scope;
+  int seq;
+} OutOfLine;
+
+typedef struct Spec_ Specialization;
+struct Spec_ {
+  Specialization *next;
+  uint64_t hash;
+  TArgs *args;
+  void *p;               // CxxClass, CxxFunc, Decl or Type; NULL: substitution failed
+};
+
+// One declaration of a template.
+typedef struct {
+  TParams *params;
+  Token *tok;              // class: the class-key; alias: the type; else the declaration
+  Scope *scope;            // around the parameters
+  int seq;
+} TDecl;
+
+struct Template {
+  TemplateKind kind;
+  Name *name;
+  Token *tok;
+  Decl *decl;
+  Scope *scope;            // that it is a member of
+  TParams *params;         // of the first declaration; default arguments of all of them
+  TDecl first, def;        // def.tok: NULL while it is not defined
+  Token *def_name, *def_body;  // class: what follows the class's name in def; function: the body
+  int pack;                // #pragma pack
+  int index;               // TM_PARAM: number of the parameter
+  Specialization **table;
+  int ntable, table_size;
+  OutOfLine *members, **members_tail;
+
+  // class and variable: partial specializations
+  Template *primary;
+  Template **partials;
+  int npartials, cap_partials;
+  TArgs *pattern_args;     // partial specialization
+  Token *args_tok;         // the '<' before them
+  bool must_check;         // the arguments must be compared after deduction
+  Decl *guides;            // class: deduction guides
+  Decl *ctor_guides;       // those made from its constructors
+  bool has_ctor_guides;
+
+  Formula *formula;        // concept: its definition
+  bool has_normal;
+  Formula *normal;         // its constraints
+
+  // function: its type with placeholders for the parameters
+  CxxFunc *fn;
+  Template *inherited;     // constructor from using Base::Base
+  bool is_guide;
+  bool has_pattern, is_parsing_pattern;
+  Token *trailing;         // what follows a `requires` after the declarator, or NULL
+  Scope *trailing_scope;
+  Type *pattern;
+  Param *pparams;
+  int npparams, nrequired;
+  bool has_pack_param;
+  bool uses_all;           // alias: every parameter occurs in the type
+  Token **types;           // guide made from a constructor: the member types it uses
+  int ntypes, cap_types;
+  int nclass_params;       // and how many of the parameters are the class's
+  Template *guide_for;     // and the class
+};
 
 //
 // Nodes
@@ -370,6 +572,8 @@ typedef struct CxxInfo {
   bool is_dtor;            // obj.~T()
   Scope *naming;           // class it was looked up in, for access
   Name *name;
+  bool is_address;         // &f
+  TArgs *targs;            // f<...>
   Node *pmf;               // object.*pmf
   // ND_CXX_PRV
   Node *init;              // void expression that constructs the object
@@ -427,8 +631,27 @@ struct Temp {
   bool is_bound;           // a reference is bound to it
 };
 
+// Member functions defined in the classes being parsed: their bodies wait for
+// the end of the outermost one.
+typedef struct {
+  CxxFunc **fns;
+  int n, cap;
+} BodyList;
+
+// A default argument that is being parsed.
+typedef struct DefaultArg {
+  struct DefaultArg *up;
+  Param *param;
+} DefaultArg;
+
 typedef struct Cx {
   Scope *scope;
+  Access access;           // of the members being declared
+  bool linkage_c;          // in extern "C"
+  bool single_linkage;     // extern "C" without braces: declares only
+  BodyList *bodies;
+  DefaultArg *defaults;
+  int conv_depth;          // user-defined conversions being looked for
   Node **stmts;            // where the next statement goes
   int seq_limit;           // names declared later are not visible
   CxxFunc *fn;             // whose body is being parsed
@@ -463,6 +686,12 @@ typedef struct Cx {
   Obj *func_str, *pretty_str;
   bool delay_access;       // the declarator tells from where names are used
   CxxFunc *access_fn;      // default argument: the function it belongs to
+  int adl_limit;           // functions found through arguments may be declared up to here
+  struct Instantiation *inst;  // what is being instantiated, innermost first
+  bool pattern;            // template parameters stand for themselves
+  bool no_gt;              // in a template argument, where '>' ends it
+  bool expanding;          // in the pattern of a pack expansion
+  int explicit_spec;       // template<>s before the declaration
   struct LambdaContext *context;   // what closures are named after, if not cx.fn
 } Cx;
 
@@ -478,6 +707,7 @@ typedef struct {
   Obj *cur_fn, *cur_ref_owner;
   HashMap cur_labels;
   Node *pending_gotos;
+  int vis;
 } SavedState;
 void save_state(SavedState *s);
 void restore_state(SavedState *s);
@@ -534,6 +764,7 @@ void set_return_type(Type *ty);
 int local_discriminator(LocalName **names, Name *name);
 Node *register_destructor(Obj *o, Type *ty, Token *tok);
 bool uses_auto(Type *ty);
+bool is_decltype_auto(Type *ty);
 Decl *lookup_nonmember(Name *name);
 void push(Node *n);
 Node *new_block(Node *stmts, Token *tok);
@@ -542,6 +773,8 @@ void push_stmt(Node ***tail, Node *n);
 void return_value(Node *v, Token *tok);          // of a function that the compiler writes
 Node **pass_params(CxxFunc *fn, Token *tok);
 void later(CxxFunc *fn);
+void instantiate_variable(Decl *v);
+void set_linkage(Obj *o, Decl *d, bool internal, bool is_weak_def);
 
 //
 // cxx_conv.c, cxx_expr.c
@@ -564,6 +797,7 @@ static inline Type *nonref(Type *ty) { return is_ref(ty) ? ty->base : ty; }
 static inline bool is_class(Type *ty) { return ty->cls != NULL && ty->kind >= TY_STRUCT; }
 static inline bool is_member_ptr(Type *ty) { return ty->mclass != NULL; }
 Type *member_ptr_to(Type *ty, CxxClass *c);
+Type *member_ptr_type(Type *ty, Type *cls);
 Type *elem_type(Type *ty);                      // of an array, however many dimensions
 bool is_const_type(Type *ty);                   // const, or an array of const
 
@@ -589,6 +823,7 @@ Node *arith(int op, Node *a, Node *b, Token *tok);  // built-in operator
 Node *binary_op(int op, Node *a, Node *b, Token *tok);  // overloaded or built in
 Node *unary_op(int op, Node *a, bool postfix, Token *tok);
 Node *call_expr(Node *fn, Node **args, int n, Token *tok);
+Decl *hidden_variable(Type *ty, Node *e, Token *tok);
 Node *call_member(Node *obj, Name *name, Node **args, int n, Token *tok); // NULL: no such member
 Node *call_function(CxxFunc *fn, Node *obj, Node **args, int n, bool direct, Token *tok);
 Node *raw_call(Node *callee, Type *ret, Node **args, int n, Token *tok); // lowered arguments
@@ -623,6 +858,7 @@ int compare_ics(Ics *a, Ics *b);
 // initialization does. The result is a prvalue of ty, or a glvalue.
 Node *convert(Node *e, Type *ty, char *what, Token *tok);
 Node *contextual_bool(Node *e);
+bool cv_covers(Type *to, Type *from);
 bool converts(Node *e, Type *ty);
 CxxFunc *resolve_address(Node *set, Type *ty, bool *ambiguous);
 Node *std_convert(Node *e, Type *ty, Token *tok);
@@ -630,6 +866,8 @@ enum { WANT_INTEGER, WANT_POINTER, WANT_ARITH, WANT_SCALAR };
 Node *to_builtin(Node *e, int want, Token *tok);
 Type *promote(Type *ty);
 CxxFunc *single_function(Node *set);
+Type *initializer_list_elem(Type *ty);
+CxxFunc *list_ctor(CxxClass *c, Node *list, bool no_explicit, Token *tok, bool quiet);
 Node *pick_operator(Decl *members, Decl *others, Node **all, int total, int op, Token *tok);
 void operator_functions(int op, Node **all, int n, Decl **members, Decl **others);
 bool has_operator(int op, Node **args, Token *tok);    // a function for the operands of the binary operator
@@ -665,6 +903,7 @@ Node *parse_unary_operand(Token **rest, Token *tok);
 Node *upcast(Node *glvalue, CxxClass *to, Token *tok, bool unchecked);
 Node *upcast_ptr(Node *p, CxxClass *to, Token *tok);
 Type *decltype_of(Node *e, bool paren);
+bool parse_atom(Token *tok, Token *end);
 bool is_null_constant(Node *e);
 Node *copy_glvalue(Node *n);                    // the same lvalue, for a second use
 Node *save_glvalue(Node *n, Node **pre);        // evaluated once, usable many times
@@ -686,6 +925,7 @@ Node *copy_trivially(Node *dst, Node *src, Token *tok);
 Node *zero_object(Node *dst, Token *tok);
 Node *construct(Node *dst, CxxFunc *ctor, Node **args, int n, bool base, Token *tok);
 
+Node *list_object(Type *ty, Node *list, Token *tok);  // std::initializer_list for a braced list
 Node *init_array_list(Node *dst, Type **ty, Node *list, Token *tok);
 Node *default_member_init(CxxClass *c, Field *f, Node *dst, Node *self);
 Node *member_object(Node *obj, Member *m, Token *tok);
@@ -755,6 +995,9 @@ struct Lambda {
   int this_cv;
   struct LambdaContext *context;
   int number;              // among the closures of its context with the same parameters
+  Template *tmpl;          // generic: operator()
+  Scope *names;            // generic: of the init-captures
+  Capture *loose;          // generic: constants used in a body although they are not captured
 };
 
 // Where closures outside of function bodies are: they are numbered and named
@@ -775,6 +1018,8 @@ LambdaContext *lambda_context(Decl *var, CxxFunc *fn, int arg);
 Node *captured(Decl *d, Token *tok);             // NULL if d is no variable of an enclosing function
 Node *captured_this(Token *tok);
 Node *captured_constant(Node *n);                // n, or the value of the constant that it is
+Lambda *lambda_of(CxxFunc *fn);                  // whose operator() fn is, or a specialization of it; or NULL
+void check_captures(CxxFunc *fn);                // after the body of an operator()
 void lambda_body(CxxFunc *fn);                   // of the functions besides operator()
 
 //
@@ -812,13 +1057,18 @@ void implicit_equality(CxxClass *c);
 // cxx_class.c
 //
 
-CxxClass *new_class(Name *name, Token *tok, Scope *parent, TypeKind kind);
+// inner: NULL, or for a specialization of a template, whose name is not
+// declared, the scope with the parameters.
+CxxClass *new_class(Name *name, Token *tok, Scope *parent, TypeKind kind, Scope *inner);
+bool type_is_internal(Type *ty);
 void number_unnamed(Decl *d, Scope *sc);
 void layout_class(CxxClass *c);
+bool is_complete(Type *ty, Token *tok);           // a class
 void require_complete(Type *ty, Token *tok);
 bool derived_from(CxxClass *c, CxxClass *base);  // c == base too
 int base_path(CxxClass *c, CxxClass *base, Base **path, int max, bool *ambiguous); // -1: not a base
 Decl *default_ctor(CxxClass *c);
+bool constructs_empty(CxxClass *c, Token *tok);
 CxxFunc *find_dtor(CxxClass *c);
 bool is_copy_ctor(CxxFunc *fn, bool move);
 bool is_defaultable(CxxFunc *fn);
@@ -833,7 +1083,8 @@ Node *direct_base(Node *obj, Base *b, Token *tok);
 Node *subobject(Node *obj, int64_t off, Type *ty, Token *tok);
 Node *copy_array(Node *dst, Node *src, Type *ty, bool assign, bool move, Token *tok); // a void expression
 bool is_polymorphic(CxxClass *c);
-int64_t type_trait(char *name, Type **ty, int n, Token *tok, bool *known);
+void init_traits(void);
+int64_t type_trait(TraitId id, Type **ty, int n, Token *tok);
 
 //
 // cxx_vtable.c
@@ -873,6 +1124,112 @@ bool const_object(Obj *var, Type *ty, Node *init); // runs init and stores the b
 int64_t const_int(Node *n, char *what);
 
 //
+// cxx_template.c
+//
+
+// The specialization being made, for error messages.
+typedef struct Instantiation {
+  struct Instantiation *up;
+  Token *tok;
+  int depth;
+  CxxClass *cls;
+  CxxFunc *fn;
+  Decl *var;
+  Template *tmpl;          // while there is none of these: the template and its arguments
+  TArgs *args;
+} Instantiation;
+
+Token *template_declaration(Token *tok, bool is_extern);
+Token *plain_guide(Token *tok);
+bool complete_class(CxxClass *c, Token *tok);      // instantiates it if that is possible; whether it is complete
+void complete_function(CxxFunc *fn);               // finds the body of a member or specialization
+void complete_static_member(Decl *v);
+bool template_name(Token *tok, Decl *d);           // tok, which names d, starts a template-id
+Token *skip_angles(Token *lt);                     // to the '>'; NULL if '<' is an operator
+Token *after_name(Token *tok);                     // the token after the name at tok with its arguments
+bool is_qualified(Token *tok);                     // a name followed by '::' starts at tok
+Type *pack_element(Token **rest, Token *tok);      // __type_pack_element<...>
+Decl *variable_specialization_of(Decl *d, TArgs *args, Token *tok);
+Type *initializer_list_of(Type *elem, Token *tok);  // std::initializer_list<elem>
+Type *deduce_class(Type *ty, Node **args, int n, bool copy, Token *tok);  // ty is a placeholder
+Type *class_placeholder(Template *t);
+Template *placeholder_template(Type *ty);          // or NULL
+void need_noexcept(CxxFunc *fn);
+Token *skip_type(Token *tok);                      // the token after the type specifier at tok
+extern Scope *dependent_scope;                     // that nested_name returns for a dependent type
+bool partial_fits(Template *p, TArgs *own, TArgs *args, Token *tok);
+bool is_initializer_list(Template *t);
+Type *template_type(Token **rest, Token *tok, Decl *d);  // of a class or alias template
+Decl *variable_specialization(Token **rest, Token *tok, Decl *d);
+TArgs *parse_template_args(Token **rest, Token *lt);
+Decl *with_explicit_args(Decl *set, TArgs *args);
+Type *class_specialization(Template *t, TArgs *args, Token *tok);
+CxxFunc *function_specialization(Template *t, TArgs *args, Token *tok);  // NULL: substitution fails
+Type *alias_specialization(Template *t, TArgs *args, Token *tok);
+TArgs *complete_args(Template *t, TArgs *given, Scope **scope, Token *tok);
+Scope *bind_params(TParams *ps, TArgs *args, Scope *parent);
+TArgs *new_args(int n);
+bool same_args(TArgs *a, TArgs *b);
+bool same_arg(TArg *a, TArg *b);
+char *args_str(TArgs *a);
+Node *arg_value(TArg *a, Token *tok);
+void push_instantiation(Instantiation *in, Token *tok);
+void enter_template(Instantiation *in, Scope *scope, int seq, Token *tok);
+Scope *skip_template_scopes(Scope *sc);
+void print_instantiations(void);
+bool names_template(Decl *d);
+Token *skip_qualifiers(Token *tok);                // from the start of a name to after its last '::'
+CxxFunc *specialized_function(Decl *set, Type *fty, TArgs *args, Token *tok);  // that a declaration means
+Scope *rewrap(Scope *sc, Scope *cls);
+void member_types(Template *guide, Scope *sc, TArgs *args);  // declares guide->types there
+Token *split_gt(Token *tok);                       // '>' or the first half of '>>', else an error
+
+// Pack expansion. An element of a list that ends with '...' is parsed once for
+// each element of the packs in it:
+//   if (begin_expansion(&x, tok)) while (next_element(&x)) parse from tok
+// after which x.end is the token after the '...'.
+typedef struct {
+  Token *end;
+  Decl *packs[16];
+  int npacks;
+  int n, i;
+  Scope *saved;
+  bool saved_expanding;
+  bool is_expansion;       // pattern: the element is still one
+} Expansion;
+bool begin_expansion(Expansion *x, Token *tok);
+bool find_expansion(Expansion *x, Token *tok);             // false too if no pack is before the '...'
+void expand_range(Expansion *x, Token *tok, Token *end);   // the pattern is known already
+bool has_pack(Expansion *x, Token *tok, Token *end);
+bool next_element(Expansion *x);
+Token *element_end(Token *tok, Token **ellipsis);          // the ',' or closing token after the element
+int pack_size(Token *name);
+
+//
+// cxx_deduce.c
+//
+
+Type *dep_type(Dep *d);
+Dep *new_dep(DepKind kind);
+Type *dep_tokens(Token *tok, Token *end);
+bool is_dependent(Type *ty);
+bool arg_depends(TArg *a);
+bool range_depends(Token *tok, Token *end);
+bool same_dep(Dep *a, Dep *b);
+void parse_pattern(Template *t);
+TArgs *generic_args(TParams *ps);
+TArg *generic_arg(TParam *p, int index);
+bool match_partial(Template *partial, TArgs *args, TArgs **out, Token *tok);
+bool more_specialized_class(Template *a, Template *b);
+int compare_templates(Template *a, Template *b, int nargs);   // negative: a is more specialized
+bool same_template(Template *a, Template *b);
+CxxFunc *deduce_call(Decl *d, Node **args, int n, Token *tok);
+CxxFunc *explicit_function_of(Decl *d, Token *tok);  // f<...> with all arguments given, or NULL
+CxxFunc *deduce_address(Decl *d, Type *fty, Token *tok);
+CxxFunc *deduce_conversion(CxxFunc *pattern, Type *to, Token *tok);
+CxxFunc *deduce_declaration(Decl *d, Type *fty, TArgs *explicit_args, Token *tok);
+
+//
 // cxx_mangle.c
 //
 
@@ -888,5 +1245,47 @@ char *mangle_tls(char *prefix, Decl *d);
 CxxFunc *function_around(Scope *sc);   // whose local scope this is in, or NULL
 char *mangle_ref_temp(Decl *d, int n);
 char *mangle_params(Type *fty);
+
+//
+// cxx_concept.c
+//
+
+typedef struct {
+  Token *first, **tail, *at;           // new tokens are at `at`
+} TokenList;
+
+bool is_requires(Token *tok);
+bool is_concept_definition(Token *tok);
+Token *skip_type_constraint(Token *tok);
+bool is_constrained_auto(Token **rest, Token *tok);
+Token *concept_definition(Token *tok, TParams *ps);
+Token *skip_requires_clause(Token *tok);
+bool concept_holds(Template *t, TArgs *args, Token *tok);
+bool params_satisfied(TParams *ps, TArgs *args);
+bool args_satisfy(Template *t, TDecl *decl, TArgs *args, Scope *sc, Token *tok);
+void check_args(Template *t, TArgs *args, Scope *sc, Token *tok);
+bool clause_holds(Token *tok, Scope *sc);
+bool function_satisfied(CxxFunc *fn);
+Token *token_before(Token *tok, Token *end);
+Node *requires_expr(Token **rest, Token *tok);
+int compare_constraints(Template *a, Template *b);
+int compare_function_constraints(CxxFunc *a, CxxFunc *b);
+bool same_clause(Token *a, Scope *as, Token *b, Scope *bs);
+bool spells_same_clause(Token *a, Token *b);
+bool same_constraints(TParams *a, TParams *b);
+void add_tokens(TokenList *l, Token *tok, Token *end);
+void add_id(TokenList *l, int id);
+bool has_auto_param(Token *tok);
+Token *name_auto_params(TokenList *head, TokenList *sig, Token *tok, int n);
+Token *abbreviated_template(Token *tok, Token *own);
+
+// cxx_template.c, for these
+Token *walk_name(Token *tok, Token **after);
+Token *logic_end(Token *tok);
+uint64_t hash_args(TArgs *a);
+Specialization *find_specialization(Template *t, TArgs *args, uint64_t hash);
+void add_specialization(Template *t, TArgs *args, uint64_t hash, void *p);
+Template *new_template(TemplateKind kind, Name *name, Token *tok, TParams *ps, Scope *sc);
+Decl *declare_template(Template *t);
 
 #endif

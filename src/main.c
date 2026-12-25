@@ -993,7 +993,7 @@ static void cxx_macros(void) {
     char *value;
     int since;
   } table[] = {
-    {"__GNUG__", "4", 0}, {"_GNU_SOURCE", "1", 0}, {"__GXX_WEAK__", "1", 0}, {"__GXX_RTTI", "1", 0},
+    {"__GNUG__", "11", 0}, {"_GNU_SOURCE", "1", 0}, {"__GXX_WEAK__", "1", 0}, {"__GXX_RTTI", "1", 0},
     {"__GXX_EXPERIMENTAL_CXX0X__", "1", 0}, {"__GXX_ABI_VERSION", "1018", 0},
     {"__STDCPP_DEFAULT_NEW_ALIGNMENT__", "16", 0}, {"__STDCPP_THREADS__", "1", 0},
     {"__cpp_rtti", "199711L", 0}, {"__cpp_unicode_characters", "200704L", 0},
@@ -1014,11 +1014,31 @@ static void cxx_macros(void) {
     {"__cpp_fold_expressions", "201603L", 201703}, {"__cpp_structured_bindings", "201606L", 201703},
     {"__cpp_guaranteed_copy_elision", "201606L", 201703}, {"__cpp_noexcept_function_type", "201510L", 201703},
     {"__cpp_aggregate_bases", "201603L", 201703}, {"__cpp_deduction_guides", "201703L", 201703},
-    {"__cpp_char8_t", "201811L", 202002},
+    {"__cpp_constexpr", "201304L", 201402}, {"__cpp_constexpr", "201603L", 201703},
+    {"__cpp_hex_float", "201603L", 201402}, {"__cpp_inheriting_constructors", "201511L", 201402},
+    {"__cpp_aligned_new", "201606L", 201703}, {"__cpp_capture_star_this", "201603L", 201703},
+    {"__cpp_enumerator_attributes", "201411L", 201703}, {"__cpp_namespace_attributes", "201411L", 201703},
+    {"__cpp_nontype_template_args", "201411L", 201703}, {"__cpp_nontype_template_parameter_auto", "201606L", 201703},
+    {"__cpp_template_auto", "201606L", 201703}, {"__cpp_template_template_args", "201611L", 201703},
+    {"__cpp_range_based_for", "201603L", 201703}, {"__cpp_static_assert", "201411L", 201703},
+    {"__cpp_unicode_characters", "201411L", 201703}, {"__cpp_variadic_using", "201611L", 201703},
+    {"__cpp_char8_t", "201811L", 202002}, {"__GCC_ATOMIC_CHAR8_T_LOCK_FREE", "2", 202002},
+    {"__cpp_concepts", "202002L", 202002}, {"__cpp_impl_three_way_comparison", "201907L", 202002},
+    {"__cpp_conditional_explicit", "201806L", 202002}, {"__cpp_designated_initializers", "201707L", 202002},
+    {"__cpp_constinit", "201907L", 202002}, {"__cpp_generic_lambdas", "201707L", 202002},
+    // pybind11 asks which standard library an extension is built with.
+    {"PYBIND11_BUILD_ABI", "\"_andocxx\"", 0},
   };
   undef_macro("__STDC_VERSION__");
   undef_macro("__GNUC_STDC_INLINE__");
   define_macro("__cplusplus", format("%dL", opt_cxx_version));
+  // C++ projects refuse older compilers, or work around their bugs.
+  undef_macro("__GNUC__");
+  undef_macro("__GNUC_MINOR__");
+  undef_macro("__GNUC_PATCHLEVEL__");
+  define_macro("__GNUC__", "11");
+  define_macro("__GNUC_MINOR__", "4");
+  define_macro("__GNUC_PATCHLEVEL__", "0");
   if (opt_exceptions) {
     define_macro("__EXCEPTIONS", "1");
     define_macro("__cpp_exceptions", "199711L");
