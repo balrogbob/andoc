@@ -183,6 +183,25 @@ Pragmas:
   the parser handles both. `#pragma GCC visibility push(hidden)` /
   `pop` become `__andoc_pragma_visibility ( push , hidden )` /
   `__andoc_pragma_visibility ( pop )`.
+* `#pragma andoc table "file"`: a table of definitions, for a header with thousands
+  of functions such as `<arm_neon.h>`. Only andoc's own headers (in `include/` of the
+  resource directory) can use it; elsewhere it means nothing. The file lies next to
+  the header and has one definition to a line, with its name in front:
+
+      vadd_s8 static __inline int8x8_t vadd_s8(int8x8_t a, int8x8_t b) { ... }
+      #vshl_n_s8(a, n) __builtin_andoc_insn(...)
+
+  a function and a macro. The pragma only notes the names. A macro is defined when
+  its name is first looked up (`#ifdef` too). A function whose name comes out of the
+  preprocessor is inserted where the pragma was, after the functions it uses, so
+  the parser sees an ordinary header with just what is used. If the name is
+  a member or a local variable of the program, the function is there in vain and
+  does no harm. In a function from a table, macros of the program are not expanded
+  unless their name begins with `_`: they were defined after the header, or at least are not
+  meant for it. A line may use names of any other line, and of tables read before.
+  A declaration must come before the pragma, and the types that the functions
+  use. Every table is a dependency (`-M`), and a message about a function
+  names the table and its line.
 * The `_Pragma("...")` operator (including when produced by a macro
   expansion) behaves exactly like the `#pragma` directive, and `__pragma`
   is not supported.

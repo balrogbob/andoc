@@ -109,6 +109,13 @@ where an argument must be constant. To keep the cost of including them low, the 
 function in a system header is not parsed until the function is used: the
 tokens between the braces are skipped and kept (C; C++ does so for members already).
 
+For `<arm_neon.h>` that is not enough: the prototypes of its 4700 functions alone
+cost 13 ms in C and 16 ms in C++. They are in a table, `arm_neon.tab`, which
+`#pragma andoc table` names; the preprocessor adds only the definitions that the
+program uses (docs/components/preprocessor.md). This costs about 1.5 ms. Another
+header of andoc can use the pragma in the same way. Bodies in a table may be
+skipped like any others.
+
 Predefined macros say what may be used without asking: `__SSE__`, `__SSE2__`,
 `__SSE2_MATH__`, `__MMX__` on x86_64, and what Android's ABI promises (SSE3, SSSE3, SSE4.1,
 SSE4.2, POPCNT) for that target; `__ARM_NEON`, `__ARM_FP`, `__ARM_FEATURE_*` on arm64.
