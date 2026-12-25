@@ -646,6 +646,8 @@ int compare_ics(Ics *a, Ics *b) {
     return a->kind < b->kind ? -1 : 1;
   if (a->kind == ICS_ELLIPSIS)
     return 0;
+  if (a->list && b->list && a->list != b->list)
+    return a->list < b->list ? -1 : 1;
   if (a->kind == ICS_USER) {
     if (a->ambiguous || b->ambiguous || a->conv != b->conv)
       return 0;
@@ -967,6 +969,7 @@ static CxxFunc *user_conversion(Node *e, Type *to, bool allow_explicit, bool *am
   if (e->kind != ND_CXX_SET && e->kind != ND_CXX_LIST && is_class(e->ty) && is_complete(e->ty, e->tok)) {
     CxxFunc *seen[64];
     int nseen = 0;
+    generic_conversion(e->ty->cls, to, e->tok);
     each_conversion(e->ty->cls, try_conversion, &s, seen, &nseen);
   }
   cx.conv_depth--;
@@ -1196,7 +1199,7 @@ CxxFunc *list_ctor(CxxClass *c, Node *list, bool no_explicit, Token *tok, bool q
   return head.next ? overload(head.next, NULL, NULL, &list, 1, no_explicit, tok, quiet) : NULL;
 }
 
-static Ics list_conversion(Node *list, Type *to, bool no_user) {
+static Ics convert_list(Node *list, Type *to, bool no_user) {
   Ics bad = {0};
   int n = list->cxx->n;
   Node **el = list->cxx->elems;
@@ -1207,7 +1210,7 @@ static Ics list_conversion(Node *list, Type *to, bool no_user) {
         return implicit_conversion(el[0], to, no_user);
       return bad;
     }
-    Ics r = list_conversion(list, uncv(t), no_user);
+    Ics r = convert_list(list, uncv(t), no_user);
     r.ref_bind = true;
     r.binds_rvalue = binds_better(to);
     r.to = to;
@@ -1256,6 +1259,12 @@ static Ics list_conversion(Node *list, Type *to, bool no_user) {
     return user;
   user.conv = overload(c->ctors, NULL, NULL, el, n, false, list->tok, true);
   return user.conv ? user : bad;
+}
+
+static Ics list_conversion(Node *list, Type *to, bool no_user) {
+  Ics r = convert_list(list, to, no_user);
+  r.list = initializer_list_elem(uncv(nonref(to))) ? 1 : 2;
+  return r;
 }
 
 bool converts(Node *e, Type *ty) {

@@ -1760,7 +1760,7 @@ static Node *plain_call(CxxFunc *fn, Node *obj, Node **args, int n, bool direct,
   need_type(fn, tok);
   need_noexcept(fn);
   if (fn->is_conversion && fn->cls->lambda) {     // known without a call
-    Node *f = load(fn_expr(fn->cls->lambda->invoker, tok));
+    Node *f = load(fn_expr(closure_invoker(fn), tok));
     return obj && has_effects(obj) ? comma(obj, f) : f;
   }
   if (fn->is_trivial && fn->name->op == T_ASSIGN && obj) {

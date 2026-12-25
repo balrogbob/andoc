@@ -3295,8 +3295,16 @@ static Type *class_specifier(Token **rest, Token *tok, Spec *s) {
   Scope *qual = NULL;
   Token *name = NULL;
   Token *start = tok;
-  if (is(tok, T_SCOPE) || is_qualified(tok))
+  if (is(tok, T_SCOPE) || is_qualified(tok)) {
+    AccessDelay delay = delay_access();
     qual = nested_name(&tok, tok);
+    Token *end = tok->next;
+    if (is(end, T_LT) && skip_angles(end))
+      end = skip_angles(end)->next;
+    // A member class that is defined outside may be named by private names.
+    bool outside = qual != dependent_scope && (is(end, T_LBRACE) || is(end, T_COLON) || equal(end, "final"));
+    check_delayed_access(delay, outside ? qual : cx.scope);
+  }
   Type *special = NULL;
   if (tok->kind == TK_IDENT) {
     name = tok;

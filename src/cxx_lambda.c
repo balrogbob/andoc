@@ -633,21 +633,55 @@ static CxxFunc *closure_member(Lambda *l, Name *name, Type *ty) {
 
 // A closure without captures converts to a pointer to a function, which calls
 // operator().
-static void add_conversion(Lambda *l) {
-  CxxFunc *op = l->op;
-  if (l->captures || l->mode || op->ty->is_variadic || op->is_consteval || l->tmpl)
-    return;
+static CxxFunc *new_conversion(Lambda *l, CxxFunc *op) {
+  ClosureConv *v = xcalloc(1, sizeof(ClosureConv));
   Type *fty = copy_type(op->ty);
   fty->origin = NULL;
   fty->is_const = false;
-  l->invoker = closure_member(l, intern_name("_FUN", 4), fty);
-  l->invoker->is_static = true;
-  l->invoker->params = op->params;
-  l->invoker->nparams = op->nparams;
+  v->op = op;
+  v->invoker = closure_member(l, intern_name("_FUN", 4), fty);
+  v->invoker->is_static = true;
+  v->invoker->params = op->params;
+  v->invoker->nparams = op->nparams;
   Type *cty = func_type(pointer_to(fty));
   cty->is_const = cty->is_noexcept = true;
-  l->conversion = closure_member(l, operator_name(T_CONVERSION), cty);
-  l->conversion->is_conversion = true;
+  v->conversion = closure_member(l, operator_name(T_CONVERSION), cty);
+  v->conversion->is_conversion = true;
+  v->next = l->convs;
+  l->convs = v;
+  return v->conversion;
+}
+
+static void add_conversion(Lambda *l) {
+  if (!l->captures && !l->mode && !l->op->ty->is_variadic && !l->op->is_consteval && !l->tmpl)
+    new_conversion(l, l->op);
+}
+
+CxxFunc *generic_conversion(CxxClass *c, Type *to, Token *tok) {
+  Lambda *l = c->lambda;
+  to = nonref(to);
+  if (!l || !l->tmpl || l->captures || l->mode || l->op->is_consteval || to->kind != TY_PTR || to->base->kind != TY_FUNC)
+    return NULL;
+  Type *fty = copy_type(to->base);
+  fty->is_const = l->op->ty->is_const;
+  CxxFunc *op = deduce_address(l->op->decl, fty, tok);
+  if (!op)
+    return NULL;
+  for (ClosureConv *v = l->convs; v; v = v->next)
+    if (v->op == op)
+      return NULL;                     // it is declared
+  return new_conversion(l, op);
+}
+
+static ClosureConv *conversion_of(CxxFunc *fn) {
+  ClosureConv *v = fn->cls->lambda->convs;
+  while (v && v->conversion != fn && v->invoker != fn)
+    v = v->next;
+  return v;
+}
+
+CxxFunc *closure_invoker(CxxFunc *conversion) {
+  return conversion_of(conversion)->invoker;
 }
 
 static void finish_class(Lambda *l) {
@@ -829,11 +863,10 @@ void lambda_body(CxxFunc *fn) {
   Lambda *l = fn->cls->lambda;
   Token *tok = fn->tok;
   Node *v;
-  if (fn == l->conversion) {
-    v = fn_expr(l->invoker, tok);
-    v = load(v);
+  if (fn->is_conversion) {
+    v = load(fn_expr(closure_invoker(fn), tok));
   } else {
-    CxxFunc *op = l->op;
+    CxxFunc *op = conversion_of(fn)->op;
     use_function(op);
     Node *self = num(0, pointer_to(l->cls->ty), tok);     // not used
     v = make_call(fn_ref(func_obj(op), tok), op->ty, op, self, NULL, pass_params(fn, tok), fn->nparams, tok);

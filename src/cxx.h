@@ -857,6 +857,7 @@ typedef struct Ics {
   bool to_void;
   CxxFunc *conv;           // user-defined conversion
   bool ambiguous;
+  int list;                // of a braced list: 1 to a std::initializer_list, 2 to something else
 } Ics;
 enum { ICS_BAD, ICS_STD, ICS_USER, ICS_ELLIPSIS };
 enum { RANK_EXACT, RANK_PROMOTION, RANK_CONVERSION };
@@ -999,9 +1000,16 @@ struct Capture {
   int uses;                // implicit: how often more than its constant value is used
 };
 
+// The conversion of a closure to a pointer to a function, invoker, that calls op.
+typedef struct ClosureConv {
+  struct ClosureConv *next;
+  CxxFunc *op, *invoker, *conversion;
+} ClosureConv;
+
 struct Lambda {
   CxxClass *cls;
-  CxxFunc *op, *invoker, *conversion;
+  CxxFunc *op;
+  ClosureConv *convs;      // a generic one has one for each type asked for
   Token *tok;
   int mode;                // T_ASSIGN, T_AND: the capture-default; else 0
   Capture *captures, **tail;
@@ -1024,6 +1032,8 @@ typedef struct LambdaContext {
 } LambdaContext;
 
 Node *lambda_expr(Token **rest, Token *tok);
+CxxFunc *generic_conversion(CxxClass *c, Type *to, Token *tok);  // of a generic closure, or NULL
+CxxFunc *closure_invoker(CxxFunc *conversion);
 Token *find_lambda_body(Token *tok);             // of a lambda-expression behind tok, or NULL
 void number_closures(Token *tok, Token *end);    // in cx.fn, before they are parsed
 void forget_local_names(CxxFunc *fn);

@@ -35,9 +35,15 @@ int Out::use() {
   printf("%d %d %d %d\n", a.same().n, Out().get().v, Out().tget(1).v, l.f().k);
   return sizeof(Box<int>) + 100 * sizeof(Box<int *>) + 10000 * sizeof(Later<int>) + sizeof(Plain);
 }
+class Nest { class In; class In2; public: int get(); };
+class Nest::In { public: class Deep; int x = 4; };
+class Nest::In::Deep : public Nest::In { public: int y = 5; };
+class Nest::In2 : public Nest::In {};
+int Nest::get() { return In2().x + In::Deep().y; }
 void *arr[4];
 struct Ar { void *m[2]; int n[2]; } am = {{}, {5, 6}};
 int main() {
   void **p = +arr, **q = +am.m;
   printf("%d %d %d %d\n", Out::use(), p == arr, q == am.m, *+am.n);
+  return Nest().get() != 9;
 }
