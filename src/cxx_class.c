@@ -14,8 +14,8 @@ void number_unnamed(Decl *d, Scope *sc) {
   d->discriminator = sc->nunnamed++;
 }
 
-CxxClass *new_class(Name *name, Token *tok, Scope *parent, TypeKind kind) {
-  while (parent->kind == SC_PARAMS || parent->kind == SC_ENUM)
+CxxClass *new_class(Name *name, Token *tok, Scope *parent, TypeKind kind, Scope *inner) {
+  while (parent->kind == SC_PARAMS || parent->kind == SC_ENUM || parent->kind == SC_TEMPLATE)
     parent = parent->parent;
   CxxClass *c = xcalloc(1, sizeof(CxxClass));
   Type *ty = struct_type();
@@ -29,7 +29,8 @@ CxxClass *new_class(Name *name, Token *tok, Scope *parent, TypeKind kind) {
   c->is_union = kind == TY_UNION;
   c->fn = parent->fn;
   c->outer = parent->kind == SC_CLASS ? parent->cls : NULL;
-  c->scope = new_scope(SC_CLASS, parent, name);
+  c->scope = new_scope(SC_CLASS, inner ? inner : parent, name);
+  c->scope->has_packs = c->scope->parent->has_packs;
   c->scope->cls = c;
   Decl *d = new_decl(D_TYPE, name, tok, parent);
   d->is_tag = true;
@@ -39,7 +40,8 @@ CxxClass *new_class(Name *name, Token *tok, Scope *parent, TypeKind kind) {
     number_unnamed(d, parent);
   else if (c->fn)
     d->discriminator = local_discriminator(c->fn, name);
-  bind_decl(parent, name, d);
+  if (!inner)
+    bind_decl(parent, name, d);
   if (name) {
     Decl *i = new_decl(D_TYPE, name, tok, c->scope);
     i->ty = ty;
@@ -51,6 +53,8 @@ CxxClass *new_class(Name *name, Token *tok, Scope *parent, TypeKind kind) {
 
 void require_complete(Type *ty, Token *tok) {
   Type *e = elem_type(ty);
+  if (is_class(e) && e->cls->in_template && !e->cls->is_complete)
+    complete_class(e->cls, tok);
   if (ty->kind == TY_VOID || (ty->kind == TY_ARRAY && ty->array_len < 0) || (is_class(e) && !e->cls->is_complete) ||
       (e->kind == TY_ENUM && !e->enum_base))
     error_tok(tok, "'%s' is an incomplete type", cxx_type_str(ty));
@@ -59,6 +63,8 @@ void require_complete(Type *ty, Token *tok) {
 bool derived_from(CxxClass *c, CxxClass *base) {
   if (c == base)
     return true;
+  if (c->in_template && !c->is_complete)
+    complete_class(c, NULL);
   for (int i = 0; i < c->nbases; i++)
     if (derived_from(c->bases[i].cls, base))
       return true;

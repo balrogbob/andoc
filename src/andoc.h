@@ -167,6 +167,8 @@ noreturn void error_tok(Token *tok, char *fmt, ...) __attribute__((format(ANDOC_
 void warn_tok(Token *tok, char *fmt, ...) __attribute__((format(ANDOC_PRINTF, 2, 3)));
 extern bool opt_quiet_warnings;   // -w
 extern jmp_buf *error_trap;       // when set, error_tok jumps there and prints nothing (C++: cxx_try)
+extern void (*error_context)(void);  // called after an error's message
+void note_tok(Token *tok, char *fmt, ...) __attribute__((format(printf, 2, 3)));
 
 // Diagnostics with a -W name. The level is what happens without options:
 // DG_OFF nothing, DG_WARN a warning, DG_ERROR an error. -W<opt>, -Wno-<opt>,
@@ -376,6 +378,7 @@ struct Obj {
   bool is_no_destroy;  // C++: [[clang::no_destroy]]
   bool is_by_ptr;      // C++: parameter that is the address of its object
   struct CxxFunc *fn;  // C++: the function this is a symbol of
+  struct Decl *cxx_decl;  // C++: the variable with linkage
 
   // Global variable
   bool is_tentative;
@@ -664,6 +667,7 @@ typedef enum {
   TY_VLA,     // variable-length array
   TY_STRUCT,
   TY_UNION,
+  TY_DEPENDENT, // C++: depends on template parameters; only in the front end's patterns
 } TypeKind;
 
 struct Type {
@@ -736,6 +740,9 @@ struct Type {
   bool is_sret;      // TY_FUNC, lowered: the first parameter is the address of the result
   struct CxxClass *cls;  // TY_STRUCT, TY_UNION
   struct Decl *decl;     // TY_ENUM: its name
+  struct Dep *dep;       // TY_DEPENDENT: what it is; TY_ARRAY, TY_FUNC: bound or noexcept that depends
+                         // on parameters; a placeholder for a class template: which
+  bool is_pack;          // in the parameters of a dependent TY_FUNC: followed by '...'
   Type *mclass;      // pointer to member of this class; `base` is the member's type
 };
 

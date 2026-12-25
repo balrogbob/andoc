@@ -118,23 +118,8 @@ static Node *flag_value(Obj *flag, int v, Token *tok) {
 }
 
 // The object n has: a glvalue is itself, a prvalue goes to a temporary.
-Node *materialize(Node *n) {
-  if (n->kind == ND_CXX_LIST || n->ty->kind == TY_VOID)
-    error_tok(n->tok, "a value is needed here");
-  if (is_glvalue(n))
-    return n;
-  Token *tok = n->tok;
-  Type *ty = n->ty;
-  Obj *t = new_lvar("", uncv(ty), tok);
-  Node *init;
-  if (is_class(ty)) {
-    require_complete(ty, tok);
-    if (ty->cls->is_abstract)
-      error_tok(tok, "a value of the abstract type '%s'", cxx_type_str(ty));
-    init = init_from_prvalue(var_node(t, tok), as_prvalue(n));
-  } else {
-    init = assign_node(var_node(t, tok), n);
-  }
+// The new temporary t, which init initializes.
+static Node *new_temp(Obj *t, Type *ty, Node *init, Token *tok) {
   if (!cx.uneval) {
     Temp *e = xcalloc(1, sizeof(Temp));
     e->up = cx.temps;
@@ -156,6 +141,50 @@ Node *materialize(Node *n) {
   r->ty = ty;
   r->cat = CAT_XVALUE;
   return comma(init, r);
+}
+
+Node *materialize(Node *n) {
+  if (n->kind == ND_CXX_LIST || n->ty->kind == TY_VOID)
+    error_tok(n->tok, "a value is needed here");
+  if (is_glvalue(n))
+    return n;
+  Token *tok = n->tok;
+  Type *ty = n->ty;
+  Obj *t = new_lvar("", uncv(ty), tok);
+  Node *init;
+  if (is_class(ty)) {
+    require_complete(ty, tok);
+    if (ty->cls->is_abstract)
+      error_tok(tok, "a value of the abstract type '%s'", cxx_type_str(ty));
+    init = init_from_prvalue(var_node(t, tok), as_prvalue(n));
+  } else {
+    init = assign_node(var_node(t, tok), n);
+  }
+  return new_temp(t, ty, init, tok);
+}
+
+// The std::initializer_list ty for a braced list: a temporary array holds the
+// elements.
+Node *list_object(Type *ty, Node *list, Token *tok) {
+  require_complete(ty, tok);
+  CxxClass *c = ty->cls;
+  if (c->nfields != 2)
+    error_tok(tok, "std::initializer_list is not the one of the library");
+  Node *dest;
+  Node *p = new_prvalue(ty, tok, &dest);
+  int n = list->cxx->n;
+  if (!n) {
+    p->cxx->init = zero_object(dest, tok);
+    return p;
+  }
+  Type *arr = array_of(uncv(initializer_list_elem(ty)), n);
+  Obj *t = new_lvar("", arr, tok);
+  Node *init = init_array_list(var_node(t, tok), &arr, list, tok);
+  Node *a = new_temp(t, arr, init, tok);
+  Member *first = c->fields[0].member, *size = c->fields[1].member;
+  Node *i = assign_node(member_object(dest, first, tok), cast(load(a), first->ty));
+  p->cxx->init = comma(i, assign_node(member_object(copy_glvalue(dest), size, tok), num(n, uncv(size->ty), tok)));
+  return p;
 }
 
 // What to run for an object when control leaves its lifetime.
@@ -1026,6 +1055,12 @@ Node *init_list(Node *dst, Type *ty, Node *list, bool copy, Token *tok) {
   ty = uncv(ty);
   CxxClass *c = ty->cls;
   Node *e = x->n == 1 ? x->elems[0] : NULL;
+  if (initializer_list_elem(ty) && !(e && e->kind != ND_CXX_LIST && e->kind != ND_CXX_SET && is_class(e->ty) && e->ty->cls == c)) {
+    Node *p = list_object(ty, list, tok);
+    if (x->n && !cx.in_ctor_init && cx.temps)
+      cx.temps->is_bound = true;
+    return init_from_prvalue(dst, p);
+  }
   if (e && e->kind != ND_CXX_LIST && e->kind != ND_CXX_SET && is_class(e->ty) && derived_from(e->ty->cls, c))
     return copy ? init_copy(dst, ty, e, tok) : init_direct(dst, ty, &e, 1, tok);
   if (c->is_aggregate) {
@@ -1042,7 +1077,13 @@ Node *init_list(Node *dst, Type *ty, Node *list, bool copy, Token *tok) {
     error_tok(tok, "'%s' is no aggregate and cannot have designated initializers", cxx_type_str(ty));
   if (x->n == 0 && default_ctor(c))
     return init_value(dst, ty, tok);
-  CxxFunc *f = overload(c->ctors, NULL, NULL, x->elems, x->n, false, tok, false);
+  CxxFunc *f = list_ctor(c, list, false, tok, true);
+  if (f) {
+    if (copy && f->is_explicit)
+      error_tok(tok, "the explicit constructor '%s' cannot be used here", func_str(f));
+    return construct(dst, f, &list, 1, false, tok);
+  }
+  f = overload(c->ctors, NULL, NULL, x->elems, x->n, false, tok, false);
   if (copy && f->is_explicit)
     error_tok(tok, "the explicit constructor '%s' cannot be used here", func_str(f));
   for (int i = 0; i < x->n && i < f->nparams; i++)

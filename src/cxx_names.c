@@ -180,6 +180,7 @@ struct Binding {
   Scope *scope;
   Name *name;
   Decl *decl;    // variable, functions, typedef, ...
+  Decl *last;    // of the functions
   Decl *tag;     // a class or enum hidden by decl
 };
 
@@ -235,7 +236,7 @@ Scope *new_scope(ScopeKind kind, Scope *parent, Name *name) {
   sc->name = name;
   sc->tail = &sc->decls;
   if (parent)
-    sc->fn = parent->fn;
+    sc->fn = parent->fn, sc->has_packs = parent->has_packs;
   return sc;
 }
 
@@ -258,14 +259,13 @@ void bind_decl(Scope *sc, Name *name, Decl *d) {
   if (d->is_tag && b->decl && !b->decl->is_tag) {
     b->tag = d;
   } else if (d->kind == D_FUNC && b->decl && b->decl->kind == D_FUNC) {
-    Decl *last = b->decl;
-    while (last->next)
-      last = last->next;
-    last->next = d;
+    b->last->next = d;
+    while (b->last->next)
+      b->last = b->last->next;
   } else {
     if (b->decl && b->decl->is_tag)
       b->tag = b->decl;
-    b->decl = d;
+    b->decl = b->last = d;
   }
 }
 
@@ -276,7 +276,7 @@ static bool matches(Decl *d, int what) {
 }
 
 static bool visible(Decl *d) {
-  return (d->seq <= cx.seq_limit || d->scope->fn) && !d->is_hidden;
+  return (d->seq <= cx.seq_limit || d->scope->kind != SC_NAMESPACE) && !d->is_hidden;
 }
 
 Decl *lookup_here(Scope *sc, Name *name, int what) {
@@ -346,13 +346,20 @@ static Decl *lookup_ns(Scope *sc, Name *name, int what) {
   return d;
 }
 
-// In the class and, where it has no such member, in its bases.
-Decl *lookup_class(CxxClass *c, Name *name, int what) {
+static bool skipped_base;    // lookup() has passed over a base
+
+static Decl *lookup_member(CxxClass *c, Name *name, int what, bool skip_dependent) {
+  if (c->in_template && !c->is_complete)
+    complete_class(c, NULL);
   Decl *d = lookup_here(c->scope, name, what);
   if (d)
     return d;
   CxxClass *from = NULL;
   for (int i = 0; i < c->nbases; i++) {
+    if (skip_dependent && c->bases[i].is_dependent) {
+      skipped_base = true;
+      continue;
+    }
     Decl *e = lookup_class(c->bases[i].cls, name, what);
     if (!e)
       continue;
@@ -371,6 +378,11 @@ Decl *lookup_class(CxxClass *c, Name *name, int what) {
     }
   }
   return d;
+}
+
+// In the class and, where it has no such member, in its bases.
+Decl *lookup_class(CxxClass *c, Name *name, int what) {
+  return lookup_member(c, name, what, false);
 }
 
 Decl *lookup_in(Scope *sc, Name *name, int what) {
@@ -409,14 +421,14 @@ Decl *lookup_nonmember(Name *name) {
   return d && d->kind == D_FUNC ? d : NULL;
 }
 
-Decl *lookup(Name *name, int what) {
+static Decl *lookup_from(Name *name, int what, bool skip_dependent) {
   Scope *pending[64];
   int n = 0;
   lookup_ambiguous = false;
   for (Scope *sc = cx.scope; sc; sc = sc->parent) {
     Decl *d;
     if (sc->kind == SC_CLASS) {
-      d = lookup_class(sc->cls, name, what);
+      d = lookup_member(sc->cls, name, what, skip_dependent);
     } else {
       d = lookup_here(sc, name, what);
       for (int i = 0; i < sc->nusings && n < 64; i++) {
@@ -442,6 +454,14 @@ Decl *lookup(Name *name, int what) {
       return d;
   }
   return NULL;
+}
+
+// An unqualified name of a template is not looked up in bases that depend on
+// its parameters. One that is nowhere else is taken from there, though.
+Decl *lookup(Name *name, int what) {
+  skipped_base = false;
+  Decl *d = lookup_from(name, what, true);
+  return d || !skipped_base ? d : lookup_from(name, what, false);
 }
 
 Scope *enclosing_ns(Scope *sc) {
@@ -480,6 +500,13 @@ static bool is_friend(CxxClass *c) {
     for (int i = 0; i < c->nfriend_fns; i++)
       if (c->friend_fns[i] == cx.fn)
         return true;
+  for (int i = 0; i < c->nfriend_tmpls; i++) {
+    if (cx.fn && cx.fn->tmpl == c->friend_tmpls[i])
+      return true;
+    for (Scope *sc = cx.scope; sc; sc = sc->parent)
+      if (sc->kind == SC_CLASS && sc->cls->tmpl == c->friend_tmpls[i])
+        return true;
+  }
   return false;
 }
 

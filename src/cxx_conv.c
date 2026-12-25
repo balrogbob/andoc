@@ -66,7 +66,7 @@ Type *ref_to(Type *ty, int ref) {
 // A pointer to data member is its offset, or -1. One to a member function is
 // a pointer (or, for a virtual function, a place in the vtable) and what to
 // add to `this`.
-Type *member_ptr_to(Type *ty, CxxClass *c) {
+Type *member_ptr_type(Type *ty, Type *cls) {
   Type *t;
   if (ty->kind == TY_FUNC) {
     static Type *pair;
@@ -90,16 +90,24 @@ Type *member_ptr_to(Type *ty, CxxClass *c) {
     t->origin = NULL;
   }
   t->base = ty;
-  t->mclass = c->ty;
+  t->mclass = uncv(cls);
   return t;
+}
+
+Type *member_ptr_to(Type *ty, CxxClass *c) {
+  return member_ptr_type(ty, c->ty);
 }
 
 static bool same(Type *a, Type *b, bool cv);
 
+static bool same_dep_of(Type *a, Type *b) {
+  return a->dep == b->dep || (a->dep && b->dep && same_dep(a->dep, b->dep));
+}
+
 // Whether two function types are the same but for `noexcept`.
 static bool same_function(Type *a, Type *b) {
   return same(a->return_ty, b->return_ty, true) && same_params(a, b) && a->is_const == b->is_const &&
-         a->is_volatile == b->is_volatile && a->ref == b->ref;
+         a->is_volatile == b->is_volatile && a->ref == b->ref && same_dep_of(a, b);
 }
 
 // Whether a function of type `from` can be used as one of type `to`, without
@@ -116,7 +124,7 @@ static bool same(Type *a, Type *b, bool cv) {
   if (cv && a->kind != TY_FUNC && a->kind != TY_ARRAY && (a->is_const != b->is_const || a->is_volatile != b->is_volatile))
     return false;
   if (a->mclass || b->mclass)
-    return a->mclass && b->mclass && a->mclass->cls == b->mclass->cls && same(a->base, b->base, true);
+    return a->mclass && b->mclass && same(a->mclass, b->mclass, false) && same(a->base, b->base, true);
   switch (a->kind) {
   case TY_STRUCT:
   case TY_UNION:
@@ -126,7 +134,9 @@ static bool same(Type *a, Type *b, bool cv) {
   case TY_PTR:
     return a->is_nullptr == b->is_nullptr && a->ref == b->ref && same(a->base, b->base, true);
   case TY_ARRAY:
-    return a->array_len == b->array_len && same(a->base, b->base, cv);
+    return a->array_len == b->array_len && same_dep_of(a, b) && same(a->base, b->base, cv);
+  case TY_DEPENDENT:
+    return same_dep(a->dep, b->dep);
   case TY_FUNC:
     return same_function(a, b) && (a->is_noexcept == b->is_noexcept || opt_cxx_version < 201703);
   case TY_CHAR:
@@ -136,7 +146,7 @@ static bool same(Type *a, Type *b, bool cv) {
   case TY_BITINT:
     return a->bit_width == b->bit_width && a->is_unsigned == b->is_unsigned;
   case TY_VOID:
-    return root_type(a) == root_type(b);
+    return root_type(a) == root_type(b) && placeholder_template(a) == placeholder_template(b);
   default:
     return a->is_unsigned == b->is_unsigned && a->chr == b->chr;
   }
@@ -155,16 +165,43 @@ bool same_params(Type *a, Type *b) {
     return false;
   Type *p = a->params, *q = b->params;
   for (; p && q; p = p->next, q = q->next)
-    if (!same(p, q, true))
+    if (p->is_pack != q->is_pack || !same(p, q, true))
       return false;
   return !p && !q;
 }
 
+static char *qualified(Scope *sc, char *s);
+
 static char *class_name(CxxClass *c) {
   char *s = c->name ? c->name->s : c->is_union ? "<unnamed union>" : "<unnamed class>";
-  for (Scope *sc = c->decl->scope; sc && (sc->kind == SC_NAMESPACE || sc->kind == SC_CLASS); sc = sc->parent)
-    if (sc->name)
+  if (c->tmpl)
+    s = format("%s<%s>", s, args_str(c->targs));
+  return qualified(c->decl->scope, s);
+}
+
+// s with the names of the scopes around it.
+static char *qualified(Scope *sc, char *s) {
+  for (; sc && (sc->kind == SC_NAMESPACE || sc->kind == SC_CLASS || sc->kind == SC_TEMPLATE); sc = sc->parent) {
+    if (sc->kind == SC_CLASS)
+      return format("%s::%s", class_name(sc->cls), s);
+    if (sc->name && !sc->is_inline)
       s = format("%s::%s", sc->name->s, s);
+  }
+  return s;
+}
+
+static char *dep_str(Dep *d) {
+  if (d->kind == DEP_ID)
+    return format("%s<%s>", d->tmpl->name->s, args_str(d->args));
+  if (d->kind == DEP_EXPANSION)
+    return format("%s...", cxx_type_str(d->base));
+  if (!d->tok)
+    return "<parameter>";
+  if (d->kind == DEP_PARAM)
+    return format("%.*s", d->tok->len, d->tok->loc);
+  char *s = "";
+  for (Token *t = d->tok; t != d->end; t = t->next)
+    s = format("%s%s%.*s", s, t->has_space && *s ? " " : "", t->len, t->loc);
   return s;
 }
 
@@ -172,7 +209,7 @@ static char *class_name(CxxClass *c) {
 static char *type_around(Type *ty, char *in) {
   char *cv = ty->is_const ? ty->is_volatile ? "const volatile" : "const" : ty->is_volatile ? "volatile" : "";
   if (ty->mclass || (ty->kind == TY_PTR && !ty->is_nullptr)) {
-    char *op = ty->mclass ? format("%s::*", class_name(ty->mclass->cls)) : ty->ref == 1 ? "&" : ty->ref == 2 ? "&&" : "*";
+    char *op = ty->mclass ? format("%s::*", cxx_type_str(ty->mclass)) : ty->ref == 1 ? "&" : ty->ref == 2 ? "&&" : "*";
     bool paren = ty->base->kind == TY_ARRAY || ty->base->kind == TY_FUNC;
     char *s = format("%s%s%s%s", op, cv, *cv && *in ? " " : "", in);
     return type_around(ty->base, paren ? format("(%s)", s) : s);
@@ -193,15 +230,15 @@ static char *type_around(Type *ty, char *in) {
   } else if (ty->kind == TY_ENUM) {
     Decl *d = ty->decl;
     name = d->name ? d->name->s : "<unnamed enum>";
-    for (Scope *sc = d->scope; sc && (sc->kind == SC_NAMESPACE || sc->kind == SC_CLASS); sc = sc->parent)
-      if (sc->name)
-        name = format("%s::%s", sc->name->s, name);
+    name = qualified(d->scope, name);
+  } else if (ty->kind == TY_DEPENDENT) {
+    name = dep_str(ty->dep);
   } else if (ty->is_nullptr) {
     name = "std::nullptr_t";
   } else if (ty->chr) {
     name = ty->chr == 1 ? "wchar_t" : ty->chr == 2 ? "char8_t" : ty->chr == 3 ? "char16_t" : "char32_t";
   } else if (root_type(ty) == ty_auto) {
-    name = "auto";
+    name = ty->dep ? ty->dep->tmpl->name->s : "auto";
   } else if (ty->kind == TY_BOOL) {
     name = "bool";
   } else {
@@ -221,9 +258,11 @@ char *func_str(CxxFunc *fn) {
     s = format("operator %s", cxx_type_str(fn->ty->return_ty));
   if (fn->is_dtor)
     s = format("~%s", s);
-  for (Scope *sc = fn->scope; sc && (sc->kind == SC_NAMESPACE || sc->kind == SC_CLASS); sc = sc->parent)
-    if (sc->name)
-      s = format("%s::%s", sc->name->s, s);
+  if (fn->tmpl && fn->targs)
+    s = format("%s<%s>", s, args_str(fn->targs));
+  s = qualified(fn->scope, s);
+  if (fn->is_pattern)
+    return s;
   s = format("%s(", s);
   for (Type *p = fn->ty->params; p; p = p->next)
     s = format("%s%s%s", s, p == fn->ty->params ? "" : ", ", cxx_type_str(p));
@@ -406,14 +445,26 @@ CxxFunc *resolve_address(Node *set, Type *ty, bool *ambiguous) {
   CxxFunc *found = NULL;
   for (Decl *d = set->cxx->set; d; d = d->next) {
     CxxFunc *fn = d->fn;
+    if (fn->is_pattern) {
+      if (found && !found->tmpl)
+        continue;
+      if ((fn->cls && !fn->is_static) != member || !(fn = deduce_address(d, f, set->tok)) || fn == found)
+        continue;
+      int c = found ? compare_templates(fn->tmpl, found->tmpl, -1) : -1;
+      if (c > 0)
+        continue;
+      *ambiguous = c == 0;
+      found = fn;
+      continue;
+    }
     if ((fn->cls && !fn->is_static) != member || !same_params(fn->ty, f))
       continue;
     if (fn->is_auto)
       need_type(fn, set->tok);
+    need_noexcept(fn);
     if (!same(fn->ty, f, true) && !drops_noexcept(fn->ty, f))
       continue;
-    if (found && found != fn)
-      *ambiguous = true;
+    *ambiguous = found && found != fn && !found->tmpl;
     found = fn;
   }
   return found;
@@ -422,6 +473,16 @@ CxxFunc *resolve_address(Node *set, Type *ty, bool *ambiguous) {
 // The only function of the set, or NULL.
 CxxFunc *single_function(Node *set) {
   Decl *d = set->cxx->set;
+  if (d && d->fn->is_pattern) {
+    CxxFunc *found = NULL;
+    for (; d; d = d->next) {
+      CxxFunc *f = d->targs ? explicit_function_of(d, set->tok) : NULL;
+      if (f && found && f != found)
+        return NULL;
+      found = f ? f : found;
+    }
+    return found;
+  }
   return d && !d->next ? d->fn : NULL;
 }
 
@@ -443,17 +504,22 @@ typedef struct {
   Cand *c;
   int n, cap;
   int nargs;      // with the object
+  int npassed;    // without it
+  Token *tok;
 } Cands;
 
 static bool viable(CxxFunc *fn, int n) {
   if (n > fn->nparams)
     return fn->ty->is_variadic;
-  return n == fn->nparams || fn->params[n].def;
+  if (n != fn->nparams && !fn->params[n].def)
+    return false;
+  // A constructor template does not make a constructor that takes its class by value.
+  return !(fn->tmpl && fn->is_ctor && n == 1 && is_class(fn->params[0].ty) && fn->params[0].ty->cls == fn->cls);
 }
 
 static Ics object_ics(CxxFunc *fn, Node *obj, CxxClass *via) {
   Ics r = {.kind = ICS_STD, .rank = RANK_EXACT};
-  if (!fn->cls || fn->is_static || fn->is_ctor || !obj)
+  if (!fn->cls || fn->is_static || fn->is_ctor || !obj || fn->is_pattern)
     return r;
   Type *ty = cv_type(fn->cls->ty, fn->ty->is_const, fn->ty->is_volatile);
   Type *from = obj->ty;
@@ -480,7 +546,14 @@ static Ics object_ics(CxxFunc *fn, Node *obj, CxxClass *via) {
 }
 
 // Adds fn to the candidates if the arguments convert to its parameters.
-static void add_candidate(Cands *cs, CxxFunc *fn, Node *obj, CxxClass *via, Node **args, int n, bool no_user) {
+static void add_candidate(Cands *cs, Decl *d, Node *obj, CxxClass *via, Node **args, int n, bool no_user) {
+  CxxFunc *fn = d->fn;
+  cs->npassed = n;
+  if (fn->is_pattern) {
+    fn = deduce_call(d, args, n, cs->tok);
+    if (!fn)
+      return;
+  }
   if (!viable(fn, n))
     return;
   Ics small[8];
@@ -577,7 +650,7 @@ static bool hidden_by(CxxFunc *fn, Decl *set) {
   // A member that a using-declaration names is hidden by the class's own one
   // with the same parameters.
   for (Decl *d = set; d; d = d->next)
-    if (!d->target && d->fn != fn && same_params(d->fn->ty, fn->ty) && d->fn->ty->is_const == fn->ty->is_const &&
+    if (!d->target && d->fn != fn && !d->fn->is_pattern && !fn->is_pattern && same_params(d->fn->ty, fn->ty) && d->fn->ty->is_const == fn->ty->is_const &&
         d->fn->ty->ref == fn->ty->ref)
       return true;
   return false;
@@ -585,8 +658,19 @@ static bool hidden_by(CxxFunc *fn, Decl *set) {
 
 // Between functions with equal conversions: a class's own constructor goes
 // before an inherited one.
-static bool preferred(CxxFunc *a, CxxFunc *b) {
-  return a->is_ctor && b->is_ctor && !a->inherited_from && b->inherited_from;
+// Then a function that is no specialization of a template, then the more
+// specialized template.
+static bool preferred(CxxFunc *a, CxxFunc *b, int nargs) {
+  if (a->is_ctor && b->is_ctor && !a->inherited_from != !b->inherited_from)
+    return !a->inherited_from;
+  if (!a->tmpl || !b->tmpl)
+    return !a->tmpl && b->tmpl;
+  int c = a->tmpl != b->tmpl ? compare_templates(a->tmpl, b->tmpl, nargs) : 0;
+  if (c || !a->tmpl->is_guide)
+    return c < 0;
+  if (a->is_guide != b->is_guide)
+    return a->is_guide;
+  return a->tmpl->nclass_params == a->tmpl->params->n && b->tmpl->nclass_params < b->tmpl->params->n;
 }
 
 static Cand *best_candidate(Cands *cs, bool *ambiguous) {
@@ -601,7 +685,7 @@ static Cand *best_candidate(Cands *cs, bool *ambiguous) {
       better |= c < 0;
       worse |= c > 0;
     }
-    if (better ? !worse : !worse && preferred(cs->c[k].fn, cs->c[best].fn))
+    if (better ? !worse : !worse && preferred(cs->c[k].fn, cs->c[best].fn, cs->npassed))
       best = k;
   }
   for (int k = 0; k < cs->n; k++) {
@@ -613,7 +697,7 @@ static Cand *best_candidate(Cands *cs, bool *ambiguous) {
       better |= c < 0;
       worse |= c > 0;
     }
-    if (worse || (!better && !preferred(cs->c[best].fn, cs->c[k].fn)))
+    if (worse || (!better && !preferred(cs->c[best].fn, cs->c[k].fn, cs->npassed)))
       *ambiguous = true;
   }
   return &cs->c[best];
@@ -641,14 +725,14 @@ static noreturn void report_overload(Decl *set, Cands *cs, bool ambiguous, Node 
 // The best function of the sets for the call, or NULL (with quiet) if there
 // is none or no single one.
 CxxFunc *overload(Decl *set, Decl *set2, Node *obj, Node **args, int n, bool no_explicit, Token *tok, bool quiet) {
-  Cands cs = {0};
+  Cands cs = {.tok = tok};
   for (int k = 0; k < 2; k++)
     for (Decl *d = k ? set2 : set; d; d = d->next) {
       if (no_explicit && d->fn->is_explicit)
         continue;
       if (d->target && d->scope->kind == SC_CLASS && hidden_by(d->fn, k ? set2 : set))
         continue;
-      add_candidate(&cs, d->fn, obj, d->target && d->scope->kind == SC_CLASS ? d->scope->cls : NULL, args, n, false);
+      add_candidate(&cs, d, obj, d->target && d->scope->kind == SC_CLASS ? d->scope->cls : NULL, args, n, false);
     }
   bool ambiguous;
   Cand *c = best_candidate(&cs, &ambiguous);
@@ -662,16 +746,16 @@ CxxFunc *overload(Decl *set, Decl *set2, Node *obj, Node **args, int n, bool no_
 // operator is better: that needs an operand of class type if the function
 // takes a user-defined conversion.
 Node *pick_operator(Decl *members, Decl *others, Node *obj, Node **all, int total, int op, Token *tok) {
-  Cands cs = {0};
+  Cands cs = {.tok = tok};
   bool any_class = false;
   for (int i = 0; i < total; i++)
     any_class |= all[i]->kind != ND_CXX_SET && all[i]->kind != ND_CXX_LIST && is_class(all[i]->ty);
   for (Decl *d = members; d; d = d->next)
     if (!(d->target && hidden_by(d->fn, members)))
-      add_candidate(&cs, d->fn, obj, d->target ? d->scope->cls : NULL, all + 1, total - 1, false);
+      add_candidate(&cs, d, obj, d->target ? d->scope->cls : NULL, all + 1, total - 1, false);
   for (Decl *d = others; d; d = d->next) {
     int before = cs.n;
-    add_candidate(&cs, d->fn, NULL, NULL, all, total, false);
+    add_candidate(&cs, d, NULL, NULL, all, total, false);
     if (cs.n > before)
       cs.c[before].ics++;           // there is no object
   }
@@ -696,10 +780,12 @@ Node *pick_operator(Decl *members, Decl *others, Node *obj, Node **all, int tota
 
 // Calls f for each conversion function of c that is not hidden.
 static void each_conversion(CxxClass *c, void (*f)(CxxFunc *, void *), void *arg, CxxFunc **seen, int *nseen) {
+  if (c->in_template && !c->is_complete)
+    complete_class(c, NULL);
   for (Decl *d = declared_here(c->scope, operator_name(T_CONVERSION)); d; d = d->next) {
     bool hidden = false;
-    for (int i = 0; i < *nseen && !hidden; i++)
-      hidden = same(seen[i]->ty->return_ty, d->fn->ty->return_ty, true) &&
+    for (int i = 0; i < *nseen && !hidden && !d->fn->is_pattern; i++)
+      hidden = !seen[i]->is_pattern && same(seen[i]->ty->return_ty, d->fn->ty->return_ty, true) &&
                (seen[i]->cls != c || seen[i] == d->fn);
     if (hidden || *nseen == 64)
       continue;
@@ -717,7 +803,9 @@ typedef struct {
 
 static void match_conversion(CxxFunc *fn, void *arg) {
   ConvByType *s = arg;
-  if (!s->found && same_type(fn->ty->return_ty, s->ty))
+  if (fn->is_pattern && !s->found)
+    fn = deduce_conversion(fn, s->ty, fn->tok);
+  if (fn && !s->found && same_type(fn->ty->return_ty, s->ty))
     s->found = fn->decl;
 }
 
@@ -742,7 +830,10 @@ static Ics bind_reference(Type *from, int cat, bool is_bitfield, Type *to);
 
 static void try_conversion(CxxFunc *fn, void *arg) {
   ConvSearch *s = arg;
-  Type *to = s->to, *ret = fn->ty->return_ty;
+  Type *to = s->to;
+  if (fn->is_pattern && !(fn = deduce_conversion(fn, to, s->e->tok)))
+    return;
+  Type *ret = fn->ty->return_ty;
   if (fn->is_explicit && !(s->allow_explicit && same(nonref(ret), nonref(to), false)))
     return;
   if (fn->is_auto) {
@@ -769,7 +860,7 @@ static void try_conversion(CxxFunc *fn, void *arg) {
   if (second.kind == ICS_BAD)
     return;
   int before = s->cs.n;
-  add_candidate(&s->cs, fn, s->e, NULL, NULL, 0, true);
+  add_candidate(&s->cs, fn->decl, s->e, NULL, NULL, 0, true);
   if (s->cs.n > before && before < 64)
     s->second[before] = second;
 }
@@ -778,7 +869,7 @@ static void try_conversion(CxxFunc *fn, void *arg) {
 // function. The second standard conversion goes to *second.
 static CxxFunc *user_conversion(Node *e, Type *to, bool allow_explicit, bool *ambiguous, Ics *second) {
   *ambiguous = false;
-  ConvSearch s = {.e = e, .to = to, .allow_explicit = allow_explicit};
+  ConvSearch s = {.e = e, .to = to, .allow_explicit = allow_explicit, .cs.tok = e->tok};
   Type *target = nonref(to);
   if (cx.conv_depth > 8)
     return NULL;
@@ -788,7 +879,7 @@ static CxxFunc *user_conversion(Node *e, Type *to, bool allow_explicit, bool *am
     for (Decl *d = target->cls->ctors; d; d = d->next)
       if ((allow_explicit || !d->fn->is_explicit) && s.cs.n < 64) {
         int before = s.cs.n;
-        add_candidate(&s.cs, d->fn, NULL, NULL, &e, 1, true);
+        add_candidate(&s.cs, d, NULL, NULL, &e, 1, true);
         if (s.cs.n > before) {
           // Put it where a conversion function has the object's conversion.
           s.cs.c[before].ics[0] = s.cs.c[before].ics[1];
@@ -815,6 +906,8 @@ static CxxFunc *user_conversion(Node *e, Type *to, bool allow_explicit, bool *am
       int c = compare_ics(&s.cs.c[k].ics[0], &s.cs.c[best].ics[0]);
       if (!c)
         c = compare_ics(&s.second[k], &s.second[best]);
+      if (!c && s.cs.c[k].fn->is_ctor == s.cs.c[best].fn->is_ctor)
+        c = preferred(s.cs.c[k].fn, s.cs.c[best].fn, 1) ? -1 : preferred(s.cs.c[best].fn, s.cs.c[k].fn, 1);
       if (!pass && c < 0)
         best = k;
       else if (pass && c <= 0 && s.cs.c[k].fn != s.cs.c[best].fn)
@@ -869,6 +962,7 @@ Ics implicit_conversion(Node *e, Type *to, bool no_user) {
     if (!(fn = single_function(e)) || (fn->cls && !fn->is_static))
       return bad;
     need_type(fn, e->tok);
+    need_noexcept(fn);
     if (is_ref(to))
       return bad;
     if (!is_class(to))
@@ -877,7 +971,7 @@ Ics implicit_conversion(Node *e, Type *to, bool no_user) {
   }
   Type *from = e->ty;
   int cat = cat_of(e);
-  if (is_class(from) && !from->cls->is_complete && from->cls->is_defined == false && !same(nonref(to), from, false))
+  if (is_class(from) && !from->cls->is_complete && !from->cls->is_defined && !same(nonref(to), from, false))
     require_complete(from, e->tok);
 
   if (is_ref(to)) {
@@ -961,6 +1055,43 @@ static bool aggregate_fits(CxxClass *c, Node *list) {
   return k == n;
 }
 
+// The X of std::initializer_list<X>, or NULL.
+Type *initializer_list_elem(Type *ty) {
+  if (!is_class(ty) || !ty->cls->tmpl || !is_initializer_list(ty->cls->tmpl))
+    return NULL;
+  return ty->cls->targs->args[0].ty;
+}
+
+// The constructor of c that takes a braced list as one std::initializer_list,
+// or NULL.
+CxxFunc *list_ctor(CxxClass *c, Node *list, bool no_explicit, Token *tok, bool quiet) {
+  Decl head = {0}, *cur = &head;
+  for (Decl *d = c->ctors; d; d = d->next) {
+    Type *ty = NULL;
+    bool rest = false;
+    if (d->fn->is_pattern) {
+      Template *t = d->fn->tmpl;
+      parse_pattern(t);
+      if (t->npparams) {
+        ty = nonref(t->pparams[0].ty);
+        rest = t->npparams == 1 || t->pparams[1].def || t->pparams[1].is_pack;
+        if (ty->kind == TY_DEPENDENT && !(ty->dep->kind == DEP_ID && is_initializer_list(ty->dep->tmpl)))
+          ty = NULL;
+      }
+    } else if (d->fn->nparams) {
+      ty = nonref(d->fn->params[0].ty);
+      rest = d->fn->nparams == 1 || d->fn->params[1].def;
+    }
+    if (!ty || !rest || !(ty->kind == TY_DEPENDENT || initializer_list_elem(ty)))
+      continue;
+    Decl *e = xcalloc(1, sizeof(Decl));
+    *e = *d;
+    e->next = NULL;
+    cur = cur->next = e;
+  }
+  return head.next ? overload(head.next, NULL, NULL, &list, 1, no_explicit, tok, quiet) : NULL;
+}
+
 static Ics list_conversion(Node *list, Type *to, bool no_user) {
   Ics bad = {0};
   int n = list->cxx->n;
@@ -979,6 +1110,19 @@ static Ics list_conversion(Node *list, Type *to, bool no_user) {
     return r;
   }
   Ics user = {.kind = ICS_USER, .from = to, .to = to};
+  Type *elem = initializer_list_elem(to);
+  if (elem && !(n == 1 && el[0]->kind != ND_CXX_LIST && el[0]->kind != ND_CXX_SET && is_class(el[0]->ty) &&
+                initializer_list_elem(el[0]->ty))) {
+    Ics worst = {.kind = ICS_STD, .rank = RANK_EXACT, .from = to, .to = to};
+    for (int i = 0; i < n; i++) {
+      Ics x = implicit_conversion(el[i], elem, no_user);
+      if (x.kind == ICS_BAD)
+        return bad;
+      if (x.kind > worst.kind || (x.kind == worst.kind && x.rank > worst.rank))
+        worst = x;
+    }
+    return worst;
+  }
   if (to->kind == TY_ARRAY) {
     for (int i = 0; i < n; i++)
       if (implicit_conversion(el[i], to->base, no_user).kind == ICS_BAD)
@@ -1000,6 +1144,9 @@ static Ics list_conversion(Node *list, Type *to, bool no_user) {
   if (c->is_aggregate)
     return aggregate_fits(c, list) ? user : bad;
   if (n == 0 && default_ctor(c))
+    return user;
+  user.conv = list_ctor(c, list, false, list->tok, true);
+  if (user.conv)
     return user;
   user.conv = overload(c->ctors, NULL, NULL, el, n, false, list->tok, true);
   return user.conv ? user : bad;
@@ -1109,6 +1256,10 @@ static noreturn void bad_conversion(Node *e, Type *ty, char *what, Token *tok) {
   error_tok(tok, "cannot convert %s to '%s'%s%s", from, cxx_type_str(ty), what ? " in " : "", what ? what : "");
 }
 
+static bool is_same_class(Node *e, Type *ty) {
+  return e->kind != ND_CXX_LIST && e->kind != ND_CXX_SET && is_class(e->ty) && e->ty->cls == ty->cls;
+}
+
 // After overload resolution: e converts to ty without another search.
 Node *convert_known(Node *e, Type *ty, char *what, Token *tok) {
   if (is_ref(ty)) {
@@ -1161,6 +1312,8 @@ Node *convert_known(Node *e, Type *ty, char *what, Token *tok) {
   if (is_class(ty)) {
     Type *u = uncv(ty);
     if (e->kind == ND_CXX_LIST) {
+      if (initializer_list_elem(u) && !(e->cxx->n == 1 && is_same_class(e->cxx->elems[0], u)))
+        return list_object(u, e, tok);
       Node *dest;
       Node *p = new_prvalue(u, tok, &dest);
       p->cxx->init = init_list(dest, u, e, true, tok);
@@ -1258,7 +1411,7 @@ typedef struct {
 
 static void try_builtin(CxxFunc *fn, void *arg) {
   BuiltinSearch *s = arg;
-  if (fn->is_explicit)
+  if (fn->is_explicit || fn->is_pattern)
     return;
   Type *t = nonref(fn->ty->return_ty);
   bool ok = s->want == WANT_INTEGER ? is_integer(t) && !t->mclass && !is_scoped_enum(t)

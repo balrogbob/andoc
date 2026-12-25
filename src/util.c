@@ -502,6 +502,7 @@ noreturn void error_at(char *loc, char *fmt, ...) {
 }
 
 jmp_buf *error_trap;
+void (*error_context)(void);
 
 noreturn void error_tok(Token *tok, char *fmt, ...) {
   if (error_trap)
@@ -510,7 +511,16 @@ noreturn void error_tok(Token *tok, char *fmt, ...) {
   va_start(ap, fmt);
   verror_at("error", tok->filename, tok->file->contents, tok->line_no, tok->loc, fmt, ap);
   va_end(ap);
+  if (error_context)
+    error_context();
   exit(1);
+}
+
+void note_tok(Token *tok, char *fmt, ...) {
+  va_list ap;
+  va_start(ap, fmt);
+  verror_at("note", tok->filename, tok->file->contents, tok->line_no, tok->loc, fmt, ap);
+  va_end(ap);
 }
 
 void warn_tok(Token *tok, char *fmt, ...) {

@@ -95,8 +95,6 @@ static void set_dst(Node *dst, Type *ty) {
 // Initializes dst as `T dst = e` does; *ty gets what it leaves open.
 static Node *init_with(Node *dst, Type **ty, Node *e, Token *tok) {
   if (uses_auto(*ty)) {
-    if (e->kind == ND_CXX_LIST)
-      error_tok(tok, "'auto' with a braced list needs std::initializer_list, which is not supported yet");
     *ty = deduce_auto(*ty, e, tok);
     set_dst(dst, *ty);
   }
@@ -142,6 +140,10 @@ Node *parse_initializer(Token **rest, Token *tok, Node *dst, Type **ty, bool *is
     } else {
       n = parse_args(rest, tok, &args);
     }
+    if (placeholder_template(*ty)) {
+      *ty = deduce_class(*ty, list ? &list : args, list ? 1 : n, false, tok);
+      set_dst(dst, *ty);
+    }
     if (uses_auto(*ty)) {
       if (n != 1)
         error_tok(tok, "'auto' needs one initializer");
@@ -157,6 +159,10 @@ Node *parse_initializer(Token **rest, Token *tok, Node *dst, Type **ty, bool *is
     return list ? init_list(dst, *ty, list, false, tok) : init_direct(dst, *ty, args, n, tok);
   }
   *rest = tok;
+  if (placeholder_template(*ty)) {
+    *ty = deduce_class(*ty, NULL, 0, false, tok);
+    set_dst(dst, *ty);
+  }
   if (uses_auto(*ty))
     error_tok(tok, "'auto' needs an initializer");
   if (is_unsized(*ty))
@@ -475,6 +481,36 @@ static void init_statement(Token **rest, Token *tok) {
   }
 }
 
+static Token *skip_statement(Token *tok) {
+  tok = skip_attributes(tok);
+  if (is(tok, T_LBRACE))
+    return skip_balanced(tok);
+  if (is(tok, T_IF)) {
+    tok = is(tok->next, T_CONSTEXPR) ? tok->next->next : tok->next;
+    tok = skip_statement(skip_balanced(tok));
+    return is(tok, T_ELSE) ? skip_statement(tok->next) : tok;
+  }
+  if (is(tok, T_FOR) || is(tok, T_WHILE) || is(tok, T_SWITCH))
+    return skip_statement(skip_balanced(tok->next));
+  if (is(tok, T_DO))
+    tok = skip_statement(tok->next);
+  if (is(tok, T_TRY)) {
+    tok = skip_balanced(tok->next);
+    while (is(tok, T_CATCH))
+      tok = skip_balanced(skip_balanced(tok->next));
+    return tok;
+  }
+  if (tok->kind == TK_IDENT && is(tok->next, T_COLON))
+    return skip_statement(tok->next->next);
+  bool is_label = is(tok, T_CASE) || is(tok, T_DEFAULT);
+  while (!is(tok, T_SEMI) && !(is_label && is(tok, T_COLON))) {
+    if (tok->kind == TK_EOF || is(tok, T_RBRACE))
+      error_tok(tok, "expected ';'");
+    tok = is(tok, T_LPAREN) || is(tok, T_LBRACKET) || is(tok, T_LBRACE) ? skip_balanced(tok) : tok->next;
+  }
+  return is_label ? skip_statement(tok->next) : tok->next;
+}
+
 static void if_statement(Token **rest, Token *tok) {
   Token *start = tok;
   tok = tok->next;
@@ -491,6 +527,20 @@ static void if_statement(Token **rest, Token *tok) {
   bool known = is_constexpr;
   int64_t v = known ? const_int(c, "the condition of 'if constexpr'") : 0;
   Node *then, *els = NULL;
+  if (known && cx.fn->in_template) {        // the branch not taken need not be valid
+    if (v) {
+      push(substatement(&tok, tok));
+      if (is(tok, T_ELSE))
+        tok = skip_statement(tok->next);
+    } else {
+      tok = skip_statement(tok);
+      if (is(tok, T_ELSE))
+        push(substatement(&tok, tok->next));
+    }
+    push(leave_block(&b));
+    *rest = tok;
+    return;
+  }
   cx.uneval += known && !v;
   then = substatement(&tok, tok);
   cx.uneval -= known && !v;
@@ -629,12 +679,10 @@ static void range_for(Token **rest, Token *tok, Token *colon, Token *start) {
   Token *at = colon->next;
   Token *t;
   Node *e = parse_init_clause(&t, at);
-  if (e->kind == ND_CXX_LIST)
-    error_tok(at, "a braced list as a range needs std::initializer_list, which is not supported yet");
   t = skip_tok(t, T_RPAREN);
   if (e->kind == ND_CXX_SET)
     e = load(e);
-  Decl *rv = hidden_variable(ref_to(e->ty, cat_of(e) == CAT_LVALUE ? 1 : 2), e, at);
+  Decl *rv = hidden_variable(e->kind == ND_CXX_LIST ? ty_auto : ref_to(e->ty, cat_of(e) == CAT_LVALUE ? 1 : 2), e, at);
   Node *range = decl_expr(rv, at);
   Node *first, *last;
   Type *ty = range->ty;
@@ -1141,13 +1189,24 @@ static Obj *new_param(char *name, Type *ty, Token *tok) {
   return new_lvar(name, t, tok);
 }
 
+static bool in_pack(CxxFunc *fn, int i) {
+  for (FnPack *p = fn->packs; p; p = p->next)
+    if (i >= p->first && i < p->first + p->n)
+      return true;
+  return false;
+}
+
 // Makes the parser's state that of the body of fn, whose code goes to obj.
 void begin_function(CxxFunc *fn, Obj *obj) {
   CxxClass *c = fn->is_static ? NULL : fn->cls;
+  Instantiation *inst = cx.inst;
   memset(&cx, 0, sizeof(cx));
+  cx.inst = inst;
   cx.scope = new_scope(SC_PARAMS, fn->body_scope, NULL);
   cx.scope->fn = fn;
+  cx.scope->has_packs = fn->body_scope->has_packs;
   cx.seq_limit = fn->seq ? fn->seq : INT32_MAX;
+  cx.adl_limit = fn->in_template ? INT32_MAX : cx.seq_limit;
   cx.fn = fn;
   cx.declared_ret = fn->ty->return_ty;
   cur_fn = cur_ref_owner = obj;
@@ -1189,13 +1248,25 @@ void begin_function(CxxFunc *fn, Obj *obj) {
     Decl *d = fn->param_decls[i];
     if (dropped[i])
       d->var = new_lvar(d->name ? d->name->s : "", d->ty, d->tok);
-    if (d->name) {
+    if (d->name && !in_pack(fn, i)) {
       if (declared_here(cx.scope, d->name))
         error_tok(d->tok, "two parameters are called '%s'", d->name->s);
       bind_decl(cx.scope, d->name, d);
     }
   }
   free(dropped);
+  for (FnPack *p = fn->packs; p; p = p->next) {
+    Decl *d = new_decl(D_PACK, p->name, fn->tok, cx.scope);
+    d->nelems = p->n;
+    d->elems = xcalloc(p->n + 1, sizeof(Decl *));
+    for (int i = 0; i < p->n; i++) {
+      d->elems[i] = fn->param_decls[p->first + i];
+      d->elems[i]->pack = d;
+    }
+    cx.scope->has_packs = true;
+    if (p->name)
+      bind_decl(cx.scope, p->name, d);
+  }
   obj->is_function = obj->is_definition = true;
   obj->is_extern = false;
   obj->is_variadic_def = fn->ty->is_variadic;
@@ -1290,6 +1361,9 @@ static void deleting_dtor(CxxFunc *fn) {
 void parse_body(CxxFunc *fn) {
   SavedState saved;
   save_state(&saved);
+  Instantiation in = {.fn = fn};
+  if (fn->in_template)
+    push_instantiation(&in, fn->used_at);
   Obj *obj = func_obj(fn);
   function_code(fn, obj, !(fn->is_ctor || fn->is_dtor) || !fn->cls->nvbases);
   if (fn->is_ctor || fn->is_dtor) {

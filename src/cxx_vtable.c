@@ -999,7 +999,7 @@ static bool is_incomplete_class(Type *ty) {
   return is_class(ty) && !ty->cls->is_defined;
 }
 
-static bool type_is_internal(Type *ty) {
+bool type_is_internal(Type *ty) {
   if (!ty)
     return false;
   if (is_class(ty))

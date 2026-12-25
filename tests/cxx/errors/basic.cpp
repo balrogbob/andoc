@@ -92,8 +92,8 @@ struct A {}; struct B {}; B *f(A *a) { return static_cast<B *>(a); }
 const int *f(); int *g() { return const_cast<double *>(f()); }
 //# return
 struct A {}; int f() { return A(); }
-//# not supported yet
-template <class T> T f(T);
+//# expected ',' or '>'
+template <class T T f(T);
 //# expected 'catch'
 void f() { try { } }
 //# after 'catch (...)'
