@@ -259,6 +259,7 @@ struct CxxFunc {
   int seq;                 // names declared after this are not visible in the body
   int adl_seq;             // of a closure in a template: what lookup through arguments sees
   bool is_inherited;       // a pattern that using Base::Base brought
+  bool is_lowered_early;   // obj got its type when a class in fn's type was incomplete
   bool in_inst;            // of a closure: written in a template
   bool is_defined;
   bool is_used;            // a body is wanted: on the work list
@@ -759,6 +760,7 @@ void ensure_static_init(Decl *d);
 CxxFunc *new_function(Name *name, Token *tok, Scope *scope, Type *ty);
 Decl *add_function(Scope *sc, CxxFunc *fn);
 Obj *func_obj(CxxFunc *fn);
+void lower_again(CxxFunc *fn);
 CxxFunc *declare_builtin_function(Name *name, Type *ret, Type **params, int n);
 Obj *runtime_fn(char *name, Type *ret, int nparams, ...);
 Obj *variant_obj(CxxFunc *fn, char *variant);

@@ -1604,6 +1604,8 @@ Node *make_call(Node *callee, Type *fty, CxxFunc *fn, Node *this_ptr, Node *vtt,
   Node *prv = NULL, *dest = NULL;
   if (is_class(ret)) {
     require_complete(ret, tok);
+    if (fn && fn->obj)
+      lower_again(fn);
     prv = new_prvalue(uncv(ret), tok, &dest);
     if (by_address(ret))
       low[k++] = addr_of(dest);
@@ -1809,6 +1811,8 @@ static Node *call_pointer(Node *callee, Type *fty, Node *this_ptr, CxxClass *thi
     args[k] = convert(args[k], p, format("argument %d", k + 1), args[k]->tok);
   if (p || (k < n && !fty->is_variadic))
     error_tok(tok, "too %s arguments to a function of type '%s'", p ? "few" : "many", cxx_type_str(fty));
+  if (is_class(fty->return_ty))
+    require_complete(fty->return_ty, tok);
   callee = retype(callee, pointer_to(lowered_type(NULL, fty, this_cls, false)));
   return make_call(callee, fty, NULL, this_ptr, NULL, args, n, tok);
 }

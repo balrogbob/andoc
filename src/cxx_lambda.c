@@ -247,6 +247,8 @@ static void init_capture(Token **rest, Token *tok, Lambda *l, Scope *names, Node
   Node *dst = member_object(object, c->member, name);
   bool is_list;
   c->init = parse_initializer(rest, name->next, dst, &d->ty, &is_list);
+  if (!c->init)        // copying an empty object does nothing
+    c->init = num_void(name);
   c->member->ty = d->ty;
   d->capture = c;
   d->is_tentative_auto = false;

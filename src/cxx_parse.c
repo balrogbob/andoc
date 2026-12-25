@@ -1510,9 +1510,27 @@ void set_linkage(Obj *o, Decl *d, bool internal, bool is_weak_def) {
 
 // The object of a function: its symbol and lowered type. Constructors and
 // destructors get that of the base object variant.
+static bool names_incomplete(Type *fty) {
+  bool found = is_class(fty->return_ty) && !fty->return_ty->cls->is_complete;
+  for (Type *p = fty->params; p; p = p->next)
+    found |= is_class(p) && !p->cls->is_complete;
+  return found;
+}
+
+// How a class is passed is known when it is complete, which can be after the
+// function was first named. Nodes share the type, so it changes in place.
+void lower_again(CxxFunc *fn) {
+  if (!fn->is_lowered_early)
+    return;
+  *fn->obj->ty = *lowered_type(fn, fn->ty, fn->cls, fn->is_ctor || fn->is_dtor);
+  fn->is_lowered_early = names_incomplete(fn->ty);
+}
+
 Obj *func_obj(CxxFunc *fn) {
-  if (fn->obj)
+  if (fn->obj) {
+    lower_again(fn);
     return fn->obj;
+  }
   char *name = fn->is_extern_c ? fn->name->s
                : mangle_function(fn, fn->is_ctor ? "C2" : fn->is_dtor ? "D2" : NULL);
   Type *ty = lowered_type(fn, fn->ty, fn->cls, fn->is_ctor || fn->is_dtor);
@@ -1528,6 +1546,7 @@ Obj *func_obj(CxxFunc *fn) {
   if (fn->attr.asm_name)
     o->asm_name = fn->attr.asm_name;
   fn->obj = o;
+  fn->is_lowered_early = names_incomplete(fn->ty) && o->ty == ty;
   o->fn = fn;
   bool is_extern = fn->is_extern_inst;
   set_linkage(o, fn->decl, fn->is_internal, (fn->is_inline || fn->in_template) && !is_extern);
