@@ -721,18 +721,11 @@ static Node *trait(Token **rest, Token *tok) {
       t = x.end;
       continue;
     }
-    if (!starts_type(t)) {
-      cx.no_gt = no_gt;
-      return NULL;
-    }
     Type *one = parse_type_id(&t, t);
     PUSH(ty, n, cap, one);
   }
   cx.no_gt = no_gt;
-  bool known;
-  int64_t v = type_trait(name_of(tok)->s, ty, n, tok, &known);
-  if (!known)
-    return NULL;
+  int64_t v = type_trait(name_of(tok)->trait, ty, n, tok);
   *rest = skip_tok(t, T_RPAREN);
   return num(v, ty_bool, tok);
 }
@@ -833,6 +826,12 @@ static Node *name_expr(Token **rest, Token *tok) {
           error_tok(at, "__builtin_addressof needs an lvalue");
         return addr_of(args[0]);
       }
+      if (!strcmp(name->s, "__builtin_launder")) {
+        Node **args;
+        if (parse_args(rest, tok, &args) != 1)
+          error_tok(at, "__builtin_launder needs one argument");
+        return load(args[0]);
+      }
       if (!strcmp(name->s, "__builtin_constant_p")) {
         cx.uneval++;
         Node *v, *e = load(parse_expr(&tok, tok->next));
@@ -842,10 +841,9 @@ static Node *name_expr(Token **rest, Token *tok) {
       }
       if (!strcmp(name->s, "__builtin_choose_expr") || !strcmp(name->s, "__builtin_types_compatible_p"))
         error_tok(at, "'%s' is not available in C++", name->s);
-      Node *n = trait(rest, at);
-      if (n)
-        return n;
-      n = builtin_expr(rest, at);
+      if (name->trait)
+        return trait(rest, at);
+      Node *n = builtin_expr(rest, at);
       if (n) {
         add_type(n);
         if (n->kind != ND_DEREF || is_class(n->ty))

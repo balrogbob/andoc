@@ -3037,6 +3037,7 @@ static void class_body(Token **rest, Token *tok, CxxClass *c) {
   cx.temps = NULL;
   cx.access = c->is_class ? AC_PRIVATE : AC_PUBLIC;
   cx.linkage_c = false;
+  cx.holds_access = false;
   tok = skip_tok(tok, T_LBRACE);
   while (!is(tok, T_RBRACE)) {
     if ((is(tok, T_PUBLIC) || is(tok, T_PROTECTED) || is(tok, T_PRIVATE)) && is(tok->next, T_COLON)) {
@@ -3398,7 +3399,10 @@ static Token *top_declaration(Token *tok) {
   Spec s;
   bool only_declares = cx.single_linkage;
   cx.single_linkage = false;
+  cx.holds_access = true;
+  cx.held = NULL;
   parse_specifiers(&tok, tok, &s, IN_NAMESPACE);
+  cx.holds_access = false;
   if (is(tok, T_SEMI)) {
     if (!s.ty && s.start != tok && !is_attr_list(s.start) && !is(s.start, T_ATTRIBUTE))
       error_tok(s.start, "a declaration that declares nothing");
@@ -3413,6 +3417,12 @@ static Token *top_declaration(Token *tok) {
   for (bool first = true;; first = false) {
     Declarator d;
     parse_declarator(&tok, tok, &d, s.ty, NAMED | MAY_INIT);
+    if (cx.held && !cx.explicit_spec && !cx.inst) {
+      Scope *saved = cx.scope;
+      cx.scope = d.scope;
+      check_access(cx.held, cx.held_naming, cx.held_tok);
+      cx.scope = saved;
+    }
     tok = declarator_end(tok, &d);
     if (!d.typed && d.ty->kind != TY_FUNC)
       error_tok(d.tok, "'%s' does not name a type", d.name->s);

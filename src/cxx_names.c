@@ -49,6 +49,7 @@ Name *operator_name(int op) {
 }
 
 static void init_names(void) {
+  init_traits();
   static struct {
     char *s;
     int id;
@@ -164,7 +165,10 @@ bool cxx_try(void (*f)(void *), void *arg) {
     return false;
   }
   error_trap = &here;
+  bool holds = cx.holds_access;
+  cx.holds_access = false;
   f(arg);
+  cx.holds_access = holds;
   error_trap = outer;
   free(s);
   return true;
@@ -579,6 +583,14 @@ bool accessible(Decl *d, CxxClass *naming) {
 void check_access(Decl *d, CxxClass *naming, Token *tok) {
   if (accessible(d, naming))
     return;
+  if (cx.holds_access) {
+    if (!cx.held) {
+      cx.held = d;
+      cx.held_naming = naming;
+      cx.held_tok = tok;
+    }
+    return;
+  }
   char *how = d->access == AC_PRIVATE ? "private" : d->access == AC_PROTECTED ? "protected" : "inaccessible";
   error_tok(tok, "'%s' is %s", d->fn ? func_str(d->fn) : d->name ? format("%s", d->name->s) : "member", how);
 }

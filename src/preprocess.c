@@ -35,6 +35,8 @@ bool opt_pp_asm;
 
 // Builtin function names for __has_builtin (the parser implements them).
 const char *andoc_builtin_names[] = {
+  "__builtin_addressof", "__builtin_launder", "__builtin_is_constant_evaluated", "__type_pack_element",
+  "__make_integer_seq", "__builtin_memchr",
   "__builtin_expect", "__builtin_expect_with_probability", "__builtin_unreachable",
   "__builtin_trap", "__builtin_constant_p", "__builtin_offsetof",
   "__builtin_types_compatible_p", "__builtin_choose_expr", "__builtin_va_start",
@@ -1446,7 +1448,7 @@ static bool name_is_builtin(char *name) {
   for (int i = 0; andoc_builtin_names[i]; i++)
     if (!strcmp(andoc_builtin_names[i], name))
       return true;
-  return false;
+  return opt_cxx_version && is_trait_name(name);
 }
 
 // Whether a bare identifier names a C keyword (the tokenizer's table is used).

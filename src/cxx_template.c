@@ -2865,8 +2865,10 @@ static Token *explicit_instantiation(Token *tok, bool is_extern) {
   }
   Spec s;
   Declarator d;
+  cx.holds_access = true;             // an explicit instantiation may name anything
   parse_specifiers(&tok, tok, &s, IN_NAMESPACE);
   parse_declarator(&tok, tok, &d, s.ty, NAMED);
+  cx.holds_access = false;
   tok = declarator_end(tok, &d);
   Scope *sc = d.qual ? d.qual : cx.scope;
   if (d.ty->kind == TY_FUNC) {

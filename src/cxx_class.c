@@ -1479,78 +1479,130 @@ static bool is_scalar(Type *ty) {
   return is_numeric(ty) || (ty->kind == TY_PTR && !ty->ref) || ty->mclass;
 }
 
-int64_t type_trait(char *name, Type **ty, int n, Token *tok, bool *known) {
-  *known = true;
-  Type *t = n ? ty[0] : NULL, *u = n > 1 ? ty[1] : NULL;
-  if (!t) {
-    *known = false;
-    return 0;
+static bool destructible(Type *ty, bool nothrow) {
+  Type *e = elem_type(ty);
+  if (is_ref(ty))
+    return true;
+  if (ty->kind == TY_VOID || ty->kind == TY_FUNC || (ty->kind == TY_ARRAY && ty->size < 0))
+    return false;
+  if (!is_class(e))
+    return true;
+  Decl *d = e->cls->dtor;
+  if (!d || d->fn->is_deleted || d->access != AC_PUBLIC)
+    return false;
+  if (nothrow)
+    need_noexcept(d->fn);
+  return !nothrow || d->fn->ty->is_noexcept;
+}
+
+// The bytes of an object that hold its value, or -1 if equal values may have
+// different bytes.
+static int64_t value_bytes(Type *ty) {
+  if (ty->kind == TY_ARRAY) {
+    int64_t n = ty->size < 0 ? -1 : value_bytes(ty->base);
+    return n < 0 ? -1 : n * ty->array_len;
   }
-  char *s = name + 2;
+  if (!is_class(ty))
+    return is_scalar(ty) && !is_flonum(ty) && ty->kind != TY_COMPLEX && ty->kind != TY_BITINT ? ty->size : -1;
+  CxxClass *c = ty->cls;
+  if (c->is_dynamic || c->nvbases || c->by_address)
+    return -1;
+  int64_t sum = 0, bits = 0;
+  for (int i = 0; i < c->nbases; i++) {
+    int64_t n = c->bases[i].cls->is_empty ? 0 : value_bytes(c->bases[i].cls->ty);
+    if (n < 0)
+      return -1;
+    sum += n;
+  }
+  for (int i = 0; i < c->nfields; i++) {
+    Member *m = c->fields[i].member;
+    if (m->is_bitfield) {
+      bits += m->bit_width;
+      continue;
+    }
+    int64_t n = value_bytes(m->ty);
+    if (n < 0 || (c->is_union && n != ty->size))
+      return -1;
+    sum = c->is_union ? n : sum + n;
+  }
+  return bits % 8 ? -1 : sum + bits / 8;
+}
+
+static char *trait_names[] = {
+#define X(id, s) [TR_##id] = "__" s,
+  CXX_TRAITS(X)
+#undef X
+};
+
+void init_traits(void) {
+  for (int i = 1; i < TR_COUNT; i++)
+    intern_name(trait_names[i], strlen(trait_names[i]))->trait = i;
+}
+
+bool is_trait_name(char *s) {
+  for (int i = 1; i < TR_COUNT; i++)
+    if (!strcmp(trait_names[i], s))
+      return true;
+  return false;
+}
+
+int64_t type_trait(TraitId id, Type **ty, int n, Token *tok) {
+  bool constructs = id >= TR_CONSTRUCTIBLE && id <= TR_NOTHROW_CONSTRUCTIBLE;
+  bool two = id >= TR_SAME && id <= TR_NOTHROW_ASSIGNABLE;
+  if (constructs ? n < 1 : n != 1 + two)
+    error_tok(tok, "'%s' needs %s", trait_names[id], constructs ? "at least one type" : two ? "two types" : "one type");
+  Type *t = ty[0], *u = n > 1 ? ty[1] : NULL;
   CxxClass *c = is_class(t) ? t->cls : NULL;
-#define TRAIT(x) (!strcmp(s, x))
-  if (TRAIT("is_same") && u)
-    return same_type(t, u);
-  if (TRAIT("is_class"))
-    return c && !c->is_union;
-  if (TRAIT("is_union"))
-    return c && c->is_union;
-  if (TRAIT("is_enum"))
-    return t->kind == TY_ENUM;
-  if (TRAIT("is_base_of") && u)
-    return c && is_class(u) && !c->is_union && derived_from(u->cls, c);
+  switch (id) {
+  case TR_SAME: return same_type(t, u);
+  case TR_CLASS: return c && !c->is_union;
+  case TR_UNION: return c && c->is_union;
+  case TR_ENUM: return t->kind == TY_ENUM;
+  case TR_BASE_OF:
+    if (!c || !is_class(u) || c->is_union || u->cls->is_union)
+      return false;
+    if (same_type_nocv(t, u))
+      return true;
+    require_complete(u, tok);
+    return derived_from(u->cls, c);
+  default: break;
+  }
   Type *e = elem_type(t);
   CxxClass *ec = is_class(e) ? e->cls : NULL;
-  static char *whole[] = {"is_empty", "is_polymorphic", "is_abstract", "is_final", "is_aggregate", "is_pod", "is_trivial",
-                          "is_trivially_copyable", "is_standard_layout", "is_literal_type", "has_trivial_destructor",
-                          "has_virtual_destructor", "is_trivially_destructible", "has_trivial_copy", "has_trivial_constructor",
-                          "has_trivial_assign"};
-  bool listed = false;
-  for (size_t i = 0; i < sizeof(whole) / sizeof(*whole); i++)
-    listed |= TRAIT(whole[i]);
-  bool construct_trait = TRAIT("is_constructible") || TRAIT("is_trivially_constructible") || TRAIT("is_nothrow_constructible");
-  bool assign_trait = (TRAIT("is_assignable") || TRAIT("is_trivially_assignable") || TRAIT("is_nothrow_assignable")) && u;
-  bool convert_trait = (TRAIT("is_convertible_to") || TRAIT("is_convertible")) && u;
-  if (!listed && !construct_trait && !assign_trait && !convert_trait) {
-    *known = false;
-    return 0;
-  }
   if (ec)
     require_complete(e, tok);
-  if (TRAIT("is_empty"))
-    return c && !c->is_union && c->is_empty;
-  if (TRAIT("is_polymorphic"))
-    return c && is_polymorphic(c);
-  if (TRAIT("is_abstract"))
-    return c && c->is_abstract;
-  if (TRAIT("is_final"))
-    return c && c->is_final;
-  if (TRAIT("is_aggregate"))
-    return t->kind == TY_ARRAY || (c && c->is_aggregate);
-  if (TRAIT("has_virtual_destructor"))
-    return c && find_dtor(c)->is_virtual;
-  if (TRAIT("has_trivial_destructor") || TRAIT("is_trivially_destructible"))
-    return is_ref(t) || (ec ? ec->trivial_dtor && !find_dtor(ec)->is_deleted : is_scalar(e));
   bool copyable = ec ? !ec->by_address && !(ec->nvbases || ec->is_dynamic) && trivially_assignable(ec) : is_scalar(e);
-  if (TRAIT("is_trivially_copyable"))
-    return copyable;
-  if (TRAIT("is_trivial"))
-    return copyable && (!ec || ec->trivial_default);
-  if (TRAIT("is_standard_layout"))
-    return ec ? is_standard_layout(ec) : is_scalar(e);
-  if (TRAIT("is_pod"))
-    return ec ? copyable && ec->trivial_default && is_standard_layout(ec) : is_scalar(e);
-  if (TRAIT("is_literal_type"))
-    return !ec || ec->trivial_dtor;
-  if (TRAIT("has_trivial_copy"))
-    return ec ? ec->trivial_copy : is_scalar(e);
-  if (TRAIT("has_trivial_constructor"))
-    return ec ? ec->trivial_default : is_scalar(e);
-  if (TRAIT("has_trivial_assign"))
-    return !e->is_const && (ec ? ec->trivial_assign : is_scalar(e));
-#undef TRAIT
-  bool trivially = strstr(s, "trivially") != NULL, nothrow = strstr(s, "nothrow") != NULL;
-  return try_trait(construct_trait ? 0 : assign_trait ? 1 : 2, ty, n, trivially, nothrow, tok);
+  switch (id) {
+  case TR_EMPTY: return c && !c->is_union && c->is_empty;
+  case TR_POLYMORPHIC: return c && is_polymorphic(c);
+  case TR_ABSTRACT: return c && c->is_abstract;
+  case TR_FINAL: return c && c->is_final;
+  case TR_AGGREGATE: return t->kind == TY_ARRAY || (c && c->is_aggregate);
+  case TR_VIRTUAL_DTOR: return c && find_dtor(c)->is_virtual;
+  case TR_DESTRUCTIBLE: return destructible(t, false);
+  case TR_NOTHROW_DESTRUCTIBLE: return destructible(t, true);
+  case TR_TRIVIAL_DTOR:
+  case TR_TRIVIALLY_DESTRUCTIBLE:
+    return destructible(t, false) && (is_ref(t) || !ec || ec->trivial_dtor);
+  case TR_TRIVIALLY_COPYABLE: return copyable;
+  case TR_TRIVIAL: return copyable && (!ec || ec->trivial_default);
+  case TR_STANDARD_LAYOUT: return ec ? is_standard_layout(ec) : is_scalar(e);
+  case TR_POD: return ec ? copyable && ec->trivial_default && is_standard_layout(ec) : is_scalar(e);
+  case TR_LITERAL_TYPE: return !ec || ec->trivial_dtor;
+  case TR_TRIVIAL_COPY: return ec ? ec->trivial_copy : is_scalar(e);
+  case TR_TRIVIAL_CTOR: return ec ? ec->trivial_default : is_scalar(e);
+  case TR_TRIVIAL_ASSIGN: return !e->is_const && (ec ? ec->trivial_assign : is_scalar(e));
+  case TR_UNIQUE: return t->size > 0 && value_bytes(t) == t->size;
+  case TR_CONSTRUCTIBLE:
+  case TR_TRIVIALLY_CONSTRUCTIBLE:
+  case TR_NOTHROW_CONSTRUCTIBLE:
+    return try_trait(0, ty, n, id == TR_TRIVIALLY_CONSTRUCTIBLE, id == TR_NOTHROW_CONSTRUCTIBLE, tok);
+  case TR_ASSIGNABLE:
+  case TR_TRIVIALLY_ASSIGNABLE:
+  case TR_NOTHROW_ASSIGNABLE:
+    return try_trait(1, ty, n, id == TR_TRIVIALLY_ASSIGNABLE, id == TR_NOTHROW_ASSIGNABLE, tok);
+  default: return try_trait(2, ty, n, false, false, tok);
+  }
 }
 
 bool is_polymorphic(CxxClass *c) {

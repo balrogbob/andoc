@@ -93,7 +93,33 @@ struct Name {
   int len;
   int kw;           // TokenId of a keyword or alternative spelling, else 0
   int op;           // TokenId of an operator function's name, else 0
+  int trait;        // TraitId of a builtin type trait, else 0
 };
+
+// The builtin type traits: those from SAME to NOTHROW_ASSIGNABLE take two
+// types, the CONSTRUCTIBLE ones any number and the others one.
+#define CXX_TRAITS(X) \
+  X(SAME, "is_same") X(BASE_OF, "is_base_of") X(CONVERTIBLE, "is_convertible") X(CONVERTIBLE_TO, "is_convertible_to") \
+  X(ASSIGNABLE, "is_assignable") X(TRIVIALLY_ASSIGNABLE, "is_trivially_assignable") \
+  X(NOTHROW_ASSIGNABLE, "is_nothrow_assignable") \
+  X(CONSTRUCTIBLE, "is_constructible") X(TRIVIALLY_CONSTRUCTIBLE, "is_trivially_constructible") \
+  X(NOTHROW_CONSTRUCTIBLE, "is_nothrow_constructible") \
+  X(CLASS, "is_class") X(UNION, "is_union") X(ENUM, "is_enum") X(EMPTY, "is_empty") X(POLYMORPHIC, "is_polymorphic") \
+  X(ABSTRACT, "is_abstract") X(FINAL, "is_final") X(AGGREGATE, "is_aggregate") X(POD, "is_pod") X(TRIVIAL, "is_trivial") \
+  X(TRIVIALLY_COPYABLE, "is_trivially_copyable") X(STANDARD_LAYOUT, "is_standard_layout") \
+  X(LITERAL_TYPE, "is_literal_type") X(DESTRUCTIBLE, "is_destructible") \
+  X(NOTHROW_DESTRUCTIBLE, "is_nothrow_destructible") X(TRIVIALLY_DESTRUCTIBLE, "is_trivially_destructible") \
+  X(TRIVIAL_DTOR, "has_trivial_destructor") X(VIRTUAL_DTOR, "has_virtual_destructor") \
+  X(TRIVIAL_COPY, "has_trivial_copy") X(TRIVIAL_CTOR, "has_trivial_constructor") \
+  X(TRIVIAL_ASSIGN, "has_trivial_assign") X(UNIQUE, "has_unique_object_representations")
+
+typedef enum {
+  TR_NONE,
+#define X(id, s) TR_##id,
+  CXX_TRAITS(X)
+#undef X
+  TR_COUNT,
+} TraitId;
 
 Name *intern_name(char *s, int len);
 Name *operator_name(int op);
@@ -632,6 +658,10 @@ typedef struct Cx {
   bool no_gt;              // in a template argument, where '>' ends it
   bool expanding;          // in the pattern of a pack expansion
   int explicit_spec;       // template<>s before the declaration
+  bool holds_access;       // in the specifiers of a declaration that may be of a member:
+  Decl *held;              // the first name in them that is not accessible, judged later
+  CxxClass *held_naming;
+  Token *held_tok;
 } Cx;
 
 extern Cx cx;
@@ -920,7 +950,8 @@ void defaulted_body(CxxFunc *fn, bool complete);
 Node *direct_base(Node *obj, Base *b, Token *tok);
 Node *subobject(Node *obj, int64_t off, Type *ty, Token *tok);
 bool is_polymorphic(CxxClass *c);
-int64_t type_trait(char *name, Type **ty, int n, Token *tok, bool *known);
+void init_traits(void);
+int64_t type_trait(TraitId id, Type **ty, int n, Token *tok);
 
 //
 // cxx_vtable.c
