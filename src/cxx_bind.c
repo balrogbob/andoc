@@ -105,7 +105,7 @@ static Type *std_specialization(char *name, TArgs *args, Token *tok) {
   return complete_class(ty->cls, tok) ? ty : NULL;
 }
 
-// Whether std::tuple_size<ty> is complete: the names stand for what get<i>()
+// Whether std::tuple_size<ty> is complete and has a value: the names stand for what get<i>()
 // returns then. *n is its value.
 static bool is_tuple_like(Type *ty, int *n, Token *tok) {
   if (!is_class(ty))
@@ -116,8 +116,10 @@ static bool is_tuple_like(Type *ty, int *n, Token *tok) {
   if (!size)
     return false;
   Decl *d = lookup_class(size->cls, intern_name("value", 5), LK_ALL);
+  if (!d)                              // as of a const class that is no tuple
+    return false;
   Node *v;
-  if (!d || real_decl(d)->kind != D_VAR || !const_value(load(decl_expr(d, tok)), &v) || v->kind != ND_NUM)
+  if (real_decl(d)->kind != D_VAR || !const_value(load(decl_expr(d, tok)), &v) || v->kind != ND_NUM)
     error_tok(tok, "'%s::value' is not a constant", cxx_type_str(size));
   *n = v->val;
   return true;

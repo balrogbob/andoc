@@ -313,6 +313,14 @@ static Sym *bind_symbol(LFile *f, ObjSymbol *s) {
     y->local = true;
   }
   s->link_data = y;
+  if (global) {
+    // The strictest visibility counts, also that of a copy that is discarded:
+    // that file's code may reach the symbol without the GOT.
+    static const uint8_t rank[] = {[SV_DEFAULT] = 0, [SV_PROTECTED] = 1, [SV_HIDDEN] = 2, [SV_INTERNAL] = 3};
+    uint8_t vis = f->hidden && (s->sec || s->is_abs || s->is_common) ? SV_HIDDEN : s->vis;
+    if (rank[vis & 3] > rank[y->in_vis])
+      y->in_vis = vis & 3;
+  }
 
   if (s->is_common && global) {
     y->common = true;
@@ -390,8 +398,9 @@ static void register_shared(LFile *f) {
   }
 }
 
-static LFile *load_object_file(char *name, ObjFile *o) {
+static LFile *load_object_file(char *name, ObjFile *o, bool hidden) {
   LFile *f = new_lfile(name);
+  f->hidden = hidden;
   f->obj = o;
   check_machine(f, o->machine);
   register_object(f);
@@ -416,6 +425,12 @@ static void add_archive(char *path, uint8_t *data, size_t len) {
   Archive *a = zalloc(sizeof(Archive));
   a->path = path;
   a->n = ar_read_any(data, len, &a->mem);
+  char *slash = last_path_sep(path), *name = slash ? slash + 1 : path;
+  for (int i = 0; i < opts->hidden_libs.len; i++) {
+    char *lib = opts->hidden_libs.data[i];
+    if (!strcmp(lib, "ALL") || !strcmp(lib, path) || !strcmp(lib, name))
+      a->hidden = true;
+  }
   if (a->n < 0)
     error("%s: invalid archive", path);
   a->parsed = zalloc(sizeof(ObjFile *) * (a->n ? a->n : 1));
@@ -483,7 +498,7 @@ void pull_archives(void) {
         if (!member_defines_undef(o))
           continue;
         ar->loaded[i] = true;
-        load_object_file(format("%s(%s)", ar->path, ar->mem[i].name), o);
+        load_object_file(format("%s(%s)", ar->path, ar->mem[i].name), o, ar->hidden);
         changed = true;
       }
     }
@@ -521,7 +536,7 @@ static void add_file(char *path, int depth, bool as_needed) {
       ObjFile *o = elf_read_object(path, d, len);
       if (!o)
         error("%s: invalid object file", path);
-      load_object_file(path, o);
+      load_object_file(path, o, false);
     } else if (type == LK_ET_DYN) {
       SharedLib *so = elf_read_shared(path, d, len);
       if (!so)
@@ -852,6 +867,7 @@ void define_dso_handle(void) {
   cs->vis = SV_HIDDEN;
   y->def = cs;
   y->def_file = NULL;
+  y->in_vis = SV_HIDDEN;
 }
 
 // ---------------------------------------------------------------------------
@@ -1011,7 +1027,7 @@ static void compute_preempt(void) {
     if (y->local)
       continue;
     if (y->def || y->common) {
-      y->vis = y->def ? y->def->vis : SV_DEFAULT;
+      y->vis = y->in_vis;
       bool abs = y->def && y->def->is_abs;
       bool hidden = version_hidden(y->name);
       y->exported = !abs && !hidden && (y->vis == SV_DEFAULT || y->vis == SV_PROTECTED) &&
@@ -1505,10 +1521,15 @@ static char *base_name_of(char *path) {
 }
 
 static void build_dynamic(void) {
-  // DT_NEEDED
+  // DT_NEEDED, once also for a library that was given twice
   for (int i = 0; i < nfiles; i++) {
     LFile *f = files[i];
-    if (f->so && (!f->as_needed || f->used))
+    if (!f->so || (f->as_needed && !f->used))
+      continue;
+    bool seen = false;
+    for (int j = 0; j < i && !seen; j++)
+      seen = files[j]->so && (!files[j]->as_needed || files[j]->used) && !strcmp(files[j]->so->soname, f->so->soname);
+    if (!seen)
       add_dynent(LK_DT_NEEDED, DE_VAL, NULL, dynstr_add(f->so->soname));
   }
   if (opts->soname || is_shared)

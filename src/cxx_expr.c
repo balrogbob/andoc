@@ -323,6 +323,7 @@ Node *load(Node *n) {
   if (ty->kind == TY_FUNC)
     return addr_of(n);
   if (ty->kind == TY_ARRAY) {
+    check_not_vector(ty);
     Node *a = addr_of(n->kind == ND_CXX_PRV ? materialize(n) : n);
     return retype(a, pointer_to(ty->base));
   }
@@ -679,7 +680,7 @@ static Node *named(Decl *d, Scope *naming, bool qualified, Token *tok) {
         obj = d->next ? unknown_this(tok) : deref(this_expr(tok), tok);
     }
     Node *n = function_set(d, obj, naming, qualified, tok);
-    n->cxx->adl = !qualified && !c && d->scope->kind != SC_BLOCK;
+    n->cxx->adl = !qualified && !c && d->scope->kind != SC_BLOCK && !d->in_block;
     return n;
   }
   if (d->kind == D_TYPE || d->kind == D_NAMESPACE || d->kind == D_TEMPLATE)
@@ -699,6 +700,14 @@ static Node *named(Decl *d, Scope *naming, bool qualified, Token *tok) {
   return decl_expr(d, tok);
 }
 
+// T{...} for an array type, whose length the list may give: a temporary.
+static Node *array_temp(Type *ty, Node *list, Token *tok) {
+  Obj *o = new_lvar("", uncv(ty), tok);
+  Node *init = init_array_list(var_node(o, tok), &ty, list, tok);
+  o->ty = uncv(ty);
+  return set_cat(new_temp(o, ty, init, tok), CAT_XVALUE);
+}
+
 // T(...) or T{...} for a simple type.
 static Node *functional_cast(Token **rest, Token *tok, Type *ty) {
   Token *start = tok;
@@ -714,6 +723,8 @@ static Node *functional_cast(Token **rest, Token *tok, Type *ty) {
       Obj *t = plain_temp(uncv(ty), start);
       return comma(init_list(var_node(t, start), ty, list, false, start), load(var_node(t, start)));
     }
+    if (ty->kind == TY_ARRAY)
+      return array_temp(ty, list, start);
     if (is_ref(ty) || !is_class(ty))
       return is_ref(ty) ? convert(list, ty, NULL, start) : ty->kind == TY_VOID ? num_void(start) : convert(list, ty, NULL, start);
     require_complete(ty, start);
@@ -1594,6 +1605,8 @@ Node *make_call(Node *callee, Type *fty, CxxFunc *fn, Node *this_ptr, Node *vtt,
   Node *prv = NULL, *dest = NULL;
   if (is_class(ret)) {
     require_complete(ret, tok);
+    if (fn && fn->obj)
+      lower_again(fn);
     prv = new_prvalue(uncv(ret), tok, &dest);
     if (by_address(ret))
       low[k++] = addr_of(dest);
@@ -1637,6 +1650,7 @@ Node *make_call(Node *callee, Type *fty, CxxFunc *fn, Node *this_ptr, Node *vtt,
       prv->cxx->init = comma(pre, c);
     else
       prv->cxx->init = comma(pre, assign_node(dest, c));
+    prv->ty = ret;                      // with const: only `auto &` and overloads tell
     return prv;
   }
   Node *r = comma(pre, c);
@@ -1746,7 +1760,7 @@ static Node *plain_call(CxxFunc *fn, Node *obj, Node **args, int n, bool direct,
   need_type(fn, tok);
   need_noexcept(fn);
   if (fn->is_conversion && fn->cls->lambda) {     // known without a call
-    Node *f = load(fn_expr(fn->cls->lambda->invoker, tok));
+    Node *f = load(fn_expr(closure_invoker(fn), tok));
     return obj && has_effects(obj) ? comma(obj, f) : f;
   }
   if (fn->is_trivial && fn->name->op == T_ASSIGN && obj) {
@@ -1779,6 +1793,8 @@ static Node *plain_call(CxxFunc *fn, Node *obj, Node **args, int n, bool direct,
   }
   Node *callee;
   bool known = obj && obj->kind == ND_VAR && !is_hole(obj);
+  if (is_class(fn->ty->return_ty))
+    is_complete(fn->ty->return_ty, tok);         // says how the result comes back
   if (fn->is_virtual && !direct && !fn->is_final && !fn->cls->is_final && !known) {
     callee = virtual_callee(&this_ptr, fn, tok, 0);
   } else {
@@ -1798,6 +1814,8 @@ static Node *call_pointer(Node *callee, Type *fty, Node *this_ptr, CxxClass *thi
     args[k] = convert(args[k], p, format("argument %d", k + 1), args[k]->tok);
   if (p || (k < n && !fty->is_variadic))
     error_tok(tok, "too %s arguments to a function of type '%s'", p ? "few" : "many", cxx_type_str(fty));
+  if (is_class(fty->return_ty))
+    require_complete(fty->return_ty, tok);
   callee = retype(callee, pointer_to(lowered_type(NULL, fty, this_cls, false)));
   return make_call(callee, fty, NULL, this_ptr, NULL, args, n, tok);
 }
@@ -2145,6 +2163,8 @@ static Node *operate(int op, Node *a, Node *b, Token *tok) {
     if (is_object_ptr(x) && is_object_ptr(y)) {
       if (!same_type_nocv(x->base, y->base) || x->base->kind == TY_FUNC)
         bad_operands(op, oa, ob, tok);
+      if (x->base->kind != TY_VOID)
+        require_complete(x->base, tok);
       Node *d = typed(ND_SUB, cast(a, ty_intptr), cast(b, ty_intptr), ty_intptr, tok);
       int64_t size = MAX(x->base->size, 1);
       if (size > 1) {
@@ -2297,13 +2317,20 @@ static Node *user_operator(int op, Node **args, int n, bool postfix, Token *tok)
   Node *all[3] = {args[0], n > 1 ? args[1] : zero, NULL};
   int total = n + postfix;
 
-  if (is_class(args[0]->ty) && args[0]->kind != ND_CXX_SET)
+  if (is_class(args[0]->ty) && args[0]->kind != ND_CXX_SET && !is_complete(args[0]->ty, tok)) {
+    if (op == T_AND && n == 1)           // the address needs no members
+      return NULL;
     require_complete(args[0]->ty, tok);
+  }
   Decl *members, *others;
   operator_functions(op, all, n, &members, &others);
   if (!members && !others && !(n == 2 && is_rewritable(op)))
     return NULL;
   return pick_operator(members, others, all, total, op, tok);
+}
+
+static bool pairs_pointers(int op) {
+  return op == T_EQ || op == T_NE || op == T_LT || op == T_GT || op == T_LE || op == T_GE || op == T_SPACESHIP;
 }
 
 Node *binary_op(int op, Node *a, Node *b, Token *tok) {
@@ -2331,7 +2358,7 @@ Node *binary_op(int op, Node *a, Node *b, Token *tok) {
       if (op == T_ASSIGN)
         error_tok(tok, "no operator= of '%s' accepts '%s'", cxx_type_str(a->ty),
                   b->kind == ND_CXX_LIST ? "{...}" : b->kind == ND_CXX_SET ? "<function>" : cxx_type_str(b->ty));
-      Node *c = to_builtin(a, WANT_SCALAR, tok);
+      Node *c = to_operand(a, pairs_pointers(op) && !is_class(b->ty) ? b : NULL, WANT_SCALAR, tok);
       if (!c || (asg && cat_of(c) != CAT_LVALUE))
         bad_operands(op, a, b, tok);
       a = c;
@@ -2340,7 +2367,7 @@ Node *binary_op(int op, Node *a, Node *b, Token *tok) {
       if (op == T_ASSIGN)
         goto builtin;
       bool shift = op == T_SHL || op == T_SHR || op == T_PERCENT || op == T_SHL_EQ || op == T_SHR_EQ;
-      Node *c = to_builtin(b, shift ? WANT_INTEGER : WANT_SCALAR, tok);
+      Node *c = to_operand(b, pairs_pointers(op) ? a : NULL, shift ? WANT_INTEGER : WANT_SCALAR, tok);
       if (!c)
         bad_operands(op, a, b, tok);
       b = c;
@@ -2362,8 +2389,10 @@ builtin:
 
 // An expression whose value is not used.
 Node *discard(Node *e) {
-  if (e->kind == ND_CXX_SET)
-    load(e);
+  if (e->kind == ND_CXX_SET) {
+    Node *f = load(e);
+    return e->cxx->object ? f : num(0, ty_int, e->tok);  // a function's name does nothing
+  }
   if (e->kind == ND_CXX_LIST)
     error_tok(e->tok, "a braced list is not allowed here");
   if (e->kind == ND_CXX_PRV)
@@ -2404,7 +2433,7 @@ Node *unary_op(int op, Node *a, bool postfix, Token *tok) {
   case T_TILDE: {
     Type *v = a->kind == ND_MEMBER ? value_type(a) : NULL;
     a = load(a);
-    if (v)
+    if (v && is_arith(a->ty))
       a = cast(a, v);
     if (op == T_PLUS && is_object_ptr(a->ty))
       return a;
@@ -2453,6 +2482,8 @@ static Node *const_cast_to(Node *e, Type *ty, Token *tok) {
       return NULL;
     return set_cat(view_as(materialize(e), ty->base), ty->ref == 1 ? CAT_LVALUE : CAT_XVALUE);
   }
+  if (ty->kind != TY_PTR && !ty->mclass)       // e is not used up yet
+    return NULL;
   e = load(e);
   Type *a = e->ty, *b = ty;
   if (a->kind == TY_PTR && b->kind == TY_PTR && a->is_nullptr && b->is_nullptr)
@@ -2730,7 +2761,7 @@ static Node *sizeof_expr(Token **rest, Token *tok) {
   require_complete(ty, start);
   if (is_align && e && e->kind == ND_VAR)
     return num(e->var->align, ty_uintptr, start);
-  return num(is_align ? elem_type(ty)->align : ty->size, ty_uintptr, start);
+  return num(is_align ? MAX(ty->align, elem_type(ty)->align) : ty->size, ty_uintptr, start);
 }
 
 // Whether evaluating n calls a function.
@@ -2890,12 +2921,7 @@ static Node *parse_cast(Token **rest, Token *tok) {
     if (ty && is(t, T_LBRACE)) {               // a compound literal
       if (ty->kind == TY_ARRAY) {
         Node *list = braced_list(rest, t);
-        Obj *o = plain_temp(ty, tok);
-        Type *full = ty;
-        Node *init = init_array_list(var_node(o, tok), &full, list, tok);
-        o->ty = full;
-        Node *v = var_node(o, tok);
-        return comma(init, set_cat(v, CAT_LVALUE));
+        return set_cat(array_temp(ty, list, tok), CAT_LVALUE);
       }
       return functional_cast(rest, t, ty);
     }

@@ -185,9 +185,9 @@ struct allocator_traits {
   template<class T, class... Args>
   static void construct(A& a, T* p, Args&&... args) {
     if constexpr (__detail::__has_construct<void, A, T*, Args...>)
-      a.construct(p, forward<Args>(args)...);
+      a.construct(p, __ac::forward<Args>(args)...);
     else
-      ::new (const_cast<void*>(static_cast<const volatile void*>(p))) T(forward<Args>(args)...);
+      ::new (const_cast<void*>(static_cast<const volatile void*>(p))) T(__ac::forward<Args>(args)...);
   }
   template<class T>
   static void destroy(A& a, T* p) {

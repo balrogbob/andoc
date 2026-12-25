@@ -6,6 +6,9 @@
 #include <__ac/streambuf_iterator.h>
 #include <__ac/string_fwd.h>
 #include <iosfwd>
+#if __AC_CXX20
+#include <__ac/iterator_concepts.h>
+#endif
 
 __AC_BEGIN
 

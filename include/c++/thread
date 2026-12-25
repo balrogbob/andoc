@@ -55,7 +55,7 @@ public:
   template<class F, class... A, enable_if_t<!is_same_v<remove_cvref_t<F>, thread>, int> = 0>
   explicit thread(F&& f, A&&... a) {
     using Tuple = tuple<decay_t<F>, decay_t<A>...>;
-    unique_ptr<Tuple> t(new Tuple(forward<F>(f), forward<A>(a)...));
+    unique_ptr<Tuple> t(new Tuple(__ac::forward<F>(f), __ac::forward<A>(a)...));
     __start(&__run<Tuple>, t.get());
     t.release();
   }

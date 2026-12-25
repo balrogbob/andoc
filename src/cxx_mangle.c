@@ -1046,6 +1046,11 @@ static void argument_list(Mangler *m, Token **rest, Token *tok, int close) {
   *rest = skip_tok(tok, close);
 }
 
+static void put_hex(Mangler *m, Token *tok) {
+  for (int i = 0; i < tok->len; i++)
+    puts_(m, format("%02x", (unsigned char)tok->loc[i]));
+}
+
 // T(args) and T{args}
 static void construction(Mangler *m, Token **rest, Token *tok, Type *ty) {
   if (is(tok, T_LBRACE)) {
@@ -1066,10 +1071,26 @@ static void construction(Mangler *m, Token **rest, Token *tok, Type *ty) {
     puts_(m, "E");
 }
 
+// operator+ as a name
+static void operator_expression(Mangler *m, Token **rest, Token *tok) {
+  Type *conv = NULL;
+  Name *op = operator_id(rest, tok->next, &conv);
+  puts_(m, "on");
+  puts_(m, conv ? "cv" : operator_code(op->op, false));
+}
+
 static void name_expression(Mangler *m, Token **rest, Token *tok) {
   DepName n;
   read_name(&n, rest, tok);
   tok = *rest;
+  if (is(tok, T_OPERATOR)) {           // the namespace is not told
+    if (n.ty) {
+      puts_(m, "sr");
+      type(m, n.ty);
+    }
+    operator_expression(m, rest, tok);
+    return;
+  }
   if (n.ty && !n.nparts) {
     construction(m, rest, tok, n.ty);
     return;
@@ -1305,6 +1326,22 @@ static void primary(Mangler *m, Token **rest, Token *tok) {
     puts_(m, "nx");
     expression(m, &tok, tok->next->next);
     *rest = skip_tok(tok, T_RPAREN);
+  } else if (is_requires(tok)) {    // its tokens tell it apart
+    Token *end = is(tok->next, T_LPAREN) ? skip_balanced(tok->next) : tok->next;
+    end = skip_balanced(end);
+    Mangler sub = {0};
+    for (; tok != end; tok = tok->next) {
+      Decl *d = tok->kind == TK_IDENT ? lookup(name_of(tok), LK_ALL) : NULL;
+      if (d && d->targ && d->targ->dep && d->targ->dep->kind == DEP_PARAM)
+        param_ref(&sub, d->targ->dep->index);
+      else
+        put_hex(&sub, tok);
+      puts_(&sub, "_");
+    }
+    puts_(m, "u");
+    put_int(m, sub.len);
+    put(m, sub.buf, sub.len);
+    *rest = end;
   } else if (tok->kind == TK_IDENT && startswith(name_of(tok)->s, "__") && is(tok->next, T_LPAREN) &&
              !lookup(name_of(tok), LK_ALL)) {   // a trait
     puts_(m, "u");
@@ -1324,17 +1361,16 @@ static void primary(Mangler *m, Token **rest, Token *tok) {
     }
     puts_(m, "E");
     *rest = tok->next;
-  } else if (tok->kind == TK_IDENT || is(tok, T_SCOPE) || is(tok, T_TYPENAME) || is(tok, T_DECLTYPE)) {
+  } else if (tok->kind == TK_IDENT || is(tok, T_SCOPE) || is(tok, T_TYPENAME) || is(tok, T_DECLTYPE) ||
+             is(tok, T_OPERATOR)) {
     name_expression(m, rest, tok);
   } else if (starts_type(tok)) {
     Type *ty = parse_type_specifiers(&tok, tok);
     construction(m, rest, tok, ty);
   } else {                             // something rare: its spelling tells it apart
-    char *s = format("%.*s", tok->len, tok->loc);
     puts_(m, "u");
-    put_int(m, strlen(s) * 2);
-    for (; *s; s++)
-      puts_(m, format("%02x", (unsigned char)*s));
+    put_int(m, tok->len * 2);
+    put_hex(m, tok);
     *rest = is(tok, T_LBRACKET) || is(tok, T_LBRACE) ? skip_balanced(tok) : tok->next;
   }
 }
@@ -1362,10 +1398,7 @@ static void postfix(Mangler *m, Token **rest, Token *tok) {
         tok = tok->next;
       }
       if (is(tok, T_OPERATOR)) {
-        Type *conv = NULL;
-        Name *op = operator_id(&tok, tok->next, &conv);
-        puts_(m, "on");
-        puts_(m, conv ? "cv" : operator_code(op->op, false));
+        operator_expression(m, &tok, tok);
         continue;
       }
       source_name(m, name_of(tok));

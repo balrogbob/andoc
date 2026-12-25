@@ -720,8 +720,14 @@ static bool is_ptr_like(Type *ty) {
   return ty->kind == TY_PTR || ty->kind == TY_ARRAY || ty->kind == TY_VLA;
 }
 
+void check_not_vector(Type *ty) {
+  if (ty->vector_tok)
+    error_tok(ty->vector_tok, "values of vector types are not supported");
+}
+
 // Result pointer type for an array/pointer operand.
 static Type *decayed(Type *ty) {
+  check_not_vector(ty);
   if (ty->kind == TY_ARRAY || ty->kind == TY_VLA)
     return pointer_to(ty->base);
   if (ty->kind == TY_FUNC)

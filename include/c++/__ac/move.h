@@ -20,7 +20,7 @@ constexpr remove_reference_t<T>&& move(T&& t) noexcept {
 template<class T>
 constexpr conditional_t<!is_nothrow_move_constructible_v<T> && is_copy_constructible_v<T>,
                         const T&, T&&>
-move_if_noexcept(T& x) noexcept { return move(x); }
+move_if_noexcept(T& x) noexcept { return __ac::move(x); }
 
 template<class T>
 constexpr T* addressof(T& r) noexcept { return __builtin_addressof(r); }

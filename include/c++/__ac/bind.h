@@ -65,11 +65,11 @@ struct __binder {
   }
   template<class... A>
   constexpr decltype(auto) operator()(A&&... a) {
-    return call(*this, index_sequence_for<B...>(), __ac::forward_as_tuple(forward<A>(a)...));
+    return call(*this, index_sequence_for<B...>(), __ac::forward_as_tuple(__ac::forward<A>(a)...));
   }
   template<class... A>
   constexpr decltype(auto) operator()(A&&... a) const {
-    return call(*this, index_sequence_for<B...>(), __ac::forward_as_tuple(forward<A>(a)...));
+    return call(*this, index_sequence_for<B...>(), __ac::forward_as_tuple(__ac::forward<A>(a)...));
   }
 };
 
@@ -79,7 +79,7 @@ struct __mem_fn {
   template<class... A>
   constexpr invoke_result_t<M, A...> operator()(A&&... a) const
       noexcept(is_nothrow_invocable_v<M, A...>) {
-    return __invoke(p, forward<A>(a)...);
+    return __invoke(p, __ac::forward<A>(a)...);
   }
 };
 
@@ -88,16 +88,16 @@ struct __not_fn {
   F f;
   template<class... A>
   constexpr auto operator()(A&&... a) & -> decltype(!__invoke(declval<F&>(), declval<A>()...)) {
-    return !__invoke(f, forward<A>(a)...);
+    return !__invoke(f, __ac::forward<A>(a)...);
   }
   template<class... A>
   constexpr auto operator()(A&&... a) const&
       -> decltype(!__invoke(declval<const F&>(), declval<A>()...)) {
-    return !__invoke(f, forward<A>(a)...);
+    return !__invoke(f, __ac::forward<A>(a)...);
   }
   template<class... A>
   constexpr auto operator()(A&&... a) && -> decltype(!__invoke(declval<F>(), declval<A>()...)) {
-    return !__invoke(__ac::move(f), forward<A>(a)...);
+    return !__invoke(__ac::move(f), __ac::forward<A>(a)...);
   }
 };
 }
@@ -105,18 +105,18 @@ struct __not_fn {
 template<class F, class... A>
 constexpr auto bind(F&& f, A&&... a) {
   return __detail::__binder<__detail::__bind_natural, decay_t<F>, decay_t<A>...>{
-      forward<F>(f), tuple<decay_t<A>...>(forward<A>(a)...)};
+      __ac::forward<F>(f), tuple<decay_t<A>...>(__ac::forward<A>(a)...)};
 }
 template<class R, class F, class... A>
 constexpr auto bind(F&& f, A&&... a) {
   return __detail::__binder<R, decay_t<F>, decay_t<A>...>{
-      forward<F>(f), tuple<decay_t<A>...>(forward<A>(a)...)};
+      __ac::forward<F>(f), tuple<decay_t<A>...>(__ac::forward<A>(a)...)};
 }
 
 template<class M, class C>
 constexpr __detail::__mem_fn<M C::*> mem_fn(M C::*p) noexcept { return {p}; }
 template<class F>
-constexpr __detail::__not_fn<decay_t<F>> not_fn(F&& f) { return {forward<F>(f)}; }
+constexpr __detail::__not_fn<decay_t<F>> not_fn(F&& f) { return {__ac::forward<F>(f)}; }
 
 __AC_END
 

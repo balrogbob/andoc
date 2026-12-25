@@ -19,6 +19,7 @@ struct LFile {
   ObjFile *obj;        // object (NULL for shared libraries)
   SharedLib *so;       // shared library (NULL for objects)
   int machine;
+  bool hidden;         // from an archive of --exclude-libs
   bool as_needed;      // shared library from AS_NEEDED(): DT_NEEDED only if used
   bool used;           // shared library provides a referenced symbol
 };
@@ -77,6 +78,7 @@ struct Sym {
   char *lsec;          // section name for LK_SEC_START / LK_SEC_STOP
   // output properties
   uint8_t vis;
+  uint8_t in_vis;      // the strictest visibility in the input objects
   uint8_t bind;        // SB_* for the dynamic symbol
   bool exported;       // defined and in .dynsym
   bool preempt;        // preemptible at run time
@@ -96,6 +98,7 @@ struct Archive {
   int n;
   ObjFile **parsed;    // parsed members (lazy)
   bool *loaded;
+  bool hidden;         // --exclude-libs: what it defines is not exported
 };
 
 // Input loading and symbol resolution shared with the PE writer.

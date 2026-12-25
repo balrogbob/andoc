@@ -43,7 +43,7 @@ public:
   void push(const value_type& v) { c.push_back(v); }
   void push(value_type&& v) { c.push_back(__ac::move(v)); }
   template<class... A> decltype(auto) emplace(A&&... a) {
-    return c.emplace_back(forward<A>(a)...);
+    return c.emplace_back(__ac::forward<A>(a)...);
   }
   void pop() { c.pop_back(); }
   void swap(stack& o) noexcept(is_nothrow_swappable_v<Container>) {

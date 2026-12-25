@@ -436,6 +436,56 @@ expect "andoc++ takes .c as C++" sh -c "bin/andoc++ -DSTD=1 prog-as.c -o cxx1 &&
 echo 'int f(int class) { return class; }' > inc.c
 expect "C and C++ in one command" sh -c "'$ANDOC' -DSTD=1 prog.cc inc.c -o cxx1 && ./cxx1 | cmp - want.txt"
 
+# What build tools of packages say to g++.
+expect "-std=c++11 and c++23" sh -c "'$ANDOC' -std=c++11 -DSTD=201103L prog.cc -o cxx1 && '$ANDOC' -std=c++23 -DSTD=202002L prog.cc -o cxx1"
+expect "-lstdc++ names our own library" sh -c \
+  "'$ANDOC' -DSTD=1 -stdlib=libstdc++ -static-libstdc++ -static-libgcc prog.cc -lstdc++ -lgcc_s -lm -o cxx1 && ./cxx1 | cmp - want.txt"
+cat > pylib.cc <<'EOF'
+#include <map>
+#include <string>
+#include <stdexcept>
+static std::map<std::string, int> names;
+inline int shared(int x) { static int n; return n += x; }
+int hidden_by_flag() { return shared(1); }
+thread_local std::string tls;
+extern "C" __attribute__((visibility("default"))) int entry(int k) {
+  try {
+    tls += "x";
+    names["a"] += k;
+    if (k > 1) throw std::runtime_error("k");
+  } catch (std::exception &e) { return -shared(1); }
+  return names["a"] + hidden_by_flag();
+}
+EOF
+echo 'int entry(int); int main(void) { return entry(1) == 2 && entry(2) == -2 ? 0 : 1; }' > pymain.c
+if command -v readelf >/dev/null; then
+  # defined FILE: its defined dynamic symbols; needed FILE: its DT_NEEDED
+  defined() { readelf -W --dyn-syms "$1" | awk '$7 != "UND" && $7 != "Ndx" && NF >= 8 { print $8 }' | sort | tr '\n' ' '; }
+  needed() { readelf -d "$1" | sed -n 's/.*NEEDED.*\[\(.*\)\]/\1/p' | sort | tr '\n' ' '; }
+  expect "a shared object of C++ files" sh -c \
+    "'$ANDOC' -fPIC -fvisibility=hidden -c pylib.cc && bin/andoc++ -shared pylib.o -lstdc++ -lc -lc -o libpylib.so && '$ANDOC' pymain.c -L. -lpylib -Wl,-rpath,. -o pymain && ./pymain"
+  expect "exports what it says ($(defined libpylib.so))" [ "$(defined libpylib.so)" = "entry " ]
+  expect "and needs no C++ library ($(needed libpylib.so))" sh -c "! echo '$(needed libpylib.so)' | grep -q 'stdc\|gcc\|libc\..*libc\.'"
+  "$ANDOC" -fPIC -fvisibility-inlines-hidden -shared pylib.cc -o libpylib.so
+  expect "-fvisibility-inlines-hidden" [ "$(defined libpylib.so)" = "_Z14hidden_by_flagv _ZTH3tls entry tls " ]
+  echo 'int a(void) { return 1; } __attribute__((visibility("default"))) int b(void) { return a(); }' > vis.c
+  "$ANDOC" -fPIC -fvisibility=hidden -shared vis.c -o libvis.so
+  expect "-fvisibility=hidden in C" [ "$(defined libvis.so)" = "b " ]
+  echo '__attribute__((weak)) int a(void) { return 1; } int c(void) { return a(); }' > vis1.c
+  echo '__attribute__((weak, visibility("hidden"))) int a(void) { return 1; } int d(void) { return a(); }' > vis2.c
+  for order in "vis1.c vis2.c" "vis2.c vis1.c"; do
+    "$ANDOC" -fPIC -shared $order -o libvis.so
+    expect "the strictest visibility of $order" [ "$(defined libvis.so)" = "c d " ]
+  done
+  echo 'int c(void) { return 1; }' > excl.c
+  echo 'int c(void); int b(void) { return c(); }' > vis.c
+  "$ANDOC" -fPIC -c excl.c && bin/ar rcs libexcl.a excl.o
+  "$ANDOC" -fPIC -shared vis.c libexcl.a -o libvis.so
+  expect "a member of an archive is exported" [ "$(defined libvis.so)" = "b c " ]
+  "$ANDOC" -fPIC -shared vis.c libexcl.a -Wl,--exclude-libs,ALL -o libvis.so
+  expect "but not with --exclude-libs" [ "$(defined libvis.so)" = "b " ]
+fi
+
 # --- ar personality ---------------------------------------------------------
 
 printf 'AAAA' > a.o
@@ -492,6 +542,13 @@ for o in -O0 -O2; do
     "'$ANDOC' $o -fPIC -c piclib.c -o piclib.o && '$ANDOC' -shared piclib.o -o libpiclib.so && '$ANDOC' $o -c picmain.c && '$ANDOC' picmain.o -L. -lpiclib -o picmain && LD_LIBRARY_PATH=. ./picmain"
   expect "-shared alone is enough $o" sh -c "'$ANDOC' $o -shared piclib.c -o libpiclib.so && LD_LIBRARY_PATH=. ./picmain"
 done
+
+# What only gcc's own directory has is found there; long linker options may
+# have one dash.
+if [ "$(uname -s)" = Linux ] && [ -e "$(gcc -print-file-name=libgomp.so 2>/dev/null)" ]; then
+  expect "-lgomp" sh -c "echo 'int omp_get_max_threads(void); int main(void) { return omp_get_max_threads() < 1; }' > gomp.c && '$ANDOC' gomp.c -lgomp -o gomp && ./gomp"
+fi
+expect "-Wl,-strip-all" sh -c "echo 'int main(void) { return 0; }' > strip.c && '$ANDOC' strip.c -Wl,-strip-all,-gc-sections -o strip 2> strip.err && ./strip && ! grep . strip.err"
 
 expect_fail "ranlib rejects a missing archive" "No such file" bin/ranlib missing.a
 

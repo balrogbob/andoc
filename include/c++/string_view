@@ -2,6 +2,7 @@
 #ifndef _AC_STRING_VIEW
 #define _AC_STRING_VIEW
 
+#include <__ac/algo_base.h>               // not needed, but programs count on min and max
 #include <__ac/hash.h>
 #include <__ac/iterator_base.h>
 #include <__ac/str_find.h>

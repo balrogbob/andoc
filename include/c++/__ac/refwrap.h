@@ -9,7 +9,7 @@ __AC_BEGIN
 template<class F, class... A>
 constexpr invoke_result_t<F, A...> invoke(F&& f, A&&... a)
     noexcept(is_nothrow_invocable_v<F, A...>) {
-  return __detail::__invoke(forward<F>(f), forward<A>(a)...);
+  return __detail::__invoke(__ac::forward<F>(f), __ac::forward<A>(a)...);
 }
 
 namespace __detail {
@@ -27,7 +27,7 @@ public:
   template<class U, class = decltype(__detail::__ref_only<T>(declval<U>())),
            enable_if_t<!is_same_v<remove_cvref_t<U>, reference_wrapper>, int> = 0>
   constexpr reference_wrapper(U&& u) noexcept(noexcept(__detail::__ref_only<T>(declval<U>()))) {
-    T& r = forward<U>(u);
+    T& r = __ac::forward<U>(u);
     __p = __builtin_addressof(r);
   }
   constexpr operator T&() const noexcept { return *__p; }
@@ -35,7 +35,7 @@ public:
   template<class... A>
   constexpr invoke_result_t<T&, A...> operator()(A&&... a) const
       noexcept(is_nothrow_invocable_v<T&, A...>) {
-    return __detail::__invoke(*__p, forward<A>(a)...);
+    return __detail::__invoke(*__p, __ac::forward<A>(a)...);
   }
 };
 template<class T> reference_wrapper(T&) -> reference_wrapper<T>;

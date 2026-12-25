@@ -588,8 +588,8 @@ static bool match(Deduction *d, Type *p, Type *a) {
       return true;
     }
   }
-  if (!is_dependent(p))
-    return same_type(p, a);
+  if (!is_dependent(p))                // qualifiers may be added to an argument
+    return same_type(p, a) || (d->relaxed && same_type(uncv(p), uncv(a)));
   if (!p->mclass != !a->mclass || (!p->mclass && p->kind != a->kind))
     return false;
   if (!d->relaxed && p->kind != TY_FUNC && (p->is_const != a->is_const || p->is_volatile != a->is_volatile))
@@ -760,7 +760,8 @@ static bool is_given_dep(Deduction *d, Dep *p) {
     return !p->base || is_given_type(d, p->base);
   if (p->kind == DEP_EXPANSION)
     return is_given_type(d, p->base);
-  if (p->kind != DEP_ID || p->tmpl->kind == TM_PARAM)
+  if (p->kind != DEP_ID ||
+      (p->tmpl->kind == TM_PARAM && !(p->tmpl->index < d->args->n && d->fixed[p->tmpl->index])))
     return false;
   return are_given(d, p->args);
 }
@@ -811,16 +812,20 @@ static bool takes_any_number(TParams *ps) {
   return false;
 }
 
+static bool too_many_given(Template *t, TArgs *given) {
+  return given && given->n > t->params->n && !takes_any_number(t->params);
+}
+
 // The specialization of the function template d for a call, or NULL.
 CxxFunc *deduce_call(Decl *dl, Node **args, int n, Token *tok) {
   Template *t = dl->fn->tmpl;
   parse_pattern(t);
   if (n < t->nrequired || (n > t->npparams && !t->has_pack_param && !t->pattern->is_variadic))
     return NULL;
+  if (too_many_given(t, dl->targs))
+    return NULL;
   Deduction d;
   init_deduction(&d, t, dl->targs);
-  if (dl->targs && dl->targs->n > t->params->n && !takes_any_number(t->params))
-    return NULL;
   d.relaxed = true;
   int k = 0;
   for (int i = 0; i < t->npparams && k <= n; i++) {
@@ -851,6 +856,8 @@ CxxFunc *deduce_call(Decl *dl, Node **args, int n, Token *tok) {
 }
 
 static CxxFunc *deduce_type(Template *t, TArgs *given, Type *p, Type *a, bool relaxed, Token *tok) {
+  if (too_many_given(t, given))
+    return NULL;
   Deduction d;
   init_deduction(&d, t, given);
   d.relaxed = relaxed;

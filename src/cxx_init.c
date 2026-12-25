@@ -118,7 +118,7 @@ static Node *flag_value(Obj *flag, int v, Token *tok) {
 }
 
 // The new temporary t, which init initializes.
-static Node *new_temp(Obj *t, Type *ty, Node *init, Token *tok) {
+Node *new_temp(Obj *t, Type *ty, Node *init, Token *tok) {
   if (!cx.uneval) {
     Temp *e = xcalloc(1, sizeof(Temp));
     e->up = cx.temps;
@@ -630,7 +630,7 @@ Node *construct(Node *dst, CxxFunc *ctor, Node **args, int n, bool base, Token *
   return constant_call(ctor, p, dst, tok);
 }
 
-static void check_abstract(Type *ty, Token *tok) {
+void check_abstract(Type *ty, Token *tok) {
   if (ty->cls->is_abstract)
     error_tok(tok, "an object of the abstract type '%s'", cxx_type_str(ty));
 }
@@ -1344,7 +1344,7 @@ static CxxFunc *usual_delete(Type *elem, bool array, bool global, bool *sized, b
     }
     if (!ok || (s && !f->cls && opt_cxx_version < 201402))
       continue;
-    bool known = elem->size >= 0 && !(is_class(elem) && !elem->cls->is_complete);
+    bool known = elem->size >= 0 && elem->kind != TY_VOID && !(is_class(elem) && !elem->cls->is_complete);
     if (s && !known)
       continue;
     int score = (a == over) * 4 + (f->cls ? !s : s) * 2;
@@ -1422,6 +1422,20 @@ static void try_new_type(void *arg) {
   skip_tok(tok, T_RPAREN);
 }
 
+// Whether a const object of type ty may do without an initializer.
+bool const_default_ok(Type *ty) {
+  Type *e = elem_type(ty);
+  if (!is_class(e))
+    return false;
+  CxxFunc *f = e->cls->has_user_ctor && default_ctor(e->cls) ? default_ctor(e->cls)->fn : NULL;
+  if (f && f->is_user_provided)
+    return true;
+  for (int i = 0; i < e->cls->nfields; i++)
+    if (!e->cls->fields[i].init && !is_class(elem_type(e->cls->fields[i].member->ty)))
+      return false;
+  return true;
+}
+
 Node *new_expr(Token **rest, Token *tok, bool global) {
   Token *start = tok;
   tok = tok->next;
@@ -1460,6 +1474,8 @@ Node *new_expr(Token **rest, Token *tok, bool global) {
   require_complete(elem, start);
   if (is_class(elem) && elem->cls->is_abstract)
     error_tok(start, "an object of the abstract type '%s'", cxx_type_str(elem));
+  if (n < 0 && !list && is_const_type(ty) && !const_default_ok(ty))
+    error_tok(start, "a const object needs an initializer");
 
   // The number of elements that have initializers.
   int64_t listed = list ? list->cxx->n : 0;
@@ -1654,14 +1670,17 @@ Node *delete_expr(Token **rest, Token *tok, bool global) {
       error_tok(start, "delete of a value that is not a pointer");
   }
   e = load(e);
-  if (e->ty->kind != TY_PTR || e->ty->is_nullptr || e->ty->base->kind == TY_FUNC || e->ty->base->kind == TY_VOID)
+  if (e->ty->kind != TY_PTR || e->ty->is_nullptr || e->ty->base->kind == TY_FUNC)
     error_tok(start, "delete of a value of type '%s'", cxx_type_str(e->ty));
   Type *ty = e->ty->base, *elem = uncv(elem_type(ty));
   Node *pre = NULL;
   Obj *p = plain_temp(pointer_to(elem), start);
   pre = assign_node(var_node(p, start), cast(e, p->ty));
 #define PTR() set_cat(var_node(p, start), CAT_PRVALUE)
-  bool complete = !is_class(elem) || is_complete(elem, start);
+  // Deleting a void * is undefined; g++ and clang++ free the memory.
+  bool complete = elem->kind != TY_VOID && (!is_class(elem) || is_complete(elem, start));
+  if (elem->kind == TY_VOID)
+    diag_tok(start, DG_WARN, "delete-incomplete", "deleting a 'void *' runs no destructor");
   if (complete)
     check_dtor(elem, start);
   Node *act = NULL;

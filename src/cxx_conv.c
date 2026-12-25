@@ -648,6 +648,8 @@ int compare_ics(Ics *a, Ics *b) {
     return a->kind < b->kind ? -1 : 1;
   if (a->kind == ICS_ELLIPSIS)
     return 0;
+  if (a->list && b->list && a->list != b->list)
+    return a->list < b->list ? -1 : 1;
   if (a->kind == ICS_USER) {
     if (a->ambiguous || b->ambiguous || a->conv != b->conv)
       return 0;
@@ -940,7 +942,8 @@ static void try_conversion(CxxFunc *fn, void *arg) {
   if (second.kind == ICS_BAD)
     return;
   int before = s->cs.n;
-  add_candidate(&s->cs, fn->decl, s->e, NULL, NULL, 0, true);
+  // A conversion function counts as a member of the object's class.
+  add_candidate(&s->cs, fn->decl, s->e, s->e->ty->cls, NULL, 0, true);
   if (s->cs.n > before && before < 64)
     s->second[before] = second;
 }
@@ -970,6 +973,7 @@ static CxxFunc *user_conversion(Node *e, Type *to, bool allow_explicit, bool *am
   if (e->kind != ND_CXX_SET && e->kind != ND_CXX_LIST && is_class(e->ty) && is_complete(e->ty, e->tok)) {
     CxxFunc *seen[64];
     int nseen = 0;
+    generic_conversion(e->ty->cls, to, e->tok);
     each_conversion(e->ty->cls, try_conversion, &s, seen, &nseen);
   }
   cx.conv_depth--;
@@ -985,7 +989,9 @@ static CxxFunc *user_conversion(Node *e, Type *to, bool allow_explicit, bool *am
       int c = compare_ics(&s.cs.c[k].ics[0], &s.cs.c[best].ics[0]);
       if (!c)
         c = compare_ics(&s.second[k], &s.second[best]);
-      if (!c && s.cs.c[k].fn->is_ctor == s.cs.c[best].fn->is_ctor)
+      if (!c && s.cs.c[k].fn->is_ctor != s.cs.c[best].fn->is_ctor)
+        c = !!s.cs.c[k].fn->tmpl - !!s.cs.c[best].fn->tmpl;
+      else if (!c)
         c = preferred(s.cs.c[k].fn, s.cs.c[best].fn, 1) ? -1 : preferred(s.cs.c[best].fn, s.cs.c[k].fn, 1);
       if (!pass && c < 0)
         best = k;
@@ -1049,8 +1055,18 @@ Ics implicit_conversion(Node *e, Type *to, bool no_user) {
       return bad;
     need_type(fn, e->tok);
     need_noexcept(fn);
-    if (is_ref(to))
-      return bad;
+    if (is_ref(to)) {                     // a temporary that is made of the function
+      Type *t = to->base;
+      if ((to->ref == 1 && !(t->is_const && !t->is_volatile)) || t->kind == TY_FUNC || t->kind == TY_ARRAY)
+        return bad;
+      Ics r = implicit_conversion(e, uncv(t), no_user);
+      r.ref_bind = true;
+      r.binds_rvalue = binds_better(to);
+      r.ref_cv = t->is_const + 2 * t->is_volatile;
+      if (r.kind == ICS_STD)
+        r.to = to;
+      return r;
+    }
     if (!is_class(to))
       return standard(NULL, pointer_to(fn->ty), to);
     e = fn_expr(fn, e->tok);
@@ -1187,7 +1203,7 @@ CxxFunc *list_ctor(CxxClass *c, Node *list, bool no_explicit, Token *tok, bool q
   return head.next ? overload(head.next, NULL, NULL, &list, 1, no_explicit, tok, quiet) : NULL;
 }
 
-static Ics list_conversion(Node *list, Type *to, bool no_user) {
+static Ics convert_list(Node *list, Type *to, bool no_user) {
   Ics bad = {0};
   int n = list->cxx->n;
   Node **el = list->cxx->elems;
@@ -1198,7 +1214,7 @@ static Ics list_conversion(Node *list, Type *to, bool no_user) {
         return implicit_conversion(el[0], to, no_user);
       return bad;
     }
-    Ics r = list_conversion(list, uncv(t), no_user);
+    Ics r = convert_list(list, uncv(t), no_user);
     r.ref_bind = true;
     r.binds_rvalue = binds_better(to);
     r.to = to;
@@ -1247,6 +1263,12 @@ static Ics list_conversion(Node *list, Type *to, bool no_user) {
     return user;
   user.conv = overload(c->ctors, NULL, NULL, el, n, false, list->tok, true);
   return user.conv ? user : bad;
+}
+
+static Ics list_conversion(Node *list, Type *to, bool no_user) {
+  Ics r = convert_list(list, to, no_user);
+  r.list = initializer_list_elem(uncv(nonref(to))) ? 1 : 2;
+  return r;
 }
 
 bool converts(Node *e, Type *ty) {
@@ -1311,7 +1333,10 @@ Node *std_convert(Node *e, Type *ty, Token *tok) {
     check_access(fn->decl, e->cxx->naming && e->cxx->naming->kind == SC_CLASS ? e->cxx->naming->cls : NULL, e->tok);
     if (ty->mclass)
       return member_function_ptr(fn, ty, tok);
+    Node *object = e->cxx->object;
     e = fn_expr(fn, e->tok);
+    if (object && has_effects(object))
+      e = comma(object, std_convert(e, ty, tok));
   }
   if (ty->mclass && (is_null_constant(e) || e->ty->mclass))
     return member_ptr_convert(e, ty, tok);
@@ -1378,9 +1403,12 @@ Node *convert_known(Node *e, Type *ty, char *what, Token *tok) {
       CxxFunc *fn = resolve_address(e, ty, &ambiguous);
       if (fn && t->kind == TY_FUNC)
         return fn_expr(fn, tok);
-      if (!(fn = single_function(e)))
+      bool resolved = fn != NULL;
+      if (!fn && !(fn = single_function(e)))
         bad_conversion(e, ty, what, tok);
-      e = std_convert(e, pointer_to(fn->ty), tok);
+      if (is_class(t))
+        return set_cat(view_as(materialize(convert(e, uncv(t), what, tok)), t), CAT_XVALUE);
+      e = std_convert(e, resolved ? uncv(t) : pointer_to(fn->ty), tok);
     }
     bool bitfield = e->kind == ND_MEMBER && e->member->is_bitfield;
     if (bind_reference(e->ty, cat_of(e), bitfield, ty).kind != ICS_BAD) {
@@ -1421,7 +1449,9 @@ Node *convert_known(Node *e, Type *ty, char *what, Token *tok) {
     if (e->kind != ND_CXX_SET && is_class(e->ty) && derived_from(e->ty->cls, u->cls)) {
       Node *dest;
       Node *p = new_prvalue(u, tok, &dest);
-      p->cxx->init = init_direct(dest, u, &e, 1, tok);
+      require_complete(u, tok);
+      check_abstract(u, tok);
+      p->cxx->init = construct(dest, overload(u->cls->ctors, NULL, NULL, &e, 1, true, tok, false), &e, 1, false, tok);
       return p;
     }
     bool ambiguous;
@@ -1519,13 +1549,44 @@ static void try_builtin(CxxFunc *fn, void *arg) {
     s->found[s->n++] = fn;
 }
 
+// How well an operand of the type t goes with a pointer of the type p: a
+// built-in operator for two pointers takes a type that both convert to.
+static int pair_rank(Type *t, Type *p) {
+  t = uncv(nonref(t));
+  if (t->kind == TY_ARRAY)
+    t = pointer_to(t->base);
+  Ics a = standard(NULL, t, p), b = standard(NULL, p, t);
+  int ra = a.kind == ICS_STD ? a.rank : RANK_CONVERSION + 1, rb = b.kind == ICS_STD ? b.rank : RANK_CONVERSION + 1;
+  return ra < rb ? ra : rb;
+}
+
 Node *to_builtin(Node *e, int want, Token *tok) {
+  return to_operand(e, NULL, want, tok);
+}
+
+// The other operand, if it is a pointer, narrows the choice.
+Node *to_operand(Node *e, Node *other, int want, Token *tok) {
   BuiltinSearch s = {.e = e, .want = want};
   CxxFunc *seen[64];
   int nseen = 0;
   each_conversion(e->ty->cls, try_builtin, &s, seen, &nseen);
   if (!s.n)
     return NULL;
+  if (s.n > 1 && other && other->kind != ND_CXX_SET && other->kind != ND_CXX_LIST &&
+      (is_ptr(other->ty) || other->ty->kind == TY_ARRAY)) {
+    Type *p = other->ty->kind == TY_ARRAY ? pointer_to(other->ty->base) : uncv(other->ty);
+    int best = RANK_CONVERSION, n = 0;
+    for (int i = 0; i < s.n; i++) {
+      int r = pair_rank(s.found[i]->ty->return_ty, p);
+      if (r < best) {
+        best = r;
+        n = 0;
+      }
+      if (r == best)
+        s.found[n++] = s.found[i];
+    }
+    s.n = n ? n : s.n;
+  }
   CxxFunc *fn = s.found[0];
   for (int i = 1; i < s.n; i++) {
     // const and non-const versions of one conversion

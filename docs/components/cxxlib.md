@@ -80,7 +80,8 @@ Predefined macros: `__SIZE_TYPE__`, `__PTRDIFF_TYPE__`, `__WINT_TYPE__`,
 `__BYTE_ORDER__`, `__SIZEOF_INT128__`, `__STDCPP_DEFAULT_NEW_ALIGNMENT__`,
 `__cpp_exceptions`, `__cpp_rtti`, `__cpp_aligned_new`, `__cpp_char8_t`.
 
-The driver predefines `PYBIND11_BUILD_ABI` as `"_andocxx"`: pybind11 refuses to
+The driver predefines `PYBIND11_BUILD_ABI` as `"_andocxx"` and, for nanobind,
+`_LIBCPP_ABI_VERSION` as `_andocxx`: pybind11 and nanobind refuse to
 compile with a standard library it does not know.
 
 `bits/floatn.h` and `bits/math-vector.h` stand before glibc's files of the same
@@ -101,8 +102,11 @@ call into libgcc; the headers count bits themselves there.
 
 * Headers: `<codecvt>`, `<cuchar>`, `<execution>`, `<memory_resource>`,
   `<scoped_allocator>`, `<strstream>`, `<tgmath>`, and the C++20 ones
-  (`<concepts>`, `<coroutine>`, `<format>`, `<ranges>`, ...)
-  except `<bit>`, `<compare>`, `<span>` and `<version>`.
+  (`<coroutine>`, `<format>`, `<numbers>`, `<source_location>`, ...)
+  except `<bit>`, `<compare>`, `<concepts>`, `<span>` and `<version>`.
+* `<ranges>` has the concepts, `begin` to `data`, `view_interface` and
+  `subrange`; no views or adaptors, nor the algorithms of `std::ranges`, so
+  `__cpp_lib_ranges` is not defined.
 * Iterators of `vector` and `string` are a class over a pointer
   (`__ac/wrap_iter.h`); those of `string_view`, `array`, `span` and
   `initializer_list` are plain pointers, so an unqualified call such as
@@ -119,8 +123,8 @@ call into libgcc; the headers count bits themselves there.
   `directory_entry` caches nothing.
 * `unordered_map` and `unordered_set` chain their nodes; they are not flat
   tables. `valarray` has no expression templates.
-* `tuple` has no allocator-extended constructors; `shared_ptr` has no atomic
-  functions; `promise` and `packaged_task` have no `*_at_thread_exit`;
+* `tuple` has no allocator-extended constructors; there is no
+  `atomic<shared_ptr>`; `promise` and `packaged_task` have no `*_at_thread_exit`;
   `<chrono>` has no calendar or time zones; `<random>`'s stream operators
   cover the engines `linear_congruential` and `mersenne_twister` only, and the
   distributions give other sequences than libstdc++'s (the standard fixes

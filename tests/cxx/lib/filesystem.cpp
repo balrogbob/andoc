@@ -147,7 +147,27 @@ static void operations() {
        << fs::exists(root) << ' ' << fs::remove_all(root) << '\n';
 }
 
+static void sources() {
+  char buf[] = "a/b", *c = buf;
+  fs::path f;
+  f = c;
+  cout << f << ' ';
+  f = std::string_view("c/d");
+  cout << f << ' ';
+  std::string s = "e/f";
+  f = s;
+  cout << f << ' ';
+  f = "g";
+  f.assign(s.begin(), s.begin() + 2);
+  cout << f << ' ';
+  std::vector<char> v = {'x', '/', 'y', 0};
+  f = v.begin();
+  cout << f << ' ' << fs::path(v.cbegin()) << '\n';
+  static_assert(!std::is_assignable_v<fs::path&, int>);
+}
+
 int main() {
+  sources();
   paths();
   try {
     operations();

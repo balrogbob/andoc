@@ -175,8 +175,12 @@ Node *parse_initializer(Token **rest, Token *tok, Node *dst, Type **ty, bool *is
       }
       return init_with(dst, ty, list ? list : args[0], tok);
     }
-    if (!list && !n)
-      error_tok(tok, "expected an initializer");
+    if (!list && !n) {                  // of an empty pack: T x(args...)
+      if (is(tok->next, T_RPAREN))
+        error_tok(tok, "expected an initializer");
+      require_complete(*ty, tok);
+      return init_value(dst, *ty, tok);
+    }
     return list ? init_list(dst, *ty, list, false, tok) : init_direct(dst, *ty, args, n, tok);
   }
   *rest = tok;
@@ -190,18 +194,8 @@ Node *parse_initializer(Token **rest, Token *tok, Node *dst, Type **ty, bool *is
     error_tok(tok, "the size of the array is not known");
   if (is_ref(*ty))
     error_tok(tok, "a reference needs an initializer");
-  if (is_const_type(*ty)) {
-    Type *e = elem_type(*ty);
-    CxxFunc *f = is_class(e) && e->cls->has_user_ctor && default_ctor(e->cls) ? default_ctor(e->cls)->fn : NULL;
-    bool ok = f && f->is_user_provided;
-    if (is_class(e) && !ok) {
-      ok = true;
-      for (int i = 0; i < e->cls->nfields; i++)
-        ok &= e->cls->fields[i].init || is_class(elem_type(e->cls->fields[i].member->ty));
-    }
-    if (!ok)
-      error_tok(tok, "a const object needs an initializer");
-  }
+  if (is_const_type(*ty) && !const_default_ok(*ty))
+    error_tok(tok, "a const object needs an initializer");
   return init_default(dst, *ty, tok);
 }
 
@@ -478,7 +472,7 @@ static void local_declaration(Token **rest, Token *tok) {
     if (!s.ty)
       error_tok(start, "a declaration needs a type");
     if (s.is_typedef) {
-      declare_typedef(&s, &d);
+      declare_typedef(&s, &d, tok);
     } else if (d.ty->kind == TY_FUNC) {
       if (is(tok, T_LBRACE))
         error_tok(tok, "a function cannot be defined in another one");
@@ -627,7 +621,7 @@ static void if_statement(Token **rest, Token *tok) {
   bool known = is_constexpr;
   int64_t v = known ? const_int(c, "the condition of 'if constexpr'") : 0;
   Node *then, *els = NULL;
-  if (known && cx.fn->in_template) {        // the branch not taken need not be valid
+  if (known && (cx.fn->in_template || cx.fn->in_inst)) {        // the branch not taken need not be valid
     if (v) {
       push(substatement(&tok, tok));
       if (is(tok, T_ELSE))
@@ -1335,11 +1329,12 @@ void begin_function(CxxFunc *fn, Obj *obj) {
   Instantiation *inst = cx.inst;
   memset(&cx, 0, sizeof(cx));
   cx.inst = inst;
+  cx.linkage_c = fn->is_extern_c && strcmp(fn->name->s, "main");       // of functions declared in it
   cx.scope = new_scope(SC_PARAMS, fn->body_scope, NULL);
   cx.scope->fn = fn;
   cx.scope->has_packs = fn->body_scope->has_packs;
   cx.seq_limit = fn->seq ? fn->seq : INT32_MAX;
-  cx.adl_limit = fn->in_template ? INT32_MAX : cx.seq_limit;
+  cx.adl_limit = fn->in_template ? INT32_MAX : MAX(fn->adl_seq, cx.seq_limit);
   cx.fn = fn;
   cx.declared_ret = fn->ty->return_ty;
   cur_fn = cur_ref_owner = obj;

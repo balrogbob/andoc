@@ -362,6 +362,7 @@ struct Obj {
   bool is_dllexport;   // __declspec(dllexport): listed in the object's .andoc.exports
   bool is_dllimport;   // __declspec(dllimport) data: used as *__imp_<name>
   bool is_hidden;      // visibility("hidden"/"internal") or -fvisibility=hidden default
+  bool has_visibility; // some declaration has the visibility attribute
   bool is_protected;   // visibility("protected")
   char *section;       // __attribute__((section("name"))), or NULL
   char *alias_target;  // __attribute__((alias("sym"))), or NULL
@@ -672,6 +673,7 @@ extern char *cxx_trait_names[];  // C++: "__is_same" at TR_SAME, ...
 Obj *find_global(char *name);
 extern bool opt_fcommon;          // -fcommon
 extern bool opt_visibility_hidden;// -fvisibility=hidden
+extern bool opt_visibility_inlines_hidden; // -fvisibility-inlines-hidden: C++ inline functions
 // -O level: 0 uses the direct backend only; 1 and above compile each
 // function through the IR (ir.h) when it can. -Os/-Oz count as 2, -Ofast as 3.
 // The environment variable ANDOC_OPT_LEVEL overrides the command line.
@@ -735,6 +737,7 @@ struct Type {
 
   // Array
   int array_len;
+  Token *vector_tok;   // __attribute__((vector_size)): only its size and alignment count
 
   // Variable-length array
   Node *vla_len;   // # of elements
@@ -858,6 +861,7 @@ bool is_struct_or_union(Type *ty);
 Type *copy_type(Type *ty);
 Type *pointer_to(Type *base);
 Type *func_type(Type *return_ty);
+void check_not_vector(Type *ty);
 Type *array_of(Type *base, int size);
 Type *vla_of(Type *base, Node *expr);
 Type *enum_type(void);
@@ -1239,6 +1243,7 @@ typedef struct {
   uint64_t heap_reserve, heap_commit;    // --heap, 0 = 1 MiB / 4 KiB
   bool no_dynamic_base;  // --disable-dynamicbase
   bool no_startfiles;    // -nostartfiles: do not pull the C runtime startup for the entry
+  StringArray hidden_libs; // --exclude-libs: archives whose symbols are not exported ("ALL": every one)
 } LinkOptions;
 
 // Link; returns 0 on success. Diagnostics go to stderr.

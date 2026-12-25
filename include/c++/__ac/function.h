@@ -94,9 +94,9 @@ class function<R(A...)> {
   template<class F>
   static R __invoke_target(const __detail::__fn_store& s, A&&... a) {
     if constexpr (is_void_v<R>)
-      __detail::__invoke(*__detail::__fn_target<F>::get(s), forward<A>(a)...);
+      __detail::__invoke(*__detail::__fn_target<F>::get(s), __ac::forward<A>(a)...);
     else
-      return __detail::__invoke(*__detail::__fn_target<F>::get(s), forward<A>(a)...);
+      return __detail::__invoke(*__detail::__fn_target<F>::get(s), __ac::forward<A>(a)...);
   }
   template<class F> static constexpr bool __callable() {
     if constexpr (is_same_v<F, function>)
@@ -146,7 +146,7 @@ public:
   }
   template<class F, class D = decay_t<F>, enable_if_t<__callable<D>(), int> = 0>
   function& operator=(F&& f) {
-    function(forward<F>(f)).swap(*this);
+    function(__ac::forward<F>(f)).swap(*this);
     return *this;
   }
   template<class F>
@@ -164,7 +164,7 @@ public:
   R operator()(A... a) const {
     if (!__call)
       __detail::__throw_bad_function_call();
-    return __call(__s, forward<A>(a)...);
+    return __call(__s, __ac::forward<A>(a)...);
   }
 
 #if defined(__cpp_rtti) || defined(__GXX_RTTI)
@@ -212,7 +212,9 @@ template<class> struct __call_signature {};
   template<class C, class R, class... A>                          \
   struct __call_signature<R (C::*)(A...) q> { using type = R(A...); };
 __AC_SIG() __AC_SIG(const) __AC_SIG(&) __AC_SIG(const&)
+#ifdef __cpp_noexcept_function_type
 __AC_SIG(noexcept) __AC_SIG(const noexcept) __AC_SIG(& noexcept) __AC_SIG(const& noexcept)
+#endif
 #undef __AC_SIG
 }
 template<class R, class... A> function(R (*)(A...)) -> function<R(A...)>;

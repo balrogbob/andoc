@@ -118,7 +118,7 @@ public:
   }
   template<class... Args>
   reference emplace_back(Args&&... args) {
-    push_back(bool(forward<Args>(args)...));
+    push_back(bool(__ac::forward<Args>(args)...));
     return back();
   }
   void pop_back() { resize(__n - 1); }

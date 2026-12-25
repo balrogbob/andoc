@@ -158,7 +158,14 @@ static void raw() {
   CHECK(!std::align(8, 100, at, left));
 }
 
+// A private base is not used, nor an error.
+class Private : std::enable_shared_from_this<Private> {
+public:
+  int v = 3;
+};
+
 int main() {
+  CHECK(std::shared_ptr<Private>(new Private)->v == 3 && std::make_shared<Private>()->v == 3);
   unique();
   shared();
   raw();

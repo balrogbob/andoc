@@ -160,7 +160,12 @@ void restore_state(SavedState *s) {
     *cx.stmts = NULL;         // what a failed attempt has added
 }
 
+// The accesses to check when a declaration is known (check_access). Those from
+// first_delayed on are the innermost declaration's.
+static int ndelayed, first_delayed;
+
 bool cxx_try(void (*f)(void *), void *arg) {
+  int first = first_delayed, n = ndelayed;
   jmp_buf here, *outer = error_trap;
   SavedState *s = xcalloc(1, sizeof(SavedState));
   save_state(s);
@@ -168,6 +173,8 @@ bool cxx_try(void (*f)(void *), void *arg) {
     error_trap = outer;
     restore_state(s);
     free(s);
+    first_delayed = first;
+    ndelayed = n;
     return false;
   }
   error_trap = &here;
@@ -288,7 +295,10 @@ static bool matches(Decl *d, int what) {
 
 // Whether d, which is bound in sc, was declared before the place looked from.
 static bool visible(Decl *d, Scope *sc) {
-  return (d->seq <= cx.seq_limit || sc->kind != SC_NAMESPACE) && !d->is_hidden;
+  if (d->is_hidden || (d->seq > cx.seq_limit && sc->kind == SC_NAMESPACE))
+    return false;
+  // An alias template is not declared yet in the type that it stands for.
+  return !(d->kind == D_TEMPLATE && cx.inst && d->tmpl == cx.inst->tmpl && d->tmpl->kind == TM_ALIAS);
 }
 
 // The functions of the set d that are not declared too late.
@@ -316,6 +326,22 @@ Decl *lookup_here(Scope *sc, Name *name, int what) {
 Decl *declared_here(Scope *sc, Name *name) {
   Binding *b = find_binding(sc, name);
   return b ? b->decl : NULL;
+}
+
+// The namespace that a declaration of qual::name redeclares it in: qual, or an
+// inline namespace in it when only that one declares the name.
+Scope *declaring_scope(Scope *qual, Name *name) {
+  if (qual->kind != SC_NAMESPACE || declared_here(qual, name))
+    return qual;
+  for (int i = 0; i < qual->nusings; i++) {
+    Scope *in = qual->usings[i];
+    if (in->is_inline && in->parent == qual) {
+      in = declaring_scope(in, name);
+      if (declared_here(in, name))
+        return in;
+    }
+  }
+  return qual;
 }
 
 // The declarations of two scopes together: functions overload, anything else
@@ -520,10 +546,18 @@ static bool is_friend(CxxClass *c) {
       if (sc->kind == SC_CLASS && sc->cls == c->friends[i])
         return true;
   }
-  if (cx.fn)
-    for (int i = 0; i < c->nfriend_fns; i++)
-      if (c->friend_fns[i] == cx.fn)
+  // Closures and local classes have the access of the functions around them.
+  for (Scope *sc = cx.scope; sc; sc = sc->parent) {
+    for (int i = 0; sc->fn && i < c->nfriend_fns; i++)
+      if (c->friend_fns[i] == sc->fn)
         return true;
+    for (int i = 0; sc->fn && i < c->nfriend_tmpls; i++)
+      if (sc->fn->tmpl == c->friend_tmpls[i])
+        return true;
+  }
+  for (int i = 0; i < c->nfriend_fns; i++)
+    if (cx.fn && c->friend_fns[i] == cx.fn)
+      return true;
   for (int i = 0; i < c->nfriend_tmpls; i++) {
     if (cx.fn && cx.fn->tmpl == c->friend_tmpls[i])
       return true;
@@ -593,7 +627,7 @@ typedef struct {
 } DelayedAccess;
 
 static DelayedAccess *delayed;
-static int ndelayed, cap_delayed;
+static int cap_delayed;
 
 void check_access(Decl *d, CxxClass *naming, Token *tok) {
   if (accessible(d, naming))
@@ -607,15 +641,26 @@ void check_access(Decl *d, CxxClass *naming, Token *tok) {
   error_tok(tok, "'%s' is %s", d->fn ? func_str(d->fn) : d->name ? format("%s", d->name->s) : "member", how);
 }
 
+// From here to check_delayed_access() accesses are not checked, as the scope of
+// what is declared is not known yet.
+AccessDelay delay_access(void) {
+  AccessDelay d = {first_delayed, cx.delay_access};
+  first_delayed = ndelayed;
+  cx.delay_access = true;
+  return d;
+}
+
 // The names in a declaration are used from the scope sc, or from anywhere if it
 // is NULL.
-void check_delayed_access(Scope *sc) {
+void check_delayed_access(AccessDelay d, Scope *sc) {
   cx.delay_access = false;
   Scope *saved = cx.scope;
   cx.scope = sc;
-  for (int i = 0; sc && i < ndelayed; i++)
+  for (int i = first_delayed; sc && i < ndelayed; i++)
     check_access(delayed[i].d, delayed[i].naming, delayed[i].tok);
-  ndelayed = 0;
+  ndelayed = first_delayed;
+  first_delayed = d.first;
+  cx.delay_access = d.was_delayed;
   cx.scope = saved;
 }
 

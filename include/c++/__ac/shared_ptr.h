@@ -92,7 +92,7 @@ public:
   template<class... Args>
   explicit __ref_inline(const A& a, Args&&... args) : __a(0, a) {
     allocator_traits<A>::construct(__a.__get(), __builtin_addressof(__value),
-                                   forward<Args>(args)...);
+                                   __ac::forward<Args>(args)...);
   }
   ~__ref_inline() override {}
   void __dispose() noexcept override {
@@ -113,7 +113,7 @@ Block* __new_block(const A& a, Args&&... args) {
   B b(a);
   Block* p = allocator_traits<B>::allocate(b, 1);
   __AC_TRY {
-    ::new (static_cast<void*>(p)) Block(forward<Args>(args)...);
+    ::new (static_cast<void*>(p)) Block(__ac::forward<Args>(args)...);
   }
   __AC_CATCH_ALL {
     allocator_traits<B>::deallocate(b, p, 1);
@@ -157,7 +157,8 @@ private:
     __enable_weak_this(p, p);
   }
   template<class Y, class U>
-  void __enable_weak_this(const enable_shared_from_this<U>* base, Y* p) noexcept {
+  enable_if_t<is_convertible_v<Y*, const enable_shared_from_this<U>*>>   // not a private base
+  __enable_weak_this(const enable_shared_from_this<U>* base, Y* p) noexcept {
     if (base && base->__weak_this.expired())
       base->__weak_this =
           shared_ptr<U>(*this, const_cast<U*>(static_cast<const U*>(p)));
@@ -334,7 +335,7 @@ private:
     using A = allocator<char>;
     using Block = __detail::__ref_pointer<P, Dv, A>;
     // The unique_ptr keeps the object if this throws.
-    __c = __detail::__new_block<Block>(A(), p, Dv(forward<D>(d)), A());
+    __c = __detail::__new_block<Block>(A(), p, Dv(__ac::forward<D>(d)), A());
   }
 };
 
@@ -450,14 +451,14 @@ enable_if_t<!is_array_v<T>, shared_ptr<T>> allocate_shared(const A& a, Args&&...
   using VA = typename allocator_traits<A>::template rebind_alloc<V>;
   using Block = __detail::__ref_inline<V, VA>;
   VA va(a);
-  Block* b = __detail::__new_block<Block>(a, va, forward<Args>(args)...);
+  Block* b = __detail::__new_block<Block>(a, va, __ac::forward<Args>(args)...);
   shared_ptr<T> s;
   s.__set(__builtin_addressof(b->__value), b);
   return s;
 }
 template<class T, class... Args>
 enable_if_t<!is_array_v<T>, shared_ptr<T>> make_shared(Args&&... args) {
-  return __ac::allocate_shared<T>(allocator<remove_cv_t<T>>(), forward<Args>(args)...);
+  return __ac::allocate_shared<T>(allocator<remove_cv_t<T>>(), __ac::forward<Args>(args)...);
 }
 
 template<class T, class U>
@@ -532,6 +533,71 @@ template<class T> struct hash<shared_ptr<T>> {
     return hash<typename shared_ptr<T>::element_type*>()(p.get());
   }
 };
+
+// Atomic access to shared_ptr objects: a lock chosen by the address. What is
+// replaced is destroyed when the lock is free again. The order is always
+// memory_order_seq_cst; <atomic> has the type of the last parameters.
+struct __sp_lock {
+  bool* __flag;
+  explicit __sp_lock(const void* p) noexcept {
+    static bool __locks[32];
+    __flag = &__locks[(reinterpret_cast<uintptr_t>(p) >> 4) % 32];
+    while (__atomic_test_and_set(__flag, __ATOMIC_SEQ_CST))
+      while (__atomic_load_n(__flag, __ATOMIC_RELAXED)) {}
+  }
+  __sp_lock(const __sp_lock&) = delete;
+  ~__sp_lock() { __atomic_clear(__flag, __ATOMIC_SEQ_CST); }
+};
+template<class T> bool atomic_is_lock_free(const shared_ptr<T>*) { return false; }
+template<class T> shared_ptr<T> atomic_load(const shared_ptr<T>* p) {
+  __sp_lock __l(p);
+  return *p;
+}
+template<class T> shared_ptr<T> atomic_exchange(shared_ptr<T>* p, shared_ptr<T> r) {
+  __sp_lock __l(p);
+  p->swap(r);
+  return r;
+}
+template<class T> void atomic_store(shared_ptr<T>* p, shared_ptr<T> r) {
+  __sp_lock __l(p);
+  p->swap(r);
+}
+template<class T>
+bool atomic_compare_exchange_strong(shared_ptr<T>* p, shared_ptr<T>* expected, shared_ptr<T> r) {
+  shared_ptr<T> __old;
+  {
+    __sp_lock __l(p);
+    if (*p == *expected && !p->owner_before(*expected) && !expected->owner_before(*p)) {
+      p->swap(r);
+      return true;
+    }
+    __old = *p;
+  }
+  expected->swap(__old);
+  return false;
+}
+template<class T>
+bool atomic_compare_exchange_weak(shared_ptr<T>* p, shared_ptr<T>* expected, shared_ptr<T> r) {
+  return __ac::atomic_compare_exchange_strong(p, expected, __ac::move(r));
+}
+template<class T, class O> shared_ptr<T> atomic_load_explicit(const shared_ptr<T>* p, O) {
+  return __ac::atomic_load(p);
+}
+template<class T, class O> void atomic_store_explicit(shared_ptr<T>* p, shared_ptr<T> r, O) {
+  __ac::atomic_store(p, __ac::move(r));
+}
+template<class T, class O>
+shared_ptr<T> atomic_exchange_explicit(shared_ptr<T>* p, shared_ptr<T> r, O) {
+  return __ac::atomic_exchange(p, __ac::move(r));
+}
+template<class T, class O>
+bool atomic_compare_exchange_strong_explicit(shared_ptr<T>* p, shared_ptr<T>* e, shared_ptr<T> r, O, O) {
+  return __ac::atomic_compare_exchange_strong(p, e, __ac::move(r));
+}
+template<class T, class O>
+bool atomic_compare_exchange_weak_explicit(shared_ptr<T>* p, shared_ptr<T>* e, shared_ptr<T> r, O, O) {
+  return __ac::atomic_compare_exchange_strong(p, e, __ac::move(r));
+}
 
 __AC_END
 

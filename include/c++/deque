@@ -313,7 +313,7 @@ public:
       __init();
     T* slot = __last.__cur;
     if (slot != *__last.__node + B - 1) {
-      Traits::construct(__alloc(), slot, forward<Args>(args)...);
+      Traits::construct(__alloc(), slot, __ac::forward<Args>(args)...);
       ++__last.__cur;
     } else {
       __reserve_map(false);
@@ -321,7 +321,7 @@ public:
       slot = __last.__cur;
       T* block = __new_block();
       __AC_TRY {
-        Traits::construct(__alloc(), slot, forward<Args>(args)...);
+        Traits::construct(__alloc(), slot, __ac::forward<Args>(args)...);
       } __AC_CATCH_ALL {
         __free_block(block);
         __AC_RETHROW;
@@ -336,13 +336,13 @@ public:
     if (!__map)
       __init();
     if (__first.__cur != *__first.__node) {
-      Traits::construct(__alloc(), __first.__cur - 1, forward<Args>(args)...);
+      Traits::construct(__alloc(), __first.__cur - 1, __ac::forward<Args>(args)...);
       --__first.__cur;
     } else {
       __reserve_map(true);
       T* block = __new_block();
       __AC_TRY {
-        Traits::construct(__alloc(), block + B - 1, forward<Args>(args)...);
+        Traits::construct(__alloc(), block + B - 1, __ac::forward<Args>(args)...);
       } __AC_CATCH_ALL {
         __free_block(block);
         __AC_RETHROW;
@@ -376,10 +376,10 @@ public:
   iterator emplace(const_iterator pos, Args&&... args) {
     difference_type i = pos - cbegin();
     if (static_cast<size_type>(i) < size() / 2) {
-      emplace_front(forward<Args>(args)...);
+      emplace_front(__ac::forward<Args>(args)...);
       __ac::rotate(begin(), begin() + 1, begin() + i + 1);
     } else {
-      emplace_back(forward<Args>(args)...);
+      emplace_back(__ac::forward<Args>(args)...);
       __ac::rotate(begin() + i, end() - 1, end());
     }
     return begin() + i;

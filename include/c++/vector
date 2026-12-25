@@ -197,10 +197,10 @@ public:
   template<class... Args>
   T& emplace_back(Args&&... args) {
     if (__last != __cap) {
-      AT::construct(__alloc(), __last, forward<Args>(args)...);
+      AT::construct(__alloc(), __last, __ac::forward<Args>(args)...);
       ++__last;
     } else {
-      __grow_insert(size(), forward<Args>(args)...);
+      __grow_insert(size(), __ac::forward<Args>(args)...);
     }
     return __last[-1];
   }
@@ -214,13 +214,13 @@ public:
   iterator emplace(const_iterator at, Args&&... args) {
     size_type i = static_cast<size_type>(at.base() - __first);
     if (__last == __cap) {
-      __grow_insert(i, forward<Args>(args)...);
+      __grow_insert(i, __ac::forward<Args>(args)...);
     } else if (i == size()) {
-      AT::construct(__alloc(), __last, forward<Args>(args)...);
+      AT::construct(__alloc(), __last, __ac::forward<Args>(args)...);
       ++__last;
     } else {
       // Built first: the arguments may refer to an element that moves.
-      T value(forward<Args>(args)...);
+      T value(__ac::forward<Args>(args)...);
       T* p = __first + i;
       AT::construct(__alloc(), __last, __ac::move(__last[-1]));
       ++__last;
@@ -388,7 +388,7 @@ private:
     size_type n = size(), cap = __next_capacity(1);
     T* d = AT::allocate(__alloc(), cap);
     if constexpr (__trivial) {
-      __AC_TRY { AT::construct(__alloc(), d + i, forward<Args>(args)...); }
+      __AC_TRY { AT::construct(__alloc(), d + i, __ac::forward<Args>(args)...); }
       __AC_CATCH_ALL { AT::deallocate(__alloc(), d, cap); __AC_RETHROW; }
       if (i)
         __builtin_memcpy(static_cast<void*>(d), static_cast<const void*>(__first),
@@ -400,7 +400,7 @@ private:
       T* built = d + i;  // [built, end) is what exists in the new block
       T* end = d + i;
       __AC_TRY {
-        AT::construct(__alloc(), d + i, forward<Args>(args)...);
+        AT::construct(__alloc(), d + i, __ac::forward<Args>(args)...);
         ++end;
         __move_into(__first, __first + i, d);
         built = d;

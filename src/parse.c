@@ -98,6 +98,7 @@ static HashMap pragma_placeholder; // names created only by __andoc_pragma_weak
 
 bool opt_fcommon;
 bool opt_visibility_hidden;
+bool opt_visibility_inlines_hidden;
 int opt_level;
 bool opt_dump_ir;
 bool opt_eh_syntax;
@@ -554,7 +555,35 @@ Type *with_quals(Type *ty, bool c, bool v, bool a) {
 static char *string_value(Token *tok) {
   if (tok->kind != TK_STR)
     error_tok(tok, "expected a string literal");
-  return tok->str;
+  return concat_strings(&tok, tok)->str;
+}
+
+// Vector types are not supported, but headers have typedefs of them for the
+// members of structures that nobody touches (glibc's <link.h>). Such a type is
+// an array with the size and alignment of the vector; using its value is an
+// error, as is the attribute anywhere else.
+bool in_typedef;
+static Token *vector_tok;
+static int64_t vector_bytes;
+
+void no_vector(void) {
+  if (vector_tok)
+    error_tok(vector_tok, "vector types are not supported");
+}
+
+// The type that a typedef gives ty; next is the token after the declarator.
+Type *vector_type(Type *ty, Token *next) {
+  in_typedef = false;
+  if (!vector_tok)
+    return ty;
+  if (!is_numeric(ty) || is_complex(ty) || vector_bytes < ty->size || vector_bytes % ty->size ||
+      (vector_bytes & (vector_bytes - 1)) || vector_bytes > 1 << 20 || !equal(next, ";"))
+    no_vector();
+  Type *v = array_of(unqualified(ty), (int)(vector_bytes / ty->size));
+  v->align = (int)vector_bytes;
+  v->vector_tok = vector_tok;
+  vector_tok = NULL;
+  return v;
 }
 
 // Apply one __attribute__ item. `open` is the '(' of its argument list, or
@@ -660,7 +689,11 @@ static void apply_attr(Attr *attr, Token *name, Token *open) {
   } else if (attr_is(name, "cleanup")) {
     error_tok(name, "attribute cleanup is not supported yet");
   } else if (attr_is(name, "vector_size")) {
-    error_tok(name, "vector types are not supported");
+    Token *t = arg;
+    vector_tok = name;
+    if (!in_typedef || !arg)
+      no_vector();
+    vector_bytes = const_expr(&t, arg);
   }
   // Everything else (unused, format, nonnull, deprecated, ...) is ignored.
 }
@@ -999,6 +1032,7 @@ static Type *declspec(Token **rest, Token *tok, Attr *attr) {
     }
     if (equal(tok, "typedef")) {
       once(&attr->is_typedef, tok);
+      in_typedef = true;
     } else if (equal(tok, "static")) {
       once(&attr->is_static, tok);
     } else if (equal(tok, "extern")) {
@@ -1599,6 +1633,7 @@ static Type *struct_decl(Token **rest, Token *tok, bool is_union) {
       m->tok = name ? name : decl_tok;
       m->idx = idx++;
       m->deprecated = ma.deprecated;
+      no_vector();
 
       if (width >= 0) {
         int64_t unit = (int64_t)mty->size * 8;
@@ -2056,6 +2091,7 @@ static Type *func_params(Token **rest, Token *tok, Type *ret, Attr *attr) {
       if (pa.noreturn_tok || pa.nodiscard_tok || pa.fallthrough_tok)
         error_tok(start, "this specifier or attribute does not apply to a parameter");
       if (pty->kind == TY_ARRAY || pty->kind == TY_VLA) {
+        check_not_vector(pty);
         pty = pointer_to(pty->base);
         pty->is_restrict = array_quals.is_restrict;
         pty->is_const = array_quals.is_const;
@@ -2065,6 +2101,7 @@ static Type *func_params(Token **rest, Token *tok, Type *ret, Attr *attr) {
       else if (pty->kind == TY_VOID)
         error_tok(name ? name : tok, "parameter has void type");
 
+      no_vector();
       Type *p = copy_type(pty);
       p->name = name;
       p->next = NULL;
@@ -4628,9 +4665,15 @@ static Obj *declare_global(Token *name_tok, Type *ty, Attr *attr, bool is_def) {
       o->is_hidden = true;
     else if (vis == 3)
       o->is_protected = true;
+    if (attr->visibility)
+      o->has_visibility = true;
   }
-  if (is_def)
+  if (is_def) {
     o->is_definition = true;
+    // Only what is defined here: other declarations may be another library's.
+    if (opt_visibility_hidden && !o->has_visibility && !o->is_static)
+      o->is_hidden = true;
+  }
   return o;
 }
 
@@ -6266,6 +6309,42 @@ static Node *complex_function(char *nm, Node **a, int n, Token *tok) {
   return NULL;
 }
 
+// The type of __builtin_{add,sub}c{b,s,,l,ll}, or NULL for another name.
+static Type *carry_type(char *nm) {
+  if (strncmp(nm, "__builtin_addc", 14) && strncmp(nm, "__builtin_subc", 14))
+    return NULL;
+  char *s = nm + 14;
+  return !*s ? ty_uint : !strcmp(s, "b") ? ty_uchar : !strcmp(s, "s") ? ty_ushort :
+         !strcmp(s, "l") ? ty_ulong : !strcmp(s, "ll") ? ty_ullong : NULL;
+}
+
+static Node *overflow_into(BuiltinKind op, Node *x, Node *y, Obj *sum, Token *tok) {
+  Node *n = new_node(ND_BUILTIN, tok);
+  n->builtin = op;
+  n->lhs = x;
+  n->rhs = y;
+  n->cond = new_unary_node(ND_ADDR, new_var_node(sum, tok), tok);
+  add_type(n->cond);
+  n->ty = ty_bool;
+  return n;
+}
+
+// __builtin_addc(x, y, carry_in, &carry_out) and its kin.
+static Node *add_with_carry(char *nm, Node **a, Token *tok) {
+  Type *t = carry_type(nm);
+  BuiltinKind op = nm[10] == 'a' ? BI_ADD_OVERFLOW : BI_SUB_OVERFLOW;
+  Obj *sum = new_lvar("", t, tok), *out = new_lvar("", t, tok), *in = new_lvar("", t, tok);
+  Node *n = new_binary(ND_ASSIGN, new_var_node(in, tok), new_cast(a[2], t), tok);
+  Node *first = overflow_into(op, new_cast(a[0], t), new_cast(a[1], t), sum, tok);
+  n = new_binary(ND_COMMA, n, new_binary(ND_ASSIGN, new_var_node(out, tok), new_cast(first, t), tok), tok);
+  Node *both = overflow_into(op, new_var_node(sum, tok), new_var_node(in, tok), sum, tok);
+  both = new_binary(ND_BITOR, new_var_node(out, tok), new_cast(both, t), tok);
+  n = new_binary(ND_COMMA, n, new_binary(ND_ASSIGN, new_unary_node(ND_DEREF, a[3], tok), new_cast(both, t), tok), tok);
+  n = new_binary(ND_COMMA, n, new_cast(new_var_node(sum, tok), t), tok);
+  add_type(n);
+  return n;
+}
+
 // Builtins that take a type argument or are otherwise special-cased.
 Node *builtin_expr(Token **rest, Token *tok) {
   char *nm = tok_name(tok);
@@ -6304,6 +6383,7 @@ Node *builtin_expr(Token **rest, Token *tok) {
     t = skip(t, ",");
     int64_t off = 0;
     Type *cur = ty;
+    Node *var = NULL;                  // GNU: the part of indices that are not constant
     while (!equal(t, ")")) {
       if (equal(t, ".") || t->kind == TK_IDENT) {
         // offsetof(type, member) or offsetof(type, .member)
@@ -6333,16 +6413,25 @@ Node *builtin_expr(Token **rest, Token *tok) {
         cur = found->ty;
       } else if (equal(t, "[")) {
         Token *e = t->next;
-        int64_t idx = const_expr(&e, e);
+        Node *i = expr(&e, e);
         t = skip(e, "]");
-        off += idx * cur->base->size;
+        add_type(i);
+        if (!is_integer(i->ty))
+          error_tok(e, "the index is not an integer");
         cur = cur->base;
+        if (is_const_node(i)) {
+          off += eval(i) * cur->size;
+        } else {
+          i = new_binary(ND_MUL, new_cast(i, ty_ulong), new_ulong_node(cur->size, tok), tok);
+          var = var ? new_binary(ND_ADD, var, i, tok) : i;
+        }
       } else {
         error_tok(t, "invalid offsetof designator");
       }
     }
     *rest = t->next;
-    return new_ulong_node(off, tok);
+    Node *fixed = new_ulong_node(off, tok);
+    return var ? new_binary(ND_ADD, var, fixed, tok) : fixed;
   }
   if (!strcmp(nm, "__builtin_choose_expr")) {
     Node *a[3] = {0};
@@ -6565,6 +6654,11 @@ Node *builtin_expr(Token **rest, Token *tok) {
     r->lhs = new_cast(a[0], t);
     r->ty = t;
     return r;
+  }
+  if (carry_type(nm)) {
+    if (n != 4)
+      error_tok(tok, "'%s' needs four arguments", nm);
+    return add_with_carry(nm, a, tok);
   }
   if (startswith(nm, "__builtin_add_overflow") || startswith(nm, "__builtin_sub_overflow") ||
       startswith(nm, "__builtin_mul_overflow") || startswith(nm, "__builtin_sadd_overflow") ||
@@ -6855,7 +6949,7 @@ static Node *declaration(Token **rest, Token *tok) {
     }
 
     if (va.is_typedef) {
-      push_typedef(name, ty, va.deprecated);
+      push_typedef(name, vector_type(ty, tok), va.deprecated);
       // A typedef of a VLA computes its size where the typedef is declared.
       Node *pre = flush_vla_pending(name);
       if (pre)
@@ -8082,7 +8176,7 @@ static void global_declaration(Token **rest, Token *tok) {
     if (va.is_typedef) {
       if (equal(tok, "="))
         error_tok(tok, "a typedef cannot be initialized");
-      push_typedef(name, ty, va.deprecated);
+      push_typedef(name, vector_type(ty, tok), va.deprecated);
     } else if (ty->kind == TY_FUNC &&
                (equal(tok, "{") || (ty->is_oldstyle && !equal(tok, ";") && !equal(tok, ",")))) {
       if (!first)

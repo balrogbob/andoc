@@ -100,20 +100,20 @@ public:
            enable_if_t<!is_same_v<T, any> && !__detail::__is_type_tag<T> &&
                        is_copy_constructible_v<T>, int> = 0>
   any(V&& v) : __s{nullptr} {
-    __detail::__any_target<T>::create(__s, forward<V>(v));
+    __detail::__any_target<T>::create(__s, __ac::forward<V>(v));
     __manage = &__detail::__any_target<T>::manage;
   }
   template<class V, class... A, class T = decay_t<V>,
            enable_if_t<is_constructible_v<T, A...> && is_copy_constructible_v<T>, int> = 0>
   explicit any(in_place_type_t<V>, A&&... a) : __s{nullptr} {
-    __detail::__any_target<T>::create(__s, forward<A>(a)...);
+    __detail::__any_target<T>::create(__s, __ac::forward<A>(a)...);
     __manage = &__detail::__any_target<T>::manage;
   }
   template<class V, class E, class... A, class T = decay_t<V>,
            enable_if_t<is_constructible_v<T, initializer_list<E>&, A...> &&
                        is_copy_constructible_v<T>, int> = 0>
   explicit any(in_place_type_t<V>, initializer_list<E> l, A&&... a) : __s{nullptr} {
-    __detail::__any_target<T>::create(__s, l, forward<A>(a)...);
+    __detail::__any_target<T>::create(__s, l, __ac::forward<A>(a)...);
     __manage = &__detail::__any_target<T>::manage;
   }
   ~any() { reset(); }
@@ -132,7 +132,7 @@ public:
   template<class V, class T = decay_t<V>,
            enable_if_t<!is_same_v<T, any> && is_copy_constructible_v<T>, int> = 0>
   any& operator=(V&& v) {
-    any(forward<V>(v)).swap(*this);
+    any(__ac::forward<V>(v)).swap(*this);
     return *this;
   }
 
@@ -140,7 +140,7 @@ public:
            enable_if_t<is_constructible_v<T, A...> && is_copy_constructible_v<T>, int> = 0>
   T& emplace(A&&... a) {
     reset();
-    T* p = __detail::__any_target<T>::create(__s, forward<A>(a)...);
+    T* p = __detail::__any_target<T>::create(__s, __ac::forward<A>(a)...);
     __manage = &__detail::__any_target<T>::manage;
     return *p;
   }
@@ -149,7 +149,7 @@ public:
                        is_copy_constructible_v<T>, int> = 0>
   T& emplace(initializer_list<E> l, A&&... a) {
     reset();
-    T* p = __detail::__any_target<T>::create(__s, l, forward<A>(a)...);
+    T* p = __detail::__any_target<T>::create(__s, l, __ac::forward<A>(a)...);
     __manage = &__detail::__any_target<T>::manage;
     return *p;
   }
@@ -234,10 +234,10 @@ T any_cast(any&& a) {
   return static_cast<T>(__ac::move(*p));
 }
 template<class T, class... A>
-any make_any(A&&... a) { return any(in_place_type<T>, forward<A>(a)...); }
+any make_any(A&&... a) { return any(in_place_type<T>, __ac::forward<A>(a)...); }
 template<class T, class E, class... A>
 any make_any(initializer_list<E> l, A&&... a) {
-  return any(in_place_type<T>, l, forward<A>(a)...);
+  return any(in_place_type<T>, l, __ac::forward<A>(a)...);
 }
 
 __AC_END

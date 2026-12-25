@@ -478,6 +478,7 @@ static void evaluate(TArg *a, Node *e, Token *tok) {
 //
 
 static void parse_arg(Token **rest, Token *tok, TArg *a);
+static void parse_value_arg(Token **rest, Token *tok, TArg *a);
 
 static char *stack_base;
 
@@ -914,6 +915,8 @@ TArgs *complete_args(Template *t, TArgs *given, Scope **scope, Token *tok) {
       cx.no_gt = true;
       if (p->kind == TP_TYPE) {
         d.ty = parse_type_id(&end, p->def);
+      } else if (p->kind == TP_VALUE) {  // `int()` is no function type here
+        parse_value_arg(&end, p->def, &d);
       } else {
         parse_arg(&end, p->def, &d);
       }
@@ -1163,7 +1166,11 @@ static void parse_arg(Token **rest, Token *tok, TArg *a) {
       return;
     }
   }
-  a->is_value = true;
+  parse_value_arg(rest, tok, a);
+}
+
+static void parse_value_arg(Token **rest, Token *tok, TArg *a) {
+  *a = (TArg){.is_value = true};
   if (cx.pattern) {
     Token *end, *dots = NULL;
     end = element_end(tok, &dots);
@@ -1377,6 +1384,13 @@ static bool arg_is_internal(TArg *a) {
   return a->ty && type_is_internal(a->ty);
 }
 
+static bool in_std(CxxClass *c) {
+  Scope *sc = c->scope;
+  while (sc && sc != std_ns)
+    sc = sc->parent;
+  return sc != NULL;
+}
+
 // The visibility of a specialization: hidden also with a hidden class or
 // enumeration among the arguments.
 static int visibility_of(int vis, TArgs *a) {
@@ -1389,6 +1403,13 @@ static int visibility_of(int vis, TArgs *a) {
     Type *ty = g->ty;
     while (ty && ty->base && ty->kind != TY_ENUM)
       ty = ty->base;
+    if (ty && is_class(ty) && in_std(ty->cls)) {
+      // The library's own classes are hidden, which says nothing about the
+      // user's templates: what they are made of does.
+      if (ty->cls->targs)
+        vis = visibility_of(vis, ty->cls->targs);
+      continue;
+    }
     int own = g->obj ? g->obj->visibility : !ty ? 0 : is_class(ty) ? ty->cls->visibility : ty->decl ? ty->decl->visibility : 0;
     if (own == 2)
       vis = 2;
@@ -1601,8 +1622,10 @@ static void replay_function(TDecl *decl, bool is_guide, Scope *sc, Spec *s, Decl
     guide_declarator(rest, decl->tok, d);
     return;
   }
+  AccessDelay delay = delay_access();  // the return type of a member that is defined outside
   parse_specifiers(&tok, decl->tok, s, up->kind == SC_CLASS ? IN_CLASS : IN_NAMESPACE);
   parse_declarator(&tok, tok, d, s->ty, NAMED);
+  check_delayed_access(delay, d->scope);
   *rest = declarator_end(tok, d);
 }
 
@@ -2201,9 +2224,13 @@ static Scope *qualifier_scope(DeclName *n) {
   if (n->start == n->name)
     return NULL;
   Token *t;
+  AccessDelay delay = delay_access();  // a member may be named by private names
   Scope *sc = nested_name(&t, n->start);
+  check_delayed_access(delay, sc == dependent_scope ? NULL : sc);
   if (t != n->name && !(is(t, T_TEMPLATE) && t->next == n->name))
     error_tok(n->name, "expected a name");
+  if (sc != dependent_scope && !is(n->name, T_OPERATOR))
+    sc = declaring_scope(sc, name_of(n->name));
   return sc;
 }
 
@@ -2324,7 +2351,7 @@ static Token *class_template(Token *key, TParams *ps, DeclName *n, Token *start)
     t = partial_specialization(t, n->name->next, ps);
   else
     merge_defaults(t, ps, n->name);
-  TDecl decl = {ps, key, cx.scope, decl_seq};
+  TDecl decl = {ps, key, qual ? rewrap(cx.scope, qual) : cx.scope, decl_seq};
   if (!t->first.tok)
     t->first = decl;
   if (!defines)
@@ -2940,10 +2967,12 @@ static void instantiate_function(CxxFunc *fn, bool is_extern) {
       fn->is_extern_inst = true;
     return;
   }
+  if (fn->is_extern_inst)
+    fn->is_used = false;               // what was used so far counted on another file
   fn->is_extern_inst = false;
   if (!fn->is_defined)
     complete_function(fn);
-  if (!fn->is_defined || (fn->is_defaulted && !fn->is_virtual))
+  if (!fn->is_defined || (fn->is_defaulted && !fn->is_virtual && !fn->is_user_provided))
     return;
   fn->is_inline = false;
   if (fn->obj) {
@@ -2990,9 +3019,9 @@ static Token *explicit_instantiation(Token *tok, bool is_extern) {
   if (is(tok, T_CLASS) || is(tok, T_STRUCT) || is(tok, T_UNION)) {
     Token *t = skip_attributes(tok->next), *after = after_name(t);
     if (is(after, T_SEMI)) {
-      cx.delay_access = true;
+      AccessDelay delay = delay_access();
       Type *ty = try_type_specifier(&t, t);
-      check_delayed_access(NULL);
+      check_delayed_access(delay, NULL);
       if (!ty || !is_class(ty) || !(ty->cls->in_template || ty->cls->tmpl))
         error_tok(start, "expected a specialization of a class template");
       if (ty->cls->in_template)        // it has no effect on an explicit specialization
@@ -3002,10 +3031,10 @@ static Token *explicit_instantiation(Token *tok, bool is_extern) {
   }
   Spec s;
   Declarator d;
-  cx.delay_access = true;             // an explicit instantiation may name anything
+  AccessDelay delay = delay_access(); // an explicit instantiation may name anything
   parse_specifiers(&tok, tok, &s, IN_NAMESPACE);
   parse_declarator(&tok, tok, &d, s.ty, NAMED);
-  check_delayed_access(NULL);
+  check_delayed_access(delay, NULL);
   tok = declarator_end(tok, &d);
   Scope *sc = d.qual ? d.qual : cx.scope;
   if (d.ty->kind == TY_FUNC) {

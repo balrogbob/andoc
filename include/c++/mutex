@@ -253,7 +253,7 @@ template<class F, class... A>
 void call_once(once_flag& flag, F&& f, A&&... a) {
   if (__atomic_load_n(&flag.__state, __ATOMIC_ACQUIRE) == 2)
     return;
-  auto run = [&] { __ac::invoke(forward<F>(f), forward<A>(a)...); };
+  auto run = [&] { __ac::invoke(__ac::forward<F>(f), __ac::forward<A>(a)...); };
   __detail::__call_once(&flag.__state,
                         [](void* p) { (*static_cast<decltype(run)*>(p))(); }, &run);
 }

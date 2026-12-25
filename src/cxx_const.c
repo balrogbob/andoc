@@ -426,16 +426,16 @@ static void copy_bytes(Block *to, int64_t at, Block *from, int64_t off, int64_t 
     return;
   check_range(from, off, size, tok);
   Slot *moved = NULL;
-  int64_t n = (size + 7) / 8;
-  if (from->slots) {
-    for (int64_t i = off / 8; i <= (off + size - 1) / 8 && !moved; i++)
-      if (from->slots[i].to) {
-        if (off % 8 || at % 8 || size % 8)
-          fail(tok, "it copies a part of an address");
+  int64_t first = off / 8, n = (off + size - 1) / 8 - first + 1;
+  for (int64_t i = 0; from->slots && i < n; i++)
+    if (from->slots[first + i].to) {
+      int64_t p = (first + i) * 8;
+      if (p < off || p + 8 > off + size || (off - at) % 8)
+        fail(tok, "it copies a part of an address");
+      if (!moved)
         moved = xcalloc(n, sizeof(Slot));
-        memcpy(moved, from->slots + off / 8, n * sizeof(Slot));
-      }
-  }
+      moved[i] = from->slots[first + i];
+    }
   memmove(to->data + at, from->data + off, size);
   if (from->known)
     memmove(to->known + at, from->known + off, size);
@@ -444,7 +444,7 @@ static void copy_bytes(Block *to, int64_t at, Block *from, int64_t off, int64_t 
   forget_ptrs(to, at, size);
   for (int64_t i = 0; moved && i < n; i++)
     if (moved[i].to)
-      set_ptr(to, at + i * 8, moved[i].to, moved[i].off, tok);
+      set_ptr(to, at + (first + i) * 8 - off, moved[i].to, moved[i].off, tok);
   free(moved);
 }
 

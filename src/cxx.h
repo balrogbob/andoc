@@ -161,6 +161,7 @@ struct Decl {
   bool is_param;
   bool is_hidden;      // declared only by a friend declaration: found through arguments only
   bool is_static_member;
+  bool in_block;           // a function that is declared in a block
   bool is_extern_c;
   bool is_inline;
   bool is_constexpr;
@@ -257,6 +258,10 @@ struct CxxFunc {
   Token *body;             // first token of the unparsed body: '{', ':' or 'try'
   Scope *body_scope;       // scope the body is parsed in
   int seq;                 // names declared after this are not visible in the body
+  int adl_seq;             // of a closure in a template: what lookup through arguments sees
+  bool is_inherited;       // a pattern that using Base::Base brought
+  bool is_lowered_early;   // obj got its type when a class in fn's type was incomplete
+  bool in_inst;            // of a closure: written in a template
   bool is_defined;
   bool is_used;            // a body is wanted: on the work list
   bool is_parsing;
@@ -728,12 +733,18 @@ enum { LK_ALL, LK_TYPE, LK_SCOPE };             // LK_SCOPE: what may precede ::
 Decl *lookup(Name *name, int what);             // unqualified
 Decl *lookup_in(Scope *sc, Name *name, int what); // qualified; bases of a class too
 Decl *lookup_here(Scope *sc, Name *name, int what);
+Scope *declaring_scope(Scope *qual, Name *name);
 Decl *declared_here(Scope *sc, Name *name);     // hidden and later declarations too
 extern bool lookup_ambiguous;                   // the last lookup found different entities
 Decl *lookup_class(CxxClass *c, Name *name, int what);
 void check_protected(Decl *d, CxxClass *obj, Token *tok);
 void check_access(Decl *d, CxxClass *naming, Token *tok);
-void check_delayed_access(Scope *sc);
+typedef struct {
+  int first;
+  bool was_delayed;
+} AccessDelay;
+AccessDelay delay_access(void);
+void check_delayed_access(AccessDelay d, Scope *sc);
 bool accessible(Decl *d, CxxClass *naming);
 bool base_access_ok(CxxClass *c, CxxClass *base);
 Scope *enclosing_ns(Scope *sc);
@@ -756,6 +767,7 @@ void ensure_static_init(Decl *d);
 CxxFunc *new_function(Name *name, Token *tok, Scope *scope, Type *ty);
 Decl *add_function(Scope *sc, CxxFunc *fn);
 Obj *func_obj(CxxFunc *fn);
+void lower_again(CxxFunc *fn);
 CxxFunc *declare_builtin_function(Name *name, Type *ret, Type **params, int n);
 Obj *runtime_fn(char *name, Type *ret, int nparams, ...);
 Obj *variant_obj(CxxFunc *fn, char *variant);
@@ -846,6 +858,7 @@ typedef struct Ics {
   bool to_void;
   CxxFunc *conv;           // user-defined conversion
   bool ambiguous;
+  int list;                // of a braced list: 1 to a std::initializer_list, 2 to something else
 } Ics;
 enum { ICS_BAD, ICS_STD, ICS_USER, ICS_ELLIPSIS };
 enum { RANK_EXACT, RANK_PROMOTION, RANK_CONVERSION };
@@ -864,6 +877,7 @@ CxxFunc *resolve_address(Node *set, Type *ty, bool *ambiguous);
 Node *std_convert(Node *e, Type *ty, Token *tok);
 enum { WANT_INTEGER, WANT_POINTER, WANT_ARITH, WANT_SCALAR };
 Node *to_builtin(Node *e, int want, Token *tok);
+Node *to_operand(Node *e, Node *other, int want, Token *tok);
 Type *promote(Type *ty);
 CxxFunc *single_function(Node *set);
 Type *initializer_list_elem(Type *ty);
@@ -933,7 +947,8 @@ Node *init_members(Node **inits, Node **objs, Type **ty, int n, Token *tok); // 
 void check_narrowing(Node *e, Type *ty, Token *tok);
 
 bool is_hole(Node *n);
-Node *new_prvalue(Type *ty, Token *tok, Node **dest); // init to be set by the caller
+Node *new_prvalue(Type *ty, Token *tok, Node **dest);
+Node *new_temp(Obj *t, Type *ty, Node *init, Token *tok); // init to be set by the caller
 Node *as_prvalue(Node *n);
 Node *materialize(Node *n);                     // a glvalue for any expression
 Obj *plain_temp(Type *ty, Token *tok);          // for a scalar or an address
@@ -962,6 +977,8 @@ void close_scope(Cleanup *to);
 typedef enum { FORWARDS, BACKWARDS, CONSTRUCTS, DESTROYS } LoopKind;   // DESTROYS: BACKWARDS, all of them even if one throws
 Node *array_loop(Node *arr, Node *n, Type *elem, LoopKind kind, Node *(*f)(Node *elem, void *arg), void *arg, Token *tok);
 
+bool const_default_ok(Type *ty);
+void check_abstract(Type *ty, Token *tok);
 Node *new_expr(Token **rest, Token *tok, bool global);
 Node *delete_expr(Token **rest, Token *tok, bool global);
 Node *delete_object(Type *ty, Node *p, Token *tok);
@@ -985,9 +1002,16 @@ struct Capture {
   int uses;                // implicit: how often more than its constant value is used
 };
 
+// The conversion of a closure to a pointer to a function, invoker, that calls op.
+typedef struct ClosureConv {
+  struct ClosureConv *next;
+  CxxFunc *op, *invoker, *conversion;
+} ClosureConv;
+
 struct Lambda {
   CxxClass *cls;
-  CxxFunc *op, *invoker, *conversion;
+  CxxFunc *op;
+  ClosureConv *convs;      // a generic one has one for each type asked for
   Token *tok;
   int mode;                // T_ASSIGN, T_AND: the capture-default; else 0
   Capture *captures, **tail;
@@ -1010,6 +1034,8 @@ typedef struct LambdaContext {
 } LambdaContext;
 
 Node *lambda_expr(Token **rest, Token *tok);
+CxxFunc *generic_conversion(CxxClass *c, Type *to, Token *tok);  // of a generic closure, or NULL
+CxxFunc *closure_invoker(CxxFunc *conversion);
 Token *find_lambda_body(Token *tok);             // of a lambda-expression behind tok, or NULL
 void number_closures(Token *tok, Token *end);    // in cx.fn, before they are parsed
 void forget_local_names(CxxFunc *fn);
