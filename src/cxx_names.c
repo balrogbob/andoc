@@ -279,13 +279,25 @@ static bool visible(Decl *d) {
   return (d->seq <= cx.seq_limit || d->scope->kind != SC_NAMESPACE) && !d->is_hidden;
 }
 
+// The functions of the set d that are not declared too late.
+static Decl *earlier_functions(Decl *d) {
+  Decl head = {0}, *cur = &head;
+  for (; d && d->seq <= cx.seq_limit; d = d->next) {
+    Decl *c = xcalloc(1, sizeof(Decl));
+    *c = *d;
+    c->next = NULL;
+    cur = cur->next = c;
+  }
+  return head.next;
+}
+
 Decl *lookup_here(Scope *sc, Name *name, int what) {
   Binding *b = find_binding(sc, name);
   if (!b)
     return NULL;
   for (Decl *d = b->decl; d; d = d->next)
     if (visible(d) && matches(d, what))
-      return d;
+      return d->kind == D_FUNC && sc->kind == SC_NAMESPACE && b->last->seq > cx.seq_limit ? earlier_functions(d) : d;
   return b->tag && visible(b->tag) ? b->tag : NULL;
 }
 

@@ -421,7 +421,7 @@ char *args_str(TArgs *a) {
 Node *arg_value(TArg *a, Token *tok) {
   Type *ty = a->ty;
   if (!a->obj)
-    return a->val || !(ty->kind == TY_PTR || ty->mclass) ? num(a->val, uncv(ty), tok) : zero_value(ty, tok);
+    return ty->mclass && ty->kind == TY_STRUCT ? zero_value(ty, tok) : num(a->val, uncv(ty), tok);
   if (ty->mclass) {
     if (a->obj->kind == D_FUNC)
       return member_function_ptr(a->obj->fn, uncv(ty), tok);
@@ -607,6 +607,7 @@ static void bind_param(Scope *sc, TParam *p, TArg *a) {
     d->kind = D_PACK;
     d->name = p->name;
     d->scope = sc;
+    d->is_type_pack = p->kind != TP_VALUE;
     d->nelems = a->pack->n;
     d->elems = xcalloc(d->nelems + 1, sizeof(Decl *));
     for (int i = 0; i < d->nelems; i++) {
@@ -780,7 +781,10 @@ static void convert_arg(TArg *r, TParam *p, TArg *a, Scope *sc, Token *tok) {
     return;
   }
   if (uses_auto(ty)) {
-    if (a->node) {
+    CxxFunc *fn = a->node && a->node->kind == ND_CXX_SET ? single_function(a->node) : NULL;
+    if (fn && fn->cls && !fn->is_static) {
+      *r = (TArg){.is_value = true, .obj = fn->decl, .ty = member_ptr_to(fn->ty, fn->cls)};
+    } else if (a->node) {
       Type *t = deduce_auto(ty, a->node, tok);
       *r = (TArg){0};
       evaluate(r, convert(a->node, t, NULL, tok), tok);
@@ -1354,6 +1358,13 @@ Type *class_specialization(Template *t, TArgs *args, Token *tok) {
   if (t->kind == TM_PARAM) {
     Dep *d = new_dep(DEP_ID);
     d->tmpl = t;
+    int k = t->params->n - 1;          // before the pack
+    if (k >= 0 && t->params->p[k].is_pack && args->n >= k) {
+      TArgs *a = new_args(k + 1);
+      memcpy(a->args, args->args, k * sizeof(TArg));
+      a->args[k].pack = rest_args(args, k);
+      args = a;
+    }
     d->args = args;
     return dep_type(d);
   }
@@ -1939,7 +1950,7 @@ static Token *alias_template(Token *tok, TParams *ps) {
   Template *t = new_template(TM_ALIAS, name_of(name), name, ps, sc);
   t->uses_all = uses_all(ps, tok, end);
   declare_template(t);
-  t->first = t->def = (TDecl){ps, tok, sc, decl_seq};
+  t->first = t->def = (TDecl){ps, tok, sc, decl_seq + 1};
   return end->next;
 }
 
@@ -2403,6 +2414,7 @@ static Token *function_template(Token *tok, TParams *ps, DeclName *n, Token *sta
     d->access = n->is_friend ? AC_PUBLIC : cx.access;
     d->is_static_member = fn->is_static;
     fn->decl = nt->decl = d;
+    decl.seq = nt->first.seq = decl_seq;
     if (is_ctor) {
       Decl **p = &c->ctors;
       while (*p)
@@ -2647,7 +2659,11 @@ static void find_ctors(Template *t) {
     Decl **last = &t->ctor_guides;
     while (*last)
       last = &(*last)->next;
-    if (!cxx_try(make_ctor_guide, &g)) {      // it uses something else of the class
+    SavedState saved;
+    save_state(&saved);
+    bool ok = cxx_try(make_ctor_guide, &g);
+    restore_state(&saved);
+    if (!ok) {      // it uses something else of the class
       *last = NULL;
       t->ctor_guides = old;
     }

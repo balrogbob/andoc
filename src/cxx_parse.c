@@ -275,7 +275,7 @@ static bool is_type_keyword(Token *tok) {
 }
 
 static bool is_type_decl(Decl *d) {
-  return d && (d->kind == D_TYPE || (d->kind == D_TEMPLATE && d->tmpl->kind != TM_VAR));
+  return d && (d->kind == D_TYPE || (d->kind == D_PACK && d->is_type_pack) || (d->kind == D_TEMPLATE && d->tmpl->kind != TM_VAR));
 }
 
 static bool names_type(Token *tok) {
@@ -1490,7 +1490,7 @@ void later(CxxFunc *fn) {
 }
 
 void use_function(CxxFunc *fn) {
-  if (fn->is_deleted || cx.uneval)
+  if (fn->is_deleted || cx.uneval || cx.const_ctx)
     return;
   later(fn);
 }
@@ -3239,8 +3239,10 @@ void define_class(Token **rest, Token *tok, CxxClass *c, Token *key) {
 static Token *static_assertion(Token *tok) {
   Token *start = tok;
   tok = skip_tok(tok->next, T_LPAREN);
+  cx.const_ctx++;
   Node *e = contextual_bool(parse_conditional(&tok, tok));
   int64_t v = const_int(e, "the condition of static_assert");
+  cx.const_ctx--;
   char *msg = NULL;
   if (is(tok, T_COMMA)) {
     tok = tok->next;

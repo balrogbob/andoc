@@ -179,6 +179,7 @@ struct Decl {
   bool wanted;         // D_VAR: its definition is looked for at the end of the file
   Decl **elems;        // D_PACK: a declaration for each element
   int nelems;
+  bool is_type_pack;   // D_PACK: of types or templates
   Decl *pack;          // element of a pack in its expansion: the pack
 };
 

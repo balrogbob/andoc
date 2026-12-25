@@ -63,7 +63,7 @@ Node *zero_value(Type *ty, Token *tok) {
 
 Node *var_node(Obj *var, Token *tok) {
   Node *n = new_var_node(var, tok);
-  if (!var->is_local && !cx.uneval)
+  if (!var->is_local && !cx.uneval && !cx.const_ctx)
     add_ref(var);
   return n;
 }
@@ -290,6 +290,19 @@ Node *assign_node(Node *dst, Node *val) {
   return n;
 }
 
+// A constant whose value was used needs no definition for that.
+static void drop_ref(Obj *var) {
+  if (var->is_local || cx.uneval || cx.const_ctx || !cur_ref_owner)
+    return;
+  StringArray *refs = &cur_ref_owner->refs;
+  for (int i = refs->len - 1; i >= 0 && i >= refs->len - 16; i--)
+    if (refs->data[i] == var->name) {
+      refs->len--;
+      memmove(refs->data + i, refs->data + i + 1, (refs->len - i) * sizeof(char *));
+      return;
+    }
+}
+
 // The value of a scalar glvalue; arrays and functions become pointers.
 Node *load(Node *n) {
   Type *ty = n->ty;
@@ -320,6 +333,8 @@ Node *load(Node *n) {
     return n;
   }
   if (n->kind == ND_VAR && n->var->cval) {
+    if (n->var->cval->kind == ND_NUM)
+      drop_ref(n->var);
     Node *c = dup_node(n->var->cval);
     c->tok = n->tok;
     return c;
@@ -2554,6 +2569,8 @@ static Node *address_of(Token **rest, Token *tok) {
           check_access(d, sc->cls, at);
           need_type(fn, at);
           need_noexcept(fn);
+          if (cx.no_gt)                // as a template argument it is the function that matters
+            return n;
           return member_function_ptr(fn, member_ptr_to(fn->ty, fn->cls), at);
         }
         return n;

@@ -199,6 +199,10 @@ int local_discriminator(CxxFunc *fn, Name *name) {
   return 0;
 }
 
+static int num_refs(void) {
+  return cur_ref_owner ? cur_ref_owner->refs.len : 0;
+}
+
 // The object itself, or for a reference the pointer that it is.
 static Node *variable_node(Decl *v) {
   Node *n = var_node(v->var, v->tok);
@@ -208,8 +212,9 @@ static Node *variable_node(Decl *v) {
   return n;
 }
 
-// Emits init, the initialization of the new variable v.
-static void initialized(Decl *v, Node *init, bool constant) {
+// Emits init, the initialization of the new variable v, before which cur_ref_owner
+// had nrefs references.
+static void initialized(Decl *v, Node *init, bool constant, int nrefs) {
   Obj *o = v->var;
   Type *ty = v->ty;
   Node *pre = NULL;
@@ -220,6 +225,11 @@ static void initialized(Decl *v, Node *init, bool constant) {
     bool ok = !has_destroyed_temps() && const_object(o, ty, init);
     if (constant && !ok && !is_ref(ty))
       error_tok(v->tok, "the initializer of '%s' is not a constant expression", v->name->s);
+    if (ok && scalar && o->cval && o->cval->kind == ND_NUM && !pre) {
+      init = assign_node(variable_node(v), dup_node(o->cval));
+      if (cur_ref_owner)               // what computed it is not needed
+        cur_ref_owner->refs.len = nrefs;
+    }
   }
   push_expr(comma(pre, init), v->tok);
   if (init || needs_destroy(ty))
@@ -233,9 +243,10 @@ static Decl *hidden_variable(Type *ty, Node *e, Token *tok) {
   v->var = new_lvar("", ty, tok);
   v->ty = ty;
   Node *dst = variable_node(v);
+  int nrefs = num_refs();
   Node *init = init_with(dst, &v->ty, e, tok);
   v->var->ty = v->ty;
-  initialized(v, init, false);
+  initialized(v, init, false, nrefs);
   return v;
 }
 
@@ -339,6 +350,7 @@ static Decl *local_variable(Token **rest, Token *tok, Spec *s, Declarator *d) {
   bool has_init = is(tok, T_ASSIGN) || is(tok, T_LPAREN) || is(tok, T_LBRACE);
   if (s->is_constexpr && !has_init && !is_class(elem_type(ty)))
     error_tok(d->tok, "a constexpr variable needs an initializer");
+  int nrefs = num_refs();
   Node *init = parse_initializer(rest, tok, dst, &v->ty, &is_list);
   v->is_tentative_auto = false;
   if (!v->by_ptr) {
@@ -347,7 +359,7 @@ static Decl *local_variable(Token **rest, Token *tok, Spec *s, Declarator *d) {
   }
   if (s->is_constexpr && !init && is_class(elem_type(ty)) && ty->size)
     init = zero_object(variable_node(v), d->tok);
-  initialized(v, init, s->is_constexpr || s->is_constinit);
+  initialized(v, init, s->is_constexpr || s->is_constinit, nrefs);
   return v;
 }
 
@@ -728,7 +740,7 @@ static void range_for(Token **rest, Token *tok, Token *colon, Token *start) {
   Node *init = init_with(variable_node(v), &v->ty, unary_op(T_STAR, decl_expr(i, at), false, at), at);
   v->var->ty = v->ty;
   v->var->align = v->ty->align;
-  initialized(v, init, false);
+  initialized(v, init, false, num_refs());
   bind_decl(cx.scope, d.name, v);
   push(substatement(rest, t));
   n->then = leave_block(&b);

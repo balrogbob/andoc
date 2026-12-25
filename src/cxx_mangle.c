@@ -108,6 +108,15 @@ static void address(Mangler *m, TArg *t) {
   puts_(m, whole ? "EE" : "E");
 }
 
+// The field that a pointer to member means.
+static Decl *field_at(TArg *t) {
+  CxxClass *c = t->ty->mclass->cls;
+  for (int i = 0; i < c->nfields; i++)
+    if (c->fields[i].decl && c->fields[i].member->offset == t->val && same_type_nocv(c->fields[i].member->ty, t->ty->base))
+      return c->fields[i].decl;
+  return NULL;
+}
+
 static void template_arg(Mangler *m, TArg *t) {
   if (t->pack) {
     puts_(m, "J");
@@ -127,6 +136,10 @@ static void template_arg(Mangler *m, TArg *t) {
     puts_(m, "E");
   } else if (t->is_value && t->obj) {
     address(m, t);
+  } else if (t->is_value && t->ty->mclass && t->ty->kind != TY_STRUCT && t->val >= 0 && field_at(t)) {
+    TArg f = *t;
+    f.obj = field_at(t);
+    address(m, &f);
   } else if (t->is_value) {
     puts_(m, "L");
     type(m, uncv(t->ty));
