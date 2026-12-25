@@ -71,6 +71,9 @@ jobs:
         run: if [ -x tests/rt/run.sh ]; then tests/rt/run.sh; fi
       - name: Real PyPI packages (x86_64)
         run: PY=python3.13 tests/pypi/run.sh
+      - name: Real C++ packages from PyPI (x86_64)
+        if: ${{ !cancelled() }}
+        run: PY=python3.13 tests/pypi/cxx.sh
 
   android:
     name: Android (NDK cross build, then run on an emulator)
