@@ -611,7 +611,7 @@ void parse_specifiers(Token **rest, Token *tok, Spec *s, int where) {
   if (f)
     ty = arithmetic_type(f, tok);
   if (complex) {
-    if (ty && (!is_real(ty) || ty->kind == TY_BOOL || ty->kind == TY_ENUM))
+    if (ty && (!is_real(ty) || ty->kind == TY_BOOL || ty->kind == TY_HALF || ty->kind == TY_ENUM))
       error_tok(tok, "_Complex cannot be applied to '%s'", cxx_type_str(ty));
     ty = complex_type(ty ? ty : ty_double);
   }

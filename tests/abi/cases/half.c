@@ -1,5 +1,5 @@
 // _Float16 and, on arm64, __fp16: alone, in structures and unions (homogeneous
-// or not), in registers and on the stack, after ... and returned.
+// or not, none with padding), in registers and on the stack, after ... and returned.
 #include <stdarg.h>
 #include "../common.h"
 
@@ -10,12 +10,12 @@ typedef struct { H a, b, c; } H3;
 typedef struct { H a[4]; } H4;
 typedef struct { H a[5]; } H5;              // not an HFA
 typedef struct { H2 p; H q; } HNest;
-typedef struct { H a; float f; } HF;        // no HFA either
+typedef struct { H a; short s; float f; } HF;   // no HFA either
 typedef struct { H a, b; float f; } HHF;
-typedef struct { H a; double d; } HD;
+typedef struct { H a, b; float f; double d; } HD;
 typedef struct { H a; short s; } HS;
-typedef struct { H a; H b; int i; H c; } HI;
-typedef struct { char c; H a; } CH;
+typedef struct { H a, b; int i; H c, d; } HI;
+typedef struct { char c, d; H a; } CH;
 typedef union { H a; H b[3]; } HU;
 typedef struct { H a[9]; } H9;
 #ifdef __aarch64__
@@ -69,13 +69,9 @@ void vars(int n, ...);
 __fp16 fp(__fp16 a, __fp16 b);
 #endif
 int main(void) {
-  // (padding is not copied by everybody: only the members are filled)
 #define CALL(T) {                                                       \
     T v, w, r;                                                          \
-    fill(&v, sizeof v, 0); xor_bytes(&v, &v, sizeof v); w = v;          \
-    int n = sizeof(T) / 2 < 3 ? sizeof(T) / 2 : 3;                      \
-    if (__builtin_types_compatible_p(T, HF) || __builtin_types_compatible_p(T, HD) || __builtin_types_compatible_p(T, CH)) n = 0; \
-    fill(&v, n * 2, 5); fill(&w, n * 2, 9); *(char *)&v = 7; *(char *)&w = 9; \
+    fill(&v, sizeof v, 5); fill(&w, sizeof w, 9);                       \
     r = r_##T(7, v, 2.5, w); show_bytes("ret", &r, sizeof r);           \
     r = s_##T(1, 2, 3, 4, 5, 6, 7, v, 8.5, w); show_bytes("ret", &r, sizeof r); }
   ALL(CALL)

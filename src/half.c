@@ -16,42 +16,6 @@
 
 bool have_halfs;
 
-uint16_t half_bits(long double v) {
-  double d = (double)v;
-  uint64_t b;
-  memcpy(&b, &d, 8);
-  int sign = (int)(b >> 63) << 15;
-  if (v != v)
-    return (uint16_t)(sign | 0x7e00);
-  long double a = v < 0 ? -v : v;
-  if (a >= 65520)
-    return (uint16_t)(sign | 0x7c00);
-  // a in units of the last place, which is 2^-24 for the smallest numbers.
-  int e = 0;
-  a *= 16777216;
-  for (; a >= 2048; e++)
-    a /= 2;
-  int m = (int)a;
-  long double rest = a - m;
-  m += rest > 0.5L || (rest == 0.5L && m & 1);
-  // (a carry out of the significand goes into the exponent)
-  return (uint16_t)(sign | ((m >= 1024 ? e << 10 : 0) + m));
-}
-
-long double half_value(uint16_t b) {
-  int e = b >> 10 & 31, m = b & 0x3ff;
-  long double v;
-  if (e == 31) {
-    v = m ? __builtin_nanl("") : __builtin_infl();
-  } else {
-    v = e ? m + 1024 : m;
-    for (int i = e ? e : 1; i > 1; i--)
-      v *= 2;
-    v /= 16777216;
-  }
-  return b >> 15 ? -v : v;
-}
-
 static Obj *fn;               // the function being rewritten
 
 static bool x86(void) { return target.arch == ARCH_X86_64; }
@@ -154,6 +118,8 @@ static Node *element(Node *n) {
 // n for a condition or as an operand that is computed with: not a half.
 static Node *plain(Node *n) {
   bool half = n && is_half(n->ty);
+  if (half && n->ty->half == HALF_BF16)
+    error_tok(n->tok, "operation not permitted on type '__bf16'");
   n = n ? lower(n) : NULL;
   return half ? extend(n) : n;
 }
@@ -165,14 +131,26 @@ static bool in_register_node(Node *n) { return n->kind == ND_VAR && in_register(
 // The object n as an unsigned short.
 static Node *as_short(Node *n) {
   Type *ty = ty_ushort;
-  if (n->ty->is_volatile) {
+  if (n->ty->is_volatile || n->ty->is_atomic) {
     ty = copy_type(ty_ushort);
-    ty->is_volatile = true;
+    ty->is_volatile = n->ty->is_volatile;
+    ty->is_atomic = n->ty->is_atomic;
   }
   return mk(ND_DEREF, ty, n->tok, cast(mk(ND_ADDR, pointer_to(n->ty), n->tok, n, NULL), pointer_to(ty)), NULL);
 }
 
 static void lower_children(Node *n);
+
+// Atomic operations are done with unsigned shorts.
+static void lower_atomic(Node *n) {
+  Node **address[] = {&n->lhs, &n->cas_addr, &n->cas_old}, **operand[] = {&n->rhs, &n->cas_new};
+  for (int i = 0; i < 3; i++)
+    if (*address[i])
+      *address[i] = cast(lower(*address[i]), pointer_to(ty_ushort));
+  for (int i = 0; i < 2; i++)
+    if (*operand[i])
+      *operand[i] = element(*operand[i]);
+}
 
 static void lower_list(Node **pp, Node *(*lower)(Node *)) {
   for (; *pp; pp = &(*pp)->next) {
@@ -254,8 +232,10 @@ static Node *lower_half(Node *n) {
     n->rhs = plain(n->rhs);
     n->ty = ty_float;
     return to_half(n);
-  case ND_EXCH: case ND_ATOMIC_LOAD: case ND_ATOMIC_RMW:
-    error_tok(tok, "atomic operations on a 2-byte floating type are not supported");
+  case ND_EXCH: case ND_ATOMIC_LOAD:
+    lower_atomic(n);
+    n->ty = ty_ushort;
+    return from_bits(cast(n, ty_uint));
   default:             // ?:, a comma, a call, a statement expression, an instruction...
     lower_children(n);
     n->ty = ty_float;
@@ -325,6 +305,8 @@ static Node *lower(Node *n) {
   Node *r = n;
   if (is_half(n->ty))
     r = lower_half(n);
+  else if ((n->kind == ND_ATOMIC_STORE && is_half(n->rhs->ty)) || (n->kind == ND_CAS && is_half(n->cas_new->ty)))
+    lower_atomic(n);
   else
     lower_children(n);
   n->half = r;

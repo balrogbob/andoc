@@ -108,6 +108,7 @@ void init_types(void) {
     ty_half[i] = new_type(TY_HALF, 2, 2);
     ty_half[i]->half = i;
     half_element[i] = copy_type(ty_half[i]);
+    half_element[i]->origin = NULL;
   }
   have_halfs = false;
   ty_double = new_type(TY_DOUBLE, 8, 8);

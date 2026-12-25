@@ -3151,6 +3151,7 @@ void init_macros(void) {
     define_macro("__ARM_PCS_AAPCS64", "1");
     define_macro("__ARM_FP", "14");
     define_macro("__ARM_FP16_FORMAT_IEEE", "1");
+    define_macro("__ARM_FP16_ARGS", "1");
     define_macro("__CHAR_UNSIGNED__", "1");
     define_macro("__WCHAR_UNSIGNED__", "1");
   }

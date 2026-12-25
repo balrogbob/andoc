@@ -1336,7 +1336,7 @@ static Type *declspec(Token **rest, Token *tok, Attr *attr) {
   }
   if (cx_tok) {
     // Beside the real floating types, GNU C has the standard integer types.
-    if (!is_flonum(ty) && !(is_integer(ty) && ty->kind >= TY_CHAR && ty->kind <= TY_LLONG))
+    if (ty->kind == TY_HALF || (!is_flonum(ty) && !(is_integer(ty) && ty->kind >= TY_CHAR && ty->kind <= TY_LLONG)))
       error_tok(cx_tok, "_Complex cannot be applied to '%s'", type_str(ty));
     ty = complex_type(ty);
   }
