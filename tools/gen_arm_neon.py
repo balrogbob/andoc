@@ -55,6 +55,7 @@ def el(name):
 
 class Type:
     n = 1           # number of registers
+    kind = None     # 'w' in a vector register, 'r' in a general one, 'i' a constant
     pointer = False
 
 
@@ -158,6 +159,7 @@ class Fn:
 
 GCC = sys.argv[1:2] == ['--gcc'] and __name__ == '__main__'     # the bodies are made as this file runs
 fns = {}            # name: Fn
+values = set()      # types of scalars that macros take
 types = []          # (name, its line in the table)
 raw = []            # other lines of the table: (name, line)
 
@@ -257,6 +259,10 @@ def fn(name, ret, params, body, macro=None):
             ops.append(X(n if not macro else '(%s)' % n, t))
         elif isinstance(t, Imm):
             ops.append(X('(%s)' % n, t))
+        elif t.kind == 'r':
+            # A number would be written into the instruction; it belongs in a register.
+            ops.append(X('__v_%s(%s)' % (t.c, n), t))
+            values.add(t.c)
         else:
             ops.append(X('(%s)(%s)' % (t.c, n), t))
     if name in fns:
@@ -1098,6 +1104,7 @@ def wanted():
 def table_lines():
     out = [(n, type_line(t)) for n, t in types]
     out += [(n, memory_line(n, t)) for n, t in UNALIGNED.items()]
+    out += [('__v_' + t, '__A64 %s __v_%s(%s __a) { return __a; }' % (t, t, t)) for t in sorted(values)]
     for f in wanted().values():
         if f.macro:
             out.append(('#' + f.name, '#%s(%s) (%s)' % (f.name, ', '.join(n for _, n in f.params), f.body)))
