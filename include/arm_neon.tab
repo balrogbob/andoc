@@ -298,6 +298,17 @@ __m_bfloat16x8_t typedef bfloat16x8_t __m_bfloat16x8_t __attribute__((__may_alia
 __m_bfloat16x8x2_t typedef bfloat16x8x2_t __m_bfloat16x8x2_t __attribute__((__may_alias__, __aligned__(2)));
 __m_bfloat16x8x3_t typedef bfloat16x8x3_t __m_bfloat16x8x3_t __attribute__((__may_alias__, __aligned__(2)));
 __m_bfloat16x8x4_t typedef bfloat16x8x4_t __m_bfloat16x8x4_t __attribute__((__may_alias__, __aligned__(2)));
+__v_int16_t __A64 int16_t __v_int16_t(int16_t __a) { return __a; }
+__v_int32_t __A64 int32_t __v_int32_t(int32_t __a) { return __a; }
+__v_int64_t __A64 int64_t __v_int64_t(int64_t __a) { return __a; }
+__v_int8_t __A64 int8_t __v_int8_t(int8_t __a) { return __a; }
+__v_poly16_t __A64 poly16_t __v_poly16_t(poly16_t __a) { return __a; }
+__v_poly64_t __A64 poly64_t __v_poly64_t(poly64_t __a) { return __a; }
+__v_poly8_t __A64 poly8_t __v_poly8_t(poly8_t __a) { return __a; }
+__v_uint16_t __A64 uint16_t __v_uint16_t(uint16_t __a) { return __a; }
+__v_uint32_t __A64 uint32_t __v_uint32_t(uint32_t __a) { return __a; }
+__v_uint64_t __A64 uint64_t __v_uint64_t(uint64_t __a) { return __a; }
+__v_uint8_t __A64 uint8_t __v_uint8_t(uint8_t __a) { return __a; }
 vadd_s8 __A64 int8x8_t vadd_s8(int8x8_t __a, int8x8_t __b) { return __a + __b; }
 vadd_s16 __A64 int16x4_t vadd_s16(int16x4_t __a, int16x4_t __b) { return __a + __b; }
 vadd_s32 __A64 int32x2_t vadd_s32(int32x2_t __a, int32x2_t __b) { return __a + __b; }
@@ -1301,10 +1312,10 @@ vqdmulhq_n_s16 __A64 int16x8_t vqdmulhq_n_s16(int16x8_t __a, int16_t __b) { retu
 vqdmulhq_n_s32 __A64 int32x4_t vqdmulhq_n_s32(int32x4_t __a, int32_t __b) { return __builtin_andoc_insn(int32x4_t, "sqdmulh %0.4s, %1.4s, %2.s[0]", __a, __builtin_andoc_insn(int32x2_t, "fmov %s0, %w1", __b)); }
 #vqdmulhq_lane_s32(__a, __b, __c) (__builtin_andoc_insn(int32x4_t, "sqdmulh %0.4s, %1.4s, %2.s[%3]", (int32x4_t)(__a), (int32x2_t)(__b), (__c)))
 #vqdmulhq_laneq_s32(__a, __b, __c) (__builtin_andoc_insn(int32x4_t, "sqdmulh %0.4s, %1.4s, %2.s[%3]", (int32x4_t)(__a), (int32x4_t)(__b), (__c)))
-#vqdmulhh_lane_s16(__a, __b, __c) (__builtin_andoc_insn(int16x4_t, "sqdmulh %h0, %h1, %2.h[%3]", __builtin_andoc_insn(int16x4_t, "fmov %s0, %w1", (int16_t)(__a)), (int16x4_t)(__b), (__c))[0])
-#vqdmulhh_laneq_s16(__a, __b, __c) (__builtin_andoc_insn(int16x4_t, "sqdmulh %h0, %h1, %2.h[%3]", __builtin_andoc_insn(int16x4_t, "fmov %s0, %w1", (int16_t)(__a)), (int16x8_t)(__b), (__c))[0])
-#vqdmulhs_lane_s32(__a, __b, __c) (__builtin_andoc_insn(int32x2_t, "sqdmulh %s0, %s1, %2.s[%3]", __builtin_andoc_insn(int32x2_t, "fmov %s0, %w1", (int32_t)(__a)), (int32x2_t)(__b), (__c))[0])
-#vqdmulhs_laneq_s32(__a, __b, __c) (__builtin_andoc_insn(int32x2_t, "sqdmulh %s0, %s1, %2.s[%3]", __builtin_andoc_insn(int32x2_t, "fmov %s0, %w1", (int32_t)(__a)), (int32x4_t)(__b), (__c))[0])
+#vqdmulhh_lane_s16(__a, __b, __c) (__builtin_andoc_insn(int16x4_t, "sqdmulh %h0, %h1, %2.h[%3]", __builtin_andoc_insn(int16x4_t, "fmov %s0, %w1", __v_int16_t(__a)), (int16x4_t)(__b), (__c))[0])
+#vqdmulhh_laneq_s16(__a, __b, __c) (__builtin_andoc_insn(int16x4_t, "sqdmulh %h0, %h1, %2.h[%3]", __builtin_andoc_insn(int16x4_t, "fmov %s0, %w1", __v_int16_t(__a)), (int16x8_t)(__b), (__c))[0])
+#vqdmulhs_lane_s32(__a, __b, __c) (__builtin_andoc_insn(int32x2_t, "sqdmulh %s0, %s1, %2.s[%3]", __builtin_andoc_insn(int32x2_t, "fmov %s0, %w1", __v_int32_t(__a)), (int32x2_t)(__b), (__c))[0])
+#vqdmulhs_laneq_s32(__a, __b, __c) (__builtin_andoc_insn(int32x2_t, "sqdmulh %s0, %s1, %2.s[%3]", __builtin_andoc_insn(int32x2_t, "fmov %s0, %w1", __v_int32_t(__a)), (int32x4_t)(__b), (__c))[0])
 vqrdmulh_n_s16 __A64 int16x4_t vqrdmulh_n_s16(int16x4_t __a, int16_t __b) { return __builtin_andoc_insn(int16x4_t, "sqrdmulh %0.4h, %1.4h, %2.h[0]", __a, __builtin_andoc_insn(int16x4_t, "fmov %s0, %w1", __b)); }
 #vqrdmulh_lane_s16(__a, __b, __c) (__builtin_andoc_insn(int16x4_t, "sqrdmulh %0.4h, %1.4h, %2.h[%3]", (int16x4_t)(__a), (int16x4_t)(__b), (__c)))
 #vqrdmulh_laneq_s16(__a, __b, __c) (__builtin_andoc_insn(int16x4_t, "sqrdmulh %0.4h, %1.4h, %2.h[%3]", (int16x4_t)(__a), (int16x8_t)(__b), (__c)))
@@ -1317,10 +1328,10 @@ vqrdmulhq_n_s16 __A64 int16x8_t vqrdmulhq_n_s16(int16x8_t __a, int16_t __b) { re
 vqrdmulhq_n_s32 __A64 int32x4_t vqrdmulhq_n_s32(int32x4_t __a, int32_t __b) { return __builtin_andoc_insn(int32x4_t, "sqrdmulh %0.4s, %1.4s, %2.s[0]", __a, __builtin_andoc_insn(int32x2_t, "fmov %s0, %w1", __b)); }
 #vqrdmulhq_lane_s32(__a, __b, __c) (__builtin_andoc_insn(int32x4_t, "sqrdmulh %0.4s, %1.4s, %2.s[%3]", (int32x4_t)(__a), (int32x2_t)(__b), (__c)))
 #vqrdmulhq_laneq_s32(__a, __b, __c) (__builtin_andoc_insn(int32x4_t, "sqrdmulh %0.4s, %1.4s, %2.s[%3]", (int32x4_t)(__a), (int32x4_t)(__b), (__c)))
-#vqrdmulhh_lane_s16(__a, __b, __c) (__builtin_andoc_insn(int16x4_t, "sqrdmulh %h0, %h1, %2.h[%3]", __builtin_andoc_insn(int16x4_t, "fmov %s0, %w1", (int16_t)(__a)), (int16x4_t)(__b), (__c))[0])
-#vqrdmulhh_laneq_s16(__a, __b, __c) (__builtin_andoc_insn(int16x4_t, "sqrdmulh %h0, %h1, %2.h[%3]", __builtin_andoc_insn(int16x4_t, "fmov %s0, %w1", (int16_t)(__a)), (int16x8_t)(__b), (__c))[0])
-#vqrdmulhs_lane_s32(__a, __b, __c) (__builtin_andoc_insn(int32x2_t, "sqrdmulh %s0, %s1, %2.s[%3]", __builtin_andoc_insn(int32x2_t, "fmov %s0, %w1", (int32_t)(__a)), (int32x2_t)(__b), (__c))[0])
-#vqrdmulhs_laneq_s32(__a, __b, __c) (__builtin_andoc_insn(int32x2_t, "sqrdmulh %s0, %s1, %2.s[%3]", __builtin_andoc_insn(int32x2_t, "fmov %s0, %w1", (int32_t)(__a)), (int32x4_t)(__b), (__c))[0])
+#vqrdmulhh_lane_s16(__a, __b, __c) (__builtin_andoc_insn(int16x4_t, "sqrdmulh %h0, %h1, %2.h[%3]", __builtin_andoc_insn(int16x4_t, "fmov %s0, %w1", __v_int16_t(__a)), (int16x4_t)(__b), (__c))[0])
+#vqrdmulhh_laneq_s16(__a, __b, __c) (__builtin_andoc_insn(int16x4_t, "sqrdmulh %h0, %h1, %2.h[%3]", __builtin_andoc_insn(int16x4_t, "fmov %s0, %w1", __v_int16_t(__a)), (int16x8_t)(__b), (__c))[0])
+#vqrdmulhs_lane_s32(__a, __b, __c) (__builtin_andoc_insn(int32x2_t, "sqrdmulh %s0, %s1, %2.s[%3]", __builtin_andoc_insn(int32x2_t, "fmov %s0, %w1", __v_int32_t(__a)), (int32x2_t)(__b), (__c))[0])
+#vqrdmulhs_laneq_s32(__a, __b, __c) (__builtin_andoc_insn(int32x2_t, "sqrdmulh %s0, %s1, %2.s[%3]", __builtin_andoc_insn(int32x2_t, "fmov %s0, %w1", __v_int32_t(__a)), (int32x4_t)(__b), (__c))[0])
 vmull_n_s16 __A64 int32x4_t vmull_n_s16(int16x4_t __a, int16_t __b) { return __builtin_andoc_insn(int32x4_t, "smull %0.4s, %1.4h, %2.h[0]", __a, __builtin_andoc_insn(int16x4_t, "fmov %s0, %w1", __b)); }
 #vmull_lane_s16(__a, __b, __c) (__builtin_andoc_insn(int32x4_t, "smull %0.4s, %1.4h, %2.h[%3]", (int16x4_t)(__a), (int16x4_t)(__b), (__c)))
 #vmull_laneq_s16(__a, __b, __c) (__builtin_andoc_insn(int32x4_t, "smull %0.4s, %1.4h, %2.h[%3]", (int16x4_t)(__a), (int16x8_t)(__b), (__c)))
@@ -1399,10 +1410,10 @@ vqdmull_n_s16 __A64 int32x4_t vqdmull_n_s16(int16x4_t __a, int16_t __b) { return
 vqdmull_n_s32 __A64 int64x2_t vqdmull_n_s32(int32x2_t __a, int32_t __b) { return __builtin_andoc_insn(int64x2_t, "sqdmull %0.2d, %1.2s, %2.s[0]", __a, __builtin_andoc_insn(int32x2_t, "fmov %s0, %w1", __b)); }
 #vqdmull_lane_s32(__a, __b, __c) (__builtin_andoc_insn(int64x2_t, "sqdmull %0.2d, %1.2s, %2.s[%3]", (int32x2_t)(__a), (int32x2_t)(__b), (__c)))
 #vqdmull_laneq_s32(__a, __b, __c) (__builtin_andoc_insn(int64x2_t, "sqdmull %0.2d, %1.2s, %2.s[%3]", (int32x2_t)(__a), (int32x4_t)(__b), (__c)))
-#vqdmullh_lane_s16(__a, __b, __c) (__builtin_andoc_insn(int32x2_t, "sqdmull %s0, %h1, %2.h[%3]", __builtin_andoc_insn(int16x4_t, "fmov %s0, %w1", (int16_t)(__a)), (int16x4_t)(__b), (__c))[0])
-#vqdmullh_laneq_s16(__a, __b, __c) (__builtin_andoc_insn(int32x2_t, "sqdmull %s0, %h1, %2.h[%3]", __builtin_andoc_insn(int16x4_t, "fmov %s0, %w1", (int16_t)(__a)), (int16x8_t)(__b), (__c))[0])
-#vqdmulls_lane_s32(__a, __b, __c) (__builtin_andoc_insn(int64x1_t, "sqdmull %d0, %s1, %2.s[%3]", __builtin_andoc_insn(int32x2_t, "fmov %s0, %w1", (int32_t)(__a)), (int32x2_t)(__b), (__c))[0])
-#vqdmulls_laneq_s32(__a, __b, __c) (__builtin_andoc_insn(int64x1_t, "sqdmull %d0, %s1, %2.s[%3]", __builtin_andoc_insn(int32x2_t, "fmov %s0, %w1", (int32_t)(__a)), (int32x4_t)(__b), (__c))[0])
+#vqdmullh_lane_s16(__a, __b, __c) (__builtin_andoc_insn(int32x2_t, "sqdmull %s0, %h1, %2.h[%3]", __builtin_andoc_insn(int16x4_t, "fmov %s0, %w1", __v_int16_t(__a)), (int16x4_t)(__b), (__c))[0])
+#vqdmullh_laneq_s16(__a, __b, __c) (__builtin_andoc_insn(int32x2_t, "sqdmull %s0, %h1, %2.h[%3]", __builtin_andoc_insn(int16x4_t, "fmov %s0, %w1", __v_int16_t(__a)), (int16x8_t)(__b), (__c))[0])
+#vqdmulls_lane_s32(__a, __b, __c) (__builtin_andoc_insn(int64x1_t, "sqdmull %d0, %s1, %2.s[%3]", __builtin_andoc_insn(int32x2_t, "fmov %s0, %w1", __v_int32_t(__a)), (int32x2_t)(__b), (__c))[0])
+#vqdmulls_laneq_s32(__a, __b, __c) (__builtin_andoc_insn(int64x1_t, "sqdmull %d0, %s1, %2.s[%3]", __builtin_andoc_insn(int32x2_t, "fmov %s0, %w1", __v_int32_t(__a)), (int32x4_t)(__b), (__c))[0])
 vqdmull_high_n_s16 __A64 int32x4_t vqdmull_high_n_s16(int16x8_t __a, int16_t __b) { return __builtin_andoc_insn(int32x4_t, "sqdmull2 %0.4s, %1.8h, %2.h[0]", __a, __builtin_andoc_insn(int16x4_t, "fmov %s0, %w1", __b)); }
 #vqdmull_high_lane_s16(__a, __b, __c) (__builtin_andoc_insn(int32x4_t, "sqdmull2 %0.4s, %1.8h, %2.h[%3]", (int16x8_t)(__a), (int16x4_t)(__b), (__c)))
 #vqdmull_high_laneq_s16(__a, __b, __c) (__builtin_andoc_insn(int32x4_t, "sqdmull2 %0.4s, %1.8h, %2.h[%3]", (int16x8_t)(__a), (int16x8_t)(__b), (__c)))
@@ -1421,10 +1432,10 @@ vqdmlal_n_s16 __A64 int32x4_t vqdmlal_n_s16(int32x4_t __a, int16x4_t __b, int16_
 vqdmlal_n_s32 __A64 int64x2_t vqdmlal_n_s32(int64x2_t __a, int32x2_t __b, int32_t __c) { return __builtin_andoc_insn(int64x2_t, "sqdmlal %0.2d, %2.2s, %3.s[0]", __a, __b, __builtin_andoc_insn(int32x2_t, "fmov %s0, %w1", __c)); }
 #vqdmlal_lane_s32(__a, __b, __c, __d) (__builtin_andoc_insn(int64x2_t, "sqdmlal %0.2d, %2.2s, %3.s[%4]", (int64x2_t)(__a), (int32x2_t)(__b), (int32x2_t)(__c), (__d)))
 #vqdmlal_laneq_s32(__a, __b, __c, __d) (__builtin_andoc_insn(int64x2_t, "sqdmlal %0.2d, %2.2s, %3.s[%4]", (int64x2_t)(__a), (int32x2_t)(__b), (int32x4_t)(__c), (__d)))
-#vqdmlalh_lane_s16(__a, __b, __c, __d) (__builtin_andoc_insn(int32x2_t, "sqdmlal %s0, %h2, %3.h[%4]", __builtin_andoc_insn(int32x2_t, "fmov %s0, %w1", (int32_t)(__a)), __builtin_andoc_insn(int16x4_t, "fmov %s0, %w1", (int16_t)(__b)), (int16x4_t)(__c), (__d))[0])
-#vqdmlalh_laneq_s16(__a, __b, __c, __d) (__builtin_andoc_insn(int32x2_t, "sqdmlal %s0, %h2, %3.h[%4]", __builtin_andoc_insn(int32x2_t, "fmov %s0, %w1", (int32_t)(__a)), __builtin_andoc_insn(int16x4_t, "fmov %s0, %w1", (int16_t)(__b)), (int16x8_t)(__c), (__d))[0])
-#vqdmlals_lane_s32(__a, __b, __c, __d) (__builtin_andoc_insn(int64x1_t, "sqdmlal %d0, %s2, %3.s[%4]", __builtin_andoc_insn(int64x1_t, "fmov %d0, %x1", (int64_t)(__a)), __builtin_andoc_insn(int32x2_t, "fmov %s0, %w1", (int32_t)(__b)), (int32x2_t)(__c), (__d))[0])
-#vqdmlals_laneq_s32(__a, __b, __c, __d) (__builtin_andoc_insn(int64x1_t, "sqdmlal %d0, %s2, %3.s[%4]", __builtin_andoc_insn(int64x1_t, "fmov %d0, %x1", (int64_t)(__a)), __builtin_andoc_insn(int32x2_t, "fmov %s0, %w1", (int32_t)(__b)), (int32x4_t)(__c), (__d))[0])
+#vqdmlalh_lane_s16(__a, __b, __c, __d) (__builtin_andoc_insn(int32x2_t, "sqdmlal %s0, %h2, %3.h[%4]", __builtin_andoc_insn(int32x2_t, "fmov %s0, %w1", __v_int32_t(__a)), __builtin_andoc_insn(int16x4_t, "fmov %s0, %w1", __v_int16_t(__b)), (int16x4_t)(__c), (__d))[0])
+#vqdmlalh_laneq_s16(__a, __b, __c, __d) (__builtin_andoc_insn(int32x2_t, "sqdmlal %s0, %h2, %3.h[%4]", __builtin_andoc_insn(int32x2_t, "fmov %s0, %w1", __v_int32_t(__a)), __builtin_andoc_insn(int16x4_t, "fmov %s0, %w1", __v_int16_t(__b)), (int16x8_t)(__c), (__d))[0])
+#vqdmlals_lane_s32(__a, __b, __c, __d) (__builtin_andoc_insn(int64x1_t, "sqdmlal %d0, %s2, %3.s[%4]", __builtin_andoc_insn(int64x1_t, "fmov %d0, %x1", __v_int64_t(__a)), __builtin_andoc_insn(int32x2_t, "fmov %s0, %w1", __v_int32_t(__b)), (int32x2_t)(__c), (__d))[0])
+#vqdmlals_laneq_s32(__a, __b, __c, __d) (__builtin_andoc_insn(int64x1_t, "sqdmlal %d0, %s2, %3.s[%4]", __builtin_andoc_insn(int64x1_t, "fmov %d0, %x1", __v_int64_t(__a)), __builtin_andoc_insn(int32x2_t, "fmov %s0, %w1", __v_int32_t(__b)), (int32x4_t)(__c), (__d))[0])
 vqdmlal_high_n_s16 __A64 int32x4_t vqdmlal_high_n_s16(int32x4_t __a, int16x8_t __b, int16_t __c) { return __builtin_andoc_insn(int32x4_t, "sqdmlal2 %0.4s, %2.8h, %3.h[0]", __a, __b, __builtin_andoc_insn(int16x4_t, "fmov %s0, %w1", __c)); }
 #vqdmlal_high_lane_s16(__a, __b, __c, __d) (__builtin_andoc_insn(int32x4_t, "sqdmlal2 %0.4s, %2.8h, %3.h[%4]", (int32x4_t)(__a), (int16x8_t)(__b), (int16x4_t)(__c), (__d)))
 #vqdmlal_high_laneq_s16(__a, __b, __c, __d) (__builtin_andoc_insn(int32x4_t, "sqdmlal2 %0.4s, %2.8h, %3.h[%4]", (int32x4_t)(__a), (int16x8_t)(__b), (int16x8_t)(__c), (__d)))
@@ -1443,10 +1454,10 @@ vqdmlsl_n_s16 __A64 int32x4_t vqdmlsl_n_s16(int32x4_t __a, int16x4_t __b, int16_
 vqdmlsl_n_s32 __A64 int64x2_t vqdmlsl_n_s32(int64x2_t __a, int32x2_t __b, int32_t __c) { return __builtin_andoc_insn(int64x2_t, "sqdmlsl %0.2d, %2.2s, %3.s[0]", __a, __b, __builtin_andoc_insn(int32x2_t, "fmov %s0, %w1", __c)); }
 #vqdmlsl_lane_s32(__a, __b, __c, __d) (__builtin_andoc_insn(int64x2_t, "sqdmlsl %0.2d, %2.2s, %3.s[%4]", (int64x2_t)(__a), (int32x2_t)(__b), (int32x2_t)(__c), (__d)))
 #vqdmlsl_laneq_s32(__a, __b, __c, __d) (__builtin_andoc_insn(int64x2_t, "sqdmlsl %0.2d, %2.2s, %3.s[%4]", (int64x2_t)(__a), (int32x2_t)(__b), (int32x4_t)(__c), (__d)))
-#vqdmlslh_lane_s16(__a, __b, __c, __d) (__builtin_andoc_insn(int32x2_t, "sqdmlsl %s0, %h2, %3.h[%4]", __builtin_andoc_insn(int32x2_t, "fmov %s0, %w1", (int32_t)(__a)), __builtin_andoc_insn(int16x4_t, "fmov %s0, %w1", (int16_t)(__b)), (int16x4_t)(__c), (__d))[0])
-#vqdmlslh_laneq_s16(__a, __b, __c, __d) (__builtin_andoc_insn(int32x2_t, "sqdmlsl %s0, %h2, %3.h[%4]", __builtin_andoc_insn(int32x2_t, "fmov %s0, %w1", (int32_t)(__a)), __builtin_andoc_insn(int16x4_t, "fmov %s0, %w1", (int16_t)(__b)), (int16x8_t)(__c), (__d))[0])
-#vqdmlsls_lane_s32(__a, __b, __c, __d) (__builtin_andoc_insn(int64x1_t, "sqdmlsl %d0, %s2, %3.s[%4]", __builtin_andoc_insn(int64x1_t, "fmov %d0, %x1", (int64_t)(__a)), __builtin_andoc_insn(int32x2_t, "fmov %s0, %w1", (int32_t)(__b)), (int32x2_t)(__c), (__d))[0])
-#vqdmlsls_laneq_s32(__a, __b, __c, __d) (__builtin_andoc_insn(int64x1_t, "sqdmlsl %d0, %s2, %3.s[%4]", __builtin_andoc_insn(int64x1_t, "fmov %d0, %x1", (int64_t)(__a)), __builtin_andoc_insn(int32x2_t, "fmov %s0, %w1", (int32_t)(__b)), (int32x4_t)(__c), (__d))[0])
+#vqdmlslh_lane_s16(__a, __b, __c, __d) (__builtin_andoc_insn(int32x2_t, "sqdmlsl %s0, %h2, %3.h[%4]", __builtin_andoc_insn(int32x2_t, "fmov %s0, %w1", __v_int32_t(__a)), __builtin_andoc_insn(int16x4_t, "fmov %s0, %w1", __v_int16_t(__b)), (int16x4_t)(__c), (__d))[0])
+#vqdmlslh_laneq_s16(__a, __b, __c, __d) (__builtin_andoc_insn(int32x2_t, "sqdmlsl %s0, %h2, %3.h[%4]", __builtin_andoc_insn(int32x2_t, "fmov %s0, %w1", __v_int32_t(__a)), __builtin_andoc_insn(int16x4_t, "fmov %s0, %w1", __v_int16_t(__b)), (int16x8_t)(__c), (__d))[0])
+#vqdmlsls_lane_s32(__a, __b, __c, __d) (__builtin_andoc_insn(int64x1_t, "sqdmlsl %d0, %s2, %3.s[%4]", __builtin_andoc_insn(int64x1_t, "fmov %d0, %x1", __v_int64_t(__a)), __builtin_andoc_insn(int32x2_t, "fmov %s0, %w1", __v_int32_t(__b)), (int32x2_t)(__c), (__d))[0])
+#vqdmlsls_laneq_s32(__a, __b, __c, __d) (__builtin_andoc_insn(int64x1_t, "sqdmlsl %d0, %s2, %3.s[%4]", __builtin_andoc_insn(int64x1_t, "fmov %d0, %x1", __v_int64_t(__a)), __builtin_andoc_insn(int32x2_t, "fmov %s0, %w1", __v_int32_t(__b)), (int32x4_t)(__c), (__d))[0])
 vqdmlsl_high_n_s16 __A64 int32x4_t vqdmlsl_high_n_s16(int32x4_t __a, int16x8_t __b, int16_t __c) { return __builtin_andoc_insn(int32x4_t, "sqdmlsl2 %0.4s, %2.8h, %3.h[0]", __a, __b, __builtin_andoc_insn(int16x4_t, "fmov %s0, %w1", __c)); }
 #vqdmlsl_high_lane_s16(__a, __b, __c, __d) (__builtin_andoc_insn(int32x4_t, "sqdmlsl2 %0.4s, %2.8h, %3.h[%4]", (int32x4_t)(__a), (int16x8_t)(__b), (int16x4_t)(__c), (__d)))
 #vqdmlsl_high_laneq_s16(__a, __b, __c, __d) (__builtin_andoc_insn(int32x4_t, "sqdmlsl2 %0.4s, %2.8h, %3.h[%4]", (int32x4_t)(__a), (int16x8_t)(__b), (int16x8_t)(__c), (__d)))
@@ -1473,10 +1484,10 @@ vqrdmlahs_s32 __A64 int32_t vqrdmlahs_s32(int32_t __a, int32_t __b, int32_t __c)
 #vqrdmlahq_laneq_s16(__a, __b, __c, __d) (__builtin_andoc_insn(int16x8_t, "sqrdmlah %0.8h, %2.8h, %3.h[%4]", (int16x8_t)(__a), (int16x8_t)(__b), (int16x8_t)(__c), (__d)))
 #vqrdmlahq_lane_s32(__a, __b, __c, __d) (__builtin_andoc_insn(int32x4_t, "sqrdmlah %0.4s, %2.4s, %3.s[%4]", (int32x4_t)(__a), (int32x4_t)(__b), (int32x2_t)(__c), (__d)))
 #vqrdmlahq_laneq_s32(__a, __b, __c, __d) (__builtin_andoc_insn(int32x4_t, "sqrdmlah %0.4s, %2.4s, %3.s[%4]", (int32x4_t)(__a), (int32x4_t)(__b), (int32x4_t)(__c), (__d)))
-#vqrdmlahh_lane_s16(__a, __b, __c, __d) (__builtin_andoc_insn(int16x4_t, "sqrdmlah %h0, %h2, %3.h[%4]", __builtin_andoc_insn(int16x4_t, "fmov %s0, %w1", (int16_t)(__a)), __builtin_andoc_insn(int16x4_t, "fmov %s0, %w1", (int16_t)(__b)), (int16x4_t)(__c), (__d))[0])
-#vqrdmlahh_laneq_s16(__a, __b, __c, __d) (__builtin_andoc_insn(int16x4_t, "sqrdmlah %h0, %h2, %3.h[%4]", __builtin_andoc_insn(int16x4_t, "fmov %s0, %w1", (int16_t)(__a)), __builtin_andoc_insn(int16x4_t, "fmov %s0, %w1", (int16_t)(__b)), (int16x8_t)(__c), (__d))[0])
-#vqrdmlahs_lane_s32(__a, __b, __c, __d) (__builtin_andoc_insn(int32x2_t, "sqrdmlah %s0, %s2, %3.s[%4]", __builtin_andoc_insn(int32x2_t, "fmov %s0, %w1", (int32_t)(__a)), __builtin_andoc_insn(int32x2_t, "fmov %s0, %w1", (int32_t)(__b)), (int32x2_t)(__c), (__d))[0])
-#vqrdmlahs_laneq_s32(__a, __b, __c, __d) (__builtin_andoc_insn(int32x2_t, "sqrdmlah %s0, %s2, %3.s[%4]", __builtin_andoc_insn(int32x2_t, "fmov %s0, %w1", (int32_t)(__a)), __builtin_andoc_insn(int32x2_t, "fmov %s0, %w1", (int32_t)(__b)), (int32x4_t)(__c), (__d))[0])
+#vqrdmlahh_lane_s16(__a, __b, __c, __d) (__builtin_andoc_insn(int16x4_t, "sqrdmlah %h0, %h2, %3.h[%4]", __builtin_andoc_insn(int16x4_t, "fmov %s0, %w1", __v_int16_t(__a)), __builtin_andoc_insn(int16x4_t, "fmov %s0, %w1", __v_int16_t(__b)), (int16x4_t)(__c), (__d))[0])
+#vqrdmlahh_laneq_s16(__a, __b, __c, __d) (__builtin_andoc_insn(int16x4_t, "sqrdmlah %h0, %h2, %3.h[%4]", __builtin_andoc_insn(int16x4_t, "fmov %s0, %w1", __v_int16_t(__a)), __builtin_andoc_insn(int16x4_t, "fmov %s0, %w1", __v_int16_t(__b)), (int16x8_t)(__c), (__d))[0])
+#vqrdmlahs_lane_s32(__a, __b, __c, __d) (__builtin_andoc_insn(int32x2_t, "sqrdmlah %s0, %s2, %3.s[%4]", __builtin_andoc_insn(int32x2_t, "fmov %s0, %w1", __v_int32_t(__a)), __builtin_andoc_insn(int32x2_t, "fmov %s0, %w1", __v_int32_t(__b)), (int32x2_t)(__c), (__d))[0])
+#vqrdmlahs_laneq_s32(__a, __b, __c, __d) (__builtin_andoc_insn(int32x2_t, "sqrdmlah %s0, %s2, %3.s[%4]", __builtin_andoc_insn(int32x2_t, "fmov %s0, %w1", __v_int32_t(__a)), __builtin_andoc_insn(int32x2_t, "fmov %s0, %w1", __v_int32_t(__b)), (int32x4_t)(__c), (__d))[0])
 vqrdmlsh_s16 __A64 int16x4_t vqrdmlsh_s16(int16x4_t __a, int16x4_t __b, int16x4_t __c) { return __builtin_andoc_insn(int16x4_t, "sqrdmlsh %0.4h, %2.4h, %3.4h", __a, __b, __c); }
 vqrdmlsh_s32 __A64 int32x2_t vqrdmlsh_s32(int32x2_t __a, int32x2_t __b, int32x2_t __c) { return __builtin_andoc_insn(int32x2_t, "sqrdmlsh %0.2s, %2.2s, %3.2s", __a, __b, __c); }
 vqrdmlshq_s16 __A64 int16x8_t vqrdmlshq_s16(int16x8_t __a, int16x8_t __b, int16x8_t __c) { return __builtin_andoc_insn(int16x8_t, "sqrdmlsh %0.8h, %2.8h, %3.8h", __a, __b, __c); }
@@ -1491,10 +1502,10 @@ vqrdmlshs_s32 __A64 int32_t vqrdmlshs_s32(int32_t __a, int32_t __b, int32_t __c)
 #vqrdmlshq_laneq_s16(__a, __b, __c, __d) (__builtin_andoc_insn(int16x8_t, "sqrdmlsh %0.8h, %2.8h, %3.h[%4]", (int16x8_t)(__a), (int16x8_t)(__b), (int16x8_t)(__c), (__d)))
 #vqrdmlshq_lane_s32(__a, __b, __c, __d) (__builtin_andoc_insn(int32x4_t, "sqrdmlsh %0.4s, %2.4s, %3.s[%4]", (int32x4_t)(__a), (int32x4_t)(__b), (int32x2_t)(__c), (__d)))
 #vqrdmlshq_laneq_s32(__a, __b, __c, __d) (__builtin_andoc_insn(int32x4_t, "sqrdmlsh %0.4s, %2.4s, %3.s[%4]", (int32x4_t)(__a), (int32x4_t)(__b), (int32x4_t)(__c), (__d)))
-#vqrdmlshh_lane_s16(__a, __b, __c, __d) (__builtin_andoc_insn(int16x4_t, "sqrdmlsh %h0, %h2, %3.h[%4]", __builtin_andoc_insn(int16x4_t, "fmov %s0, %w1", (int16_t)(__a)), __builtin_andoc_insn(int16x4_t, "fmov %s0, %w1", (int16_t)(__b)), (int16x4_t)(__c), (__d))[0])
-#vqrdmlshh_laneq_s16(__a, __b, __c, __d) (__builtin_andoc_insn(int16x4_t, "sqrdmlsh %h0, %h2, %3.h[%4]", __builtin_andoc_insn(int16x4_t, "fmov %s0, %w1", (int16_t)(__a)), __builtin_andoc_insn(int16x4_t, "fmov %s0, %w1", (int16_t)(__b)), (int16x8_t)(__c), (__d))[0])
-#vqrdmlshs_lane_s32(__a, __b, __c, __d) (__builtin_andoc_insn(int32x2_t, "sqrdmlsh %s0, %s2, %3.s[%4]", __builtin_andoc_insn(int32x2_t, "fmov %s0, %w1", (int32_t)(__a)), __builtin_andoc_insn(int32x2_t, "fmov %s0, %w1", (int32_t)(__b)), (int32x2_t)(__c), (__d))[0])
-#vqrdmlshs_laneq_s32(__a, __b, __c, __d) (__builtin_andoc_insn(int32x2_t, "sqrdmlsh %s0, %s2, %3.s[%4]", __builtin_andoc_insn(int32x2_t, "fmov %s0, %w1", (int32_t)(__a)), __builtin_andoc_insn(int32x2_t, "fmov %s0, %w1", (int32_t)(__b)), (int32x4_t)(__c), (__d))[0])
+#vqrdmlshh_lane_s16(__a, __b, __c, __d) (__builtin_andoc_insn(int16x4_t, "sqrdmlsh %h0, %h2, %3.h[%4]", __builtin_andoc_insn(int16x4_t, "fmov %s0, %w1", __v_int16_t(__a)), __builtin_andoc_insn(int16x4_t, "fmov %s0, %w1", __v_int16_t(__b)), (int16x4_t)(__c), (__d))[0])
+#vqrdmlshh_laneq_s16(__a, __b, __c, __d) (__builtin_andoc_insn(int16x4_t, "sqrdmlsh %h0, %h2, %3.h[%4]", __builtin_andoc_insn(int16x4_t, "fmov %s0, %w1", __v_int16_t(__a)), __builtin_andoc_insn(int16x4_t, "fmov %s0, %w1", __v_int16_t(__b)), (int16x8_t)(__c), (__d))[0])
+#vqrdmlshs_lane_s32(__a, __b, __c, __d) (__builtin_andoc_insn(int32x2_t, "sqrdmlsh %s0, %s2, %3.s[%4]", __builtin_andoc_insn(int32x2_t, "fmov %s0, %w1", __v_int32_t(__a)), __builtin_andoc_insn(int32x2_t, "fmov %s0, %w1", __v_int32_t(__b)), (int32x2_t)(__c), (__d))[0])
+#vqrdmlshs_laneq_s32(__a, __b, __c, __d) (__builtin_andoc_insn(int32x2_t, "sqrdmlsh %s0, %s2, %3.s[%4]", __builtin_andoc_insn(int32x2_t, "fmov %s0, %w1", __v_int32_t(__a)), __builtin_andoc_insn(int32x2_t, "fmov %s0, %w1", __v_int32_t(__b)), (int32x4_t)(__c), (__d))[0])
 vceq_s8 __A64 uint8x8_t vceq_s8(int8x8_t __a, int8x8_t __b) { return (uint8x8_t)(__a == __b); }
 vcge_s8 __A64 uint8x8_t vcge_s8(int8x8_t __a, int8x8_t __b) { return (uint8x8_t)(__a >= __b); }
 vcgt_s8 __A64 uint8x8_t vcgt_s8(int8x8_t __a, int8x8_t __b) { return (uint8x8_t)(__a > __b); }
@@ -1927,10 +1938,10 @@ vqrshld_u64 __A64 uint64_t vqrshld_u64(uint64_t __a, int64_t __b) { return __bui
 #vshrq_n_u16(__a, __b) (__builtin_andoc_insn(uint16x8_t, "ushr %0.8h, %1.8h, %2", (uint16x8_t)(__a), (__b)))
 #vshrq_n_u32(__a, __b) (__builtin_andoc_insn(uint32x4_t, "ushr %0.4s, %1.4s, %2", (uint32x4_t)(__a), (__b)))
 #vshrq_n_u64(__a, __b) (__builtin_andoc_insn(uint64x2_t, "ushr %0.2d, %1.2d, %2", (uint64x2_t)(__a), (__b)))
-#vshld_n_s64(__a, __b) ((int64_t)((uint64_t)(int64_t)(__a) << (__b)))
-#vshld_n_u64(__a, __b) (((uint64_t)(__a) << (__b)))
-#vshrd_n_s64(__a, __b) (((int64_t)(__a) >> ((__b) - (__b) / 64)))
-#vshrd_n_u64(__a, __b) ((((uint64_t)(__a) >> 1) >> ((__b) - 1)))
+#vshld_n_s64(__a, __b) ((int64_t)((uint64_t)__v_int64_t(__a) << (__b)))
+#vshld_n_u64(__a, __b) ((__v_uint64_t(__a) << (__b)))
+#vshrd_n_s64(__a, __b) ((__v_int64_t(__a) >> ((__b) - (__b) / 64)))
+#vshrd_n_u64(__a, __b) (((__v_uint64_t(__a) >> 1) >> ((__b) - 1)))
 #vrshr_n_s8(__a, __b) (__builtin_andoc_insn(int8x8_t, "srshr %0.8b, %1.8b, %2", (int8x8_t)(__a), (__b)))
 #vrshr_n_s16(__a, __b) (__builtin_andoc_insn(int16x4_t, "srshr %0.4h, %1.4h, %2", (int16x4_t)(__a), (__b)))
 #vrshr_n_s32(__a, __b) (__builtin_andoc_insn(int32x2_t, "srshr %0.2s, %1.2s, %2", (int32x2_t)(__a), (__b)))
@@ -1947,8 +1958,8 @@ vqrshld_u64 __A64 uint64_t vqrshld_u64(uint64_t __a, int64_t __b) { return __bui
 #vrshrq_n_u16(__a, __b) (__builtin_andoc_insn(uint16x8_t, "urshr %0.8h, %1.8h, %2", (uint16x8_t)(__a), (__b)))
 #vrshrq_n_u32(__a, __b) (__builtin_andoc_insn(uint32x4_t, "urshr %0.4s, %1.4s, %2", (uint32x4_t)(__a), (__b)))
 #vrshrq_n_u64(__a, __b) (__builtin_andoc_insn(uint64x2_t, "urshr %0.2d, %1.2d, %2", (uint64x2_t)(__a), (__b)))
-#vrshrd_n_s64(__a, __b) (__builtin_andoc_insn(int64x1_t, "srshr %d0, %d1, %2", __builtin_andoc_insn(int64x1_t, "fmov %d0, %x1", (int64_t)(__a)), (__b))[0])
-#vrshrd_n_u64(__a, __b) (__builtin_andoc_insn(uint64x1_t, "urshr %d0, %d1, %2", __builtin_andoc_insn(uint64x1_t, "fmov %d0, %x1", (uint64_t)(__a)), (__b))[0])
+#vrshrd_n_s64(__a, __b) (__builtin_andoc_insn(int64x1_t, "srshr %d0, %d1, %2", __builtin_andoc_insn(int64x1_t, "fmov %d0, %x1", __v_int64_t(__a)), (__b))[0])
+#vrshrd_n_u64(__a, __b) (__builtin_andoc_insn(uint64x1_t, "urshr %d0, %d1, %2", __builtin_andoc_insn(uint64x1_t, "fmov %d0, %x1", __v_uint64_t(__a)), (__b))[0])
 #vsra_n_s8(__a, __b, __c) (__builtin_andoc_insn(int8x8_t, "ssra %0.8b, %2.8b, %3", (int8x8_t)(__a), (int8x8_t)(__b), (__c)))
 #vsra_n_s16(__a, __b, __c) (__builtin_andoc_insn(int16x4_t, "ssra %0.4h, %2.4h, %3", (int16x4_t)(__a), (int16x4_t)(__b), (__c)))
 #vsra_n_s32(__a, __b, __c) (__builtin_andoc_insn(int32x2_t, "ssra %0.2s, %2.2s, %3", (int32x2_t)(__a), (int32x2_t)(__b), (__c)))
@@ -1965,8 +1976,8 @@ vqrshld_u64 __A64 uint64_t vqrshld_u64(uint64_t __a, int64_t __b) { return __bui
 #vsraq_n_u16(__a, __b, __c) (__builtin_andoc_insn(uint16x8_t, "usra %0.8h, %2.8h, %3", (uint16x8_t)(__a), (uint16x8_t)(__b), (__c)))
 #vsraq_n_u32(__a, __b, __c) (__builtin_andoc_insn(uint32x4_t, "usra %0.4s, %2.4s, %3", (uint32x4_t)(__a), (uint32x4_t)(__b), (__c)))
 #vsraq_n_u64(__a, __b, __c) (__builtin_andoc_insn(uint64x2_t, "usra %0.2d, %2.2d, %3", (uint64x2_t)(__a), (uint64x2_t)(__b), (__c)))
-#vsrad_n_s64(__a, __b, __c) (__builtin_andoc_insn(int64x1_t, "ssra %d0, %d2, %3", __builtin_andoc_insn(int64x1_t, "fmov %d0, %x1", (int64_t)(__a)), __builtin_andoc_insn(int64x1_t, "fmov %d0, %x1", (int64_t)(__b)), (__c))[0])
-#vsrad_n_u64(__a, __b, __c) (__builtin_andoc_insn(uint64x1_t, "usra %d0, %d2, %3", __builtin_andoc_insn(uint64x1_t, "fmov %d0, %x1", (uint64_t)(__a)), __builtin_andoc_insn(uint64x1_t, "fmov %d0, %x1", (uint64_t)(__b)), (__c))[0])
+#vsrad_n_s64(__a, __b, __c) (__builtin_andoc_insn(int64x1_t, "ssra %d0, %d2, %3", __builtin_andoc_insn(int64x1_t, "fmov %d0, %x1", __v_int64_t(__a)), __builtin_andoc_insn(int64x1_t, "fmov %d0, %x1", __v_int64_t(__b)), (__c))[0])
+#vsrad_n_u64(__a, __b, __c) (__builtin_andoc_insn(uint64x1_t, "usra %d0, %d2, %3", __builtin_andoc_insn(uint64x1_t, "fmov %d0, %x1", __v_uint64_t(__a)), __builtin_andoc_insn(uint64x1_t, "fmov %d0, %x1", __v_uint64_t(__b)), (__c))[0])
 #vrsra_n_s8(__a, __b, __c) (__builtin_andoc_insn(int8x8_t, "srsra %0.8b, %2.8b, %3", (int8x8_t)(__a), (int8x8_t)(__b), (__c)))
 #vrsra_n_s16(__a, __b, __c) (__builtin_andoc_insn(int16x4_t, "srsra %0.4h, %2.4h, %3", (int16x4_t)(__a), (int16x4_t)(__b), (__c)))
 #vrsra_n_s32(__a, __b, __c) (__builtin_andoc_insn(int32x2_t, "srsra %0.2s, %2.2s, %3", (int32x2_t)(__a), (int32x2_t)(__b), (__c)))
@@ -1983,8 +1994,8 @@ vqrshld_u64 __A64 uint64_t vqrshld_u64(uint64_t __a, int64_t __b) { return __bui
 #vrsraq_n_u16(__a, __b, __c) (__builtin_andoc_insn(uint16x8_t, "ursra %0.8h, %2.8h, %3", (uint16x8_t)(__a), (uint16x8_t)(__b), (__c)))
 #vrsraq_n_u32(__a, __b, __c) (__builtin_andoc_insn(uint32x4_t, "ursra %0.4s, %2.4s, %3", (uint32x4_t)(__a), (uint32x4_t)(__b), (__c)))
 #vrsraq_n_u64(__a, __b, __c) (__builtin_andoc_insn(uint64x2_t, "ursra %0.2d, %2.2d, %3", (uint64x2_t)(__a), (uint64x2_t)(__b), (__c)))
-#vrsrad_n_s64(__a, __b, __c) (__builtin_andoc_insn(int64x1_t, "srsra %d0, %d2, %3", __builtin_andoc_insn(int64x1_t, "fmov %d0, %x1", (int64_t)(__a)), __builtin_andoc_insn(int64x1_t, "fmov %d0, %x1", (int64_t)(__b)), (__c))[0])
-#vrsrad_n_u64(__a, __b, __c) (__builtin_andoc_insn(uint64x1_t, "ursra %d0, %d2, %3", __builtin_andoc_insn(uint64x1_t, "fmov %d0, %x1", (uint64_t)(__a)), __builtin_andoc_insn(uint64x1_t, "fmov %d0, %x1", (uint64_t)(__b)), (__c))[0])
+#vrsrad_n_s64(__a, __b, __c) (__builtin_andoc_insn(int64x1_t, "srsra %d0, %d2, %3", __builtin_andoc_insn(int64x1_t, "fmov %d0, %x1", __v_int64_t(__a)), __builtin_andoc_insn(int64x1_t, "fmov %d0, %x1", __v_int64_t(__b)), (__c))[0])
+#vrsrad_n_u64(__a, __b, __c) (__builtin_andoc_insn(uint64x1_t, "ursra %d0, %d2, %3", __builtin_andoc_insn(uint64x1_t, "fmov %d0, %x1", __v_uint64_t(__a)), __builtin_andoc_insn(uint64x1_t, "fmov %d0, %x1", __v_uint64_t(__b)), (__c))[0])
 #vqshl_n_s8(__a, __b) (__builtin_andoc_insn(int8x8_t, "sqshl %0.8b, %1.8b, %2", (int8x8_t)(__a), (__b)))
 #vqshl_n_s16(__a, __b) (__builtin_andoc_insn(int16x4_t, "sqshl %0.4h, %1.4h, %2", (int16x4_t)(__a), (__b)))
 #vqshl_n_s32(__a, __b) (__builtin_andoc_insn(int32x2_t, "sqshl %0.2s, %1.2s, %2", (int32x2_t)(__a), (__b)))
@@ -2001,14 +2012,14 @@ vqrshld_u64 __A64 uint64_t vqrshld_u64(uint64_t __a, int64_t __b) { return __bui
 #vqshlq_n_u16(__a, __b) (__builtin_andoc_insn(uint16x8_t, "uqshl %0.8h, %1.8h, %2", (uint16x8_t)(__a), (__b)))
 #vqshlq_n_u32(__a, __b) (__builtin_andoc_insn(uint32x4_t, "uqshl %0.4s, %1.4s, %2", (uint32x4_t)(__a), (__b)))
 #vqshlq_n_u64(__a, __b) (__builtin_andoc_insn(uint64x2_t, "uqshl %0.2d, %1.2d, %2", (uint64x2_t)(__a), (__b)))
-#vqshlb_n_s8(__a, __b) (__builtin_andoc_insn(int8x8_t, "sqshl %b0, %b1, %2", __builtin_andoc_insn(int8x8_t, "fmov %s0, %w1", (int8_t)(__a)), (__b))[0])
-#vqshlh_n_s16(__a, __b) (__builtin_andoc_insn(int16x4_t, "sqshl %h0, %h1, %2", __builtin_andoc_insn(int16x4_t, "fmov %s0, %w1", (int16_t)(__a)), (__b))[0])
-#vqshls_n_s32(__a, __b) (__builtin_andoc_insn(int32x2_t, "sqshl %s0, %s1, %2", __builtin_andoc_insn(int32x2_t, "fmov %s0, %w1", (int32_t)(__a)), (__b))[0])
-#vqshld_n_s64(__a, __b) (__builtin_andoc_insn(int64x1_t, "sqshl %d0, %d1, %2", __builtin_andoc_insn(int64x1_t, "fmov %d0, %x1", (int64_t)(__a)), (__b))[0])
-#vqshlb_n_u8(__a, __b) (__builtin_andoc_insn(uint8x8_t, "uqshl %b0, %b1, %2", __builtin_andoc_insn(uint8x8_t, "fmov %s0, %w1", (uint8_t)(__a)), (__b))[0])
-#vqshlh_n_u16(__a, __b) (__builtin_andoc_insn(uint16x4_t, "uqshl %h0, %h1, %2", __builtin_andoc_insn(uint16x4_t, "fmov %s0, %w1", (uint16_t)(__a)), (__b))[0])
-#vqshls_n_u32(__a, __b) (__builtin_andoc_insn(uint32x2_t, "uqshl %s0, %s1, %2", __builtin_andoc_insn(uint32x2_t, "fmov %s0, %w1", (uint32_t)(__a)), (__b))[0])
-#vqshld_n_u64(__a, __b) (__builtin_andoc_insn(uint64x1_t, "uqshl %d0, %d1, %2", __builtin_andoc_insn(uint64x1_t, "fmov %d0, %x1", (uint64_t)(__a)), (__b))[0])
+#vqshlb_n_s8(__a, __b) (__builtin_andoc_insn(int8x8_t, "sqshl %b0, %b1, %2", __builtin_andoc_insn(int8x8_t, "fmov %s0, %w1", __v_int8_t(__a)), (__b))[0])
+#vqshlh_n_s16(__a, __b) (__builtin_andoc_insn(int16x4_t, "sqshl %h0, %h1, %2", __builtin_andoc_insn(int16x4_t, "fmov %s0, %w1", __v_int16_t(__a)), (__b))[0])
+#vqshls_n_s32(__a, __b) (__builtin_andoc_insn(int32x2_t, "sqshl %s0, %s1, %2", __builtin_andoc_insn(int32x2_t, "fmov %s0, %w1", __v_int32_t(__a)), (__b))[0])
+#vqshld_n_s64(__a, __b) (__builtin_andoc_insn(int64x1_t, "sqshl %d0, %d1, %2", __builtin_andoc_insn(int64x1_t, "fmov %d0, %x1", __v_int64_t(__a)), (__b))[0])
+#vqshlb_n_u8(__a, __b) (__builtin_andoc_insn(uint8x8_t, "uqshl %b0, %b1, %2", __builtin_andoc_insn(uint8x8_t, "fmov %s0, %w1", __v_uint8_t(__a)), (__b))[0])
+#vqshlh_n_u16(__a, __b) (__builtin_andoc_insn(uint16x4_t, "uqshl %h0, %h1, %2", __builtin_andoc_insn(uint16x4_t, "fmov %s0, %w1", __v_uint16_t(__a)), (__b))[0])
+#vqshls_n_u32(__a, __b) (__builtin_andoc_insn(uint32x2_t, "uqshl %s0, %s1, %2", __builtin_andoc_insn(uint32x2_t, "fmov %s0, %w1", __v_uint32_t(__a)), (__b))[0])
+#vqshld_n_u64(__a, __b) (__builtin_andoc_insn(uint64x1_t, "uqshl %d0, %d1, %2", __builtin_andoc_insn(uint64x1_t, "fmov %d0, %x1", __v_uint64_t(__a)), (__b))[0])
 #vqshlu_n_s8(__a, __b) (__builtin_andoc_insn(uint8x8_t, "sqshlu %0.8b, %1.8b, %2", (int8x8_t)(__a), (__b)))
 #vqshlu_n_s16(__a, __b) (__builtin_andoc_insn(uint16x4_t, "sqshlu %0.4h, %1.4h, %2", (int16x4_t)(__a), (__b)))
 #vqshlu_n_s32(__a, __b) (__builtin_andoc_insn(uint32x2_t, "sqshlu %0.2s, %1.2s, %2", (int32x2_t)(__a), (__b)))
@@ -2017,10 +2028,10 @@ vqrshld_u64 __A64 uint64_t vqrshld_u64(uint64_t __a, int64_t __b) { return __bui
 #vqshluq_n_s16(__a, __b) (__builtin_andoc_insn(uint16x8_t, "sqshlu %0.8h, %1.8h, %2", (int16x8_t)(__a), (__b)))
 #vqshluq_n_s32(__a, __b) (__builtin_andoc_insn(uint32x4_t, "sqshlu %0.4s, %1.4s, %2", (int32x4_t)(__a), (__b)))
 #vqshluq_n_s64(__a, __b) (__builtin_andoc_insn(uint64x2_t, "sqshlu %0.2d, %1.2d, %2", (int64x2_t)(__a), (__b)))
-#vqshlub_n_s8(__a, __b) (__builtin_andoc_insn(uint8x8_t, "sqshlu %b0, %b1, %2", __builtin_andoc_insn(int8x8_t, "fmov %s0, %w1", (int8_t)(__a)), (__b))[0])
-#vqshluh_n_s16(__a, __b) (__builtin_andoc_insn(uint16x4_t, "sqshlu %h0, %h1, %2", __builtin_andoc_insn(int16x4_t, "fmov %s0, %w1", (int16_t)(__a)), (__b))[0])
-#vqshlus_n_s32(__a, __b) (__builtin_andoc_insn(uint32x2_t, "sqshlu %s0, %s1, %2", __builtin_andoc_insn(int32x2_t, "fmov %s0, %w1", (int32_t)(__a)), (__b))[0])
-#vqshlud_n_s64(__a, __b) (__builtin_andoc_insn(uint64x1_t, "sqshlu %d0, %d1, %2", __builtin_andoc_insn(int64x1_t, "fmov %d0, %x1", (int64_t)(__a)), (__b))[0])
+#vqshlub_n_s8(__a, __b) (__builtin_andoc_insn(uint8x8_t, "sqshlu %b0, %b1, %2", __builtin_andoc_insn(int8x8_t, "fmov %s0, %w1", __v_int8_t(__a)), (__b))[0])
+#vqshluh_n_s16(__a, __b) (__builtin_andoc_insn(uint16x4_t, "sqshlu %h0, %h1, %2", __builtin_andoc_insn(int16x4_t, "fmov %s0, %w1", __v_int16_t(__a)), (__b))[0])
+#vqshlus_n_s32(__a, __b) (__builtin_andoc_insn(uint32x2_t, "sqshlu %s0, %s1, %2", __builtin_andoc_insn(int32x2_t, "fmov %s0, %w1", __v_int32_t(__a)), (__b))[0])
+#vqshlud_n_s64(__a, __b) (__builtin_andoc_insn(uint64x1_t, "sqshlu %d0, %d1, %2", __builtin_andoc_insn(int64x1_t, "fmov %d0, %x1", __v_int64_t(__a)), (__b))[0])
 #vsri_n_s8(__a, __b, __c) (__builtin_andoc_insn(int8x8_t, "sri %0.8b, %2.8b, %3", (int8x8_t)(__a), (int8x8_t)(__b), (__c)))
 #vsri_n_s16(__a, __b, __c) (__builtin_andoc_insn(int16x4_t, "sri %0.4h, %2.4h, %3", (int16x4_t)(__a), (int16x4_t)(__b), (__c)))
 #vsri_n_s32(__a, __b, __c) (__builtin_andoc_insn(int32x2_t, "sri %0.2s, %2.2s, %3", (int32x2_t)(__a), (int32x2_t)(__b), (__c)))
@@ -2043,8 +2054,8 @@ vqrshld_u64 __A64 uint64_t vqrshld_u64(uint64_t __a, int64_t __b) { return __bui
 #vsriq_n_p8(__a, __b, __c) (__builtin_andoc_insn(poly8x16_t, "sri %0.16b, %2.16b, %3", (poly8x16_t)(__a), (poly8x16_t)(__b), (__c)))
 #vsriq_n_p16(__a, __b, __c) (__builtin_andoc_insn(poly16x8_t, "sri %0.8h, %2.8h, %3", (poly16x8_t)(__a), (poly16x8_t)(__b), (__c)))
 #vsriq_n_p64(__a, __b, __c) (__builtin_andoc_insn(poly64x2_t, "sri %0.2d, %2.2d, %3", (poly64x2_t)(__a), (poly64x2_t)(__b), (__c)))
-#vsrid_n_s64(__a, __b, __c) (__builtin_andoc_insn(int64x1_t, "sri %d0, %d2, %3", __builtin_andoc_insn(int64x1_t, "fmov %d0, %x1", (int64_t)(__a)), __builtin_andoc_insn(int64x1_t, "fmov %d0, %x1", (int64_t)(__b)), (__c))[0])
-#vsrid_n_u64(__a, __b, __c) (__builtin_andoc_insn(uint64x1_t, "sri %d0, %d2, %3", __builtin_andoc_insn(uint64x1_t, "fmov %d0, %x1", (uint64_t)(__a)), __builtin_andoc_insn(uint64x1_t, "fmov %d0, %x1", (uint64_t)(__b)), (__c))[0])
+#vsrid_n_s64(__a, __b, __c) (__builtin_andoc_insn(int64x1_t, "sri %d0, %d2, %3", __builtin_andoc_insn(int64x1_t, "fmov %d0, %x1", __v_int64_t(__a)), __builtin_andoc_insn(int64x1_t, "fmov %d0, %x1", __v_int64_t(__b)), (__c))[0])
+#vsrid_n_u64(__a, __b, __c) (__builtin_andoc_insn(uint64x1_t, "sri %d0, %d2, %3", __builtin_andoc_insn(uint64x1_t, "fmov %d0, %x1", __v_uint64_t(__a)), __builtin_andoc_insn(uint64x1_t, "fmov %d0, %x1", __v_uint64_t(__b)), (__c))[0])
 #vsli_n_s8(__a, __b, __c) (__builtin_andoc_insn(int8x8_t, "sli %0.8b, %2.8b, %3", (int8x8_t)(__a), (int8x8_t)(__b), (__c)))
 #vsli_n_s16(__a, __b, __c) (__builtin_andoc_insn(int16x4_t, "sli %0.4h, %2.4h, %3", (int16x4_t)(__a), (int16x4_t)(__b), (__c)))
 #vsli_n_s32(__a, __b, __c) (__builtin_andoc_insn(int32x2_t, "sli %0.2s, %2.2s, %3", (int32x2_t)(__a), (int32x2_t)(__b), (__c)))
@@ -2067,86 +2078,86 @@ vqrshld_u64 __A64 uint64_t vqrshld_u64(uint64_t __a, int64_t __b) { return __bui
 #vsliq_n_p8(__a, __b, __c) (__builtin_andoc_insn(poly8x16_t, "sli %0.16b, %2.16b, %3", (poly8x16_t)(__a), (poly8x16_t)(__b), (__c)))
 #vsliq_n_p16(__a, __b, __c) (__builtin_andoc_insn(poly16x8_t, "sli %0.8h, %2.8h, %3", (poly16x8_t)(__a), (poly16x8_t)(__b), (__c)))
 #vsliq_n_p64(__a, __b, __c) (__builtin_andoc_insn(poly64x2_t, "sli %0.2d, %2.2d, %3", (poly64x2_t)(__a), (poly64x2_t)(__b), (__c)))
-#vslid_n_s64(__a, __b, __c) (__builtin_andoc_insn(int64x1_t, "sli %d0, %d2, %3", __builtin_andoc_insn(int64x1_t, "fmov %d0, %x1", (int64_t)(__a)), __builtin_andoc_insn(int64x1_t, "fmov %d0, %x1", (int64_t)(__b)), (__c))[0])
-#vslid_n_u64(__a, __b, __c) (__builtin_andoc_insn(uint64x1_t, "sli %d0, %d2, %3", __builtin_andoc_insn(uint64x1_t, "fmov %d0, %x1", (uint64_t)(__a)), __builtin_andoc_insn(uint64x1_t, "fmov %d0, %x1", (uint64_t)(__b)), (__c))[0])
+#vslid_n_s64(__a, __b, __c) (__builtin_andoc_insn(int64x1_t, "sli %d0, %d2, %3", __builtin_andoc_insn(int64x1_t, "fmov %d0, %x1", __v_int64_t(__a)), __builtin_andoc_insn(int64x1_t, "fmov %d0, %x1", __v_int64_t(__b)), (__c))[0])
+#vslid_n_u64(__a, __b, __c) (__builtin_andoc_insn(uint64x1_t, "sli %d0, %d2, %3", __builtin_andoc_insn(uint64x1_t, "fmov %d0, %x1", __v_uint64_t(__a)), __builtin_andoc_insn(uint64x1_t, "fmov %d0, %x1", __v_uint64_t(__b)), (__c))[0])
 #vshrn_n_s16(__a, __b) (__builtin_andoc_insn(int8x8_t, "shrn %0.8b, %1.8h, %2", (int16x8_t)(__a), (__b)))
 #vshrn_high_n_s16(__a, __b, __c) (__builtin_andoc_insn(int8x16_t, "shrn2 %0.16b, %2.8h, %3", (int8x8_t)(__a), (int16x8_t)(__b), (__c)))
 #vrshrn_n_s16(__a, __b) (__builtin_andoc_insn(int8x8_t, "rshrn %0.8b, %1.8h, %2", (int16x8_t)(__a), (__b)))
 #vrshrn_high_n_s16(__a, __b, __c) (__builtin_andoc_insn(int8x16_t, "rshrn2 %0.16b, %2.8h, %3", (int8x8_t)(__a), (int16x8_t)(__b), (__c)))
 #vqshrn_n_s16(__a, __b) (__builtin_andoc_insn(int8x8_t, "sqshrn %0.8b, %1.8h, %2", (int16x8_t)(__a), (__b)))
 #vqshrn_high_n_s16(__a, __b, __c) (__builtin_andoc_insn(int8x16_t, "sqshrn2 %0.16b, %2.8h, %3", (int8x8_t)(__a), (int16x8_t)(__b), (__c)))
-#vqshrnh_n_s16(__a, __b) (__builtin_andoc_insn(int8x8_t, "sqshrn %b0, %h1, %2", __builtin_andoc_insn(int16x4_t, "fmov %s0, %w1", (int16_t)(__a)), (__b))[0])
+#vqshrnh_n_s16(__a, __b) (__builtin_andoc_insn(int8x8_t, "sqshrn %b0, %h1, %2", __builtin_andoc_insn(int16x4_t, "fmov %s0, %w1", __v_int16_t(__a)), (__b))[0])
 #vqrshrn_n_s16(__a, __b) (__builtin_andoc_insn(int8x8_t, "sqrshrn %0.8b, %1.8h, %2", (int16x8_t)(__a), (__b)))
 #vqrshrn_high_n_s16(__a, __b, __c) (__builtin_andoc_insn(int8x16_t, "sqrshrn2 %0.16b, %2.8h, %3", (int8x8_t)(__a), (int16x8_t)(__b), (__c)))
-#vqrshrnh_n_s16(__a, __b) (__builtin_andoc_insn(int8x8_t, "sqrshrn %b0, %h1, %2", __builtin_andoc_insn(int16x4_t, "fmov %s0, %w1", (int16_t)(__a)), (__b))[0])
+#vqrshrnh_n_s16(__a, __b) (__builtin_andoc_insn(int8x8_t, "sqrshrn %b0, %h1, %2", __builtin_andoc_insn(int16x4_t, "fmov %s0, %w1", __v_int16_t(__a)), (__b))[0])
 #vqshrun_n_s16(__a, __b) (__builtin_andoc_insn(uint8x8_t, "sqshrun %0.8b, %1.8h, %2", (int16x8_t)(__a), (__b)))
 #vqshrun_high_n_s16(__a, __b, __c) (__builtin_andoc_insn(uint8x16_t, "sqshrun2 %0.16b, %2.8h, %3", (uint8x8_t)(__a), (int16x8_t)(__b), (__c)))
-#vqshrunh_n_s16(__a, __b) (__builtin_andoc_insn(uint8x8_t, "sqshrun %b0, %h1, %2", __builtin_andoc_insn(int16x4_t, "fmov %s0, %w1", (int16_t)(__a)), (__b))[0])
+#vqshrunh_n_s16(__a, __b) (__builtin_andoc_insn(uint8x8_t, "sqshrun %b0, %h1, %2", __builtin_andoc_insn(int16x4_t, "fmov %s0, %w1", __v_int16_t(__a)), (__b))[0])
 #vqrshrun_n_s16(__a, __b) (__builtin_andoc_insn(uint8x8_t, "sqrshrun %0.8b, %1.8h, %2", (int16x8_t)(__a), (__b)))
 #vqrshrun_high_n_s16(__a, __b, __c) (__builtin_andoc_insn(uint8x16_t, "sqrshrun2 %0.16b, %2.8h, %3", (uint8x8_t)(__a), (int16x8_t)(__b), (__c)))
-#vqrshrunh_n_s16(__a, __b) (__builtin_andoc_insn(uint8x8_t, "sqrshrun %b0, %h1, %2", __builtin_andoc_insn(int16x4_t, "fmov %s0, %w1", (int16_t)(__a)), (__b))[0])
+#vqrshrunh_n_s16(__a, __b) (__builtin_andoc_insn(uint8x8_t, "sqrshrun %b0, %h1, %2", __builtin_andoc_insn(int16x4_t, "fmov %s0, %w1", __v_int16_t(__a)), (__b))[0])
 #vshrn_n_s32(__a, __b) (__builtin_andoc_insn(int16x4_t, "shrn %0.4h, %1.4s, %2", (int32x4_t)(__a), (__b)))
 #vshrn_high_n_s32(__a, __b, __c) (__builtin_andoc_insn(int16x8_t, "shrn2 %0.8h, %2.4s, %3", (int16x4_t)(__a), (int32x4_t)(__b), (__c)))
 #vrshrn_n_s32(__a, __b) (__builtin_andoc_insn(int16x4_t, "rshrn %0.4h, %1.4s, %2", (int32x4_t)(__a), (__b)))
 #vrshrn_high_n_s32(__a, __b, __c) (__builtin_andoc_insn(int16x8_t, "rshrn2 %0.8h, %2.4s, %3", (int16x4_t)(__a), (int32x4_t)(__b), (__c)))
 #vqshrn_n_s32(__a, __b) (__builtin_andoc_insn(int16x4_t, "sqshrn %0.4h, %1.4s, %2", (int32x4_t)(__a), (__b)))
 #vqshrn_high_n_s32(__a, __b, __c) (__builtin_andoc_insn(int16x8_t, "sqshrn2 %0.8h, %2.4s, %3", (int16x4_t)(__a), (int32x4_t)(__b), (__c)))
-#vqshrns_n_s32(__a, __b) (__builtin_andoc_insn(int16x4_t, "sqshrn %h0, %s1, %2", __builtin_andoc_insn(int32x2_t, "fmov %s0, %w1", (int32_t)(__a)), (__b))[0])
+#vqshrns_n_s32(__a, __b) (__builtin_andoc_insn(int16x4_t, "sqshrn %h0, %s1, %2", __builtin_andoc_insn(int32x2_t, "fmov %s0, %w1", __v_int32_t(__a)), (__b))[0])
 #vqrshrn_n_s32(__a, __b) (__builtin_andoc_insn(int16x4_t, "sqrshrn %0.4h, %1.4s, %2", (int32x4_t)(__a), (__b)))
 #vqrshrn_high_n_s32(__a, __b, __c) (__builtin_andoc_insn(int16x8_t, "sqrshrn2 %0.8h, %2.4s, %3", (int16x4_t)(__a), (int32x4_t)(__b), (__c)))
-#vqrshrns_n_s32(__a, __b) (__builtin_andoc_insn(int16x4_t, "sqrshrn %h0, %s1, %2", __builtin_andoc_insn(int32x2_t, "fmov %s0, %w1", (int32_t)(__a)), (__b))[0])
+#vqrshrns_n_s32(__a, __b) (__builtin_andoc_insn(int16x4_t, "sqrshrn %h0, %s1, %2", __builtin_andoc_insn(int32x2_t, "fmov %s0, %w1", __v_int32_t(__a)), (__b))[0])
 #vqshrun_n_s32(__a, __b) (__builtin_andoc_insn(uint16x4_t, "sqshrun %0.4h, %1.4s, %2", (int32x4_t)(__a), (__b)))
 #vqshrun_high_n_s32(__a, __b, __c) (__builtin_andoc_insn(uint16x8_t, "sqshrun2 %0.8h, %2.4s, %3", (uint16x4_t)(__a), (int32x4_t)(__b), (__c)))
-#vqshruns_n_s32(__a, __b) (__builtin_andoc_insn(uint16x4_t, "sqshrun %h0, %s1, %2", __builtin_andoc_insn(int32x2_t, "fmov %s0, %w1", (int32_t)(__a)), (__b))[0])
+#vqshruns_n_s32(__a, __b) (__builtin_andoc_insn(uint16x4_t, "sqshrun %h0, %s1, %2", __builtin_andoc_insn(int32x2_t, "fmov %s0, %w1", __v_int32_t(__a)), (__b))[0])
 #vqrshrun_n_s32(__a, __b) (__builtin_andoc_insn(uint16x4_t, "sqrshrun %0.4h, %1.4s, %2", (int32x4_t)(__a), (__b)))
 #vqrshrun_high_n_s32(__a, __b, __c) (__builtin_andoc_insn(uint16x8_t, "sqrshrun2 %0.8h, %2.4s, %3", (uint16x4_t)(__a), (int32x4_t)(__b), (__c)))
-#vqrshruns_n_s32(__a, __b) (__builtin_andoc_insn(uint16x4_t, "sqrshrun %h0, %s1, %2", __builtin_andoc_insn(int32x2_t, "fmov %s0, %w1", (int32_t)(__a)), (__b))[0])
+#vqrshruns_n_s32(__a, __b) (__builtin_andoc_insn(uint16x4_t, "sqrshrun %h0, %s1, %2", __builtin_andoc_insn(int32x2_t, "fmov %s0, %w1", __v_int32_t(__a)), (__b))[0])
 #vshrn_n_s64(__a, __b) (__builtin_andoc_insn(int32x2_t, "shrn %0.2s, %1.2d, %2", (int64x2_t)(__a), (__b)))
 #vshrn_high_n_s64(__a, __b, __c) (__builtin_andoc_insn(int32x4_t, "shrn2 %0.4s, %2.2d, %3", (int32x2_t)(__a), (int64x2_t)(__b), (__c)))
 #vrshrn_n_s64(__a, __b) (__builtin_andoc_insn(int32x2_t, "rshrn %0.2s, %1.2d, %2", (int64x2_t)(__a), (__b)))
 #vrshrn_high_n_s64(__a, __b, __c) (__builtin_andoc_insn(int32x4_t, "rshrn2 %0.4s, %2.2d, %3", (int32x2_t)(__a), (int64x2_t)(__b), (__c)))
 #vqshrn_n_s64(__a, __b) (__builtin_andoc_insn(int32x2_t, "sqshrn %0.2s, %1.2d, %2", (int64x2_t)(__a), (__b)))
 #vqshrn_high_n_s64(__a, __b, __c) (__builtin_andoc_insn(int32x4_t, "sqshrn2 %0.4s, %2.2d, %3", (int32x2_t)(__a), (int64x2_t)(__b), (__c)))
-#vqshrnd_n_s64(__a, __b) (__builtin_andoc_insn(int32x2_t, "sqshrn %s0, %d1, %2", __builtin_andoc_insn(int64x1_t, "fmov %d0, %x1", (int64_t)(__a)), (__b))[0])
+#vqshrnd_n_s64(__a, __b) (__builtin_andoc_insn(int32x2_t, "sqshrn %s0, %d1, %2", __builtin_andoc_insn(int64x1_t, "fmov %d0, %x1", __v_int64_t(__a)), (__b))[0])
 #vqrshrn_n_s64(__a, __b) (__builtin_andoc_insn(int32x2_t, "sqrshrn %0.2s, %1.2d, %2", (int64x2_t)(__a), (__b)))
 #vqrshrn_high_n_s64(__a, __b, __c) (__builtin_andoc_insn(int32x4_t, "sqrshrn2 %0.4s, %2.2d, %3", (int32x2_t)(__a), (int64x2_t)(__b), (__c)))
-#vqrshrnd_n_s64(__a, __b) (__builtin_andoc_insn(int32x2_t, "sqrshrn %s0, %d1, %2", __builtin_andoc_insn(int64x1_t, "fmov %d0, %x1", (int64_t)(__a)), (__b))[0])
+#vqrshrnd_n_s64(__a, __b) (__builtin_andoc_insn(int32x2_t, "sqrshrn %s0, %d1, %2", __builtin_andoc_insn(int64x1_t, "fmov %d0, %x1", __v_int64_t(__a)), (__b))[0])
 #vqshrun_n_s64(__a, __b) (__builtin_andoc_insn(uint32x2_t, "sqshrun %0.2s, %1.2d, %2", (int64x2_t)(__a), (__b)))
 #vqshrun_high_n_s64(__a, __b, __c) (__builtin_andoc_insn(uint32x4_t, "sqshrun2 %0.4s, %2.2d, %3", (uint32x2_t)(__a), (int64x2_t)(__b), (__c)))
-#vqshrund_n_s64(__a, __b) (__builtin_andoc_insn(uint32x2_t, "sqshrun %s0, %d1, %2", __builtin_andoc_insn(int64x1_t, "fmov %d0, %x1", (int64_t)(__a)), (__b))[0])
+#vqshrund_n_s64(__a, __b) (__builtin_andoc_insn(uint32x2_t, "sqshrun %s0, %d1, %2", __builtin_andoc_insn(int64x1_t, "fmov %d0, %x1", __v_int64_t(__a)), (__b))[0])
 #vqrshrun_n_s64(__a, __b) (__builtin_andoc_insn(uint32x2_t, "sqrshrun %0.2s, %1.2d, %2", (int64x2_t)(__a), (__b)))
 #vqrshrun_high_n_s64(__a, __b, __c) (__builtin_andoc_insn(uint32x4_t, "sqrshrun2 %0.4s, %2.2d, %3", (uint32x2_t)(__a), (int64x2_t)(__b), (__c)))
-#vqrshrund_n_s64(__a, __b) (__builtin_andoc_insn(uint32x2_t, "sqrshrun %s0, %d1, %2", __builtin_andoc_insn(int64x1_t, "fmov %d0, %x1", (int64_t)(__a)), (__b))[0])
+#vqrshrund_n_s64(__a, __b) (__builtin_andoc_insn(uint32x2_t, "sqrshrun %s0, %d1, %2", __builtin_andoc_insn(int64x1_t, "fmov %d0, %x1", __v_int64_t(__a)), (__b))[0])
 #vshrn_n_u16(__a, __b) (__builtin_andoc_insn(uint8x8_t, "shrn %0.8b, %1.8h, %2", (uint16x8_t)(__a), (__b)))
 #vshrn_high_n_u16(__a, __b, __c) (__builtin_andoc_insn(uint8x16_t, "shrn2 %0.16b, %2.8h, %3", (uint8x8_t)(__a), (uint16x8_t)(__b), (__c)))
 #vrshrn_n_u16(__a, __b) (__builtin_andoc_insn(uint8x8_t, "rshrn %0.8b, %1.8h, %2", (uint16x8_t)(__a), (__b)))
 #vrshrn_high_n_u16(__a, __b, __c) (__builtin_andoc_insn(uint8x16_t, "rshrn2 %0.16b, %2.8h, %3", (uint8x8_t)(__a), (uint16x8_t)(__b), (__c)))
 #vqshrn_n_u16(__a, __b) (__builtin_andoc_insn(uint8x8_t, "uqshrn %0.8b, %1.8h, %2", (uint16x8_t)(__a), (__b)))
 #vqshrn_high_n_u16(__a, __b, __c) (__builtin_andoc_insn(uint8x16_t, "uqshrn2 %0.16b, %2.8h, %3", (uint8x8_t)(__a), (uint16x8_t)(__b), (__c)))
-#vqshrnh_n_u16(__a, __b) (__builtin_andoc_insn(uint8x8_t, "uqshrn %b0, %h1, %2", __builtin_andoc_insn(uint16x4_t, "fmov %s0, %w1", (uint16_t)(__a)), (__b))[0])
+#vqshrnh_n_u16(__a, __b) (__builtin_andoc_insn(uint8x8_t, "uqshrn %b0, %h1, %2", __builtin_andoc_insn(uint16x4_t, "fmov %s0, %w1", __v_uint16_t(__a)), (__b))[0])
 #vqrshrn_n_u16(__a, __b) (__builtin_andoc_insn(uint8x8_t, "uqrshrn %0.8b, %1.8h, %2", (uint16x8_t)(__a), (__b)))
 #vqrshrn_high_n_u16(__a, __b, __c) (__builtin_andoc_insn(uint8x16_t, "uqrshrn2 %0.16b, %2.8h, %3", (uint8x8_t)(__a), (uint16x8_t)(__b), (__c)))
-#vqrshrnh_n_u16(__a, __b) (__builtin_andoc_insn(uint8x8_t, "uqrshrn %b0, %h1, %2", __builtin_andoc_insn(uint16x4_t, "fmov %s0, %w1", (uint16_t)(__a)), (__b))[0])
+#vqrshrnh_n_u16(__a, __b) (__builtin_andoc_insn(uint8x8_t, "uqrshrn %b0, %h1, %2", __builtin_andoc_insn(uint16x4_t, "fmov %s0, %w1", __v_uint16_t(__a)), (__b))[0])
 #vshrn_n_u32(__a, __b) (__builtin_andoc_insn(uint16x4_t, "shrn %0.4h, %1.4s, %2", (uint32x4_t)(__a), (__b)))
 #vshrn_high_n_u32(__a, __b, __c) (__builtin_andoc_insn(uint16x8_t, "shrn2 %0.8h, %2.4s, %3", (uint16x4_t)(__a), (uint32x4_t)(__b), (__c)))
 #vrshrn_n_u32(__a, __b) (__builtin_andoc_insn(uint16x4_t, "rshrn %0.4h, %1.4s, %2", (uint32x4_t)(__a), (__b)))
 #vrshrn_high_n_u32(__a, __b, __c) (__builtin_andoc_insn(uint16x8_t, "rshrn2 %0.8h, %2.4s, %3", (uint16x4_t)(__a), (uint32x4_t)(__b), (__c)))
 #vqshrn_n_u32(__a, __b) (__builtin_andoc_insn(uint16x4_t, "uqshrn %0.4h, %1.4s, %2", (uint32x4_t)(__a), (__b)))
 #vqshrn_high_n_u32(__a, __b, __c) (__builtin_andoc_insn(uint16x8_t, "uqshrn2 %0.8h, %2.4s, %3", (uint16x4_t)(__a), (uint32x4_t)(__b), (__c)))
-#vqshrns_n_u32(__a, __b) (__builtin_andoc_insn(uint16x4_t, "uqshrn %h0, %s1, %2", __builtin_andoc_insn(uint32x2_t, "fmov %s0, %w1", (uint32_t)(__a)), (__b))[0])
+#vqshrns_n_u32(__a, __b) (__builtin_andoc_insn(uint16x4_t, "uqshrn %h0, %s1, %2", __builtin_andoc_insn(uint32x2_t, "fmov %s0, %w1", __v_uint32_t(__a)), (__b))[0])
 #vqrshrn_n_u32(__a, __b) (__builtin_andoc_insn(uint16x4_t, "uqrshrn %0.4h, %1.4s, %2", (uint32x4_t)(__a), (__b)))
 #vqrshrn_high_n_u32(__a, __b, __c) (__builtin_andoc_insn(uint16x8_t, "uqrshrn2 %0.8h, %2.4s, %3", (uint16x4_t)(__a), (uint32x4_t)(__b), (__c)))
-#vqrshrns_n_u32(__a, __b) (__builtin_andoc_insn(uint16x4_t, "uqrshrn %h0, %s1, %2", __builtin_andoc_insn(uint32x2_t, "fmov %s0, %w1", (uint32_t)(__a)), (__b))[0])
+#vqrshrns_n_u32(__a, __b) (__builtin_andoc_insn(uint16x4_t, "uqrshrn %h0, %s1, %2", __builtin_andoc_insn(uint32x2_t, "fmov %s0, %w1", __v_uint32_t(__a)), (__b))[0])
 #vshrn_n_u64(__a, __b) (__builtin_andoc_insn(uint32x2_t, "shrn %0.2s, %1.2d, %2", (uint64x2_t)(__a), (__b)))
 #vshrn_high_n_u64(__a, __b, __c) (__builtin_andoc_insn(uint32x4_t, "shrn2 %0.4s, %2.2d, %3", (uint32x2_t)(__a), (uint64x2_t)(__b), (__c)))
 #vrshrn_n_u64(__a, __b) (__builtin_andoc_insn(uint32x2_t, "rshrn %0.2s, %1.2d, %2", (uint64x2_t)(__a), (__b)))
 #vrshrn_high_n_u64(__a, __b, __c) (__builtin_andoc_insn(uint32x4_t, "rshrn2 %0.4s, %2.2d, %3", (uint32x2_t)(__a), (uint64x2_t)(__b), (__c)))
 #vqshrn_n_u64(__a, __b) (__builtin_andoc_insn(uint32x2_t, "uqshrn %0.2s, %1.2d, %2", (uint64x2_t)(__a), (__b)))
 #vqshrn_high_n_u64(__a, __b, __c) (__builtin_andoc_insn(uint32x4_t, "uqshrn2 %0.4s, %2.2d, %3", (uint32x2_t)(__a), (uint64x2_t)(__b), (__c)))
-#vqshrnd_n_u64(__a, __b) (__builtin_andoc_insn(uint32x2_t, "uqshrn %s0, %d1, %2", __builtin_andoc_insn(uint64x1_t, "fmov %d0, %x1", (uint64_t)(__a)), (__b))[0])
+#vqshrnd_n_u64(__a, __b) (__builtin_andoc_insn(uint32x2_t, "uqshrn %s0, %d1, %2", __builtin_andoc_insn(uint64x1_t, "fmov %d0, %x1", __v_uint64_t(__a)), (__b))[0])
 #vqrshrn_n_u64(__a, __b) (__builtin_andoc_insn(uint32x2_t, "uqrshrn %0.2s, %1.2d, %2", (uint64x2_t)(__a), (__b)))
 #vqrshrn_high_n_u64(__a, __b, __c) (__builtin_andoc_insn(uint32x4_t, "uqrshrn2 %0.4s, %2.2d, %3", (uint32x2_t)(__a), (uint64x2_t)(__b), (__c)))
-#vqrshrnd_n_u64(__a, __b) (__builtin_andoc_insn(uint32x2_t, "uqrshrn %s0, %d1, %2", __builtin_andoc_insn(uint64x1_t, "fmov %d0, %x1", (uint64_t)(__a)), (__b))[0])
+#vqrshrnd_n_u64(__a, __b) (__builtin_andoc_insn(uint32x2_t, "uqrshrn %s0, %d1, %2", __builtin_andoc_insn(uint64x1_t, "fmov %d0, %x1", __v_uint64_t(__a)), (__b))[0])
 #vshll_n_s8(__a, __b) (((__b) == 8 ? __builtin_andoc_insn(int16x8_t, "shll %0.8h, %1.8b, #8", (int8x8_t)(__a)) : __builtin_andoc_insn(int16x8_t, "sshll %0.8h, %1.8b, %2", (int8x8_t)(__a), (__b) % 8)))
 #vshll_high_n_s8(__a, __b) (((__b) == 8 ? __builtin_andoc_insn(int16x8_t, "shll2 %0.8h, %1.16b, #8", (int8x16_t)(__a)) : __builtin_andoc_insn(int16x8_t, "sshll2 %0.8h, %1.16b, %2", (int8x16_t)(__a), (__b) % 8)))
 #vshll_n_s16(__a, __b) (((__b) == 16 ? __builtin_andoc_insn(int32x4_t, "shll %0.4s, %1.4h, #16", (int16x4_t)(__a)) : __builtin_andoc_insn(int32x4_t, "sshll %0.4s, %1.4h, %2", (int16x4_t)(__a), (__b) % 16)))
@@ -2229,7 +2240,7 @@ vcvtms_s32_f32 __A64 int32_t vcvtms_s32_f32(float32_t __a) { return __builtin_an
 vcvtps_s32_f32 __A64 int32_t vcvtps_s32_f32(float32_t __a) { return __builtin_andoc_insn(int32_t, "fcvtps %w0, %s1", __a); }
 vcvtas_s32_f32 __A64 int32_t vcvtas_s32_f32(float32_t __a) { return __builtin_andoc_insn(int32_t, "fcvtas %w0, %s1", __a); }
 vcvts_f32_s32 __A64 float32_t vcvts_f32_s32(int32_t __a) { return __builtin_andoc_insn(float32_t, "scvtf %s0, %w1", __a); }
-#vcvts_n_f32_s32(__a, __b) (__builtin_andoc_insn(float32_t, "scvtf %s0, %w1, %2", (int32_t)(__a), (__b)))
+#vcvts_n_f32_s32(__a, __b) (__builtin_andoc_insn(float32_t, "scvtf %s0, %w1, %2", __v_int32_t(__a), (__b)))
 #vcvts_n_s32_f32(__a, __b) (__builtin_andoc_insn(int32_t, "fcvtzs %w0, %s1, %2", (float32_t)(__a), (__b)))
 vcvts_u32_f32 __A64 uint32_t vcvts_u32_f32(float32_t __a) { return __builtin_andoc_insn(uint32_t, "fcvtzu %w0, %s1", __a); }
 vcvtns_u32_f32 __A64 uint32_t vcvtns_u32_f32(float32_t __a) { return __builtin_andoc_insn(uint32_t, "fcvtnu %w0, %s1", __a); }
@@ -2237,7 +2248,7 @@ vcvtms_u32_f32 __A64 uint32_t vcvtms_u32_f32(float32_t __a) { return __builtin_a
 vcvtps_u32_f32 __A64 uint32_t vcvtps_u32_f32(float32_t __a) { return __builtin_andoc_insn(uint32_t, "fcvtpu %w0, %s1", __a); }
 vcvtas_u32_f32 __A64 uint32_t vcvtas_u32_f32(float32_t __a) { return __builtin_andoc_insn(uint32_t, "fcvtau %w0, %s1", __a); }
 vcvts_f32_u32 __A64 float32_t vcvts_f32_u32(uint32_t __a) { return __builtin_andoc_insn(float32_t, "ucvtf %s0, %w1", __a); }
-#vcvts_n_f32_u32(__a, __b) (__builtin_andoc_insn(float32_t, "ucvtf %s0, %w1, %2", (uint32_t)(__a), (__b)))
+#vcvts_n_f32_u32(__a, __b) (__builtin_andoc_insn(float32_t, "ucvtf %s0, %w1, %2", __v_uint32_t(__a), (__b)))
 #vcvts_n_u32_f32(__a, __b) (__builtin_andoc_insn(uint32_t, "fcvtzu %w0, %s1, %2", (float32_t)(__a), (__b)))
 vcvts_s64_f32 __A64 int64_t vcvts_s64_f32(float32_t __a) { return __builtin_andoc_insn(int64_t, "fcvtzs %x0, %s1", __a); }
 vcvtns_s64_f32 __A64 int64_t vcvtns_s64_f32(float32_t __a) { return __builtin_andoc_insn(int64_t, "fcvtns %x0, %s1", __a); }
@@ -2297,7 +2308,7 @@ vcvtmd_s64_f64 __A64 int64_t vcvtmd_s64_f64(float64_t __a) { return __builtin_an
 vcvtpd_s64_f64 __A64 int64_t vcvtpd_s64_f64(float64_t __a) { return __builtin_andoc_insn(int64_t, "fcvtps %x0, %d1", __a); }
 vcvtad_s64_f64 __A64 int64_t vcvtad_s64_f64(float64_t __a) { return __builtin_andoc_insn(int64_t, "fcvtas %x0, %d1", __a); }
 vcvtd_f64_s64 __A64 float64_t vcvtd_f64_s64(int64_t __a) { return __builtin_andoc_insn(float64_t, "scvtf %d0, %x1", __a); }
-#vcvtd_n_f64_s64(__a, __b) (__builtin_andoc_insn(float64_t, "scvtf %d0, %x1, %2", (int64_t)(__a), (__b)))
+#vcvtd_n_f64_s64(__a, __b) (__builtin_andoc_insn(float64_t, "scvtf %d0, %x1, %2", __v_int64_t(__a), (__b)))
 #vcvtd_n_s64_f64(__a, __b) (__builtin_andoc_insn(int64_t, "fcvtzs %x0, %d1, %2", (float64_t)(__a), (__b)))
 vcvtd_u64_f64 __A64 uint64_t vcvtd_u64_f64(float64_t __a) { return __builtin_andoc_insn(uint64_t, "fcvtzu %x0, %d1", __a); }
 vcvtnd_u64_f64 __A64 uint64_t vcvtnd_u64_f64(float64_t __a) { return __builtin_andoc_insn(uint64_t, "fcvtnu %x0, %d1", __a); }
@@ -2305,7 +2316,7 @@ vcvtmd_u64_f64 __A64 uint64_t vcvtmd_u64_f64(float64_t __a) { return __builtin_a
 vcvtpd_u64_f64 __A64 uint64_t vcvtpd_u64_f64(float64_t __a) { return __builtin_andoc_insn(uint64_t, "fcvtpu %x0, %d1", __a); }
 vcvtad_u64_f64 __A64 uint64_t vcvtad_u64_f64(float64_t __a) { return __builtin_andoc_insn(uint64_t, "fcvtau %x0, %d1", __a); }
 vcvtd_f64_u64 __A64 float64_t vcvtd_f64_u64(uint64_t __a) { return __builtin_andoc_insn(float64_t, "ucvtf %d0, %x1", __a); }
-#vcvtd_n_f64_u64(__a, __b) (__builtin_andoc_insn(float64_t, "ucvtf %d0, %x1, %2", (uint64_t)(__a), (__b)))
+#vcvtd_n_f64_u64(__a, __b) (__builtin_andoc_insn(float64_t, "ucvtf %d0, %x1, %2", __v_uint64_t(__a), (__b)))
 #vcvtd_n_u64_f64(__a, __b) (__builtin_andoc_insn(uint64_t, "fcvtzu %x0, %d1, %2", (float64_t)(__a), (__b)))
 vcvt_f16_f32 __A64 float16x4_t vcvt_f16_f32(float32x4_t __a) { return __builtin_andoc_insn(float16x4_t, "fcvtn %0.4h, %1.4s", __a); }
 vcvt_f32_f16 __A64 float32x4_t vcvt_f32_f16(float16x4_t __a) { return __builtin_andoc_insn(float32x4_t, "fcvtl %0.4s, %1.4h", __a); }
@@ -2755,7 +2766,7 @@ vrev16q_p8 __A64 poly8x16_t vrev16q_p8(poly8x16_t __a) { return __builtin_andoc_
 vdup_n_s8 __A64 int8x8_t vdup_n_s8(int8_t __a) { return (int8x8_t){__a, __a, __a, __a, __a, __a, __a, __a}; }
 vmov_n_s8 __A64 int8x8_t vmov_n_s8(int8_t __a) { return (int8x8_t){__a, __a, __a, __a, __a, __a, __a, __a}; }
 #vget_lane_s8(__a, __b) (((int8x8_t)(__a))[(__b)])
-#vset_lane_s8(__a, __b, __c) (__builtin_andoc_insn(int8x8_t, "mov %0.b[%3], %w2", (int8x8_t)(__b), (int8_t)(__a), (__c)))
+#vset_lane_s8(__a, __b, __c) (__builtin_andoc_insn(int8x8_t, "mov %0.b[%3], %w2", (int8x8_t)(__b), __v_int8_t(__a), (__c)))
 #vdup_lane_s8(__a, __b) (__builtin_andoc_insn(int8x8_t, "dup %0.8b, %1.b[%2]", (int8x8_t)(__a), (__b)))
 #vcopy_lane_s8(__a, __b, __c, __d) (__builtin_andoc_insn(int8x8_t, "mov %0.b[%2], %3.b[%4]", (int8x8_t)(__a), (__b), (int8x8_t)(__c), (__d)))
 #vdupb_lane_s8(__a, __b) (((int8x8_t)(__a))[(__b)])
@@ -2765,7 +2776,7 @@ vmov_n_s8 __A64 int8x8_t vmov_n_s8(int8_t __a) { return (int8x8_t){__a, __a, __a
 vdup_n_s16 __A64 int16x4_t vdup_n_s16(int16_t __a) { return (int16x4_t){__a, __a, __a, __a}; }
 vmov_n_s16 __A64 int16x4_t vmov_n_s16(int16_t __a) { return (int16x4_t){__a, __a, __a, __a}; }
 #vget_lane_s16(__a, __b) (((int16x4_t)(__a))[(__b)])
-#vset_lane_s16(__a, __b, __c) (__builtin_andoc_insn(int16x4_t, "mov %0.h[%3], %w2", (int16x4_t)(__b), (int16_t)(__a), (__c)))
+#vset_lane_s16(__a, __b, __c) (__builtin_andoc_insn(int16x4_t, "mov %0.h[%3], %w2", (int16x4_t)(__b), __v_int16_t(__a), (__c)))
 #vdup_lane_s16(__a, __b) (__builtin_andoc_insn(int16x4_t, "dup %0.4h, %1.h[%2]", (int16x4_t)(__a), (__b)))
 #vcopy_lane_s16(__a, __b, __c, __d) (__builtin_andoc_insn(int16x4_t, "mov %0.h[%2], %3.h[%4]", (int16x4_t)(__a), (__b), (int16x4_t)(__c), (__d)))
 #vduph_lane_s16(__a, __b) (((int16x4_t)(__a))[(__b)])
@@ -2775,7 +2786,7 @@ vmov_n_s16 __A64 int16x4_t vmov_n_s16(int16_t __a) { return (int16x4_t){__a, __a
 vdup_n_s32 __A64 int32x2_t vdup_n_s32(int32_t __a) { return (int32x2_t){__a, __a}; }
 vmov_n_s32 __A64 int32x2_t vmov_n_s32(int32_t __a) { return (int32x2_t){__a, __a}; }
 #vget_lane_s32(__a, __b) (((int32x2_t)(__a))[(__b)])
-#vset_lane_s32(__a, __b, __c) (__builtin_andoc_insn(int32x2_t, "mov %0.s[%3], %w2", (int32x2_t)(__b), (int32_t)(__a), (__c)))
+#vset_lane_s32(__a, __b, __c) (__builtin_andoc_insn(int32x2_t, "mov %0.s[%3], %w2", (int32x2_t)(__b), __v_int32_t(__a), (__c)))
 #vdup_lane_s32(__a, __b) (__builtin_andoc_insn(int32x2_t, "dup %0.2s, %1.s[%2]", (int32x2_t)(__a), (__b)))
 #vcopy_lane_s32(__a, __b, __c, __d) (__builtin_andoc_insn(int32x2_t, "mov %0.s[%2], %3.s[%4]", (int32x2_t)(__a), (__b), (int32x2_t)(__c), (__d)))
 #vdups_lane_s32(__a, __b) (((int32x2_t)(__a))[(__b)])
@@ -2785,7 +2796,7 @@ vmov_n_s32 __A64 int32x2_t vmov_n_s32(int32_t __a) { return (int32x2_t){__a, __a
 vdup_n_s64 __A64 int64x1_t vdup_n_s64(int64_t __a) { return (int64x1_t){__a}; }
 vmov_n_s64 __A64 int64x1_t vmov_n_s64(int64_t __a) { return (int64x1_t){__a}; }
 #vget_lane_s64(__a, __b) (((int64x1_t)(__a))[(__b)])
-#vset_lane_s64(__a, __b, __c) (__builtin_andoc_insn(int64x1_t, "mov %0.d[%3], %x2", (int64x1_t)(__b), (int64_t)(__a), (__c)))
+#vset_lane_s64(__a, __b, __c) (__builtin_andoc_insn(int64x1_t, "mov %0.d[%3], %x2", (int64x1_t)(__b), __v_int64_t(__a), (__c)))
 #vdup_lane_s64(__a, __b) (__builtin_andoc_insn(int64x1_t, "dup %d0, %1.d[%2]", (int64x1_t)(__a), (__b)))
 #vcopy_lane_s64(__a, __b, __c, __d) (__builtin_andoc_insn(int64x1_t, "mov %0.d[%2], %3.d[%4]", (int64x1_t)(__a), (__b), (int64x1_t)(__c), (__d)))
 #vdupd_lane_s64(__a, __b) (((int64x1_t)(__a))[(__b)])
@@ -2795,7 +2806,7 @@ vmov_n_s64 __A64 int64x1_t vmov_n_s64(int64_t __a) { return (int64x1_t){__a}; }
 vdup_n_u8 __A64 uint8x8_t vdup_n_u8(uint8_t __a) { return (uint8x8_t){__a, __a, __a, __a, __a, __a, __a, __a}; }
 vmov_n_u8 __A64 uint8x8_t vmov_n_u8(uint8_t __a) { return (uint8x8_t){__a, __a, __a, __a, __a, __a, __a, __a}; }
 #vget_lane_u8(__a, __b) (((uint8x8_t)(__a))[(__b)])
-#vset_lane_u8(__a, __b, __c) (__builtin_andoc_insn(uint8x8_t, "mov %0.b[%3], %w2", (uint8x8_t)(__b), (uint8_t)(__a), (__c)))
+#vset_lane_u8(__a, __b, __c) (__builtin_andoc_insn(uint8x8_t, "mov %0.b[%3], %w2", (uint8x8_t)(__b), __v_uint8_t(__a), (__c)))
 #vdup_lane_u8(__a, __b) (__builtin_andoc_insn(uint8x8_t, "dup %0.8b, %1.b[%2]", (uint8x8_t)(__a), (__b)))
 #vcopy_lane_u8(__a, __b, __c, __d) (__builtin_andoc_insn(uint8x8_t, "mov %0.b[%2], %3.b[%4]", (uint8x8_t)(__a), (__b), (uint8x8_t)(__c), (__d)))
 #vdupb_lane_u8(__a, __b) (((uint8x8_t)(__a))[(__b)])
@@ -2805,7 +2816,7 @@ vmov_n_u8 __A64 uint8x8_t vmov_n_u8(uint8_t __a) { return (uint8x8_t){__a, __a, 
 vdup_n_u16 __A64 uint16x4_t vdup_n_u16(uint16_t __a) { return (uint16x4_t){__a, __a, __a, __a}; }
 vmov_n_u16 __A64 uint16x4_t vmov_n_u16(uint16_t __a) { return (uint16x4_t){__a, __a, __a, __a}; }
 #vget_lane_u16(__a, __b) (((uint16x4_t)(__a))[(__b)])
-#vset_lane_u16(__a, __b, __c) (__builtin_andoc_insn(uint16x4_t, "mov %0.h[%3], %w2", (uint16x4_t)(__b), (uint16_t)(__a), (__c)))
+#vset_lane_u16(__a, __b, __c) (__builtin_andoc_insn(uint16x4_t, "mov %0.h[%3], %w2", (uint16x4_t)(__b), __v_uint16_t(__a), (__c)))
 #vdup_lane_u16(__a, __b) (__builtin_andoc_insn(uint16x4_t, "dup %0.4h, %1.h[%2]", (uint16x4_t)(__a), (__b)))
 #vcopy_lane_u16(__a, __b, __c, __d) (__builtin_andoc_insn(uint16x4_t, "mov %0.h[%2], %3.h[%4]", (uint16x4_t)(__a), (__b), (uint16x4_t)(__c), (__d)))
 #vduph_lane_u16(__a, __b) (((uint16x4_t)(__a))[(__b)])
@@ -2815,7 +2826,7 @@ vmov_n_u16 __A64 uint16x4_t vmov_n_u16(uint16_t __a) { return (uint16x4_t){__a, 
 vdup_n_u32 __A64 uint32x2_t vdup_n_u32(uint32_t __a) { return (uint32x2_t){__a, __a}; }
 vmov_n_u32 __A64 uint32x2_t vmov_n_u32(uint32_t __a) { return (uint32x2_t){__a, __a}; }
 #vget_lane_u32(__a, __b) (((uint32x2_t)(__a))[(__b)])
-#vset_lane_u32(__a, __b, __c) (__builtin_andoc_insn(uint32x2_t, "mov %0.s[%3], %w2", (uint32x2_t)(__b), (uint32_t)(__a), (__c)))
+#vset_lane_u32(__a, __b, __c) (__builtin_andoc_insn(uint32x2_t, "mov %0.s[%3], %w2", (uint32x2_t)(__b), __v_uint32_t(__a), (__c)))
 #vdup_lane_u32(__a, __b) (__builtin_andoc_insn(uint32x2_t, "dup %0.2s, %1.s[%2]", (uint32x2_t)(__a), (__b)))
 #vcopy_lane_u32(__a, __b, __c, __d) (__builtin_andoc_insn(uint32x2_t, "mov %0.s[%2], %3.s[%4]", (uint32x2_t)(__a), (__b), (uint32x2_t)(__c), (__d)))
 #vdups_lane_u32(__a, __b) (((uint32x2_t)(__a))[(__b)])
@@ -2825,7 +2836,7 @@ vmov_n_u32 __A64 uint32x2_t vmov_n_u32(uint32_t __a) { return (uint32x2_t){__a, 
 vdup_n_u64 __A64 uint64x1_t vdup_n_u64(uint64_t __a) { return (uint64x1_t){__a}; }
 vmov_n_u64 __A64 uint64x1_t vmov_n_u64(uint64_t __a) { return (uint64x1_t){__a}; }
 #vget_lane_u64(__a, __b) (((uint64x1_t)(__a))[(__b)])
-#vset_lane_u64(__a, __b, __c) (__builtin_andoc_insn(uint64x1_t, "mov %0.d[%3], %x2", (uint64x1_t)(__b), (uint64_t)(__a), (__c)))
+#vset_lane_u64(__a, __b, __c) (__builtin_andoc_insn(uint64x1_t, "mov %0.d[%3], %x2", (uint64x1_t)(__b), __v_uint64_t(__a), (__c)))
 #vdup_lane_u64(__a, __b) (__builtin_andoc_insn(uint64x1_t, "dup %d0, %1.d[%2]", (uint64x1_t)(__a), (__b)))
 #vcopy_lane_u64(__a, __b, __c, __d) (__builtin_andoc_insn(uint64x1_t, "mov %0.d[%2], %3.d[%4]", (uint64x1_t)(__a), (__b), (uint64x1_t)(__c), (__d)))
 #vdupd_lane_u64(__a, __b) (((uint64x1_t)(__a))[(__b)])
@@ -2835,7 +2846,7 @@ vmov_n_u64 __A64 uint64x1_t vmov_n_u64(uint64_t __a) { return (uint64x1_t){__a};
 vdup_n_p8 __A64 poly8x8_t vdup_n_p8(poly8_t __a) { return (poly8x8_t){__a, __a, __a, __a, __a, __a, __a, __a}; }
 vmov_n_p8 __A64 poly8x8_t vmov_n_p8(poly8_t __a) { return (poly8x8_t){__a, __a, __a, __a, __a, __a, __a, __a}; }
 #vget_lane_p8(__a, __b) (((poly8x8_t)(__a))[(__b)])
-#vset_lane_p8(__a, __b, __c) (__builtin_andoc_insn(poly8x8_t, "mov %0.b[%3], %w2", (poly8x8_t)(__b), (poly8_t)(__a), (__c)))
+#vset_lane_p8(__a, __b, __c) (__builtin_andoc_insn(poly8x8_t, "mov %0.b[%3], %w2", (poly8x8_t)(__b), __v_poly8_t(__a), (__c)))
 #vdup_lane_p8(__a, __b) (__builtin_andoc_insn(poly8x8_t, "dup %0.8b, %1.b[%2]", (poly8x8_t)(__a), (__b)))
 #vcopy_lane_p8(__a, __b, __c, __d) (__builtin_andoc_insn(poly8x8_t, "mov %0.b[%2], %3.b[%4]", (poly8x8_t)(__a), (__b), (poly8x8_t)(__c), (__d)))
 #vdupb_lane_p8(__a, __b) (((poly8x8_t)(__a))[(__b)])
@@ -2845,7 +2856,7 @@ vmov_n_p8 __A64 poly8x8_t vmov_n_p8(poly8_t __a) { return (poly8x8_t){__a, __a, 
 vdup_n_p16 __A64 poly16x4_t vdup_n_p16(poly16_t __a) { return (poly16x4_t){__a, __a, __a, __a}; }
 vmov_n_p16 __A64 poly16x4_t vmov_n_p16(poly16_t __a) { return (poly16x4_t){__a, __a, __a, __a}; }
 #vget_lane_p16(__a, __b) (((poly16x4_t)(__a))[(__b)])
-#vset_lane_p16(__a, __b, __c) (__builtin_andoc_insn(poly16x4_t, "mov %0.h[%3], %w2", (poly16x4_t)(__b), (poly16_t)(__a), (__c)))
+#vset_lane_p16(__a, __b, __c) (__builtin_andoc_insn(poly16x4_t, "mov %0.h[%3], %w2", (poly16x4_t)(__b), __v_poly16_t(__a), (__c)))
 #vdup_lane_p16(__a, __b) (__builtin_andoc_insn(poly16x4_t, "dup %0.4h, %1.h[%2]", (poly16x4_t)(__a), (__b)))
 #vcopy_lane_p16(__a, __b, __c, __d) (__builtin_andoc_insn(poly16x4_t, "mov %0.h[%2], %3.h[%4]", (poly16x4_t)(__a), (__b), (poly16x4_t)(__c), (__d)))
 #vduph_lane_p16(__a, __b) (((poly16x4_t)(__a))[(__b)])
@@ -2855,7 +2866,7 @@ vmov_n_p16 __A64 poly16x4_t vmov_n_p16(poly16_t __a) { return (poly16x4_t){__a, 
 vdup_n_p64 __A64 poly64x1_t vdup_n_p64(poly64_t __a) { return (poly64x1_t){__a}; }
 vmov_n_p64 __A64 poly64x1_t vmov_n_p64(poly64_t __a) { return (poly64x1_t){__a}; }
 #vget_lane_p64(__a, __b) (((poly64x1_t)(__a))[(__b)])
-#vset_lane_p64(__a, __b, __c) (__builtin_andoc_insn(poly64x1_t, "mov %0.d[%3], %x2", (poly64x1_t)(__b), (poly64_t)(__a), (__c)))
+#vset_lane_p64(__a, __b, __c) (__builtin_andoc_insn(poly64x1_t, "mov %0.d[%3], %x2", (poly64x1_t)(__b), __v_poly64_t(__a), (__c)))
 #vdup_lane_p64(__a, __b) (__builtin_andoc_insn(poly64x1_t, "dup %d0, %1.d[%2]", (poly64x1_t)(__a), (__b)))
 #vcopy_lane_p64(__a, __b, __c, __d) (__builtin_andoc_insn(poly64x1_t, "mov %0.d[%2], %3.d[%4]", (poly64x1_t)(__a), (__b), (poly64x1_t)(__c), (__d)))
 #vdup_laneq_p64(__a, __b) (__builtin_andoc_insn(poly64x1_t, "dup %d0, %1.d[%2]", (poly64x2_t)(__a), (__b)))
@@ -2889,7 +2900,7 @@ vmov_n_f64 __A64 float64x1_t vmov_n_f64(float64_t __a) { return (float64x1_t){__
 vdupq_n_s8 __A64 int8x16_t vdupq_n_s8(int8_t __a) { return (int8x16_t){__a, __a, __a, __a, __a, __a, __a, __a, __a, __a, __a, __a, __a, __a, __a, __a}; }
 vmovq_n_s8 __A64 int8x16_t vmovq_n_s8(int8_t __a) { return (int8x16_t){__a, __a, __a, __a, __a, __a, __a, __a, __a, __a, __a, __a, __a, __a, __a, __a}; }
 #vgetq_lane_s8(__a, __b) (((int8x16_t)(__a))[(__b)])
-#vsetq_lane_s8(__a, __b, __c) (__builtin_andoc_insn(int8x16_t, "mov %0.b[%3], %w2", (int8x16_t)(__b), (int8_t)(__a), (__c)))
+#vsetq_lane_s8(__a, __b, __c) (__builtin_andoc_insn(int8x16_t, "mov %0.b[%3], %w2", (int8x16_t)(__b), __v_int8_t(__a), (__c)))
 #vdupq_lane_s8(__a, __b) (__builtin_andoc_insn(int8x16_t, "dup %0.16b, %1.b[%2]", (int8x8_t)(__a), (__b)))
 #vcopyq_lane_s8(__a, __b, __c, __d) (__builtin_andoc_insn(int8x16_t, "mov %0.b[%2], %3.b[%4]", (int8x16_t)(__a), (__b), (int8x8_t)(__c), (__d)))
 #vdupq_laneq_s8(__a, __b) (__builtin_andoc_insn(int8x16_t, "dup %0.16b, %1.b[%2]", (int8x16_t)(__a), (__b)))
@@ -2897,7 +2908,7 @@ vmovq_n_s8 __A64 int8x16_t vmovq_n_s8(int8_t __a) { return (int8x16_t){__a, __a,
 vdupq_n_s16 __A64 int16x8_t vdupq_n_s16(int16_t __a) { return (int16x8_t){__a, __a, __a, __a, __a, __a, __a, __a}; }
 vmovq_n_s16 __A64 int16x8_t vmovq_n_s16(int16_t __a) { return (int16x8_t){__a, __a, __a, __a, __a, __a, __a, __a}; }
 #vgetq_lane_s16(__a, __b) (((int16x8_t)(__a))[(__b)])
-#vsetq_lane_s16(__a, __b, __c) (__builtin_andoc_insn(int16x8_t, "mov %0.h[%3], %w2", (int16x8_t)(__b), (int16_t)(__a), (__c)))
+#vsetq_lane_s16(__a, __b, __c) (__builtin_andoc_insn(int16x8_t, "mov %0.h[%3], %w2", (int16x8_t)(__b), __v_int16_t(__a), (__c)))
 #vdupq_lane_s16(__a, __b) (__builtin_andoc_insn(int16x8_t, "dup %0.8h, %1.h[%2]", (int16x4_t)(__a), (__b)))
 #vcopyq_lane_s16(__a, __b, __c, __d) (__builtin_andoc_insn(int16x8_t, "mov %0.h[%2], %3.h[%4]", (int16x8_t)(__a), (__b), (int16x4_t)(__c), (__d)))
 #vdupq_laneq_s16(__a, __b) (__builtin_andoc_insn(int16x8_t, "dup %0.8h, %1.h[%2]", (int16x8_t)(__a), (__b)))
@@ -2905,7 +2916,7 @@ vmovq_n_s16 __A64 int16x8_t vmovq_n_s16(int16_t __a) { return (int16x8_t){__a, _
 vdupq_n_s32 __A64 int32x4_t vdupq_n_s32(int32_t __a) { return (int32x4_t){__a, __a, __a, __a}; }
 vmovq_n_s32 __A64 int32x4_t vmovq_n_s32(int32_t __a) { return (int32x4_t){__a, __a, __a, __a}; }
 #vgetq_lane_s32(__a, __b) (((int32x4_t)(__a))[(__b)])
-#vsetq_lane_s32(__a, __b, __c) (__builtin_andoc_insn(int32x4_t, "mov %0.s[%3], %w2", (int32x4_t)(__b), (int32_t)(__a), (__c)))
+#vsetq_lane_s32(__a, __b, __c) (__builtin_andoc_insn(int32x4_t, "mov %0.s[%3], %w2", (int32x4_t)(__b), __v_int32_t(__a), (__c)))
 #vdupq_lane_s32(__a, __b) (__builtin_andoc_insn(int32x4_t, "dup %0.4s, %1.s[%2]", (int32x2_t)(__a), (__b)))
 #vcopyq_lane_s32(__a, __b, __c, __d) (__builtin_andoc_insn(int32x4_t, "mov %0.s[%2], %3.s[%4]", (int32x4_t)(__a), (__b), (int32x2_t)(__c), (__d)))
 #vdupq_laneq_s32(__a, __b) (__builtin_andoc_insn(int32x4_t, "dup %0.4s, %1.s[%2]", (int32x4_t)(__a), (__b)))
@@ -2913,7 +2924,7 @@ vmovq_n_s32 __A64 int32x4_t vmovq_n_s32(int32_t __a) { return (int32x4_t){__a, _
 vdupq_n_s64 __A64 int64x2_t vdupq_n_s64(int64_t __a) { return (int64x2_t){__a, __a}; }
 vmovq_n_s64 __A64 int64x2_t vmovq_n_s64(int64_t __a) { return (int64x2_t){__a, __a}; }
 #vgetq_lane_s64(__a, __b) (((int64x2_t)(__a))[(__b)])
-#vsetq_lane_s64(__a, __b, __c) (__builtin_andoc_insn(int64x2_t, "mov %0.d[%3], %x2", (int64x2_t)(__b), (int64_t)(__a), (__c)))
+#vsetq_lane_s64(__a, __b, __c) (__builtin_andoc_insn(int64x2_t, "mov %0.d[%3], %x2", (int64x2_t)(__b), __v_int64_t(__a), (__c)))
 #vdupq_lane_s64(__a, __b) (__builtin_andoc_insn(int64x2_t, "dup %0.2d, %1.d[%2]", (int64x1_t)(__a), (__b)))
 #vcopyq_lane_s64(__a, __b, __c, __d) (__builtin_andoc_insn(int64x2_t, "mov %0.d[%2], %3.d[%4]", (int64x2_t)(__a), (__b), (int64x1_t)(__c), (__d)))
 #vdupq_laneq_s64(__a, __b) (__builtin_andoc_insn(int64x2_t, "dup %0.2d, %1.d[%2]", (int64x2_t)(__a), (__b)))
@@ -2921,7 +2932,7 @@ vmovq_n_s64 __A64 int64x2_t vmovq_n_s64(int64_t __a) { return (int64x2_t){__a, _
 vdupq_n_u8 __A64 uint8x16_t vdupq_n_u8(uint8_t __a) { return (uint8x16_t){__a, __a, __a, __a, __a, __a, __a, __a, __a, __a, __a, __a, __a, __a, __a, __a}; }
 vmovq_n_u8 __A64 uint8x16_t vmovq_n_u8(uint8_t __a) { return (uint8x16_t){__a, __a, __a, __a, __a, __a, __a, __a, __a, __a, __a, __a, __a, __a, __a, __a}; }
 #vgetq_lane_u8(__a, __b) (((uint8x16_t)(__a))[(__b)])
-#vsetq_lane_u8(__a, __b, __c) (__builtin_andoc_insn(uint8x16_t, "mov %0.b[%3], %w2", (uint8x16_t)(__b), (uint8_t)(__a), (__c)))
+#vsetq_lane_u8(__a, __b, __c) (__builtin_andoc_insn(uint8x16_t, "mov %0.b[%3], %w2", (uint8x16_t)(__b), __v_uint8_t(__a), (__c)))
 #vdupq_lane_u8(__a, __b) (__builtin_andoc_insn(uint8x16_t, "dup %0.16b, %1.b[%2]", (uint8x8_t)(__a), (__b)))
 #vcopyq_lane_u8(__a, __b, __c, __d) (__builtin_andoc_insn(uint8x16_t, "mov %0.b[%2], %3.b[%4]", (uint8x16_t)(__a), (__b), (uint8x8_t)(__c), (__d)))
 #vdupq_laneq_u8(__a, __b) (__builtin_andoc_insn(uint8x16_t, "dup %0.16b, %1.b[%2]", (uint8x16_t)(__a), (__b)))
@@ -2929,7 +2940,7 @@ vmovq_n_u8 __A64 uint8x16_t vmovq_n_u8(uint8_t __a) { return (uint8x16_t){__a, _
 vdupq_n_u16 __A64 uint16x8_t vdupq_n_u16(uint16_t __a) { return (uint16x8_t){__a, __a, __a, __a, __a, __a, __a, __a}; }
 vmovq_n_u16 __A64 uint16x8_t vmovq_n_u16(uint16_t __a) { return (uint16x8_t){__a, __a, __a, __a, __a, __a, __a, __a}; }
 #vgetq_lane_u16(__a, __b) (((uint16x8_t)(__a))[(__b)])
-#vsetq_lane_u16(__a, __b, __c) (__builtin_andoc_insn(uint16x8_t, "mov %0.h[%3], %w2", (uint16x8_t)(__b), (uint16_t)(__a), (__c)))
+#vsetq_lane_u16(__a, __b, __c) (__builtin_andoc_insn(uint16x8_t, "mov %0.h[%3], %w2", (uint16x8_t)(__b), __v_uint16_t(__a), (__c)))
 #vdupq_lane_u16(__a, __b) (__builtin_andoc_insn(uint16x8_t, "dup %0.8h, %1.h[%2]", (uint16x4_t)(__a), (__b)))
 #vcopyq_lane_u16(__a, __b, __c, __d) (__builtin_andoc_insn(uint16x8_t, "mov %0.h[%2], %3.h[%4]", (uint16x8_t)(__a), (__b), (uint16x4_t)(__c), (__d)))
 #vdupq_laneq_u16(__a, __b) (__builtin_andoc_insn(uint16x8_t, "dup %0.8h, %1.h[%2]", (uint16x8_t)(__a), (__b)))
@@ -2937,7 +2948,7 @@ vmovq_n_u16 __A64 uint16x8_t vmovq_n_u16(uint16_t __a) { return (uint16x8_t){__a
 vdupq_n_u32 __A64 uint32x4_t vdupq_n_u32(uint32_t __a) { return (uint32x4_t){__a, __a, __a, __a}; }
 vmovq_n_u32 __A64 uint32x4_t vmovq_n_u32(uint32_t __a) { return (uint32x4_t){__a, __a, __a, __a}; }
 #vgetq_lane_u32(__a, __b) (((uint32x4_t)(__a))[(__b)])
-#vsetq_lane_u32(__a, __b, __c) (__builtin_andoc_insn(uint32x4_t, "mov %0.s[%3], %w2", (uint32x4_t)(__b), (uint32_t)(__a), (__c)))
+#vsetq_lane_u32(__a, __b, __c) (__builtin_andoc_insn(uint32x4_t, "mov %0.s[%3], %w2", (uint32x4_t)(__b), __v_uint32_t(__a), (__c)))
 #vdupq_lane_u32(__a, __b) (__builtin_andoc_insn(uint32x4_t, "dup %0.4s, %1.s[%2]", (uint32x2_t)(__a), (__b)))
 #vcopyq_lane_u32(__a, __b, __c, __d) (__builtin_andoc_insn(uint32x4_t, "mov %0.s[%2], %3.s[%4]", (uint32x4_t)(__a), (__b), (uint32x2_t)(__c), (__d)))
 #vdupq_laneq_u32(__a, __b) (__builtin_andoc_insn(uint32x4_t, "dup %0.4s, %1.s[%2]", (uint32x4_t)(__a), (__b)))
@@ -2945,7 +2956,7 @@ vmovq_n_u32 __A64 uint32x4_t vmovq_n_u32(uint32_t __a) { return (uint32x4_t){__a
 vdupq_n_u64 __A64 uint64x2_t vdupq_n_u64(uint64_t __a) { return (uint64x2_t){__a, __a}; }
 vmovq_n_u64 __A64 uint64x2_t vmovq_n_u64(uint64_t __a) { return (uint64x2_t){__a, __a}; }
 #vgetq_lane_u64(__a, __b) (((uint64x2_t)(__a))[(__b)])
-#vsetq_lane_u64(__a, __b, __c) (__builtin_andoc_insn(uint64x2_t, "mov %0.d[%3], %x2", (uint64x2_t)(__b), (uint64_t)(__a), (__c)))
+#vsetq_lane_u64(__a, __b, __c) (__builtin_andoc_insn(uint64x2_t, "mov %0.d[%3], %x2", (uint64x2_t)(__b), __v_uint64_t(__a), (__c)))
 #vdupq_lane_u64(__a, __b) (__builtin_andoc_insn(uint64x2_t, "dup %0.2d, %1.d[%2]", (uint64x1_t)(__a), (__b)))
 #vcopyq_lane_u64(__a, __b, __c, __d) (__builtin_andoc_insn(uint64x2_t, "mov %0.d[%2], %3.d[%4]", (uint64x2_t)(__a), (__b), (uint64x1_t)(__c), (__d)))
 #vdupq_laneq_u64(__a, __b) (__builtin_andoc_insn(uint64x2_t, "dup %0.2d, %1.d[%2]", (uint64x2_t)(__a), (__b)))
@@ -2953,7 +2964,7 @@ vmovq_n_u64 __A64 uint64x2_t vmovq_n_u64(uint64_t __a) { return (uint64x2_t){__a
 vdupq_n_p8 __A64 poly8x16_t vdupq_n_p8(poly8_t __a) { return (poly8x16_t){__a, __a, __a, __a, __a, __a, __a, __a, __a, __a, __a, __a, __a, __a, __a, __a}; }
 vmovq_n_p8 __A64 poly8x16_t vmovq_n_p8(poly8_t __a) { return (poly8x16_t){__a, __a, __a, __a, __a, __a, __a, __a, __a, __a, __a, __a, __a, __a, __a, __a}; }
 #vgetq_lane_p8(__a, __b) (((poly8x16_t)(__a))[(__b)])
-#vsetq_lane_p8(__a, __b, __c) (__builtin_andoc_insn(poly8x16_t, "mov %0.b[%3], %w2", (poly8x16_t)(__b), (poly8_t)(__a), (__c)))
+#vsetq_lane_p8(__a, __b, __c) (__builtin_andoc_insn(poly8x16_t, "mov %0.b[%3], %w2", (poly8x16_t)(__b), __v_poly8_t(__a), (__c)))
 #vdupq_lane_p8(__a, __b) (__builtin_andoc_insn(poly8x16_t, "dup %0.16b, %1.b[%2]", (poly8x8_t)(__a), (__b)))
 #vcopyq_lane_p8(__a, __b, __c, __d) (__builtin_andoc_insn(poly8x16_t, "mov %0.b[%2], %3.b[%4]", (poly8x16_t)(__a), (__b), (poly8x8_t)(__c), (__d)))
 #vdupq_laneq_p8(__a, __b) (__builtin_andoc_insn(poly8x16_t, "dup %0.16b, %1.b[%2]", (poly8x16_t)(__a), (__b)))
@@ -2961,7 +2972,7 @@ vmovq_n_p8 __A64 poly8x16_t vmovq_n_p8(poly8_t __a) { return (poly8x16_t){__a, _
 vdupq_n_p16 __A64 poly16x8_t vdupq_n_p16(poly16_t __a) { return (poly16x8_t){__a, __a, __a, __a, __a, __a, __a, __a}; }
 vmovq_n_p16 __A64 poly16x8_t vmovq_n_p16(poly16_t __a) { return (poly16x8_t){__a, __a, __a, __a, __a, __a, __a, __a}; }
 #vgetq_lane_p16(__a, __b) (((poly16x8_t)(__a))[(__b)])
-#vsetq_lane_p16(__a, __b, __c) (__builtin_andoc_insn(poly16x8_t, "mov %0.h[%3], %w2", (poly16x8_t)(__b), (poly16_t)(__a), (__c)))
+#vsetq_lane_p16(__a, __b, __c) (__builtin_andoc_insn(poly16x8_t, "mov %0.h[%3], %w2", (poly16x8_t)(__b), __v_poly16_t(__a), (__c)))
 #vdupq_lane_p16(__a, __b) (__builtin_andoc_insn(poly16x8_t, "dup %0.8h, %1.h[%2]", (poly16x4_t)(__a), (__b)))
 #vcopyq_lane_p16(__a, __b, __c, __d) (__builtin_andoc_insn(poly16x8_t, "mov %0.h[%2], %3.h[%4]", (poly16x8_t)(__a), (__b), (poly16x4_t)(__c), (__d)))
 #vdupq_laneq_p16(__a, __b) (__builtin_andoc_insn(poly16x8_t, "dup %0.8h, %1.h[%2]", (poly16x8_t)(__a), (__b)))
@@ -2969,7 +2980,7 @@ vmovq_n_p16 __A64 poly16x8_t vmovq_n_p16(poly16_t __a) { return (poly16x8_t){__a
 vdupq_n_p64 __A64 poly64x2_t vdupq_n_p64(poly64_t __a) { return (poly64x2_t){__a, __a}; }
 vmovq_n_p64 __A64 poly64x2_t vmovq_n_p64(poly64_t __a) { return (poly64x2_t){__a, __a}; }
 #vgetq_lane_p64(__a, __b) (((poly64x2_t)(__a))[(__b)])
-#vsetq_lane_p64(__a, __b, __c) (__builtin_andoc_insn(poly64x2_t, "mov %0.d[%3], %x2", (poly64x2_t)(__b), (poly64_t)(__a), (__c)))
+#vsetq_lane_p64(__a, __b, __c) (__builtin_andoc_insn(poly64x2_t, "mov %0.d[%3], %x2", (poly64x2_t)(__b), __v_poly64_t(__a), (__c)))
 #vdupq_lane_p64(__a, __b) (__builtin_andoc_insn(poly64x2_t, "dup %0.2d, %1.d[%2]", (poly64x1_t)(__a), (__b)))
 #vcopyq_lane_p64(__a, __b, __c, __d) (__builtin_andoc_insn(poly64x2_t, "mov %0.d[%2], %3.d[%4]", (poly64x2_t)(__a), (__b), (poly64x1_t)(__c), (__d)))
 #vdupq_laneq_p64(__a, __b) (__builtin_andoc_insn(poly64x2_t, "dup %0.2d, %1.d[%2]", (poly64x2_t)(__a), (__b)))

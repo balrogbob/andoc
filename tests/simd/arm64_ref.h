@@ -13,6 +13,9 @@ CVT(a)
 /* gcc 13 makes fmaxnm and fminnm of these two, which treat a NaN in another way. */
 #define vmaxh_f16(a, b) vget_lane_f16(vmax_f16(vdup_n_f16(a), vdup_n_f16(b)), 0)
 #define vminh_f16(a, b) vget_lane_f16(vmin_f16(vdup_n_f16(a), vdup_n_f16(b)), 0)
+/* These two are fused, but in gcc's header only as long as -ffp-contract allows it. */
+#define vfma_n_f64(a, b, c) vfma_f64(a, b, vdup_n_f64(c))
+#define vfms_n_f64(a, b, c) vfms_f64(a, b, vdup_n_f64(c))
 #define vldap1_lane_u64 vld1_lane_u64
 #define vldap1_lane_s64 vld1_lane_s64
 #define vldap1_lane_f64 vld1_lane_f64

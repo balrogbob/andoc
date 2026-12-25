@@ -65,6 +65,9 @@ class Arm64(common.Arch):
     own = ['arm_neon.h', 'arm_acle.h']
     ref_headers = r'arm_(neon|fp16|acle)\.h'
     missing_ok = Internal()
+    skip = dict.fromkeys(['__rndr', '__rndrrs'], 'random') | dict.fromkeys(
+        ['__arm_mte_' + n for n in ('create_random_tag exclude_tag get_tag increment_tag ptrdiff set_tag').split()],
+        'needs memory with tags')
 
     def functions(self):
         return [f for f in neon.fns.values() if f.name in self.names]
