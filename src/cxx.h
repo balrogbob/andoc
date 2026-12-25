@@ -902,6 +902,7 @@ CxxClass *new_class(Name *name, Token *tok, Scope *parent, TypeKind kind, Scope 
 bool type_is_internal(Type *ty);
 void number_unnamed(Decl *d, Scope *sc);
 void layout_class(CxxClass *c);
+bool is_complete(Type *ty, Token *tok);           // a class
 void require_complete(Type *ty, Token *tok);
 bool derived_from(CxxClass *c, CxxClass *base);  // c == base too
 int base_path(CxxClass *c, CxxClass *base, Base **path, int max, bool *ambiguous); // -1: not a base

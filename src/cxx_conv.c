@@ -874,8 +874,7 @@ static CxxFunc *user_conversion(Node *e, Type *to, bool allow_explicit, bool *am
   if (cx.conv_depth > 8)
     return NULL;
   cx.conv_depth++;
-  if (is_class(target) && !is_ref(to)) {
-    require_complete(target, e->tok);
+  if (is_class(target) && !is_ref(to) && is_complete(target, e->tok)) {
     for (Decl *d = target->cls->ctors; d; d = d->next)
       if ((allow_explicit || !d->fn->is_explicit) && s.cs.n < 64) {
         int before = s.cs.n;
@@ -887,8 +886,7 @@ static CxxFunc *user_conversion(Node *e, Type *to, bool allow_explicit, bool *am
         }
       }
   }
-  if (e->kind != ND_CXX_SET && e->kind != ND_CXX_LIST && is_class(e->ty)) {
-    require_complete(e->ty, e->tok);
+  if (e->kind != ND_CXX_SET && e->kind != ND_CXX_LIST && is_class(e->ty) && is_complete(e->ty, e->tok)) {
     CxxFunc *seen[64];
     int nseen = 0;
     each_conversion(e->ty->cls, try_conversion, &s, seen, &nseen);
@@ -972,7 +970,7 @@ Ics implicit_conversion(Node *e, Type *to, bool no_user) {
   Type *from = e->ty;
   int cat = cat_of(e);
   if (is_class(from) && !from->cls->is_complete && !from->cls->is_defined && !same(nonref(to), from, false))
-    require_complete(from, e->tok);
+    is_complete(from, e->tok);
 
   if (is_ref(to)) {
     Type *t = to->base;

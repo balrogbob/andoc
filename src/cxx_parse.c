@@ -1629,7 +1629,7 @@ CxxFunc *declare_function(Spec *s, Declarator *d) {
       error_tok(d->tok, "main cannot be overloaded");
     }
   }
-  if (!fn && set && (cx.explicit_spec || s->is_friend))
+  if (!fn && set && (cx.explicit_spec || (s->is_friend && d->qual)))
     fn = specialized_function(set, d->ty, NULL, d->tok);
   if (fn && cx.explicit_spec && !s->is_friend) {
     explicit_function(fn, s, d);
@@ -2400,7 +2400,7 @@ static Type *enum_specifier(Token **rest, Token *tok, Spec *s) {
       hi = MAX(hi, (uint64_t)val);
     Decl *e = new_decl(D_ENUMERATOR, name_of(nm), nm, d->ns);
     e->val = val;
-    e->ty = base ? ty : is_unsigned ? ty_ulong : val >= INT32_MIN && val <= INT32_MAX ? ty_int : ty_long;
+    e->ty = base ? base : is_unsigned ? ty_ulong : val >= INT32_MIN && val <= INT32_MAX ? ty_int : ty_long;
     e->deprecated = a.deprecated;
     e->access = cx.access;
     if (declared_here(d->ns, e->name) || (!scoped && declared_here(sc, e->name) && !declared_here(sc, e->name)->is_tag))

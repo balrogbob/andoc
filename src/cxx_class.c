@@ -51,6 +51,11 @@ CxxClass *new_class(Name *name, Token *tok, Scope *parent, TypeKind kind, Scope 
   return c;
 }
 
+// Whether the class ty is complete, after an instantiation if that is needed.
+bool is_complete(Type *ty, Token *tok) {
+  return ty->cls->is_complete || (ty->cls->in_template && complete_class(ty->cls, tok));
+}
+
 void require_complete(Type *ty, Token *tok) {
   Type *e = elem_type(ty);
   if (is_class(e) && e->cls->in_template && !e->cls->is_complete)
