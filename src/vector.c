@@ -789,8 +789,10 @@ static Node *build(Type *ty, Node **e, Token *tok) {
   int n = ty->array_len, nvar = 0, last = 0;
   bool same = true;
   char bytes[32] = {0};
-  if (base->size == 16 && n == 2)
-    return join(ty, in_lane0(cast(lower(e[0]), base), false), in_lane0(cast(lower(e[1]), base), false));
+  if (base->size == 16 && n == 2) {
+    Node *lo = in_lane0(cast(lower(e[0]), base), false), *hi = in_lane0(cast(lower(e[1]), base), false);
+    return join(ty, lo, hi);
+  }
   if (base->size == 16)
     return in_lane0(cast(lower(e[0]), base), false);
   for (int i = 0; i < n; i++) {
@@ -1245,7 +1247,8 @@ static Node *shuffle_wide(Node *a, Node *b, int8_t *s) {
       m[i] = s[i] >= 32 ? s[i] - 32 : -1;
     return vor(r, permute_bytes(b, m));
   }
-  return join(ty, shuffle_halves(a, b, s), shuffle_halves(a, b, s + 16));
+  Node *lo = shuffle_halves(a, b, s), *hi = shuffle_halves(a, b, s + 16);
+  return join(ty, lo, hi);
 }
 
 // 16 bytes of a and b, which have 32.
@@ -1262,7 +1265,8 @@ static Node *shuffle_halves(Node *a, Node *b, int8_t *s) {
       }
     Node *x = k ? b : a;
     if (lo && hi) {
-      v[k] = shuffle_x86(hold(half(x, 0)), hold(half(x, 1)), m[k]);
+      Node *l = hold(half(x, 0)), *h = hold(half(x, 1));
+      v[k] = shuffle_x86(l, h, m[k]);
     } else if (lo || hi) {
       for (int i = 0; hi && i < 16; i++)
         if (m[k][i] >= 0)
@@ -1277,7 +1281,8 @@ static Node *shuffle_halves(Node *a, Node *b, int8_t *s) {
     return v[0] ? v[0] : v[1];
   for (int i = 0; i < 16; i++)
     take[i] = s[i] < 0 ? -1 : s[i] >= 32 ? i + 16 : i;
-  return shuffle_x86(hold(v[0]), hold(v[1]), take);
+  Node *l = hold(v[0]), *h = hold(v[1]);
+  return shuffle_x86(l, h, take);
 }
 
 // n bytes (8 or 16) of a and b, which have n bytes each.
@@ -1853,7 +1858,8 @@ static Node *lower_value(Node *n) {
     Node *a = lower(n->lhs);
     if (constant && n->rhs->val >= 0 && n->rhs->val < a->ty->array_len)
       return element(a, (int)n->rhs->val);
-    return in_memory(hold(a), n->ty, lower(n->rhs));
+    a = hold(a);
+    return in_memory(a, n->ty, lower(n->rhs));
   }
   case ND_VSHUF: {
     Node *a = lower(n->lhs);
@@ -1867,8 +1873,10 @@ static Node *lower_value(Node *n) {
     return convert(n, lower(n->lhs));
   case ND_SHL: case ND_SHR:
     return shift_operator(n, lower(n->lhs));
-  case ND_EQ: case ND_NE: case ND_LT: case ND_LE:
-    return compare(n, lower(n->lhs), lower(n->rhs));
+  case ND_EQ: case ND_NE: case ND_LT: case ND_LE: {
+    Node *a = lower(n->lhs);
+    return compare(n, a, lower(n->rhs));
+  }
   case ND_ADD: case ND_SUB: case ND_MUL: case ND_DIV: case ND_MOD: {
     Node *a = lower(n->lhs);
     return arithmetic(n, a, lower(n->rhs));
