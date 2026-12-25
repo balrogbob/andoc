@@ -1343,7 +1343,7 @@ static bool is_local_binding(Obj *v) {
     return true;
   if (!target.pic)
     return true;   // no GOT (Windows: the PE linker resolves every address)
-  return v->is_definition && (v->is_static || v->is_hidden || v->is_protected);
+  return v->is_definition && (v->is_static || v->is_hidden || v->is_protected || exe_variable(v));
 }
 
 // Address of a global function or variable into rax.

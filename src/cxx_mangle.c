@@ -190,6 +190,12 @@ static void variable_tags(Mangler *m, Decl *d) {
 }
 
 static void function_tags(Mangler *m, CxxFunc *fn) {
+  if (fn->attr.enable_if) {
+    puts_(m, "Ua9enable_ifI");
+    for (int i = 0; i < fn->attr.enable_if; i++)
+      puts_(m, "Lb1E");
+    puts_(m, "E");
+  }
   if (!abi_tags_used)
     return;
   Tags seen = {0};

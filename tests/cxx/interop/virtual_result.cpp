@@ -1,5 +1,5 @@
 // The first use of a specialization is as the result of a virtual function.
-#include <cstdio>
+extern "C" int printf(const char *, ...);
 template<class T, class = T> struct Vec {
   T a[4]; int n = 0;
   Vec() {}

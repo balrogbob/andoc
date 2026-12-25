@@ -67,6 +67,8 @@
 #define IV_NEW_MAX 4
 // Rounds with IV steps, per function.
 #define IV_ROUNDS_MAX 64
+// Rounds in which ir_sroa has split slots.
+#define SROA_ROUNDS_MAX 8
 
 // Host 128-bit integers for the magic-number and overflow arithmetic.
 typedef unsigned __int128 u128;
@@ -96,12 +98,13 @@ typedef struct {
 // Local definition record (Opt.dr).
 typedef struct {
   int epoch;             // 0: no record
-  IrOp op;               // IR_XOR or IR_CMP
+  IrOp op;               // see walk_inst
   int src;               // the vreg read
   int ser;               // wser[src] when the record was made
   int64_t imm;           // the immediate operand (canonical for type)
   IrCond cond;           // IR_CMP
   IrType type;           // the operand type
+  bool exact;            // IR_SAR
 } DefRec;
 
 typedef struct {
@@ -738,6 +741,9 @@ static void rewrite_addr(Opt *o, IrAddr *ad, bool form) {
     Fact *F = &o->facts[j];
     if (F->kind == FK_COPY) {
       ad->index = F->src;
+    } else if (F->kind == FK_ADDI && llabs(F->imm) < 1 << 20) {
+      ad->index = F->src;
+      ad->offset += F->imm * ad->scale;
     } else if (F->kind == FK_CONST && !irt_is_fp(F->type)) {
       ad->offset += (int64_t)((uint64_t)F->imm * (uint64_t)ad->scale);
       ad->has_index = false;
@@ -1020,9 +1026,23 @@ static void simplify_int_bin(Opt *o, IrInst *in) {
   }
   uint64_t uy = uwide(t, y);
   uint64_t ones = t == IRT_I32 ? 0xffffffffULL : ~0ULL;
+  DefRec *r;
   switch (in->op) {
+  case IR_SHL:
+    // The size of n elements, where n is a pointer difference.
+    if (y != 0 && in->a.kind == IRO_VREG && rec_get(o, in->a.vreg, IR_SAR, &r) && r->exact && r->type == t &&
+        r->imm > 0 && y > 0 && y < (t == IRT_I32 ? 32 : 64)) {
+      if (r->imm != y)
+        set_bin(o, in, y > r->imm ? IR_SHL : IR_SAR, y > r->imm ? y - r->imm : r->imm - y);
+      else
+        set_mov(o, in, in->a);
+      in->exact = in->op == IR_SAR;
+      in->a.vreg = r->src;
+      return;
+    }
+    // Fall through.
   case IR_ADD: case IR_SUB: case IR_OR: case IR_XOR:
-  case IR_SHL: case IR_SHR: case IR_SAR:
+  case IR_SHR: case IR_SAR:
     // Shifts by 0 and identities; counts other than 0 are left alone.
     if (y == 0)
       set_mov(o, in, in->a);
@@ -1036,6 +1056,10 @@ static void simplify_int_bin(Opt *o, IrInst *in) {
       set_bin(o, in, IR_SHL, log2u(uy));
     else if (op_b01(o, &in->a))
       mul_bool(o, in);
+    else if (in->a.kind == IRO_VREG && rec_get(o, in->a.vreg, IR_MUL, &r) && r->type == t) {
+      set_bin(o, in, IR_MUL, canon(t, (uint64_t)y * (uint64_t)r->imm));
+      in->a.vreg = r->src;
+    }
     return;
   case IR_AND:
     if (y == 0)
@@ -1301,6 +1325,35 @@ static bool is_commutative(IrOp op) {
 
 // Processes one instruction against the current state, then updates the state
 // with its definition. Returns false when the instruction is to be deleted.
+// The largest memcpy or memset that is not left to the library.
+#define MEM_INLINE_MAX 64
+
+// memcpy(d, s, n) and memset(d, 0, n) with a small constant n are IR_COPY and
+// IR_ZERO, when nothing reads the result.
+static void fold_mem_call(Opt *o, IrInst *in) {
+  Obj *fn = in->callee;
+  if (!fn || in->nargs != 3 || in->aggr || in->target[1] || (in->has_dst && o->uses[in->dst]) ||
+      (fn->is_definition && fn->is_static))
+    return;
+  bool copy = !strcmp(fn->name, "memcpy");
+  int64_t n, c;
+  if ((!copy && strcmp(fn->name, "memset")) || in->args[0].kind != IRO_VREG ||
+      (copy && in->args[1].kind != IRO_VREG) || !int_const_of(o, &in->args[2], &n) || n < 0 || n > MEM_INLINE_MAX ||
+      (!copy && (!int_const_of(o, &in->args[1], &c) || (c & 255))))
+    return;
+  IrOperand d = in->args[0], s = in->args[1];
+  Token *tok = in->tok;
+  memset(in, 0, sizeof *in);
+  in->op = copy ? IR_COPY : IR_ZERO;
+  in->type = IRT_I64;
+  in->a = d;
+  if (copy)
+    in->b = s;
+  in->imm = n;
+  in->tok = tok;
+  o->changes++;
+}
+
 static bool walk_inst(Opt *o, IrBlock *b, int k, IrInst *in, int g) {
   // Constant operands move to the right of commutative operators and of
   // integer compares (the mirrored condition keeps the meaning).
@@ -1323,6 +1376,8 @@ static bool walk_inst(Opt *o, IrBlock *b, int k, IrInst *in, int g) {
       rewrite_val(o, &in->args[i], !irt_is_fp(in->args[i].type) && !in->args[i].aggr);
     if (in->op == IR_CALL && !in->callee)
       rewrite_val(o, &in->a, false);
+    if (in->op == IR_CALL)
+      fold_mem_call(o, in);
   } else {
     bool imm_ok = (is_int_binop(in->op) || in->op == IR_CMP || in->op == IR_CBR) &&
                   !irt_is_fp(in->type);
@@ -1356,7 +1411,8 @@ static bool walk_inst(Opt *o, IrBlock *b, int k, IrInst *in, int g) {
     bool b01 = !(o->has_pre && *o->has_pre) && defines_b01(o, in);
     DefRec rec;
     memset(&rec, 0, sizeof rec);
-    if ((in->op == IR_XOR || in->op == IR_CMP || in->op == IR_AND) && in->a.kind == IRO_VREG &&
+    if ((in->op == IR_XOR || in->op == IR_CMP || in->op == IR_AND || in->op == IR_SAR || in->op == IR_MUL) &&
+        in->a.kind == IRO_VREG &&
         in->b.kind == IRO_IMM && !irt_is_fp(in->type)) {
       rec.epoch = o->epoch;
       rec.op = in->op;
@@ -1365,6 +1421,7 @@ static bool walk_inst(Opt *o, IrBlock *b, int k, IrInst *in, int g) {
       rec.imm = in->b.imm;
       rec.cond = in->cond;
       rec.type = in->type;
+      rec.exact = in->exact;
     }
     // The extension fact is read (through update_ext) before the definition
     // kills the old state, so a MOV can copy its source's fact.
@@ -1928,6 +1985,9 @@ static void dce(Opt *o) {
         gone++;
         continue;
       }
+      if (in->op == IR_CALL && in->has_dst && mark[in->dst] != i + 1 && !in->aggr &&
+          !(k + 1 < b->ninsts && in[1].op == IR_RES2))
+        in->has_dst = false;   // nothing reads the result
       if (in->has_dst)
         mark[in->dst] = 0;
       int **ptrs;
@@ -1969,9 +2029,10 @@ static void dce(Opt *o) {
 // An instruction I of the loop moves to the preheader when all of these hold:
 //  - its operation is pure and cannot trap (integer arithmetic except division
 //    and remainder, conversions except FTOSI/FTOUI, fp arithmetic, compares,
-//    address computations, constants). Loads, stores, calls and division are
-//    never moved: memory may change in the loop, and a division may trap on a
-//    path the loop guards.
+//    address computations, constants). Stores, calls and division are never
+//    moved: a division may trap on a path the loop guards. Loads are, when
+//    nothing in the loop can write what they read (LoopMem) and they cannot
+//    trap or are executed whenever the loop is entered.
 //  - I defines its dst and no other instruction in the function defines dst.
 //    So the value of dst is always the value I computes.
 //  - Every use of dst is dominated by I (in the same block, after I). So every
@@ -1984,6 +2045,8 @@ static void dce(Opt *o) {
 //
 // The copies made into the preheader keep their relative order, so the order
 // of definitions is the order of the dependency chain above.
+
+static bool mem_fwd_enabled(void);
 
 static bool licm_pure(IrOp op) {
   switch (op) {
@@ -2112,11 +2175,93 @@ static bool wide_imm_inst(IrInst *in) {
 
 // Moves the invariant instructions of one loop to a preheader. Returns true
 // when the function changed.
+static bool range_overlap(const IrAddr *a, int na, const IrAddr *b, int nb);
+static int mem_size_of(IrInst *in);
+
+// What a loop writes.
+typedef struct {
+  IrInst **w;      // its stores, and copies and calls that may write anything
+  int n, cap;
+  int *exits;      // the blocks that leave it or jump back to the header
+  int nexits;
+} LoopMem;
+
+// Whether the write w may change what the load in reads. The loop does not
+// change in's address. escaped: the slots whose address is taken.
+static bool may_write(IrInst *w, IrInst *in, const bool *escaped) {
+  bool own = in->addr.kind == IRA_SLOT && !escaped[in->addr.slot];   // reached only by its slot
+  if (w->op != IR_STORE && w->op != IR_VSTORE)
+    return !own;
+  const IrAddr *a = &w->addr, *b = &in->addr;
+  if (a->kind == b->kind && (a->kind == IRA_SLOT   ? a->slot == b->slot
+                             : a->kind == IRA_SYM ? a->sym == b->sym
+                                                  : a->vreg == b->vreg))
+    return range_overlap(a, mem_size_of(w), b, in->mem_size);
+  if (own || (a->kind != IRA_VREG && b->kind != IRA_VREG))
+    return false;
+  if (a->kind == IRA_SLOT && !escaped[a->slot])
+    return false;
+  return !w->alias || !in->alias || w->alias == in->alias;
+}
+
+// Whether the load in, in block b of the loop, can be done before the loop.
+static bool load_can_move(LoopMem *m, const Dom *dom, IrInst *in, int b, const bool *escaped) {
+  if (in->is_volatile || irt_is_vec(in->type))
+    return false;
+  for (int i = 0; i < m->n; i++)
+    if (may_write(m->w[i], in, escaped))
+      return false;
+  if (in->addr.kind != IRA_VREG && !in->addr.has_index)
+    return true;
+  for (int i = 0; i < m->n; i++)
+    if (m->w[i]->op == IR_CALL || m->w[i]->op == IR_ASM)
+      return false;   // it may not come back
+  for (int i = 0; i < m->nexits; i++)
+    if (!dominates(dom, b, m->exits[i]))
+      return false;
+  return m->nexits > 0;
+}
+
+static void loop_mem(IrFunc *f, const Dom *dom, int h, const bool *inloop, LoopMem *m) {
+  m->n = m->nexits = 0;
+  for (int i = 0; i < f->nblocks; i++) {
+    if (!inloop[i])
+      continue;
+    IrBlock *b = f->blocks[i];
+    bool out = false;
+    for (int s = 0; s < b->nsuccs; s++)
+      out |= !inloop[b->succs[s]->id] || b->succs[s]->id == h;
+    if (out || !b->nsuccs)
+      m->exits[m->nexits++] = i;
+    for (int k = 0; k < b->ninsts; k++) {
+      IrInst *in = &b->insts[k];
+      if (in->op != IR_STORE && in->op != IR_VSTORE && in->op != IR_COPY && in->op != IR_ZERO &&
+          in->op != IR_CALL && in->op != IR_ASM)
+        continue;
+      if (m->n == m->cap) {
+        m->cap = m->cap ? 2 * m->cap : 32;
+        m->w = realloc(m->w, sizeof(IrInst *) * m->cap);
+      }
+      m->w[m->n++] = in;
+    }
+  }
+}
+
+// Whether f may have a loop: a loop has an edge to an earlier block or to its
+// own, whatever the order of the blocks. Most small functions have none.
+static bool may_loop(IrFunc *f) {
+  for (int i = 0; i < f->nblocks; i++)
+    for (int s = 0; s < f->blocks[i]->nsuccs; s++)
+      if (f->blocks[i]->succs[s]->id <= i)
+        return true;
+  return false;
+}
+
 static bool licm_step(IrFunc *f) {
   ir_drop_unreachable(f);   // also computes predecessors and successors
   int nb = f->nblocks;
   int nv = f->nvregs;
-  if (nb < 2)
+  if (nb < 2 || !may_loop(f))
     return false;
   Dom dom = compute_dominators(f);
 
@@ -2168,6 +2313,14 @@ static bool licm_step(IrFunc *f) {
   }
   bool *hoisted = calloc(total + 1, sizeof(bool));
   int *stack = malloc(sizeof(int) * (nb + 1));
+  LoopMem mem = {.exits = malloc(sizeof(int) * nb)};
+  bool *escaped = calloc(f->nslots + 1, sizeof(bool));
+  for (int i = 0; i < nb; i++)
+    for (int k = 0; k < f->blocks[i]->ninsts; k++) {
+      IrInst *in = &f->blocks[i]->insts[k];
+      if (in->op == IR_ADDR && in->addr.kind == IRA_SLOT)
+        escaped[in->addr.slot] = true;
+    }
   for (int h = 1; h < nb && !did; h++) {
     IrBlock *hb = f->blocks[h];
     // Back edges into h: loop body = h plus the blocks that reach a latch.
@@ -2198,6 +2351,8 @@ static bool licm_step(IrFunc *f) {
       }
     }
 
+    if (ir_opt_level >= 2 && mem_fwd_enabled())
+      loop_mem(f, &dom, h, inloop, &mem);
     // Vregs defined in the loop; the invariant ones start as those with no
     // definition in the loop at all.
     // posb: the instructions that may move if their operands are invariant.
@@ -2212,7 +2367,8 @@ static bool licm_step(IrFunc *f) {
         if (!in->has_dst)
           continue;
         varies[in->dst] = h;
-        if (!licm_pure(in->op) || ndefs[in->dst] != 1 || !dom_uses[in->dst])
+        bool load = in->op == IR_LOAD && ir_opt_level >= 2 && mem_fwd_enabled();
+        if (!(load || licm_pure(in->op)) || ndefs[in->dst] != 1 || !dom_uses[in->dst])
           continue;
         if (npos == npos_cap) {
           npos_cap = npos_cap ? 2 * npos_cap : 32;
@@ -2242,6 +2398,9 @@ static bool licm_step(IrFunc *f) {
           posb[rest++] = posb[c];
           continue;
         }
+        // (Its address does not change in the loop, as may_write wants it.)
+        if (in->op == IR_LOAD && !load_can_move(&mem, &dom, in, posb[c].b, escaped))
+          continue;
         hoisted[hat[posb[c].b] + posb[c].k] = true;
         varies[in->dst] = 0;
         cb[ncand] = posb[c].b;
@@ -2392,6 +2551,9 @@ static bool licm_step(IrFunc *f) {
   free(hat);
   free(hoisted);
   free(stack);
+  free(mem.w);
+  free(mem.exits);
+  free(escaped);
   free(dom_uses);
   free(ndefs);
   free(defb);
@@ -2495,8 +2657,37 @@ static bool lower_div(IrFunc *f, IrInst *in, InstBuf *ib) {
   int sh;
   InstBuf local = {NULL, 0, 0};
   int q = rem ? ir_new_vreg(f, t, NULL) : in->dst;
-  if (sgn) {
-    int64_t d = in->b.imm;
+  int64_t d = in->b.imm;
+  if (sgn && in->exact && !rem && d > 1) {
+    // Shift out the factor 2^k and multiply by the inverse of the odd one.
+    int k = __builtin_ctzll(d);
+    uint64_t odd = (uint64_t)d >> k, inv = odd;
+    for (int i = 0; i < 5; i++)
+      inv *= 2 - odd * inv;
+    int s = odd == 1 ? q : k ? ir_new_vreg(f, t, NULL) : a;
+    if (k) {
+      ib_bin(f, &local, IR_SAR, t, s, a, ir_imm_op(k, t), in);
+      local.v[local.n - 1].exact = true;
+    }
+    if (odd != 1)
+      ib_bin(f, &local, IR_MUL, t, q, s, ir_imm_op(canon(t, inv), t), in);
+  } else if (sgn && d > 1 && is_pow2((uint64_t)d)) {
+    // The quotient rounds toward 0: add d - 1 to a negative dividend first.
+    int k = log2u((uint64_t)d);
+    int u = ir_new_vreg(f, t, NULL), v = ir_new_vreg(f, t, NULL), s = a;
+    if (k > 1)
+      ib_bin(f, &local, IR_SAR, t, s = ir_new_vreg(f, t, NULL), a, ir_imm_op(N - 1, t), in);
+    ib_bin(f, &local, IR_SHR, t, u, s, ir_imm_op(N - k, t), in);
+    ib_bin(f, &local, IR_ADD, t, v, a, ir_vreg_op(f, u), in);
+    if (rem) {
+      int w = ir_new_vreg(f, t, NULL);
+      ib_bin(f, &local, IR_AND, t, w, v, ir_imm_op(-d, t), in);
+      ib_bin(f, &local, IR_SUB, t, in->dst, a, ir_vreg_op(f, w), in);
+      rem = false;
+    } else {
+      ib_bin(f, &local, IR_SAR, t, q, v, ir_imm_op(k, t), in);
+    }
+  } else if (sgn) {
     if (!signed_magic(d, t, &m, &sh))
       return false;
     int h = ir_new_vreg(f, t, NULL), s1 = ir_new_vreg(f, t, NULL), s2 = ir_new_vreg(f, t, NULL);
@@ -2896,6 +3087,11 @@ static bool iv_try(IvCtx *c, int iv, int bu, int ku, int64_t step, IrType t) {
       // counter below) is folded by copy propagation, not given a new IV.
       if (!in->has_dst || !inS[in->dst] || in->type != IRT_I64 || in->op == IR_MOV)
         continue;
+      // Nor is iv + constant: an address takes it as an offset, and it costs
+      // one instruction where it is used, as the new IV would.
+      if ((in->op == IR_ADD || in->op == IR_SUB) && in->a.kind == IRO_VREG && in->a.vreg == iv &&
+          in->b.kind == IRO_IMM && imm_fits32(IRT_I64, in->b.imm))
+        continue;
       int w = in->dst;
       bool ok = true, nonS = false;
       int maxu = -1;
@@ -3275,7 +3471,7 @@ static bool iv_loop(IvCtx *c) {
 static bool iv_step(IrFunc *f) {
   ir_drop_unreachable(f);
   int nb = f->nblocks, nv = f->nvregs;
-  if (nb < 2)
+  if (nb < 2 || !may_loop(f))
     return false;
   Dom dom = compute_dominators(f);
   int *ndefs = calloc(nv + 1, sizeof(int));
@@ -3376,25 +3572,63 @@ static bool iv_step(IrFunc *f) {
 // executes one conditional branch and no unconditional jump. Copying is valid
 // for any header that is pure, because the copy runs at the same point of the
 // execution as the jump would have led to the header. Loads are not copied.
+//
+// One of the header's successors must be outside the loop: a loop whose header
+// chooses between two paths of its body would get a second entry.
+static bool leaves_loop(IrFunc *f, const Dom *dom, IrBlock *h, int *mark, int *work) {
+  int n = 0;
+  for (int q = 0; q < h->npreds; q++)
+    if (h->preds[q] != h && dominates(dom, h->id, h->preds[q]->id) && mark[h->preds[q]->id] != h->id) {
+      mark[h->preds[q]->id] = h->id;
+      work[n++] = h->preds[q]->id;
+    }
+  mark[h->id] = h->id;
+  while (n) {
+    IrBlock *b = f->blocks[work[--n]];
+    for (int q = 0; q < b->npreds; q++)
+      if (mark[b->preds[q]->id] != h->id) {
+        mark[b->preds[q]->id] = h->id;
+        work[n++] = b->preds[q]->id;
+      }
+  }
+  return mark[h->succs[0]->id] != h->id || (h->nsuccs > 1 && mark[h->succs[1]->id] != h->id);
+}
+
+// Header instructions copied at most, with the branch.
+#define ROTATE_MAX 9
+
 static bool loop_rotate(IrFunc *f) {
   ir_remove_unreachable(f);
   int nb = f->nblocks;
-  if (nb < 2)
+  if (nb < 2 || !may_loop(f))
     return false;
   Dom dom = compute_dominators(f);
   bool changed = false;
+  int *mark = calloc(nb, sizeof(int)), *work = malloc(sizeof(int) * nb);
+  int nv = f->nvregs;
+  int *home = calloc(nv + 1, sizeof(int));   // the block (+ 1) with all uses and definitions, or -1
+  for (int i = 0; i < nb; i++)
+    for (int k = 0; k < f->blocks[i]->ninsts; k++) {
+      IrInst *in = &f->blocks[i]->insts[k];
+      int **ptrs;
+      int n = inst_uses(in, &ptrs);
+      for (int u = 0; u < n; u++)
+        home[*ptrs[u]] = home[*ptrs[u]] == i + 1 ? i + 1 : -1;   // a definition comes first
+      if (in->has_dst)
+        home[in->dst] = home[in->dst] ? -1 : i + 1;
+    }
   for (int h = 1; h < nb; h++) {
     IrBlock *hb = f->blocks[h];
-    if (hb->ninsts < 1 || hb->ninsts > 5)
+    if (hb->ninsts < 1 || hb->ninsts > ROTATE_MAX)
       continue;
     IrInst *ht = &hb->insts[hb->ninsts - 1];
     if (ht->op != IR_BR && ht->op != IR_CBR)
       continue;
     bool pure = true;
     for (int k = 0; k + 1 < hb->ninsts && pure; k++)
-      if (!licm_pure(hb->insts[k].op))
+      if (!licm_pure(hb->insts[k].op) && hb->insts[k].op != IR_LOAD)
         pure = false;
-    if (!pure || ht->target[0] == hb || ht->target[1] == hb)
+    if (!pure || ht->target[0] == hb || ht->target[1] == hb || !leaves_loop(f, &dom, hb, mark, work))
       continue;
     for (int q = 0; q < hb->npreds; q++) {
       IrBlock *pb = hb->preds[q];
@@ -3404,16 +3638,31 @@ static bool loop_rotate(IrFunc *f) {
       if (pt->op != IR_JMP || pt->target[0] != hb)
         continue;
       pb->ninsts--;
-      for (int k = 0; k + 1 < hb->ninsts; k++) {
+      // A value that only the header reads gets a vreg of its own in the copy.
+      int to[ROTATE_MAX], from[ROTATE_MAX], n = 0;
+      for (int k = 0; k < hb->ninsts; k++) {
         IrInst *d = ir_append(pb, hb->insts[k].op);
         *d = hb->insts[k];
+        int **ptrs;
+        int nu = inst_uses(d, &ptrs);
+        for (int u = 0; u < nu; u++)
+          for (int i = n - 1; i >= 0; i--)
+            if (*ptrs[u] == from[i]) {
+              *ptrs[u] = to[i];
+              break;
+            }
+        if (d->has_dst && d->dst < nv && home[d->dst] == h + 1) {
+          from[n] = d->dst;
+          to[n++] = d->dst = ir_new_vreg(f, f->vregs[d->dst].type, f->vregs[d->dst].name);
+        }
       }
-      IrInst *d = ir_append(pb, ht->op);
-      *d = *ht;
       changed = true;
     }
   }
   dom_free(&dom);
+  free(mark);
+  free(work);
+  free(home);
   if (changed)
     ir_compute_cfg(f);
   return changed;
@@ -3439,7 +3688,8 @@ static bool loop_rotate(IrFunc *f) {
 // - an access through a vreg pointer may reach any symbol, any address-taken
 //   slot, and any other vreg pointer, but not a different byte range off the
 //   same base vreg (same index, if any);
-// - calls, IR_COPY and IR_ZERO may write everything but non-escaped slots.
+// - calls may write everything but non-escaped slots; IR_COPY and IR_ZERO are
+//   writes through their address vreg.
 // Volatile accesses are never facts and are never replaced.
 
 typedef struct {
@@ -3452,6 +3702,7 @@ typedef struct {
   int val;            // vreg, when !val_imm
   int64_t imm;
   int cls;            // MC_*
+  int alias;          // IrInst.alias
 } MemFact;
 
 enum { MC_SLOT, MC_ESLOT, MC_SYM, MC_VREG };
@@ -3472,6 +3723,8 @@ typedef struct {
   unsigned nhash;
   uint64_t *mask_any;        // vreg, symbol and escaped-slot facts
   uint64_t *mask_vreg;       // vreg-based facts
+  uint64_t *other[IR_ALIAS_CLASSES];   // facts that a store of this class cannot
+                             // change, unless it is to the same address
   uint64_t *in, *out, *cur, *tmp;
   int changes;
 } MemOpt;
@@ -3544,6 +3797,7 @@ static bool mem_fact_of(MemOpt *m, IrInst *in, MemFact *mf) {
   mf->addr = in->addr;
   mf->size = in->mem_size;
   mf->type = in->type;
+  mf->alias = in->alias;
   switch (in->addr.kind) {
   case IRA_SLOT: mf->cls = m->escaped[in->addr.slot] ? MC_ESLOT : MC_SLOT; break;
   case IRA_SYM: mf->cls = MC_SYM; break;
@@ -3638,6 +3892,9 @@ static void mem_collect(MemOpt *m) {
   m->symlist = malloc(sizeof(int) * (n + 1));
   m->mask_any = calloc(m->w, sizeof(uint64_t));
   m->mask_vreg = calloc(m->w, sizeof(uint64_t));
+  m->other[0] = calloc((size_t)m->w * IR_ALIAS_CLASSES, sizeof(uint64_t));
+  for (int c = 1; c < IR_ALIAS_CLASSES; c++)
+    m->other[c] = m->other[0] + (size_t)m->w * c;
   int *vf = calloc(nv + 1, sizeof(int)), *sf = calloc(ns + 1, sizeof(int));
   for (int j = 0; j < n; j++) {
     MemFact *mf = &m->facts[j];
@@ -3653,6 +3910,9 @@ static void mem_collect(MemOpt *m) {
       m->symlist[m->nsym++] = j;
     if (mf->cls != MC_SLOT)
       bset(m->mask_any, j);
+    for (int c = 1; c < IR_ALIAS_CLASSES && mf->alias; c++)
+      if (c != mf->alias)
+        bset(m->other[c], j);
     if (mf->cls == MC_VREG)
       bset(m->mask_vreg, j);
   }
@@ -3672,8 +3932,10 @@ static void mem_kill_any(MemOpt *m, uint64_t *s) {
     s[q] &= ~m->mask_any[q];
 }
 
-// The effect of a write of n bytes at *ad on the facts in s.
-static void mem_kill_write(MemOpt *m, uint64_t *s, const IrAddr *ad, int n) {
+// The effect of a write of n bytes at *ad on the facts in s. alias is the
+// class of the write (IrInst.alias).
+static void mem_kill_write(MemOpt *m, uint64_t *s, const IrAddr *ad, int n, int alias) {
+  const uint64_t *other = m->other[alias];
   switch (ad->kind) {
   case IRA_SLOT:
     for (int q = m->sstart[ad->slot]; q < m->sstart[ad->slot + 1]; q++) {
@@ -3683,7 +3945,7 @@ static void mem_kill_write(MemOpt *m, uint64_t *s, const IrAddr *ad, int n) {
     }
     if (m->escaped[ad->slot])   // a vreg pointer may point into this slot
       for (int q = 0; q < m->w; q++)
-        s[q] &= ~m->mask_vreg[q];
+        s[q] &= ~m->mask_vreg[q] | other[q];
     break;
   case IRA_SYM:
     for (int q = 0; q < m->nsym; q++) {
@@ -3693,19 +3955,23 @@ static void mem_kill_write(MemOpt *m, uint64_t *s, const IrAddr *ad, int n) {
         bclr(s, j);
     }
     for (int q = 0; q < m->w; q++)
-      s[q] &= ~m->mask_vreg[q];
+      s[q] &= ~m->mask_vreg[q] | other[q];
     break;
   case IRA_VREG: {
-    // Keep the facts off the same base that the write cannot touch.
+    // Of the facts off the same base, the ranges decide.
     memcpy(m->tmp, s, sizeof(uint64_t) * m->w);
-    mem_kill_any(m, s);
+    for (int q = 0; q < m->w; q++)
+      s[q] &= ~m->mask_any[q] | other[q];
     int v = ad->vreg;
     if (v >= 0 && v < m->nv)
       for (int q = m->vstart[v]; q < m->vstart[v + 1]; q++) {
         int j = m->vlist[q];
         MemFact *mf = &m->facts[j];
-        if (bget(m->tmp, j) && mf->addr.kind == IRA_VREG && mf->addr.vreg == v &&
-            !range_overlap(&mf->addr, mf->size, ad, n))
+        if (!bget(m->tmp, j) || mf->addr.kind != IRA_VREG || mf->addr.vreg != v)
+          continue;
+        if (range_overlap(&mf->addr, mf->size, ad, n))
+          bclr(s, j);
+        else
           bset(s, j);
       }
     break;
@@ -3718,11 +3984,17 @@ static void mem_transfer(MemOpt *m, IrInst *in, int g, uint64_t *s) {
   switch (in->op) {
   case IR_STORE:
   case IR_VSTORE:
-    mem_kill_write(m, s, &in->addr, mem_size_of(in));
+    mem_kill_write(m, s, &in->addr, mem_size_of(in), in->alias);
     break;
-  case IR_CALL:
   case IR_COPY:
   case IR_ZERO:
+    if (in->imm <= 1 << 20) {
+      IrAddr ad = {.kind = IRA_VREG, .vreg = in->a.vreg};
+      mem_kill_write(m, s, &ad, (int)in->imm, 0);
+      break;
+    }
+    // Fall through.
+  case IR_CALL:
     mem_kill_any(m, s);
     break;
   case IR_ASM:
@@ -3731,7 +4003,7 @@ static void mem_transfer(MemOpt *m, IrInst *in, int g, uint64_t *s) {
     break;
   case IR_PARAM:
     if (in->aggr)
-      mem_kill_write(m, s, &in->addr, (int)in->aggr->size);
+      mem_kill_write(m, s, &in->addr, (int)in->aggr->size, 0);
     break;
   default:
     break;
@@ -3884,6 +4156,7 @@ static void mem_free(MemOpt *m) {
   free(m->anext);
   free(m->mask_any);
   free(m->mask_vreg);
+  free(m->other[0]);
   free(m->in);
   free(m->out);
   free(m->cur);
@@ -3928,6 +4201,10 @@ static int mem_opt(IrFunc *f) {
         for (int j = m.ahead[addr_hash(&in->addr) & (m.nhash - 1)]; j >= 0; j = m.anext[j]) {
           if (j == g || !bget(m.cur, j) || !addr_eq(&m.facts[j].addr, &in->addr))
             continue;
+          // A store of this load's class may have changed what a fact of
+          // another class says.
+          if (m.facts[j].alias && m.facts[j].alias != in->alias)
+            continue;
           if (mem_forward(&m, in, &m.facts[j]))
             break;
         }
@@ -3964,7 +4241,8 @@ typedef struct {
   // IR_ADDR (vreg base)
   int64_t off;
   bool has_index;
-  int index, scale;
+  int64_t index;
+  int scale;
 } VKey;
 
 typedef struct { VKey key; int blk, k, dst, next; } VEnt;
@@ -3973,6 +4251,10 @@ typedef struct {
   IrFunc *f;
   Dom dom;
   int *ndefs, *defb, *defk;
+  // A vreg with several definitions has one value between two of them in a
+  // block: ver numbers the last definition walked, bstart the block's start.
+  // ver is NULL when only values that hold everywhere are wanted.
+  int *ver, bstart;
 } Gvn;
 
 static bool gvn_dominates(Gvn *g, int db, int dk, int blk, int k) {
@@ -3997,16 +4279,23 @@ static int gvn_canon(Gvn *g, int v, int blk, int k) {
   }
 }
 
+// The number of the value of v at (blk, k), or -1.
+static int64_t gvn_value(Gvn *g, int v, int blk, int k) {
+  int c = gvn_canon(g, v, blk, k);
+  if (c >= 0 || !g->ver)
+    return c;
+  return (int64_t)MAX(g->ver[v], g->bstart) << 32 | v;
+}
+
 static bool gvn_operand(Gvn *g, IrOperand *op, int blk, int k, int *kind, int64_t *val) {
   *kind = op->kind;
   *val = 0;
   if (op->kind == IRO_IMM)
     *val = op->imm;
   else if (op->kind == IRO_VREG) {
-    int c = gvn_canon(g, op->vreg, blk, k);
-    if (c < 0)
+    *val = gvn_value(g, op->vreg, blk, k);
+    if (*val < 0)
       return false;
-    *val = c;
   }
   return true;
 }
@@ -4067,14 +4356,14 @@ static bool gvn_key(Gvn *g, IrInst *in, int blk, int k, VKey *key) {
       !gvn_operand(g, &in->b, blk, k, &key->bk, &key->bi))
     return false;
   if (in->op == IR_ADDR) {
-    int bv = gvn_canon(g, in->addr.vreg, blk, k);
+    int64_t bv = gvn_value(g, in->addr.vreg, blk, k);
     if (bv < 0)
       return false;
     key->ak = IRO_VREG;
     key->ai = bv;
     key->off = in->addr.offset;
     if (in->addr.has_index) {
-      int iv = gvn_canon(g, in->addr.index, blk, k);
+      int64_t iv = gvn_value(g, in->addr.index, blk, k);
       if (iv < 0)
         return false;
       key->has_index = true;
@@ -4411,12 +4700,16 @@ static bool gvn_run(Opt *o) {
   int *buck = malloc(sizeof(int) * nbuck);
   memset(buck, 0xff, sizeof(int) * nbuck);
   VEnt *ents = malloc(sizeof(VEnt) * (ninst + 1));
-  int nent = 0;
+  int nent = 0, serial = 0;
+  g.ver = calloc(nv + 1, sizeof(int));
   for (int r = nr - 1; r >= 0; r--) {
     int bi = rpo[r];
     IrBlock *b = f->blocks[bi];
+    g.bstart = ++serial;
     for (int k = 0; k < b->ninsts; k++) {
       IrInst *in = &b->insts[k];
+      if (k > 0 && in[-1].has_dst)
+        g.ver[in[-1].dst] = ++serial;
       if (!in->has_dst || !gvn_pure(in))
         continue;
       VKey key;
@@ -4449,6 +4742,9 @@ static bool gvn_run(Opt *o) {
       }
     }
   }
+
+  free(g.ver);
+  g.ver = NULL;
 
   // 2. Branches decided by a dominating branch on the same condition.
   VKey *tk = calloc(nb, sizeof(VKey));
@@ -4564,6 +4860,16 @@ static bool gvn_enabled(void) {
 }
 
 static void opt_rounds(IrFunc *f);
+
+// ANDOC_IR_SROA=0 turns ir_sroa off.
+static bool sroa_enabled(void) {
+  static int on = -1;
+  if (on < 0) {
+    const char *e = getenv("ANDOC_IR_SROA");
+    on = !(e && !strcmp(e, "0"));
+  }
+  return on;
+}
 
 // The induction-variable pass creates vregs between rounds: grow the per-vreg
 // arrays of the optimizer state to match.
@@ -4689,6 +4995,44 @@ static int and_trunc_fold(IrFunc *f) {
   return folds;
 }
 
+// [symbol + index] in a loop: neither target has such an address, so each
+// access computes the symbol's address first. That goes into a vreg of its own,
+// which can leave the loop (and is computed again at its use when no register is
+// free, as before).
+static void symbol_bases(IrFunc *f) {
+  enum { MAX_SYM = 8 };
+  bool any = false;
+  for (int i = 0; i < f->nblocks; i++) {
+    IrBlock *b = f->blocks[i];
+    Obj *sym[MAX_SYM];
+    int base[MAX_SYM], n = 0;
+    for (int k = 0; k < b->ninsts && b->loop_depth > 0; k++) {
+      IrInst *in = &b->insts[k];
+      if ((in->op != IR_LOAD && in->op != IR_STORE) || in->addr.kind != IRA_SYM || !in->addr.has_index)
+        continue;
+      int j = 0;
+      while (j < n && sym[j] != in->addr.sym)
+        j++;
+      if (j == n) {
+        if (n == MAX_SYM)
+          break;
+        IrInst a = {.op = IR_ADDR, .type = IRT_I64, .has_dst = true, .tok = in->tok,
+                    .addr = {.kind = IRA_SYM, .sym = in->addr.sym}};
+        a.dst = base[n] = ir_new_vreg(f, IRT_I64, NULL);
+        sym[n++] = in->addr.sym;
+        insert_after(b, k - 1, a);
+        in = &b->insts[++k];
+      }
+      in->addr.kind = IRA_VREG;
+      in->addr.vreg = base[j];
+      in->addr.sym = NULL;
+      any = true;
+    }
+  }
+  while (any && licm_step(f))
+    ;
+}
+
 void ir_optimize(IrFunc *f, int level) {
   if (level < 1 || f->nblocks == 0)
     return;
@@ -4713,11 +5057,21 @@ void ir_optimize(IrFunc *f, int level) {
     opt_rounds(f);
   // Last: the loop shape the emitters see (one conditional branch per
   // iteration). Nothing after this relies on the natural loops.
-  loop_rotate(f);
+  // Now the first block of a loop's body is its header, and more loads are sure
+  // to be executed: another round for what can leave the loop.
+  if (loop_rotate(f) && level >= 2) {
+    bool did = false;
+    while (licm_step(f))
+      did = true;
+    (void)did;
+    opt_rounds(f);
+  }
   // Loop vectorizer (ir_vec.c): after rotation, so each innermost loop is one
   // block. ANDOC_IR_VEC=0 turns it off.
   if (level >= 2)
     ir_vectorize(f, level);
+  if (level >= 2)
+    symbol_bases(f);
 }
 
 void ir_optimize_early(IrFunc *f, int level) {
@@ -4742,8 +5096,8 @@ static void opt_rounds(IrFunc *f) {
   o->b01_epoch = calloc(o->nv + 1, sizeof(int));
   // A round with IV steps (at most IV_ROUNDS_MAX of them) buys one more, because
   // they leave copies and dead chains for the next round to fold.
-  int ivrounds = 0;
-  for (int round = 0; round < OPT_MAX_ROUNDS + ivrounds; round++) {
+  int ivrounds = 0, srounds = 0;
+  for (int round = 0; round < OPT_MAX_ROUNDS + ivrounds + srounds; round++) {
     o->changes = 0;
     opt_resize(o);
     ir_drop_unreachable(f);     // also computes predecessors
@@ -4773,6 +5127,14 @@ static void opt_rounds(IrFunc *f) {
       o->changes++;
     if (ir_opt_level >= 2 && mem_fwd_enabled() && mem_opt(f) > 0)
       o->changes++;
+    if (sroa_enabled() && srounds < SROA_ROUNDS_MAX && ir_sroa(f)) {
+      o->changes++;
+      srounds++;
+      opt_resize(o);
+      ir_drop_unreachable(f);
+      dce(o);
+      continue;
+    }
     if (ir_opt_level >= 2 && iv_allowed && ivrounds < IV_ROUNDS_MAX) {
       for (int i = 0; i < f->nblocks; i++)
         f->blocks[i]->iv_done = false;

@@ -1,6 +1,6 @@
 // Explicit instantiations after `extern template` and uses, and functions with
 // C linkage that are declared in blocks.
-#include <cstdio>
+extern "C" int printf(const char *, ...);
 template<int N> int f(int a) { return a + N; }
 extern template int f<3>(int);
 template<class T> struct Q { Q(); int f() { return 1; } int g(); static T s; T k = 9; };

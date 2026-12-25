@@ -9,7 +9,7 @@ __AC_BEGIN
 namespace __detail {
 // Fills the hole at i of the heap [first, first + n) with v, moving it down.
 template<class I, class D, class T, class C>
-constexpr void __sift_down(I first, D i, D n, T v, C& comp) {
+[[gnu::noinline]] constexpr void __sift_down(I first, D i, D n, T v, C& comp) {
   for (D child; (child = 2 * i + 1) < n; i = child) {
     if (child + 1 < n && comp(first[child], first[child + 1]))
       ++child;

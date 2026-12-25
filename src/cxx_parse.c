@@ -821,22 +821,25 @@ static Token *closing(Token *tok) {
 static Dop *suffixes(Token **rest, Token *tok, Declarator *d, int mode) {
   Dop *list = NULL;
   for (;;) {
-    Dop *op = xcalloc(1, sizeof(Dop));
+    Dop *op = arena_alloc(sizeof(Dop));
     op->tok = tok;
     if (is(tok, T_LBRACKET) && !is(tok->next, T_LBRACKET)) {
       op->kind = OP_ARRAY;
-      if (is(tok->next, T_RBRACKET)) {
+      Token *in = tok->next;
+      while (is(in, T_RESTRICT))     // int fd[_Nonnull 2]
+        in = in->next;
+      if (is(in, T_RBRACKET)) {
         op->len = -1;
-        tok = tok->next->next;
+        tok = in->next;
       } else if (mode & NEW_TYPE && !(list && list->kind == OP_ARRAY)) {
-        op->count = parse_expr(&tok, tok->next);
+        op->count = parse_expr(&tok, in);
         tok = skip_tok(tok, T_RBRACKET);
-      } else if (cx.pattern && range_depends(tok->next, closing(tok))) {
+      } else if (cx.pattern && range_depends(in, closing(tok))) {
         op->len = 1;
-        op->dep = dep_value(tok->next, closing(tok));
+        op->dep = dep_value(in, closing(tok));
         tok = skip_balanced(tok);
       } else {
-        Token *at = tok->next;
+        Token *at = in;
         Type *ty;
         bool no_gt = cx.no_gt;
         cx.no_gt = false;
@@ -965,7 +968,7 @@ static Dop *declarator_ops(Token **rest, Token *tok, Declarator *d, int mode) {
   Dop *head = NULL, **tail = &head;
   tok = skip_attributes(tok);
   for (;;) {
-    Dop *op = xcalloc(1, sizeof(Dop));
+    Dop *op = arena_alloc(sizeof(Dop));
     if (!ptr_operator(&tok, tok, op))
       break;
     *tail = op;
@@ -1450,7 +1453,7 @@ Type *deduce_auto(Type *ty, Node *e, Token *tok) {
 //
 
 CxxFunc *new_function(Name *name, Token *tok, Scope *scope, Type *ty) {
-  CxxFunc *fn = xcalloc(1, sizeof(CxxFunc));
+  CxxFunc *fn = arena_alloc(sizeof(CxxFunc));
   fn->name = name ? name : intern_name("", 0);
   fn->tok = tok;
   fn->scope = scope;
@@ -1644,6 +1647,10 @@ Obj *runtime_fn(char *name, Type *ret, int nparams, ...) {
     o->is_function = true;
     o->is_extern = true;
     o->is_placeholder = true;
+    static char *noret[] = {"__cxa_throw", "__cxa_rethrow", "__cxa_throw_bad_array_new_length", "__cxa_bad_cast",
+                            "__cxa_bad_typeid"};
+    for (int i = 0; i < 5; i++)
+      o->is_noreturn |= !strcmp(name, noret[i]);
     add_global(o);
   }
   return o;
@@ -1708,7 +1715,10 @@ CxxFunc *declare_function(Spec *s, Declarator *d) {
     sc = enclosing_ns(sc);
   }
   CxxClass *c = sc->kind == SC_CLASS ? sc->cls : NULL;
-  bool c_linkage = cx.linkage_c && !c;
+  // Clang gives an overloadable function a C++ name even in extern "C". Those
+  // with enable_if are overloads of the one without. Bionic uses both.
+  bool c_linkage = cx.linkage_c && !c && !s->attr.is_overloadable && !d->attr.is_overloadable;
+  int enable_if = s->attr.enable_if + d->attr.enable_if;
   bool is_main = sc == global_ns && !strcmp(d->name->s, "main") && !c;
 
   if (d->is_ctor || d->is_dtor) {
@@ -1742,7 +1752,8 @@ CxxFunc *declare_function(Spec *s, Declarator *d) {
   }
   for (Decl *e = set; e && !fn && !hidden; e = e->next) {
     CxxFunc *f = e->fn;
-    if (e->target || f->is_pattern || f->inherited_from || !spells_same_clause(f->requires_tok, d->requires_tok))
+    if (e->target || f->is_pattern || f->inherited_from || f->attr.enable_if != enable_if ||
+        !spells_same_clause(f->requires_tok, d->requires_tok))
       continue;
     if (c_linkage && f->is_extern_c && !c) {
       if (!same_params(f->ty, d->ty))
@@ -2059,6 +2070,8 @@ void merge_attributes(Attr *to, Attr *a) {
   to->is_always_inline |= a->is_always_inline;
   to->is_noreturn |= a->is_noreturn;
   to->is_dllexport |= a->is_dllexport;
+  to->enable_if = MAX(to->enable_if, a->enable_if);
+  to->enable_if_fails |= a->enable_if_fails;
   to->visibility = a->visibility ? a->visibility : to->visibility;
   to->ctor_prio = MAX(to->ctor_prio, a->ctor_prio);
   to->dtor_prio = MAX(to->dtor_prio, a->dtor_prio);

@@ -519,6 +519,30 @@ expect "that program works" run ./thinmain
 rm thin/sub/a_long_member_name.o
 expect_fail "a missing member of it is named" "a_long_member_name.o" "$ANDOC" thinmain.c thin/lib.a -o thinmain
 
+# Type-based aliasing is on, and off for a file that asks for that.
+cat > alias.c <<'EOF'
+int printf(const char *, ...);
+#ifdef MAY
+typedef int __attribute__((may_alias)) I;
+#else
+typedef int I;
+#endif
+__attribute__((noinline)) int f(I *i, float *x) { int a = *i; *x = 1; return *i - a; }
+int main(void) { int i = 0; return f((I *)&i, (float *)&i) != 0x3f800000; }
+EOF
+expect "-fno-strict-aliasing" sh -c "'$ANDOC' -O2 -fno-strict-aliasing alias.c -o alias && ./alias"
+expect "__attribute__((may_alias))" sh -c "'$ANDOC' -O2 -DMAY alias.c -o alias && ./alias"
+
+# A variable of the program is addressed directly, one of a shared library
+# through its GOT, where the program's variable of the same name takes over.
+echo 'int shared_v = 1; int get_v(void) { return shared_v; } int *addr_v(void) { return &shared_v; }' > piclib.c
+echo 'int shared_v = 2; int get_v(void); int *addr_v(void); int main(void) { return !(get_v() == 2 && addr_v() == &shared_v); }' > picmain.c
+for o in -O0 -O2; do
+  expect "a shared library uses the program's variable $o" sh -c \
+    "'$ANDOC' $o -fPIC -c piclib.c -o piclib.o && '$ANDOC' -shared piclib.o -o libpiclib.so && '$ANDOC' $o -c picmain.c && '$ANDOC' picmain.o -L. -lpiclib -o picmain && LD_LIBRARY_PATH=. ./picmain"
+  expect "-shared alone is enough $o" sh -c "'$ANDOC' $o -shared piclib.c -o libpiclib.so && LD_LIBRARY_PATH=. ./picmain"
+done
+
 expect_fail "ranlib rejects a missing archive" "No such file" bin/ranlib missing.a
 
 if [ "$fail" -eq 0 ]; then

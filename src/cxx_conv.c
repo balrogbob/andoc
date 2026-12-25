@@ -513,6 +513,8 @@ typedef struct {
 } Cands;
 
 static bool viable(CxxFunc *fn, int n) {
+  if (fn->attr.enable_if_fails)
+    return false;
   if (fn->requires_tok && !function_satisfied(fn))
     return false;
   if (n > fn->nparams)
@@ -675,6 +677,8 @@ static bool hidden_by(CxxFunc *fn, Decl *set) {
 static bool preferred(CxxFunc *a, CxxFunc *b, int nargs) {
   if (a->is_ctor && b->is_ctor && !a->inherited_from != !b->inherited_from)
     return !a->inherited_from;
+  if (a->attr.enable_if != b->attr.enable_if && !a->tmpl == !b->tmpl)
+    return a->attr.enable_if > b->attr.enable_if;
   if (!a->tmpl || !b->tmpl)
     return !a->tmpl && (b->tmpl || compare_function_constraints(a, b) < 0);
   int c = a->tmpl != b->tmpl ? compare_templates(a->tmpl, b->tmpl, nargs) : 0;

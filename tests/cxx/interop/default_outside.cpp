@@ -1,5 +1,5 @@
 // Members that are defaulted outside of their class are defined in that file.
-#include <cstdio>
+extern "C" int printf(const char *, ...);
 struct S { int n = 3; S() {} S(const S &o) : n(o.n + 1) {} S &operator=(const S &o) { n = o.n + 10; return *this; } ~S() { printf("~S %d\n", n); } };
 struct Base { virtual ~Base(); virtual int f() = 0; virtual int g(); };
 struct G { G(); G(const G &); G(G &&) noexcept; G &operator=(const G &); ~G(); S s; };

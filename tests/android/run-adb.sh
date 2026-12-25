@@ -69,7 +69,7 @@ if [ -d "$OUT/cxx" ]; then
     if [ $ok = 1 ]; then
       echo "PASS device/cxx-$t"; pass=$((pass+1))
     else
-      echo "FAIL device/cxx-$t"; diff "$exe.g++.txt" "$OUT/cxx-$t.out" | head -20 | sed 's/^/    /'
+      echo "FAIL device/cxx-$t"; diff "$exe.g++.txt" "$OUT/cxx-$t.out" | (head -12; echo ...; tail -8) | sed 's/^/    /'
       fail=$((fail+1)); failed+=("cxx-$t")
     fi
   done

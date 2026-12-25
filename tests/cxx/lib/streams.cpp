@@ -3,6 +3,7 @@
 #include <cmath>
 #include <complex>
 #include <cstdio>
+#include <cstdlib>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
@@ -211,8 +212,10 @@ static void locales() {
 }
 
 static void files() {
-  char name[L_tmpnam];
-  CHECK(std::tmpnam(name));
+  // Android has no /tmp for tmpnam.
+  const char* dir = std::getenv("TMPDIR");
+  const std::string path = std::string(dir ? dir : "/tmp") + "/andoc_streams_test";
+  const char* name = path.c_str();
   {
     std::ofstream out(name);
     CHECK(out.is_open() && out);

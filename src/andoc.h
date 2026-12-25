@@ -106,6 +106,7 @@ extern StringArray dll_exports;   // names of the __declspec(dllexport) definiti
 char *format(char *fmt, ...) __attribute__((format(ANDOC_PRINTF, 1, 2)));
 char *xstrndup(const char *s, size_t n);
 void *xcalloc(size_t n, size_t size);   // aborts on out-of-memory
+void *arena_alloc(size_t size);         // zeroed memory that is never freed
 bool startswith(const char *p, const char *q);
 bool endswith(const char *p, const char *q);
 uint64_t align_to(uint64_t n, uint64_t align);   // align must be a power of 2 (or 0/1)
@@ -282,7 +283,16 @@ extern int opt_c_version;
 extern int opt_cxx_version;   // C++: 201103, 201402, 201703 or 202002; 0 in C
 extern bool opt_exceptions;   // C++: not -fno-exceptions
 
-bool equal(Token *tok, char *op);           // tok's text == op
+bool same_text(Token *tok, char *op);
+// tok's text == op. Most calls are told apart by the first character (but a
+// punctuator can have another spelling, see same_text).
+static inline bool equal(Token *tok, char *op) {
+  char c = *tok->loc;
+  if (tok->len > 0 && c != *op &&
+      (tok->kind != TK_PUNCT || !(c == '<' || c == ':' || c == '%' || (unsigned)((c | 32) - 'a') < 26)))
+    return false;
+  return same_text(tok, op);
+}
 Token *skip(Token *tok, char *op);          // error unless equal(tok, op)
 bool consume(Token **rest, Token *tok, char *str);
 void convert_pp_tokens(Token *tok);         // TK_PP_NUM -> TK_NUM, idents -> keywords
@@ -605,6 +615,7 @@ struct Node {
   int eh_ntypes;
   bool eh_cleanup;  // the handler also runs for exceptions that others catch
   bool nothrow;     // ND_FUNCALL: cannot throw
+  bool exact;       // ND_DIV: a pointer difference, which has no remainder
 
   // Labels, gotos, switches: the innermost declaration of a variably modified
   // type in scope here (parse.c)
@@ -668,6 +679,8 @@ extern bool opt_visibility_inlines_hidden; // -fvisibility-inlines-hidden: C++ i
 // The environment variable ANDOC_OPT_LEVEL overrides the command line.
 extern int opt_level;
 extern bool opt_fast_math;        // -ffast-math / -Ofast: fp reassociation allowed
+extern bool opt_exe;                // the object becomes part of an executable (default), not of a shared library (-fPIC)
+extern bool opt_strict_aliasing;    // -fstrict-aliasing (default): an object is only accessed as its own type (see alias_class)
 extern bool opt_delete_null_checks; // -fdelete-null-pointer-checks (default): a dereferenced pointer is non-null
 extern bool opt_eh_syntax;          // -fandoc-eh: syntax for exceptions in C, for runtime/cxx and tests (see eh_syntax_stmt)
 extern bool opt_dump_ir;          // -fdump-ir: print the IR (or why a function fell back) to stderr
@@ -861,6 +874,10 @@ static inline bool is_bitint(Type *ty) { return ty && ty->kind == TY_BITINT; }
 static inline bool is_wide_bitint(Type *ty) { return is_bitint(ty) && ty->bit_width > 64; }
 Type *complex_type(Type *base);                   // one object per component type
 extern Type *complex_types;                       // every TY_COMPLEX type made so far
+// Whether v is a variable that this unit defines for an executable: no other
+// module's definition can take its place, so it needs no GOT entry.
+static inline bool exe_variable(Obj *v) { return opt_exe && v->is_definition && !v->is_function; }
+
 static inline bool is_complex(Type *ty) { return ty && ty->kind == TY_COMPLEX; }
 Type *va_list_type(void);  // target-specific __builtin_va_list
 void add_type(Node *node);
@@ -1150,6 +1167,7 @@ typedef struct {     // the tables of one function
 } EhFunc;
 
 int eh_type_id(Obj *type);                       // the selector value of a type_info (NULL: catch (...))
+Obj *eh_type_obj(int id);                        // the inverse
 bool eh_catches_all(EhPad *p);                   // whether p has a catch (...)
 void eh_pad_types(EhPad *p, Obj **types, int n); // appends types to p
 void eh_pad_add(EhPad *p, EhPad *outer);         // appends what the pad further out catches
@@ -1189,6 +1207,7 @@ typedef struct {
   char *path;
   char *soname;        // DT_SONAME, or basename of path
   StringArray defined; // dynamic symbols this shared library defines
+  StringArray undefined; // and those that it expects from another module
 } SharedLib;
 
 // Read an ELF shared object's dynamic symbol table. NULL if not an ELF .so.

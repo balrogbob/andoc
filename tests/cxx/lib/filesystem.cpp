@@ -77,10 +77,14 @@ static void operations() {
   cout << fs::file_size(root / "a/one") << ' ' << fs::is_empty(root / "a/b/c")
        << fs::is_empty(root / "a/one") << fs::is_empty(root / "a") << ' '
        << fs::hard_link_count(root / "a/one") << '\n';
-  fs::create_hard_link(root / "a/one", root / "hard");
+  std::error_code link;
+  fs::create_hard_link(root / "a/one", root / "hard", link);
+  CHECK(!link || link == std::errc::permission_denied);   // Android forbids it
+  if (link)
+    fs::copy_file(root / "a/one", root / "hard");
   fs::create_symlink("a/one", root / "soft");
   fs::create_directory_symlink("a", root / "dirlink");
-  CHECK(fs::equivalent(root / "a/one", root / "hard"));
+  CHECK(link || fs::equivalent(root / "a/one", root / "hard"));
   CHECK(fs::equivalent(root / "a/one", root / "soft"));
   CHECK(fs::is_symlink(root / "soft") && fs::read_symlink(root / "soft") == "a/one");
   CHECK(fs::symlink_status(root / "soft").type() == fs::file_type::symlink);
@@ -165,5 +169,10 @@ static void sources() {
 int main() {
   sources();
   paths();
-  operations();
+  try {
+    operations();
+  } catch (const std::exception& e) {
+    cout << e.what() << std::endl;
+    return 1;
+  }
 }

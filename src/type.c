@@ -49,7 +49,7 @@ static Type *canonical(Type *ty) {
 }
 
 static Type *new_type(TypeKind kind, int size, int align) {
-  Type *ty = xcalloc(1, sizeof(Type));
+  Type *ty = arena_alloc(sizeof(Type));
   ty->kind = kind;
   ty->size = size;
   ty->align = align;
@@ -146,7 +146,7 @@ bool is_struct_or_union(Type *ty) {
 }
 
 Type *copy_type(Type *ty) {
-  Type *t = xcalloc(1, sizeof(Type));
+  Type *t = arena_alloc(sizeof(Type));
   *t = *ty;
   t->origin = ty;
   if (t->kind == TY_BITINT) {
@@ -274,7 +274,7 @@ static Token *builtin_name(char *name) {
     file->name = "<built-in>";
     file->contents = "";
   }
-  Token *tok = xcalloc(1, sizeof(Token));
+  Token *tok = arena_alloc(sizeof(Token));
   tok->kind = TK_IDENT;
   tok->loc = name;
   tok->len = strlen(name);
@@ -643,7 +643,7 @@ static Type *arith_common(Type *a, Type *b) {
 
 // Node constructors used only while typing (new_cast is in parse.c).
 static Node *new_node_like(NodeKind kind, Node *from, Type *ty) {
-  Node *n = xcalloc(1, sizeof(Node));
+  Node *n = arena_alloc(sizeof(Node));
   n->kind = kind;
   n->tok = from->tok;
   n->ty = ty;
@@ -963,6 +963,7 @@ void add_type(Node *node) {
       diff->tok = node->tok;
       Node *sz = elem_size_node(node, ptr_base(decayed(a)));
       node->kind = ND_DIV;
+      node->exact = true;
       node->lhs = diff;
       node->rhs = sz;
       node->ty = ty_intptr;
