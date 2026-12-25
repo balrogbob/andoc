@@ -27,16 +27,16 @@ length are the same type, except those with a name of their own in the ABI (NEON
 
 `neon_vector_type(n)` gives a type its name for the ABI, from the element and the
 number: `__Int8x16_t` for `signed char`, `__Uint8x16_t`, `__Float32x4_t`, ...;
-`neon_polyvector_type(n)` gives `__Poly8x16_t`. Any other name (half precision, say, whose
-element type andoc does not have) comes from `andoc_vector_name("__Float16x4_t")`
-beside `vector_size`. Implicit conversions between two vector types of the same size
+`neon_polyvector_type(n)` gives `__Poly8x16_t`. Any other name comes from
+`andoc_vector_name("...")` beside `vector_size`. Implicit conversions between two vector types of the same size
 are allowed when both have integer elements (Clang's default) or the elements are the same.
 
 GNU's operations on them: `+ - * / % & | ^ ~ << >>`, unary `-`, comparisons
 (the result is a vector of signed integers, 0 or -1), a scalar operand that is spread out,
 `?:` with a vector condition (C++), `[]` (also as an lvalue), initializers with braces, casts
 between vectors of one size (the bits stay), and to and from integers of the same size,
-`__builtin_shuffle`, `__builtin_shufflevector`, `__builtin_convertvector`.
+`__builtin_shuffle`, `__builtin_shufflevector`, `__builtin_convertvector`. Elements may
+have 16 bytes (`__int128`, for `poly128_t`): one element, moved as a whole.
 Vectors are passed, returned, assigned and stored whole. Constant vectors are allowed as
 initializers of static objects.
 
@@ -98,9 +98,62 @@ IR it is `IR_INSN`: dst, a list of operands, and the text. The direct back
 ends load the operands into fixed registers, copy the bytes and push the
 result.
 
-What the IR has an operation for is written with GNU's operators in the
-headers (`_mm_add_epi32` is `(__m128i)((__v4su)a + (__v4su)b)`), so that constant
-folding and the peepholes see it. `IR_VBIN` therefore gets lanes of 8 and 16 bits.
+GNU's operators become the same instructions: at the end of the file `lower_vectors`
+(`src/vector.c`) rewrites everything except whole values (variables, loads, stores,
+calls) into `ND_INSN`. So the back ends know one kind of node, `IR_VBIN` stays with
+the vectorizer, and there is one place that says how a machine multiplies bytes.
+
+* Operations with a constant result are computed; zero, all ones and splats have their
+  short forms, other constants are loaded from read-only data.
+* A constant operand is written into the text of the instruction (a shift by 3). In C++
+  this includes `const` variables with a constant value.
+* An operand of a small integer type is promoted, as in a call.
+* A lane that is loaded and used as element 0 is one instruction (`movd`, `movq`, `movss`,
+  `ldr s0`).
+* The alternatives of `?:` and `if` with a constant condition are dropped before the
+  instructions in them are assembled: a macro may contain forms that its
+  constant argument does not allow.
+
+In the IR, `IR_INSN` is seen by constant propagation, common subexpressions, loop
+invariants and the peepholes in `src/ir_insn.c`, which also folds loads into operands.
+Lists of vectors (`%S1` to `%V1`) get consecutive registers together
+(`find_reg_lists` in `src/ir_regalloc.c`), which saves the moves around `ld4` and
+`tbl`. After the other passes, `src/ir_vecloop.c` removes counters that loops with
+vectors do not need and chooses addresses that arm64 can express. All of this is
+done only in functions that have vectors: the code of others does not change.
+
+`asm` statements take vectors too: `x`, `v` and `w` operands of 8 and 16 bytes,
+and on arm64 structures of two to four vectors, named `%S0` to `%V0`.
+
+### Known differences to gcc
+
+* gcc contracts `a * b + c` to a fused multiply-add on arm64 (`-ffp-contract=fast`); andoc
+  does not. `vfmaq_f32` and the like are there.
+* There are no vectors of 32 bytes yet: such a type can be declared, but using a value of
+  it is an error.
+
+## Half precision
+
+`_Float16` (both machines), `__fp16` and `__bf16` (arm64) are `TY_HALF`; `Type.half` says
+which. The rules are gcc's: `__fp16` becomes `float` in every operation and `double`
+after `...`; `_Float16` stays what it is; `__bf16` is only stored and moved. The names are
+`DF16_`, `Dh` and `u6__bf16`.
+
+`lower_halfs` (`src/half.c`), which runs before `lower_vectors` and only if a file has
+such a type, removes them from expressions. A value is then a `float` whose low
+16 bits are the half and whose other bits mean nothing. That is where the ABIs
+pass it (`h0`, `xmm0`), and no back end needs a register class for it. Only members, elements
+and variables whose address is used keep the type, for the classification of
+structures (`struct { __fp16 a, b; }` is a homogeneous aggregate).
+
+* Every operation is done in `float` and rounded: this is the correctly rounded result
+  of `+ - * /`. gcc keeps the `float` between the operations of one expression unless
+  `-fexcess-precision=16` is given; andoc behaves as with that option.
+* arm64 converts with `fcvt`; x86_64 calls `__extendhfsf2`, `__truncsfhf2`, `__truncdfhf2` and
+  `__truncxfhf2` in `runtime/half.c`, which have libgcc's names and ABI. F16C is not used.
+* Vectors of halves are storage: elements, initializers, shuffles and copies work,
+  arithmetic is an error. `arm_neon.h` has the functions for it.
+* Not there: complex `_Float16`, `<math.h>`'s functions for it (`sqrtf16`).
 
 ## The headers
 
@@ -123,9 +176,15 @@ skipped like any others.
 Predefined macros say what may be used without asking: `__SSE__`, `__SSE2__`,
 `__SSE2_MATH__`, `__MMX__` on x86_64, and what Android's ABI promises (SSE3, SSSE3, SSE4.1,
 SSE4.2, POPCNT) for that target; `__ARM_NEON`, `__ARM_FP`, `__ARM_FEATURE_*` on arm64.
-`-msse4.2`, `-mavx2`, `-march=...` define more. Every function of a header
-is there without them, as in Clang: `__attribute__((target("...")))` only sets what
-the assembler takes for granted, that is nothing, and never stops inlining.
+`-msse4.2`, `-march=...`, `-mcpu=...` define more (`src/isa.c`), the same as with gcc, except that
+`__AVX__` and the macros of what needs it are never defined: a program that sees
+them would use `__m256i`. `-mavx2` therefore gives what AVX2 implies, up to SSE4.2.
+The options also let the operators use newer instructions (`pmulld`). Every function of a header
+is there without them, as in Clang: `__attribute__((target("...")))` is accepted and
+never stops inlining.
+
+`__builtin_cpu_supports`, `__builtin_cpu_is` and `__builtin_cpu_init` ask the processor
+(`src/cpu_builtin.c`, `runtime/cpu.c`).
 
 ## Tests
 
@@ -134,6 +193,9 @@ the assembler takes for granted, that is nothing, and never stops inlining.
 * `tests/simd/run.sh`: every intrinsic with random and special operands,
   compared with gcc's (and Clang's) result, at -O0 and -O2; arm64 under qemu.
   It is made by a script from the headers, so that no function is forgotten.
+* `tests/fuzz/vec.sh COUNT SEED`: random functions with many live vectors, calls between
+  them, loops, `asm` and instructions, compared with gcc on both machines at -O0 and
+  -O2. `tests/simd` calls one function at a time and so does not test the registers.
 * `tests/bench/simd`: speed of a few real loops against gcc -O2; `count.py`
   counts the instructions that they execute on arm64, where qemu's time says little.
 * PyPI: rapidfuzz, xxhash, numpy with its SIMD on, pandas.
