@@ -1497,6 +1497,94 @@ static void sink_rotations(IrFunc *f) {
   free(R.lv);
 }
 
+// --- Lists of registers ------------------------------------------------------
+//
+// aarch64 instructions like ld2 and tbl take 2 to 4 consecutive registers. The
+// emitter copies values that are elsewhere; so that it seldom has to, the
+// members of a list get their registers together when the first one is placed.
+typedef struct { int n, v[4]; } RegList;
+typedef struct {
+  RegList *l;
+  int n;
+  int *of;         // per vreg: 1 + the index in l, or 0
+} RegLists;
+
+static void add_reg_list(RegLists *g, RegList l, const int *coal) {
+  for (int i = 0; i < l.n; i++) {
+    while (coal && coal[l.v[i]] != l.v[i])
+      l.v[i] = coal[l.v[i]];
+    if (g->of[l.v[i]])
+      return;       // a member of two lists: the first has it
+    for (int j = 0; j < i; j++)
+      if (l.v[i] == l.v[j])
+        return;
+  }
+  if (g->n % 16 == 0)
+    g->l = realloc(g->l, sizeof(RegList) * (g->n + 16));
+  g->l[g->n++] = l;
+  for (int i = 0; i < l.n; i++)
+    g->of[l.v[i]] = g->n;
+}
+
+// The operands from args[at] on, if they are values.
+static void operand_list(RegLists *g, const IrInst *in, int at, int n, const int *coal) {
+  RegList l = {n};
+  for (int i = 0; i < n; i++) {
+    if (in->args[at + i].kind != IRO_VREG)
+      return;
+    l.v[i] = in->args[at + i].vreg;
+  }
+  add_reg_list(g, l, coal);
+}
+
+static void result_list(RegLists *g, const IrBlock *b, int k, int op, int n, const int *coal) {
+  RegList l = {n, {-1, -1, -1, -1}};
+  bool insn = b->insts[k].op == IR_INSN;
+  for (int j = k + 1; j < b->ninsts && b->insts[j].op == IR_ASMOUT; j++) {
+    const IrInst *o = &b->insts[j];
+    if (insn || o->imm == op)
+      l.v[insn ? o->imm : o->nfixed] = o->dst;
+  }
+  for (int i = 0; i < n; i++)
+    if (l.v[i] < 0)
+      return;
+  add_reg_list(g, l, coal);
+}
+
+static RegLists find_reg_lists(IrFunc *f, const int *coal) {
+  RegLists g = {0};
+  if (!have_vectors || target.arch != ARCH_ARM64)
+    return g;
+  g.of = calloc(f->nvregs + 1, sizeof(int));
+  for (int b = 0; b < f->nblocks; b++)
+    for (int k = 0; k < f->blocks[b]->ninsts; k++) {
+      const IrInst *in = &f->blocks[b]->insts[k];
+      if (in->op == IR_INSN) {
+        const Insn *s = in->insn;
+        if (s->kind != INSN_STORE && s->nregs[0] > 1)
+          result_list(&g, f->blocks[b], k, 0, s->nregs[0], coal);
+        for (int i = 0, at = 0; i < s->nargs; i++) {
+          int n = s->arg[i];
+          if (s->s.ops[n].kind == AO_MEM)
+            continue;
+          if (s->nregs[n] > 1)
+            operand_list(&g, in, at, s->nregs[n], coal);
+          at += s->nregs[n];
+        }
+      } else if (in->op == IR_ASM) {
+        const AsmStmt *s = in->as->s;
+        for (int i = 0; i < s->nops; i++)
+          if (s->ops[i].list) {
+            if (s->ops[i].is_out)
+              result_list(&g, f->blocks[b], k, i, s->ops[i].list, coal);
+            if (in->as->arg[i] >= 0)
+              operand_list(&g, in, in->as->arg[i], s->ops[i].list, coal);
+          }
+      }
+    }
+  return g;
+}
+
 // --- asm statements (ir_asm.c) ---------------------------------------------
 //
 // The results (IR_ASMOUT) are all defined at the position after the statement
@@ -1583,6 +1671,37 @@ static void asm_registers(IrFunc *f, const IrTarget *t, const Iv *iv, const AsmA
         busy[irt_is_fp(f->vregs[v].type)] |= (uint32_t)1 << f->vregs[v].loc.reg;
     ir_asm_assign(f, a[i].in, a[i].nout, busy, owned);
   }
+}
+
+// Whether all members of l can have registers from base on.
+static bool list_fits(const IrTarget *t, const RegList *l, const Iv *iv, int base, const int *pl, int np, const Occs *o) {
+  for (int i = 0; i < l->n; i++) {
+    const Iv *c = &iv[l->v[i]];
+    int p = pool_index(pl, np, base + i);
+    if (p < 0 || !may_hold(t, base + i, c) || !occ_free(&o[p], c) || (!c->crosses && is_callee_saved(t, base + i, true)))
+      return false;
+  }
+  return true;
+}
+
+// Before the first member of l is placed: says which registers all want.
+static void place_list(const IrTarget *t, const RegList *l, Iv *iv, const int *pl, int np, const Occs *o) {
+  int base = -1;
+  for (int i = 0; i < l->n; i++) {
+    const Iv *c = &iv[l->v[i]];
+    if (c->reg >= 0 || c->spilled || c->want >= 0 || !c->ref)
+      return;
+  }
+  for (int i = 0; i < l->n && base < 0; i++) {
+    int h = iv[l->v[i]].hint;
+    if (h >= 0 && iv[h].reg >= i && iv[h].fp && list_fits(t, l, iv, iv[h].reg - i, pl, np, o))
+      base = iv[h].reg - i;
+  }
+  for (int p = 0; p < np && base < 0; p++)
+    if (list_fits(t, l, iv, pl[p], pl, np, o))
+      base = pl[p];
+  for (int i = 0; i < l->n && base >= 0; i++)
+    iv[l->v[i]].want = base + i;
 }
 
 // Whether the emitters write nothing for in: its result is not used or is
@@ -2082,6 +2201,7 @@ void ir_regalloc(IrFunc *f, const IrTarget *t) {
   // --- Linear scan with holes ---
   const int *pool[2] = {t->int_regs, t->fp_regs};
   int npool[2] = {t->n_int_regs, t->n_fp_regs};
+  RegLists lists = find_reg_lists(f, coal);
   Occs *occ[2] = {calloc(npool[0] + 1, sizeof(Occs)), calloc(npool[1] + 1, sizeof(Occs))};
   int *mark = calloc(nv + 1, sizeof(int));
   int *victims = calloc(nv + 1, sizeof(int));
@@ -2110,6 +2230,8 @@ void ir_regalloc(IrFunc *f, const IrTarget *t) {
         continue;
       }
     }
+    if (lists.of && lists.of[v])
+      place_list(t, &lists.l[lists.of[v] - 1], iv, pl, np, o);
     if (c->want >= 0 && may_hold(t, c->want, c) && (p = pool_index(pl, np, c->want)) >= 0 && !occ_free(&o[p], c))
       p = -1;
     // The register of the hinted vreg, when it is allowed and free for c.
@@ -2347,6 +2469,8 @@ void ir_regalloc(IrFunc *f, const IrTarget *t) {
   free(live_in);
   free(live_out);
   free(mark);
+  free(lists.l);
+  free(lists.of);
   free(victims);
   for (int cl = 0; cl < 2; cl++) {
     for (int p = 0; p < npool[cl]; p++)
