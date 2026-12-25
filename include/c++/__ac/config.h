@@ -34,6 +34,9 @@
 #define __AC_RETHROW ((void)0)
 #endif
 
+// The global names come with every header, which programs rely on.
+#include <stddef.h>
+
 namespace std {
 using size_t = __SIZE_TYPE__;
 using ptrdiff_t = __PTRDIFF_TYPE__;
