@@ -293,10 +293,13 @@ static void local_static_variable(Token **rest, Token *tok, Decl *v, Attr *attr,
   v->is_internal = cx.fn->is_internal || fn->is_internal || !(cx.fn->is_inline || fn->is_inline);
   Obj *o = var_obj(v);
   o->is_static = v->is_internal;
+  o->is_hidden |= cur_fn->is_hidden;
   o->is_weak = !v->is_internal;
   o->is_tls = v->is_tls;
   o->align = MAX(o->align, attr->align);
   symbol_attributes(o, attr);
+  if (attr->asm_name)
+    o->asm_name = attr->asm_name;
   Node *n = local_static(v, rest, tok, constant);
   if (n)
     push(n);
@@ -330,7 +333,10 @@ static Decl *local_variable(Token **rest, Token *tok, Spec *s, Declarator *d) {
     require_complete(ty, d->tok);
   bind_decl(cx.scope, d->name, v);
   Attr attr = s->attr;
-  attr.align = MAX(attr.align, d->attr.align);
+  merge_attributes(&attr, &d->attr);
+  if (attr.init_priority)
+    error_tok(d->tok, "init_priority is for an object of a class at namespace scope");
+  v->abi_tags = attr.abi_tags;
   if (s->is_static || s->is_tls) {
     local_static_variable(rest, tok, v, &attr, s->is_constexpr || s->is_constinit);
     return v;
@@ -344,6 +350,9 @@ static Decl *local_variable(Token **rest, Token *tok, Spec *s, Declarator *d) {
     v->var = new_lvar(d->name->s, ty, d->tok);
     v->var->align = MAX(v->var->align, attr.align);
     v->var->is_register = false;
+    attr.is_register = s->is_register;
+    if (attr.asm_name)
+      set_register(v->var, &attr, d->tok);
   }
   Node *dst = variable_node(v);
   v->is_tentative_auto = uses_auto(ty);
@@ -376,7 +385,13 @@ static void block_extern(Spec *s, Declarator *d) {
     v->is_gnu_tls = s->attr.is_tls;
     v->is_hidden = true;
     bind_decl(ns, d->name, v);
+    Attr attr = s->attr;
+    merge_attributes(&attr, &d->attr);
+    v->abi_tags = attr.abi_tags;
     Obj *o = var_obj(v);
+    symbol_attributes(o, &attr);
+    if (attr.asm_name)
+      o->asm_name = attr.asm_name;
     o->is_extern = true;
     o->is_tls = s->is_tls;
   }
@@ -1086,6 +1101,7 @@ void compound(Token **rest, Token *tok) {
 }
 
 static void statement(Token **rest, Token *tok) {
+  Token *attributes = tok;     // a declaration needs them
   tok = skip_attributes(tok);
   if (tok->kind == TK_IDENT && is(tok->next, T_COLON)) {
     label(&tok, tok);
@@ -1161,7 +1177,7 @@ static void statement(Token **rest, Token *tok) {
     return;
   }
   if (starts_declaration(tok)) {
-    local_declaration(rest, tok);
+    local_declaration(rest, attributes);
     return;
   }
   Node *e = discard(parse_expr(&tok, tok));
@@ -1289,8 +1305,6 @@ void begin_function(CxxFunc *fn, Obj *obj) {
   obj->is_extern = false;
   obj->is_variadic_def = fn->ty->is_variadic;
   obj->tok = fn->tok;
-  if (vis_cur == 2 || opt_visibility_hidden)
-    obj->is_hidden = true;
 }
 
 // Parses the body into obj. A constructor or destructor has one body for

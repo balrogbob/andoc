@@ -1130,6 +1130,11 @@ Node *init_list(Node *dst, Type *ty, Node *list, bool copy, Token *tok) {
   if (!is_class(ty)) {
     if (x->n == 0)
       return zero_object(dst, tok);
+    if (is_complex(ty) && x->n == 2) {       // {real, imaginary}
+      Node *re = convert(x->elems[0], ty->base, "an initialization", tok);
+      Node *im = convert(x->elems[1], ty->base, "an initialization", tok);
+      return assign_node(dst, new_complex_node(re, im, tok));
+    }
     if (x->n > 1 || x->elems[0]->kind == ND_CXX_LIST)
       error_tok(tok, "'%s' cannot be initialized with this list", cxx_type_str(ty));
     Node *e = x->elems[0];

@@ -65,7 +65,7 @@ typedef struct Binding Binding;
   X(UNSIGNED, "unsigned") X(USING, "using") X(VIRTUAL, "virtual") X(VOID, "void") X(VOLATILE, "volatile") \
   X(WCHAR, "wchar_t") X(WHILE, "while") X(CHAR8, "char8_t") X(CONSTEVAL, "consteval") X(CONSTINIT, "constinit") \
   X(ATTRIBUTE, "__attribute__") X(EXTENSION, "__extension__") X(RESTRICT, "__restrict") X(TYPEOF, "__typeof__") \
-  X(INT128, "__int128") X(VA_LIST, "__builtin_va_list") X(LABEL, "__label__")
+  X(INT128, "__int128") X(COMPLEX, "_Complex") X(REAL, "__real__") X(IMAG, "__imag__") X(VA_LIST, "__builtin_va_list") X(LABEL, "__label__")
 
 #define CXX_PUNCTUATORS(X) \
   X(LPAREN, "(") X(RPAREN, ")") X(LBRACKET, "[") X(RBRACKET, "]") X(LBRACE, "{") X(RBRACE, "}") X(COMMA, ",") \
@@ -110,6 +110,7 @@ char *token_spelling(int id);
 typedef enum { SC_NAMESPACE, SC_CLASS, SC_BLOCK, SC_PARAMS, SC_ENUM } ScopeKind;
 
 struct Scope {
+  char **abi_tags;     // of an inline namespace, or NULL
   ScopeKind kind;
   Scope *parent;
   Name *name;          // NULL: unnamed namespace
@@ -172,6 +173,10 @@ struct Decl {
   Capture *capture;    // D_VAR: an init-capture
   Binding *binding;    // D_VAR: a name of a structured binding
   Decl **bindings;     // D_VAR: the variable of one: its names, then NULL
+  char **abi_tags;     // class, enumeration, variable: ends with NULL, or NULL
+  Attr *attr;          // D_VAR: those of a static member's declaration, or NULL
+  int init_priority;   // D_VAR: the attribute's number, or 0
+  int visibility;      // what #pragma GCC visibility and what is around it say
 };
 
 static inline Decl *real_decl(Decl *d) {
@@ -237,6 +242,7 @@ struct CxxFunc {
   Obj *complete;           // C1, D1
   int vindex;              // virtual: index in the vtable of cls, from the address point
   LocalName *local_names;
+  char **abi_tags;
   struct TArgs *targs;     // specialization of a template
 };
 
@@ -453,6 +459,7 @@ typedef struct Cx {
   int in_ctor_init;
   int immediate;           // in `if consteval`: consteval functions are called like others
   Obj *func_str, *pretty_str;
+  bool delay_access;       // the declarator tells from where names are used
   CxxFunc *access_fn;      // default argument: the function it belongs to
   struct LambdaContext *context;   // what closures are named after, if not cx.fn
 } Cx;
@@ -494,6 +501,7 @@ extern bool lookup_ambiguous;                   // the last lookup found differe
 Decl *lookup_class(CxxClass *c, Name *name, int what);
 void check_protected(Decl *d, CxxClass *obj, Token *tok);
 void check_access(Decl *d, CxxClass *naming, Token *tok);
+void check_delayed_access(Scope *sc);
 bool accessible(Decl *d, CxxClass *naming);
 bool base_access_ok(CxxClass *c, CxxClass *base);
 Scope *enclosing_ns(Scope *sc);
@@ -872,6 +880,7 @@ char *mangle_type(Type *ty);
 char *mangle_ctor_vtable(CxxClass *c, int64_t offset, CxxClass *base);
 char *mangle_thunk(char *target, int64_t this_adj, int64_t vcall, bool covariant, int64_t ret_adj, int64_t ret_vbase);
 char *mangle_guard(Decl *d);
+extern bool abi_tags_used;
 char *mangle_tls(char *prefix, Decl *d);
 CxxFunc *function_around(Scope *sc);   // whose local scope this is in, or NULL
 char *mangle_ref_temp(Decl *d, int n);

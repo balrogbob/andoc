@@ -797,6 +797,14 @@ static void complete_type(CxxClass *c, Layout *l) {
   complete_copies(ty);
 }
 
+// int a[0], an extension: a class with nothing else has the size 0.
+static bool has_zero_array(CxxClass *c) {
+  for (int i = 0; i < c->nfields; i++)
+    if (c->fields[i].member->ty->kind == TY_ARRAY && !c->fields[i].member->ty->size)
+      return true;
+  return false;
+}
+
 void layout_class(CxxClass *c) {
   Token *tok = c->tok;
   c->ty->is_packed = c->packed;
@@ -901,8 +909,8 @@ void layout_class(CxxClass *c) {
   }
   while (claim_primaries(c, c, 0))
     ;
-  l.size = MAX(align_to(MAX(l.size, l.dsize), l.align), 1);
-  if (c->is_empty && l.size < 1)
+  l.size = align_to(MAX(l.size, l.dsize), l.align);
+  if (l.size < 1 && !has_zero_array(c))
     l.size = 1;
   c->ty->size = l.size;
   c->dsize = l.dsize;

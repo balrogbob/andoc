@@ -396,9 +396,20 @@ static Node *string_literal(Token **rest, Token *tok) {
   return call_function(fn, NULL, args, 2, true, first);
 }
 
+// 1.0i as a constant of a complex type, where <complex> declares no operator
+// for it.
+static Node *imaginary_literal(Token *tok, bool fp) {
+  int c = tok->str[1];
+  Type *ty = fp ? c == 'f' ? ty_float : c == 'l' ? ty_ldouble : ty_double : c == 'l' ? ty_long : tok->ty;
+  Node *im = fp ? new_float_node(round_fp(tok->fval, ty), ty, tok) : num(tok->val, ty, tok);
+  return typed(ND_COMPLEX, cast(num(0, ty_int, tok), ty), im, complex_type(ty), tok);
+}
+
 static Node *user_literal(Token *tok) {
   char *s = format("operator\"\"%s", tok->str);
   Decl *d = lookup(intern_name(s, strlen(s)), LK_ALL);
+  if (!d && (!strcmp(tok->str, "i") || !strcmp(tok->str, "il") || (!strcmp(tok->str, "if") && is_flonum(tok->ty))))
+    return imaginary_literal(tok, is_flonum(tok->ty));
   if (!d)
     error_tok(tok, "no literal operator for the suffix '%s'", tok->str);
   bool is_char = *tok->loc == '\'' || (tok->loc[0] != '.' && !isdigit((unsigned char)*tok->loc));
@@ -1338,7 +1349,7 @@ Node *raw_call(Node *callee, Type *ret, Node **args, int n, Token *tok) {
     args[i]->next = NULL;
     tail = &args[i]->next;
   }
-  if (is_struct_or_union(ret))
+  if (is_struct_or_union(ret) || is_complex(ret))
     c->ret_buffer = new_lvar("", ret, tok);
   return c;
 }
@@ -2608,9 +2619,16 @@ static Node *parse_unary(Token **rest, Token *tok) {
       return delete_expr(rest, tok, false);
     case T_EXTENSION:
       return parse_cast(rest, tok->next);
+    case T_REAL:
+    case T_IMAG: {
+      Node *e = parse_cast(rest, tok->next);
+      if (e->kind == ND_CXX_SET || e->kind == ND_CXX_LIST || !is_arith(e->ty))
+        error_tok(tok, "'%s' needs a number", token_spelling(tok->val));
+      if (!is_complex(e->ty))
+        e = load(e);
+      return complex_part(e, tok->val == T_IMAG);
     }
-  } else if (tok->kind == TK_IDENT && *tok->loc == '_' && (equal(tok, "__real__") || equal(tok, "__imag__") || equal(tok, "__real") || equal(tok, "__imag"))) {
-    error_tok(tok, "complex numbers are not supported in C++ yet");
+    }
   }
   return parse_postfix(rest, tok);
 }
@@ -2847,14 +2865,29 @@ Node *parse_conditional(Token **rest, Token *tok) {
     return c;
   }
   Token *op = tok;
+  Node *a = NULL, *pre = NULL;
+  if (is(tok->next, T_COLON)) {            // c ?: b is c ? c : b, with c evaluated once
+    bool bits = c->kind == ND_MEMBER && c->member->is_bitfield;
+    if (c->kind == ND_CXX_SET || c->kind == ND_CXX_LIST)
+      c = load(c);
+    if (is_class(c->ty) || (is_glvalue(c) && !bits)) {
+      c = save_glvalue(materialize(c), &pre);
+      a = copy_glvalue(c);
+    } else {
+      Type *ty = bits ? value_type(c) : NULL;
+      c = load(c);
+      c = save_value(ty ? cast(c, ty) : c, &pre);
+      a = c->kind == ND_VAR ? set_cat(copy_glvalue(c), CAT_PRVALUE) : c;
+    }
+    tok = tok->next;
+  }
   c = contextual_bool(c);
   cx.cond++;
-  if (is(tok->next, T_COLON))
-    error_tok(tok->next, "expected an expression");
-  Node *a = parse_expr(&tok, tok->next);
+  if (!a)
+    a = parse_expr(&tok, tok->next);
   tok = skip_tok(tok, T_COLON);
   Node *b = parse_assign(rest, tok);
-  Node *n = conditional(c, a, b, op);
+  Node *n = comma(pre, conditional(c, a, b, op));
   cx.cond--;
   return n;
 }
@@ -3014,6 +3047,12 @@ Node *cxx_operand(Token **rest, Token *tok) {
     n->is_literal = true;
   }
   return n;
+}
+
+// The value of n if it is a constant expression, else n.
+Node *cxx_constant(Node *n) {
+  Node *v;
+  return n->kind != ND_ADDR && const_value(n, &v) ? v : n;
 }
 
 Node *cxx_const_operand(Token **rest, Token *tok) {

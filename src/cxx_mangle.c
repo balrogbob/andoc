@@ -1,6 +1,8 @@
 // cxx_mangle.c - external names of the Itanium C++ ABI.
 #include "cxx.h"
 
+bool abi_tags_used;            // the attribute is somewhere in the file
+
 // What a substitution (S_, S0_, ...) can stand for: a class, enumeration,
 // namespace or template by its scope, or another type.
 typedef struct {
@@ -86,6 +88,117 @@ static void add_sub(Mangler *m, Scope *sc, bool is_template) {
   PUSH(m->subs, m->nsubs, m->cap_subs, s);
 }
 
+//
+// abi_tag: B and a name after each entity's name that has the attribute. A
+// function or variable whose type has tags that its name does not show gets
+// them too.
+//
+
+typedef struct {
+  char **v;
+  int n, cap;
+} Tags;
+
+static bool has_tag(Tags *t, char *s) {
+  for (int i = 0; i < t->n; i++)
+    if (!strcmp(t->v[i], s))
+      return true;
+  return false;
+}
+
+static void add_tags(Tags *t, char **tags) {
+  for (; tags && *tags; tags++)
+    if (!has_tag(t, *tags))
+      PUSH(t->v, t->n, t->cap, *tags);
+}
+
+static int compare_tags(const void *a, const void *b) {
+  return strcmp(*(char **)a, *(char **)b);
+}
+
+static void write_tags(Mangler *m, Tags *t) {
+  if (t->n)
+    qsort(t->v, t->n, sizeof(char *), compare_tags);
+  for (int i = 0; i < t->n; i++) {
+    puts_(m, "B");
+    put_int(m, strlen(t->v[i]));
+    puts_(m, t->v[i]);
+  }
+  free(t->v);
+}
+
+static void own_tags(Mangler *m, char **tags) {
+  Tags t = {0};
+  add_tags(&t, tags);
+  write_tags(m, &t);
+}
+
+static void scope_tags(Tags *t, Scope *sc) {
+  for (; sc; sc = sc->parent)
+    add_tags(t, sc->kind == SC_CLASS ? sc->cls->decl->abi_tags : sc->abi_tags);
+}
+
+static void type_tags(Tags *t, Type *ty) {
+  for (; ty; ty = ty->base) {
+    if (ty->mclass)
+      type_tags(t, ty->mclass);
+    if (is_class(ty) || (ty->kind == TY_ENUM && ty->decl)) {
+      TArgs *args = is_class(ty) ? ty->cls->targs : NULL;
+      scope_tags(t, is_class(ty) ? ty->cls->scope : ty->decl->scope);
+      if (!is_class(ty))
+        add_tags(t, ty->decl->abi_tags);
+      for (int i = 0; args && i < args->n; i++)
+        type_tags(t, args->args[i].ty);
+      return;
+    }
+    if (ty->kind == TY_FUNC) {
+      type_tags(t, ty->return_ty);
+      for (Type *p = ty->params; p; p = p->next)
+        type_tags(t, p);
+      return;
+    }
+  }
+}
+
+// The tags of an entity whose name shows those in `seen`; ty is the type that
+// it does not show.
+static void entity_tags(Mangler *m, char **tags, Type *ty, Tags *seen) {
+  Tags all = {0}, more = {0};
+  add_tags(&all, tags);
+  type_tags(&more, ty);
+  for (int i = 0; i < more.n; i++)
+    if (!has_tag(seen, more.v[i]))
+      add_tags(&all, (char *[]){more.v[i], NULL});
+  free(more.v);
+  free(seen->v);
+  write_tags(m, &all);
+}
+
+// What is in a function that no other file can have has only its own tags.
+static bool is_local_name(Scope *sc) {
+  CxxFunc *fn = function_around(sc);
+  return fn && !fn->is_inline && !fn->targs;
+}
+
+static void variable_tags(Mangler *m, Decl *d) {
+  if (!abi_tags_used)
+    return;
+  Tags seen = {0};
+  scope_tags(&seen, d->scope);
+  entity_tags(m, d->abi_tags, d->is_internal || is_local_name(d->scope) ? NULL : d->ty, &seen);
+}
+
+static void function_tags(Mangler *m, CxxFunc *fn) {
+  if (!abi_tags_used)
+    return;
+  Tags seen = {0};
+  scope_tags(&seen, fn->scope);
+  for (Type *p = fn->ty->params; p; p = p->next)
+    type_tags(&seen, p);
+  bool shown = fn->is_ctor || fn->is_dtor || fn->is_conversion || fn->is_internal || fn->targs || is_local_name(fn->scope);
+  entity_tags(m, fn->abi_tags, shown ? NULL : fn->ty->return_ty, &seen);
+}
+
 static void type(Mangler *m, Type *ty);
 static void prefix(Mangler *m, Scope *sc);
 static void encoding(Mangler *m, CxxFunc *fn, char *special);
@@ -162,6 +275,7 @@ static void unqualified_type(Mangler *m, Decl *d) {
     return;
   }
   source_name(m, d->name);
+  own_tags(m, d->abi_tags);
 }
 
 static Decl *scope_decl(Scope *sc) {
@@ -212,10 +326,12 @@ static void prefix(Mangler *m, Scope *sc) {
     puts_(m, "12_GLOBAL__N_1");
   } else if (sc->kind == SC_CLASS) {
     Decl *d = scope_decl(sc);
-    if (sc->cls->name && !d->name)       // named by its typedef
+    if (sc->cls->name && !d->name) {     // named by its typedef
       source_name(m, sc->cls->name);
-    else
+      own_tags(m, d->abi_tags);
+    } else {
       unqualified_type(m, d);
+    }
   } else {
     source_name(m, sc->name);
   }
@@ -300,10 +416,12 @@ static void type_name(Mangler *m, Decl *d, Scope *own) {
   TArgs *args = own->kind == SC_CLASS ? own->cls->targs : NULL;
   if (!args || !write_sub(m, own, true)) {
     prefix(m, up);
-    if (name)
+    if (name) {
       source_name(m, name);
-    else
+      own_tags(m, d->abi_tags);
+    } else {
       unqualified_type(m, d);
+    }
     if (args)
       add_sub(m, own, true);
   }
@@ -488,6 +606,7 @@ static void encoding(Mangler *m, CxxFunc *fn, char *special) {
   if (internal_mark(fn->is_internal, sc))
     puts_(m, "L");
   function_name(m, fn, special);
+  function_tags(m, fn);
   if (fn->targs)
     template_args(m, fn->targs);
   if (nested)
@@ -520,6 +639,7 @@ static void variable(Mangler *m, Decl *d) {
     puts_(m, "E");
   } else {
     source_name(m, d->name);
+    variable_tags(m, d);
   }
   if (nested)
     puts_(m, "E");
@@ -539,10 +659,16 @@ char *mangle_function(CxxFunc *fn, char *special) {
 }
 
 char *mangle_variable(Decl *d) {
-  if (d->is_extern_c || (d->scope == global_ns && !d->is_internal && !d->bindings))
+  if (d->is_extern_c)
     return d->name->s;
   Mangler m = {0};
   puts_(&m, "_Z");
+  if (d->scope == global_ns && !d->is_internal && !d->bindings) {
+    variable_tags(&m, d);
+    if (m.len == 2)
+      return d->name->s;
+    m.len = 2;
+  }
   variable(&m, d);
   return finish(&m);
 }
