@@ -389,30 +389,86 @@ static void count_defs(VLoop *l) {
     }
 }
 
-// An instruction without a text gives a vector the type of its low half (or of
-// twice its size). On arm64 the others can name the register that it comes from.
-static void through_halves(IrFunc *f) {
-  VLoop l = {.f = f};
-  count_defs(&l);
-  bool any = false;
-  int *from = calloc(f->nvregs + 1, sizeof(int));     // vreg + 1
+// The constant that o is, by its only definition or as it stands.
+static bool is_const(IrOperand *o, IrInst **def, int64_t *v) {
+  if (o->kind == IRO_IMM) {
+    *v = o->imm;
+    return true;
+  }
+  IrInst *d = o->kind == IRO_VREG ? def[o->vreg] : NULL;
+  if (!d || d->op != IR_CONST || irt_is_fp(d->type))
+    return false;
+  *v = d->imm;
+  return true;
+}
+
+static Insn *insn_of(char *text, Token *tok, bool operand) {
+  Type *ty = vector_of(ty_int, 4, NULL);
+  Node arg = {.kind = ND_NULL_EXPR, .ty = ty, .tok = tok}, *args = operand ? &arg : NULL;
+  return new_insn(INSN_PURE, text, ty, &args, tok);
+}
+
+// The forms with constants, for operands that became constants by inlining: a shift
+// count in a vector register (x86), a splat (arm64).
+static void constant_operand(IrInst *in, IrInst **def) {
+  char *s = in->insn->s.text, op[8];
+  int64_t v;
+  int n = 0;
+  if (target.arch == ARCH_ARM64) {
+    if (in->nargs == 1 && !strncmp(s, "dup %0.", 7) && strstr(s, ", %w1") && !strstr(s, "%0.8") && !strstr(s, "%0.4h") &&
+        !strstr(s, "%0.2") && in->type == IRT_V128 && is_const(&in->args[0], def, &v) && v >= 0 && v < 256) {
+      in->insn = insn_of(format("movi %.*s, #%d", (int)(strchr(s, ',') - s - 4), s + 4, (int)v), in->tok, false);
+      in->nargs = 0;
+    }
+    return;
+  }
+  if (in->nargs != 2 || in->type != IRT_V128 || in->args[1].kind != IRO_VREG)
+    return;
+  if (strncmp(s, "psll", 4) && strncmp(s, "psrl", 4) && strncmp(s, "psra", 4))
+    return;
+  n = 5;
+  if (strcmp(s + n, " %2, %0"))
+    return;
+  IrInst *d = def[in->args[1].vreg];
+  if (!d || d->op != IR_INSN || d->nargs != 1 || strcmp(d->insn->s.text, "movd %k1, %0") ||
+      !is_const(&d->args[0], def, &v))
+    return;
+  memcpy(op, s, n);
+  op[n] = 0;
+  v = (uint32_t)v > 255 ? 255 : (uint32_t)v;
+  in->insn = insn_of(format("%s $%d, %%0", op, (int)v), in->tok, true);
+  in->nargs = 1;
+}
+
+// Better operands of instructions. Those without a text give a vector the type of
+// its low half (or of twice its size); on arm64 the others can name the register
+// that it comes from.
+static void better_operands(IrFunc *f) {
+  IrInst **def = calloc(f->nvregs + 1, sizeof(IrInst *));   // the only definition of a vreg
+  int *uses = calloc(f->nvregs + 1, sizeof(int));
+  bool *many = calloc(f->nvregs + 1, sizeof(bool)), any = false;
   for (int i = 0; i < f->nblocks; i++)
     for (int k = 0; k < f->blocks[i]->ninsts; k++) {
       IrInst *in = &f->blocks[i]->insts[k];
-      if (in->op == IR_INSN && in->insn->is_move && in->has_dst && in->nargs == 1 && in->args[0].kind == IRO_VREG &&
-          irt_is_fp(in->type) && irt_is_fp(in->args[0].type) && l.ndefs[in->dst] == 1 &&
-          l.ndefs[in->args[0].vreg] == 1) {
-        from[in->dst] = in->args[0].vreg + 1;
-        any = true;
+      any |= in->op == IR_INSN;
+      if (in->has_dst) {
+        many[in->dst] |= def[in->dst] != NULL;
+        def[in->dst] = in;
       }
     }
-  int *uses = calloc(f->nvregs + 1, sizeof(int));
+  for (int v = 0; v < f->nvregs; v++)
+    if (many[v])
+      def[v] = NULL;
   for (int i = 0; any && i < f->nblocks; i++)
     for (int k = 0; k < f->blocks[i]->ninsts; k++) {
-      IrInst *in = &f->blocks[i]->insts[k];
-      for (int j = 0; in->op == IR_INSN && j < in->nargs; j++)
-        for (int s; j >= in->insn->tied && in->args[j].kind == IRO_VREG && (s = from[in->args[j].vreg]);)
-          in->args[j] = ir_vreg_op(f, s - 1);
+      IrInst *in = &f->blocks[i]->insts[k], *d;
+      for (int j = 0; target.arch == ARCH_ARM64 && in->op == IR_INSN && j < in->nargs; j++)
+        while (j >= in->insn->tied && in->args[j].kind == IRO_VREG && (d = def[in->args[j].vreg]) && d->op == IR_INSN &&
+               d->insn->is_move && d->nargs == 1 && d->args[0].kind == IRO_VREG && irt_is_fp(d->type) &&
+               irt_is_fp(d->args[0].type) && def[d->args[0].vreg])
+          in->args[j] = d->args[0];
+      if (in->op == IR_INSN && in->insn->kind == INSN_PURE && in->has_dst && !in->insn_mem)
+        constant_operand(in, def);
       int n = ir_inst_uses(in, NULL, 0);
       int **u = calloc(n + 1, sizeof(int *));
       ir_inst_uses(in, u, n);
@@ -420,28 +476,49 @@ static void through_halves(IrFunc *f) {
         uses[*u[j]]++;
       free(u);
     }
-  for (int i = 0; any && i < f->nblocks; i++) {
+  // Definitions that nothing uses any more; from the end, so that chains go.
+  for (int i = f->nblocks - 1; any && i >= 0; i--) {
     IrBlock *b = f->blocks[i];
-    int n = 0;
-    for (int k = 0; k < b->ninsts; k++) {
+    int n = b->ninsts;
+    for (int k = b->ninsts - 1; k >= 0; k--) {
       IrInst *in = &b->insts[k];
-      if (!(in->op == IR_INSN && in->has_dst && from[in->dst] && !uses[in->dst]))
-        b->insts[n++] = *in;
+      if (in->op == IR_INSN && in->insn->kind == INSN_PURE && in->has_dst && !uses[in->dst] && !in->insn_mem) {
+        for (int j = 0; j < in->nargs; j++)
+          if (in->args[j].kind == IRO_VREG)
+            uses[in->args[j].vreg]--;
+        memmove(in, in + 1, sizeof(IrInst) * (n - k - 1));
+        n--;
+      }
     }
     b->ninsts = n;
   }
   free(uses);
-  free(from);
-  free(l.ndefs);
-  free(l.ldefs);
+  free(def);
+  free(many);
+}
+
+// Marks the loads and stores whose address is a multiple of 16 in every iteration:
+// an array with that alignment, and an index that starts and advances suitably.
+static void find_aligned(VLoop *l) {
+  for (int k = 0; k < l->b->ninsts; k++) {
+    IrInst *in = &l->b->insts[k];
+    Iv *iv = ir_has_addr(in) && in->addr.has_index ? find_iv(l, in->addr.index) : NULL;
+    if (!iv || !iv->known || in->type != IRT_V128 || (in->op != IR_LOAD && in->op != IR_STORE))
+      continue;
+    int64_t start = in->addr.offset + iv->init * in->addr.scale, step = iv->step * in->addr.scale;
+    IrInst at = *in;
+    at.addr.has_index = false;
+    at.addr.offset = start;
+    if (step % 16 == 0 && ir_aligned16(l->f, &at))
+      in->exact = true;
+  }
 }
 
 void ir_vec_loops(IrFunc *f) {
   if (!have_vectors)
     return;
   bool arm64 = target.arch == ARCH_ARM64;
-  if (arm64)
-    through_halves(f);
+  better_operands(f);
   for (int i = 1; i < f->nblocks; i++) {
     if (!is_loop(f->blocks[i]))
       continue;
@@ -451,6 +528,7 @@ void ir_vec_loops(IrFunc *f) {
       count_defs(&l);
       find_ivs(&l);
     } while (drop_unused(&l) || merge_ivs(&l) || move_test(&l));
+    find_aligned(&l);
     int vs[MAX_IVS], n = l.n;
     for (int j = 0; j < n; j++)
       vs[j] = l.iv[j].v;

@@ -16,12 +16,16 @@ void ir_vec_zero(IrInst *in) {
 }
 
 // Whether the address is a multiple of 16 for sure.
-static bool aligned16(IrFunc *f, IrInst *in) {
+bool ir_aligned16(IrFunc *f, IrInst *in) {
   if (in->exact)
     return true;
   IrAddr *a = &in->addr;
   if (a->has_index || a->offset % 16)
     return false;
+  // The alignment of a static array is ours to choose, like that of a slot.
+  if (a->kind == IRA_SYM && a->sym->is_static && a->sym->is_definition && !a->sym->is_function && !a->sym->section &&
+      a->sym->align < 16 && a->sym->ty->size >= 16)
+    a->sym->align = 16;
   return a->kind == IRA_SLOT ? f->slots[a->slot].align >= 16
                              : a->kind == IRA_SYM && a->sym->is_definition && MAX(a->sym->align, a->sym->ty->align) >= 16;
 }
@@ -47,6 +51,49 @@ static bool keeps_memory(IrInst *w, IrInst *ld) {
   default:
     return true;
   }
+}
+
+// Whether the two operands can change places.
+static bool commutes(Insn *s) {
+  static char *ops[] = {"paddb", "paddw", "paddd", "paddq", "pmullw", "pmulld", "pmuludq", "pmaddwd", "pmulhw", "pmulhuw",
+                        "pand", "por", "pxor", "pavgb", "pavgw", "pminub", "pmaxub", "pminsw", "pmaxsw", "pcmpeqb",
+                        "pcmpeqw", "pcmpeqd", "addps", "addpd", "mulps", "mulpd", "andps", "andpd", "orps", "orpd",
+                        "xorps", "xorpd"};
+  char *t = s->s.text;
+  int n = strcspn(t, " ");
+  if (strcmp(t + n, " %2, %0"))
+    return false;
+  for (size_t i = 0; i < sizeof ops / sizeof *ops; i++)
+    if ((int)strlen(ops[i]) == n && !memcmp(ops[i], t, n))
+      return true;
+  return false;
+}
+
+// The load that gives operand j of the instruction k of b, if it can be read by the
+// instruction instead.
+static IrInst *foldable_load(IrFunc *f, IrBlock *b, int k, int j, const int *uses, const int *defs) {
+  IrInst *in = &b->insts[k];
+  IrOperand *o = &in->args[j];
+  if (o->kind != IRO_VREG || !irt_is_fp(o->type) || uses[o->vreg] != 1 || defs[o->vreg] != 1 ||
+      (in->insn->tied && in->nargs == 1))
+    return NULL;
+  for (int i = 0; i < in->nargs; i++)
+    if (!irt_is_fp(in->args[i].type))
+      return NULL;
+  int at = k - 1;
+  while (at >= 0 && !(b->insts[at].has_dst && b->insts[at].dst == o->vreg))
+    at--;
+  IrInst *ld = at < 0 ? NULL : &b->insts[at];
+  if (!ld || ld->op != IR_LOAD || ld->is_volatile || ld->mem_size < in->insn->mem_size ||
+      (in->insn->mem_aligned && !ir_aligned16(f, ld)))
+    return NULL;
+  for (int q = at + 1; q < k; q++) {
+    IrInst *w = &b->insts[q];
+    if (!keeps_memory(w, ld) || (w->has_dst && ((ld->addr.kind == IRA_VREG && ld->addr.vreg == w->dst) ||
+                                               (ld->addr.has_index && ld->addr.index == w->dst))))
+      return NULL;
+  }
+  return ld;
 }
 
 // Puts loads into the instructions that can read their last operand from
@@ -80,27 +127,10 @@ void ir_fold_insn_mem(IrFunc *f) {
       if (in->op != IR_INSN || !in->insn->mem_size || in->insn->kind != INSN_PURE || in->insn_mem || !in->nargs ||
           strpbrk(in->insn->s.text, ";\n"))
         continue;
-      IrOperand *o = &in->args[in->nargs - 1];
-      bool fp = o->kind == IRO_VREG && irt_is_fp(o->type) && uses[o->vreg] == 1 && defs[o->vreg] == 1 &&
-                !(in->insn->tied && in->nargs == 1);
-      for (int j = 0; j < in->nargs; j++)
-        fp &= irt_is_fp(in->args[j].type);
-      if (!fp)
-        continue;
-      int j = k - 1;
-      while (j >= 0 && !(b->insts[j].has_dst && b->insts[j].dst == o->vreg))
-        j--;
-      IrInst *ld = j < 0 ? NULL : &b->insts[j];
-      if (!ld || ld->op != IR_LOAD || ld->is_volatile || ld->mem_size < in->insn->mem_size ||
-          (in->insn->mem_aligned && !aligned16(f, ld)))
-        continue;
-      bool ok = true;
-      for (int q = j + 1; q < k && ok; q++) {
-        IrInst *w = &b->insts[q];
-        ok = keeps_memory(w, ld) && !(w->has_dst && ((ld->addr.kind == IRA_VREG && ld->addr.vreg == w->dst) ||
-                                                    (ld->addr.has_index && ld->addr.index == w->dst)));
-      }
-      if (!ok)
+      IrInst *ld = foldable_load(f, b, k, in->nargs - 1, uses, defs);
+      if (!ld && in->nargs == 2 && commutes(in->insn) && (ld = foldable_load(f, b, k, 0, uses, defs)))
+        in->args[0] = in->args[1];
+      if (!ld)
         continue;
       in->addr = ld->addr;
       in->mem_size = ld->mem_size;
