@@ -302,7 +302,7 @@ static CxxFunc *implicit_member(CxxClass *c, Special k, bool is_const) {
   Type *ty = func_type(ret);
   CxxFunc *fn = new_function(name, c->tok, c->scope, ty);
   if (k != SM_DEFAULT && k != SM_DTOR) {
-    fn->params = xcalloc(1, sizeof(Param));
+    fn->params = arena_alloc(sizeof(Param));
     fn->nparams = 1;
     fn->params[0].ty = ref_to(cv_type(c->ty, is_const, false), k == SM_MOVE || k == SM_MOVE_ASSIGN ? 2 : 1);
     ty->params = copy_type(fn->params[0].ty);

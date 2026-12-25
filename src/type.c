@@ -49,7 +49,7 @@ static Type *canonical(Type *ty) {
 }
 
 static Type *new_type(TypeKind kind, int size, int align) {
-  Type *ty = xcalloc(1, sizeof(Type));
+  Type *ty = arena_alloc(sizeof(Type));
   ty->kind = kind;
   ty->size = size;
   ty->align = align;
@@ -146,7 +146,7 @@ bool is_struct_or_union(Type *ty) {
 }
 
 Type *copy_type(Type *ty) {
-  Type *t = xcalloc(1, sizeof(Type));
+  Type *t = arena_alloc(sizeof(Type));
   *t = *ty;
   t->origin = ty;
   if (t->kind == TY_BITINT) {

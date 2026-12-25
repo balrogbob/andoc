@@ -812,7 +812,7 @@ static Token *closing(Token *tok) {
 static Dop *suffixes(Token **rest, Token *tok, Declarator *d, int mode) {
   Dop *list = NULL;
   for (;;) {
-    Dop *op = xcalloc(1, sizeof(Dop));
+    Dop *op = arena_alloc(sizeof(Dop));
     op->tok = tok;
     if (is(tok, T_LBRACKET) && !is(tok->next, T_LBRACKET)) {
       op->kind = OP_ARRAY;
@@ -940,7 +940,7 @@ static Dop *declarator_ops(Token **rest, Token *tok, Declarator *d, int mode) {
   Dop *head = NULL, **tail = &head;
   tok = skip_attributes(tok);
   for (;;) {
-    Dop *op = xcalloc(1, sizeof(Dop));
+    Dop *op = arena_alloc(sizeof(Dop));
     if (!ptr_operator(&tok, tok, op))
       break;
     *tail = op;
@@ -1423,7 +1423,7 @@ Type *deduce_auto(Type *ty, Node *e, Token *tok) {
 //
 
 CxxFunc *new_function(Name *name, Token *tok, Scope *scope, Type *ty) {
-  CxxFunc *fn = xcalloc(1, sizeof(CxxFunc));
+  CxxFunc *fn = arena_alloc(sizeof(CxxFunc));
   fn->name = name ? name : intern_name("", 0);
   fn->tok = tok;
   fn->scope = scope;

@@ -1,6 +1,12 @@
 // util.c - strings, buffers, hash map and diagnostics shared by all modules.
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE   // MAP_ANONYMOUS, madvise
+#endif
 #include "andoc.h"
 #include <fcntl.h>
+#ifndef _WIN32
+#include <sys/mman.h>
+#endif
 
 bool opt_quiet_warnings;
 
@@ -54,10 +60,25 @@ void *xcalloc(size_t n, size_t size) {
 
 void *arena_alloc(size_t size) {
   static char *cur, *end;
+  static size_t chunk = 1 << 20;
   size = (size + 15) & ~(size_t)15;
   if ((size_t)(end - cur) < size) {
-    size_t n = size > 1 << 20 ? size : 1 << 20;
+    size_t n = size > chunk ? size : chunk;
+#ifdef _WIN32
     cur = xcalloc(1, n);
+#else
+    // Straight from the kernel, which gives zeroed pages: calloc would clear
+    // them again. Big chunks with big pages, for fewer page faults.
+    cur = mmap(NULL, n, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (cur == MAP_FAILED)
+      error("out of memory");
+#ifdef MADV_HUGEPAGE
+    if (n >= 8 << 20)
+      madvise(cur, n, MADV_HUGEPAGE);
+#endif
+    if (chunk < 16 << 20)
+      chunk *= 2;
+#endif
     end = cur + n;
   }
   char *p = cur;

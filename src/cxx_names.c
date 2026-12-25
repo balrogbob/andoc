@@ -226,7 +226,7 @@ static Binding *get_binding(Scope *sc, Name *name) {
       }
     free(old);
   }
-  b = xcalloc(1, sizeof(Binding));
+  b = arena_alloc(sizeof(Binding));
   b->scope = sc;
   b->name = name;
   size_t k = binding_slot(sc, name);
@@ -237,7 +237,7 @@ static Binding *get_binding(Scope *sc, Name *name) {
 }
 
 Scope *new_scope(ScopeKind kind, Scope *parent, Name *name) {
-  Scope *sc = xcalloc(1, sizeof(Scope));
+  Scope *sc = arena_alloc(sizeof(Scope));
   sc->kind = kind;
   sc->parent = parent;
   sc->name = name;
@@ -248,7 +248,7 @@ Scope *new_scope(ScopeKind kind, Scope *parent, Name *name) {
 }
 
 Decl *new_decl(DeclKind kind, Name *name, Token *tok, Scope *scope) {
-  Decl *d = xcalloc(1, sizeof(Decl));
+  Decl *d = arena_alloc(sizeof(Decl));
   d->kind = kind;
   d->name = name;
   d->tok = tok;
