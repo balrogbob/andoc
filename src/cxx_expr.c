@@ -1793,6 +1793,8 @@ static Node *plain_call(CxxFunc *fn, Node *obj, Node **args, int n, bool direct,
   }
   Node *callee;
   bool known = obj && obj->kind == ND_VAR && !is_hole(obj);
+  if (is_class(fn->ty->return_ty))
+    is_complete(fn->ty->return_ty, tok);         // says how the result comes back
   if (fn->is_virtual && !direct && !fn->is_final && !fn->cls->is_final && !known) {
     callee = virtual_callee(&this_ptr, fn, tok, 0);
   } else {
