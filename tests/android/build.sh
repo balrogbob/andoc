@@ -59,7 +59,7 @@ check_headers() {  # STD -> prints the rejected headers with the first error
       sed 's|^\./||' | sort) |
     xargs -P 4 -I{} bash -c '
       f=$OUT/log/hdr.$$; echo "#include <$1>" > $f.c
-      x="-x c"; case $2 in *++*) x="-x c++" ;; esac
+      x="-x c"; case $2 in *++*) x="-x c++"; [ "$1" != bits/stdatomic.h ] || exit 0 ;; esac   # _Atomic is C
       if ! $ANDOC $TGT -std=$2 -w -fsyntax-only $x $f.c > $f.log 2>&1 &&
            $CLANG -std=$2 -w -fsyntax-only $x $f.c 2> /dev/null; then
         echo "$1: $(grep -m1 error: $f.log | sed "s|$INC/||")"
@@ -70,6 +70,10 @@ for std in gnu11 gnu23 gnu++17; do
   bad=$(check_headers $std)
   if [ -n "$bad" ]; then
     note "FAIL $ARCH/headers-$std ($(echo "$bad" | wc -l) rejected)"; echo "$bad" | sed 's/^/    /' | head -60
+    echo "    The lines:"
+    echo "$bad" | sed -n 's/^[^:]*: \([^:]*\):\([0-9]*\):.*/\1 \2/p' | sort -u | head -20 | while read -r f n; do
+      echo "    -- $f:$n"; sed -n "$((n > 5 ? n - 5 : 1)),$((n + 3))p" "$OUT/res/sysroot/$ARCH-linux-android/usr/include/$f" | sed 's/^/    /'
+    done
   else
     note "PASS $ARCH/headers-$std"
   fi

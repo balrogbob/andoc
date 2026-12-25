@@ -603,6 +603,12 @@ static void apply_attr(Attr *attr, Token *name, Token *open) {
     attr->is_gnu_inline = true;
   } else if (attr_is(name, "overloadable")) {
     attr->is_overloadable = true;
+  } else if (opt_cxx_version && attr_is(name, "enable_if") && arg) {
+    // Only constants are understood: Bionic's enable_if(1, "") breaks ties.
+    if (equal(arg->next, ",") && (equal(arg, "true") || (arg->kind == TK_NUM && arg->val)))
+      attr->enable_if++;
+    else
+      attr->enable_if_fails = true;
   } else if (attr_is(name, "alias") && arg) {
     attr->alias = string_value(arg);
   } else if (attr_is(name, "section") && arg) {

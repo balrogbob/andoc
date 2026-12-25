@@ -29,6 +29,8 @@ typedef struct {
   bool is_always_inline;
   bool is_gnu_inline;
   bool is_overloadable; // Clang's overloadable (see check_redeclaration)
+  int enable_if;         // C++: how many of Clang's enable_if conditions hold
+  bool enable_if_fails;  // one does not, or needs the arguments' values
   bool is_packed;
   bool is_overlapping; // C++: [[no_unique_address]]
   bool is_dllimport;  // __declspec(dllimport)
