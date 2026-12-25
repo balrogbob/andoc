@@ -192,7 +192,7 @@ def main():
                 continue
             want = subprocess.run([d + '/ref'], capture_output=True, timeout=20)
             for o in '02':
-                p = subprocess.run([andoc, '-nostdinc++', '-w', '-std=c++17', '-O' + o, '-c', src, '-o', d + '/t.o'], capture_output=True, text=True, env=env)
+                p = subprocess.run([andoc, '-w', '-std=c++17', '-O' + o, '-c', src, '-o', d + '/t.o'], capture_output=True, text=True, env=env)
                 if p.returncode == 0:
                     p = subprocess.run([cxx, d + '/t.o', '-o', d + '/t'], capture_output=True, text=True)
                 if p.returncode:

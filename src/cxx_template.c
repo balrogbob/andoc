@@ -1113,12 +1113,6 @@ static void try_type_arg(void *arg) {
     error_tok(t->end, "not a type");
 }
 
-static Token *before_name(Token *tok, Token *name) {
-  while (tok->next != name)
-    tok = tok->next;
-  return tok;
-}
-
 static bool arg_is_template(Token **rest, Token *tok, TArg *a) {
   if (tok->kind != TK_IDENT && !is(tok, T_SCOPE) && !is(tok, T_TYPENAME))
     return false;
@@ -1132,7 +1126,7 @@ static bool arg_is_template(Token **rest, Token *tok, TArg *a) {
   } else {
     Token *t = is(tok, T_TYPENAME) ? tok->next : tok;
     Scope *sc = nested_name(&t, t);
-    if (sc == dependent_scope && is(before_name(tok, last), T_TEMPLATE)) {
+    if (sc == dependent_scope && is(token_before(tok, last), T_TEMPLATE)) {
       a->tmpl = new_template(TM_PARAM, name_of(last), last, xcalloc(1, sizeof(TParams)), cx.scope);
       a->dep = dep_tokens(tok, after)->dep;
       *rest = after;

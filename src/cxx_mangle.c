@@ -1186,44 +1186,67 @@ static void literal(Mangler *m, Token *tok) {
   puts_(m, "E");
 }
 
-static void fold_operands(Mangler *m, Token **rest, Token *start, Token *dots);
+// The elements x->i to x->n - 1 of the operand at pack, joined by op, with
+// the operand at first in front or that at last behind if there is one.
+static void folded(Mangler *m, Expansion *x, Token *pack, Token *first, Token *last, char *op, bool left) {
+  Token *t;
+  int ops = x->n + (first != NULL) - 1;
+  if (left) {                          // ((e1 op e2) op e3)
+    for (int i = 0; i < ops; i++)
+      puts_(m, op);
+    if (first)
+      binary(m, &t, first, 100);
+    while (next_element(x))
+      binary(m, &t, pack, 100);
+    return;
+  }
+  while (next_element(x)) {
+    if (x->i < x->n || last)
+      puts_(m, op);
+    binary(m, &t, pack, 100);
+  }
+  if (last)
+    binary(m, &t, last, 100);
+}
 
 static bool fold(Mangler *m, Token **rest, Token *tok) {
-  Token *dots = NULL;
-  element_end(tok->next, &dots);
+  Token *dots = NULL, *start = tok->next, *close = token_before(tok, skip_balanced(tok));
+  element_end(start, &dots);
   if (!dots)
     return false;
   Expansion x;
-  expand_range(&x, tok->next, skip_balanced(tok));
+  Token *op = dots == start ? dots->next : token_before(start, dots);
+  Token *second = dots->next == close ? NULL : dots->next->next;     // the operand after "... op"
+  bool left = dots == start || !has_pack(&x, start, op);
+  Token *pack = left ? second : start;
+  Token *other = dots == start ? NULL : left ? start : second;
+  expand_range(&x, pack, left ? close : op);
+  char *code = operator_code(op->val, false);
+  *rest = close->next;
   bool any = next_element(&x);
-  fold_operands(m, rest, tok->next, dots);
-  while (any && next_element(&x))
+  if (any && !x.is_expansion) {        // of known elements
+    x.i = 0;
+    folded(m, &x, pack, left ? other : NULL, left ? NULL : other, code, left);
+    return true;
+  }
+  Token *t;
+  if (!any) {
+    if (other)
+      binary(m, &t, other, 100);
+    else
+      puts_(m, is(op, T_ANDAND) ? "Lb1E" : is(op, T_OROR) ? "Lb0E" : "cvv_E");
+    return true;
+  }
+  puts_(m, other ? left ? "fL" : "fR" : left ? "fl" : "fr");
+  puts_(m, code);
+  if (left && other)
+    binary(m, &t, other, 100);
+  binary(m, &t, pack, 100);
+  if (!left && other)
+    binary(m, &t, other, 100);
+  while (next_element(&x))
     ;
   return true;
-}
-
-static void fold_operands(Mangler *m, Token **rest, Token *start, Token *dots) {
-  Token *t;
-  if (dots == start) {                 // (... op pack)
-    puts_(m, "fl");
-    puts_(m, operator_code(start->next->val, false));
-    binary(m, &t, start->next->next, 100);
-    *rest = skip_tok(t, T_RPAREN);
-    return;
-  }
-  int at = m->len;
-  binary(m, &t, start, 100);
-  char *op = operator_code(t->val, false);
-  bool last = is(dots->next, T_RPAREN);
-  if (last) {
-    insert(m, at, format("fr%s", op));
-    *rest = dots->next->next;
-    return;
-  }
-  Expansion x;
-  insert(m, at, format("%s%s", has_pack(&x, start, t) ? "fR" : "fL", op));
-  binary(m, &t, dots->next->next, 100);
-  *rest = skip_tok(t, T_RPAREN);
 }
 
 static void primary(Mangler *m, Token **rest, Token *tok) {
@@ -1243,12 +1266,14 @@ static void primary(Mangler *m, Token **rest, Token *tok) {
     puts_(m, "fpT");
     *rest = tok->next;
   } else if (is(tok, T_LPAREN)) {
+    if (fold(m, rest, tok))
+      return;
     if (starts_type(tok->next)) {      // (T)e
       Type *ty = parse_type_id(&tok, tok->next);
       puts_(m, "cv");
       type(m, ty);
       binary(m, rest, skip_tok(tok, T_RPAREN), 100);
-    } else if (!fold(m, rest, tok)) {
+    } else {
       full_expression(m, &tok, tok->next);
       *rest = skip_tok(tok, T_RPAREN);
     }

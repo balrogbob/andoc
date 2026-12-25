@@ -1266,6 +1266,7 @@ bool args_satisfy(Template *t, TDecl *decl, TArgs *args, Scope *sc, Token *tok);
 void check_args(Template *t, TArgs *args, Scope *sc, Token *tok);
 bool clause_holds(Token *tok, Scope *sc);
 bool function_satisfied(CxxFunc *fn);
+Token *token_before(Token *tok, Token *end);
 Node *requires_expr(Token **rest, Token *tok);
 int compare_constraints(Template *a, Template *b);
 int compare_function_constraints(CxxFunc *a, CxxFunc *b);
