@@ -4,8 +4,6 @@
 
 #include "ir.h"
 
-__attribute__((weak)) bool opt_exe;   // parse.c has it, where that is linked
-
 IrFunc *ir_build(Obj *fn, const char **why) {
   (void)fn;
   (void)why;
