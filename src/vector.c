@@ -1200,15 +1200,16 @@ static Node *shuffle_wide(Node *a, Node *b, int8_t *s) {
     alike &= in16[i + 16] < 0 || in16[i] == in16[i + 16];
   }
   bool dwords = as_lanes(s, 32, 4, d);
+  int half128[2];
   if (in_half && alike && (avx2() || dwords)) {
     if (avx2() || is_flonum(ty->base))
       return shuffle_x86(a, b, in16);
     Type *fl = vector_of(ty_float, 8, NULL);
     return cast(shuffle_x86(cast(a, fl), one ? cast(a, fl) : cast(b, fl), in16), ty);
   }
-  if (as_lanes(s, 32, 16, d)) {
-    int v = (d[0] < 0 ? 8 : d[0]) | (d[1] < 0 ? 8 : d[1]) << 4;
-    if (like(d, 2, (int[]){0, 2}))
+  if (as_lanes(s, 32, 16, half128)) {
+    int v = (half128[0] < 0 ? 8 : half128[0]) | (half128[1] < 0 ? 8 : half128[1]) << 4;
+    if (like(half128, 2, (int[]){0, 2}))
       return join(ty, half(a, 0), half(b, 0));
     return insn(ty, avx2() ? "{m} vperm2i128 %3, %2, %1, %0" : "{m} vperm2f128 %3, %2, %1, %0", a, b, imm(v, tok), tok);
   }
@@ -1232,7 +1233,7 @@ static Node *shuffle_wide(Node *a, Node *b, int8_t *s) {
       for (int i = 0; i < 8; i++)
         index[i] = d[i] < 0 ? 0 : d[i];
       Type *ti = vector_of(ty_int, 8, NULL);
-      return insn2(ty, is_flonum(ty->base) ? "{m} vpermps %1, %2, %0" : "{m} vpermd %1, %2, %0",
+      return insn2(ty, is_flonum(ty->base) ? "{m} vpermps %2, %1, %0" : "{m} vpermd %2, %1, %0",
                    constant(ti, (char *)index, tok), a);
     }
     for (int i = 0; i < 32; i++)
@@ -1703,7 +1704,7 @@ static Node *shuffle_variable(Node *n, Node *a, Node *b, Node *m) {
   Token *tok = n->tok;
   int len = ty->array_len;
   if (base->size == 4 && !b && ty->size == 32 && avx2())
-    return insn2(ty, is_flonum(base) ? "{m} vpermps %1, %2, %0" : "{m} vpermd %1, %2, %0", cast(m, int_vector(ty, false)), a);
+    return insn2(ty, is_flonum(base) ? "{m} vpermps %2, %1, %0" : "{m} vpermd %2, %1, %0", cast(m, int_vector(ty, false)), a);
   if (base->size == 1 && !b && ty->size < 32 && (!x86() || (opt_isa & ISA_SSSE3))) {
     m = vand(cast(m, ty), constant_splat(ty, 1, len - 1, tok));
     return insn2(ty, x86() ? "{m} pshufb %2, %0" : len == 16 ? "tbl %0.16b, {%1.16b}, %2.16b" : "tbl %0.8b, {%1.16b}, %2.8b", a, m);

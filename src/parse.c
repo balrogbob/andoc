@@ -7647,6 +7647,10 @@ Node *asm_node(Token **rest, Token *tok) {
             error_tok(t, "invalid type of a flag output");
           op->size = 4;
         }
+        if (ty->align > 16) {        // the direct back ends address it from the frame register
+          ty = copy_type(ty);
+          ty->align = 16;
+        }
         Obj *tmp = new_lvar("", op->kind == AO_FLAG ? ty_int : ty, t);
         if (op->is_in)
           append_node(&pre, expr_stmt(assign_to(var_ref(tmp, t), lv, t), t));

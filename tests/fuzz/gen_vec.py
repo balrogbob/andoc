@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Random programs with many live vectors, for tests/fuzz/vec.sh.
 
-  gen_vec.py SEED x86_64|aarch64 > program.c
+  gen_vec.py SEED x86_64|x86_64-avx|x86_64-avx2|aarch64 > program.c
 
 Every function keeps 6 to 26 vectors of 16 and 8 bytes alive, with a few
-integers and doubles, in loops with calls between them: more than there are
+integers and doubles (and of 32 bytes for AVX), in loops with calls between them: more than there are
 registers, so that whole vectors go to the frame and back. The operations are GNU
 operators, intrinsics (one instruction each), asm statements with vector operands
 and, on aarch64, structures of vectors in consecutive registers. Vectors and
@@ -19,18 +19,33 @@ import random
 import sys
 
 r = random.Random(int(sys.argv[1]))
-X86 = sys.argv[2] == 'x86_64'
+X86 = sys.argv[2].startswith('x86_64')
+AVX, AVX2 = '-avx' in sys.argv[2], sys.argv[2].endswith('-avx2')
 
 VEC = {  # name: (lane type, lanes, bits)
     'v4': ('int', 4, 32), 'u8': ('unsigned short', 8, 16), 'b16': ('unsigned char', 16, 8),
     'l2': ('long long', 2, 64), 's8': ('short', 8, 16), 'u4': ('unsigned', 4, 32),
     'd2': ('int', 2, 32), 'd4': ('short', 4, 16), 'd8': ('unsigned char', 8, 8),
 }
-WIDE = [t for t in VEC if t[0] != 'd']
+if AVX:
+    VEC.update({'y8': ('int', 8, 32), 'y32': ('unsigned char', 32, 8), 'y16': ('short', 16, 16), 'yu8': ('unsigned', 8, 32),
+                'y4': ('long long', 4, 64)})
+WIDE = [t for t in VEC if t[0] not in 'dy']
 SMALL = [t for t in VEC if t[0] == 'd']
+HUGE = [t for t in VEC if t[0] == 'y']
+
+
+def group(t):
+    return SMALL if t in SMALL else HUGE if t in HUGE else WIDE
+
+
+# Values that functions pass and return beside the vectors: their vectors by name.
+STRUCT = {'two': ('v4', '.b'), 'three': ('u4', '.v[2]'), 'four': ('b16', '.v[1]'), 'mixed': ('l2', '.v')}
+if AVX:
+    STRUCT.update({'ytwo': ('y8', '.b'), 'yone': ('y4', '.a')})
 
 print('#include <stdarg.h>\n#include <stdio.h>\n#include <string.h>')
-print('#include <smmintrin.h>' if X86 else '#include <arm_neon.h>')
+print('#include <immintrin.h>' if AVX else '#include <smmintrin.h>' if X86 else '#include <arm_neon.h>')
 for t, (lane, n, bits) in VEC.items():
     print(f'typedef {lane} {t} __attribute__((vector_size({n * bits // 8})));')
 print('''typedef float f4 __attribute__((vector_size(16)));
@@ -67,6 +82,22 @@ NI static v4 va_sum(int n, ...) {
   return s;
 }''')
 
+if AVX:
+    print('''typedef struct { y8 a, b; } ytwo;
+typedef struct { y4 a; } yone;
+typedef float g8 __attribute__((vector_size(32)));
+AI g8 yfl(y8 a) { return __builtin_convertvector(a & 0x3ff, g8); }
+AI y8 y_add(y8 a, y8 b) { y8 t; __asm__("vaddps %2, %1, %0" : "=x"(t) : "x"(yfl(a)), "x"(yfl(b))); return t; }
+AI y8 y_clob(y8 a, y8 b) { __asm__("vmovaps %1, %%ymm3\\n\\tvxorps %%ymm3, %0, %0" : "+x"(a) : "x"(b) : "xmm3", "xmm7", "xmm9"); return a; }
+NI static y8 va_ysum(int n, ...) {
+  va_list ap;
+  va_start(ap, n);
+  y8 s = {n};
+  for (int i = 0; i < n; i++)
+    s = i % 3 == 2 ? s + (int)va_arg(ap, double) : i % 3 == 1 ? s ^ va_arg(ap, int) : s * 3 + va_arg(ap, y8);
+  va_end(ap);
+  return s;
+}''')
 if X86:
     print('''AI v4 a_add(v4 a, v4 b) { __asm__("paddd %1, %0" : "+x"(a) : "xm"(b)); return a; }
 AI v4 a_mix(v4 a, v4 b) { v4 t; __asm__("movdqa %1, %0\\n\\tpsrld $3, %0\\n\\tpxor %2, %0" : "=&x"(t) : "x"(a), "x"(b)); return t; }
@@ -94,6 +125,19 @@ AI v4 a_clob(v4 a, v4 b) { __asm__("movdqa %1, %%xmm3\\n\\tpsubd %%xmm3, %0" : "
               '_mm_testz_si128((__m128i){b16}, (__m128i){b16})', 'a_low({v4})']
     STMT = ['{V4} = a_mem({v4}, (v4 *)&A[4 * {q}]);', '_mm_storeu_si128((__m128i *)&A[{q}], (__m128i){v4});',
             '_mm_storel_epi64((__m128i *)&A[{q}], (__m128i){v4});', '{V4} = (v4)_mm_loadl_epi64((__m128i *)&A[{q}]);']
+    if AVX:
+        INSN.update({
+            'y8': ['(y8)(yfl({y8}) * yfl({y8}) - yfl({y8}))', '__builtin_convertvector({u8}, y8)', 'y_add({y8}, {y8})',
+                   'y_clob({y8}, {y8})', '__builtin_shufflevector({v4}, {v4}, 0, 5, 1, 3, 4, 4, 7, 6)',
+                   '(y8){{{i}, 3, {i}, {i}, 0, {i}, 9, {i}}}', '({y8} << ({y8} & 31))', '({y8} >> ({i} & 31))'],
+            'y32': ['({y32} >> ({y32} & 7))', '({y32} / (({y32} & 15) | 1))'],
+            'y16': ['__builtin_convertvector({b16}, y16)', '({y16} << ({i} & 15))'],
+            'y4': ['__builtin_convertvector({v4}, y4)', '(y4){{{i}, {i}, {i}, 0}}'],
+        })
+        INSN['b16'].append('__builtin_convertvector({y16}, b16)')
+        INSN['v4'] += ['__builtin_convertvector({y4}, v4)', '__builtin_shufflevector({y8}, {y8}, 1, 14, 6, 9)']
+        INSN['l2'].append('__builtin_shufflevector({y4}, {y4}, 1, 6)')
+        STMT += ['{Y8} = va_ysum(4, {y8}, {i}, d, {y8});', '{Y32} = *(y32 *)&A[8 * {o}];', '*(y16 *)&A[8 * {o}] = {y16};']
 else:
     print('''AI v4 a_add(v4 a, v4 b) { v4 t; __asm__("add %0.4s, %1.4s, %2.4s" : "=w"(t) : "w"(a), "w"(b)); return t; }
 AI v4 a_mix(v4 a, v4 b) { v4 t; __asm__("ushr %0.4s, %1.4s, #3\\n\\teor %0.16b, %0.16b, %2.16b" : "=&w"(t) : "w"(a), "w"(b)); return t; }
@@ -147,7 +191,7 @@ class Func:
     def leaf(self, t):
         if self.vars[t] and r.random() < .9:
             return r.choice(self.vars[t])
-        same = [x for x in (SMALL if t in SMALL else WIDE) if self.vars[x]]
+        same = [x for x in group(t) if self.vars[x]]
         if same and r.random() < .9:
             return f'(({t}){r.choice(self.vars[r.choice(same)])})' if (same := [x for x in same]) else ''
         n = VEC[t][1]
@@ -228,8 +272,8 @@ sigs = []
 def make(n):
     f = Func()
     params = []
-    kinds = r.choices(['v4', 'u8', 'b16', 'l2', 's8', 'd2', 'd8', 'int', 'int', 'double', 'two', 'three', 'mixed', 'four'],
-                      k=r.randint(1, 11))
+    kinds = r.choices(['v4', 'u8', 'b16', 'l2', 's8', 'd2', 'd8', 'int', 'int', 'double', 'two', 'three', 'mixed', 'four'] +
+                      (HUGE + ['ytwo', 'yone']) * AVX, k=r.randint(1, 11))
     pre = []
     for i, k in enumerate(kinds):
         params.append(f'{k} p{i}')
@@ -241,6 +285,10 @@ def make(n):
             f.dbl.append(f'p{i}')
         elif k == 'two':
             f.vars['v4'] += [f'p{i}.a', f'p{i}.b']
+        elif k == 'ytwo':
+            f.vars['y8'] += [f'p{i}.a', f'p{i}.b']
+        elif k == 'yone':
+            f.vars['y4'].append(f'p{i}.a')
         elif k == 'three':
             f.vars['u4'] += [f'p{i}.v[{j}]' for j in range(3)]
         elif k == 'four':
@@ -249,17 +297,17 @@ def make(n):
             f.vars['l2'].append(f'p{i}.v')
             f.ints.append(f'p{i}.k')
     f.ints.append('n')
-    ret = r.choice(['v4', 'v4', 'b16', 'l2', 'd2', 'd8', 'two', 'three', 'four', 'mixed', 'int'])
+    ret = r.choice(['v4', 'v4', 'b16', 'l2', 'd2', 'd8', 'two', 'three', 'four', 'mixed', 'int'] + ['y8', 'y32', 'y4', 'ytwo', 'yone'] * AVX)
     how = r.choice(['NI', 'NI', 'NI', 'AI', 'static'])
     if how == 'NI':
         how = 'NI static'
     out = [f'{how} {ret} fn{n}(int n{"".join(", " + p for p in params)}) {{']
-    out.append('  int A[24] __attribute__((aligned(16))); memcpy(A, G + (n & 63), sizeof A);')
+    out.append(f'  int A[24] __attribute__((aligned({32 if AVX else 16}))); memcpy(A, G + (n & 63), sizeof A);')
     for i in range(r.randint(5, 24)):
-        t = r.choice(WIDE + ['v4', 'v4', 'b16'] + (SMALL if r.random() < .5 else []))
+        t = r.choice(WIDE + ['v4', 'v4', 'b16'] + HUGE * 3 + (SMALL if r.random() < .5 else []))
         out.append(f'  {t} x{i} = {f.vec(t, 1)};')
         f.vars[t].append(f'x{i}')
-    for t in ('v4', 'b16'):
+    for t in ['v4', 'b16'] + ['y8', 'y32', 'y16'] * AVX:
         out.append(f'  {t} y{t} = {f.vec(t, 1)};')
         f.vars[t].append('y' + t)
     out.append(f'  int j = {f.int(1)}; double d = n & 15;')
@@ -312,6 +360,10 @@ def make(n):
             return f'(two){{{f.vec("v4", 1)}, {f.vec("v4", 1)}}}'
         if k == 'mixed':
             return f'(mixed){{{f.int(0)}, {f.vec("l2", 1)}}}'
+        if k == 'ytwo':
+            return f'(ytwo){{{f.vec("y8", 1)}, {f.vec("y8", 1)}}}'
+        if k == 'yone':
+            return f'(yone){{{f.vec("y4", 1)}}}'
         t, m = ('u4', 3) if k == 'three' else ('b16', 4)
         return f'({k}){{{{{", ".join(f.vec(t, 1) for _ in range(m))}}}}}'
 
@@ -324,7 +376,7 @@ def make(n):
         elif ret2 == 'int':
             out.append(f'{ind}j ^= {name}({args});')
         else:
-            part = {'two': ('v4', '.b'), 'three': ('u4', '.v[2]'), 'four': ('b16', '.v[1]'), 'mixed': ('l2', '.v')}.get(ret2)
+            part = STRUCT.get(ret2)
             to = f'{r.choice(f.vars[part[0]])} = t{part[1]}; ' if part and f.vars[part[0]] else ''
             out.append(f'{ind}{{ {ret2} t = {name}({args}); {to}j += ((int *)&t)[1]; }}' if ret2 != 'mixed' else
                        f'{ind}{{ {ret2} t = {name}({args}); {to}j += t.k; }}')
@@ -359,6 +411,10 @@ for n, kinds, ret in sigs:
             return f'(two){{{const("v4")}, {const("v4")}}}'
         if k == 'mixed':
             return f'(mixed){{5, {const("l2")}}}'
+        if k == 'ytwo':
+            return f'(ytwo){{{const("y8")}, {const("y8")}}}'
+        if k == 'yone':
+            return f'(yone){{{const("y4")}}}'
         t, m = ('u4', 3) if k == 'three' else ('b16', 4)
         return f'({k}){{{{{", ".join(const(t) for _ in range(m))}}}}}'
     args = ', '.join([str(n)] + [const(k) for k in kinds])
