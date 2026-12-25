@@ -1,6 +1,8 @@
 """x86_64 part of tests/simd: SSE to SSE4.2, AES, PCLMUL, SHA, the bit
-manipulation instructions, and with --avx AVX, AVX2, FMA and F16C."""
+manipulation instructions, and with --avx AVX, AVX2, FMA and F16C. With
+--windows the target is x86_64-windows; the program runs under Wine."""
 import itertools
+import os
 import re
 import struct
 import sys
@@ -299,6 +301,18 @@ def main():
         # Until <immintrin.h> includes them; gcc's own cannot be included alone.
         arch.include = '#include <immintrin.h>\n' + ''.join('#include <%s>\n' % h for h in AVX)
         arch.extra = arch.extra_avx
+    if '--windows' in sys.argv:
+        sys.argv.remove('--windows')
+        arch.ref_cc = {'c': ['x86_64-w64-mingw32-gcc'], 'c++': ['x86_64-w64-mingw32-g++']}
+        arch.link = arch.ref_cc['c'] + ['-static']
+        arch.run = [os.path.join(common.ROOT, 'tests/win/wine.sh')]
+        arch.cc_flags = [] if '--shim' in sys.argv else ['--target=x86_64-windows']
+        # long has 32 bits; the base registers belong to Windows.
+        for n in '_lrotl', '_lrotr':
+            arch.protos[n] = Fn(n, 'unsigned long', [('unsigned long', 'a'), ('int', 'n')], '')
+        arch.types = dict(arch.types, **{'unsigned long': ('i', 4), 'long int': ('i', 4)})
+        arch.skip = dict(arch.skip, _readfsbase_u64='not allowed under Windows')
+        return common.main(arch, 'x86_64-windows')
     return common.main(arch, 'x86_64')
 
 

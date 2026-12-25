@@ -363,7 +363,7 @@ class Runner:
                 f.write('extern const Test ref_%s[], new_%s[];\n' % (t, t))
             f.write('const Tables tables[] = {%s {0, 0}};\n'
                     % ''.join('{ref_%s, new_%s}, ' % (t, t) for t, _, _ in objs))
-        exe = os.path.join(self.out, 'simd')
+        exe = os.path.join(self.out, 'simd.exe' if 'windows' in self.args.out else 'simd')
         capture(self.arch.link + ['-O1', '-I' + HERE, tables, os.path.join(HERE, 'runtime.c')]
                 + [o for _, r, n in objs for o in (r, n)] + ['-o', exe])
         p = subprocess.run(self.arch.run + [exe], capture_output=True, text=True)
@@ -442,7 +442,8 @@ def main(arch, name):
         else:
             cases += cs
     for n, cs in extra.items():
-        cases += cs
+        if n not in arch.skip:
+            cases += cs
     covered = {c.name.split('/')[0] for c in cases} | set(arch.skip) | set(fns)
     untested += sorted(n for n, m in macros.items() if m[1] and n in ours and n not in covered)
     # The values of the macros that are numbers.
