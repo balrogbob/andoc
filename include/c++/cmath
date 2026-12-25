@@ -4,7 +4,9 @@
 
 #include <__ac/abs.h>
 #include <type_traits>
+#define __AC_C_MATH   // for <math.h>, when a header of the C library includes it
 #include_next <math.h>
+#undef __AC_C_MATH
 
 // C++ declares functions where C has macros.
 #undef fpclassify

@@ -117,6 +117,25 @@ for cxx in $CXXS; do
   done
 done
 
+# Also where <stdlib.h> and <math.h> of the C library bring in a header that
+# includes them again, as in some versions of the Android NDK.
+mkdir -p "$out/cycle"
+for h in stdlib math; do
+  printf '#ifndef CYCLE_%s\n#define CYCLE_%s\n#include <%s.h>\n#include_next <%s.h>\n#endif\n' $h $h $h $h \
+    > "$out/cycle/$h.h"
+done
+for cxx in $CXXS; do
+  for h in cstdlib stdlib.h cmath math.h; do
+    if printf '#include <%s>\n#include <stdlib.h>\n#include <math.h>\nstatic_assert(sizeof(abs(1L)) == 8 && sizeof(sqrt(1.f)) == 4);\n' $h |
+       "$cxx" -std=c++17 -nostdinc++ -isystem include/c++ -isystem "$out/cycle" $(toolchain "$cxx") -fsyntax-only -x c++ -; then
+      passed=$((passed + 1))
+    else
+      echo "FAIL $cxx <$h> with a C library that includes it again"
+      failed=$((failed + 1))
+    fi
+  done
+done
+
 tests=$*
 for cxx in $CXXS; do
   for opt in $OPTS; do

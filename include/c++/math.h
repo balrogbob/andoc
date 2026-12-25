@@ -1,5 +1,7 @@
 // <math.h> for C++: the C header, plus the overloads.
-#ifndef _AC_MATH_H
+#ifdef __AC_C_MATH   // see <cmath>
+#include_next <math.h>
+#elif !defined(_AC_MATH_H)
 #define _AC_MATH_H
 
 #ifdef __cplusplus
