@@ -77,6 +77,9 @@ class Arch:
         """An expression of a type from four 64-bit numbers; None if there is none."""
         return None
 
+    def finish(self, obj):
+        """Called for each object of the compiler under test."""
+
     def extra(self):
         """More cases, written by hand."""
         return []
@@ -341,6 +344,7 @@ class Runner:
         except subprocess.TimeoutExpired:
             err = 'the compiler does not end'
         if not err:
+            self.arch.finish(obj)
             return [(table, ref_obj, obj)]
         if len(cases) == 1:
             self.broken.append((cases[0].name, err))

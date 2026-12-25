@@ -292,6 +292,13 @@ def shim_macros():
     return '\n'.join(out)
 
 
+def to_coff(obj):
+    """andoc writes ELF objects for Windows too; mingw's linker wants COFF."""
+    tool = os.path.join(common.ROOT, 'tests/win/elf2coff.py')
+    common.capture([sys.executable, '-B', tool, obj, obj + 'bj'])
+    os.replace(obj + 'bj', obj)
+
+
 def main():
     if subprocess.run([sys.executable, '-B', os.path.join(common.ROOT, 'tools/gen_x86.py'), '--check']).returncode:
         return 1
@@ -315,6 +322,8 @@ def main():
         for n in '_lrotl', '_lrotr':
             arch.protos[n] = Fn(n, 'unsigned long', [('unsigned long', 'a'), ('int', 'n')], '')
         arch.types = dict(arch.types, **{'unsigned long': ('i', 4), 'long int': ('i', 4)})
+        if '--shim' not in sys.argv:
+            arch.finish = to_coff
         arch.skip = dict(arch.skip, _readfsbase_u64='not allowed under Windows')
         return common.main(arch, 'x86_64-windows')
     return common.main(arch, 'x86_64')
