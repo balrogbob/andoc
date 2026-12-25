@@ -11,6 +11,7 @@ typedef struct {
   bool is_typedef, is_static, is_extern, is_inline, is_constexpr, is_consteval, is_constinit, is_virtual, is_explicit;
   bool is_friend, is_mutable, is_tls, is_register;
   bool has_auto;
+  bool is_type_id;
   bool defines_type;     // a class or enumeration is declared in it
 } Spec;
 

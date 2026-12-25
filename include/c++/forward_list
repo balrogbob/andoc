@@ -97,7 +97,7 @@ private:
     Node* n = Traits::allocate(__alloc(), 1);
     ::new (static_cast<void*>(n)) Node;
     __AC_TRY {
-      Traits::construct(__alloc(), __builtin_addressof(n->value), forward<Args>(args)...);
+      Traits::construct(__alloc(), __builtin_addressof(n->value), __ac::forward<Args>(args)...);
     } __AC_CATCH_ALL {
       Traits::deallocate(__alloc(), n, 1);
       __AC_RETHROW;
@@ -216,13 +216,13 @@ public:
 
   template<class... Args>
   iterator emplace_after(const_iterator pos, Args&&... args) {
-    Node* n = __create(forward<Args>(args)...);
+    Node* n = __create(__ac::forward<Args>(args)...);
     n->next = pos.__n->next;
     pos.__n->next = n;
     return iterator(n);
   }
   template<class... Args> reference emplace_front(Args&&... args) {
-    return *emplace_after(cbefore_begin(), forward<Args>(args)...);
+    return *emplace_after(cbefore_begin(), __ac::forward<Args>(args)...);
   }
   void push_front(const T& v) { emplace_front(v); }
   void push_front(T&& v) { emplace_front(__ac::move(v)); }

@@ -2218,6 +2218,8 @@ static Scope *qualifier_scope(DeclName *n) {
   Scope *sc = nested_name(&t, n->start);
   if (t != n->name && !(is(t, T_TEMPLATE) && t->next == n->name))
     error_tok(n->name, "expected a name");
+  if (sc != dependent_scope && !is(n->name, T_OPERATOR))
+    sc = declaring_scope(sc, name_of(n->name));
   return sc;
 }
 

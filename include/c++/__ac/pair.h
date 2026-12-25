@@ -72,11 +72,11 @@ struct pair {
   template<class U1 = T1, class U2 = T2,
            enable_if_t<is_constructible_v<T1, U1&&> && is_constructible_v<T2, U2&&> &&
                        is_convertible_v<U1&&, T1> && is_convertible_v<U2&&, T2>, int> = 0>
-  constexpr pair(U1&& a, U2&& b) : first(forward<U1>(a)), second(forward<U2>(b)) {}
+  constexpr pair(U1&& a, U2&& b) : first(__ac::forward<U1>(a)), second(__ac::forward<U2>(b)) {}
   template<class U1 = T1, class U2 = T2,
            enable_if_t<is_constructible_v<T1, U1&&> && is_constructible_v<T2, U2&&> &&
                        !(is_convertible_v<U1&&, T1> && is_convertible_v<U2&&, T2>), int> = 0>
-  explicit constexpr pair(U1&& a, U2&& b) : first(forward<U1>(a)), second(forward<U2>(b)) {}
+  explicit constexpr pair(U1&& a, U2&& b) : first(__ac::forward<U1>(a)), second(__ac::forward<U2>(b)) {}
 
   // From another pair; again implicit only when both conversions are.
 #define __AC_FROM_PAIR(EXPLICIT, NOT, SRC, A1, A2, INIT1, INIT2)                          \
@@ -88,10 +88,10 @@ struct pair {
   __AC_FROM_PAIR(, , const pair<U1 __AC_COMMA U2>&, const U1&, const U2&, p.first, p.second)
   __AC_FROM_PAIR(explicit, !, const pair<U1 __AC_COMMA U2>&, const U1&, const U2&, p.first,
                  p.second)
-  __AC_FROM_PAIR(, , pair<U1 __AC_COMMA U2>&&, U1&&, U2&&, forward<U1>(p.first),
-                 forward<U2>(p.second))
-  __AC_FROM_PAIR(explicit, !, pair<U1 __AC_COMMA U2>&&, U1&&, U2&&, forward<U1>(p.first),
-                 forward<U2>(p.second))
+  __AC_FROM_PAIR(, , pair<U1 __AC_COMMA U2>&&, U1&&, U2&&, __ac::forward<U1>(p.first),
+                 __ac::forward<U2>(p.second))
+  __AC_FROM_PAIR(explicit, !, pair<U1 __AC_COMMA U2>&&, U1&&, U2&&, __ac::forward<U1>(p.first),
+                 __ac::forward<U2>(p.second))
 #undef __AC_FROM_PAIR
 
   // Defined in <tuple>.
@@ -117,8 +117,8 @@ struct pair {
   template<class U1, class U2,
            enable_if_t<is_assignable_v<T1&, U1&&> && is_assignable_v<T2&, U2&&>, int> = 0>
   constexpr pair& operator=(pair<U1, U2>&& p) {
-    first = forward<U1>(p.first);
-    second = forward<U2>(p.second);
+    first = __ac::forward<U1>(p.first);
+    second = __ac::forward<U2>(p.second);
     return *this;
   }
 
@@ -168,7 +168,7 @@ template<class T> using __unwrap_t = typename __unwrap<decay_t<T>>::type;
 
 template<class T1, class T2>
 constexpr pair<__detail::__unwrap_t<T1>, __detail::__unwrap_t<T2>> make_pair(T1&& a, T2&& b) {
-  return pair<__detail::__unwrap_t<T1>, __detail::__unwrap_t<T2>>(forward<T1>(a), forward<T2>(b));
+  return pair<__detail::__unwrap_t<T1>, __detail::__unwrap_t<T2>>(__ac::forward<T1>(a), __ac::forward<T2>(b));
 }
 
 template<class T1, class T2>
@@ -188,25 +188,25 @@ constexpr const tuple_element_t<I, pair<T1, T2>>& get(const pair<T1, T2>& p) noe
 }
 template<size_t I, class T1, class T2>
 constexpr tuple_element_t<I, pair<T1, T2>>&& get(pair<T1, T2>&& p) noexcept {
-  if constexpr (I == 0) return forward<T1>(p.first);
-  else return forward<T2>(p.second);
+  if constexpr (I == 0) return __ac::forward<T1>(p.first);
+  else return __ac::forward<T2>(p.second);
 }
 template<size_t I, class T1, class T2>
 constexpr const tuple_element_t<I, pair<T1, T2>>&& get(const pair<T1, T2>&& p) noexcept {
-  if constexpr (I == 0) return forward<const T1>(p.first);
-  else return forward<const T2>(p.second);
+  if constexpr (I == 0) return __ac::forward<const T1>(p.first);
+  else return __ac::forward<const T2>(p.second);
 }
 template<class T, class U> constexpr T& get(pair<T, U>& p) noexcept { return p.first; }
 template<class T, class U> constexpr const T& get(const pair<T, U>& p) noexcept { return p.first; }
 template<class T, class U> constexpr T&& get(pair<T, U>&& p) noexcept {
-  return forward<T>(p.first);
+  return __ac::forward<T>(p.first);
 }
 template<class T, class U, enable_if_t<!is_same_v<T, U>, int> = 0>
 constexpr T& get(pair<U, T>& p) noexcept { return p.second; }
 template<class T, class U, enable_if_t<!is_same_v<T, U>, int> = 0>
 constexpr const T& get(const pair<U, T>& p) noexcept { return p.second; }
 template<class T, class U, enable_if_t<!is_same_v<T, U>, int> = 0>
-constexpr T&& get(pair<U, T>&& p) noexcept { return forward<T>(p.second); }
+constexpr T&& get(pair<U, T>&& p) noexcept { return __ac::forward<T>(p.second); }
 
 struct in_place_t { explicit in_place_t() = default; };
 inline constexpr in_place_t in_place{};

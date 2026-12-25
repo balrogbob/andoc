@@ -81,9 +81,9 @@ template<class T>
 [[noreturn]] void throw_with_nested(T&& t) {
   using U = decay_t<T>;
   if constexpr (is_class_v<U> && !is_final_v<U> && !is_base_of_v<nested_exception, U>)
-    throw __detail::__with_nested<U>(U(forward<T>(t)));
+    throw __detail::__with_nested<U>(U(__ac::forward<T>(t)));
   else
-    throw forward<T>(t);
+    throw __ac::forward<T>(t);
 }
 #endif
 

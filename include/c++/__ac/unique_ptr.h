@@ -71,12 +71,12 @@ public:
   unique_ptr(pointer p, conditional_t<is_reference_v<D>, D, const D&> d) noexcept : __s(p, d) {}
   template<class E = D, enable_if_t<!is_reference_v<E>, int> = 0>
   unique_ptr(pointer p, remove_reference_t<E>&& d) noexcept : __s(p, __ac::move(d)) {}
-  unique_ptr(unique_ptr&& o) noexcept : __s(o.release(), forward<D>(o.get_deleter())) {}
+  unique_ptr(unique_ptr&& o) noexcept : __s(o.release(), __ac::forward<D>(o.get_deleter())) {}
   template<class U, class E,
            enable_if_t<!is_array_v<U> &&
                        is_convertible_v<typename unique_ptr<U, E>::pointer, pointer> &&
                        (is_reference_v<D> ? is_same_v<D, E> : is_convertible_v<E, D>), int> = 0>
-  unique_ptr(unique_ptr<U, E>&& o) noexcept : __s(o.release(), forward<E>(o.get_deleter())) {}
+  unique_ptr(unique_ptr<U, E>&& o) noexcept : __s(o.release(), __ac::forward<E>(o.get_deleter())) {}
 
   ~unique_ptr() {
     if (__s.ptr)
@@ -85,7 +85,7 @@ public:
 
   unique_ptr& operator=(unique_ptr&& o) noexcept {
     reset(o.release());
-    __s.__get() = forward<D>(o.get_deleter());
+    __s.__get() = __ac::forward<D>(o.get_deleter());
     return *this;
   }
   template<class U, class E,
@@ -94,7 +94,7 @@ public:
                        is_assignable_v<D&, E&&>, int> = 0>
   unique_ptr& operator=(unique_ptr<U, E>&& o) noexcept {
     reset(o.release());
-    __s.__get() = forward<E>(o.get_deleter());
+    __s.__get() = __ac::forward<E>(o.get_deleter());
     return *this;
   }
   unique_ptr& operator=(nullptr_t) noexcept {
@@ -155,7 +155,7 @@ public:
   template<class U, class E = D,
            enable_if_t<(__ok<U> || is_null_pointer_v<U>) && !is_reference_v<E>, int> = 0>
   unique_ptr(U p, remove_reference_t<E>&& d) noexcept : __s(p, __ac::move(d)) {}
-  unique_ptr(unique_ptr&& o) noexcept : __s(o.release(), forward<D>(o.get_deleter())) {}
+  unique_ptr(unique_ptr&& o) noexcept : __s(o.release(), __ac::forward<D>(o.get_deleter())) {}
 
   ~unique_ptr() {
     if (__s.ptr)
@@ -163,7 +163,7 @@ public:
   }
   unique_ptr& operator=(unique_ptr&& o) noexcept {
     reset(o.release());
-    __s.__get() = forward<D>(o.get_deleter());
+    __s.__get() = __ac::forward<D>(o.get_deleter());
     return *this;
   }
   unique_ptr& operator=(nullptr_t) noexcept {
@@ -240,7 +240,7 @@ template<class T, class D> bool operator!=(nullptr_t, const unique_ptr<T, D>& a)
 
 template<class T, class... A>
 enable_if_t<!is_array_v<T>, unique_ptr<T>> make_unique(A&&... a) {
-  return unique_ptr<T>(new T(forward<A>(a)...));
+  return unique_ptr<T>(new T(__ac::forward<A>(a)...));
 }
 template<class T>
 enable_if_t<is_unbounded_array_v<T>, unique_ptr<T>> make_unique(size_t n) {

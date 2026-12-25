@@ -92,7 +92,7 @@ public:
   template<class... Args>
   explicit __ref_inline(const A& a, Args&&... args) : __a(0, a) {
     allocator_traits<A>::construct(__a.__get(), __builtin_addressof(__value),
-                                   forward<Args>(args)...);
+                                   __ac::forward<Args>(args)...);
   }
   ~__ref_inline() override {}
   void __dispose() noexcept override {
@@ -113,7 +113,7 @@ Block* __new_block(const A& a, Args&&... args) {
   B b(a);
   Block* p = allocator_traits<B>::allocate(b, 1);
   __AC_TRY {
-    ::new (static_cast<void*>(p)) Block(forward<Args>(args)...);
+    ::new (static_cast<void*>(p)) Block(__ac::forward<Args>(args)...);
   }
   __AC_CATCH_ALL {
     allocator_traits<B>::deallocate(b, p, 1);
@@ -335,7 +335,7 @@ private:
     using A = allocator<char>;
     using Block = __detail::__ref_pointer<P, Dv, A>;
     // The unique_ptr keeps the object if this throws.
-    __c = __detail::__new_block<Block>(A(), p, Dv(forward<D>(d)), A());
+    __c = __detail::__new_block<Block>(A(), p, Dv(__ac::forward<D>(d)), A());
   }
 };
 
@@ -451,14 +451,14 @@ enable_if_t<!is_array_v<T>, shared_ptr<T>> allocate_shared(const A& a, Args&&...
   using VA = typename allocator_traits<A>::template rebind_alloc<V>;
   using Block = __detail::__ref_inline<V, VA>;
   VA va(a);
-  Block* b = __detail::__new_block<Block>(a, va, forward<Args>(args)...);
+  Block* b = __detail::__new_block<Block>(a, va, __ac::forward<Args>(args)...);
   shared_ptr<T> s;
   s.__set(__builtin_addressof(b->__value), b);
   return s;
 }
 template<class T, class... Args>
 enable_if_t<!is_array_v<T>, shared_ptr<T>> make_shared(Args&&... args) {
-  return __ac::allocate_shared<T>(allocator<remove_cv_t<T>>(), forward<Args>(args)...);
+  return __ac::allocate_shared<T>(allocator<remove_cv_t<T>>(), __ac::forward<Args>(args)...);
 }
 
 template<class T, class U>

@@ -159,17 +159,17 @@ public:
   optional(const optional&) = default;
   optional(optional&&) = default;
   template<class... A, enable_if_t<is_constructible_v<T, A...>, int> = 0>
-  constexpr explicit optional(in_place_t, A&&... a) : Base(in_place, forward<A>(a)...) {}
+  constexpr explicit optional(in_place_t, A&&... a) : Base(in_place, __ac::forward<A>(a)...) {}
   template<class U, class... A,
            enable_if_t<is_constructible_v<T, initializer_list<U>&, A...>, int> = 0>
   constexpr explicit optional(in_place_t, initializer_list<U> l, A&&... a)
-      : Base(in_place, l, forward<A>(a)...) {}
+      : Base(in_place, l, __ac::forward<A>(a)...) {}
   template<class U = T, enable_if_t<__value_like<U> && is_constructible_v<T, U&&> &&
                                     is_convertible_v<U&&, T>, int> = 0>
-  constexpr optional(U&& v) : Base(in_place, forward<U>(v)) {}
+  constexpr optional(U&& v) : Base(in_place, __ac::forward<U>(v)) {}
   template<class U = T, enable_if_t<__value_like<U> && is_constructible_v<T, U&&> &&
                                     !is_convertible_v<U&&, T>, int> = 0>
-  explicit constexpr optional(U&& v) : Base(in_place, forward<U>(v)) {}
+  explicit constexpr optional(U&& v) : Base(in_place, __ac::forward<U>(v)) {}
 
 #define __AC_FROM(EXPLICIT, NOT, SRC, ARG, GET)                                     \
   template<class U, enable_if_t<__detail::__from_other<T, U, ARG>() &&             \
@@ -196,9 +196,9 @@ public:
                        (!is_scalar_v<T> || !is_same_v<decay_t<U>, T>), int> = 0>
   optional& operator=(U&& v) {
     if (this->__has)
-      this->__val = forward<U>(v);
+      this->__val = __ac::forward<U>(v);
     else
-      this->__construct(forward<U>(v));
+      this->__construct(__ac::forward<U>(v));
     return *this;
   }
   template<class U, enable_if_t<__detail::__from_other<T, U, const U&>() &&
@@ -227,14 +227,14 @@ public:
   template<class... A>
   T& emplace(A&&... a) {
     this->__destroy();
-    this->__construct(forward<A>(a)...);
+    this->__construct(__ac::forward<A>(a)...);
     return this->__val;
   }
   template<class U, class... A,
            enable_if_t<is_constructible_v<T, initializer_list<U>&, A...>, int> = 0>
   T& emplace(initializer_list<U> l, A&&... a) {
     this->__destroy();
-    this->__construct(l, forward<A>(a)...);
+    this->__construct(l, __ac::forward<A>(a)...);
     return this->__val;
   }
   void reset() noexcept { this->__destroy(); }
@@ -277,10 +277,10 @@ public:
     return __ac::move(this->__val);
   }
   template<class U> constexpr T value_or(U&& v) const& {
-    return this->__has ? this->__val : static_cast<T>(forward<U>(v));
+    return this->__has ? this->__val : static_cast<T>(__ac::forward<U>(v));
   }
   template<class U> constexpr T value_or(U&& v) && {
-    return this->__has ? __ac::move(this->__val) : static_cast<T>(forward<U>(v));
+    return this->__has ? __ac::move(this->__val) : static_cast<T>(__ac::forward<U>(v));
   }
 
 private:
@@ -326,14 +326,14 @@ template<class T>
 enable_if_t<is_move_constructible_v<T> && is_swappable_v<T>>
 swap(optional<T>& a, optional<T>& b) noexcept(noexcept(a.swap(b))) { a.swap(b); }
 template<class T>
-constexpr optional<decay_t<T>> make_optional(T&& v) { return optional<decay_t<T>>(forward<T>(v)); }
+constexpr optional<decay_t<T>> make_optional(T&& v) { return optional<decay_t<T>>(__ac::forward<T>(v)); }
 template<class T, class... A>
 constexpr optional<T> make_optional(A&&... a) {
-  return optional<T>(in_place, forward<A>(a)...);
+  return optional<T>(in_place, __ac::forward<A>(a)...);
 }
 template<class T, class U, class... A>
 constexpr optional<T> make_optional(initializer_list<U> l, A&&... a) {
-  return optional<T>(in_place, l, forward<A>(a)...);
+  return optional<T>(in_place, l, __ac::forward<A>(a)...);
 }
 
 namespace __detail {

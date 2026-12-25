@@ -86,45 +86,45 @@ public:
 
   template<class... A> pair<iterator, bool> try_emplace(const Key& k, A&&... a) {
     return this->__insert_key(k, piecewise_construct, __ac::forward_as_tuple(k),
-                              __ac::forward_as_tuple(forward<A>(a)...));
+                              __ac::forward_as_tuple(__ac::forward<A>(a)...));
   }
   template<class... A> pair<iterator, bool> try_emplace(Key&& k, A&&... a) {
     return this->__insert_key(k, piecewise_construct, __ac::forward_as_tuple(__ac::move(k)),
-                              __ac::forward_as_tuple(forward<A>(a)...));
+                              __ac::forward_as_tuple(__ac::forward<A>(a)...));
   }
   template<class... A> iterator try_emplace(const_iterator hint, const Key& k, A&&... a) {
     return this->__insert_key_hint(hint, k, piecewise_construct, __ac::forward_as_tuple(k),
-                                   __ac::forward_as_tuple(forward<A>(a)...));
+                                   __ac::forward_as_tuple(__ac::forward<A>(a)...));
   }
   template<class... A> iterator try_emplace(const_iterator hint, Key&& k, A&&... a) {
     return this->__insert_key_hint(hint, k, piecewise_construct,
                                    __ac::forward_as_tuple(__ac::move(k)),
-                                   __ac::forward_as_tuple(forward<A>(a)...));
+                                   __ac::forward_as_tuple(__ac::forward<A>(a)...));
   }
   template<class M> pair<iterator, bool> insert_or_assign(const Key& k, M&& v) {
-    auto r = try_emplace(k, forward<M>(v));
+    auto r = try_emplace(k, __ac::forward<M>(v));
     if (!r.second)
-      r.first->second = forward<M>(v);
+      r.first->second = __ac::forward<M>(v);
     return r;
   }
   template<class M> pair<iterator, bool> insert_or_assign(Key&& k, M&& v) {
-    auto r = try_emplace(__ac::move(k), forward<M>(v));
+    auto r = try_emplace(__ac::move(k), __ac::forward<M>(v));
     if (!r.second)
-      r.first->second = forward<M>(v);
+      r.first->second = __ac::forward<M>(v);
     return r;
   }
   template<class M> iterator insert_or_assign(const_iterator hint, const Key& k, M&& v) {
     size_t before = this->size();
-    iterator it = try_emplace(hint, k, forward<M>(v));
+    iterator it = try_emplace(hint, k, __ac::forward<M>(v));
     if (this->size() == before)
-      it->second = forward<M>(v);
+      it->second = __ac::forward<M>(v);
     return it;
   }
   template<class M> iterator insert_or_assign(const_iterator hint, Key&& k, M&& v) {
     size_t before = this->size();
-    iterator it = try_emplace(hint, __ac::move(k), forward<M>(v));
+    iterator it = try_emplace(hint, __ac::move(k), __ac::forward<M>(v));
     if (this->size() == before)
-      it->second = forward<M>(v);
+      it->second = __ac::forward<M>(v);
     return it;
   }
 };

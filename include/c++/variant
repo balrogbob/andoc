@@ -319,53 +319,53 @@ public:
   template<class U, size_t I = __chosen<U&&>(),
            enable_if_t<(I < sizeof...(T)), int> = 0>
   constexpr variant(U&& v) noexcept(is_nothrow_constructible_v<__detail::__alt<I, T...>, U>)
-      : Base(in_place_index<I>, forward<U>(v)) {}
+      : Base(in_place_index<I>, __ac::forward<U>(v)) {}
   template<class U, class... A, size_t I = __index_of<U>,
            enable_if_t<(I < sizeof...(T)) && is_constructible_v<U, A...>, int> = 0>
   constexpr explicit variant(in_place_type_t<U>, A&&... a)
-      : Base(in_place_index<I>, forward<A>(a)...) {}
+      : Base(in_place_index<I>, __ac::forward<A>(a)...) {}
   template<class U, class E, class... A, size_t I = __index_of<U>,
            enable_if_t<(I < sizeof...(T)) &&
                        is_constructible_v<U, initializer_list<E>&, A...>, int> = 0>
   constexpr explicit variant(in_place_type_t<U>, initializer_list<E> l, A&&... a)
-      : Base(in_place_index<I>, l, forward<A>(a)...) {}
+      : Base(in_place_index<I>, l, __ac::forward<A>(a)...) {}
   template<size_t I, class... A,
            enable_if_t<(I < sizeof...(T)), int> = 0>
   constexpr explicit variant(in_place_index_t<I> at, A&&... a)
-      : Base(at, forward<A>(a)...) {}
+      : Base(at, __ac::forward<A>(a)...) {}
   template<size_t I, class E, class... A, enable_if_t<(I < sizeof...(T)), int> = 0>
   constexpr explicit variant(in_place_index_t<I> at, initializer_list<E> l, A&&... a)
-      : Base(at, l, forward<A>(a)...) {}
+      : Base(at, l, __ac::forward<A>(a)...) {}
 
   template<class U, size_t I = __chosen<U&&>(),
            enable_if_t<(I < sizeof...(T)), int> = 0>
   variant& operator=(U&& v) {
     using V = __detail::__alt<I, T...>;
     if (this->__index == I)
-      this->template __value<I>() = forward<U>(v);
+      this->template __value<I>() = __ac::forward<U>(v);
     else if constexpr (is_nothrow_constructible_v<V, U> || !is_nothrow_move_constructible_v<V>)
-      emplace<I>(forward<U>(v));
+      emplace<I>(__ac::forward<U>(v));
     else
-      emplace<I>(V(forward<U>(v)));
+      emplace<I>(V(__ac::forward<U>(v)));
     return *this;
   }
 
   template<size_t I, class... A>
   variant_alternative_t<I, variant>& emplace(A&&... a) {
     this->__reset();
-    this->template __construct<I>(forward<A>(a)...);
+    this->template __construct<I>(__ac::forward<A>(a)...);
     return this->template __value<I>();
   }
   template<size_t I, class E, class... A>
   variant_alternative_t<I, variant>& emplace(initializer_list<E> l, A&&... a) {
     this->__reset();
-    this->template __construct<I>(l, forward<A>(a)...);
+    this->template __construct<I>(l, __ac::forward<A>(a)...);
     return this->template __value<I>();
   }
   template<class U, class... A, size_t I = __index_of<U>>
-  U& emplace(A&&... a) { return emplace<I>(forward<A>(a)...); }
+  U& emplace(A&&... a) { return emplace<I>(__ac::forward<A>(a)...); }
   template<class U, class E, class... A, size_t I = __index_of<U>>
-  U& emplace(initializer_list<E> l, A&&... a) { return emplace<I>(l, forward<A>(a)...); }
+  U& emplace(initializer_list<E> l, A&&... a) { return emplace<I>(l, __ac::forward<A>(a)...); }
 
   constexpr size_t index() const noexcept {
     return this->__index == this->__bad ? variant_npos : this->__index;
@@ -441,7 +441,7 @@ constexpr const U* get_if(const variant<T...>* v) noexcept {
 
 // visit: one variant at a time; the alternatives already chosen are bound.
 template<class F>
-constexpr decltype(auto) visit(F&& f) { return __detail::__invoke(forward<F>(f)); }
+constexpr decltype(auto) visit(F&& f) { return __detail::__invoke(__ac::forward<F>(f)); }
 template<class F, class V, class... R>
 constexpr decltype(auto) visit(F&& f, V&& v, R&&... rest) {
   if (v.valueless_by_exception())
@@ -450,14 +450,14 @@ constexpr decltype(auto) visit(F&& f, V&& v, R&&... rest) {
   return __detail::__vswitch<n>(v.index(), [&](auto i) -> decltype(auto) {
     constexpr size_t I = decltype(i)::value;
     if constexpr (sizeof...(R) == 0) {
-      return __detail::__invoke(forward<F>(f), __ac::get<I>(forward<V>(v)));
+      return __detail::__invoke(__ac::forward<F>(f), __ac::get<I>(__ac::forward<V>(v)));
     } else {
       return __ac::visit(
           [&](auto&&... a) -> decltype(auto) {
-            return __detail::__invoke(forward<F>(f), __ac::get<I>(forward<V>(v)),
-                                      forward<decltype(a)>(a)...);
+            return __detail::__invoke(__ac::forward<F>(f), __ac::get<I>(__ac::forward<V>(v)),
+                                      __ac::forward<decltype(a)>(a)...);
           },
-          forward<R>(rest)...);
+          __ac::forward<R>(rest)...);
     }
   });
 }

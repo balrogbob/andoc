@@ -366,7 +366,7 @@ public:
            enable_if_t<!is_same_v<remove_cvref_t<F>, packaged_task>, int> = 0>
   explicit packaged_task(F&& f)
       : __detail::__producer<R>(new __detail::__value_state<R>()),
-        __f(new Holder<decay_t<F>>(forward<F>(f))) {}
+        __f(new Holder<decay_t<F>>(__ac::forward<F>(f))) {}
   packaged_task(packaged_task&&) noexcept = default;
   packaged_task& operator=(packaged_task&&) noexcept = default;
 
@@ -396,8 +396,8 @@ void swap(packaged_task<S>& a, packaged_task<S>& b) noexcept { a.swap(b); }
 template<class F, class... A>
 future<invoke_result_t<decay_t<F>, decay_t<A>...>> async(launch policy, F&& f, A&&... a) {
   using R = invoke_result_t<decay_t<F>, decay_t<A>...>;
-  auto* s = new __detail::__async_state<R, decay_t<F>, decay_t<A>...>(forward<F>(f),
-                                                                     forward<A>(a)...);
+  auto* s = new __detail::__async_state<R, decay_t<F>, decay_t<A>...>(__ac::forward<F>(f),
+                                                                     __ac::forward<A>(a)...);
   struct Owner {
     __detail::__state* s;
     ~Owner() { s->__release(); }
@@ -422,7 +422,7 @@ future<invoke_result_t<decay_t<F>, decay_t<A>...>> async(launch policy, F&& f, A
 template<class F, class... A,
          enable_if_t<!is_same_v<remove_cvref_t<F>, launch>, int> = 0>
 future<invoke_result_t<decay_t<F>, decay_t<A>...>> async(F&& f, A&&... a) {
-  return __ac::async(launch::async | launch::deferred, forward<F>(f), forward<A>(a)...);
+  return __ac::async(launch::async | launch::deferred, __ac::forward<F>(f), __ac::forward<A>(a)...);
 }
 
 __AC_END

@@ -465,9 +465,17 @@ static bool names_ctor(Token *tok) {
   CxxClass *c = here->kind == SC_CLASS ? here->cls : NULL;
   if (is(tok, T_TILDE) || is(tok, T_OPERATOR))
     return true;
-  if (c && tok->kind == TK_IDENT && name_of(tok) == c->name &&
-      (is(tok->next, T_LPAREN) || (is(tok->next, T_LT) && skip_angles(tok->next) && is(skip_angles(tok->next)->next, T_LPAREN))))
-    return true;
+  if (c && tok->kind == TK_IDENT && name_of(tok) == c->name) {
+    Token *t = tok->next;
+    if (is(t, T_LT) && skip_angles(t))
+      t = skip_angles(t)->next;
+    if (is(t, T_LPAREN)) {   // C (*p)(int), C (&f()), C (C::*m), C (f)(int) are declarators
+      if (t->next->kind == TK_IDENT && is(t->next->next, T_RPAREN) && !names_type(t->next))
+        return false;
+      t = is_qualified(t->next) ? skip_qualifiers(t->next) : t->next;
+      return !is(t, T_STAR) && !is(t, T_AND) && !is(t, T_ANDAND);
+    }
+  }
   if (!is_qualified(tok) && !is(tok, T_SCOPE))
     return false;
   Token *t = skip_qualifiers(tok);
@@ -481,6 +489,7 @@ static bool names_ctor(Token *tok) {
 
 void parse_specifiers(Token **rest, Token *tok, Spec *s, int where) {
   memset(s, 0, sizeof(*s));
+  s->is_type_id = where == IN_TYPE_ID;
   s->start = tok;
   int f = 0;
   bool c = false, v = false, complex = false;
@@ -894,6 +903,11 @@ static void declarator_id_in(Token **rest, Token *tok, Declarator *d) {
     d->qual = nested_name(&tok, tok);
     if (d->qual == dependent_scope)
       error_tok(tok, "the qualifier depends on template parameters");
+    if (d->qual->kind == SC_NAMESPACE && (tok->kind == TK_IDENT || is(tok, T_OPERATOR))) {
+      Token *t = tok;
+      Type *conversion;
+      d->qual = declaring_scope(d->qual, is(tok, T_OPERATOR) ? operator_id(&t, tok->next, &conversion) : name_of(tok));
+    }
     cx.scope = rewrap(cx.scope, d->qual);
   }
   Scope *sc = skip_template_scopes(cx.scope);
@@ -3287,6 +3301,8 @@ static Type *class_specifier(Token **rest, Token *tok, Spec *s) {
   if (tok->kind == TK_IDENT) {
     name = tok;
     tok = tok->next;
+    if (qual && qual != dependent_scope)
+      qual = declaring_scope(qual, name_of(name));
     if (is(tok, T_LT)) {
       Decl *d = qual ? lookup_in(qual, name_of(name), LK_ALL) : lookup(name_of(name), LK_ALL);
       if (!d || !template_name(name, d))
@@ -3311,7 +3327,7 @@ static Type *class_specifier(Token **rest, Token *tok, Spec *s) {
   bool defines = is(tok, T_LBRACE) || is(tok, T_COLON);
   if (is(tok, T_COLON) && name && tok->next->kind == TK_NUM)
     defines = false;
-  bool declares = is(tok, T_SEMI) && !s->is_friend;
+  bool declares = is(tok, T_SEMI) && !s->is_friend && !s->is_type_id;
   if (special && (defines || declares) && !cx.explicit_spec)
     error_tok(name, "an explicit specialization needs 'template<>'");
   Scope *sc = qual ? qual : cx.scope;

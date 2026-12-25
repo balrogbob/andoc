@@ -315,6 +315,22 @@ Decl *declared_here(Scope *sc, Name *name) {
   return b ? b->decl : NULL;
 }
 
+// The namespace that a declaration of qual::name redeclares it in: qual, or an
+// inline namespace in it when only that one declares the name.
+Scope *declaring_scope(Scope *qual, Name *name) {
+  if (qual->kind != SC_NAMESPACE || declared_here(qual, name))
+    return qual;
+  for (int i = 0; i < qual->nusings; i++) {
+    Scope *in = qual->usings[i];
+    if (in->is_inline && in->parent == qual) {
+      in = declaring_scope(in, name);
+      if (declared_here(in, name))
+        return in;
+    }
+  }
+  return qual;
+}
+
 // The declarations of two scopes together: functions overload, anything else
 // must be the same entity.
 static Decl *merge(Decl *a, Decl *b) {

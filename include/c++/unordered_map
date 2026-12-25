@@ -82,35 +82,35 @@ public:
 
   template<class... A> pair<iterator, bool> try_emplace(const Key& k, A&&... a) {
     return this->__insert_key(k, piecewise_construct, __ac::forward_as_tuple(k),
-                              __ac::forward_as_tuple(forward<A>(a)...));
+                              __ac::forward_as_tuple(__ac::forward<A>(a)...));
   }
   template<class... A> pair<iterator, bool> try_emplace(Key&& k, A&&... a) {
     return this->__insert_key(k, piecewise_construct, __ac::forward_as_tuple(__ac::move(k)),
-                              __ac::forward_as_tuple(forward<A>(a)...));
+                              __ac::forward_as_tuple(__ac::forward<A>(a)...));
   }
   template<class... A> iterator try_emplace(const_iterator, const Key& k, A&&... a) {
-    return try_emplace(k, forward<A>(a)...).first;
+    return try_emplace(k, __ac::forward<A>(a)...).first;
   }
   template<class... A> iterator try_emplace(const_iterator, Key&& k, A&&... a) {
-    return try_emplace(__ac::move(k), forward<A>(a)...).first;
+    return try_emplace(__ac::move(k), __ac::forward<A>(a)...).first;
   }
   template<class M> pair<iterator, bool> insert_or_assign(const Key& k, M&& v) {
-    auto r = try_emplace(k, forward<M>(v));
+    auto r = try_emplace(k, __ac::forward<M>(v));
     if (!r.second)
-      r.first->second = forward<M>(v);
+      r.first->second = __ac::forward<M>(v);
     return r;
   }
   template<class M> pair<iterator, bool> insert_or_assign(Key&& k, M&& v) {
-    auto r = try_emplace(__ac::move(k), forward<M>(v));
+    auto r = try_emplace(__ac::move(k), __ac::forward<M>(v));
     if (!r.second)
-      r.first->second = forward<M>(v);
+      r.first->second = __ac::forward<M>(v);
     return r;
   }
   template<class M> iterator insert_or_assign(const_iterator, const Key& k, M&& v) {
-    return insert_or_assign(k, forward<M>(v)).first;
+    return insert_or_assign(k, __ac::forward<M>(v)).first;
   }
   template<class M> iterator insert_or_assign(const_iterator, Key&& k, M&& v) {
-    return insert_or_assign(__ac::move(k), forward<M>(v)).first;
+    return insert_or_assign(__ac::move(k), __ac::forward<M>(v)).first;
   }
 };
 

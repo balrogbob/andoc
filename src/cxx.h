@@ -732,6 +732,7 @@ enum { LK_ALL, LK_TYPE, LK_SCOPE };             // LK_SCOPE: what may precede ::
 Decl *lookup(Name *name, int what);             // unqualified
 Decl *lookup_in(Scope *sc, Name *name, int what); // qualified; bases of a class too
 Decl *lookup_here(Scope *sc, Name *name, int what);
+Scope *declaring_scope(Scope *qual, Name *name);
 Decl *declared_here(Scope *sc, Name *name);     // hidden and later declarations too
 extern bool lookup_ambiguous;                   // the last lookup found different entities
 Decl *lookup_class(CxxClass *c, Name *name, int what);
