@@ -889,7 +889,7 @@ static Dop *suffixes(Token **rest, Token *tok, Declarator *d, int mode) {
   return list;
 }
 
-static void declarator_id(Token **rest, Token *tok, Declarator *d) {
+static void declarator_id_in(Token **rest, Token *tok, Declarator *d) {
   if (is(tok, T_SCOPE) || is_qualified(tok)) {
     d->qual = nested_name(&tok, tok);
     if (d->qual == dependent_scope)
@@ -930,6 +930,17 @@ static void declarator_id(Token **rest, Token *tok, Declarator *d) {
       d->targs = parse_template_args(&tok, tok);
   }
   *rest = tok;
+}
+
+static void declarator_id(Token **rest, Token *tok, Declarator *d) {
+  Scope *here = cx.scope;
+  declarator_id_in(rest, tok, d);
+  // After a friend of a namespace around the class, names are still looked up
+  // where the friend is declared.
+  if (d->qual && d->qual->kind == SC_NAMESPACE && skip_template_scopes(here)->kind == SC_CLASS)
+    for (Scope *sc = here; sc; sc = sc->parent)
+      if (sc == d->qual)
+        cx.scope = here;
 }
 
 static bool starts_declarator_id(Token *tok) {
@@ -1696,7 +1707,7 @@ CxxFunc *declare_function(Spec *s, Declarator *d) {
   }
   for (Decl *e = set; e && !fn && !hidden; e = e->next) {
     CxxFunc *f = e->fn;
-    if (e->target || f->is_pattern || !spells_same_clause(f->requires_tok, d->requires_tok))
+    if (e->target || f->is_pattern || f->inherited_from || !spells_same_clause(f->requires_tok, d->requires_tok))
       continue;
     if (c_linkage && f->is_extern_c && !c) {
       if (!same_params(f->ty, d->ty))
@@ -2872,6 +2883,7 @@ static void inherit_template(CxxClass *c, Decl *d, Token *tok) {
   fn->scope = c->scope;
   fn->cls = c;
   fn->tmpl = t;
+  fn->is_inherited = true;
   t->fn = fn;
   Decl *e = new_decl(D_FUNC, c->name, tok, c->scope);
   e->fn = fn;
@@ -2920,7 +2932,7 @@ static void inherit_ctors(CxxClass *c, CxxClass *b, Token *tok) {
       inherit_template(c, d, tok);
       continue;
     }
-    if (f->nparams == 0 || is_copy_ctor(f, false) || is_copy_ctor(f, true) || f->is_implicit)
+    if (is_copy_ctor(f, false) || is_copy_ctor(f, true))
       continue;
     add_function(c->scope, inherited_ctor(c, f, tok))->access = d->access;
   }

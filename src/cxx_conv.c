@@ -982,7 +982,9 @@ static CxxFunc *user_conversion(Node *e, Type *to, bool allow_explicit, bool *am
       int c = compare_ics(&s.cs.c[k].ics[0], &s.cs.c[best].ics[0]);
       if (!c)
         c = compare_ics(&s.second[k], &s.second[best]);
-      if (!c && s.cs.c[k].fn->is_ctor == s.cs.c[best].fn->is_ctor)
+      if (!c && s.cs.c[k].fn->is_ctor != s.cs.c[best].fn->is_ctor)
+        c = !!s.cs.c[k].fn->tmpl - !!s.cs.c[best].fn->tmpl;
+      else if (!c)
         c = preferred(s.cs.c[k].fn, s.cs.c[best].fn, 1) ? -1 : preferred(s.cs.c[best].fn, s.cs.c[k].fn, 1);
       if (!pass && c < 0)
         best = k;

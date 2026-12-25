@@ -627,7 +627,7 @@ static void if_statement(Token **rest, Token *tok) {
   bool known = is_constexpr;
   int64_t v = known ? const_int(c, "the condition of 'if constexpr'") : 0;
   Node *then, *els = NULL;
-  if (known && cx.fn->in_template) {        // the branch not taken need not be valid
+  if (known && (cx.fn->in_template || cx.fn->in_inst)) {        // the branch not taken need not be valid
     if (v) {
       push(substatement(&tok, tok));
       if (is(tok, T_ELSE))

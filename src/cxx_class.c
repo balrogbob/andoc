@@ -155,10 +155,14 @@ CxxFunc *find_dtor(CxxClass *c) {
 }
 
 Decl *default_ctor(CxxClass *c) {
+  Decl *inherited = NULL;
   for (Decl *d = c->ctors; d; d = d->next)
-    if (!d->fn->is_pattern && (!d->fn->nparams || d->fn->params[0].def))
-      return d;
-  return NULL;
+    if (!d->fn->is_pattern && (!d->fn->nparams || d->fn->params[0].def)) {
+      if (!d->fn->inherited_from)
+        return d;
+      inherited = d;
+    }
+  return inherited;
 }
 
 static bool has_ctor_template(CxxClass *c) {
@@ -358,6 +362,8 @@ static void declare_special(CxxClass *c) {
     assign |= is_assignment(f, false);
     move_assign |= is_assignment(f, true);
   }
+  for (Decl *d = c->ctors; d; d = d->next)
+    c->has_direct_ctor |= d->fn->is_pattern && !d->fn->is_inherited;
   c->has_user_ctor = any_ctor;
   Token *tok = c->tok;
   if (!c->has_direct_ctor)

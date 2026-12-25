@@ -258,6 +258,8 @@ struct CxxFunc {
   Scope *body_scope;       // scope the body is parsed in
   int seq;                 // names declared after this are not visible in the body
   int adl_seq;             // of a closure in a template: what lookup through arguments sees
+  bool is_inherited;       // a pattern that using Base::Base brought
+  bool in_inst;            // of a closure: written in a template
   bool is_defined;
   bool is_used;            // a body is wanted: on the work list
   bool is_parsing;
