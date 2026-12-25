@@ -56,3 +56,15 @@ consteval int f(int x) { return x; } auto p = &f;
 int x = __builtin_bit_cast(int, 1.0);
 //# trivially copyable
 struct A { int x; ~A(); }; int f(A &a) { return __builtin_bit_cast(int, a); }
+//# a signed integer overflows
+constexpr __int128 big = (__int128)1 << 126; constexpr auto x = big * 2;
+//# a signed integer overflows
+constexpr __int128 big = (__int128)1 << 126; constexpr auto x = big + big;
+//# a signed integer overflows
+constexpr __int128 big = (__int128)1 << 126; constexpr auto x = -big - big - 1;
+//# a signed integer overflows
+constexpr __int128 big = (__int128)1 << 126; constexpr auto x = -(-big - big);
+//# a signed integer overflows
+constexpr __int128 big = (__int128)1 << 126; constexpr auto x = (-big - big) / -1;
+//# the value of 'nx' is not known
+namespace n { static int nx; } constexpr int x = n::nx;

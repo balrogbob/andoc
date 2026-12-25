@@ -2,7 +2,7 @@
 // and of the constexpr functions it calls, on objects of its own. Whatever it
 // does not know makes the expression not constant.
 #include "cxx.h"
-#include <math.h>
+#include <float.h>
 
 typedef struct Block Block;
 typedef struct Frame Frame;
@@ -255,13 +255,18 @@ static Block *block_of(Obj *var) {
   return b && b->run == run ? b : static_block(var);
 }
 
+// A variable's name in the source.
+static char *shown_name(Obj *var) {
+  return var->tok && var->tok->kind == TK_IDENT ? xstrndup(var->tok->loc, var->tok->len) : var->name;
+}
+
 static void check_range(Block *b, int64_t at, int64_t size, Token *tok) {
   if (!b)
     fail(tok, "it dereferences a null pointer");
   if (b->is_dead)
     fail(tok, b->is_heap ? "it uses memory that was freed" : "it uses an object whose lifetime is over");
   if (!b->data)
-    fail_with(tok, b->var && !b->var->is_function ? "the value of '%s' is not known" : "it reads a function", b->var ? b->var->name : NULL);
+    fail_with(tok, b->var && !b->var->is_function ? "the value of '%s' is not known" : "it reads a function", b->var ? shown_name(b->var) : NULL);
   if (at < 0 || at + size > b->size)
     fail(tok, "it uses memory outside of an object");
 }
@@ -284,7 +289,7 @@ static bool is_known(Block *b, int64_t at, int64_t size) {
 
 static noreturn void not_known(Block *b, Token *tok) {
   if (b->var && b->var->is_local && !b->is_changed && b->var->name[0])
-    fail_with(tok, "the value of '%s' is not known", b->var->name);
+    fail_with(tok, "the value of '%s' is not known", shown_name(b->var));
   fail(tok, "it reads an object without a value");
 }
 
@@ -538,6 +543,32 @@ static bool truth_of(Node *n) {
   }
 }
 
+// Two functions of libm, which the compiler is not linked with.
+static bool is_minus(long double x) {
+  return x < 0 || (x == 0 && 1 / x < 0);
+}
+
+static long double absolute(long double x) {
+  return is_minus(x) ? -x : x;
+}
+
+// Conversions of 128-bit integers, by halves: this compiler has them only for
+// 64 bits.
+static long double fp_of_wide(__int128 v, bool is_unsigned) {
+  bool minus = v < 0 && !is_unsigned;
+  unsigned __int128 u = minus ? -(unsigned __int128)v : (unsigned __int128)v;
+  long double x = (long double)(uint64_t)(u >> 64) * 0x1p64L + (long double)(uint64_t)u;
+  return minus ? -x : x;
+}
+
+static __int128 wide_of_fp(long double x) {
+  bool minus = x < 0;
+  x = absolute(x);
+  uint64_t high = (uint64_t)(x / 0x1p64L);
+  unsigned __int128 u = (unsigned __int128)high << 64 | (uint64_t)(x - (long double)high * 0x1p64L);
+  return minus ? -(__int128)u : (__int128)u;
+}
+
 static Value convert_to(Value v, Type *from, Type *ty, Token *tok) {
   if (ty->kind == TY_VOID)
     return place(V_VOID, NULL, 0);
@@ -550,16 +581,16 @@ static Value convert_to(Value v, Type *from, Type *ty, Token *tok) {
     if (v.b)
       fail(tok, "it converts an address");
     long double x = v.kind == V_FP ? v.f
-                    : v.kind == V_WIDE ? (from->is_unsigned ? (long double)(unsigned __int128)v.w : (long double)v.w)
+                    : v.kind == V_WIDE ? fp_of_wide(v.w, from->is_unsigned)
                     : from->is_unsigned ? (long double)(uint64_t)v.i : (long double)v.i;
     return fp_value(round_fp(x, ty));
   }
   if (ty->kind == TY_BOOL)
     return int_value(v.kind == V_FP ? v.f != 0 : v.kind == V_WIDE ? v.w != 0 : v.b || v.i);
   if (is_wide_type(ty)) {
-    if (v.b || (v.kind == V_FP && !(fabsl(v.f) < 1.7e38L)))
+    if (v.b || (v.kind == V_FP && !(absolute(v.f) < (ty->is_unsigned ? 0x1p128L : 0x1p127L))))
       fail(tok, "it converts a value that does not fit");
-    return wide_value(v.kind == V_FP ? (__int128)v.f : to_wide(v, from), ty);
+    return wide_value(v.kind == V_FP ? wide_of_fp(v.f) : to_wide(v, from), ty);
   }
   if (ty->size > 8 || ty->kind == TY_COMPLEX || ty->kind == TY_BITINT)
     fail_with(tok, "a value of the type '%s' is not supported", cxx_type_str(ty));
@@ -646,21 +677,31 @@ static __attribute__((noinline)) Value ptr_binary(Node *n, Value a, Value b) {
   fail(n->tok, "it calculates with an address");
 }
 
+// *r = x * y; true if that overflows.
+static bool wide_mul_overflow(__int128 x, __int128 y, __int128 *r) {
+  unsigned __int128 a = x < 0 ? -(unsigned __int128)x : (unsigned __int128)x;
+  unsigned __int128 b = y < 0 ? -(unsigned __int128)y : (unsigned __int128)y;
+  unsigned __int128 most = ((unsigned __int128)1 << 127) - ((x < 0) == (y < 0));
+  *r = (unsigned __int128)x * (unsigned __int128)y;
+  return a && b > most / a;
+}
+
 static __attribute__((noinline)) Value wide_binary(Node *n, Value a, Value b) {
   Type *ty = n->ty, *ot = n->lhs->ty;
   __int128 x = to_wide(a, ot), y = to_wide(b, n->rhs->ty), r = 0;
   unsigned __int128 ux = x, uy = y;
   bool u = ot->is_unsigned, bad = false;
   switch (n->kind) {
-  case ND_ADD: bad = __builtin_add_overflow(x, y, &r); break;
-  case ND_SUB: bad = __builtin_sub_overflow(x, y, &r); break;
-  case ND_MUL: bad = __builtin_mul_overflow(x, y, &r); break;
+  case ND_ADD: r = ux + uy; bad = ((x ^ r) & (y ^ r)) < 0; break;
+  case ND_SUB: r = ux - uy; bad = ((x ^ y) & (x ^ r)) < 0; break;
+  case ND_MUL: bad = wide_mul_overflow(x, y, &r); break;
   case ND_DIV:
   case ND_MOD:
     if (!y)
       fail(n->tok, "it divides by zero");
     if (!u && y == -1) {
-      bad = n->kind == ND_DIV && __builtin_sub_overflow((__int128)0, x, &r);
+      r = n->kind == ND_DIV ? -ux : 0;
+      bad = r && r == x;
       break;
     }
     r = n->kind == ND_DIV ? (u ? (__int128)(ux / uy) : x / y) : (u ? (__int128)(ux % uy) : x % y);
@@ -801,7 +842,7 @@ static __attribute__((noinline)) Value builtin(Node *n) {
       fail(n->tok, "it uses a type that is not supported");
     __int128 v = to_wide(a, ty), w = to_wide(b, n->rhs->ty);
     __int128 r = n->builtin == BI_ADD_OVERFLOW ? v + w : n->builtin == BI_SUB_OVERFLOW ? v - w : 0;
-    bool over = n->builtin == BI_MUL_OVERFLOW && __builtin_mul_overflow(v, w, &r);
+    bool over = n->builtin == BI_MUL_OVERFLOW && wide_mul_overflow(v, w, &r);
     Value kept = int_value(cut_int((int64_t)r, to));
     over |= to_wide(kept, to) != r;
     if (!p.b)
@@ -843,6 +884,24 @@ static int byte_at(Value p, int64_t i, Token *tok) {
   if (!is_known(p.b, p.i + i, 1))
     not_known(p.b, tok);
   return (uint8_t)p.b->data[p.i + i];
+}
+
+// The square root of a double, as a number that rounds to the right double:
+// the root of its digits as an integer, one bit more than a double has, with
+// another bit for what is left. Without libm, which nothing else here needs.
+static long double square_root(long double x) {
+  if (x == 0 || x != x || x > DBL_MAX)
+    return x;
+  long double scale = 1;
+  for (; x < 0x1p106L; x *= 4)
+    scale /= 2;
+  for (; x >= 0x1p108L; x /= 4)
+    scale *= 2;
+  unsigned __int128 v = wide_of_fp(x), r = 0;
+  for (unsigned __int128 bit = (unsigned __int128)1 << 53; bit; bit >>= 1)
+    if ((r | bit) * (r | bit) <= v)
+      r |= bit;
+  return ((long double)(uint64_t)(r * 2) + (r * r != v)) * scale / 2;
 }
 
 static Value library_call(LibFn id, Value *a, int k, Node *n) {
@@ -896,7 +955,7 @@ static Value library_call(LibFn id, Value *a, int k, Node *n) {
     }
     return place(V_PTR, NULL, 0);
   case F_FABS:
-    return fp_value(fabsl(a[0].f));
+    return fp_value(absolute(a[0].f));
   case F_ABS:
     if (a[0].i < 0 && cut_int(-(uint64_t)a[0].i, n->ty) < 0)
       fail(tok, "a signed integer overflows");
@@ -904,9 +963,11 @@ static Value library_call(LibFn id, Value *a, int k, Node *n) {
   case F_SQRT:
     if (a[0].f < 0)
       fail(tok, "it calculates the square root of a negative number");
-    return fp_value(round_fp(sqrtl(a[0].f), n->ty));
+    if (n->ty->size > 8)
+      fail(tok, "it calculates a square root of the type 'long double'");
+    return fp_value(round_fp(square_root(a[0].f), n->ty));
   case F_COPYSIGN:
-    return fp_value(copysignl(a[0].f, a[1].f));
+    return fp_value(is_minus(a[0].f) == is_minus(a[1].f) ? a[0].f : -a[0].f);
   case F_EMUTLS:
     return a[0];
   case F_DYNAMIC_CAST: {
@@ -1156,8 +1217,11 @@ static Value eval_other(Node *n) {
     Value v = eval_node(n->lhs);
     if (v.kind == V_FP)
       return fp_value(-v.f);
-    if (v.kind == V_WIDE)
+    if (v.kind == V_WIDE) {
+      if (n->kind == ND_NEG && !ty->is_unsigned && v.w < 0 && (__int128)-(unsigned __int128)v.w == v.w)
+        fail(n->tok, "a signed integer overflows");
       return wide_value(n->kind == ND_NEG ? (__int128)-(unsigned __int128)v.w : ~v.w, ty);
+    }
     if (v.kind != V_INT || ty->size > 8)
       fail(n->tok, "it uses a type that is not supported");
     int64_t r = cut_int(n->kind == ND_NEG ? (int64_t)-(uint64_t)v.i : ~v.i, ty);
@@ -1537,7 +1601,7 @@ static void check_block(Block *b) {
 // numbers and _BitInt.
 static bool c_constant(Obj *var, Type *ty, Node *init) {
   if (!init || init->kind != ND_ASSIGN || init->lhs->kind != ND_VAR || init->lhs->var != var ||
-      (ty->kind != TY_INT128 && ty->kind != TY_COMPLEX && ty->kind != TY_BITINT) || !is_const_node(init->rhs))
+      (ty->kind != TY_COMPLEX && ty->kind != TY_BITINT) || !is_const_node(init->rhs))
     return false;
   char *saved = gbuf;
   gbuf = xcalloc(1, ty->size);
