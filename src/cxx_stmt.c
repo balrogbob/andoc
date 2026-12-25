@@ -1280,6 +1280,11 @@ void begin_function(CxxFunc *fn, Obj *obj) {
   pending_gotos = NULL;
   forget_local_names(fn);
 
+  Type *ret = fn->ty->return_ty;
+  if (is_class(ret) && !ret->cls->is_complete) {       // perhaps declared to return an unknown class
+    require_complete(ret, fn->tok);
+    obj->ty = lowered_type(fn, fn->ty, fn->cls, (fn->is_ctor || fn->is_dtor) && obj == func_obj(fn));
+  }
   // The first parameter is the last to be made.
   fn->param_decls = xcalloc(fn->nparams + 1, sizeof(Decl *));
   bool *dropped = xcalloc(fn->nparams + 1, 1);

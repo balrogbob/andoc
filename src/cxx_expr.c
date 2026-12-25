@@ -860,6 +860,10 @@ static Node *name_expr(Token **rest, Token *tok) {
           error_tok(at, "__builtin_addressof needs an lvalue");
         return addr_of(args[0]);
       }
+      if (!strcmp(name->s, "__builtin_is_constant_evaluated")) {
+        *rest = skip_tok(tok->next, T_RPAREN);
+        return is_constant_evaluated(at);
+      }
       if (!strcmp(name->s, "__builtin_launder")) {
         Node **args;
         if (parse_args(rest, tok, &args) != 1)

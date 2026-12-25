@@ -641,7 +641,10 @@ int compare_ics(Ics *a, Ics *b) {
   if (a->kind == ICS_ELLIPSIS)
     return 0;
   if (a->kind == ICS_USER) {
-    if (a->ambiguous || b->ambiguous || a->conv != b->conv || !a->conv)
+    if (a->ambiguous || b->ambiguous || a->conv != b->conv)
+      return 0;
+    // Without a function a braced list initializes an aggregate or an array.
+    if (!a->conv && !(a->to && b->to && same(uncv(nonref(a->to)), uncv(nonref(b->to)), false)))
       return 0;
   }
   return compare_std(a, b);

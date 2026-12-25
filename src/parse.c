@@ -5774,7 +5774,7 @@ static char *lib_builtin_name(char *nm) {
   static char *names[] = {"fabs", "fabsf", "fabsl", "copysign", "copysignf", "copysignl",
                           "sqrt", "sqrtf", "memcpy", "memmove", "memset", "memcmp", "strlen",
                           "strcmp", "strncmp", "strcpy", "strchr", "abort", "exit", "malloc",
-                          "free", "abs", "labs", "llabs", NULL};
+                          "free", "abs", "labs", "llabs", "memchr", NULL};
   if (!startswith(nm, "__builtin_"))
     return NULL;
   for (int i = 0; names[i]; i++)
@@ -5807,6 +5807,8 @@ static Type *lib_type(char *name) {
     { ps[0] = vp; ps[1] = cvp; ps[2] = sz; return mk_fn(vp, ps, 3, false); }
   if (!strcmp(name, "memset"))
     { ps[0] = vp; ps[1] = ty_int; ps[2] = sz; return mk_fn(vp, ps, 3, false); }
+  if (!strcmp(name, "memchr"))
+    { ps[0] = cvp; ps[1] = ty_int; ps[2] = sz; return mk_fn(vp, ps, 3, false); }
   if (!strcmp(name, "memcmp"))
     { ps[0] = cvp; ps[1] = cvp; ps[2] = sz; return mk_fn(ty_int, ps, 3, false); }
   if (!strcmp(name, "strlen"))
