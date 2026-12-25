@@ -175,8 +175,12 @@ Node *parse_initializer(Token **rest, Token *tok, Node *dst, Type **ty, bool *is
       }
       return init_with(dst, ty, list ? list : args[0], tok);
     }
-    if (!list && !n)
-      error_tok(tok, "expected an initializer");
+    if (!list && !n) {                  // of an empty pack: T x(args...)
+      if (is(tok->next, T_RPAREN))
+        error_tok(tok, "expected an initializer");
+      require_complete(*ty, tok);
+      return init_value(dst, *ty, tok);
+    }
     return list ? init_list(dst, *ty, list, false, tok) : init_direct(dst, *ty, args, n, tok);
   }
   *rest = tok;

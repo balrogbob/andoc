@@ -1048,8 +1048,18 @@ Ics implicit_conversion(Node *e, Type *to, bool no_user) {
       return bad;
     need_type(fn, e->tok);
     need_noexcept(fn);
-    if (is_ref(to))
-      return bad;
+    if (is_ref(to)) {                     // a temporary that is made of the function
+      Type *t = to->base;
+      if ((to->ref == 1 && !(t->is_const && !t->is_volatile)) || t->kind == TY_FUNC || t->kind == TY_ARRAY)
+        return bad;
+      Ics r = implicit_conversion(e, uncv(t), no_user);
+      r.ref_bind = true;
+      r.binds_rvalue = binds_better(to);
+      r.ref_cv = t->is_const + 2 * t->is_volatile;
+      if (r.kind == ICS_STD)
+        r.to = to;
+      return r;
+    }
     if (!is_class(to))
       return standard(NULL, pointer_to(fn->ty), to);
     e = fn_expr(fn, e->tok);
@@ -1377,9 +1387,12 @@ Node *convert_known(Node *e, Type *ty, char *what, Token *tok) {
       CxxFunc *fn = resolve_address(e, ty, &ambiguous);
       if (fn && t->kind == TY_FUNC)
         return fn_expr(fn, tok);
-      if (!(fn = single_function(e)))
+      bool resolved = fn != NULL;
+      if (!fn && !(fn = single_function(e)))
         bad_conversion(e, ty, what, tok);
-      e = std_convert(e, pointer_to(fn->ty), tok);
+      if (is_class(t))
+        return set_cat(view_as(materialize(convert(e, uncv(t), what, tok)), t), CAT_XVALUE);
+      e = std_convert(e, resolved ? uncv(t) : pointer_to(fn->ty), tok);
     }
     bool bitfield = e->kind == ND_MEMBER && e->member->is_bitfield;
     if (bind_reference(e->ty, cat_of(e), bitfield, ty).kind != ICS_BAD) {
