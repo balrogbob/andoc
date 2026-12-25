@@ -4,7 +4,6 @@
 #include "insn.h"
 #include "parse.h"
 
-unsigned opt_isa;
 
 //
 // Types of operators
@@ -1631,9 +1630,47 @@ static bool touches_vector(Node *n) {
          (n->kind == ND_CAST && n->lhs->ty && is_vector(n->lhs->ty));
 }
 
+static bool has_label(Node *n) {
+  for (; n; n = n->next)
+    if (n->kind == ND_LABEL || n->kind == ND_CASE || has_label(n->lhs) || has_label(n->rhs) || has_label(n->cond) ||
+        has_label(n->then) || has_label(n->els) || has_label(n->init) || has_label(n->inc) || has_label(n->body) ||
+        has_label(n->args))
+      return true;
+  return false;
+}
+
+// Drops what a constant condition keeps from running, so that an operand which
+// an instruction cannot have is no error there: macros choose between
+// instructions by a constant in this way. Returns what is left of n.
+static Node *without_dead(Node *n) {
+  bool logical = n->kind == ND_LOGAND || n->kind == ND_LOGOR;
+  Node *c = logical ? n->lhs : n->kind == ND_COND || n->kind == ND_IF ? n->cond : NULL;
+  if (!c || !c->ty || !is_integer(c->ty) || !is_const_node(c) || !quiet_constant(c))
+    return n;
+  bool on = eval_int(c) != 0;
+  if (logical)
+    return on != (n->kind == ND_LOGOR) || has_label(n->rhs) ? n : num(on, ty_int, n->tok);
+  Node *dead = on ? n->els : n->then;
+  if (!dead || has_label(dead))
+    return n;
+  if (n->kind == ND_IF) {
+    if (on)
+      n->els = NULL;
+    else
+      n->then = mk(ND_BLOCK, NULL, n->tok, NULL, NULL);
+    return n;
+  }
+  Node *live = on ? n->then : n->els;
+  return live->ty == n->ty || (is_vector(n->ty) && is_vector(live->ty)) || n->ty->kind == TY_VOID ? live : n;
+}
+
 static Node *lower(Node *n) {
   if (n->vec)
     return n->vec;
+  Node *whole = n;
+  n = without_dead(n);
+  if (n != whole)
+    return whole->vec = lower(n);
   Node *r = NULL;
   if (touches_vector(n)) {
     Node *saved = pre;

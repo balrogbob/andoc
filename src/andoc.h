@@ -213,8 +213,20 @@ typedef struct {
 
 // Instructions beyond the base architecture that code may use without asking
 // (-msse4.1, -march=...).
-enum { ISA_SSE3 = 1, ISA_SSSE3 = 2, ISA_SSE41 = 4, ISA_SSE42 = 8 };
+enum {
+  ISA_SSE3 = 1 << 0, ISA_SSSE3 = 1 << 1, ISA_SSE41 = 1 << 2, ISA_SSE42 = 1 << 3, ISA_POPCNT = 1 << 4,
+  ISA_CRC32 = 1 << 5, ISA_AES = 1 << 6, ISA_PCLMUL = 1 << 7, ISA_SHA = 1 << 8, ISA_BMI = 1 << 9, ISA_BMI2 = 1 << 10,
+  ISA_LZCNT = 1 << 11, ISA_MOVBE = 1 << 12, ISA_ADX = 1 << 13, ISA_RDRND = 1 << 14, ISA_RDSEED = 1 << 15,
+  ISA_PRFCHW = 1 << 16, ISA_LAHF = 1 << 17,
+  ISA_ARM_CRC = 1 << 0, ISA_ARM_LSE = 1 << 1, ISA_ARM_RDMA = 1 << 2, ISA_ARM_AES = 1 << 3, ISA_ARM_SHA2 = 1 << 4,
+  ISA_ARM_CRYPTO = 1 << 5, ISA_ARM_SHA3 = 1 << 6, ISA_ARM_SM4 = 1 << 7, ISA_ARM_FP16 = 1 << 8, ISA_ARM_FP16FML = 1 << 9,
+  ISA_ARM_DOTPROD = 1 << 10, ISA_ARM_RCPC = 1 << 11, ISA_ARM_I8MM = 1 << 12, ISA_ARM_BF16 = 1 << 13,
+  ISA_ARM_FCMA = 1 << 14, ISA_ARM_JCVT = 1 << 15, ISA_ARM_FRINT = 1 << 16,
+};
 extern unsigned opt_isa;
+void isa_default(void);
+bool isa_option(char *a);
+void isa_macros(void (*define)(char *name, char *value));
 
 extern Target target;   // the single global target, set by the driver before anything else
 // Parse "aarch64-linux-android24", "x86_64-linux-android", "aarch64-linux-gnu",
@@ -325,6 +337,8 @@ extern StringArray included_files;       // every file opened, for -M/-MD output
 extern StringArray embed_paths;          // --embed-dir, for #embed after the include dirs
 void split_embed(Token *t, int64_t n);   // t := its first n bytes; ',' and the rest follow
 void embed_first(Token *t);              // t := the number of its first byte; the rest follows
+
+int math_function(char *name);           // of __builtin_NAME: the number of arguments
 
 extern bool opt_pp_asm;                  // assembler-with-cpp: looser rules for tokens and '#' lines
 extern bool opt_preprocess_only;         // -E: preprocess() leaves pp-numbers and names alone
