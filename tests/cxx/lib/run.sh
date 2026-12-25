@@ -129,7 +129,9 @@ if [ "${SAN:-1}" = 1 ]; then
     # Not every installation has the sanitizers' runtime.
     if echo 'int main() {}' | "$cxx" $(toolchain "$cxx") -fsanitize=address,undefined -x c++ - \
          -o "$out/probe" 2>/dev/null; then
-      config "$cxx" "$cxx-san" -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=undefined
+      # The check of dynamic types (vptr) is made with the system's own
+      # __dynamic_cast, which cannot read the type_info of our runtime.
+      config "$cxx" "$cxx-san" -O1 -g -fsanitize=address,undefined -fno-sanitize=vptr -fno-sanitize-recover=undefined
     else
       echo "skip $cxx-san: no sanitizer runtime"
     fi
