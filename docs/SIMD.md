@@ -108,6 +108,10 @@ Functions are `static __inline __attribute__((always_inline, artificial))`, macr
 where an argument must be constant. To keep the cost of including them low, the body of a `static inline`
 function in a system header is not parsed until the function is used: the
 tokens between the braces are skipped and kept (C; C++ does so for members already).
+`postpone_body` and `parse_lazy_bodies` in parse.c do it: the bodies are parsed at the
+end of the file, those that something refers to. An error in an unused body is not
+found, which is why it is done only for the system directories. The gain is small
+where the preprocessor has most of the work: 2.5 % of the instructions for `<Python.h>`.
 
 For `<arm_neon.h>` that is not enough: the prototypes of its 4700 functions alone
 cost 13 ms in C and 16 ms in C++. They are in a table, `arm_neon.tab`, which

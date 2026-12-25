@@ -388,6 +388,7 @@ struct Obj {
   bool is_used_attr;   // __attribute__((used)): always emit
   bool addr_taken;     // locals of _BitInt type, set by bitint.c: its address is used
   bool is_noinline;    // __attribute__((noinline)) / noipa: never inlined
+  struct LazyBody *lazy;  // the body, not parsed yet (parse.c)
   bool fenv_access;    // #pragma STDC FENV_ACCESS ON, or optnone: no optimization, not inlined
   bool is_always_inline; // __attribute__((always_inline)): inlined past size limits
   bool is_gnu_inline;  // __attribute__((gnu_inline)): `extern inline` only serves inlining

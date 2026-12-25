@@ -8201,6 +8201,141 @@ void resolve_gotos(void) {
   pending_gotos = NULL;
 }
 
+static bool is_defined(Obj *fn) { return fn->body || fn->lazy; }
+
+// Parses the body of fn at tok, whose parameters are in param_scope.
+static void function_body(Token **rest, Token *tok, Obj *fn, Scope *param_scope, Token *name) {
+  cur_fn = fn;
+  cur_ref_owner = fn;
+  cur_func_str = NULL;
+  memset(&cur_labels, 0, sizeof(cur_labels));
+  pending_gotos = NULL;
+  cur_brk_label = NULL;
+  cur_cont_label = NULL;
+  cur_brk_node = NULL;
+  cur_switch = NULL;
+  cur_vm = NULL;
+  pending_fallthrough = NULL;
+
+  // The scope of the parameter list goes on in the body (tags declared there).
+  scope = param_scope;
+  for (Obj *p = fn->params; p; p = p->next) {
+    if (is_incomplete(p->ty))
+      error_tok(p->tok, "parameter '%s' has the incomplete type '%s'", p->name, type_str(p->ty));
+    if (p->name[0]) {
+      push_var(scope, p->tok->loc, p->tok->len)->var = p;
+    } else if (opt_c_version < 202311) {
+      diag_tok(p->tok, DG_OFF, "pedantic", "a parameter of a function definition without a name");
+    }
+  }
+
+  // VLA sizes for parameter types run before the body.
+  Node *pre = flush_vla_pending(tok);
+  if (pre) {
+    attach_size_vars(pre);
+  }
+
+  next_block_is_body = true;
+  Node *body = compound_stmt(&tok, tok);
+  if (pre) {
+    pre->next = body->body;
+    body->body = pre;
+  }
+  resolve_gotos();
+
+  // main() returns 0 when control reaches the end of its body.
+  if (!strcmp(fn->name, "main") && fn->ty->return_ty->kind == TY_INT) {
+    Node *r = new_node(ND_RETURN, name);
+    r->lhs = new_int_node(0, ty_int, name);
+    append_node(&body->body, r);
+  }
+  leave_scope();
+  fn->body = body;
+  cur_fn = NULL;
+  cur_ref_owner = NULL;
+  *rest = tok;
+}
+
+// Headers define many small functions of which a file uses few. The body of an
+// inline function of a system header is parsed at the end of the file, and only
+// if something refers to the function. What the body names was declared before
+// it, and nothing at file scope can give these names another meaning later.
+typedef struct LazyBody {
+  Token *body, *name;
+  Scope *params;
+  int pack;
+  bool cx_limited;
+} LazyBody;
+
+static bool any_lazy;
+
+// The token after the block at tok, or NULL.
+static Token *skip_block(Token *tok) {
+  int depth = 0;
+  for (; tok->kind != TK_EOF; tok = tok->next) {
+    if (tok->kind != TK_PUNCT || tok->len != 1)
+      continue;
+    if (*tok->loc == '{')
+      depth++;
+    else if (*tok->loc == '}' && --depth == 0)
+      return tok->next;
+  }
+  return NULL;
+}
+
+static bool postpone_body(Token **rest, Token *tok, Obj *fn, Scope *params, Token *name) {
+  if (!fn->is_inline || !(fn->is_static || (fn->is_gnu_inline && fn->is_extern)) || fn->is_used_attr ||
+      fn->constructor_prio > 0 || fn->destructor_prio > 0 || vla_pending || !in_system_header(name))
+    return false;
+  Token *end = skip_block(tok);
+  if (!end)
+    return false;
+  fn->lazy = xcalloc(1, sizeof(LazyBody));
+  *fn->lazy = (LazyBody){tok, name, params, pack_cur, cx_limited_range};
+  fn->body = NULL;
+  any_lazy = true;
+  scope = params;
+  leave_scope();
+  *rest = end;
+  return true;
+}
+
+// Parses the bodies that o needs, directly or not.
+static void parse_needed(Obj *o) {
+  if (o->is_live)
+    return;
+  o->is_live = true;
+  if (o->lazy) {
+    LazyBody *l = o->lazy;
+    Token *end;
+    o->lazy = NULL;
+    pack_cur = l->pack;
+    cx_limited_range = l->cx_limited;
+    function_body(&end, l->body, o, l->params, l->name);
+  }
+  for (int i = 0; i < o->refs.len; i++) {
+    Obj *t = find_global(o->refs.data[i]);
+    if (t)
+      parse_needed(t);
+  }
+  Obj *t = o->alias_target ? find_global(o->alias_target) : NULL;
+  if (t)
+    parse_needed(t);
+}
+
+static void parse_lazy_bodies(void) {
+  if (!any_lazy)
+    return;
+  for (Obj *o = globals_head; o; o = o->next)
+    if (!o->lazy)
+      parse_needed(o);
+  for (Obj *o = globals_head; o; o = o->next) {
+    o->is_live = false;       // compute_liveness() decides
+    if (o->lazy)
+      o->is_definition = false;
+  }
+}
+
 static void function_definition(Token **rest, Token *tok, Type *fty, Token *name, Attr *attr) {
   Obj *params = last_params;
 
@@ -8241,7 +8376,7 @@ static void function_definition(Token **rest, Token *tok, Type *fty, Token *name
   }
 
   Obj *prev = find_global_obj(tok_name(name));
-  if (prev && prev->body && !prev->is_gnu_inline)
+  if (prev && is_defined(prev) && !prev->is_gnu_inline)
     error_tok(name, "redefinition of '%.*s'", name->len, name->loc);
   Obj *fn = declare_global(name, fty, attr, true);
   if (!attr->is_gnu_inline && fn->is_gnu_inline)
@@ -8255,56 +8390,10 @@ static void function_definition(Token **rest, Token *tok, Type *fty, Token *name
   // becomes the tail of fn->locals.
   fn->locals = params;
 
-  cur_fn = fn;
   fn->fenv_access |= fenv_access;
-  cur_ref_owner = fn;
-  cur_func_str = NULL;
-  memset(&cur_labels, 0, sizeof(cur_labels));
-  pending_gotos = NULL;
-  cur_brk_label = NULL;
-  cur_cont_label = NULL;
-  cur_brk_node = NULL;
-  cur_switch = NULL;
-  cur_vm = NULL;
-  pending_fallthrough = NULL;
-
-  // The scope of the parameter list goes on in the body (tags declared there).
-  scope = param_scope;
-  for (Obj *p = params; p; p = p->next) {
-    if (is_incomplete(p->ty))
-      error_tok(p->tok, "parameter '%s' has the incomplete type '%s'", p->name, type_str(p->ty));
-    if (p->name[0]) {
-      push_var(scope, p->tok->loc, p->tok->len)->var = p;
-    } else if (opt_c_version < 202311) {
-      diag_tok(p->tok, DG_OFF, "pedantic", "a parameter of a function definition without a name");
-    }
-  }
-
-  // VLA sizes for parameter types run before the body.
-  Node *pre = flush_vla_pending(tok);
-  if (pre) {
-    attach_size_vars(pre);
-  }
-
-  next_block_is_body = true;
-  Node *body = compound_stmt(&tok, tok);
-  if (pre) {
-    pre->next = body->body;
-    body->body = pre;
-  }
-  resolve_gotos();
-
-  // main() returns 0 when control reaches the end of its body.
-  if (!strcmp(fn->name, "main") && fty->return_ty->kind == TY_INT) {
-    Node *r = new_node(ND_RETURN, name);
-    r->lhs = new_int_node(0, ty_int, name);
-    append_node(&body->body, r);
-  }
-  leave_scope();
-  fn->body = body;
-  cur_fn = NULL;
-  cur_ref_owner = NULL;
-  *rest = tok;
+  fn->lazy = NULL;
+  if (!postpone_body(rest, tok, fn, param_scope, name))
+    function_body(rest, tok, fn, param_scope, name);
 }
 
 //
@@ -8628,6 +8717,7 @@ Obj *parse(Token *tok) {
 
 // What follows the last declaration, in C and in C++.
 Obj *parse_end(void) {
+  parse_lazy_bodies();
   // Tentative definitions (C11 6.9.2): with no real definition in the
   // file, `int x;` defines x zero-initialized.
   for (Obj *o = globals_head; o; o = o->next) {

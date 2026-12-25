@@ -151,6 +151,7 @@ long double fp_at(Type *ty, char *p);
 void resolve_gotos(void);
 Node *generic_selection(Token **rest, Token *tok);
 void parse_begin(void);
+bool in_system_header(Token *tok);
 Obj *parse_end(void);
 
 // cxx_expr.c: operands in C++ mode
