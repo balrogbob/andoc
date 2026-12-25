@@ -4,6 +4,8 @@
 
 #include <__ac/config.h>
 
+#define __AC_HIDDEN __attribute__((visibility("hidden")))
+
 namespace std {
 
 // The compiler builds these: a pointer to the array, then its length.
@@ -17,20 +19,21 @@ public:
   using iterator = const E*;
   using const_iterator = const E*;
 
-  constexpr initializer_list() noexcept : __begin(nullptr), __size(0) {}
-  constexpr size_t size() const noexcept { return __size; }
-  constexpr const E* begin() const noexcept { return __begin; }
-  constexpr const E* end() const noexcept { return __begin + __size; }
+  __AC_HIDDEN constexpr initializer_list() noexcept : __begin(nullptr), __size(0) {}
+  __AC_HIDDEN constexpr size_t size() const noexcept { return __size; }
+  __AC_HIDDEN constexpr const E* begin() const noexcept { return __begin; }
+  __AC_HIDDEN constexpr const E* end() const noexcept { return __begin + __size; }
 
 private:
-  constexpr initializer_list(const E* b, size_t n) noexcept : __begin(b), __size(n) {}
+  __AC_HIDDEN constexpr initializer_list(const E* b, size_t n) noexcept : __begin(b), __size(n) {}
   const E* __begin;
   size_t __size;
 };
 
-template<class E> constexpr const E* begin(initializer_list<E> l) noexcept { return l.begin(); }
-template<class E> constexpr const E* end(initializer_list<E> l) noexcept { return l.end(); }
+template<class E> __AC_HIDDEN constexpr const E* begin(initializer_list<E> l) noexcept { return l.begin(); }
+template<class E> __AC_HIDDEN constexpr const E* end(initializer_list<E> l) noexcept { return l.end(); }
 
 }
 
+#undef __AC_HIDDEN
 #endif

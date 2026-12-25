@@ -199,7 +199,9 @@ The `ANDOC_IR_*` switches are for bisecting optimizer problems.
 - **Python wheels:** these PyPI packages build, and pass their own test
   suites, with AndoC as `CC`: markupsafe, simplejson, wrapt, bitarray and
   multidict. Cython-generated code compiles and runs too. See
-  `tests/pypi/run.sh`.
+  `tests/pypi/run.sh`. C++ packages build and pass their tests with `andoc++`:
+  kiwisolver, greenlet, ujson, pybind11, nanobind, contourpy, h3, soxr, pyzmq,
+  sentencepiece, numpy (without SIMD) and others. See `tests/pypi/cxx.sh`.
 - **A small, self-contained compiler for embedding:** one static binary with
   no external dependencies, about 1.3 MB of C source.
 
@@ -214,6 +216,7 @@ The `ANDOC_IR_*` switches are for bisecting optimizer problems.
 | `tests/ir/` | Optimizer checks: inlining, vectorization, optimization levels. |
 | `bash tests/fuzz/run.sh N SEED` | Differential fuzzing against GCC. |
 | `tests/pypi/run.sh` | Real PyPI packages. |
+| `tests/pypi/cxx.sh` | Real C++ packages with their own tests, and extensions of andoc++ and g++ in one process. |
 | `tests/android/` | Android cross builds, run under an emulator when one is available. |
 | `tests/bx/run.sh` | BX, the built-in X server, under Wine against Xvfb. |
 
