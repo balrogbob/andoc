@@ -326,8 +326,6 @@ bool starts_type(Token *tok) {
   return is_type_keyword(tok) || names_type(tok);
 }
 
-static void function_ready(CxxFunc *fn);
-
 static bool is_decl_keyword(Token *tok) {
   if (tok->kind != TK_KEYWORD)
     return false;
@@ -1939,6 +1937,10 @@ Token *skip_body(Token *tok) {
   return tok;
 }
 
+static void function_ready(CxxFunc *fn);
+
+static void function_ready(CxxFunc *fn);
+
 // The definition of fn, whose body starts at tok: "= default", "= delete" or
 // a body that is parsed later.
 static void function_body(Token **rest, Token *tok, CxxFunc *fn, Declarator *d) {
@@ -1970,6 +1972,8 @@ static void function_body(Token **rest, Token *tok, CxxFunc *fn, Declarator *d) 
     }
     fn->seq = visible_seq();
     *rest = skip_tok(tok->next->next, T_SEMI);
+    if (cx.scope->kind != SC_CLASS && fn->cls && !fn->is_inline)
+      function_ready(fn);              // other files count on it
     return;
   }
   fn->tok = d->tok;
