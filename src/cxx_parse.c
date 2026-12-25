@@ -1732,10 +1732,13 @@ static Node *static_init(Decl *v, Token **rest, Token *tok, bool constant, Node 
   Node *pre = NULL;
   extend_temps(true, v, &pre);
   init = comma(pre, init);
-  bool is_const = !has_destroyed_temps() && const_object(o, ty, init);
+  if (init && has_destroyed_temps())
+    init = finish_expr(init);
+  bool is_const = const_object(o, ty, init);
+  char *reason = is_const ? "" : const_failure(is(start, T_SEMI) || is(start, T_COMMA) ? v->tok : start);
   if (!is_const && constant)
     error_tok(is(start, T_SEMI) || is(start, T_COMMA) ? v->tok : start,
-              "the initializer of '%s' is not a constant expression", v->name->s);
+              "the initializer of '%s' is not a constant expression%s", v->name->s, reason);
   if (is_const && !is_const_object(ty) && !is_ref(ty)) {
     o->cval = NULL;
     o->is_constant = false;
@@ -1749,7 +1752,7 @@ static Node *static_init(Decl *v, Token **rest, Token *tok, bool constant, Node 
   cx.temps = temps;
   cur_ref_owner = saved_owner;
   *undo = NULL;
-  if (needs_destroy(ty) && !o->is_no_destroy)
+  if (needs_destroy(ty) && !o->is_no_destroy && !(v->is_constexpr && is_const))
     *undo = register_destructor(o, ty, v->tok);
   return code;
 }

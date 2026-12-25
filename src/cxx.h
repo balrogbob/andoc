@@ -835,6 +835,9 @@ Obj *vtt_of(CxxClass *c);
 Obj *typeinfo_of(Type *ty, Token *tok);
 bool emit_pending_vtables(void);
 void finish_thunks(void);
+CxxClass *vtable_class(Obj *o);                 // whose vtable o is, or NULL
+bool vtable_entry(CxxClass *c, int64_t at, Obj **to, int64_t *val);
+bool find_dynamic_cast(CxxClass *whole, int64_t at, Obj *from, Obj *to, int64_t *out);
 void virtual_defined(CxxFunc *fn);
 void set_vptrs(CxxClass *c, bool complete, Token *tok);
 Node *vbase_glvalue(Node *obj, CxxClass *vb, Token *tok);
@@ -849,6 +852,9 @@ Node *dynamic_cast_expr(Node *e, Type *ty, Token *tok);
 //
 
 bool const_value(Node *n, Node **out);           // out: an ND_NUM, or an address; n is left as it is
+bool const_call(Node *call, Obj *var, Node **out);
+char *const_failure(Token *at);                 // ": reason", why the last one was not constant
+Node *is_constant_evaluated(Token *tok);
 bool const_object(Obj *var, Type *ty, Node *init); // runs init and stores the bytes in var; false if not constant
 int64_t const_int(Node *n, char *what);
 

@@ -219,9 +219,11 @@ static void initialized(Decl *v, Node *init, bool constant) {
   bool scalar = !is_class(ty) && ty->kind != TY_ARRAY;
   if (init && !v->by_ptr && !cx.uneval &&
       (constant || (scalar && ty->is_const && !ty->is_volatile && is_integer(ty)))) {
-    bool ok = !has_destroyed_temps() && const_object(o, ty, init);
+    Temp *temps = cx.temps;
+    bool ok = const_object(o, ty, has_destroyed_temps() ? finish_expr(init) : init);
+    cx.temps = temps;
     if (constant && !ok && !is_ref(ty))
-      error_tok(v->tok, "the initializer of '%s' is not a constant expression", v->name->s);
+      error_tok(v->tok, "the initializer of '%s' is not a constant expression%s", v->name->s, const_failure(v->tok));
   }
   push_expr(comma(pre, init), v->tok);
   if (init || needs_destroy(ty))

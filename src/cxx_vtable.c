@@ -735,6 +735,79 @@ Obj *vtable_of(CxxClass *c) {
   return c->vtable;
 }
 
+CxxClass *vtable_class(Obj *o) {
+  if (!startswith(o->name, "_ZTV"))
+    return NULL;
+  for (int i = 0; i < nclasses; i++)
+    if (classes[i]->vtable == o)
+      return classes[i];
+  return NULL;
+}
+
+// What the vtable of c has at byte `at`: an address or a number.
+bool vtable_entry(CxxClass *c, int64_t at, Obj **to, int64_t *val) {
+  VTableLayout *v = layout_of(c);
+  int64_t i = at / ty_uintptr->size;
+  *to = NULL;
+  if (at < 0 || i >= v->n)
+    return false;
+  Entry *e = &v->e[i];
+  if (e->kind == VE_TYPEINFO) {
+    *to = typeinfo_of(c->ty, c->tok);
+  } else if (e->kind != VE_FUNC) {
+    *val = e->val;
+  } else if (e->fn->is_pure && !e->fn->is_dtor) {
+    *to = runtime_fn("__cxa_pure_virtual", ty_void, 0);
+  } else {
+    *to = e->fn->is_dtor ? dtor_obj(e->fn, e->dtor) : func_obj(e->fn);
+    if (needs_thunk(&e->adj) && !e->forced) {
+      ensure_body(e->fn);
+      *to = thunk(e->fn, *to, &e->adj);
+    }
+  }
+  return true;
+}
+
+typedef struct {
+  Obj *from, *to;                 // type_info objects
+  int64_t at;                     // where the operand is in the whole object
+  int64_t found[2];               // the objects of the type `to`
+  int nfound;
+  int64_t down;                   // the one that the operand is a base of
+  int ndown;
+  bool is_public;                 // the operand is a public base of the whole object
+} CastSearch;
+
+static void search_cast(CastSearch *s, CxxClass *c, int64_t off, bool is_public, int64_t in) {
+  Obj *ti = typeinfo_of(c->ty, c->tok);
+  if (ti == s->to) {
+    if (is_public && s->nfound < 2)
+      s->found[s->nfound++] = off;
+    in = off;
+  }
+  if (ti == s->from && off == s->at) {
+    s->is_public |= is_public;
+    if (in >= 0) {
+      s->down = in;
+      s->ndown++;
+    }
+  }
+  for (int i = 0; i < c->nbases; i++) {
+    bool open = c->bases[i].access == AC_PUBLIC;
+    search_cast(s, c->bases[i].cls, off + c->bases[i].offset, is_public && open, open ? in : -1);
+  }
+}
+
+// dynamic_cast without virtual bases, as __dynamic_cast does it.
+bool find_dynamic_cast(CxxClass *whole, int64_t at, Obj *from, Obj *to, int64_t *out) {
+  CastSearch s = {.from = from, .to = to, .at = at};
+  search_cast(&s, whole, 0, true, -1);
+  if (s.ndown != 1 && !(s.nfound == 1 && s.is_public))
+    return false;
+  *out = s.ndown == 1 ? s.down : s.found[0];
+  return true;
+}
+
 // A virtual function's body was defined in this file.
 void virtual_defined(CxxFunc *fn) {
   CxxClass *c = fn->cls;
