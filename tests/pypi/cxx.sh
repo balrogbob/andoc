@@ -13,7 +13,8 @@ PY=${PY:-python3.13}
 OPT=${OPT:--O2}
 PKGS="kiwisolver==1.5.1 ujson==6.1.0 datrie==0.8.3 murmurhash==1.0.16 cymem==2.0.16 preshed==3.0.16
   python-rapidjson==1.26 greenlet==3.5.6"
-TOOLS="setuptools wheel setuptools_scm cppy==1.3.1 cython==3.3.2 pytest hypothesis pytz pybind11==3.1.0"
+# The metadata of preshed takes cymem and murmurhash; ours replace these.
+TOOLS="cymem==2.0.16 murmurhash==1.0.16 setuptools wheel setuptools_scm cppy==1.3.1 cython==3.3.2 pytest hypothesis pytz psutil objgraph pybind11==3.1.0"
 
 [ -x "$ROOT/andoc" ] && [ -f "$ROOT/lib/x86_64/libandocxx.a" ] || { echo "build andoc first (make && make rt)"; exit 2; }
 mkdir -p "$W/dl" "$W/src" "$W/logs" "$W/bin" "$W/two"
@@ -83,13 +84,12 @@ suite() {   # suite PACKAGE TESTS [pytest arguments]
   tests=$2
   shift 2
   case $tests in
-  /*) ;;
+  /* | "$pkg") ;;
   *) tests=$(echo "$W"/src/$pkg-*/$tests) ;;
   esac
   cd "$W/two" || exit 2
-  check "$pkg: $tests_label tests" "$PYTHON" -m pytest -q -p no:cacheprovider "$@" "$tests"
+  check "$pkg: its own tests" "$PYTHON" -m pytest -q -p no:cacheprovider "$@" "$tests"
 }
-tests_label="own"
 suite kiwisolver py/tests
 suite ujson tests
 suite datrie tests
@@ -97,7 +97,7 @@ suite murmurhash "$SP/murmurhash/tests"
 suite cymem "$SP/cymem/tests"
 suite preshed "$SP/preshed/tests"
 suite python_rapidjson tests -k 'not circular'      # recurses to the limit of the stack
-suite greenlet "$SP/greenlet/tests" -k 'not leak'
+suite greenlet greenlet --pyargs -k 'not leak'
 
 # Extensions of andoc++, at two levels, and of g++ in one process.
 cd "$W/two" || exit 2
