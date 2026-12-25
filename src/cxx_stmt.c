@@ -64,6 +64,19 @@ static Node *substatement(Token **rest, Token *tok) {
   return leave_block(&b);
 }
 
+// The statement of an if, switch, for or while, which cannot declare the names
+// of the condition again.
+static Node *controlled(Token **rest, Token *tok) {
+  Block b;
+  enter_block(&b, tok);
+  cx.scope->is_joined = true;
+  if (is(skip_attributes(tok), T_LBRACE))
+    compound(rest, skip_attributes(tok));
+  else
+    statement(rest, tok);
+  return leave_block(&b);
+}
+
 static void push_expr(Node *e, Token *tok) {
   e = finish_expr(e);
   if (e)
@@ -225,7 +238,9 @@ static void initialized(Decl *v, Node *init, bool constant) {
     if (constant && !ok && !is_ref(ty))
       error_tok(v->tok, "the initializer of '%s' is not a constant expression%s", v->name->s, const_failure(v->tok));
   }
-  push_expr(comma(pre, init), v->tok);
+  init = finish_init(comma(pre, init), variable_node(v), ty);
+  if (init)
+    push(expr_stmt(init, v->tok));
   if (init || needs_destroy(ty))
     push_cleanup(CL_OBJECT, variable_node(v), ty, NULL, v->tok)->is_result = v->by_ptr;
 }
@@ -307,6 +322,8 @@ static void local_static_variable(Token **rest, Token *tok, Decl *v, Attr *attr,
 
 void check_redeclared(Name *name, Token *tok) {
   Decl *old = declared_here(cx.scope, name);
+  for (Scope *sc = cx.scope; !old && sc->is_joined; sc = sc->parent)
+    old = declared_here(sc->parent, name);
   if (!old && cx.scope == cx.body_scope)
     old = declared_here(cx.scope->parent, name);     // a parameter
   if (old && !old->is_tag)
@@ -434,8 +451,10 @@ static void local_declaration(Token **rest, Token *tok) {
     *rest = skip_tok(tok, T_SEMI);
     return;
   }
+  Type *same = NULL;
   for (;;) {
     Declarator d;
+    deduced_auto = NULL;
     parse_declarator(&tok, tok, &d, s.ty, NAMED | MAY_INIT);
     tok = declarator_end(tok, &d);
     if (!s.ty)
@@ -450,6 +469,7 @@ static void local_declaration(Token **rest, Token *tok) {
       block_extern(&s, &d);
     } else {
       local_variable(&tok, tok, &s, &d);
+      check_same_auto(&s, &d, &same);
     }
     if (!is(tok, T_COMMA))
       break;
@@ -560,11 +580,11 @@ static void if_statement(Token **rest, Token *tok) {
   int64_t v = known ? const_int(c, "the condition of 'if constexpr'") : 0;
   Node *then, *els = NULL;
   cx.uneval += known && !v;
-  then = substatement(&tok, tok);
+  then = controlled(&tok, tok);
   cx.uneval -= known && !v;
   if (is(tok, T_ELSE)) {
     cx.uneval += known && v;
-    els = substatement(&tok, tok->next);
+    els = controlled(&tok, tok->next);
     cx.uneval -= known && v;
   }
   if (!known)
@@ -603,6 +623,7 @@ static void leave_loop(LoopState *s) {
 static void loop_with_declaration(Token **rest, Token *tok, Node *loop, Token *inc) {
   Block b;
   enter_block(&b, tok);
+  cx.scope->is_joined = inc != NULL;
   Node *c = condition(&tok, tok, false);
   Node *stop = new_node(ND_NOT, tok);
   stop->lhs = c;
@@ -622,7 +643,7 @@ static void loop_with_declaration(Token **rest, Token *tok, Node *loop, Token *i
       depth += is(tok, T_LPAREN) - is(tok, T_RPAREN);
   }
   tok = skip_tok(tok, T_RPAREN);
-  push(substatement(&tok, tok));
+  push(controlled(&tok, tok));
   Node *l = new_node(ND_LABEL, tok);
   l->unique_label = cx.cont_label;
   l->lhs = new_block(NULL, tok);
@@ -754,7 +775,7 @@ static void range_for(Token **rest, Token *tok, Token *colon, Token *start) {
   bind_decl(cx.scope, d.name, v);
   if (names)
     bind_names(names, v);
-  push(substatement(rest, t));
+  push(controlled(rest, t));
   n->then = leave_block(&b);
   leave_loop(&s);
   push(n);
@@ -786,7 +807,7 @@ static void for_statement(Token **rest, Token *tok) {
     tok = skip_tok(tok, T_SEMI);
     if (!is(tok, T_RPAREN))
       n->inc = finish_expr(discard(parse_expr(&tok, tok)));
-    n->then = substatement(rest, skip_tok(tok, T_RPAREN));
+    n->then = controlled(rest, skip_tok(tok, T_RPAREN));
   }
   leave_loop(&s);
   push(n);
@@ -808,7 +829,7 @@ static void switch_statement(Token **rest, Token *tok) {
   cx.switch_node = n;
   cx.switch_cleanups = cx.brk_cleanups = cx.cleanups;
   cx.brk_label = n->brk_label = new_label();
-  n->then = substatement(rest, tok);
+  n->then = controlled(rest, tok);
   cx.switch_node = saved;
   cx.switch_cleanups = saved_cleanups;
   cx.brk_cleanups = saved_brk;
@@ -898,6 +919,7 @@ static void resolve_jumps(void) {
     g->label = l->label;
     g->unique_label = l->unique_label;
     Node **tail = &j->block->body;
+    j->block->nothrow = false;           // may_throw() has seen it empty
     push_stmt(&tail, run_cleanups(j->from, to, false));
     push_stmt(&tail, g);
   }
@@ -1037,8 +1059,15 @@ static void return_statement(Token **rest, Token *tok) {
       }
       Obj *t = by_address && !cx.sret_used ? NULL : plain_temp(ret, start);
       Node *dst = t ? var_node(t, start) : deref(set_cat(var_node(cx.sret, start), CAT_PRVALUE), start);
-      push_expr(init_copy(dst, ret, e, start), start);
-      push(run_cleanups(cx.cleanups, NULL, !by_address || !t));
+      Node *undo = needs_destroy(ret) ? copy_glvalue(dst) : NULL;
+      e = finish_init(init_copy(dst, ret, e, start), dst, ret);
+      if (e)
+        push(expr_stmt(e, start));
+      Node *leave = run_cleanups(cx.cleanups, NULL, !by_address || !t);
+      Node *all = new_block(leave, start);
+      if (undo && unwinding() && may_throw(all))       // destroys the result too
+        leave = cleanup_try(all, expr_stmt(destroy(undo, ret, start), start), start);
+      push(leave);
       if (!by_address) {
         if (cur_fn->ty->return_ty->kind != TY_VOID)
           n->lhs = set_cat(var_node(t, start), CAT_PRVALUE);

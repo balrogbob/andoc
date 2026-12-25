@@ -42,6 +42,8 @@ void any_attributes(Token **rest, Token *tok, Attr *attr);
 Param *parse_params(Token **rest, Token *tok, int *n, bool *variadic);
 bool is_noexcept_spec(Token **rest, Token *tok);
 bool is_plain_auto(Type *ty);
+extern Type *deduced_auto;
+void check_same_auto(Spec *s, Declarator *d, Type **same);
 Type *deduce_auto(Type *ty, Node *e, Token *tok);
 
 // A declaration that is no function definition and no block-scope variable.

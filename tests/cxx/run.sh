@@ -119,7 +119,7 @@ for f in "$DIR"/mangle/*.cpp; do
   # D1) for weak constructors and destructors.
   for c in g a; do
     nm "$tmp/$c.o" | sed 's/^[0-9a-f ]\{17\}//' | awk '/[CD]5E/ { next } $1 == "W" { gsub(/C1E/, "C2E"); gsub(/D1E/, "D2E") } { print ($1 == "U" ? "U" : "D"), $2 }' |
-      grep ' _Z' | grep -v __static_initialization | sort -u > "$tmp/$c.sym"
+      grep ' _Z' | grep -v -e __static_initialization -e _ZSt9terminatev | sort -u > "$tmp/$c.sym"
     readelf -sW "$tmp/$c.o" | awk '/[CD]5E/ { next } $8 ~ /^_Z/ && $6 != "DEFAULT" && $7 != "UND" { gsub(/C1E/, "C2E"); gsub(/D1E/, "D2E"); print $6, $8 }' | sort -u >> "$tmp/$c.sym"
   done
   if cmp -s "$tmp/g.sym" "$tmp/a.sym"; then ok; else

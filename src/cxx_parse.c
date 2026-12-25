@@ -1122,12 +1122,25 @@ static Type *substitute_auto(Type *p, Type *with) {
   return cv_type(t, p->is_const && p->kind != TY_FUNC, p->is_volatile && p->kind != TY_FUNC);
 }
 
+// What the last deduction put in the place of `auto`.
+Type *deduced_auto;
+
+// The variables of one declaration must agree in that.
+void check_same_auto(Spec *s, Declarator *d, Type **same) {
+  if (!s->has_auto || !deduced_auto)
+    return;
+  if (*same && !same_type(*same, deduced_auto))
+    error_tok(d->tok, "'auto' is deduced as '%s' here and as '%s' before", cxx_type_str(deduced_auto), cxx_type_str(*same));
+  *same = deduced_auto;
+}
+
 // The type of a variable declared as ty and initialized with e, which starts at
 // tok.
 Type *deduce_auto(Type *ty, Node *e, Token *tok) {
   Type *root = ty;
   while (root->origin)
     root = root->origin;
+  deduced_auto = NULL;
   if (root == ty_decltype_auto)
     return decltype_of(e, is(tok, T_LPAREN) && (is(skip_balanced(tok), T_SEMI) || is(skip_balanced(tok), T_COMMA)));
   if (e->kind == ND_CXX_LIST)
@@ -1144,8 +1157,10 @@ Type *deduce_auto(Type *ty, Node *e, Token *tok) {
   }
   Type *p = ty;
   if (is_ref(p)) {
-    if (p->ref == 2 && is_plain_auto(p->base) && !p->base->is_const && !p->base->is_volatile)  // forwarding reference
-      return cat_of(e) == CAT_LVALUE ? ref_to(a, 1) : ref_to(a, 2);
+    if (p->ref == 2 && is_plain_auto(p->base) && !p->base->is_const && !p->base->is_volatile) {  // forwarding reference
+      deduced_auto = a;
+      return ref_to(a, cat_of(e) == CAT_LVALUE ? 1 : 2);
+    }
     p = p->base;
     if (is_plain_auto(p) && !p->is_const && !p->is_volatile)
       found = a;
@@ -1160,7 +1175,8 @@ Type *deduce_auto(Type *ty, Node *e, Token *tok) {
     if (!match_auto(p, a, &found))
       error_tok(tok, "cannot deduce '%s' from '%s'", cxx_type_str(ty), cxx_type_str(a));
   }
-  return substitute_auto(ty, found ? found : a);
+  deduced_auto = found ? found : a;
+  return substitute_auto(ty, deduced_auto);
 }
 
 //
@@ -3050,8 +3066,10 @@ static Token *top_declaration(Token *tok) {
     bind_names(names, v);
     return skip_tok(tok, T_SEMI);
   }
+  Type *same = NULL;
   for (bool first = true;; first = false) {
     Declarator d;
+    deduced_auto = NULL;
     cx.delay_access = true;
     parse_declarator(&tok, tok, &d, s.ty, NAMED | MAY_INIT);
     check_delayed_access(d.qual ? d.qual : cx.scope);
@@ -3078,6 +3096,7 @@ static Token *top_declaration(Token *tok) {
       if (only_declares && starts_initializer(tok))
         s.is_extern = false;
       variable(&tok, tok, &s, &d);
+      check_same_auto(&s, &d, &same);
     }
     if (!is(tok, T_COMMA))
       break;

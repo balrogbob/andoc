@@ -110,6 +110,7 @@ char *token_spelling(int id);
 typedef enum { SC_NAMESPACE, SC_CLASS, SC_BLOCK, SC_PARAMS, SC_ENUM } ScopeKind;
 
 struct Scope {
+  bool is_joined;      // names of the scope above cannot be declared again here
   char **abi_tags;     // of an inline namespace, or NULL
   ScopeKind kind;
   Scope *parent;
@@ -406,6 +407,7 @@ struct Cleanup {
   Obj *flag;               // set when the object exists, or NULL
   CleanupKind kind;
   Obj *undone;             // set by a jump that has undone it, if what follows can throw
+  bool end_throws;         // CL_CATCH: the exception object's destructor can throw
   bool may_throw;          // undoing it or something further out can throw
   Node **after;            // where the statements after its initialization go
   bool is_result;          // the variable is the function's result: `return` leaves it alone
@@ -700,7 +702,8 @@ Node *destroy(Node *obj, Type *ty, Token *tok); // NULL if there is nothing to d
 bool needs_destroy(Type *ty);
 void check_dtor(Type *ty, Token *tok);
 bool has_destroyed_temps(void);
-Node *finish_expr(Node *e);                     // destroys the temporaries of a full-expression
+Node *finish_expr(Node *e);                      // destroys the temporaries of a full-expression
+Node *finish_init(Node *e, Node *dst, Type *ty); // the same for the initialization of dst
 Node *full_expr_value(Node *e);
 void extend_temps(bool is_static, Decl *owner, Node **pre);
 Cleanup *push_cleanup(CleanupKind kind, Node *obj, Type *ty, Obj *flag, Token *tok);
@@ -716,7 +719,7 @@ Node *call_runtime(char *name, Type *ret, Node *arg, Token *tok);
 Node *throw_expr(Token **rest, Token *tok);
 bool is_throw(Node *n);
 void close_scope(Cleanup *to);
-typedef enum { FORWARDS, BACKWARDS, CONSTRUCTS } LoopKind;
+typedef enum { FORWARDS, BACKWARDS, CONSTRUCTS, DESTROYS } LoopKind;   // DESTROYS: BACKWARDS, all of them even if one throws
 Node *array_loop(Node *arr, Node *n, Type *elem, LoopKind kind, Node *(*f)(Node *elem, void *arg), void *arg, Token *tok);
 
 Node *new_expr(Token **rest, Token *tok, bool global);

@@ -180,10 +180,37 @@ static void need_flag(Temp *t) {
   *t->mark = *flag_value(t->flag, 1, t->mark->tok);
 }
 
+// Destroys the temporaries t and older ones, however many of the destructors
+// throw. What e has initialized, if `made` is given, is destroyed then too.
+static Node *destroy_temps(Temp *t, Node *made, Type *made_ty) {
+  Node *all = NULL;
+  for (; t; t = t->up) {
+    if (!needs_destroy(t->ty))
+      continue;
+    Token *tok = t->var->tok;
+    Node *d = undo_object(var_node(t->var, tok), t->ty, t->flag, tok);
+    if (unwinding() && may_throw(d)) {
+      Node *rest = made ? destroy(copy_glvalue(made), made_ty, tok) : NULL;
+      for (Temp *u = t->up; u; u = u->up)
+        if (needs_destroy(u->ty))
+          rest = comma(rest, undo_object(var_node(u->var, tok), u->ty, u->flag, tok));
+      if (rest)
+        d = try_expr(d, rest, tok);
+    }
+    all = comma(all, d);
+  }
+  return all;
+}
+
 // The end of a full-expression, whose value is not wanted: destroys its
 // temporaries.
 Node *finish_expr(Node *e) {
-  Node *undo = NULL, *flags = NULL;
+  return finish_init(e, NULL, NULL);
+}
+
+// The same for the initialization of the object dst.
+Node *finish_init(Node *e, Node *dst, Type *ty) {
+  Node *flags = NULL;
   if (has_destroyed_temps() && unwinding() && may_throw(e)) {
     Node *unwind = NULL;
     for (Temp *t = cx.temps; t; t = t->up)
@@ -193,13 +220,10 @@ Node *finish_expr(Node *e) {
       }
     e = try_expr(e, unwind, e->tok);
   }
-  for (Temp *t = cx.temps; t; t = t->up) {
-    if (!needs_destroy(t->ty))
-      continue;
-    if (t->flag)
+  for (Temp *t = cx.temps; t; t = t->up)
+    if (needs_destroy(t->ty) && t->flag)
       flags = comma(flags, flag_value(t->flag, 0, t->var->tok));
-    undo = comma(undo, undo_object(var_node(t->var, t->var->tok), t->ty, t->flag, t->var->tok));
-  }
+  Node *undo = destroy_temps(cx.temps, dst && needs_destroy(ty) ? dst : NULL, ty);
   cx.temps = NULL;
   return comma(flags, comma(e, undo));
 }
@@ -310,7 +334,7 @@ Node *destroy(Node *obj, Type *ty, Token *tok) {
   if (!needs_destroy(ty))
     return NULL;
   if (ty->kind == TY_ARRAY)
-    return array_loop(obj, num((int64_t)ty->size / elem_type(ty)->size, ty_intptr, tok), elem_type(ty), BACKWARDS,
+    return array_loop(obj, num((int64_t)ty->size / elem_type(ty)->size, ty_intptr, tok), elem_type(ty), DESTROYS,
                       destroy_element, tok, tok);
   CxxFunc *d = find_dtor(ty->cls);
   use_function(d);
@@ -327,12 +351,16 @@ Cleanup *push_cleanup(CleanupKind kind, Node *obj, Type *ty, Obj *flag, Token *t
   c->up = cx.cleanups;
   c->kind = kind;
   c->obj = obj;
-  c->ty = ty && needs_destroy(ty) ? ty : NULL;
+  c->ty = ty && kind != CL_CATCH && needs_destroy(ty) ? ty : NULL;
+  if (kind == CL_CATCH) {              // destroys the exception object, of any type for `...`
+    ty = ty ? nonref(ty) : NULL;
+    c->end_throws = !ty || (needs_destroy(ty) && !find_dtor(elem_type(ty)->cls)->ty->is_noexcept);
+  }
   c->flag = flag;
   c->tok = tok;
   if (c->ty)
     check_dtor(ty, tok);
-  c->may_throw = (c->up && c->up->may_throw) || (c->ty && !find_dtor(elem_type(ty)->cls)->ty->is_noexcept);
+  c->may_throw = c->end_throws || (c->up && c->up->may_throw) || (c->ty && !find_dtor(elem_type(ty)->cls)->ty->is_noexcept);
   if (c->may_throw && is_active(c) && unwinding()) {
     c->undone = plain_temp(ty_char, tok);
     push(expr_stmt(flag_value(c->undone, 0, tok), tok));
@@ -348,9 +376,12 @@ bool is_active(Cleanup *c) {
 }
 
 static Node *undo_cleanup(Cleanup *c) {
-  Node *n = c->kind == CL_CATCH ? call_runtime("__cxa_end_catch", ty_void, NULL, c->tok)
-            : c->kind == CL_BASE ? destroy_base(copy_glvalue(c->obj), c->ty->cls, c->tok)
-                                 : undo_object(copy_glvalue(c->obj), c->ty, c->flag, c->tok);
+  Node *n = c->kind == CL_CATCH ? call_runtime("__cxa_end_catch", ty_void, NULL, c->tok) : NULL;
+  if (n)
+    n->nothrow = !c->end_throws;
+  else
+    n = c->kind == CL_BASE ? destroy_base(copy_glvalue(c->obj), c->ty->cls, c->tok)
+                           : undo_object(copy_glvalue(c->obj), c->ty, c->flag, c->tok);
   return expr_stmt(n, c->tok);
 }
 
@@ -405,7 +436,7 @@ void close_scope(Cleanup *to) {
 // Runs f on each of the n elements (of type elem) of the object arr. If f
 // constructs them, an exception destroys those that exist.
 Node *array_loop(Node *arr, Node *n, Type *elem, LoopKind kind, Node *(*f)(Node *elem, void *arg), void *arg, Token *tok) {
-  bool backwards = kind == BACKWARDS;
+  bool backwards = kind == BACKWARDS || kind == DESTROYS;
   Type *pt = pointer_to(elem);
   Obj *p = plain_temp(pt, tok), *end = plain_temp(pt, tok);
   Node *base = retype(addr_of(arr), pt);
@@ -441,6 +472,11 @@ Node *array_loop(Node *arr, Node *n, Type *elem, LoopKind kind, Node *(*f)(Node 
     end_of = &(*end_of)->next;
     Node *done = arith(T_MINUS, set_cat(var_node(p, tok), CAT_PRVALUE), set_cat(var_node(first, tok), CAT_PRVALUE), tok);
     Node *undo = array_loop(deref(set_cat(var_node(first, tok), CAT_PRVALUE), tok), done, elem, BACKWARDS, destroy_element, tok, tok);
+    loop = cleanup_try(new_block(loop, tok), expr_stmt(undo, tok), tok);
+  }
+  if (kind == DESTROYS && unwinding() && may_throw(body)) {
+    Node *left = arith(T_MINUS, set_cat(var_node(p, tok), CAT_PRVALUE), set_cat(var_node(end, tok), CAT_PRVALUE), tok);
+    Node *undo = array_loop(deref(set_cat(var_node(end, tok), CAT_PRVALUE), tok), left, elem, BACKWARDS, f, arg, tok);
     loop = cleanup_try(new_block(loop, tok), expr_stmt(undo, tok), tok);
   }
   *end_of = loop;
@@ -1375,6 +1411,11 @@ Node *new_expr(Token **rest, Token *tok, bool global) {
   if (is_class(elem) && elem->cls->is_abstract)
     error_tok(start, "an object of the abstract type '%s'", cxx_type_str(elem));
 
+  // The number of elements that have initializers.
+  int64_t listed = list ? list->cxx->n : 0;
+  if (listed == 1 && array && string_fits(ty, list->cxx->elems[0]))
+    listed = list->cxx->elems[0]->ty->array_len;
+
   // The number of elements, of all dimensions.
   Node *pre = NULL, *total = NULL;
   int64_t inner = 1, known = -1;
@@ -1386,15 +1427,20 @@ Node *new_expr(Token **rest, Token *tok, bool global) {
       Node *v;
       if (const_value(count, &v))
         known = v->val;
-      total = known >= 0 ? num(known * inner, ty_uintptr, start)
-                         : save_value(arith(T_STAR, count, num(inner, ty_uintptr, start), start), &pre);
-      if (known >= 0)
+      if (const_value(count, &v) && (v->val < 0 || v->val > INT64_MAX / MAX(elem->size, 1) / MAX(inner, 1)))
+        error_tok(start, "the size of an array is negative or too large");
+      if (known >= 0) {
         known *= inner;
+        total = num(known, ty_uintptr, start);
+      } else {
+        count = save_value(count, &pre);
+        total = inner == 1 ? count : save_value(arith(T_STAR, copy_glvalue(count), num(inner, ty_uintptr, start), start), &pre);
+      }
     } else {
       if (ty->array_len < 0) {
         if (!list && !(n > 0 && opt_cxx_version >= 202002))
           error_tok(start, "new of an array of unknown size");
-        ty = array_of(first, list ? list->cxx->n : n);
+        ty = array_of(first, list ? listed : n);
       }
       known = element_count(ty);
       total = num(known, ty_uintptr, start);
@@ -1443,10 +1489,12 @@ Node *new_expr(Token **rest, Token *tok, bool global) {
   for (int i = 0; i < k && nplace && unwinding(); i++)
     again[i] = copy_glvalue(all[i]);
   if (array && known < 0) {
-    // The size of the array has to fit.
+    // The size of the array has to fit, and the initializers in the array.
     int64_t most = (INT64_MAX - cookie) / MAX(elem->size * inner, 1);
     Node *bad = new_node(ND_COND, start);
-    bad->cond = arith(T_GT, copy_glvalue(total), num(most * inner, ty_uintptr, start), start);
+    bad->cond = arith(T_GT, copy_glvalue(count), num(most, ty_uintptr, start), start);
+    if (list && listed > 0)
+      bad->cond = arith(T_OROR, bad->cond, arith(T_LT, copy_glvalue(count), num(listed, ty_uintptr, start), start), start);
     bad->then = raw_call(fn_ref(runtime_fn("__cxa_throw_bad_array_new_length", ty_void, 0), start), ty_void, NULL, 0, start);
     bad->els = num_void(start);
     bad->ty = ty_void;
@@ -1482,10 +1530,10 @@ Node *new_expr(Token **rest, Token *tok, bool global) {
     else
       init = init_default(obj, uncv(ty), start);
   } else if (list && list->cxx->n) {
-    Type *t = !count ? ty : array_of(ty->base, known < 0 ? list->cxx->n : known / inner);
+    Type *t = !count ? ty : array_of(ty->base, known < 0 ? listed : known / inner);
     init = init_array_list(deref(retype(addr_of(obj), pointer_to(t)), start), &t, list, start);
     if (known < 0) {                    // the others, whose number is not known
-      int64_t done = list->cxx->n * inner;
+      int64_t done = listed * inner;
       Node *rest = deref(arith(T_PLUS, addr_of(copy_glvalue(obj)), num(done, ty_intptr, start), start), start);
       NewInit a = {start, uncv(elem)};
       Node *more = array_loop(rest, arith(T_MINUS, copy_glvalue(total), num(done, ty_uintptr, start), start), a.ty,
@@ -1602,7 +1650,7 @@ Node *delete_expr(Token **rest, Token *tok, bool global) {
         Node *slot = arith(T_MINUS, cast(PTR(), pointer_to(ty_uintptr)), num(1, ty_intptr, start), start);
         act = assign_node(var_node(n, start), load(deref(slot, start)));
         if (needs_destroy(elem))
-          act = comma(act, array_loop(deref(PTR(), start), set_cat(var_node(n, start), CAT_PRVALUE), elem, BACKWARDS, destroy_element, start, start));
+          act = comma(act, array_loop(deref(PTR(), start), set_cat(var_node(n, start), CAT_PRVALUE), elem, DESTROYS, destroy_element, start, start));
         mem = arith(T_MINUS, cast(PTR(), pointer_to(ty_char)), num(cookie, ty_intptr, start), start);
         size = arith(T_PLUS, arith(T_STAR, set_cat(var_node(n, start), CAT_PRVALUE), size, start), num(cookie, ty_uintptr, start), start);
       } else if (sized && !f->cls) {
