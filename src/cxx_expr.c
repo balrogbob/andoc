@@ -2389,8 +2389,10 @@ builtin:
 
 // An expression whose value is not used.
 Node *discard(Node *e) {
-  if (e->kind == ND_CXX_SET)
-    load(e);
+  if (e->kind == ND_CXX_SET) {
+    Node *f = load(e);
+    return e->cxx->object ? f : num(0, ty_int, e->tok);  // a function's name does nothing
+  }
   if (e->kind == ND_CXX_LIST)
     error_tok(e->tok, "a braced list is not allowed here");
   if (e->kind == ND_CXX_PRV)

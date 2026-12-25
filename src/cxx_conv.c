@@ -1333,7 +1333,10 @@ Node *std_convert(Node *e, Type *ty, Token *tok) {
     check_access(fn->decl, e->cxx->naming && e->cxx->naming->kind == SC_CLASS ? e->cxx->naming->cls : NULL, e->tok);
     if (ty->mclass)
       return member_function_ptr(fn, ty, tok);
+    Node *object = e->cxx->object;
     e = fn_expr(fn, e->tok);
+    if (object && has_effects(object))
+      e = comma(object, std_convert(e, ty, tok));
   }
   if (ty->mclass && (is_null_constant(e) || e->ty->mclass))
     return member_ptr_convert(e, ty, tok);

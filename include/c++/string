@@ -2,6 +2,7 @@
 #ifndef _AC_STRING
 #define _AC_STRING
 
+#include <locale.h>  // programs rely on it, as with libstdc++
 #include <__ac/alloc.h>
 #include <__ac/ebo.h>
 #include <initializer_list>
