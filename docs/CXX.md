@@ -36,7 +36,9 @@ templates; few need concepts, and coroutines are rare. The common headers are
 | `src/cxx_tls.c` | `thread_local` variables that need code: `_ZTW` and `_ZTH` functions |
 | `src/cxx_const.c` | constant evaluation, on the lowered tree |
 | `src/cxx_mangle.c` | Itanium C++ ABI names |
-| `src/cxx_template.c` | templates: deduction, specialization, instantiation (milestone 3) |
+| `src/cxx_template.c` | templates: parameters, arguments, specialization, instantiation, class template argument deduction |
+| `src/cxx_deduce.c` | function templates: patterns, deduction, partial ordering |
+| `src/cxx_concept.c` | concepts, requires-clauses and -expressions, functions with `auto` parameters |
 | `include/c++/` | the standard library's headers |
 | `runtime/cxx/` | `libandocxx.a`: the library's compiled part, the C++ ABI functions, the unwinder |
 
@@ -116,7 +118,22 @@ dependent code.
 - Names that depend on no parameter are looked up at instantiation too. Code
   that relies on the first of the two lookups is rare.
 
-Instantiations are found by their mangled name in a hash table.
+- **Constraints** are formulas of `&&` and `||` over atoms; an atom is replayed
+  under `cxx_try`. Which of two candidates is more constrained is decided on
+  their normal forms, whose atoms are compared by token and arguments. A
+  function with `auto` parameters is rewritten to a template at token level.
+- **Aliases** stay visible in patterns, with what they stand for beside them:
+  deduction and mangled names use the latter.
+
+Specializations, builtin traits' operands and concepts are found by a hash of
+their arguments. Nesting is limited to 1024 levels, and errors are followed by
+an "in instantiation of" trace.
+
+Gaps: template parameters of class type, aggregates in class template argument
+deduction and packs of captures with initializers (all C++20), constraints on
+the `auto` of a variable or return type (accepted, not checked), and coroutines.
+An error in a template that is never instantiated is found only if it stops the
+parser from finding the template's end.
 
 ## Exceptions
 
@@ -187,7 +204,9 @@ What the front end must see to:
 
 ### The runtime
 
-`runtime/cxx/` is written in C and becomes `lib/<arch>/libandocxx.a` (`make rt`).
+The C files of `runtime/cxx/` hold the ABI, its C++ files the library's compiled
+part; `make rt` builds both into `lib/<arch>/libandocxx.a`, the latter with andoc++
+(`runtime/cxx/build_lib.sh`). `__GNUC__` is 11 in C++, as headers of packages expect.
 The driver links it after the user's files and before `libandoc_rt.a`, which it
 needs for thread-local variables; a program that uses nothing of it gets nothing.
 
@@ -261,14 +280,14 @@ Each header can be tested without andoc++, with
    and delete, `auto`, `if constexpr`, constexpr functions.
 2. **Exceptions** (done): tables, unwinder, ABI runtime, both back ends, both
    linkers, and `throw`, `try`, `noexcept` and destructors in the front end.
-3. **Templates:** functions, classes, specializations, variadics, SFINAE.
+3. **Templates** (done): functions, classes, variables, aliases, specializations,
+   variadics, SFINAE, deduction guides, and C++20's concepts.
 4. **C++11 to 17:** done are lambdas, structured bindings, constant evaluation,
-   `thread_local`, attributes, inline assembly. With templates come generic
-   lambdas, captured packs, bindings of tuple-like classes and class template
-   argument deduction.
-5. **Library:** the headers above, compiled by andoc++.
+   `thread_local`, attributes, inline assembly, generic lambdas, captured packs,
+   bindings of tuple-like classes and class template argument deduction.
+5. **Library** (done): the headers above, compiled by andoc++.
 6. **Packages:** Cython's C++ mode, then plain extensions (kiwisolver, greenlet,
    ujson), then pybind11 and the packages built on it. Then Andopy's `CXX`.
 7. **C++20:** done are `<=>`, designated initializers, `consteval`, `constinit`,
-   `using enum`, `char8_t`; then concepts, coroutines last.
+   `using enum`, `char8_t`, concepts; coroutines last.
 8. **Windows:** exceptions through SEH tables, both Windows targets.
