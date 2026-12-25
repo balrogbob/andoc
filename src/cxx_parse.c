@@ -1518,6 +1518,7 @@ void symbol_attributes(Obj *o, Attr *a) {
     o->is_dllexport = true;
   if (a->alias) {
     o->alias_target = a->alias;
+    o->is_ifunc = a->is_ifunc;
     o->is_definition = true;
   }
 }
@@ -2087,6 +2088,7 @@ void merge_attributes(Attr *to, Attr *a) {
   to->dtor_prio = MAX(to->dtor_prio, a->dtor_prio);
   to->section = a->section ? a->section : to->section;
   to->alias = a->alias ? a->alias : to->alias;
+  to->is_ifunc |= a->is_ifunc;
   to->asm_name = a->asm_name ? a->asm_name : to->asm_name;
   to->nodiscard = a->nodiscard ? a->nodiscard : to->nodiscard;
   to->align = MAX(to->align, a->align);

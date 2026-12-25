@@ -465,6 +465,15 @@ static Node *size_expr_of(Type *ty, Token *tok) {
   return new_ulong_node(ty->size, tok);
 }
 
+// The storage of an ND_ALLOCA, which has an alignment of 16, for a greater one.
+static Node *align_storage(Node *al, int64_t align, Token *tok) {
+  if (align <= 16)
+    return al;
+  al->lhs = new_binary(ND_ADD, al->lhs, new_ulong_node(align - 16, tok), tok);
+  Node *up = new_binary(ND_ADD, new_cast(al, ty_uintptr), new_ulong_node(align - 1, tok), tok);
+  return new_cast(new_binary(ND_BITAND, up, new_ulong_node(-align, tok), tok), al->ty);
+}
+
 // Make a note that a function uses alloca-like storage.
 static void need_alloca_bottom(Token *tok) {
   if (!cur_fn)
@@ -690,6 +699,11 @@ static void apply_attr(Attr *attr, Token *name, Token *open) {
       attr->enable_if_fails = true;
   } else if (attr_is(name, "alias") && arg) {
     attr->alias = string_value(arg);
+  } else if (attr_is(name, "ifunc") && arg) {
+    if (target.ms_abi)
+      error_tok(name, "ifunc is not supported on this target");
+    attr->alias = string_value(arg);
+    attr->is_ifunc = true;
   } else if (attr_is(name, "section") && arg) {
     attr->section = string_value(arg);
   } else if (attr_is(name, "visibility") && arg) {
@@ -4825,8 +4839,10 @@ static Obj *declare_global(Token *name_tok, Type *ty, Attr *attr, bool is_def) {
       o->section = attr->section;
     if (attr->asm_name)
       o->asm_name = attr->asm_name;
-    if (attr->alias)
+    if (attr->alias) {
       o->alias_target = attr->alias;
+      o->is_ifunc = attr->is_ifunc;
+    }
     if (attr->ctor_prio)
       o->constructor_prio = attr->ctor_prio;
     if (attr->dtor_prio)
@@ -6749,13 +6765,19 @@ Node *builtin_expr(Token **rest, Token *tok) {
     c->ty = ty_void;
     return c;
   }
-  if (!strcmp(nm, "__builtin_alloca")) {
+  if (!strcmp(nm, "__builtin_alloca") || !strcmp(nm, "__builtin_alloca_with_align")) {
     Node *al = new_node(ND_ALLOCA, tok);
     al->lhs = new_cast(a[0], ty_uintptr);
     al->ty = pointer_to(ty_void);
     need_alloca_bottom(tok);
     cur_fn->calls_alloca = true;
-    return al;
+    int64_t align = target.arch == ARCH_X86_64 && (cur_fn->isa & ISA_AVX) ? 32 : 16;    // __BIGGEST_ALIGNMENT__
+    if (nm[16]) {
+      align = eval(a[1]) / 8;
+      if (align < 1 || align > 1 << 24 || (align & (align - 1)))
+        error_tok(tok, "the alignment must be a power of 2, in bits");
+    }
+    return align_storage(al, align, tok);
   }
   if (!strcmp(nm, "__builtin_frame_address") || !strcmp(nm, "__builtin_return_address")) {
     if (n != 1 || eval(a[0]) != 0)
@@ -7257,7 +7279,7 @@ static Node *declaration(Token **rest, Token *tok) {
         al->vla_storage = true;
         al->lhs = new_cast(new_var_node(ty->vla_size, name), ty_uintptr);
         al->ty = pointer_to(ty_void);
-        Node *asg = assign_to(var_ref(o, name), al, name);
+        Node *asg = assign_to(var_ref(o, name), align_storage(al, MAX(ty->align, o->align), name), name);
         cur = cur->next = expr_stmt(asg, name);
         if (equal(tok, "="))
           cur = cur->next = expr_stmt(vla_zero_init(&tok, tok->next, o), name);

@@ -397,6 +397,7 @@ struct Obj {
   bool is_protected;   // visibility("protected")
   char *section;       // __attribute__((section("name"))), or NULL
   char *alias_target;  // __attribute__((alias("sym"))), or NULL
+  bool is_ifunc;       // __attribute__((ifunc("sym"))): alias_target chooses the address at load time
   bool is_used_attr;   // __attribute__((used)): always emit
   bool addr_taken;     // locals of _BitInt type, set by bitint.c: its address is used
   bool is_noinline;    // __attribute__((noinline)) / noipa: never inlined

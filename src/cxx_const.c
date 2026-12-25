@@ -1069,7 +1069,7 @@ static __attribute__((noinline)) Value call(Node *n) {
   }
   if (run->calls >= MAX_CALLS)
     fail(n->tok, "the calls are nested too deeply");
-  if (o->alias_target)
+  if (o->alias_target && !o->is_ifunc)
     o = find_global_obj(o->alias_target);
   if (!o || !o->body)
     fail_with(n->tok, "it calls '%s' before the end of its definition", fn ? func_str(fn) : "a function");

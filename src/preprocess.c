@@ -41,7 +41,7 @@ const char *andoc_builtin_names[] = {
   "__builtin_trap", "__builtin_constant_p", "__builtin_offsetof",
   "__builtin_types_compatible_p", "__builtin_choose_expr", "__builtin_va_start",
   "__builtin_va_end", "__builtin_va_arg", "__builtin_va_copy", "__builtin_va_list",
-  "__builtin_alloca", "__builtin_assume_aligned", "__builtin_clz", "__builtin_clzl",
+  "__builtin_alloca", "__builtin_alloca_with_align", "__builtin_assume_aligned", "__builtin_clz", "__builtin_clzl",
   "__builtin_clzll", "__builtin_clzg", "__builtin_ctzg", "__builtin_popcountg", "__builtin_ctz", "__builtin_ctzl", "__builtin_ctzll",
   "__builtin_popcount", "__builtin_popcountl", "__builtin_popcountll", "__builtin_ffs",
   "__builtin_ffsl", "__builtin_ffsll", "__builtin_parity", "__builtin_parityl",
@@ -3124,7 +3124,7 @@ void init_macros(void) {
   define_macro("__LDBL_HAS_QUIET_NAN__", "1");
   define_macro("__LDBL_HAS_DENORM__", "1");
   define_macro("__DECIMAL_DIG__", target.long_double_is_quad ? "36" : "21");
-  define_macro("__BIGGEST_ALIGNMENT__", "16");
+  define_macro("__BIGGEST_ALIGNMENT__", target.arch == ARCH_X86_64 && (opt_isa & ISA_AVX) ? "32" : "16");
   define_macro("__USER_LABEL_PREFIX__", "");
   define_macro("__REGISTER_PREFIX__", "");
   if (target.pic) {

@@ -65,6 +65,7 @@ typedef struct {
   bool may_alias;
   char *section;
   char *alias;
+  bool is_ifunc;     // alias is the function that chooses the address
   char *asm_name;
 } Attr;
 

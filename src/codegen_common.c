@@ -165,7 +165,7 @@ void emit_global_data(Obj *prog, ObjFile *out) {
     ObjSymbol *sym = obj_symbol(out, obj_symbol_name(var));
     if (!ts->sec)
       error("alias '%s' refers to undefined symbol '%s'", var->name, var->alias_target);
-    obj_define(sym, ts->sec, ts->value, ts->size, ts->type);
+    obj_define(sym, ts->sec, ts->value, ts->size, var->is_ifunc ? ST_GNU_IFUNC : ts->type);
     set_binding(sym, var);
   }
 }

@@ -54,6 +54,7 @@ backends are in `src/andoc.h`. The optimizing backend has its own interface in
 | `parse.c` | recursive-descent parser, constant folding, initializers, builtins |
 | `bitint.c`, `complex.c`, `half.c` | rewrite `_BitInt`, complex and 2-byte floating arithmetic into what the backends know |
 | `vector.c` | vector types: operators, builtins, constants; rewrites them into instructions, see `docs/SIMD.md` |
+| `vex.c` | VEX encodings of vector and floating-point instructions, for functions with AVX |
 | `insn.c` | `__builtin_andoc_insn`: texts of instructions, assembled once for each choice of registers |
 | `cpu_builtin.c`, `isa.c` | builtins about the processor; `-march`, `-m...` and their macros |
 | `codegen_common.c` | backend dispatch (`ANDOC_OPT_LEVEL`), global data emission |

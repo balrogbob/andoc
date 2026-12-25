@@ -7,8 +7,7 @@ What `<emmintrin.h>`, `<arm_neon.h>` and programs with
 
 * The intrinsics of SSE to SSE4.2, AES, PCLMUL, SHA and CRC32 on x86_64, and
   of Advanced SIMD (with the crypto, CRC, dot product, FP16 conversion
-  extensions) on arm64. AVX, AVX2, FMA and F16C come after them: nothing here
-  may stand in their way (`IRT_V256`, 32-byte alignment, `vzeroupper`).
+  extensions) on arm64, and AVX, AVX2, FMA and F16C for the functions that ask for them.
 * One mechanism for all of them, not a builtin for each.
 * Including a header costs little: under 5 ms for `<emmintrin.h>`, under 15 ms
   for `<arm_neon.h>` when nothing of them is used.
@@ -17,8 +16,8 @@ What `<emmintrin.h>`, `<arm_neon.h>` and programs with
 
 ## The type
 
-`TY_VECTOR`: `base` is the type of an element, `size` is 8 or 16 (later 32 and
-64), `align` is the size unless a typedef says less (`__m128i_u`) and
+`TY_VECTOR`: `base` is the type of an element, `size` is 8, 16 or 32
+(x86_64 with AVX), `align` is the size unless a typedef says less (`__m128i_u`) and
 `array_len` is the number of elements. Made by `vector_size(n)`,
 `neon_vector_type(n)` and `ext_vector_type(n)`. Types with the same base and
 length are the same type, except those with a name of their own in the ABI (NEON:
@@ -129,8 +128,44 @@ and on arm64 structures of two to four vectors, named `%S0` to `%V0`.
 
 * gcc contracts `a * b + c` to a fused multiply-add on arm64 (`-ffp-contract=fast`); andoc
   does not. `vfmaq_f32` and the like are there.
-* There are no vectors of 32 bytes yet: such a type can be declared, but using a value of
-  it is an error.
+* Without AVX a type of 32 bytes can be declared, but using a value of it is an error. gcc
+  makes two halves of it.
+
+## AVX
+
+The processor's features belong to the function (`Obj.isa`): those of the command line, with what
+`#pragma GCC target`, `push_options`, `pop_options` and `__attribute__((target("avx2,fma")))` change.
+`src/isa.c` knows the names and the macros; the pragma changes the macros too. `opt_isa` is
+the set of the function in work, in every pass that looks at it.
+
+* The functions of `<immintrin.h>` are always declared, each with the attribute for what it needs.
+  Using one in a function without the feature is an error, as in gcc, since it could not be inlined
+  (`check_isa` in parse.c). The inliner takes a callee only if its features are a subset of
+  the caller's. The error is given for functions that are emitted, not for unused ones.
+* `IRT_V256` is a value of 32 bytes in a ymm register. Vectors of integers that
+  AVX without AVX2 has no instructions for are computed in halves (`by_halves` in vector.c).
+* In a function with AVX every vector and floating-point instruction has the VEX
+  encoding: mixing the two kinds costs time if the upper halves are not zero.
+  `src/vex.c` has the encoder, and `insn_vex` makes the text with three operands from
+  the SSE text, so vector.c and the headers write most instructions once.
+* `vzeroupper` stands before a call without ymm arguments and before a return without a
+  ymm result, if a ymm register may have been written since the last one. The IR
+  emitter finds that by data flow (`find_upper`), the direct back end asks only
+  whether the function has such values at all. No ymm register keeps its value over a call.
+* Frames: the ABI aligns the stack to 16 bytes. A function that has variables of 32 bytes in
+  memory aligns `rsp` itself and keeps the old one in the frame, which the unwind table describes with
+  a `DW_CFA_def_cfa_expression`. Spill slots are not aligned; `vmovups` costs the same
+  unless it crosses a cache line. `alloca` gives 32 bytes in such functions, as in gcc.
+* ABI: `__m256`, and a structure or union that is one, is passed in ymm0 to ymm7 and returned in ymm0
+  (class SSE, 3 x SSEUP); variable arguments go on the stack. Windows: by reference, and the
+  result in ymm0 as with Clang and MSVC (gcc for mingw returns it in memory).
+* `_mm_cmp_ps` and its kin are SSE instructions for the predicates 0 to 7, as in gcc 14.
+
+Not there: AVX-512 (its types and functions are not declared, `__AVX512F__` is never defined,
+`-march=x86-64-v4` counts as v3, and a function with `target("avx512f")` is an error if
+it is used), `target_clones` (ignored: there is one version, for the features of the file),
+C++ functions that differ only in their target, loop vectorization with 32 bytes.
+`__attribute__((ifunc))` works in objects, but andoc's own linker does not link them.
 
 ## Half precision
 
@@ -176,12 +211,9 @@ skipped like any others.
 Predefined macros say what may be used without asking: `__SSE__`, `__SSE2__`,
 `__SSE2_MATH__`, `__MMX__` on x86_64, and what Android's ABI promises (SSE3, SSSE3, SSE4.1,
 SSE4.2, POPCNT) for that target; `__ARM_NEON`, `__ARM_FP`, `__ARM_FEATURE_*` on arm64.
-`-msse4.2`, `-march=...`, `-mcpu=...` define more (`src/isa.c`), the same as with gcc, except that
-`__AVX__` and the macros of what needs it are never defined: a program that sees
-them would use `__m256i`. `-mavx2` therefore gives what AVX2 implies, up to SSE4.2.
-The options also let the operators use newer instructions (`pmulld`). Every function of a header
-is there without them, as in Clang: `__attribute__((target("...")))` is accepted and
-never stops inlining.
+`-msse4.2`, `-march=...`, `-mcpu=...` define more (`src/isa.c`), the same as with gcc.
+The options also let the operators use newer instructions (`pmulld`). The functions up to SSE4.2, AES,
+PCLMUL and SHA can be used without them, which gcc does not allow; those of AVX and later cannot.
 
 `__builtin_cpu_supports`, `__builtin_cpu_is` and `__builtin_cpu_init` ask the processor
 (`src/cpu_builtin.c`, `runtime/cpu.c`).
@@ -193,6 +225,7 @@ never stops inlining.
 * `tests/simd/run.sh`: every intrinsic with random and special operands,
   compared with gcc's (and Clang's) result, at -O0 and -O2; arm64 under qemu.
   It is made by a script from the headers, so that no function is forgotten.
+  `--avx` tests AVX, AVX2, FMA and F16C, if the processor has them.
 * `tests/fuzz/vec.sh COUNT SEED`: random functions with many live vectors, calls between
   them, loops, `asm` and instructions, compared with gcc on both machines at -O0 and
   -O2. `tests/simd` calls one function at a time and so does not test the registers.
