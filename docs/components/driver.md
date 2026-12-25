@@ -144,6 +144,10 @@ else `/usr/include/aarch64-linux-gnu`. Android on a device: sysroot =
 `<resource>/sysroot/<triple>` (Bionic headers and stub libraries copied from
 the NDK at app build time), libraries `/system/lib64` as a fallback.
 
+On Linux the directory of the newest installed gcc (`usr/lib/gcc/<triple>/N`,
+or `gcc-cross`) is searched last for `-l`: `libgomp.so` and `libquadmath.so`
+are only there. Long linker options may have one dash (`-Wl,-strip-all`).
+
 ### Link defaults
 
 * `-shared`: inputs + `-L` paths + default lib dirs + `-lc` (Android: also
