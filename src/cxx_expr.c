@@ -680,7 +680,7 @@ static Node *named(Decl *d, Scope *naming, bool qualified, Token *tok) {
         obj = d->next ? unknown_this(tok) : deref(this_expr(tok), tok);
     }
     Node *n = function_set(d, obj, naming, qualified, tok);
-    n->cxx->adl = !qualified && !c && d->scope->kind != SC_BLOCK;
+    n->cxx->adl = !qualified && !c && d->scope->kind != SC_BLOCK && !d->in_block;
     return n;
   }
   if (d->kind == D_TYPE || d->kind == D_NAMESPACE || d->kind == D_TEMPLATE)

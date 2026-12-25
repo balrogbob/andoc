@@ -760,7 +760,8 @@ static bool is_given_dep(Deduction *d, Dep *p) {
     return !p->base || is_given_type(d, p->base);
   if (p->kind == DEP_EXPANSION)
     return is_given_type(d, p->base);
-  if (p->kind != DEP_ID || p->tmpl->kind == TM_PARAM)
+  if (p->kind != DEP_ID ||
+      (p->tmpl->kind == TM_PARAM && !(p->tmpl->index < d->args->n && d->fixed[p->tmpl->index])))
     return false;
   return are_given(d, p->args);
 }

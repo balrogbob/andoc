@@ -161,6 +161,7 @@ struct Decl {
   bool is_param;
   bool is_hidden;      // declared only by a friend declaration: found through arguments only
   bool is_static_member;
+  bool in_block;           // a function that is declared in a block
   bool is_extern_c;
   bool is_inline;
   bool is_constexpr;

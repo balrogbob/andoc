@@ -757,7 +757,9 @@ static void try_params(void *arg) {
   Token *t;
   Scope *saved = cx.scope;
   cx.scope = new_scope(SC_PARAMS, cx.scope, NULL);
+  AccessDelay delay = delay_access();          // checked when they are parsed again
   parse_params(&t, p->tok, &n, &variadic, &packs);
+  check_delayed_access(delay, NULL);
   cx.scope = saved;
   p->end = t;
   if (is(t, T_LPAREN) || (t->kind != TK_PUNCT && t->kind != TK_KEYWORD) || is(t, T_DOT) || is(t, T_INC))
@@ -1844,12 +1846,15 @@ CxxFunc *declare_function(Spec *s, Declarator *d) {
       dl->is_hidden = true;
     if (cx.scope->kind == SC_CLASS && !s->is_friend)
       dl->access = cx.access;
-    if (!c && bind->kind != sc->kind)
+    if (!c && bind->kind != sc->kind) {
       dl->scope = sc;
+      dl->in_block = true;
+    }
   }
   if (cx.scope->kind == SC_BLOCK && !c && !s->is_friend && !lookup_here(cx.scope, d->name, LK_ALL)) {
     Decl *dl = add_function(cx.scope, fn);   // the namespace's may come after the place looked from
     dl->scope = sc;
+    dl->in_block = true;
   }
   if (!s->is_friend && !d->is_ctor && !d->is_dtor)
     for (Decl *e = d->is_ctor || d->is_dtor ? NULL : declared_here(sc, d->name); e; e = e->next)
@@ -3680,7 +3685,9 @@ static Token *top_declaration(Token *tok) {
     if (!first)
       delay = delay_access();
     parse_declarator(&tok, tok, &d, s.ty, NAMED | MAY_INIT);
-    check_delayed_access(delay, cx.explicit_spec || cx.inst ? NULL : d.scope);
+    Scope *from = cx.explicit_spec || cx.inst ? NULL : d.scope;
+    if (d.ty->kind != TY_FUNC || s.is_typedef)
+      check_delayed_access(delay, from);
     if (cx.explicit_spec && d.qual && d.qual->kind == SC_CLASS)
       complete_class(d.qual->cls, d.tok);
     tok = declarator_end(tok, &d);
@@ -3692,6 +3699,11 @@ static Token *top_declaration(Token *tok) {
       declare_typedef(&s, &d, tok);
     } else if (d.ty->kind == TY_FUNC) {
       CxxFunc *fn = declare_function(&s, &d);
+      if (from) {
+        from = new_scope(SC_PARAMS, from, NULL);
+        from->fn = fn;                 // it may be a friend
+      }
+      check_delayed_access(delay, from);
       if (is(tok, T_LBRACE) || is(tok, T_COLON) || is(tok, T_TRY) || is(tok, T_ASSIGN)) {
         if (!first)
           error_tok(tok, "expected ';'");
