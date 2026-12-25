@@ -306,6 +306,21 @@ static void sysroot_lib_dirs(StringArray *out) {
   strarray_push(out, path_join(sysroot, "lib"));
 }
 
+// The directory of the newest installed gcc, or NULL. It is searched last: the
+// linker names libgomp.so, libquadmath.so and such are only there.
+static char *gcc_lib_dir(void) {
+  if (!sysroot || target.os != OS_LINUX)
+    return NULL;
+  char *base = sysroot_cross ? format("/usr/lib/gcc-cross/%s", arch_triple())
+                             : path_join(sysroot, format("usr/lib/gcc/%s", arch_triple()));
+  for (int v = 40; v >= 5; v--) {
+    char *dir = format("%s/%d", base, v);
+    if (file_exists(path_join(dir, "libgcc.a")))
+      return dir;
+  }
+  return NULL;
+}
+
 static char *default_dynamic_linker(void) {
   if (target.os == OS_ANDROID)
     return "/system/bin/linker64";
@@ -615,6 +630,8 @@ static void ld_parse(LinkOptions *lo, StringArray *args, bool lenient) {
                !strcmp(a, "--print-gc-sections") || !strcmp(a, "--no-print-gc-sections") ||
                !strcmp(a, "--no-keep-memory") || !strcmp(a, "-EL") || !strcmp(a, "-EB")) {
       // ignored
+    } else if (a[0] == '-' && a[1] && a[1] != '-' && a[1] != 'o' && a[2]) {
+      args->data[i--] = format("-%s", a);  // long options may have one dash
     } else if (lenient) {
       if (!warned_linker) {
         warned_linker = true;
@@ -749,6 +766,8 @@ static int link_cc(StringArray *resolved) {
   if (std_libs)
     for (int i = 0; i < sysdirs.len; i++)
       strarray_push(&lo.lib_paths, sysdirs.data[i]);
+  if (std_libs && gcc_lib_dir())
+    strarray_push(&lo.lib_paths, gcc_lib_dir());
 
   char *rt_dir = path_join(andoc_resource_dir, format("lib/%s", rt_subdir()));
   StringArray inputs = {0};

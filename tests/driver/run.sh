@@ -543,6 +543,13 @@ for o in -O0 -O2; do
   expect "-shared alone is enough $o" sh -c "'$ANDOC' $o -shared piclib.c -o libpiclib.so && LD_LIBRARY_PATH=. ./picmain"
 done
 
+# What only gcc's own directory has is found there; long linker options may
+# have one dash.
+if [ "$(uname -s)" = Linux ] && [ -e "$(gcc -print-file-name=libgomp.so 2>/dev/null)" ]; then
+  expect "-lgomp" sh -c "echo 'int omp_get_max_threads(void); int main(void) { return omp_get_max_threads() < 1; }' > gomp.c && '$ANDOC' gomp.c -lgomp -o gomp && ./gomp"
+fi
+expect "-Wl,-strip-all" sh -c "echo 'int main(void) { return 0; }' > strip.c && '$ANDOC' strip.c -Wl,-strip-all,-gc-sections -o strip 2> strip.err && ./strip && ! grep . strip.err"
+
 expect_fail "ranlib rejects a missing archive" "No such file" bin/ranlib missing.a
 
 if [ "$fail" -eq 0 ]; then
