@@ -211,7 +211,8 @@ void parse_pattern(Template *t) {
   SavedState saved;
   save_state(&saved);
   jmp_buf *trap = error_trap;
-  error_trap = NULL;
+  if (!t->guide_for)                   // a constructor that no guide can be made of is left out
+    error_trap = NULL;
   Instantiation in = {.tmpl = t};
   enter_template(&in, t->first.params->scope, t->first.seq, t->tok);
   cx.pattern = true;
@@ -745,11 +746,13 @@ static bool is_given_dep(Deduction *d, Dep *p) {
   }
   if (p->kind == DEP_TOKENS)
     return !p->base || is_given_type(d, p->base);
+  if (p->kind == DEP_EXPANSION)
+    return is_given_type(d, p->base);
   if (p->kind != DEP_ID || p->tmpl->kind == TM_PARAM)
     return false;
   for (int i = 0; i < p->args->n; i++) {
     TArg *a = &p->args->args[i];
-    if (a->pack || a->is_expansion || (a->dep && !is_given_dep(d, a->dep)) || (a->ty && !a->is_value && !is_given_type(d, a->ty)))
+    if (a->pack || (a->dep && !is_given_dep(d, a->dep)) || (a->ty && !a->is_value && !is_given_type(d, a->ty)))
       return false;
   }
   return true;

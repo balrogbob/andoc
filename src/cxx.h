@@ -281,6 +281,7 @@ struct CxxFunc {
   Scope *noexcept_scope;
   Token *requires_tok;     // no specialization of a template: what follows `requires`, or NULL
   Scope *requires_scope;
+  int requires_seq;           // what it can see of the namespaces
   bool is_satisfied, is_unsatisfied; // once that was evaluated
   bool has_normal;
   Formula *normal;
@@ -1139,6 +1140,7 @@ typedef struct Instantiation {
 } Instantiation;
 
 Token *template_declaration(Token *tok, bool is_extern);
+Token *plain_guide(Token *tok);
 bool complete_class(CxxClass *c, Token *tok);      // instantiates it if that is possible; whether it is complete
 void complete_function(CxxFunc *fn);               // finds the body of a member or specialization
 void complete_static_member(Decl *v);
@@ -1268,6 +1270,7 @@ Node *requires_expr(Token **rest, Token *tok);
 int compare_constraints(Template *a, Template *b);
 int compare_function_constraints(CxxFunc *a, CxxFunc *b);
 bool same_clause(Token *a, Scope *as, Token *b, Scope *bs);
+bool spells_same_clause(Token *a, Token *b);
 bool same_constraints(TParams *a, TParams *b);
 void add_tokens(TokenList *l, Token *tok, Token *end);
 void add_id(TokenList *l, int id);

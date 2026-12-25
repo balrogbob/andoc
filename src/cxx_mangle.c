@@ -915,7 +915,7 @@ static void read_name(DepName *n, Token **rest, Token *tok) {
     if (d && d->kind == D_TYPE && !(is(tok->next, T_LT) && names_template(d))) {
       n->ty = d->ty;
       tok = tok->next;
-    } else if (d && d->kind == D_TEMPLATE && d->tmpl->kind != TM_VAR) {
+    } else if (d && d->kind == D_TEMPLATE && d->tmpl->kind != TM_VAR && d->tmpl->kind != TM_CONCEPT) {
       n->ty = template_type(&tok, tok, d);
     } else {
       n->decl = d;

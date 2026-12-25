@@ -1632,6 +1632,11 @@ static void explicit_function(CxxFunc *fn, Spec *s, Declarator *d) {
   }
 }
 
+// Up to where the code being read can see the namespaces around it.
+static int visible_seq(void) {
+  return cx.inst ? cx.seq_limit : decl_seq;
+}
+
 // Whether a special member function does not count as one of the class, because
 // its constraints do not hold or because another destructor's do.
 static bool is_ineligible(CxxFunc *fn) {
@@ -1689,7 +1694,7 @@ CxxFunc *declare_function(Spec *s, Declarator *d) {
   }
   for (Decl *e = set; e && !fn && !hidden; e = e->next) {
     CxxFunc *f = e->fn;
-    if (e->target || f->is_pattern || !same_clause(f->requires_tok, f->requires_scope, d->requires_tok, d->requires_scope))
+    if (e->target || f->is_pattern || !spells_same_clause(f->requires_tok, d->requires_tok))
       continue;
     if (c_linkage && f->is_extern_c && !c) {
       if (!same_params(f->ty, d->ty))
@@ -1733,6 +1738,7 @@ CxxFunc *declare_function(Spec *s, Declarator *d) {
     fn->noexcept_scope = d->noexcept_scope;
     fn->requires_tok = d->requires_tok;
     fn->requires_scope = d->requires_scope;
+    fn->requires_seq = visible_seq();
     fn->used_at = d->tok;
     if (!d->nparams && d->ty->params) {          // its type has a name
       int cap = 0;
@@ -1873,11 +1879,6 @@ Token *skip_body(Token *tok) {
     tok = skip_balanced(tok);
   }
   return tok;
-}
-
-// Up to where the code being read can see the namespaces around it.
-static int visible_seq(void) {
-  return cx.inst ? cx.seq_limit : decl_seq;
 }
 
 // The definition of fn, whose body starts at tok: "= default", "= delete" or
@@ -3077,6 +3078,8 @@ static bool is_pure_spec(Token *tok) {
 
 // A declaration in a class. Returns the token after it.
 static Token *member_declaration(Token *tok, CxxClass *c) {
+  while (is(tok, T_EXTENSION))
+    tok = tok->next;
   if (is(tok, T_SEMI))
     return tok->next;
   if (is(tok, T_USING))
@@ -3536,6 +3539,9 @@ static Token *top_declaration(Token *tok) {
   while (is(tok, T_EXTENSION))
     tok = tok->next;
   Token *t = common_declaration(tok);
+  if (t)
+    return t;
+  t = plain_guide(tok);
   if (t)
     return t;
   t = opt_cxx_version >= 202002 ? abbreviated_template(tok, NULL) : NULL;

@@ -729,7 +729,7 @@ static bool string_fits(Type *ty, Node *e) {
   if (!is_char_array(ty) || !is_string(e))
     return false;
   Type *a = uncv(ty->base), *b = uncv(e->ty->base);
-  return same_type(a, b) || (a->kind == TY_CHAR && !a->chr && (b == ty_char || b->chr == 2));
+  return same_type(a, b) || (a->kind == TY_CHAR && !a->chr && ((b->kind == TY_CHAR && !b->chr) || b->chr == 2));
 }
 
 static Node *init_string(Node *dst, Type **ty, Node *e, Token *tok) {

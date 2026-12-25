@@ -1113,6 +1113,12 @@ static void try_type_arg(void *arg) {
     error_tok(t->end, "not a type");
 }
 
+static Token *before_name(Token *tok, Token *name) {
+  while (tok->next != name)
+    tok = tok->next;
+  return tok;
+}
+
 static bool arg_is_template(Token **rest, Token *tok, TArg *a) {
   if (tok->kind != TK_IDENT && !is(tok, T_SCOPE) && !is(tok, T_TYPENAME))
     return false;
@@ -1126,6 +1132,12 @@ static bool arg_is_template(Token **rest, Token *tok, TArg *a) {
   } else {
     Token *t = is(tok, T_TYPENAME) ? tok->next : tok;
     Scope *sc = nested_name(&t, t);
+    if (sc == dependent_scope && is(before_name(tok, last), T_TEMPLATE)) {
+      a->tmpl = new_template(TM_PARAM, name_of(last), last, xcalloc(1, sizeof(TParams)), cx.scope);
+      a->dep = dep_tokens(tok, after)->dep;
+      *rest = after;
+      return true;
+    }
     d = sc && sc != dependent_scope ? lookup_in(sc, name_of(last), LK_ALL) : NULL;
   }
   if (!d || (d->kind != D_TEMPLATE && !(d->kind == D_TYPE && d->is_injected && injected_template(d))))
@@ -2068,6 +2080,7 @@ static void find_name(Token *tok, DeclName *n) {
       }
       if (last->kind != TK_IDENT)
         error_tok(last, "expected a name");
+      after = skip_attributes(after);
       if (is(after, T_LPAREN)) {
         Token *t = after->next;
         while (t->kind == TK_IDENT && is(t->next, T_SCOPE))
@@ -2407,13 +2420,48 @@ static void add_guide(Template *cls, Template *t, bool is_explicit) {
   *p = d;
 }
 
+static void declare_guide(Template *cls, Token *name, Token *tok, TParams *ps, Scope *sc) {
+  Template *t = new_template(TM_FUNC, cls->name, name, ps, sc);
+  t->first = (TDecl){ps, tok, cx.scope, decl_seq};
+  t->is_guide = true;
+  add_guide(cls, t, is(tok, T_EXPLICIT));
+}
+
+// A deduction guide without template parameters at tok. Returns NULL if
+// there is none.
+Token *plain_guide(Token *tok) {
+  Token *name = tok;
+  if (is(name, T_EXPLICIT))
+    name = is(name->next, T_LPAREN) ? skip_balanced(name->next) : name->next;
+  if (name->kind != TK_IDENT || !is(name->next, T_LPAREN))
+    return NULL;
+  Token *arrow = skip_balanced(name->next);
+  if (!is(arrow, T_ARROW))
+    return NULL;
+  Decl *d = lookup_in(cx.scope, name_of(name), LK_ALL);
+  if (!d || d->kind != D_TEMPLATE || d->tmpl->kind != TM_CLASS)
+    return NULL;
+  TParams *ps = xcalloc(1, sizeof(TParams));
+  ps->p = xcalloc(1, sizeof(TParam));
+  ps->tok = tok;
+  ps->scope = new_scope(SC_TEMPLATE, cx.scope, NULL);
+  Scope *saved = cx.scope;
+  cx.scope = ps->scope;
+  declare_guide(d->tmpl, name, tok, ps, saved);
+  cx.scope = saved;
+  return skip_to(arrow, T_SEMI)->next;
+}
+
 static Token *function_template(Token *tok, TParams *ps, DeclName *n, Token *start) {
-  skip_tok(n->after, T_LPAREN);
-  Token *t = skip_balanced(n->after);          // to the body
+  Token *t = skip_attributes(n->after);
+  skip_tok(t, T_LPAREN);
+  t = skip_balanced(t);                        // to the body
   while (!is(t, T_SEMI) && !is(t, T_LBRACE) && !is(t, T_COLON) && !is(t, T_TRY) && !is(t, T_ASSIGN)) {
     if (t->kind == TK_EOF)
       error_tok(t, "expected ';'");
-    t = is(t, T_LPAREN) || is(t, T_LBRACKET) ? skip_balanced(t) : is_requires(t) ? skip_requires_clause(t->next) : t->next;
+    Token *gt = t->kind == TK_IDENT && is(t->next, T_LT) ? skip_angles(t->next) : NULL;
+    t = gt ? gt->next : is(t, T_LPAREN) || is(t, T_LBRACKET) ? skip_balanced(t)
+        : is_requires(t) ? skip_requires_clause(t->next) : t->next;
   }
   Token *body = is(t, T_SEMI) ? NULL : t;
   Token *end = !body ? t->next : is(t, T_ASSIGN) ? skip_to(t, T_SEMI)->next : skip_body(t);
@@ -2446,17 +2494,16 @@ static Token *function_template(Token *tok, TParams *ps, DeclName *n, Token *sta
     sc = enclosing_ns(sc);
   }
   CxxClass *c = sc->kind == SC_CLASS ? sc->cls : NULL;
-  Template *nt = new_template(TM_FUNC, name, n->name, ps, sc);
-  TDecl decl = {ps, tok, cx.scope, decl_seq};
-  nt->first = decl;
   if (n->is_guide) {
     Decl *d = lookup_in(sc, name, LK_ALL);
     if (!d || d->kind != D_TEMPLATE || d->tmpl->kind != TM_CLASS)
       error_tok(n->name, "a deduction guide needs a class template");
-    nt->is_guide = true;
-    add_guide(d->tmpl, nt, is(tok, T_EXPLICIT));
+    declare_guide(d->tmpl, n->name, tok, ps, sc);
     return end;
   }
+  Template *nt = new_template(TM_FUNC, name, n->name, ps, sc);
+  TDecl decl = {ps, tok, cx.scope, decl_seq};
+  nt->first = decl;
   bool is_ctor = c && !n->typed && name == c->name && n->name->kind == TK_IDENT;
   Decl *set = is_ctor ? c->ctors : declared_here(sc, name);
   if (set && set->kind != D_FUNC) {
@@ -2620,7 +2667,7 @@ static void make_ctor_guide(void *arg) {
   for (int i = 0; i < g->n; i++)
     g->parts[i].is_used = false;
   if (g->ctor->tmpl)
-    use_types(g->parts, g->n, g->ctor->tmpl, skip_angles(g->ctor->tmpl));
+    use_types(g->parts, g->n, g->ctor->tmpl, name);
   use_types(g->parts, g->n, name->next, end);
 
   TParams *ps = xcalloc(1, sizeof(TParams));
@@ -2710,7 +2757,8 @@ static void find_ctors(Template *t) {
       Token *gt = skip_angles(p.tmpl);
       if (!gt)
         error_tok(m, "expected '>'");
-      m = skip_attributes(gt->next);
+      m = is_requires(gt->next) ? skip_requires_clause(gt->next->next) : gt->next;
+      m = skip_attributes(m);
     }
     while (is(m, T_EXPLICIT) || is(m, T_CONSTEXPR) || is(m, T_INLINE)) {
       p.is_explicit |= is(m, T_EXPLICIT) && !is(m->next, T_LPAREN);
@@ -2721,7 +2769,14 @@ static void find_ctors(Template *t) {
     if ((m->kind == TK_IDENT && name_of(m) == t->name && is(m->next, T_LPAREN)) || (!p.tmpl && is_member_type(m, &p.type)))
       PUSH(parts, n, cap, p);
     // To the end of the member.
+    bool has_value = false;
+    tok = m;
     while (tok->next != end && !is(tok, T_SEMI)) {
+      if (!has_value && is_requires(tok)) {
+        tok = skip_requires_clause(tok->next);
+        continue;
+      }
+      has_value |= is(tok, T_ASSIGN);
       if (is(tok, T_LBRACE)) {
         Token *after = skip_balanced(tok);
         if (!is(after, T_SEMI) && !is(after, T_COMMA) && !is(after, T_LBRACE) && !(after->kind == TK_IDENT && is(after->next, T_SEMI))) {

@@ -338,7 +338,7 @@ bool function_satisfied(CxxFunc *fn) {
   SavedState saved;
   save_state(&saved);
   Instantiation in = {.cls = fn->cls, .fn = fn};
-  enter_template(&in, fn->requires_scope, cx.seq_limit, fn->tok);
+  enter_template(&in, fn->requires_scope, fn->requires_seq, fn->tok);
   cx.pattern = false;
   cx.uneval = 0;
   fn->is_satisfied = clause_holds(fn->requires_tok, fn->requires_scope);
@@ -473,7 +473,8 @@ typedef struct {
 static void try_normal(void *arg) {
   TryNormal *n = arg;
   if (n->fn) {
-    cx.scope = n->fn->requires_scope;
+    Instantiation in = {.cls = n->fn->cls, .fn = n->fn};
+    enter_template(&in, n->fn->requires_scope, n->fn->requires_seq, n->fn->tok);
     cx.pattern = false;
     n->f = normalize(formula(n->fn->requires_tok, NULL), NULL);
     return;
@@ -518,9 +519,11 @@ static Formula *normal_form(Template *t, CxxFunc *fn) {
   return *f;
 }
 
-// Whether something in r follows from all of l.
-static bool follows(Known *l, Known *r, int depth) {
-  if (depth > 64)
+// Whether something in r follows from all of l. Each step takes one formula
+// apart; more than MAX_STEPS of them count as no.
+#define MAX_STEPS 20000
+static bool follows(Known *l, Known *r, int *steps) {
+  if (++*steps > MAX_STEPS)
     return false;
   for (Known *k = l; k; k = k->next) {
     Formula *f = k->f;
@@ -530,11 +533,11 @@ static bool follows(Known *l, Known *r, int depth) {
     bool ok;
     if (f->kind == FM_AND) {
       Known more = {l, f->r};
-      ok = follows(&more, r, depth + 1);
+      ok = follows(&more, r, steps);
     } else {
-      ok = follows(l, r, depth + 1);
+      ok = follows(l, r, steps);
       k->f = f->r;
-      ok = ok && follows(l, r, depth + 1);
+      ok = ok && follows(l, r, steps);
     }
     k->f = f;
     return ok;
@@ -547,11 +550,11 @@ static bool follows(Known *l, Known *r, int depth) {
     bool ok;
     if (f->kind == FM_OR) {
       Known more = {r, f->r};
-      ok = follows(l, &more, depth + 1);
+      ok = follows(l, &more, steps);
     } else {
-      ok = follows(l, r, depth + 1);
+      ok = follows(l, r, steps);
       k->f = f->r;
-      ok = ok && follows(l, r, depth + 1);
+      ok = ok && follows(l, r, steps);
     }
     k->f = f;
     return ok;
@@ -567,7 +570,8 @@ static bool subsumes(Formula *a, Formula *b) {
   if (!a || !b)
     return !b;
   Known l = {NULL, a}, r = {NULL, b};
-  return follows(&l, &r, 0);
+  int steps = 0;
+  return follows(&l, &r, &steps);
 }
 
 static int compare_formulas(Formula *a, Formula *b) {
@@ -597,6 +601,18 @@ static bool same_range(Token *a, Token *ae, Scope *as, Token *b, Token *be, Scop
 
 bool same_clause(Token *a, Scope *as, Token *b, Scope *bs) {
   return same_range(a, a ? skip_requires_clause(a) : NULL, as, b, b ? skip_requires_clause(b) : NULL, bs);
+}
+
+// The same for functions that are no templates: their clauses may have no
+// meaning yet, so only the tokens count.
+bool spells_same_clause(Token *a, Token *b) {
+  if (!a || !b || a == b)
+    return a == b;
+  Token *ae = skip_requires_clause(a), *be = skip_requires_clause(b);
+  for (; a != ae && b != be; a = a->next, b = b->next)
+    if (a->kind != b->kind || a->len != b->len || memcmp(a->loc, b->loc, a->len))
+      return false;
+  return a == ae && b == be;
 }
 
 // Whether two template-heads have the same constraints.
