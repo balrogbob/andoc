@@ -1329,6 +1329,7 @@ void begin_function(CxxFunc *fn, Obj *obj) {
   Instantiation *inst = cx.inst;
   memset(&cx, 0, sizeof(cx));
   cx.inst = inst;
+  cx.linkage_c = fn->is_extern_c && strcmp(fn->name->s, "main");       // of functions declared in it
   cx.scope = new_scope(SC_PARAMS, fn->body_scope, NULL);
   cx.scope->fn = fn;
   cx.scope->has_packs = fn->body_scope->has_packs;

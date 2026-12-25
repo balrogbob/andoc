@@ -2967,10 +2967,12 @@ static void instantiate_function(CxxFunc *fn, bool is_extern) {
       fn->is_extern_inst = true;
     return;
   }
+  if (fn->is_extern_inst)
+    fn->is_used = false;               // what was used so far counted on another file
   fn->is_extern_inst = false;
   if (!fn->is_defined)
     complete_function(fn);
-  if (!fn->is_defined || (fn->is_defaulted && !fn->is_virtual))
+  if (!fn->is_defined || (fn->is_defaulted && !fn->is_virtual && !fn->is_user_provided))
     return;
   fn->is_inline = false;
   if (fn->obj) {
