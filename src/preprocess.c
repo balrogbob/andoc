@@ -95,6 +95,24 @@ const char *andoc_builtin_names[] = {
   NULL,
 };
 
+// The functions of <math.h> on floating values alone, as __builtin_NAME: the
+// number of arguments, or 0 if name is none of them. An f or l may follow.
+int math_function(char *name) {
+  static char *names[3][32] = {
+    {"floor", "ceil", "trunc", "round", "rint", "nearbyint", "roundeven", "sin", "cos", "tan", "asin", "acos", "atan",
+     "sinh", "cosh", "tanh", "asinh", "acosh", "atanh", "exp", "exp2", "expm1", "log", "log2", "log10", "log1p", "logb",
+     "cbrt", "erf", "tgamma", NULL},
+    {"pow", "fmod", "atan2", "nextafter", "fmin", "fmax", "hypot", "fdim", "remainder", NULL},
+    {"fma", NULL}};
+  for (int n = 0; n < 3; n++)
+    for (char **p = names[n]; *p; p++) {
+      int len = strlen(*p);
+      if (!strncmp(name, *p, len) && (!name[len] || ((name[len] == 'f' || name[len] == 'l') && !name[len + 1])))
+        return n + 1;
+    }
+  return 0;
+}
+
 // Attributes reported by __has_attribute.
 static char *known_attributes[] = {
   "aligned", "packed", "unused", "used", "weak", "alias", "visibility", "section",
@@ -1603,6 +1621,8 @@ static bool name_is_builtin(char *name) {
     "__builtin_addressof", "__builtin_launder", "__builtin_bit_cast", "__builtin_is_constant_evaluated",
     "__type_pack_element", "__make_integer_seq", NULL,
   };
+  if (startswith(name, "__builtin_") && math_function(name + 10))
+    return true;
   for (int i = 0; andoc_builtin_names[i]; i++)
     if (!strcmp(andoc_builtin_names[i], name))
       return true;
@@ -3111,13 +3131,15 @@ void init_macros(void) {
     define_macro("__ARM_64BIT_STATE", "1");
     define_macro("__ARM_ARCH", "8");
     define_macro("__ARM_ARCH_8A", "1");
-    define_macro("__ARM_ARCH_PROFILE", "'A'");
+    define_macro("__ARM_ARCH_PROFILE", "65");
     define_macro("__ARM_PCS_AAPCS64", "1");
     define_macro("__ARM_FP", "14");
     define_macro("__ARM_FP16_FORMAT_IEEE", "1");
     define_macro("__CHAR_UNSIGNED__", "1");
     define_macro("__WCHAR_UNSIGNED__", "1");
   }
+
+  isa_macros(define_macro);
 
   // Dynamic macros (expanded on use).
   static char *dyn_names[] = {"__FILE__", "__FILE_NAME__", "__BASE_FILE__", "__LINE__",

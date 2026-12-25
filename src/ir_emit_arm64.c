@@ -354,7 +354,7 @@ typedef struct {
   int64_t off;    // stack offset when stack
   Type *aggr;     // composite passed by value (NULL for scalars)
   int64_t size;   // composite size
-  int esz;        // HFA member size (4 or 8)
+  int esz;        // HFA member size (4, 8 or 16)
   bool none;      // zero-sized composite: passes nothing
   bool byref;     // composite > 16 bytes: the register or stack slot holds its address
   int64_t copy;   // byref, caller side: offset of the caller's copy in the outgoing area
@@ -836,13 +836,16 @@ static int agg_align(Type *ty) {
   return a;
 }
 
-// Counts the scalar leaves of an HFA (float or double members of one kind).
-// Long double never reaches the IR, so it is not an HFA element here.
+// Counts the scalar leaves of an HFA (float or double members of one kind, or
+// vectors of one size, whose kind is VEC_LEAF + the size). Long double never
+// reaches the IR, so it is not an HFA element here.
+enum { VEC_LEAF = 32 };
 static bool hfa_scan(Type *ty, int *kind, int *count) {
   switch (ty->kind) {
   case TY_FLOAT:
-  case TY_DOUBLE: {
-    int k = ty->kind == TY_FLOAT ? 4 : 8;
+  case TY_DOUBLE:
+  case TY_VECTOR: {
+    int k = ty->kind == TY_VECTOR ? VEC_LEAF + ty->size : ty->kind == TY_FLOAT ? 4 : 8;
     if (*kind && *kind != k)
       return false;
     *kind = k;
@@ -857,13 +860,23 @@ static bool hfa_scan(Type *ty, int *kind, int *count) {
         return false;
     return true;
   case TY_STRUCT:
-  case TY_UNION:
     if (!ty->members)
       return false;
     for (Member *m = ty->members; m; m = m->next)
       if (!hfa_scan(m->ty, kind, count))
         return false;
     return true;
+  case TY_UNION: {   // as many as its largest member has
+    int start = *count, most = 0;
+    for (Member *m = ty->members; m; m = m->next) {
+      *count = start;
+      if (!hfa_scan(m->ty, kind, count))
+        return false;
+      most = MAX(most, *count);
+    }
+    *count = most;
+    return most > start;
+  }
   }
   return false;
 }
@@ -876,6 +889,7 @@ static int agg_hfa(Type *ty, int *esz) {
   int kind = 0, count = 0;
   if (!hfa_scan(ty, &kind, &count) || count == 0)
     return 0;
+  kind %= VEC_LEAF;
   if (ty->size != count * kind)
     return 0;
   *esz = kind;

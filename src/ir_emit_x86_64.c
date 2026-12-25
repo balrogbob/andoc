@@ -533,11 +533,11 @@ static const IrTarget *cur_target;
 
 // Where an argument or parameter is passed (SysV, see place_arg).
 enum { PK_EMPTY, PK_REGS, PK_STACK };
-enum { EC_NONE, EC_INT, EC_SSE };
+enum { EC_NONE, EC_INT, EC_SSE, EC_SSEUP, EC_VEC };   // EC_VEC: both eightbytes, a vector
 typedef struct {
   int kind;       // PK_*
   int ncl;        // PK_REGS: eightbytes in registers (1 for a scalar)
-  int cls[2];     // EC_INT / EC_SSE per eightbyte
+  int cls[2];     // EC_INT / EC_SSE per eightbyte, or one EC_VEC
   int reg[2];     // PK_REGS: GPR or xmm number per eightbyte
   int64_t off;    // PK_STACK: offset in the stack argument area
                   // (parameters: offset from the entry rsp, return address included)
@@ -564,6 +564,8 @@ static int64_t eight_size(int64_t size, int e) {
   int64_t r = size - 8 * (int64_t)e;
   return r > 8 ? 8 : r;
 }
+// The prefix of the move (0F 10, 0F 11) of n bytes of class cls.
+static int sse_part_pfx(int cls, int64_t n) { return cls == EC_VEC ? 0 : n == 8 ? PFX_F2 : PFX_F3; }
 typedef struct { size_t at; int lab; } Fixup;
 
 static IrFunc *F;               // function being emitted
@@ -1873,7 +1875,7 @@ typedef struct { bool mem; int n; int cls[2]; } Cls;
 static void merge_cls(int *slot, int c) {
   if (c == EC_INT)
     *slot = EC_INT;
-  else if (*slot == EC_NONE)
+  else if (*slot == EC_NONE || (*slot == EC_SSEUP && c == EC_SSE))
     *slot = c;
 }
 
@@ -1902,6 +1904,11 @@ static void cls_walk(Type *t, int64_t base, Cls *c) {
   case TY_DOUBLE:
     merge_cls(&c->cls[base / 8 % 2], EC_SSE);
     return;
+  case TY_VECTOR:
+    merge_cls(&c->cls[base / 8 % 2], EC_SSE);
+    if (t->size == 16)
+      merge_cls(&c->cls[1], EC_SSEUP);
+    return;
   case TY_LDOUBLE:
     c->mem = true;     // X87 class: MEMORY for arguments and results
     return;
@@ -1923,6 +1930,13 @@ static Cls classify_agg(Type *t) {
   if (c.mem)
     return c;
   c.n = (t->size + 7) / 8;
+  if (c.cls[1] == EC_SSEUP) {
+    if (c.cls[0] == EC_SSE) {
+      c.cls[0] = EC_VEC;
+      c.n = 1;
+    }
+    c.cls[1] = EC_SSE;
+  }
   for (int i = 0; i < c.n; i++)
     if (c.cls[i] == EC_NONE)
       c.cls[i] = EC_SSE;   // padding-only eightbyte
@@ -2261,7 +2275,7 @@ static void emit_entry(IrBlock *b) {
         store_part(frame_base, so + 8 * e, src, ne);
       }
       else
-        enc_sse(code, ne == 8 ? PFX_F2 : PFX_F3, false, 0x11, p->reg[e], rm_mem(frame_base, so + 8 * e));
+        enc_sse(code, sse_part_pfx(p->cls[e], ne), false, 0x11, p->reg[e], rm_mem(frame_base, so + 8 * e));
     }
   }
 
@@ -2324,7 +2338,7 @@ static void emit_ret_aggr(IrInst *in) {
     if (c.cls[e] == EC_INT)
       load_part(rg[gi++], base, 8 * e, ne, RCX);
     else
-      enc_sse(code, ne == 8 ? PFX_F2 : PFX_F3, false, 0x10, si++, rm_mem(base, 8 * e));
+      enc_sse(code, sse_part_pfx(c.cls[e], ne), false, 0x10, si++, rm_mem(base, 8 * e));
   }
 }
 
@@ -2590,7 +2604,7 @@ static void emit_setup_unit(IrInst *in, PLoc *pl, int u) {
       if (p->cls[e] == EC_INT)
         load_part(p->reg[e], base, 8 * e, ne, RAX);
       else
-        enc_sse(code, ne == 8 ? PFX_F2 : PFX_F3, false, 0x10, p->reg[e], rm_mem(base, 8 * e));
+        enc_sse(code, sse_part_pfx(p->cls[e], ne), false, 0x10, p->reg[e], rm_mem(base, 8 * e));
     }
   } else if (irt_is_fp(o->type)) {
     mov_xmm(rm_reg(p->reg[0]), vrm(o->vreg), XMM_SCRATCH);
@@ -2807,7 +2821,7 @@ static void emit_call(IrInst *in) {
       if (c.cls[e] == EC_INT)
         store_part(base, 8 * e, rg[gi++], ne);
       else
-        enc_sse(code, ne == 8 ? PFX_F2 : PFX_F3, false, 0x11, si++, rm_mem(base, 8 * e));
+        enc_sse(code, sse_part_pfx(c.cls[e], ne), false, 0x11, si++, rm_mem(base, 8 * e));
     }
   }
   free(pl);

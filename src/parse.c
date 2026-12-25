@@ -6026,7 +6026,7 @@ static char *lib_builtin_name(char *nm) {
   for (int i = 0; names[i]; i++)
     if (!strcmp(nm + 10, names[i]))
       return names[i];
-  return NULL;
+  return math_function(nm + 10) ? nm + 10 : NULL;
 }
 
 static Type *lib_type(char *name) {
@@ -6037,6 +6037,13 @@ static Type *lib_type(char *name) {
   Type *cp = pointer_to(cchar);
   Type *sz = ty_uintptr;
   Type *ps[3];
+  int args = math_function(name);
+  if (args) {
+    char last = name[strlen(name) - 1];
+    Type *t = math_function(xstrndup(name, strlen(name) - 1)) != args ? ty_double : last == 'f' ? ty_float : ty_ldouble;
+    ps[0] = ps[1] = ps[2] = t;
+    return mk_fn(t, ps, args, false);
+  }
   if (!strcmp(name, "fabs") || !strcmp(name, "sqrt"))
     { ps[0] = ty_double; return mk_fn(ty_double, ps, 1, false); }
   if (!strcmp(name, "fabsf") || !strcmp(name, "sqrtf"))
