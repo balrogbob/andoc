@@ -202,6 +202,7 @@ enum {
   MEM_STRH = 0x79000000, MEM_LDRH = 0x79400000, MEM_LDRSH64 = 0x79800000, MEM_LDRSH32 = 0x79C00000,
   MEM_STRW = 0xB9000000, MEM_LDRW = 0xB9400000, MEM_LDRSW = 0xB9800000,
   MEM_STRX = 0xF9000000, MEM_LDRX = 0xF9400000,
+  MEM_STRHF = 0x7D000000, MEM_LDRHF = 0x7D400000,
   MEM_STRS = 0xBD000000, MEM_LDRS = 0xBD400000,
   MEM_STRD = 0xFD000000, MEM_LDRD = 0xFD400000,
   MEM_STRQ = 0x3D800000, MEM_LDRQ = 0x3DC00000,
@@ -566,7 +567,7 @@ static void st_gp(int size, int rt, int rn, int64_t off) {
 
 // Floating point loads/stores of s (4), d (8) or q (16) registers.
 static void ld_fp(int size, int rt, int rn, int64_t off) {
-  uint32_t op = size == 4 ? MEM_LDRS : size == 8 ? MEM_LDRD : MEM_LDRQ;
+  uint32_t op = size == 2 ? MEM_LDRHF : size == 4 ? MEM_LDRS : size == 8 ? MEM_LDRD : MEM_LDRQ;
   int scale = log2_size(size);
   if (off >= 0 && off % size == 0 && off / size < 4096)
     E(a64_ldst_uimm(op, scale, rt, rn, (uint32_t)off));
@@ -579,7 +580,7 @@ static void ld_fp(int size, int rt, int rn, int64_t off) {
 }
 
 static void st_fp(int size, int rt, int rn, int64_t off) {
-  uint32_t op = size == 4 ? MEM_STRS : size == 8 ? MEM_STRD : MEM_STRQ;
+  uint32_t op = size == 2 ? MEM_STRHF : size == 4 ? MEM_STRS : size == 8 ? MEM_STRD : MEM_STRQ;
   int scale = log2_size(size);
   if (off >= 0 && off % size == 0 && off / size < 4096)
     E(a64_ldst_uimm(op, scale, rt, rn, (uint32_t)off));
@@ -855,11 +856,12 @@ typedef struct {
 enum { VEC_LEAF = 32 };
 static bool hfa_scan(Type *ty, int *kind, int *count) {
   switch (ty->kind) {
+  case TY_HALF:
   case TY_FLOAT:
   case TY_DOUBLE:
   case TY_LDOUBLE:
   case TY_VECTOR: {
-    int k = ty->kind == TY_VECTOR ? VEC_LEAF + ty->size : ty->kind == TY_FLOAT ? 4 : ty->kind == TY_DOUBLE ? 8 : 16;
+    int k = ty->kind == TY_VECTOR ? VEC_LEAF + ty->size : ty->kind == TY_HALF ? 2 : ty->kind == TY_FLOAT ? 4 : ty->kind == TY_DOUBLE ? 8 : 16;
     if (*kind && *kind != k)
       return false;
     *kind = k;
@@ -2121,7 +2123,7 @@ typedef struct {
 } Leaf;
 
 static void leaves_of(Type *ty, int64_t off, Leaf *out, int *n) {
-  if (is_fp_ty(ty)) {
+  if (is_fp_ty(ty) || ty->kind == TY_HALF) {
     out[*n].off = off;
     out[*n].size = ty->size;
     (*n)++;

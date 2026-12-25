@@ -572,7 +572,8 @@ struct Node {
   Token *tok;    // Representative token
   union {
     Node *lowered; // bitint.c: this node's replacement, once made
-    Node *vec;     // vector.c: likewise, later
+    Node *half;    // half.c: likewise, later
+    Node *vec;     // vector.c: likewise, after that
   };
   Node *cx;      // complex.c: likewise
   bool cx_limited; // * and / of complex numbers under CX_LIMITED_RANGE ON
@@ -745,6 +746,7 @@ typedef enum {
   TY_LLONG,   // same size as long (LP64) but a distinct type for _Generic
   TY_INT128,  // __int128 (supported by the frontend; backend codegen in progress)
   TY_BITINT,  // _BitInt(N); parse() replaces the kind before code generation (see bitint.c)
+  TY_HALF,    // _Float16 and the like, by Type.half
   TY_FLOAT,
   TY_DOUBLE,
   TY_LDOUBLE,
@@ -785,6 +787,7 @@ struct Type {
   // Array
   int array_len;
   char *vec_name;      // TY_VECTOR: its name in the ABI if that is not made from base and array_len
+  int half;            // TY_HALF: which (HALF_FLOAT16...)
   bool may_alias;      // TY_VECTOR: an access through a pointer to it may be to any object
 
   // Variable-length array
@@ -913,6 +916,15 @@ Type *vector_of(Type *base, int len, char *name);   // one object per type
 Type *int_promote(Type *ty);
 Type *arith_common(Type *a, Type *b);
 bool is_vector(Type *ty);
+// _Float16; __fp16, which becomes a float in every operation; __bf16, which has none.
+enum { HALF_FLOAT16, HALF_FP16, HALF_BF16, HALF_NUM };
+extern Type *ty_half[HALF_NUM];
+extern Type *half_element[HALF_NUM];  // the same as elements of vectors (see half.c)
+extern bool have_halfs;        // the file uses one
+Type *canonical(Type *ty);     // the type that ty is a (qualified) copy of
+void lower_halfs(Obj *prog);
+uint16_t half_bits(long double v);        // rounded once
+long double half_value(uint16_t bits);
 extern bool have_vectors;      // vector_of() was called
 Type *array_of(Type *base, int size);
 Type *vla_of(Type *base, Node *expr);

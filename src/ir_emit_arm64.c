@@ -87,6 +87,7 @@ enum {
   MEM_STRH = 0x79000000, MEM_LDRH = 0x79400000, MEM_LDRSH64 = 0x79800000,
   MEM_STRW = 0xB9000000, MEM_LDRW = 0xB9400000, MEM_LDRSW = 0xB9800000,
   MEM_STRX = 0xF9000000, MEM_LDRX = 0xF9400000,
+  MEM_STRHF = 0x7D000000, MEM_LDRHF = 0x7D400000,
   MEM_STRS = 0xBD000000, MEM_LDRS = 0xBD400000,
   MEM_STRD = 0xFD000000, MEM_LDRD = 0xFD400000,
 };
@@ -354,7 +355,7 @@ typedef struct {
   int64_t off;    // stack offset when stack
   Type *aggr;     // composite passed by value (NULL for scalars)
   int64_t size;   // composite size
-  int esz;        // HFA member size (4, 8 or 16)
+  int esz;        // HFA member size (2, 4, 8 or 16)
   bool none;      // zero-sized composite: passes nothing
   bool byref;     // composite > 16 bytes: the register or stack slot holds its address
   int64_t copy;   // byref, caller side: offset of the caller's copy in the outgoing area
@@ -593,6 +594,8 @@ static uint32_t gp_mem_op(int size, bool sgn, bool store) {
 static uint32_t fp_mem_op(int size, bool store) {
   if (size == 16)
     return store ? MEM_STRQ : MEM_LDRQ;
+  if (size == 2)
+    return store ? MEM_STRHF : MEM_LDRHF;
   if (size == 4)
     return store ? MEM_STRS : MEM_LDRS;
   return store ? MEM_STRD : MEM_LDRD;
@@ -844,10 +847,11 @@ static int agg_align(Type *ty) {
 enum { VEC_LEAF = 32 };
 static bool hfa_scan(Type *ty, int *kind, int *count) {
   switch (ty->kind) {
+  case TY_HALF:
   case TY_FLOAT:
   case TY_DOUBLE:
   case TY_VECTOR: {
-    int k = ty->kind == TY_VECTOR ? VEC_LEAF + ty->size : ty->kind == TY_FLOAT ? 4 : 8;
+    int k = ty->kind == TY_VECTOR ? VEC_LEAF + ty->size : ty->kind == TY_HALF ? 2 : ty->kind == TY_FLOAT ? 4 : 8;
     if (*kind && *kind != k)
       return false;
     *kind = k;

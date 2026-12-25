@@ -32,6 +32,7 @@ static char *base_name(Type *ty) {
   case TY_LLONG: return ty->is_unsigned ? "unsigned long long" : "long long";
   case TY_INT128: return ty->is_unsigned ? "unsigned __int128" : "__int128";
   case TY_BITINT: return format("%s_BitInt(%d)", ty->is_unsigned ? "unsigned " : "", ty->bit_width);
+  case TY_HALF: return ty->half == HALF_FP16 ? "__fp16" : ty->half == HALF_BF16 ? "__bf16" : "_Float16";
   case TY_FLOAT: return "float";
   case TY_DOUBLE: return "double";
   case TY_LDOUBLE: return "long double";

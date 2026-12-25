@@ -352,7 +352,7 @@ static Value read_vtable(Block *b, int64_t at, Type *ty, Token *tok) {
 
 // The common case of read_at: an integer of an object that is all right.
 static bool read_int(Block *b, int64_t at, Type *ty, int64_t *out) {
-  if (!b || !b->data || b->is_dead || b->slots || at < 0 || at + ty->size > b->size || ty->kind == TY_FLOAT ||
+  if (!b || !b->data || b->is_dead || b->slots || at < 0 || at + ty->size > b->size || ty->kind == TY_FLOAT || ty->kind == TY_HALF ||
       ty->kind == TY_DOUBLE || is_struct_or_union(ty) || ty->kind == TY_ARRAY)
     return false;
   char *p = b->data + at, *known = b->known ? b->known + at : NULL;

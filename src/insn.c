@@ -52,8 +52,12 @@ static void set_operand(Insn *in, int n, Type *ty, Token *tok) {
     op->cls = AC_FP;
     op->size = size;
     in->nregs[n] = k;
-  } else if (ty->kind == TY_FLOAT || ty->kind == TY_DOUBLE) {
+  } else if (ty->kind == TY_FLOAT || ty->kind == TY_DOUBLE || ty->kind == TY_HALF) {
     op->cls = AC_FP;
+    if (ty->kind == TY_HALF) {      // half.c makes a float of it
+      op->ty = ty_float;
+      op->size = 4;
+    }
   } else if ((is_integer(ty) || ty->kind == TY_PTR) && ty->size <= 8) {
     op->cls = AC_INT;
   } else {

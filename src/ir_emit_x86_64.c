@@ -1903,6 +1903,7 @@ static void cls_walk(Type *t, int64_t base, Cls *c) {
     for (int64_t i = 0; i < t->array_len && !c->mem; i++)
       cls_walk(t->base, base + i * t->base->size, c);
     return;
+  case TY_HALF:
   case TY_FLOAT:
   case TY_DOUBLE:
     merge_cls(&c->cls[base / 8 % 2], EC_SSE);

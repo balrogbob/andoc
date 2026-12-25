@@ -694,6 +694,7 @@ static void classify_into(Type *t, int64_t base, ArgClass *c) {
       classify_into(t->base, base + i * t->base->size, c);
     return;
   }
+  case TY_HALF:
   case TY_FLOAT:
   case TY_DOUBLE:
     merge_class(&c->cls[base / 8 % 2], CL_SSE);

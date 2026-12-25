@@ -1576,7 +1576,7 @@ static Node *variadic_arg(Node *e, Token *tok) {
   e = load(e);
   if (e->ty->is_nullptr)
     return num(0, pointer_to(ty_void), tok);
-  if (e->ty->kind == TY_FLOAT)
+  if (e->ty->kind == TY_FLOAT || (e->ty->kind == TY_HALF && e->ty->half == HALF_FP16))
     return cast(e, ty_double);
   if (is_integer(e->ty) && !e->ty->mclass)
     return cast(e, e->ty->kind == TY_ENUM && e->ty->is_scoped ? uncv(e->ty->enum_base) : promote(value_type(e)));

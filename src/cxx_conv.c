@@ -392,7 +392,8 @@ static Ics standard(Node *e, Type *from, Type *to) {
     if (is_complex(from) && !is_complex(to))
       return bad;
     r.rank = RANK_CONVERSION;
-    if (from->kind == TY_FLOAT && to->kind == TY_DOUBLE)
+    if ((from->kind == TY_FLOAT && to->kind == TY_DOUBLE) ||
+        (from->kind == TY_HALF && from->half == HALF_FP16 && to->kind == TY_FLOAT))
       r.rank = RANK_PROMOTION;
     else if (is_integer(from) && is_integer(to)) {
       Node *m = e && e->kind == ND_MEMBER && e->member->is_bitfield ? e : NULL;

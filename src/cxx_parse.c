@@ -279,6 +279,8 @@ Type *try_type_specifier(Token **rest, Token *tok) {
   if (d->kind == D_TEMPLATE || (is(tok->next, T_LT) && template_name(tok, d)))
     return template_type(rest, tok, d);
   *rest = tok->next;
+  if (d->ty && d->ty->kind == TY_HALF)
+    have_halfs = true;
   return d->ty;
 }
 
@@ -3753,8 +3755,11 @@ Token *replay_declaration(Token *tok) {
 }
 
 static void declare_builtins(void) {
-  static struct { char *name; Type **ty; } types[] = {{"__int128_t", &ty_int128}, {"__uint128_t", &ty_uint128}};
-  for (size_t i = 0; i < sizeof(types) / sizeof(*types); i++) {
+  static struct { char *name; Type **ty; } types[] = {{"__int128_t", &ty_int128}, {"__uint128_t", &ty_uint128},
+                                                  {"_Float16", &ty_half[HALF_FLOAT16]},
+                                                  {"__fp16", &ty_half[HALF_FP16]}, {"__bf16", &ty_half[HALF_BF16]}};
+  size_t n = sizeof(types) / sizeof(*types) - (target.arch == ARCH_ARM64 ? 0 : 2);
+  for (size_t i = 0; i < n; i++) {
     Decl *d = new_decl(D_TYPE, intern_name(types[i].name, strlen(types[i].name)), NULL, global_ns);
     d->ty = *types[i].ty;
     bind_decl(global_ns, d->name, d);

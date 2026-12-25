@@ -562,6 +562,7 @@ static char *builtin_type(Type *ty) {
   case TY_LONG: return u ? "m" : "l";
   case TY_LLONG: return u ? "y" : "x";
   case TY_INT128: return u ? "o" : "n";
+  case TY_HALF: return ty->half == HALF_FP16 ? "Dh" : ty->half == HALF_BF16 ? "u6__bf16" : "DF16_";
   case TY_FLOAT: return "f";
   case TY_DOUBLE: return "d";
   case TY_LDOUBLE: return "e";
@@ -1210,6 +1211,8 @@ static void literal(Mangler *m, Token *tok) {
     memcpy(&w, &f, 4);
     memcpy(&x, &d, 8);
     puts_(m, tok->ty->kind == TY_FLOAT ? format("%08x", w) : format("%016llx", (unsigned long long)x));
+  } else if (tok->ty->kind == TY_HALF) {
+    puts_(m, format("%04x", half_bits(tok->fval)));
   } else if (is_flonum(tok->ty)) {
     puts_(m, format("%La", tok->fval));
   } else {

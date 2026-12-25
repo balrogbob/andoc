@@ -991,7 +991,7 @@ static bool is_typename(Token *tok) {
     "constexpr", "__auto_type", "__builtin_va_list",
     "_Nonnull", "_Nullable", "_Null_unspecified", "__nonnull", "__nullable",
     "__null_unspecified", "_BitInt", "_Complex", "__complex__", "__complex", "__int128", "__int128_t", "__uint128_t",
-    "_Float32", "_Float64", "_Float32x", "_Float64x", "_Float128", NULL,
+    "_Float32", "_Float64", "_Float32x", "_Float64x", "_Float128", "_Float16", "__fp16", "__bf16", NULL,
   };
   if (tok->kind == TK_IDENT && is_builtin_type_name(tok))
     return true;
@@ -1003,8 +1003,19 @@ static bool is_typename(Token *tok) {
   return is_typedef_name(tok);
 }
 
+// Which 2-byte floating type tok names, or -1.
+static int half_type_name(Token *tok) {
+  if (equal(tok, "_Float16"))
+    return HALF_FLOAT16;
+  if (target.arch != ARCH_ARM64)
+    return -1;
+  return equal(tok, "__fp16") ? HALF_FP16 : equal(tok, "__bf16") ? HALF_BF16 : -1;
+}
+
 // Type names of GCC that are identifiers for the tokenizer.
 bool is_builtin_type_name(Token *tok) {
+  if (*tok->loc == '_' && half_type_name(tok) >= 0)
+    return true;
   return *tok->loc == '_' &&
          (equal(tok, "__int128_t") || equal(tok, "__uint128_t") || equal(tok, "_Float32") ||
           equal(tok, "_Float64") || equal(tok, "_Float32x") || equal(tok, "_Float64x") ||
@@ -1199,6 +1210,11 @@ static Type *declspec(Token **rest, Token *tok, Attr *attr) {
       ty = equal(tok, "_Float32") ? ty_float
            : (equal(tok, "_Float64") || equal(tok, "_Float32x")) ? ty_double
            : ty_ldouble;
+    } else if (*tok->loc == '_' && half_type_name(tok) >= 0) {
+      if (ty || counter || longs)
+        break;
+      ty = ty_half[half_type_name(tok)];
+      have_halfs = true;
     } else if (equal(tok, "_Complex") || equal(tok, "__complex__") || equal(tok, "__complex")) {
       if (cx_tok)
         error_tok(tok, "duplicate '%.*s'", tok->len, tok->loc);
@@ -2408,6 +2424,8 @@ int64_t truncate_int(int64_t v, Type *ty) {
 }
 
 long double round_fp(long double x, Type *ty) {
+  if (ty->kind == TY_HALF)
+    return half_value(half_bits(x));
   if (ty->kind == TY_FLOAT)
     return (float)x;
   if (ty->kind == TY_DOUBLE || (ty->kind == TY_LDOUBLE && target.long_double_is_double))
@@ -2444,6 +2462,8 @@ static u128 load_u128(char *p) {
 
 // Floating value of type ty at p (target format).
 long double fp_at(Type *ty, char *p) {
+  if (ty->kind == TY_HALF)
+    return half_value((uint16_t)((uint8_t)p[0] | (uint8_t)p[1] << 8));
   if (ty->kind == TY_FLOAT) {
     float f;
     memcpy(&f, p, 4);
@@ -2945,8 +2965,7 @@ static void check_constexpr_init(Node *e, Type *ty, Token *tok) {
                     : (long double)eval_rel(e, NULL);
     if (v != v)   // NaN: nothing to check
       return;
-    long double r = ty->kind == TY_FLOAT ? (long double)(float)v
-                    : (ty->kind == TY_DOUBLE || (ty->kind == TY_LDOUBLE && target.long_double_is_double)) ? (long double)(double)v : v;
+    long double r = round_fp(v, ty);
     if (r != v)
       error_tok(tok, "constexpr value is not exactly representable in the object's type");
     return;
@@ -3865,6 +3884,10 @@ static bool is_binary64(Type *ty) {
 // Binary128 value of a floating literal node of type ty, exactly rounded to
 // ty's own precision.
 static u128 quad_of_literal(Token *t, Type *ty) {
+  if (ty->kind == TY_HALF) {
+    u128 m = literal_round(t->loc, t->len, 11, -14, 15);
+    return quad_from_ieee(m.lo, 10, 5);
+  }
   if (ty->kind == TY_FLOAT) {
     u128 m = literal_round(t->loc, t->len, 24, -126, 127);
     return quad_from_ieee(m.lo, 23, 8);
@@ -3984,6 +4007,8 @@ static u128 quad_from_ieee(uint64_t bits, int fbits, int ebits) {
 
 // Rounds a binary128 value to the precision of ty.
 static u128 quad_fit(u128 q, Type *ty) {
+  if (ty->kind == TY_HALF)
+    return quad_from_ieee(quad_to_ieee(q, 10, 5), 10, 5);
   if (ty->kind == TY_FLOAT)
     return quad_from_ieee(quad_to_ieee(q, 23, 8), 23, 8);
   if (is_binary64(ty))
@@ -3994,7 +4019,7 @@ static u128 quad_fit(u128 q, Type *ty) {
 // Binary128 value of a wide integer constant, rounded once to ty's precision.
 static u128 quad_of_wide(Node *node, Type *ty) {
   uint64_t m[2];
-  int exp, prec = ty->kind == TY_FLOAT ? 24 : is_binary64(ty) ? 53 : 113;
+  int exp, prec = ty->kind == TY_HALF ? 11 : ty->kind == TY_FLOAT ? 24 : is_binary64(ty) ? 53 : 113;
   int neg = wide_round(node, prec, m, &exp);
   if (!(m[0] | m[1]))
     return mk(0, 0);
@@ -4011,7 +4036,7 @@ static u128 quad_of_wide(Node *node, Type *ty) {
     m[0] <<= s;
   }
   uint64_t sign = neg ? SIGN64 : 0;
-  int max = ty->kind == TY_FLOAT ? 127 : is_binary64(ty) ? 1023 : 16383;
+  int max = ty->kind == TY_HALF ? 15 : ty->kind == TY_FLOAT ? 127 : is_binary64(ty) ? 1023 : 16383;
   if (exp > max)
     return mk(sign | (uint64_t)0x7fff << 48, 0);
   return mk(sign | (uint64_t)(exp + 16383) << 48 | (m[1] & M48), m[0]);
@@ -4090,7 +4115,9 @@ static void put_le(char *dst, uint64_t v, int n) {
 
 // Stores q in the target's format of the floating type ty, rounded to it.
 static void put_quad(char *dst, u128 q, Type *ty) {
-  if (ty->kind == TY_FLOAT) {
+  if (ty->kind == TY_HALF) {
+    put_le(dst, quad_to_ieee(q, 10, 5), 2);
+  } else if (ty->kind == TY_FLOAT) {
     put_le(dst, quad_to_ieee(q, 23, 8), 4);
   } else if (is_binary64(ty)) {
     put_le(dst, quad_to_ieee(q, 52, 11), 8);
@@ -4412,7 +4439,9 @@ void write_scalar(Node *expr, Type *ty, int64_t off) {
   }
   if (is_flonum(ty)) {
     long double v = eval_fp(new_cast(expr, ty));
-    if (ty->kind == TY_FLOAT) {
+    if (ty->kind == TY_HALF) {
+      put_le(gbuf + off, half_bits(v), 2);
+    } else if (ty->kind == TY_FLOAT) {
       float f = (float)v;
       memcpy(gbuf + off, &f, 4);
     } else if (ty->kind == TY_DOUBLE) {
@@ -5669,7 +5698,7 @@ static Node *funcall(Token **rest, Token *tok, Node *fn) {
       if (!is_struct_or_union(param))
         arg = new_cast(arg, param);
       param = param->next;
-    } else if (arg->ty->kind == TY_FLOAT) {
+    } else if (arg->ty->kind == TY_FLOAT || (arg->ty->kind == TY_HALF && arg->ty->half == HALF_FP16)) {
       arg = new_cast(arg, ty_double);
     } else if (is_integer(arg->ty) && !is_bitint(arg->ty)) {
       arg = new_cast(arg, promoted_type(value_type(arg)));
@@ -6134,7 +6163,7 @@ static Node *fp_isfinite(Node *v, Token *tok) {
 }
 
 static Node *fp_isnormal(Node *v, Token *tok) {
-  long double minv = v->ty->kind == TY_FLOAT ? FLT_MIN
+  long double minv = v->ty->kind == TY_HALF ? half_value(0x400) : v->ty->kind == TY_FLOAT ? FLT_MIN
                    : v->ty->kind == TY_DOUBLE ? DBL_MIN : LDBL_MIN;
   Node *zero = new_int_node(0, ty_int, tok);
   Node *neg = new_binary(ND_SUB, zero, dup_node(v), tok);
@@ -6152,7 +6181,10 @@ static Node *fp_isnormal(Node *v, Token *tok) {
 static Node *fp_signbit(Node *v, Token *tok) {
   Node *addr = new_unary_node(ND_ADDR, dup_node(v), tok);
   Node *res;
-  if (v->ty->kind == TY_FLOAT) {
+  if (v->ty->kind == TY_HALF) {
+    Node *p = new_cast(addr, pointer_to(ty_ushort));
+    res = new_binary(ND_SHR, new_unary_node(ND_DEREF, p, tok), new_int_node(15, ty_int, tok), tok);
+  } else if (v->ty->kind == TY_FLOAT) {
     Node *p = new_cast(addr, pointer_to(ty_uint));
     res = new_binary(ND_SHR, new_unary_node(ND_DEREF, p, tok), new_int_node(31, ty_int, tok), tok);
   } else if (v->ty->kind == TY_DOUBLE || (v->ty->kind == TY_LDOUBLE && target.long_double_is_double)) {
@@ -6660,7 +6692,7 @@ Node *builtin_expr(Token **rest, Token *tok) {
     case TY_BOOL: c = 4; break;
     case TY_BITINT: c = 18; break;
     case TY_ENUM: c = 3; break;
-    case TY_FLOAT: case TY_DOUBLE: case TY_LDOUBLE: c = 8; break;
+    case TY_HALF: case TY_FLOAT: case TY_DOUBLE: case TY_LDOUBLE: c = 8; break;
     case TY_COMPLEX: c = 9; break;
     case TY_STRUCT: c = 12; break;
     case TY_UNION: c = 13; break;
@@ -6726,6 +6758,10 @@ Node *builtin_expr(Token **rest, Token *tok) {
   }
   if (!strcmp(nm, "__builtin_huge_vall") || !strcmp(nm, "__builtin_infl")) {
     return new_float_node(INFINITY, ty_ldouble, tok);
+  }
+  if (!strcmp(nm, "__builtin_huge_valf16") || !strcmp(nm, "__builtin_inff16") || !strcmp(nm, "__builtin_nanf16")) {
+    have_halfs = true;
+    return new_float_node(nm[10] == 'n' ? NAN : INFINITY, ty_half[HALF_FLOAT16], tok);
   }
   if (!strcmp(nm, "__builtin_nan")) return new_float_node(NAN, ty_double, tok);
   if (!strcmp(nm, "__builtin_nanf")) return new_float_node(NAN, ty_float, tok);
@@ -7417,7 +7453,7 @@ static void asm_register_var(AsmOperand *op, Node *e) {
 
 // Whether output e can go straight to the variable.
 static bool asm_plain_var(Node *e) {
-  return e->kind == ND_VAR && e->var->is_local && !e->ty->is_volatile && !e->ty->is_atomic &&
+  return e->kind == ND_VAR && e->var->is_local && !e->ty->is_volatile && e->ty->kind != TY_HALF && !e->ty->is_atomic &&
          (is_integer(e->ty) || is_flonum(e->ty) || e->ty->kind == TY_PTR || e->ty->kind == TY_VECTOR) &&
          MAX(e->var->align, e->ty->align) <= 16;
 }
@@ -8736,6 +8772,8 @@ Obj *parse_end(void) {
     lower_bitints(globals_head);
   if (complex_types)
     lower_complex(globals_head);
+  if (have_halfs)
+    lower_halfs(globals_head);
   if (have_vectors)
     lower_vectors(globals_head);
   compute_liveness();

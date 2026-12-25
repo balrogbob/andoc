@@ -22,6 +22,8 @@ Type *ty_intptr;     // pointer-sized signed/unsigned integers (long long when l
 Type *ty_uintptr;
 
 Type *ty_float;
+Type *ty_half[HALF_NUM];
+Type *half_element[HALF_NUM];
 Type *ty_double;
 Type *ty_ldouble;
 Type *ty_int128;     // __int128 (16 bytes, align 16)
@@ -42,7 +44,7 @@ Type *ty_char32;
 static Type *va_list_ty;
 
 // Follow copy_type() links back to the type the copies were made from.
-static Type *canonical(Type *ty) {
+Type *canonical(Type *ty) {
   while (ty->origin)
     ty = ty->origin;
   return ty;
@@ -102,6 +104,12 @@ void init_types(void) {
   ty_uintptr = target.long_size == 8 ? ty_ulong : ty_ullong;
 
   ty_float = new_type(TY_FLOAT, 4, 4);
+  for (int i = 0; i < HALF_NUM; i++) {
+    ty_half[i] = new_type(TY_HALF, 2, 2);
+    ty_half[i]->half = i;
+    half_element[i] = copy_type(ty_half[i]);
+  }
+  have_halfs = false;
   ty_double = new_type(TY_DOUBLE, 8, 8);
   ty_ldouble = new_type(TY_LDOUBLE, target.long_double_size, target.long_double_size);
   ty_int128 = new_type(TY_INT128, 16, 16);
@@ -136,7 +144,7 @@ bool is_integer(Type *ty) {
 }
 
 bool is_flonum(Type *ty) {
-  return ty->kind == TY_FLOAT || ty->kind == TY_DOUBLE || ty->kind == TY_LDOUBLE;
+  return ty->kind == TY_FLOAT || ty->kind == TY_DOUBLE || ty->kind == TY_LDOUBLE || ty->kind == TY_HALF;
 }
 
 bool is_numeric(Type *ty) {
@@ -177,6 +185,8 @@ Type *copy_type(Type *ty) {
 Type *vector_of(Type *base, int len, char *name) {
   have_vectors = true;
   base = canonical(base);
+  if (base->kind == TY_HALF)
+    base = half_element[base->half];
   for (int i = 0; i < nvectors; i++) {
     Type *v = vectors[i];
     if (v->base == base && v->array_len == len && (v->vec_name && name ? !strcmp(v->vec_name, name) : v->vec_name == name))
@@ -528,6 +538,8 @@ static bool compatible(Type *t1, Type *t2, bool top) {
   case TY_DOUBLE:
   case TY_LDOUBLE:
     return t1->is_unsigned == t2->is_unsigned && t1->bit_width == t2->bit_width;
+  case TY_HALF:
+    return t1->half == t2->half;
   case TY_COMPLEX:
     return compatible(t1->base, t2->base, true);
   case TY_VECTOR:   // int8x16_t is compatible with vector_size(16) signed char, not with poly8x16_t
@@ -573,6 +585,8 @@ bool is_compatible(Type *t1, Type *t2) {
 
 // Integer promotion (C11 6.3.1.1) of an arithmetic type.
 Type *int_promote(Type *ty) {
+  if (ty->kind == TY_HALF && ty->half == HALF_FP16)
+    return ty_float;
   if (ty->kind == TY_ENUM) {
     if (ty->enum_base)
       return int_promote(ty->enum_base);
@@ -644,6 +658,10 @@ Type *arith_common(Type *a, Type *b) {
     return ty_double;
   if (a->kind == TY_FLOAT || b->kind == TY_FLOAT)
     return ty_float;
+  if (a->kind == TY_HALF || b->kind == TY_HALF) {
+    Type *h = a->kind == TY_HALF ? a : b, *o = h == a ? b : a;
+    return h->half == HALF_FP16 || (o->kind == TY_HALF && o->half != h->half) ? ty_float : ty_half[h->half];
+  }
 
   a = int_promote(a);
   b = int_promote(b);
