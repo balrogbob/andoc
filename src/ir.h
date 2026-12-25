@@ -564,6 +564,9 @@ typedef struct {
   // Mask of allocatable fp registers that call setup writes one after another:
   // not for a vreg that is live at a call, as one that it passes.
   uint32_t call_fp;
+  // Sets want[v] to the register that the ABI passes v in, as a parameter or an
+  // argument of a call; a vreg with -1 there has no such wish. NULL: none.
+  void (*wants)(const IrFunc *f, int *want);
   // Rematerialization (both NULL: never). remat_def: may the value defined
   // by this IR_CONST / IR_ADDR be recomputed at its uses? remat_use: may the
   // vreg operand at `use` (a pointer into `in`, as ir_inst_uses gives it)

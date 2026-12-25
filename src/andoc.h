@@ -677,6 +677,7 @@ extern bool opt_visibility_hidden;// -fvisibility=hidden
 // The environment variable ANDOC_OPT_LEVEL overrides the command line.
 extern int opt_level;
 extern bool opt_fast_math;        // -ffast-math / -Ofast: fp reassociation allowed
+extern bool opt_exe;                // the object becomes part of an executable (default), not of a shared library (-fPIC)
 extern bool opt_strict_aliasing;    // -fstrict-aliasing (default): an object is only accessed as its own type (see alias_class)
 extern bool opt_delete_null_checks; // -fdelete-null-pointer-checks (default): a dereferenced pointer is non-null
 extern bool opt_eh_syntax;          // -fandoc-eh: syntax for exceptions in C, for runtime/cxx and tests (see eh_syntax_stmt)
@@ -869,6 +870,10 @@ static inline bool is_bitint(Type *ty) { return ty && ty->kind == TY_BITINT; }
 static inline bool is_wide_bitint(Type *ty) { return is_bitint(ty) && ty->bit_width > 64; }
 Type *complex_type(Type *base);                   // one object per component type
 extern Type *complex_types;                       // every TY_COMPLEX type made so far
+// Whether v is a variable that this unit defines for an executable: no other
+// module's definition can take its place, so it needs no GOT entry.
+static inline bool exe_variable(Obj *v) { return opt_exe && v->is_definition && !v->is_function; }
+
 static inline bool is_complex(Type *ty) { return ty && ty->kind == TY_COMPLEX; }
 Type *va_list_type(void);  // target-specific __builtin_va_list
 void add_type(Node *node);
@@ -1198,6 +1203,7 @@ typedef struct {
   char *path;
   char *soname;        // DT_SONAME, or basename of path
   StringArray defined; // dynamic symbols this shared library defines
+  StringArray undefined; // and those that it expects from another module
 } SharedLib;
 
 // Read an ELF shared object's dynamic symbol table. NULL if not an ELF .so.

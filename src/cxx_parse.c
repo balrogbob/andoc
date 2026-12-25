@@ -1596,6 +1596,10 @@ Obj *runtime_fn(char *name, Type *ret, int nparams, ...) {
     o->is_function = true;
     o->is_extern = true;
     o->is_placeholder = true;
+    static char *noret[] = {"__cxa_throw", "__cxa_rethrow", "__cxa_throw_bad_array_new_length", "__cxa_bad_cast",
+                            "__cxa_bad_typeid"};
+    for (int i = 0; i < 5; i++)
+      o->is_noreturn |= !strcmp(name, noret[i]);
     add_global(o);
   }
   return o;

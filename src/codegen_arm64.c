@@ -1095,7 +1095,7 @@ static void call_sym(char *name) {
 // Address of a global symbol into rd (x0 normally).
 static void global_addr(int rd, Obj *var, char *name) {
   ObjSymbol *sym = obj_symbol(OUT, name);
-  bool local = (var->is_static || var->is_hidden || var->is_protected || startswith(name, ".L")) &&
+  bool local = (var->is_static || var->is_hidden || var->is_protected || exe_variable(var) || startswith(name, ".L")) &&
                var->is_definition;
   if (local) {
     obj_reloc(TEXT, here(), R_AARCH64_ADR_PREL_PG_HI21, sym, 0);

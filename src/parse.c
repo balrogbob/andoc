@@ -102,6 +102,7 @@ int opt_level;
 bool opt_dump_ir;
 bool opt_eh_syntax;
 bool opt_strict_aliasing = true;
+bool opt_exe = true;
 bool opt_delete_null_checks = true;
 bool opt_fast_math;
 

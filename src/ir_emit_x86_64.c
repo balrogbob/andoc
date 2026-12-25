@@ -415,7 +415,7 @@ static void enc_movq_gx(ByteBuf *b, bool w, int gpr, int xmm) { enc_sse(b, PFX_6
 // function, calls included: call setup and entry are parallel moves, which
 // handle a vreg that sits in an argument register that another argument
 // overwrites. rcx and rdx are argument registers too but stay scratch.
-static const int int_pool[] = {R10, R8, R9, RDI, RSI, RBX, RBP, R12, R13, R14, R15};
+static const int int_pool[] = {RSI, RDI, R10, R9, R8, RBX, RBP, R12, R13, R14, R15};
 // xmm2..xmm7 are argument registers in SysV: a vreg that is live at an IR_CALL
 // gets none of them (call_fp; IR_CXMUL clobbers nothing). xmm0 and xmm1 stay
 // out: fneg and ftoui use them as scratch.
@@ -495,9 +495,11 @@ static bool x86_remat_free(const IrInst *def, const IrInst *in, const int *use) 
   }
 }
 
+static void x86_wants(const IrFunc *f, int *want);
+
 static const IrTarget x86_target = {
   .int_regs = int_pool, .n_int_regs = 11,
-  .fp_regs = fp_pool, .n_fp_regs = 13, .call_fp = 0xfc,
+  .fp_regs = fp_pool, .n_fp_regs = 13, .call_fp = 0xfc, .wants = x86_wants,
   .callee_saved = x86_callee_saved,
   .remat_def = x86_remat_def, .remat_use = x86_remat_use, .remat_free = x86_remat_free,
 };
@@ -635,7 +637,7 @@ static bool is_local_binding(Obj *v) {
     return true;
   if (!target.pic)
     return true;   // no GOT (Windows: the PE linker resolves every address)
-  return v->is_definition && (v->is_static || v->is_hidden || v->is_protected);
+  return v->is_definition && (v->is_static || v->is_hidden || v->is_protected || exe_variable(v));
 }
 
 // Relocation at `at` against sym with the given addend.
@@ -987,6 +989,20 @@ static void emit_alu(IrInst *in, int op) {
       b = t;
     }
     remat_imm(&b);
+  }
+  // On a spill slot, in place: op [slot], b.
+  if (d.kind == RM_MEM && a.kind == IRO_VREG && F->vregs[a.vreg].loc.kind == IRL_SPILL &&
+      F->vregs[a.vreg].loc.slot == F->vregs[v].loc.slot && a.vreg != fold_v) {
+    Rm bm = b.kind == IRO_VREG ? vrm(b.vreg) : rm_reg(-1);
+    if (b.kind == IRO_IMM ? sz == 4 || fits32(imm_of(&b)) : bm.kind == RM_REG) {
+      if (b.kind == IRO_IMM)
+        enc_alu_ri(code, op, sz, d, imm_of(&b));
+      else
+        enc_alu_mr(code, op, sz, d, bm.reg);
+      flags_v = v;
+      flags_sz = sz;
+      return;
+    }
   }
   // k - b with a remat constant k: mov t, k; sub t, b (or neg, add k in b's register).
   {
@@ -2695,10 +2711,19 @@ static void emit_call(IrInst *in) {
   // An indirect target in an argument register is saved before the setup
   // writes that register; it is loaded into r11 after the setup.
   memset(stashed, 0, sizeof stashed);
+  bool save_target = false;
   if (!in->callee) {
-    IrLoc *l = &F->vregs[in->a.vreg].loc;
-    if (l->kind == IRL_REG && is_arg_reg(l->reg))
-      enc_store(code, 8, stash_rm(4), l->reg);
+    Rm m = vrm(in->a.vreg);
+    int written = ret_mem ? unit_dst_mask(in, pl, nargs) : 0;
+    for (int j = 0; j < nargs; j++) {
+      if (pl[j].kind == PK_REGS)
+        written |= unit_dst_mask(in, pl, j);
+      if (target.ms_abi && pl[j].dup_gp >= 0)
+        written |= 1 << pl[j].dup_gp;
+    }
+    save_target = m.kind == RM_REG && is_arg_reg(m.reg) && (written >> m.reg & 1);
+    if (save_target)
+      enc_store(code, 8, stash_rm(4), m.reg);
   }
   emit_call_setup(in, pl, ret_mem);
   // MS ABI, variadic or unprototyped callee: floating register arguments are
@@ -2728,14 +2753,13 @@ static void emit_call(IrInst *in) {
       enc_mov_imm(code, RAX, nvec);
   }
   // An indirect target is called through its own location: a register that
-  // no setup or variadic write touches (R10, RBX, RBP, R12-R15), or its frame
-  // slot (rsp is fixed across the call). An argument-register target was
-  // stashed before the setup and is reloaded into r11, as before. RAX, RCX,
+  // no setup or variadic write touches, its frame slot (rsp is fixed across the
+  // call), or where fold_load found it. A target whose register the setup
+  // writes was stashed before that and is reloaded into r11. RAX, RCX,
   // RDX and R11 are never allocated, so a target cannot sit in them.
   Rm tgt = rm_reg(R11);
   if (!in->callee) {
-    IrLoc *l = &F->vregs[in->a.vreg].loc;
-    if (l->kind == IRL_REG && is_arg_reg(l->reg)) {
+    if (save_target) {
       enc_load(code, 8, R11, stash_rm(4));
     } else {
       tgt = vrm(in->a.vreg);
@@ -3279,6 +3303,49 @@ static bool precheck(void) {
 
 // Where each parameter arrives. The hidden result pointer takes rdi when the
 // function returns an aggregate in memory, so the parameters start at rsi.
+static void compute_param_locs(void);
+
+// Parameters stay in the registers they arrive in, and a vreg is computed where
+// a call takes it (IrTarget.wants).
+static void x86_wants(const IrFunc *f, int *want) {
+  compute_param_locs();
+  const IrBlock *e = f->blocks[0];
+  for (int k = 0; k < e->ninsts; k++) {
+    const IrInst *in = &e->insts[k];
+    if (in->op == IR_PARAM && !in->aggr && ploc[in->imm].kind == PK_REGS)
+      want[in->dst] = ploc[in->imm].reg[0];
+  }
+  free(ploc);
+  ploc = NULL;
+  PLoc *pl = NULL;
+  int cap = 0;
+  for (int b = 0; b < f->nblocks; b++)
+    for (int k = 0; k < f->blocks[b]->ninsts; k++) {
+      IrInst *in = &f->blocks[b]->insts[k];
+      if (in->op != IR_CALL)
+        continue;
+      // An indirect target, and the table that it is loaded from, where no
+      // argument goes.
+      if (!in->callee && want[in->a.vreg] < 0) {
+        want[in->a.vreg] = R10;
+        const IrInst *ld = in - 1;
+        if (k > 0 && ld->op == IR_LOAD && ld->dst == in->a.vreg && ld->addr.kind == IRA_VREG && want[ld->addr.vreg] < 0)
+          want[ld->addr.vreg] = R10;
+      }
+      if (in->nargs > cap)
+        pl = realloc(pl, sizeof(PLoc) * (cap = in->nargs * 2));
+      int nvec;
+      place_call(in, pl, &nvec);
+      for (int j = 0; j < in->nargs; j++) {
+        IrOperand *o = &in->args[j];
+        if (o->kind == IRO_VREG && !o->aggr && pl[j].kind == PK_REGS && pl[j].cls[0] == EC_INT &&
+            want[o->vreg] < 0)
+          want[o->vreg] = pl[j].reg[0];
+      }
+    }
+  free(pl);
+}
+
 static void compute_param_locs(void) {
   ploc = F->nparams ? calloc(F->nparams, sizeof(PLoc)) : NULL;
   if (target.ms_abi) {
@@ -3532,11 +3599,23 @@ static bool in_reg(int v, int r) { return F->vregs[v].loc.kind == IRL_REG && F->
 static bool fold_load(IrBlock *b, int k) {
   IrInst *ld = &b->insts[k], *in = ld + 1;
   if (k + 1 >= b->ninsts || ld->op != IR_LOAD || ld->is_volatile || irt_is_vec(ld->type) ||
-      ld->mem_size != size_of(ld->type) || nuse[ld->dst] != 1 || in->type != ld->type)
+      ld->mem_size != size_of(ld->type) || nuse[ld->dst] != 1 || (in->type != ld->type && in->op != IR_CALL))
     return false;
   int v = ld->dst;
   bool ina = in->a.kind == IRO_VREG && in->a.vreg == v, inb = in->b.kind == IRO_VREG && in->b.vreg == v;
   switch (in->op) {
+  case IR_CALL: {
+    // call [m]: the setup must not write what m reads.
+    if (in->callee || !ina || ld->addr.kind != IRA_VREG || ld->addr.has_index || inb)
+      return false;
+    for (int i = 0; i < in->nargs; i++)
+      if (in->args[i].kind == IRO_VREG && in->args[i].vreg == v)
+        return false;
+    IrLoc *l = &F->vregs[ld->addr.vreg].loc;
+    if (l->kind != IRL_REG || is_arg_reg(l->reg))
+      return false;
+    break;
+  }
   case IR_ADD: case IR_MUL: case IR_AND: case IR_OR: case IR_XOR: case IR_FADD: case IR_FMUL:
     if (ina && in->b.kind == IRO_VREG && !inb) {
       IrOperand t = in->a;
@@ -3575,7 +3654,7 @@ static bool fold_load(IrBlock *b, int k) {
   if (ad->has_index)
     rx = F->vregs[ad->index].loc.reg;
   // The result may be written before the memory is read.
-  if (in->has_dst && !irt_is_fp(F->vregs[in->dst].type) && ((rb >= 0 && in_reg(in->dst, rb)) || (rx >= 0 && in_reg(in->dst, rx))))
+  if (in->has_dst && in->op != IR_CALL && !irt_is_fp(F->vregs[in->dst].type) && ((rb >= 0 && in_reg(in->dst, rb)) || (rx >= 0 && in_reg(in->dst, rx))))
     return false;
   fold_rm = addr_mem(&ld->addr).rm;
   fold_v = v;

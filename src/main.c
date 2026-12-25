@@ -1465,8 +1465,11 @@ static bool known_option(char *a) {
 static void cc_parse(StringArray *args) {
   static int unwind_opts;   // which of the three options ask for unwind tables
   bool strict = false;
-  for (int i = 0; i < args->len; i++)
+  for (int i = 0; i < args->len; i++) {
     strict |= !strcmp(args->data[i], "-Werror=unknown-warning-option");
+    if (!strcmp(args->data[i], "-shared"))
+      opt_exe = false;
+  }
   for (int i = 0; i < args->len; i++) {
     char *a = args->data[i];
 
@@ -1586,6 +1589,9 @@ static void cc_parse(StringArray *args) {
     else if (!strcmp(a, "-fno-common")) opt_fcommon = false;
     else if (!strcmp(a, "-fvisibility=hidden")) opt_visibility_hidden = true;
     else if (!strcmp(a, "-fvisibility=default")) opt_visibility_hidden = false;
+    else if (!strcmp(a, "-fPIC") || !strcmp(a, "-fpic")) opt_exe = false;
+    else if (!strcmp(a, "-fPIE") || !strcmp(a, "-fpie") || !strcmp(a, "-fno-PIC") || !strcmp(a, "-fno-pic"))
+      opt_exe = true;
     else if (!strcmp(a, "-fstrict-aliasing")) opt_strict_aliasing = true;
     else if (!strcmp(a, "-fno-strict-aliasing")) opt_strict_aliasing = false;
     else if (!strcmp(a, "-fdelete-null-pointer-checks")) opt_delete_null_checks = true;

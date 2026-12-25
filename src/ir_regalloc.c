@@ -100,7 +100,7 @@ typedef struct {
   bool own_crosses;
   uint32_t avoid;      // registers that an asm statement or call in its ranges changes
   uint32_t own_avoid;
-  int want;            // the register that an asm statement needs it in, or -1
+  int want;            // the register that an asm statement or a call needs it in, or -1
 } Iv;
 
 // One occupied range of a register (or spill slot): the vreg that holds it.
@@ -1722,6 +1722,16 @@ void ir_regalloc(IrFunc *f, const IrTarget *t) {
     iv[v].alias_head = iv[v].alias_next = -1;
     iv[v].slot = -1;
     iv[v].want = -1;
+  }
+  const char *wants = getenv("ANDOC_RA_WANTS");
+  if (t->wants && !(wants && !strcmp(wants, "0"))) {
+    int *want = malloc(sizeof(int) * (nv + 1));
+    for (int v = 0; v < nv; v++)
+      want[v] = -1;
+    t->wants(f, want);
+    for (int v = 0; v < nv; v++)
+      iv[v].want = want[v];
+    free(want);
   }
   // Call positions, in increasing order (layout order is position order).
   int64_t *calls = NULL;

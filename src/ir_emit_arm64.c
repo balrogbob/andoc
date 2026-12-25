@@ -654,7 +654,7 @@ static void st_fp(int size, int rt, int rn, int64_t off) { mem_imm(fp_mem_op(siz
 static void sym_addr(int rd, Obj *var) {
   char *name = obj_symbol_name(var);
   ObjSymbol *sym = obj_symbol(OUT, name);
-  bool local = (var->is_static || var->is_hidden || var->is_protected || startswith(name, ".L")) &&
+  bool local = (var->is_static || var->is_hidden || var->is_protected || exe_variable(var) || startswith(name, ".L")) &&
                var->is_definition;
   if (local) {
     obj_reloc(SEC, here(), R_AARCH64_ADR_PREL_PG_HI21, sym, 0);

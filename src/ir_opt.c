@@ -3077,6 +3077,11 @@ static bool iv_try(IvCtx *c, int iv, int bu, int ku, int64_t step, IrType t) {
       // counter below) is folded by copy propagation, not given a new IV.
       if (!in->has_dst || !inS[in->dst] || in->type != IRT_I64 || in->op == IR_MOV)
         continue;
+      // Nor is iv + constant: an address takes it as an offset, and it costs
+      // one instruction where it is used, as the new IV would.
+      if ((in->op == IR_ADD || in->op == IR_SUB) && in->a.kind == IRO_VREG && in->a.vreg == iv &&
+          in->b.kind == IRO_IMM && imm_fits32(IRT_I64, in->b.imm))
+        continue;
       int w = in->dst;
       bool ok = true, nonS = false;
       int maxu = -1;
