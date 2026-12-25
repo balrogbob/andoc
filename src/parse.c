@@ -8217,8 +8217,22 @@ static void lower_emutls(void) {
 
 TopAsm *top_asms;
 
-Token *top_level_asm(Token *tok) {
+static void push_top_level_asm(Token *text) {
   static TopAsm **end = &top_asms;
+  *end = xcalloc(1, sizeof(TopAsm));
+  (*end)->tok = text;
+  end = &(*end)->next;
+}
+
+// Text for the assembler that the compiler made itself; tok is for errors.
+void add_top_level_asm(char *text, Token *tok) {
+  Token *t = xcalloc(1, sizeof(Token));
+  *t = *tok;
+  t->str = text;
+  push_top_level_asm(t);
+}
+
+Token *top_level_asm(Token *tok) {
   tok = tok->next;
   while (equal(tok, "volatile") || equal(tok, "__volatile__") || equal(tok, "__volatile") ||
          equal(tok, "inline") || equal(tok, "__inline__") || equal(tok, "__inline"))
@@ -8226,9 +8240,7 @@ Token *top_level_asm(Token *tok) {
   tok = skip(tok, "(");
   if (tok->kind != TK_STR || tok->ty->base->size != 1)
     error_tok(tok, "expected a string literal");
-  *end = xcalloc(1, sizeof(TopAsm));
-  (*end)->tok = concat_strings(&tok, tok);
-  end = &(*end)->next;
+  push_top_level_asm(concat_strings(&tok, tok));
   if (equal(tok, ":"))
     error_tok(tok, "a top-level asm cannot have operands");
   return skip(skip(tok, ")"), ";");

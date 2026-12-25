@@ -13,6 +13,7 @@
 //   cxx_lambda.c  lambda-expressions
 //   cxx_bind.c    structured bindings
 //   cxx_compare.c operator<=> and defaulted comparisons
+//   cxx_tls.c     dynamic initialization of thread_local variables
 //
 // The front end works on C++ types and lowers calls when it makes them: a
 // reference is a pointer (Type.ref), `this` and the address of a class result
@@ -154,6 +155,9 @@ struct Decl {
   bool is_defined;     // variable, enumeration
   bool is_internal;    // no linkage outside the file
   bool is_tls;
+  bool is_gnu_tls;     // __thread: only constant initializers
+  bool is_tls_dynamic; // initialized by __tls_init
+  bool is_constinit;
   bool attr_used;
   bool is_mutable;     // field
   bool by_ptr;         // parameter or result object: var is its address
@@ -771,6 +775,15 @@ Node *copy_bound_array(Node *dst, Type **ty, Node *e, Token *tok);
 void bind_names(Decl **names, Decl *v);
 
 //
+// cxx_tls.c
+//
+
+Node *tls_variable(Decl *v, Token *tok);
+Obj *tls_init_function(void);
+void run_at_thread_start(Decl *v, Node *stmt);
+void finish_tls(void);
+
+//
 // cxx_compare.c
 //
 
@@ -821,6 +834,7 @@ Obj *vtable_of(CxxClass *c);
 Obj *vtt_of(CxxClass *c);
 Obj *typeinfo_of(Type *ty, Token *tok);
 bool emit_pending_vtables(void);
+void finish_thunks(void);
 void virtual_defined(CxxFunc *fn);
 void set_vptrs(CxxClass *c, bool complete, Token *tok);
 Node *vbase_glvalue(Node *obj, CxxClass *vb, Token *tok);
@@ -849,6 +863,8 @@ char *mangle_type(Type *ty);
 char *mangle_ctor_vtable(CxxClass *c, int64_t offset, CxxClass *base);
 char *mangle_thunk(char *target, int64_t this_adj, int64_t vcall, bool covariant, int64_t ret_adj, int64_t ret_vbase);
 char *mangle_guard(Decl *d);
+char *mangle_tls(char *prefix, Decl *d);
+CxxFunc *function_around(Scope *sc);   // whose local scope this is in, or NULL
 char *mangle_ref_temp(Decl *d, int n);
 char *mangle_params(Type *fty);
 

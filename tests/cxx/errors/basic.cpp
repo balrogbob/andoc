@@ -141,3 +141,7 @@ struct A { double d : 3; };
 struct A { ~A() = delete; }; void f() { A a; }
 //# member function
 struct A { int f(); }; void g(A a) { a.f; int x = a.f; }
+//# needs code
+int f(); __thread int x = f();
+//# needs code
+struct A { ~A(); }; __thread A a;

@@ -550,8 +550,50 @@ static Node *adjust_pointer(Obj *p, int64_t adj, int64_t slot, bool slot_first, 
   return v;
 }
 
+typedef struct {
+  Obj *o, *target;
+  Adjust adj;
+} VariadicThunk;
+
+static VariadicThunk *variadic;
+static int nvariadic, cap_variadic;
+
 static bool needs_thunk(Adjust *a) {
   return a->this_adj || a->this_vcall || a->ret_adj || a->ret_vbase;
+}
+
+// The arguments of a variadic function cannot be passed on by a call: its thunk
+// changes the register with `this` and jumps.
+static void variadic_thunk(Obj *o, Obj *to, Adjust *a) {
+  bool arm = target.arch == ARCH_ARM64;
+  char *self = to->ty->is_sret && !arm ? "%rsi" : "%rdi";
+  char *s = o->is_static ? "" : format("%s %s\n", o->is_weak ? ".weak" : ".globl", o->name);
+  if (o->is_hidden)
+    s = format("%s.hidden %s\n", s, o->name);
+  s = format(".pushsection .text\n.p2align 2\n%s.type %s, %%function\n%s:\n", s, o->name, o->name);
+  int64_t adj = a->this_adj, slot = a->this_vcall;
+  if (arm) {
+    if (adj)
+      s = format("%sldr x16, =%lld\nadd x0, x0, x16\n", s, (long long)adj);
+    if (slot)
+      s = format("%sldr x16, [x0]\nldr x17, =%lld\nldr x16, [x16, x17]\nadd x0, x0, x16\n", s, (long long)slot);
+    s = format("%sb %s\n.ltorg\n", s, to->name);
+  } else {
+    if (adj)
+      s = format("%saddq $%lld, %s\n", s, (long long)adj, self);
+    if (slot)
+      s = format("%smovq (%s), %%r10\naddq %lld(%%r10), %s\n", s, self, (long long)slot, self);
+    s = format("%sjmp %s%s\n", s, to->name, to->is_static ? "" : "@PLT");
+  }
+  s = format("%s.size %s, .-%s\n.popsection\n", s, o->name, o->name);
+  add_top_level_asm(s, o->tok);
+  to->is_used_attr = true;
+}
+
+// When it is known which of them other files need.
+void finish_thunks(void) {
+  for (int i = 0; i < nvariadic; i++)
+    variadic_thunk(variadic[i].o, variadic[i].target, &variadic[i].adj);
 }
 
 // The function that adjusts and calls fn.
@@ -561,9 +603,12 @@ static Obj *thunk(CxxFunc *fn, Obj *target, Adjust *a) {
   Obj *o = find_global_obj(name);
   if (o && o->is_definition)
     return o;
+  for (int i = 0; i < nvariadic; i++)
+    if (variadic[i].o == o)
+      return o;
   Token *tok = fn->tok;
-  if (fn->ty->is_variadic)
-    error_tok(tok, "a variadic virtual function that needs an adjustment of 'this' is not supported yet");
+  if (fn->ty->is_variadic && (a->ret_adj || a->ret_vbase))
+    error_tok(tok, "a variadic virtual function cannot have a covariant result that needs an adjustment");
   if (!o) {
     o = new_obj(name, target->ty, tok);
     add_global(o);
@@ -572,6 +617,12 @@ static Obj *thunk(CxxFunc *fn, Obj *target, Adjust *a) {
   o->is_static = fn->is_internal;
   o->is_weak = o->is_inline = !fn->is_internal;
   o->is_hidden = target->is_hidden;
+  if (fn->ty->is_variadic) {
+    o->is_definition = false;
+    o->is_extern = true;
+    PUSH(variadic, nvariadic, cap_variadic, ((VariadicThunk){o, target, *a}));
+    return o;
+  }
   SavedState saved;
   save_state(&saved);
   cx.temps = NULL;

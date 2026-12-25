@@ -413,7 +413,10 @@ void parse_specifiers(Token **rest, Token *tok, Spec *s, int where) {
         continue;
       case T_FRIEND: s->is_friend = true; continue;
       case T_MUTABLE: s->is_mutable = true; continue;
-      case T_THREAD_LOCAL: s->is_tls = true; continue;
+      case T_THREAD_LOCAL:
+        s->is_tls = true;
+        s->attr.is_tls = tok->len == 8;        // __thread
+        continue;
       case T_REGISTER: s->is_register = true; continue;
       case T_EXTENSION: case T_RESTRICT: continue;
       case T_CONST: c = true; continue;
@@ -1691,6 +1694,7 @@ Obj *var_obj(Decl *v) {
     add_global(o);
   }
   v->var = o;
+  o->is_tls |= v->is_tls;
   set_linkage(o, v->is_internal, false);
   return o;
 }
@@ -1752,15 +1756,15 @@ static Node *static_init(Decl *v, Token **rest, Token *tok, bool constant, Node 
 
 static void define_static(Decl *v, Token **rest, Token *tok, bool constant) {
   Obj *saved_fn = cur_fn, *saved_owner = cur_ref_owner;
-  cur_fn = cur_ref_owner = init_function();
+  cur_fn = cur_ref_owner = v->is_tls ? tls_init_function() : init_function();
   Obj *o = var_obj(v);
   Node *undo;
   Node *code = static_init(v, rest, tok, constant, &undo);
   v->is_init = true;
   if (code || undo) {
     add_ref(o);
-    if (v->is_tls)
-      error_tok(v->tok, "dynamic initialization of thread_local variables is not supported yet");
+    if (v->is_gnu_tls)
+      error_tok(v->tok, "the initialization or destruction of the __thread variable '%s' needs code", v->name->s);
     Node *b = new_block(NULL, v->tok);
     Node **tail = &b->body;
     if (code)
@@ -1772,6 +1776,7 @@ static void define_static(Decl *v, Token **rest, Token *tok, bool constant) {
       Obj *g = new_obj(mangle_guard(v), ty_llong, v->tok);
       g->is_definition = true;
       g->is_weak = true;
+      g->is_tls = v->is_tls;
       add_global(g);
       Node *flag = cast(var_node(g, v->tok), ty_char);
       Node *set = assign_node(deref(cast(addr_of(var_node(g, v->tok)), pointer_to(ty_char)), v->tok),
@@ -1780,7 +1785,10 @@ static void define_static(Decl *v, Token **rest, Token *tok, bool constant) {
       then->next = b;
       b = new_if(arith(T_EQ, flag, num(0, ty_char, v->tok), v->tok), new_block(then, v->tok), NULL, v->tok);
     }
-    run_at_start(b);
+    if (v->is_tls)
+      run_at_thread_start(v, b);
+    else
+      run_at_start(b);
     cx.temps = NULL;
   }
   cur_fn = saved_fn;
@@ -1924,10 +1932,12 @@ static void variable(Token **rest, Token *tok, Spec *s, Declarator *d) {
     if (linkage_c && !s->is_static)
       v->is_internal = false;
     v->is_tls = s->is_tls || s->attr.is_tls;
+    v->is_gnu_tls = s->attr.is_tls;
     bind_decl(sc, d->name, v);
   }
   v->is_inline |= s->is_inline;
   v->is_constexpr |= s->is_constexpr;
+  v->is_constinit |= s->is_constinit;
   if (s->attr.deprecated || d->attr.deprecated)
     v->deprecated = s->attr.deprecated ? s->attr.deprecated : d->attr.deprecated;
   Attr attr = s->attr;
@@ -2303,6 +2313,8 @@ static void static_member(Token **rest, Token *tok, CxxClass *c, Spec *s, Declar
   v->is_constexpr = s->is_constexpr;
   v->is_internal = c->is_internal || is_internal_scope(c->scope);
   v->is_tls = s->is_tls;
+  v->is_gnu_tls = s->attr.is_tls;
+  v->is_constinit = s->is_constinit;
   v->deprecated = s->attr.deprecated;
   bind_decl(c->scope, d->name, v);
   if (starts_initializer(tok)) {
@@ -3053,5 +3065,7 @@ Obj *cxx_parse(Token *tok) {
     else if (checked < ninline)
       ensure_body(inline_fns[checked++]);
   }
+  finish_tls();
+  finish_thunks();
   return parse_end();
 }

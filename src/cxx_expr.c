@@ -565,7 +565,7 @@ Node *decl_expr(Decl *d, Token *tok) {
   }
   if (d->init_tok && d->is_static_member)
     ensure_static_init(d);
-  Node *n = var_node(o, tok);
+  Node *n = d->is_tls ? tls_variable(d, tok) : var_node(o, tok);
   if (is_ref(d->ty) || d->by_ptr) {
     if (o->cval && is_ref(d->ty) && cx.const_ctx)
       n = dup_node(o->cval);

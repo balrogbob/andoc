@@ -474,6 +474,8 @@ static Value call(Node *n) {
     args[0].b->is_changed = true;
     return args[0];
   }
+  if (!strcmp(o->name, "__emutls_get_address") && k == 1)
+    return args[0];
   CxxFunc *fn = o->fn;
   if (!fn || !(fn->is_constexpr || (fn->is_implicit && fn->is_dtor)) || !fn->is_defined || calls > 512)
     fail();
@@ -793,7 +795,7 @@ static void end_run(Run *r) {
 }
 
 static bool is_static_block(Block *b) {
-  return b->var && !b->var->is_local;
+  return b->var && !b->var->is_local && !b->var->is_tls;
 }
 
 static Node *value_node(Value v, Type *ty, Token *tok) {

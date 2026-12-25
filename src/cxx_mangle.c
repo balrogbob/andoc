@@ -129,7 +129,7 @@ LambdaContext *closure_context(Scope *sc) {
 
 // The function whose body or default argument a scope is in, directly or
 // through classes.
-static CxxFunc *function_around(Scope *sc) {
+CxxFunc *function_around(Scope *sc) {
   while (sc) {
     if (sc->kind == SC_BLOCK || sc->kind == SC_PARAMS)
       return sc->fn;
@@ -594,6 +594,13 @@ char *mangle_thunk(char *target, int64_t this_adj, int64_t vcall, bool covariant
   if (covariant)
     call_offset(&m, ret_adj, ret_vbase);
   puts_(&m, target + 2);
+  return finish(&m);
+}
+
+char *mangle_tls(char *prefix, Decl *d) {
+  Mangler m = {0};
+  puts_(&m, prefix);
+  variable(&m, d);
   return finish(&m);
 }
 

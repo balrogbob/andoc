@@ -371,6 +371,7 @@ static void block_extern(Spec *s, Declarator *d) {
     v = new_decl(D_VAR, d->name, d->tok, ns);
     v->ty = d->ty;
     v->is_tls = s->is_tls;
+    v->is_gnu_tls = s->attr.is_tls;
     v->is_hidden = true;
     bind_decl(ns, d->name, v);
     Obj *o = var_obj(v);
