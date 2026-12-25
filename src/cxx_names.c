@@ -147,6 +147,7 @@ void save_state(SavedState *s) {
   s->cur_labels = cur_labels;
   s->pending_gotos = pending_gotos;
   s->vis = vis_cur;
+  s->isa = opt_isa;
 }
 
 void restore_state(SavedState *s) {
@@ -156,6 +157,7 @@ void restore_state(SavedState *s) {
   cur_labels = s->cur_labels;
   pending_gotos = s->pending_gotos;
   vis_cur = s->vis;
+  opt_isa = s->isa;
   if (cx.stmts)
     *cx.stmts = NULL;         // what a failed attempt has added
 }

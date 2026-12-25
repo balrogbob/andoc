@@ -14,3 +14,4 @@ void insn_emit(ObjFile *o, ObjSection *sec, Insn *in, const int *reg, Token *tok
   (void)o; (void)sec; (void)in; (void)reg; (void)tok;
   abort();
 }
+Insn *insn_vex(Insn *in) { return in; }

@@ -9,7 +9,7 @@ UNWIND_INFO of every function are taken from `objdump -p` (its decoding of
 
   * every unwind code names the instruction that ends exactly at its
     prologue offset (push REG; sub $N,%rsp; mov %rsp,%rbp or lea K(%rsp),%rbp
-    for the frame register; movups/movaps %xmmN,K(%rsp); mov %REG,K(%rsp)),
+    for the frame register; movups/movaps %xmmN (or vmovups),K(%rsp); mov %REG,K(%rsp)),
     the codes are in reverse prologue order and the prologue size is the
     offset of the last one;
   * no other instruction in the prologue changes rsp or a nonvolatile
@@ -215,7 +215,7 @@ def check_function(path, b, e, info, insns, idx):
             xmm.append((reg, k))
             if info["freg"]:
                 bad("%s: xmm save with a frame register (offset base differs)" % name)
-            if not re.match(r"mov[au]p[sd]\s+%%%s,(0x%x)?\(%%rsp\)$" % (reg, k), text):
+            if not re.match(r"v?mov[au]p[sd]\s+%%%s,(0x%x)?\(%%rsp\)$" % (reg, k), text):
                 bad("%s: pc+%#x: '%s' described as saving %s at rsp+%#x" % (name, off, text, reg, k))
             continue
         m = re.match(r"save (\w+) at rsp \+ 0x([0-9a-f]+)", desc)
@@ -272,7 +272,7 @@ def check_epilogue(name, insns, j, pushes, alloc, xmm, info):
             return
         k -= 1
     for reg, off in reversed(xmm):
-        if not re.match(r"mov[au]p[sd]\s+(0x%x)?\(%%rsp\),%%%s$" % (off, reg), insns[k][1]):
+        if not re.match(r"v?mov[au]p[sd]\s+(0x%x)?\(%%rsp\),%%%s$" % (off, reg), insns[k][1]):
             bad("%s: epilogue at %x: expected the restore of %s from rsp+%#x, found '%s'" %
                 (name, insns[j][0], reg, off, insns[k][1]))
             return

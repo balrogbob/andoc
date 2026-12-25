@@ -1460,7 +1460,18 @@ CxxFunc *new_function(Name *name, Token *tok, Scope *scope, Type *ty) {
   fn->cls = scope->kind == SC_CLASS ? scope->cls : NULL;
   fn->ty = ty;
   fn->body_scope = scope;
+  fn->attr.isa = (fn->cls ? fn->cls->isa : opt_isa) | ISA_KNOWN;     // implicit members are made late
   return fn;
+}
+
+// The function is defined where these features are in force, which may not be
+// so where it was declared.
+void defined_with(CxxFunc *fn, unsigned isa) {
+  if (fn->attr.has_target)
+    return;
+  fn->attr.isa = isa | ISA_KNOWN;
+  if (fn->obj)
+    fn->obj->isa = isa;
 }
 
 Decl *add_function(Scope *sc, CxxFunc *fn) {
@@ -1981,6 +1992,7 @@ static void function_body(Token **rest, Token *tok, CxxFunc *fn, Declarator *d) 
       error_tok(tok, "'%s' cannot be defaulted", func_str(fn));
     fn->is_defaulted = true;
     fn->is_defined = true;
+    defined_with(fn, opt_isa);
     fn->is_constexpr |= compared_class(fn) != NULL;
     if (cx.scope->kind == SC_CLASS) {
       fn->is_inline = true;
@@ -1999,6 +2011,7 @@ static void function_body(Token **rest, Token *tok, CxxFunc *fn, Declarator *d) 
   if (cx.scope->kind == SC_CLASS)
     fn->is_inline = fn->is_inline_decl = true;
   fn->is_defined = true;
+  defined_with(fn, opt_isa);
   fn->seq = visible_seq();
   *rest = skip_body(tok);
   if (cx.scope->kind == SC_CLASS) {
@@ -3499,6 +3512,7 @@ void define_class(Token **rest, Token *tok, CxxClass *c, Token *key) {
   cx.explicit_spec = 0;
   int vis = vis_cur;
   vis_cur = c->visibility;
+  c->isa = opt_isa;
   class_body(rest, tok, c);
   vis_cur = vis;
   cx.explicit_spec = explicit_spec;
