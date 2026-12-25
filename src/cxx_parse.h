@@ -30,6 +30,8 @@ typedef struct {
   bool has_noexcept;
   Token *noexcept_tok;   // it waits: the '('
   Scope *noexcept_scope;
+  Token *requires_tok;   // what follows `requires`, or NULL
+  Scope *requires_scope;
   Scope *scope;          // that what follows the name is in
   TArgs *targs;          // after the name, or NULL
   Attr attr;

@@ -513,6 +513,8 @@ typedef struct {
 } Cands;
 
 static bool viable(CxxFunc *fn, int n) {
+  if (fn->requires_tok && !function_satisfied(fn))
+    return false;
   if (n > fn->nparams)
     return fn->ty->is_variadic;
   if (n != fn->nparams && !fn->params[n].def)
@@ -672,8 +674,10 @@ static bool preferred(CxxFunc *a, CxxFunc *b, int nargs) {
   if (a->is_ctor && b->is_ctor && !a->inherited_from != !b->inherited_from)
     return !a->inherited_from;
   if (!a->tmpl || !b->tmpl)
-    return !a->tmpl && b->tmpl;
+    return !a->tmpl && (b->tmpl || compare_function_constraints(a, b) < 0);
   int c = a->tmpl != b->tmpl ? compare_templates(a->tmpl, b->tmpl, nargs) : 0;
+  if (!c && a->tmpl != b->tmpl)
+    c = compare_constraints(a->tmpl, b->tmpl);
   if (c || !a->tmpl->is_guide)
     return c < 0;
   if (a->is_guide != b->is_guide)

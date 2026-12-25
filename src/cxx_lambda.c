@@ -394,32 +394,6 @@ static CxxFunc *parse_signature(Token **rest, Token *tok, Token *start) {
 // Generic lambdas
 //
 
-typedef struct {
-  Token *first, **tail, *at;
-} TokenList;
-
-static Token *add_token(TokenList *l, Token *tok) {
-  Token *t = xcalloc(1, sizeof(Token));
-  *t = *tok;
-  t->next = NULL;
-  *l->tail = t;
-  l->tail = &t->next;
-  return t;
-}
-
-static void add_id(TokenList *l, int id) {
-  Token *t = add_token(l, l->at);
-  t->kind = *token_spelling(id) >= 'a' ? TK_KEYWORD : TK_PUNCT;
-  t->val = id;
-}
-
-static void add_param_name(TokenList *l, int i) {
-  Token *t = add_token(l, l->at);
-  t->kind = TK_IDENT;
-  char *s = format("auto:%d", i + 1);
-  t->str = (char *)intern_name(s, strlen(s));
-}
-
 // Whether the lambda's parameters from the '(' or '<' at tok on make its
 // operator() a template.
 static bool is_generic(Token *tok) {
@@ -427,13 +401,7 @@ static bool is_generic(Token *tok) {
     return true;
   if (!is(tok, T_LPAREN))
     return false;
-  Token *end = skip_balanced(tok);
-  for (tok = tok->next; tok->next != end;) {
-    if (is(tok, T_AUTO))
-      return true;
-    tok = is(tok, T_LPAREN) || is(tok, T_LBRACE) || is(tok, T_LBRACKET) ? skip_balanced(tok) : tok->next;
-  }
-  return false;
+  return has_auto_param(tok);
 }
 
 // Declares operator() of a generic lambda, whose parameters start at tok, as if
@@ -451,6 +419,9 @@ static Token *declare_generic(Lambda *l, Token *tok, Token **body) {
       error_tok(own, "expected '>'");
     tok = tok->next;
   }
+  Token *clause = own && is_requires(tok) ? tok : NULL, *clause_end = NULL;
+  if (clause)
+    clause_end = tok = skip_requires_clause(tok->next);
   any_attributes(&tok, tok, &attr);
   TokenList head = {.at = start}, sig = {.at = start};
   head.tail = &head.first;
@@ -458,44 +429,20 @@ static Token *declare_generic(Lambda *l, Token *tok, Token **body) {
   add_id(&head, T_TEMPLATE);
   add_id(&head, T_LT);
   int n = 0;
-  if (own)
-    for (Token *t = own->next, *gt = skip_angles(own); t != gt; t = t->next, n = 1)
-      add_token(&head, t);
+  if (own) {
+    n = own->next != skip_angles(own);
+    add_tokens(&head, own->next, skip_angles(own));
+  }
   if (is(tok, T_LPAREN)) {
-    int nauto = 0;
-    Token *end = skip_balanced(tok);
-    add_token(&sig, tok);
-    for (tok = tok->next; tok->next != end;) {
-      if (is(tok, T_AUTO)) {
-        sig.at = head.at = tok;
-        add_param_name(&sig, nauto);
-        if (n++)
-          add_id(&head, T_COMMA);
-        add_id(&head, T_CLASS);
-        Token *t = tok->next;
-        while (t->next != end && !is(t, T_COMMA) && !is(t, T_ELLIPSIS) && !is(t, T_ASSIGN))
-          t = is(t, T_LPAREN) && !is(t->next, T_AND) && !is(t->next, T_STAR) && !is(t->next, T_ANDAND) ? skip_balanced(t) : t->next;
-        if (is(t, T_ELLIPSIS))
-          add_id(&head, T_ELLIPSIS);
-        add_param_name(&head, nauto++);
-        tok = tok->next;
-        continue;
-      }
-      Token *to = is(tok, T_LPAREN) || is(tok, T_LBRACE) || is(tok, T_LBRACKET) ? tok->next : NULL;
-      if (to && (is(to, T_AND) || is(to, T_ANDAND) || is(to, T_STAR)))
-        to = NULL;                     // a declarator
-      to = to ? skip_balanced(tok) : tok->next;
-      for (; tok != to; tok = tok->next)
-        add_token(&sig, tok);
-    }
-    add_token(&sig, tok);
-    tok = tok->next;
+    tok = name_auto_params(&head, &sig, tok, n);
   } else {
     add_id(&sig, T_LPAREN);
     add_id(&sig, T_RPAREN);
   }
   head.at = start;
   add_id(&head, T_GT);
+  if (clause)
+    add_tokens(&head, clause, clause_end);
   bool is_mutable = false;
   for (; is(tok, T_MUTABLE) || is(tok, T_CONSTEXPR) || is(tok, T_CONSTEVAL); tok = tok->next)
     is_mutable |= is(tok, T_MUTABLE);
@@ -512,7 +459,7 @@ static Token *declare_generic(Lambda *l, Token *tok, Token **body) {
   while (!is(tok, T_LBRACE)) {
     if (tok->kind == TK_EOF || is(tok, T_SEMI))
       error_tok(start, "expected '{'");
-    tok = is(tok, T_LPAREN) || is(tok, T_LBRACKET) ? skip_balanced(tok) : tok->next;
+    tok = is(tok, T_LPAREN) || is(tok, T_LBRACKET) ? skip_balanced(tok) : is_requires(tok) ? skip_requires_clause(tok->next) : tok->next;
   }
   *body = tok;
   Cx saved = cx;

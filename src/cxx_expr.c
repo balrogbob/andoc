@@ -858,6 +858,8 @@ static Node *offset_of(Token **rest, Token *tok) {
 
 // name<arguments>, where the name at tok means the template d.
 static Node *template_id(Token **rest, Token *at, Token *lt, Decl *d, Scope *sc) {
+  if (d->kind == D_TEMPLATE && d->tmpl->kind == TM_CONCEPT)
+    return num(concept_holds(d->tmpl, parse_template_args(rest, lt), at), ty_bool, at);
   if (d->kind == D_TEMPLATE && d->tmpl->kind == TM_VAR) {
     if (lookup_ambiguous)
       error_tok(at, "reference to '%s' is ambiguous", d->name->s);
@@ -956,14 +958,14 @@ static Node *name_expr(Token **rest, Token *tok) {
         return named(f, NULL, false, at);
     }
   }
+  if (is_requires(at))
+    return requires_expr(rest, at);
   if (is(tok, T_LPAREN) && !conv) {        // may be found through the arguments
     Node *n = function_set(NULL, NULL, NULL, false, start);
     n->cxx->name = name;
     n->cxx->adl = true;
     return n;
   }
-  if (opt_cxx_version >= 202002 && !strcmp(name->s, "requires"))
-    error_tok(at, "concepts are not supported yet");
   error_tok(at, "'%s' was not declared in this scope", name->s);
 }
 
@@ -3181,6 +3183,21 @@ int64_t parse_const_int(Token **rest, Token *tok, Type **ty) {
   cx.const_ctx--;
   if (ty)
     *ty = e->ty->kind == TY_ENUM ? e->ty->enum_base : e->ty;
+  return v;
+}
+
+// The value of the atomic constraint from tok to end. It has no && or ||, or
+// is a whole expression.
+bool parse_atom(Token *tok, Token *end) {
+  Token *rest;
+  cx.const_ctx++;
+  Node *e = parse_binary(&rest, tok, 3);
+  if (rest != end)
+    e = parse_expr(&rest, tok);
+  if (e->kind == ND_CXX_SET || e->kind == ND_CXX_LIST || uncv(e->ty)->kind != TY_BOOL)
+    error_tok(tok, "a constraint must be of type bool");
+  bool v = const_int(load(e), "constraint");
+  cx.const_ctx--;
   return v;
 }
 

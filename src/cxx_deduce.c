@@ -229,6 +229,8 @@ void parse_pattern(Template *t) {
   error_trap = trap;
   restore_state(&saved);
   t->pattern = d.ty;
+  t->trailing = d.requires_tok;
+  t->trailing_scope = d.requires_scope;
   t->pparams = d.params;
   t->npparams = d.nparams;
   t->nrequired = 0;
@@ -915,7 +917,9 @@ bool match_partial(Template *p, TArgs *args, TArgs **out, Token *tok) {
   init_deduction(&d, p, NULL);
   if (!match_args(&d, p->pattern_args, args) || !finish(&d, out))
     return false;
-  return !p->must_check || partial_fits(p, *out, args, tok);
+  if (p->must_check && !partial_fits(p, *out, args, tok))
+    return false;
+  return !p->params->constrained || args_satisfy(p, &p->def, *out, bind_params(p->params, *out, p->def.scope), tok);
 }
 
 // Whether a's arguments can be what b's parameters stand for: a is at least as
@@ -928,7 +932,9 @@ static bool fits_partial(Template *a, Template *b) {
 }
 
 bool more_specialized_class(Template *a, Template *b) {
-  return fits_partial(a, b) && !fits_partial(b, a);
+  if (!fits_partial(a, b))
+    return false;
+  return !fits_partial(b, a) || compare_constraints(a, b) < 0;
 }
 
 // Whether the parameters of b can be deduced from the types of a's.
@@ -1009,7 +1015,7 @@ int compare_templates(Template *a, Template *b, int nargs) {
 
 // Whether two declarations of function templates mean the same one.
 bool same_template(Template *a, Template *b) {
-  if (a->params->n != b->params->n)
+  if (a->params->n != b->params->n || !same_constraints(a->params, b->params))
     return false;
   for (int i = 0; i < a->params->n; i++) {
     TParam *p = &a->params->p[i], *q = &b->params->p[i];
@@ -1019,6 +1025,8 @@ bool same_template(Template *a, Template *b) {
   parse_pattern(a);
   parse_pattern(b);
   Type *p = a->pattern, *q = b->pattern;
+  if (!same_clause(a->trailing, a->trailing_scope, b->trailing, b->trailing_scope))
+    return false;
   if (a->npparams != b->npparams || p->is_const != q->is_const || p->is_volatile != q->is_volatile || p->ref != q->ref ||
       p->is_variadic != q->is_variadic)
     return false;

@@ -36,6 +36,7 @@ typedef struct Jump Jump;
 typedef struct Template Template;
 typedef struct TArgs TArgs;
 typedef struct TArg TArg;
+typedef struct Formula Formula;
 typedef struct Dep Dep;
 typedef struct Lambda Lambda;
 typedef struct Capture Capture;
@@ -278,6 +279,11 @@ struct CxxFunc {
   TArgs *targs;            // specialization of a template
   Token *noexcept_tok;     // unparsed noexcept(...): the '('
   Scope *noexcept_scope;
+  Token *requires_tok;     // no specialization of a template: what follows `requires`, or NULL
+  Scope *requires_scope;
+  bool is_satisfied, is_unsatisfied; // once that was evaluated
+  bool has_normal;
+  Formula *normal;
   Token *used_at;          // specialization: what asked for it first
 };
 
@@ -419,12 +425,15 @@ typedef struct {
   Scope *def_scope;        // the scope around those
   int def_seq;             // names declared up to here are seen
   TParams *inner;          // template: its parameters
+  Token *concept;          // type-constraint, or NULL
   Type *ty;                // value: its type, if that depends on nothing
 } TParam;
 
 struct TParams {
   int n;
   TParam *p;
+  bool constrained;
+  Token *requires_tok;     // what follows `requires`, or NULL
   Token *tok;
   Scope *scope;            // where they stand for themselves
 };
@@ -470,7 +479,7 @@ struct Dep {
 
 static inline bool is_dep(Type *ty) { return ty->kind == TY_DEPENDENT; }
 
-typedef enum { TM_CLASS, TM_FUNC, TM_ALIAS, TM_VAR, TM_PARAM } TemplateKind;
+typedef enum { TM_CLASS, TM_FUNC, TM_ALIAS, TM_VAR, TM_CONCEPT, TM_PARAM } TemplateKind;
 
 // The definition outside of a class template of one of its members.
 typedef struct OutOfLine {
@@ -483,6 +492,12 @@ typedef struct OutOfLine {
 } OutOfLine;
 
 typedef struct Spec_ Specialization;
+struct Spec_ {
+  Specialization *next;
+  uint64_t hash;
+  TArgs *args;
+  void *p;               // CxxClass, CxxFunc, Decl or Type; NULL: substitution failed
+};
 
 // One declaration of a template.
 typedef struct {
@@ -518,11 +533,17 @@ struct Template {
   Decl *ctor_guides;       // those made from its constructors
   bool has_ctor_guides;
 
+  Formula *formula;        // concept: its definition
+  bool has_normal;
+  Formula *normal;         // its constraints
+
   // function: its type with placeholders for the parameters
   CxxFunc *fn;
   Template *inherited;     // constructor from using Base::Base
   bool is_guide;
   bool has_pattern, is_parsing_pattern;
+  Token *trailing;         // what follows a `requires` after the declarator, or NULL
+  Scope *trailing_scope;
   Type *pattern;
   Param *pparams;
   int npparams, nrequired;
@@ -881,6 +902,7 @@ Node *parse_unary_operand(Token **rest, Token *tok);
 Node *upcast(Node *glvalue, CxxClass *to, Token *tok, bool unchecked);
 Node *upcast_ptr(Node *p, CxxClass *to, Token *tok);
 Type *decltype_of(Node *e, bool paren);
+bool parse_atom(Token *tok, Token *end);
 bool is_null_constant(Node *e);
 Node *copy_glvalue(Node *n);                    // the same lvalue, for a second use
 Node *save_glvalue(Node *n, Node **pre);        // evaluated once, usable many times
@@ -1221,5 +1243,45 @@ char *mangle_tls(char *prefix, Decl *d);
 CxxFunc *function_around(Scope *sc);   // whose local scope this is in, or NULL
 char *mangle_ref_temp(Decl *d, int n);
 char *mangle_params(Type *fty);
+
+//
+// cxx_concept.c
+//
+
+typedef struct {
+  Token *first, **tail, *at;           // new tokens are at `at`
+} TokenList;
+
+bool is_requires(Token *tok);
+bool is_concept_definition(Token *tok);
+Token *skip_type_constraint(Token *tok);
+bool is_constrained_auto(Token **rest, Token *tok);
+Token *concept_definition(Token *tok, TParams *ps);
+Token *skip_requires_clause(Token *tok);
+bool concept_holds(Template *t, TArgs *args, Token *tok);
+bool params_satisfied(TParams *ps, TArgs *args);
+bool args_satisfy(Template *t, TDecl *decl, TArgs *args, Scope *sc, Token *tok);
+void check_args(Template *t, TArgs *args, Scope *sc, Token *tok);
+bool clause_holds(Token *tok, Scope *sc);
+bool function_satisfied(CxxFunc *fn);
+Node *requires_expr(Token **rest, Token *tok);
+int compare_constraints(Template *a, Template *b);
+int compare_function_constraints(CxxFunc *a, CxxFunc *b);
+bool same_clause(Token *a, Scope *as, Token *b, Scope *bs);
+bool same_constraints(TParams *a, TParams *b);
+void add_tokens(TokenList *l, Token *tok, Token *end);
+void add_id(TokenList *l, int id);
+bool has_auto_param(Token *tok);
+Token *name_auto_params(TokenList *head, TokenList *sig, Token *tok, int n);
+Token *abbreviated_template(Token *tok, Token *own);
+
+// cxx_template.c, for these
+Token *walk_name(Token *tok, Token **after);
+Token *logic_end(Token *tok);
+uint64_t hash_args(TArgs *a);
+Specialization *find_specialization(Template *t, TArgs *args, uint64_t hash);
+void add_specialization(Template *t, TArgs *args, uint64_t hash, void *p);
+Template *new_template(TemplateKind kind, Name *name, Token *tok, TParams *ps, Scope *sc);
+Decl *declare_template(Template *t);
 
 #endif

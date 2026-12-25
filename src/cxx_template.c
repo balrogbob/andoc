@@ -5,13 +5,6 @@
 #include "cxx.h"
 #include "cxx_parse.h"
 
-struct Spec_ {
-  Specialization *next;
-  uint64_t hash;
-  TArgs *args;
-  void *p;               // CxxClass, CxxFunc, Decl or Type; NULL: substitution failed
-};
-
 // Out-of-line definitions of members called name that a class has taken.
 typedef struct PulledName {
   struct PulledName *next;
@@ -117,7 +110,7 @@ static void enter_qualifier(Walk *w, Token *tok, bool has_args) {
                                                                                                         : NULL;
 }
 
-enum { GT_ENDS = 1, BRACE_ENDS = 2 };
+enum { GT_ENDS = 1, BRACE_ENDS = 2, LOGIC_ENDS = 4 };
 
 // The ',' or closing token that ends the list element at tok. *ellipsis is set
 // to a '...' that is not inside brackets, where the search stops.
@@ -160,6 +153,10 @@ static Token *scan_element(Token *tok, int flags, Token **ellipsis) {
       case T_LPAREN: case T_LBRACKET:
         next = skip_balanced(tok);
         break;
+      case T_ANDAND: case T_OROR: case T_QUESTION:
+        if (flags & LOGIC_ENDS)
+          return tok;
+        break;
       case T_ELLIPSIS:
         if (ellipsis) {
           *ellipsis = tok;
@@ -185,6 +182,11 @@ Token *element_end(Token *tok, Token **ellipsis) {
   return scan_element(tok, cx.no_gt ? GT_ENDS : 0, ellipsis);
 }
 
+// The end of the operand of && or || at tok.
+Token *logic_end(Token *tok) {
+  return scan_element(tok, LOGIC_ENDS, NULL);
+}
+
 // The answer is kept in the token.
 Token *skip_angles(Token *lt) {
   if (lt->str)
@@ -206,7 +208,7 @@ Token *skip_angles(Token *lt) {
 
 // Goes from the start of a name to its last part; *after is the token after
 // that and its arguments.
-static Token *walk_name(Token *tok, Token **after) {
+Token *walk_name(Token *tok, Token **after) {
   Walk w = {0};
   if (is(tok, T_SCOPE)) {
     w = (Walk){tok, global_ns};
@@ -338,7 +340,7 @@ static uint64_t hash_type(uint64_t h, Type *ty) {
   }
 }
 
-static uint64_t hash_args(TArgs *a) {
+uint64_t hash_args(TArgs *a) {
   uint64_t h = a->n;
   for (int i = 0; i < a->n; i++) {
     TArg *t = &a->args[i];
@@ -356,7 +358,7 @@ static uint64_t hash_args(TArgs *a) {
   return h;
 }
 
-static Specialization *find_specialization(Template *t, TArgs *args, uint64_t hash) {
+Specialization *find_specialization(Template *t, TArgs *args, uint64_t hash) {
   if (!t->table_size)
     return NULL;
   for (Specialization *s = t->table[hash & (t->table_size - 1)]; s; s = s->next)
@@ -365,7 +367,7 @@ static Specialization *find_specialization(Template *t, TArgs *args, uint64_t ha
   return NULL;
 }
 
-static void add_specialization(Template *t, TArgs *args, uint64_t hash, void *p) {
+void add_specialization(Template *t, TArgs *args, uint64_t hash, void *p) {
   if (t->ntable >= t->table_size) {
     int n = t->table_size;
     Specialization **old = t->table;
@@ -651,8 +653,16 @@ static TParams *template_params(Token **rest, Token *tok) {
         error_tok(tok, "expected 'class' after the parameters of a template parameter");
       type = true;
     }
+    Token *constraint = type ? NULL : skip_type_constraint(tok);
+    if (constraint) {
+      p.concept = tok;
+      ps->constrained = true;
+      type = !is(constraint, T_AUTO) && !is(constraint, T_DECLTYPE);
+      tok = constraint;
+    }
     if (type) {
-      tok = tok->next;
+      if (!constraint)
+        tok = tok->next;
       if (is(tok, T_ELLIPSIS)) {
         p.is_pack = true;
         tok = tok->next;
@@ -686,8 +696,14 @@ static TParams *template_params(Token **rest, Token *tok) {
     PUSH(ps->p, ps->n, cap, p);
     bind_param(ps->scope, &ps->p[ps->n - 1], generic_arg(&p, ps->n - 1));
   }
+  tok = split_gt(tok)->next;
+  if (is_requires(tok)) {
+    ps->constrained = true;
+    ps->requires_tok = tok->next;
+    tok = skip_requires_clause(tok->next);
+  }
   cx.scope = outer;
-  *rest = split_gt(tok)->next;
+  *rest = tok;
   return ps;
 }
 
@@ -1328,7 +1344,9 @@ Type *alias_specialization(Template *t, TArgs *args, Token *tok) {
   if (s)
     return s->p;
   Scope *sc;
-  complete_args(t, args, &sc, tok);
+  TArgs *full = complete_args(t, args, &sc, tok);
+  if (t->params->constrained && !args_depend(full))
+    check_args(t, full, sc, tok);
   SavedState saved;
   save_state(&saved);
   Instantiation in = {.tmpl = t, .args = args};
@@ -1427,6 +1445,8 @@ Type *class_specialization(Template *t, TArgs *args, Token *tok) {
       d->args = full;
       ty = dep_type(d);
     } else {
+      if (t->params->constrained)
+        check_args(t, full, sc, tok);
       CxxClass *c = new_class(t->name, tok, t->scope, is(t->first.tok, T_UNION) ? TY_UNION : TY_STRUCT, sc);
       c->decl->access = t->decl->access;
       c->tmpl = t;
@@ -1606,7 +1626,11 @@ static void substitute(void *arg) {
   Spec sp;
   Declarator d;
   Token *tok;
+  if (t->params->constrained && !params_satisfied(t->params, args))
+    error_tok(s->tok, "the constraints of '%s' are not satisfied", t->name->s);
   replay_function(&t->first, t->is_guide, sc, &sp, &d, &tok);
+  if (d.requires_tok && !clause_holds(d.requires_tok, d.requires_scope))
+    error_tok(s->tok, "the constraints of '%s' are not satisfied", t->name->s);
   known = find_specialization(t, args, hash);      // the declaration may have asked for itself
   if (known) {
     s->fn = known->p;
@@ -1767,6 +1791,8 @@ static Decl *variable_of(Template *t, TArgs *args, Token *tok) {
   }
   if (!t->def.tok && t->scope->cls && t->scope->cls->in_template)
     pull(t->scope->cls, t->name);
+  if (t->params->constrained)
+    check_args(t, full, sc, tok);
   Template *from = t;
   TArgs *pargs = full;
   if (t->npartials) {
@@ -1787,8 +1813,6 @@ static Decl *variable_of(Template *t, TArgs *args, Token *tok) {
   Spec sp;
   Declarator d;
   Token *rest;
-  if (decl->tok->kind == TK_IDENT && equal(decl->tok, "concept"))
-    error_tok(decl->tok, "concepts are not supported yet");
   parse_specifiers(&rest, decl->tok, &sp, IN_NAMESPACE);
   parse_declarator(&rest, rest, &d, sp.ty, NAMED | MAY_INIT);
   rest = declarator_end(rest, &d);
@@ -1918,7 +1942,7 @@ bool partial_fits(Template *p, TArgs *own, TArgs *args, Token *tok) {
   return cxx_try(try_partial, &t) && t.same;
 }
 
-static Template *new_template(TemplateKind kind, Name *name, Token *tok, TParams *ps, Scope *sc) {
+Template *new_template(TemplateKind kind, Name *name, Token *tok, TParams *ps, Scope *sc) {
   Template *t = xcalloc(1, sizeof(Template));
   t->kind = kind;
   t->name = name;
@@ -1929,7 +1953,7 @@ static Template *new_template(TemplateKind kind, Name *name, Token *tok, TParams
   return t;
 }
 
-static Decl *declare_template(Template *t) {
+Decl *declare_template(Template *t) {
   Decl *d = new_decl(D_TEMPLATE, t->name, t->tok, t->scope);
   d->tmpl = t;
   d->access = cx.access;
@@ -2145,7 +2169,7 @@ static Template *dependent_owner(Token *tok, Token *name, TParams *ps) {
       a = complete_args(t, a, NULL, tok);
       Template *p = NULL;
       for (int i = 0; i < t->npartials && !p; i++)
-        if (same_args(t->partials[i]->pattern_args, a))
+        if (same_args(t->partials[i]->pattern_args, a) && same_constraints(t->partials[i]->params, ps))
           p = t->partials[i];
       if (!p)
         error_tok(tok, "'%s' has no partial specialization with these arguments", t->name->s);
@@ -2227,7 +2251,8 @@ static Template *partial_specialization(Template *t, Token *lt, TParams *ps) {
   TArgs *a = complete_args(t, parse_template_args(&end, lt), NULL, lt);
   restore_state(&state);
   for (int i = 0; i < t->npartials; i++)
-    if (same_args(t->partials[i]->pattern_args, a) && t->partials[i]->params->n == ps->n)
+    if (same_args(t->partials[i]->pattern_args, a) && t->partials[i]->params->n == ps->n &&
+        same_constraints(t->partials[i]->params, ps))
       return t->partials[i];
   Template *p = new_template(t->kind, t->name, lt, ps, t->scope);
   p->primary = t;
@@ -2388,7 +2413,7 @@ static Token *function_template(Token *tok, TParams *ps, DeclName *n, Token *sta
   while (!is(t, T_SEMI) && !is(t, T_LBRACE) && !is(t, T_COLON) && !is(t, T_TRY) && !is(t, T_ASSIGN)) {
     if (t->kind == TK_EOF)
       error_tok(t, "expected ';'");
-    t = is(t, T_LPAREN) || is(t, T_LBRACKET) ? skip_balanced(t) : t->next;
+    t = is(t, T_LPAREN) || is(t, T_LBRACKET) ? skip_balanced(t) : is_requires(t) ? skip_requires_clause(t->next) : t->next;
   }
   Token *body = is(t, T_SEMI) ? NULL : t;
   Token *end = !body ? t->next : is(t, T_ASSIGN) ? skip_to(t, T_SEMI)->next : skip_body(t);
@@ -2625,7 +2650,9 @@ static void make_ctor_guide(void *arg) {
     Token *rest;
     TParams *more = template_params(&rest, g->ctor->tmpl);
     TParams *all = xcalloc(1, sizeof(TParams));
-    *all = (TParams){ps->n + more->n, xcalloc(ps->n + more->n + 1, sizeof(TParam)), ps->tok, more->scope};
+    // Constraints of the class are checked when it is named.
+    *all = (TParams){.n = ps->n + more->n, .p = xcalloc(ps->n + more->n + 1, sizeof(TParam)), .tok = ps->tok, .scope = more->scope,
+                     .constrained = ps->constrained || more->constrained, .requires_tok = more->requires_tok};
     memcpy(all->p, ps->p, ps->n * sizeof(TParam));
     memcpy(all->p + ps->n, more->p, more->n * sizeof(TParam));
     // The numbers of the constructor's own parameters follow the class's.
@@ -2686,7 +2713,7 @@ static void find_ctors(Template *t) {
       m = skip_attributes(gt->next);
     }
     while (is(m, T_EXPLICIT) || is(m, T_CONSTEXPR) || is(m, T_INLINE)) {
-      p.is_explicit |= is(m, T_EXPLICIT);
+      p.is_explicit |= is(m, T_EXPLICIT) && !is(m->next, T_LPAREN);
       m = is(m->next, T_LPAREN) && is(m, T_EXPLICIT) ? skip_balanced(m->next) : m->next;
       m = skip_attributes(m);
     }
@@ -2889,7 +2916,7 @@ static void instantiate_class(CxxClass *c, bool is_extern, Token *tok) {
   if (!is_extern && c->is_dynamic)
     vtable_of(c);
   for (int i = 0; i < c->nfuncs; i++)
-    if (!c->funcs[i]->is_implicit)
+    if (!c->funcs[i]->is_implicit && function_satisfied(c->funcs[i]))
       instantiate_function(c->funcs[i], is_extern);
   for (Decl *d = c->scope->decls; d; d = d->scope_next) {
     if (d->target)
@@ -2973,7 +3000,17 @@ Token *template_declaration(Token *tok, bool is_extern) {
     return tok;
   }
   Scope *saved = cx.scope;
+  Token *own_head = tok;
   TParams *ps = template_params(&tok, tok->next), *own = ps;
+  if (is_concept_definition(tok))
+    return concept_definition(tok, ps);
+  if (opt_cxx_version >= 202002 && !is(tok, T_TEMPLATE)) {
+    cx.scope = ps->scope;
+    Token *full = abbreviated_template(tok, own_head);
+    cx.scope = saved;
+    if (full)
+      ps = own = template_params(&tok, full->next);
+  }
   Token *start = tok;
   while (is(tok, T_TEMPLATE)) {
     cx.scope = own->scope;

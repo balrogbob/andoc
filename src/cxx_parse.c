@@ -61,6 +61,7 @@ bool in_system_header(Token *tok) {
 //
 
 static Type *decltype_specifier(Token **rest, Token *tok);
+static Token *closing(Token *tok);
 
 // The namespace or class before a `::`, or NULL when tok does not start a
 // nested-name-specifier. *rest is the token after the last `::`.
@@ -295,22 +296,24 @@ static bool is_type_keyword(Token *tok) {
 }
 
 static bool is_type_decl(Decl *d) {
-  return d && (d->kind == D_TYPE || (d->kind == D_PACK && d->is_type_pack) || (d->kind == D_TEMPLATE && d->tmpl->kind != TM_VAR));
+  return d && (d->kind == D_TYPE || (d->kind == D_PACK && d->is_type_pack) || (d->kind == D_TEMPLATE && d->tmpl->kind != TM_VAR && d->tmpl->kind != TM_CONCEPT));
 }
 
 static bool names_type(Token *tok) {
   if (tok->kind != TK_IDENT && !is(tok, T_SCOPE) && !is(tok, T_DECLTYPE))
     return false;
+  Token *t;
+  if (is_constrained_auto(&t, tok))
+    return true;
   if (tok->kind == TK_IDENT && !is_qualified(tok))
     return is_type_decl(lookup(name_of(tok), LK_ALL)) || (is(tok->next, T_LPAREN) && equal(tok, "__underlying_type")) ||
            (is(tok->next, T_LT) && is_type_builtin(tok));
-  Token *t;
   Scope *sc = nested_name(&t, tok);
   if (!sc || sc == dependent_scope || t->kind != TK_IDENT)
     return false;
   Decl *d = lookup_in(sc, name_of(t), LK_ALL);
   if (d && d->kind == D_TEMPLATE)
-    return d->tmpl->kind != TM_VAR;
+    return d->tmpl->kind != TM_VAR && d->tmpl->kind != TM_CONCEPT;
   if (d && d->kind == D_TYPE)   // A::A names the constructor, unless something follows that a type can have
     return !(sc->cls && d->is_injected && is(t->next, T_LPAREN));
   return false;
@@ -500,8 +503,8 @@ void parse_specifiers(Token **rest, Token *tok, Spec *s, int where) {
       case T_EXPLICIT:
         s->is_explicit = true;
         if (is(tok->next, T_LPAREN) && opt_cxx_version >= 202002) {
-          Token *t;
-          s->is_explicit = parse_const_int(&t, tok->next->next, NULL);
+          Token *t = closing(tok->next);
+          s->is_explicit = !(cx.pattern && range_depends(tok->next->next, t)) && parse_const_int(&t, tok->next->next, NULL);
           if (!is(t, T_RPAREN))
             error_tok(t, "expected ')'");
           tok = t;
@@ -577,6 +580,10 @@ void parse_specifiers(Token **rest, Token *tok, Spec *s, int where) {
     if (where != IN_TYPE_ID && where != IN_PARAM && names_ctor(tok))
       break;
     Token *t = tok;
+    if (is_constrained_auto(&t, tok)) {
+      tok = t;
+      goto again;
+    }
     Type *t2 = names_type(tok) ? try_type_specifier(&t, tok) : NULL;
     if (!t2)
       break;
@@ -866,6 +873,11 @@ static Dop *suffixes(Token **rest, Token *tok, Declarator *d, int mode) {
         any_attributes(&tok, tok, &d->attr);
       if (is(tok, T_ARROW))
         op->trailing = parse_type_id(&tok, tok->next);
+      if (is_requires(tok)) {
+        d->requires_tok = tok->next;
+        d->requires_scope = cx.scope;
+        tok = skip_requires_clause(tok->next);
+      }
       cx.scope = saved;
     } else {
       break;
@@ -1620,6 +1632,18 @@ static void explicit_function(CxxFunc *fn, Spec *s, Declarator *d) {
   }
 }
 
+// Whether a special member function does not count as one of the class, because
+// its constraints do not hold or because another destructor's do.
+static bool is_ineligible(CxxFunc *fn) {
+  CxxClass *c = fn->cls;
+  if (!fn->requires_tok)
+    return fn->is_dtor && c->dtor && c->dtor->fn->requires_tok;
+  Type *p = fn->nparams ? nonref(fn->params[0].ty) : NULL;
+  bool special = fn->is_dtor || (fn->is_ctor && !p) ||
+                 ((fn->is_ctor || fn->name->op == T_ASSIGN) && p && is_class(p) && p->cls == c);
+  return special && !function_satisfied(fn);
+}
+
 // Gives the declaration at `d` its place: a new function, or an earlier
 // declaration of the same one.
 CxxFunc *declare_function(Spec *s, Declarator *d) {
@@ -1665,7 +1689,7 @@ CxxFunc *declare_function(Spec *s, Declarator *d) {
   }
   for (Decl *e = set; e && !fn && !hidden; e = e->next) {
     CxxFunc *f = e->fn;
-    if (e->target || f->is_pattern)
+    if (e->target || f->is_pattern || !same_clause(f->requires_tok, f->requires_scope, d->requires_tok, d->requires_scope))
       continue;
     if (c_linkage && f->is_extern_c && !c) {
       if (!same_params(f->ty, d->ty))
@@ -1707,6 +1731,8 @@ CxxFunc *declare_function(Spec *s, Declarator *d) {
     fn->in_template = hidden || (c && c->in_template);
     fn->noexcept_tok = d->noexcept_tok;
     fn->noexcept_scope = d->noexcept_scope;
+    fn->requires_tok = d->requires_tok;
+    fn->requires_scope = d->requires_scope;
     fn->used_at = d->tok;
     if (!d->nparams && d->ty->params) {          // its type has a name
       int cap = 0;
@@ -1747,7 +1773,11 @@ CxxFunc *declare_function(Spec *s, Declarator *d) {
         error_tok(d->tok, "'%s' must be a member function", d->name->s);
     }
     Decl *dl;
-    if (hidden) {
+    if (c && is_ineligible(fn)) {
+      fn->decl = dl = new_decl(D_FUNC, fn->name, fn->tok, sc);
+      dl->fn = fn;
+      dl->ty = fn->ty;
+    } else if (hidden) {
       fn->decl = dl = new_decl(D_FUNC, fn->name, fn->tok, sc);
       dl->fn = fn;
       dl->ty = fn->ty;
@@ -3055,6 +3085,9 @@ static Token *member_declaration(Token *tok, CxxClass *c) {
     return static_assertion(tok);
   if (is(tok, T_TEMPLATE))
     return template_declaration(tok, false);
+  Token *t = opt_cxx_version >= 202002 ? abbreviated_template(tok, NULL) : NULL;
+  if (t)
+    return template_declaration(t, false);
   Spec s;
   parse_specifiers(&tok, tok, &s, IN_CLASS);
   if (is(tok, T_SEMI)) {
@@ -3505,6 +3538,9 @@ static Token *top_declaration(Token *tok) {
   Token *t = common_declaration(tok);
   if (t)
     return t;
+  t = opt_cxx_version >= 202002 ? abbreviated_template(tok, NULL) : NULL;
+  if (t)
+    return template_declaration(t, false);
   if (is(tok, T_INLINE) && is(tok->next, T_NAMESPACE))
     return namespace_definition(tok);
   if (is(tok, T_ASM))

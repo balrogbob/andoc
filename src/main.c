@@ -1023,6 +1023,9 @@ static void cxx_macros(void) {
     {"__cpp_range_based_for", "201603L", 201703}, {"__cpp_static_assert", "201411L", 201703},
     {"__cpp_unicode_characters", "201411L", 201703}, {"__cpp_variadic_using", "201611L", 201703},
     {"__cpp_char8_t", "201811L", 202002},
+    {"__cpp_concepts", "202002L", 202002}, {"__cpp_impl_three_way_comparison", "201907L", 202002},
+    {"__cpp_conditional_explicit", "201806L", 202002}, {"__cpp_designated_initializers", "201707L", 202002},
+    {"__cpp_constinit", "201907L", 202002}, {"__cpp_generic_lambdas", "201707L", 202002},
     // pybind11 asks which standard library an extension is built with.
     {"PYBIND11_BUILD_ABI", "\"_andocxx\"", 0},
   };
