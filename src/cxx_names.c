@@ -64,6 +64,9 @@ static void init_names(void) {
     {"__typeof", T_TYPEOF}, {"typeof", T_TYPEOF}, {"__alignof", T_ALIGNOF}, {"__alignof__", T_ALIGNOF},
     {"_Alignof", T_ALIGNOF}, {"_Static_assert", T_STATIC_ASSERT}, {"__thread", T_THREAD_LOCAL},
     {"_Bool", T_BOOL}, {"__decltype", T_DECLTYPE}, {"__decltype__", T_DECLTYPE}, {"_Alignas", T_ALIGNAS},
+    // Clang's, in Android's headers: allowed and ignored where __restrict is
+    {"_Nonnull", T_RESTRICT}, {"_Nullable", T_RESTRICT}, {"_Null_unspecified", T_RESTRICT},
+    {"__nonnull", T_RESTRICT}, {"__nullable", T_RESTRICT}, {"__null_unspecified", T_RESTRICT},
   };
   for (size_t i = 0; i < sizeof(kw) / sizeof(*kw); i++) {
     if (opt_cxx_version < 202002 && (kw[i].id == T_CHAR8 || kw[i].id == T_CONSTEVAL || kw[i].id == T_CONSTINIT))

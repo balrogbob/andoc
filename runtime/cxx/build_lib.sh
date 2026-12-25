@@ -16,10 +16,11 @@ if ! printf '#include <pthread.h>\n#include <wchar.h>\n' |
   exit 0
 fi
 mkdir -p "$obj" || exit 1
-objs=
+objs= bad=0
 for f in "$root"/runtime/cxx/*.cpp; do
   o=$obj/$(basename "$f" .cpp).o
-  "$root/andoc" --target="$target" -std=c++17 -O2 -fPIC -fvisibility=hidden -c "$f" -o "$o" || exit 1
+  "$root/andoc" --target="$target" -std=c++17 -O2 -fPIC -fvisibility=hidden -c "$f" -o "$o" || bad=1
   objs="$objs $o"
 done
+[ $bad = 0 ] || exit 1
 (cd "$root" && $ar rcs "$lib" $objs)
