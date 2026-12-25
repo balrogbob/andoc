@@ -1501,6 +1501,10 @@ void symbol_attributes(Obj *o, Attr *a) {
   o->is_noinline |= a->is_noinline;
   o->fenv_access |= a->no_optimization;
   o->is_always_inline |= a->is_always_inline;
+  if (a->isa) {
+    o->isa = a->isa & ~ISA_KNOWN;
+    o->has_target = a->has_target;
+  }
   o->is_noreturn |= a->is_noreturn;
   o->constructor_prio = MAX(o->constructor_prio, a->ctor_prio);
   o->destructor_prio = MAX(o->destructor_prio, a->dtor_prio);
@@ -2070,6 +2074,10 @@ void merge_attributes(Attr *to, Attr *a) {
   to->is_noinline |= a->is_noinline;
   to->no_optimization |= a->no_optimization;
   to->is_always_inline |= a->is_always_inline;
+  if (a->isa && (a->has_target || !to->has_target)) {
+    to->isa = a->isa;
+    to->has_target = a->has_target;
+  }
   to->is_noreturn |= a->is_noreturn;
   to->is_dllexport |= a->is_dllexport;
   to->enable_if = MAX(to->enable_if, a->enable_if);
@@ -3527,6 +3535,8 @@ static Token *pragma(Token *tok) {
     return pragma_weak(tok);
   if (equal(tok, "__andoc_pragma_fenv"))
     return pragma_fenv(tok);
+  if (equal(tok, "__andoc_pragma_target"))
+    return pragma_target(tok);
   return NULL;
 }
 

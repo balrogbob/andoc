@@ -48,7 +48,7 @@ static void set_operand(Insn *in, int n, Type *ty, Token *tok) {
   op->size = ty->size;
   in->nregs[n] = 1;
   int size = 0, k = vector_regs(ty, &size);
-  if (k && (size == 8 || size == 16) && (k == 1 || target.arch == ARCH_ARM64)) {
+  if (k && (size == 8 || size == 16 || (size == 32 && target.arch == ARCH_X86_64)) && (k == 1 || target.arch == ARCH_ARM64)) {
     op->cls = AC_FP;
     op->size = size;
     in->nregs[n] = k;
@@ -67,8 +67,158 @@ static void set_operand(Insn *in, int n, Type *ty, Token *tok) {
 
 static void add_key(ByteBuf *b, int64_t v) { buf_write(b, &v, 8); }
 
-Insn *new_insn(InsnKind kind, char *text, Type *ret, Node **args, Token *tok) {
+static void set_ties(Insn *in) {
+  char *text = in->s.text;
+  int first = in->s.nout + (in->kind != INSN_PURE);
+  in->tied = in->s.nout && first < in->s.nops && in->s.ops[first].kind == AO_REG && !names_operand(text, first);
+  in->early = in->tied || strchr(text, ';') || strchr(text, '\n');
+}
+
+// The one object for instructions that are equal to in.
+static Insn *shared(Insn *in) {
   static HashMap seen;
+  AsmOperand *ops = in->s.ops;
+  int n = in->s.nops;
+  ByteBuf key = {0};
+  add_key(&key, in->kind | in->mem_size << 8 | in->mem_aligned << 16);
+  for (int i = 0; i < n; i++) {
+    add_key(&key, ops[i].kind | ops[i].cls << 4 | in->nregs[i] << 8 | (int64_t)ops[i].size << 16);
+    add_key(&key, ops[i].kind == AO_IMM ? ops[i].imm_val : 0);
+  }
+  buf_write(&key, in->s.text, strlen(in->s.text));
+  Insn *old = hashmap_get2(&seen, (char *)key.data, (int)key.len);
+  if (old) {
+    free(key.data);
+    return old;
+  }
+  Insn *res = xcalloc(1, sizeof(Insn));
+  *res = *in;
+  res->s.ops = xcalloc(n + 1, sizeof(AsmOperand));
+  memcpy(res->s.ops, ops, n * sizeof(AsmOperand));
+  hashmap_put2(&seen, (char *)key.data, (int)key.len, res);
+  return res;
+}
+
+//
+// VEX: the encoding of AVX. The texts are written for SSE, where the result is
+// also the first source. With AVX it is an operand of its own.
+//
+
+static bool in_words(char *s, int len, char *list) {
+  for (char *p = list; *p; p += strspn(p, " ")) {
+    int n = strcspn(p, " ");
+    if (n == len && !memcmp(p, s, n))
+      return true;
+    p += n;
+  }
+  return false;
+}
+
+// The number of the operand that p, a text up to a comma, names; -1: none.
+static int operand_of(char *p) {
+  p += strspn(p, " ");
+  if (*p != '%' || p[1] == '%')
+    return -1;
+  p += 1 + (isalpha((unsigned char)p[1]) != 0);
+  return isdigit((unsigned char)*p) ? (int)strtol(p, NULL, 10) : -1;
+}
+
+// Appends the statement s to b. Returns whether it has a VEX form.
+static bool vex_statement(Insn *in, char *s, ByteBuf *b) {
+  static char *no_vex = "sha1rnds4 sha1nexte sha1msg1 sha1msg2 sha256rnds2 sha256msg1 sha256msg2 extrq insertq movdq2q movq2dq "
+                        "gf2p8mulb gf2p8affineqb gf2p8affineinvqb";
+  // The result is not a source of these.
+  static char *unary = "movd movq movaps movups movapd movupd movdqa movdqu lddqu movntdqa movntps movntpd movntdq movmskps "
+                       "movmskpd pmovmskb pshufd pshuflw pshufhw cvtdq2ps cvtps2dq cvttps2dq cvtdq2pd cvtps2pd cvtpd2ps "
+                       "cvtpd2dq cvttpd2dq cvtss2si cvttss2si cvtsd2si cvttsd2si pabsb pabsw pabsd sqrtps sqrtpd rcpps "
+                       "rsqrtps roundps roundpd movddup movshdup movsldup ptest comiss comisd ucomiss ucomisd pextrb pextrw "
+                       "pextrd pextrq extractps phminposuw pcmpestri pcmpestrm pcmpistri pcmpistrm aesimc aeskeygenassist "
+                       "maskmovdqu cvtss2sil cvtss2siq cvttss2sil cvttss2siq cvtsd2sil cvtsd2siq cvttsd2sil cvttsd2siq";
+  s += strspn(s, " ");
+  int n = strcspn(s, " "), nops = 0;
+  char *op[8];
+  int num[8];
+  for (char *p = s + n; *p && nops < 8;) {
+    p += strspn(p, " ,");
+    int len = strcspn(p, ",");
+    op[nops] = xstrndup(p, len);
+    num[nops] = operand_of(op[nops]);
+    nops++;
+    p += len;
+  }
+  bool vector = false;
+  for (int i = 0; i < nops; i++)
+    vector |= num[i] >= 0 && in->s.ops[num[i]].kind == AO_REG && in->s.ops[num[i]].cls == AC_FP;
+  if (!vector || *s == 'v') {
+    buf_write(b, s, strlen(s));
+    return true;
+  }
+  if (in_words(s, n, no_vex))
+    return false;
+  bool single = nops < 2 || in_words(s, n, unary) || !strncmp(s, "pmovsx", 6) || !strncmp(s, "pmovzx", 6);
+  if (in_words(s, n, "movss movsd"))
+    single = in->s.ops[num[0]].kind == AO_MEM || in->s.ops[num[1]].kind == AO_MEM;
+  if (in_words(s, n, "movlps movhps movlpd movhpd"))
+    single = in->s.ops[num[nops - 1]].kind == AO_MEM;
+  asm_outf(b, "v%.*s", n, s);
+  // cvtpd2ps and its like need the size of a source that may be in memory.
+  bool narrowing = in_words(s, n, "cvtpd2ps cvtpd2dq cvttpd2dq");
+  if (narrowing)
+    asm_outf(b, "%s", in->s.ops[num[0]].size == 32 ? "y" : "x");
+  int first = in->s.nout + (in->kind != INSN_PURE);
+  bool several = strchr(in->s.text, ';') || strchr(in->s.text, '\n');
+  char *source = op[nops - 1];
+  if (in->tied && !several)
+    source = format("%%%d", first);
+  else if (!in->tied && first < in->s.nops && num[0] == first && in->s.ops[first].kind == AO_REG &&
+           in->s.ops[first].cls == AC_FP)
+    source = op[0];           // the lanes that stay as they are may be any
+  for (int i = 0; i < nops; i++) {
+    if (i == nops - 1 && !single)
+      asm_outf(b, ", %s", source);
+    asm_outf(b, "%s%s", i ? ", " : " ", i < nops - 1 && num[i] == 0 && in->s.nout && !several ? source : op[i]);
+  }
+  return true;
+}
+
+// Rewrites the text of in; returns false if there is no VEX form.
+static bool write_vex(Insn *in) {
+  if (in->is_move)
+    return true;
+  ByteBuf b = {0};
+  char *text = in->s.text;
+  for (char *p = text; *p;) {
+    int n = strcspn(p, ";\n");
+    if (p != text)
+      asm_outf(&b, "; ");
+    if (!vex_statement(in, xstrndup(p, n), &b))
+      return false;
+    p += n;
+    p += strspn(p, ";\n ");
+  }
+  buf_u8(&b, 0);
+  in->s.text = (char *)b.data;
+  in->mem_aligned = false;
+  set_ties(in);
+  return true;
+}
+
+Insn *insn_vex(Insn *in) {
+  if (!in->vex) {
+    Insn v = *in;
+    v.code = NULL;
+    v.mem_modrm = -1;
+    if (in->is_move || !write_vex(&v) || !strcmp(v.s.text, in->s.text)) {
+      in->vex = in;
+    } else {
+      in->vex = shared(&v);
+      in->vex->vex = in->vex;
+    }
+  }
+  return in->vex;
+}
+
+Insn *new_insn(InsnKind kind, char *text, Type *ret, Node **args, Token *tok) {
   Insn in = {.kind = kind, .mem_modrm = -1};
   AsmOperand ops[INSN_MAXOPS] = {0};
   in.s.ops = ops;
@@ -116,32 +266,19 @@ Insn *new_insn(InsnKind kind, char *text, Type *ret, Node **args, Token *tok) {
   in.s.nout = ret != NULL;
   in.low = target.arch == ARCH_ARM64 ? by_half(text) : 0;
   in.is_move = !text[strspn(text, " ")];
-  in.tied = ret && first < n && ops[first].kind == AO_REG && !names_operand(text, first);
-  in.early = in.tied || strchr(text, ';') || strchr(text, '\n');
+  set_ties(&in);
   if (in.tied && (ops[first].cls != ops[0].cls || in.nregs[first] != in.nregs[0]) && !in.is_move)
     error_tok(tok, "operand %d of the instruction cannot have the register of the result", first);
   if (in.is_move && (!in.tied || ops[first].cls != ops[0].cls))
     error_tok(tok, "an instruction without a text needs an operand like the result");
+  for (int i = 0; i < n; i++)
+    in.wide |= ops[i].kind == AO_REG && ops[i].cls == AC_FP && ops[i].size == 32;
+  if (in.wide && in.mem_size == 16 && in.nargs && ops[in.arg[in.nargs - 1]].size == 32)
+    in.mem_size = 32;
+  if (in.wide)
+    write_vex(&in);
   asm_check_template(&in.s);
-
-  ByteBuf key = {0};
-  add_key(&key, kind | in.mem_size << 8 | in.mem_aligned << 16);
-  for (int i = 0; i < n; i++) {
-    add_key(&key, ops[i].kind | ops[i].cls << 4 | in.nregs[i] << 8 | (int64_t)ops[i].size << 16);
-    add_key(&key, ops[i].kind == AO_IMM ? ops[i].imm_val : 0);
-  }
-  buf_write(&key, text, strlen(text));
-  Insn *old = hashmap_get2(&seen, (char *)key.data, (int)key.len);
-  if (old) {
-    free(key.data);
-    return old;
-  }
-  Insn *res = xcalloc(1, sizeof(Insn));
-  *res = in;
-  res->s.ops = xcalloc(n + 1, sizeof(AsmOperand));
-  memcpy(res->s.ops, ops, n * sizeof(AsmOperand));
-  hashmap_put2(&seen, (char *)key.data, (int)key.len, res);
-  return res;
+  return shared(&in);
 }
 
 void insn_emit(ObjFile *o, ObjSection *sec, Insn *in, const int *reg, Token *tok) {

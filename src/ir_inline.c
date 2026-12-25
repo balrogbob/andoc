@@ -517,7 +517,7 @@ static bool same_aggr(Type *a, Type *b) {
 static bool may_inline(IrFunc *f, IrFunc *cf, IrInst *call, bool ret_cx, int depth, int level) {
   if (!cf->fn || cf->nblocks == 0 || !call->callee)
     return false;
-  if (cf->fn->is_noinline)
+  if (cf->fn->is_noinline || (cf->fn->isa & ~f->fn->isa))
     return false;
   if (cf->nparams != call->nargs || call->nfixed != call->nargs || call->variadic)
     return false;

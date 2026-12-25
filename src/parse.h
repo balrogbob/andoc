@@ -28,6 +28,8 @@ typedef struct {
   bool is_noinline;     // noinline / noipa
   bool no_optimization; // optnone, optimize("O0")
   bool is_always_inline;
+  unsigned isa;         // ISA_KNOWN and what the function may use
+  bool has_target;      // ... from an attribute
   bool is_gnu_inline;
   bool is_overloadable; // Clang's overloadable (see check_redeclaration)
   int enable_if;         // C++: how many of Clang's enable_if conditions hold
@@ -76,6 +78,7 @@ extern int pack_cur;               // 0 = default alignment
 void set_register(Obj *o, Attr *a, Token *name);
 Node *complex_part(Node *n, int k);
 Node *new_complex_node(Node *re, Node *im, Token *tok);
+Token *pragma_target(Token *tok);
 extern int vis_cur;                // 0 default, 2 hidden (from #pragma GCC visibility)
 extern int unique_counter;
 extern int string_counter;

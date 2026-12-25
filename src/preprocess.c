@@ -2056,6 +2056,39 @@ static char *string_arg(Token *open, Token **after) {
   return string_literal(skip(open, "("), after);
 }
 
+// #pragma GCC target ("..."), push_options, pop_options and reset_options. The
+// macros change here; the parser gets the features as a number.
+static void target_pragma(Token *hash, Token *t, Token **cur) {
+  static unsigned stack[64], now;
+  static int depth;
+  static bool started;
+  if (!started) {
+    now = opt_isa;
+    started = true;
+  }
+  unsigned isa = now;
+  if (equal(t, "push_options")) {
+    if (depth == 64)
+      error_tok(t, "too many #pragma GCC push_options");
+    stack[depth++] = now;
+  } else if (equal(t, "pop_options")) {
+    if (depth)
+      isa = stack[--depth];
+  } else if (equal(t, "reset_options")) {
+    isa = opt_isa;
+  } else {
+    bool paren = equal(t->next, "(");
+    for (t = paren ? t->next->next : t->next; t->kind == TK_STR; t = equal(t->next, ",") ? t->next->next : t->next)
+      if (!isa_target(destringize(t), &isa))
+        warn_tok(t, "unknown target %.*s", t->len, t->loc);
+  }
+  if (isa == now)
+    return;
+  isa_change_macros(now, isa, define_macro, undef_macro);
+  now = isa;
+  emit_text(hash, format("__andoc_pragma_target ( %u )", isa), cur);
+}
+
 // #pragma (and _Pragma) with the pragma's tokens, EOF-terminated. Pragmas the
 // compiler acts on are handled; `pack`, `weak` and `GCC visibility` become
 // tokens for the parser; others are ignored.
@@ -2139,7 +2172,9 @@ static void do_pragma(Token *hash, Token *line, Token **cur) {
     t = t->next;
     if (!gcc && !equal(t, "diagnostic"))
       return;
-    if (equal(t, "poison")) {
+    if (equal(t, "target") || equal(t, "push_options") || equal(t, "pop_options") || equal(t, "reset_options")) {
+      target_pragma(hash, t, cur);
+    } else if (equal(t, "poison")) {
       for (t = t->next; t->kind != TK_EOF; t = t->next)
         hashmap_put2(&poisoned, t->loc, t->len, (void *)1);
     } else if (equal(t, "diagnostic")) {

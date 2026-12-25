@@ -394,6 +394,7 @@ Obj *new_obj(char *name, Type *ty, Token *tok) {
   o->ty = ty;
   o->tok = tok;
   o->align = ty->align ? ty->align : 1;
+  o->isa = opt_isa;
   return o;
 }
 
@@ -535,6 +536,7 @@ static Obj *declare_global(Token *name_tok, Type *ty, Attr *attr, bool is_def);
 
 void init_attr(Attr *attr) {
   memset(attr, 0, sizeof(*attr));
+  attr->isa = opt_isa | ISA_KNOWN;
 }
 
 Type *with_quals(Type *ty, bool c, bool v, bool a) {
@@ -646,6 +648,15 @@ static void apply_attr(Attr *attr, Token *name, Token *open) {
     attr->no_optimization = true;
   } else if (attr_is(name, "always_inline")) {
     attr->is_always_inline = true;
+  } else if (attr_is(name, "target") && arg) {
+    for (Token *t = arg; t->kind == TK_STR;) {
+      char *s = concat_strings(&t, t)->str;
+      if (!isa_target(s, &attr->isa))
+        warn_tok(arg, "unknown target '%s'", s);
+      if (equal(t, ","))
+        t = t->next;
+    }
+    attr->has_target = true;
   } else if (attr_is(name, "noreturn")) {
     attr->is_noreturn = true;
   } else if (attr_is(name, "transparent_union")) {
@@ -903,6 +914,12 @@ Token *pragma_pack(Token *tok) {
 // is defined while it is on, or turns it on, is compiled without optimization.
 // #pragma STDC CX_LIMITED_RANGE: ( CX_ON | CX_OFF ), to the end of the block.
 static bool fenv_access;
+
+// #pragma GCC target and its kin: __andoc_pragma_target ( features )
+Token *pragma_target(Token *tok) {
+  opt_isa = (unsigned)tok->next->next->val;
+  return tok->next->next->next->next;
+}
 
 Token *pragma_fenv(Token *tok) {
   Token *arg = tok->next->next;
@@ -4791,6 +4808,9 @@ static Obj *declare_global(Token *name_tok, Type *ty, Attr *attr, bool is_def) {
       o->fenv_access = true;
     if (attr->is_always_inline)
       o->is_always_inline = true;
+    if (ty->kind == TY_FUNC && !o->has_target && (attr->has_target || is_def || !o->is_definition))
+      o->isa = attr->isa & ~ISA_KNOWN;
+    o->has_target |= attr->has_target;
     if (attr->is_gnu_inline)
       o->is_gnu_inline = true;
     if (attr->nodiscard)
@@ -8107,6 +8127,10 @@ static Node *stmt(Token **rest, Token *tok) {
     *rest = pragma_fenv(tok);
     return new_node(ND_BLOCK, tok);
   }
+  if (equal(tok, "__andoc_pragma_target")) {
+    *rest = pragma_target(tok);
+    return new_node(ND_BLOCK, tok);
+  }
 
   if (equal(tok, "asm") || equal(tok, "__asm") || equal(tok, "__asm__"))
     return asm_node(rest, tok);
@@ -8164,7 +8188,8 @@ static Node *compound_stmt(Token **rest, Token *tok) {
       check_fallthrough(tok);
     bool is_label = tok->kind == TK_IDENT && equal(tok->next, ":");
     if (equal(tok, "__andoc_pragma_pack") || equal(tok, "__andoc_pragma_visibility") ||
-        equal(tok, "__andoc_pragma_weak") || equal(tok, "__andoc_pragma_fenv")) {
+        equal(tok, "__andoc_pragma_weak") || equal(tok, "__andoc_pragma_fenv") ||
+        equal(tok, "__andoc_pragma_target")) {
       cur = cur->next = stmt(&tok, tok);
       continue;
     }
@@ -8546,14 +8571,27 @@ static void global_declaration(Token **rest, Token *tok) {
 // Reachability: a function or variable is emitted when it is a root or is
 // referenced (transitively) from a root. Roots are external definitions,
 // __attribute__((used)), constructors/destructors, and all data definitions.
+static void check_isa(Obj *fn, Obj *t) {
+  unsigned needs = target.arch == ARCH_X86_64 ? ISA_AVX | ISA_AVX2 | ISA_FMA | ISA_F16C : 0;
+  if (t->is_always_inline && fn->is_function && (t->isa & ~fn->isa & needs))
+    error_tok(fn->tok, "inlining failed in call to always_inline '%s' in '%s': target specific option mismatch", t->name,
+              fn->name);
+}
+
 static void mark_live(Obj *o) {
   if (o->is_live)
     return;
   o->is_live = true;
+  if (o->is_function && o->is_definition && (o->isa & ISA_MISSING))
+    error_tok(o->tok, "'%s' is for a processor feature that is not supported", o->name);
+  if (o->avx_tok)
+    error_tok(o->avx_tok, "vectors of 32 bytes and AVX instructions need the target option -mavx");
   for (int i = 0; i < o->refs.len; i++) {
     Obj *t = find_global(o->refs.data[i]);
-    if (t)
-      mark_live(t);
+    if (!t)
+      continue;
+    check_isa(o, t);
+    mark_live(t);
   }
   if (o->alias_target) {
     Obj *t = find_global(o->alias_target);
@@ -8736,6 +8774,10 @@ Obj *parse(Token *tok) {
     }
     if (equal(tok, "__andoc_pragma_fenv")) {
       tok = pragma_fenv(tok);
+      continue;
+    }
+    if (equal(tok, "__andoc_pragma_target")) {
+      tok = pragma_target(tok);
       continue;
     }
     if (equal(tok, "asm") || equal(tok, "__asm") || equal(tok, "__asm__")) {
