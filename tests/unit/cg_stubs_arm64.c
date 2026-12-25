@@ -2,7 +2,7 @@
 // encoder test links against. The encoder test only exercises the aarch64
 // encoder and label code, so these are never reached.
 
-#include "andoc.h"
+#include "insn.h"
 
 File **get_input_files(void) {
   return NULL;
@@ -47,4 +47,10 @@ bool ldouble_literal_bits(Node *node, uint64_t *lo, uint64_t *hi) {
 bool is_flonum(Type *ty) {
   (void)ty;
   return false;
+}
+
+// insn.c
+void insn_direct_regs(Insn *in, int *reg) { (void)in; (void)reg; }
+void insn_emit(ObjFile *o, ObjSection *sec, Insn *in, const int *reg, Token *tok) {
+  (void)o; (void)sec; (void)in; (void)reg; (void)tok;
 }

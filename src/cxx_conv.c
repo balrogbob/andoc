@@ -143,6 +143,9 @@ static bool same(Type *a, Type *b, bool cv) {
     return root_type(a) == root_type(b);
   case TY_COMPLEX:
     return same(a->base, b->base, false);
+  case TY_VECTOR:
+    return a->array_len == b->array_len && same(a->base, b->base, false) &&
+           (a->vec_name && b->vec_name ? !strcmp(a->vec_name, b->vec_name) : a->vec_name == b->vec_name);
   case TY_BITINT:
     return a->bit_width == b->bit_width && a->is_unsigned == b->is_unsigned;
   case TY_VOID:
@@ -370,6 +373,10 @@ static Ics standard(Node *e, Type *from, Type *to) {
     return r;
   if (to->kind == TY_FUNC || to->kind == TY_ARRAY || to->kind == TY_VOID)
     return bad;
+  if (is_vector(from) || is_vector(to)) {
+    r.rank = RANK_CONVERSION;
+    return is_vector(from) && is_vector(to) && vector_convertible(to, from) ? r : bad;
+  }
   bool arith_from = is_numeric(from) && !is_scoped_enum(from) && !from->mclass;
   if (to->kind == TY_BOOL) {
     if (arith_from || is_ptr(from) || from->mclass) {
@@ -1245,6 +1252,12 @@ static Ics convert_list(Node *list, Type *to, bool no_user) {
   if (!is_class(to)) {
     if (n == 0)
       return (Ics){.kind = ICS_STD, .rank = RANK_EXACT, .from = to, .to = to};
+    if (lists_lanes(to, list)) {
+      for (int i = 0; i < n; i++)
+        if (n > to->array_len || implicit_conversion(el[i], to->base, no_user).kind == ICS_BAD)
+          return bad;
+      return (Ics){.kind = ICS_STD, .rank = RANK_CONVERSION, .from = to, .to = to};
+    }
     return n == 1 && el[0]->kind != ND_CXX_LIST ? implicit_conversion(el[0], to, no_user) : bad;
   }
   require_complete(to, list->tok);
@@ -1467,6 +1480,8 @@ Node *convert_known(Node *e, Type *ty, char *what, Token *tok) {
   if (e->kind == ND_CXX_LIST) {
     if (e->cxx->n == 0)
       return zero_value(ty, tok);
+    if (lists_lanes(ty, e))
+      return vector_list(ty, e, tok);
     check_narrowing(e->cxx->elems[0], ty, tok);
     return convert_known(e->cxx->elems[0], ty, what, tok);
   }
