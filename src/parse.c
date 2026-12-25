@@ -553,7 +553,7 @@ Type *with_quals(Type *ty, bool c, bool v, bool a) {
 static char *string_value(Token *tok) {
   if (tok->kind != TK_STR)
     error_tok(tok, "expected a string literal");
-  return tok->str;
+  return concat_strings(&tok, tok)->str;
 }
 
 // Vector types are not supported, but headers have typedefs of them for the
