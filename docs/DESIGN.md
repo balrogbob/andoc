@@ -246,8 +246,10 @@ Both run on the clone made by the driver.
   any frame slot has its address taken.
 * **Inlining** (`ir_inline`, levels 1 and up). A call to a function with IR is
   replaced by a copy of the callee's IR, placed after the call's block.
-  * Size limit (instructions): 30 at `-O1`, 60 at `-O2` and above, 200 for
-    functions declared `inline`; `always_inline` ignores the size limit.
+  * Size limit (instructions): 30 at `-O1`, 60 at `-O2` and above, 80 for
+    functions declared `inline`; `always_inline` ignores the size limit. A
+    recursive call is unrolled once if the function has at most 100 instructions
+    with everything that is inlined into it.
     Callees of at most 12 instructions are taken even past the growth budget.
     Called-once callees (`ir_inline_once`): 2000 instructions when the call
     site is inside a loop, 200 otherwise.
