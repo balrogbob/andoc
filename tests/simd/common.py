@@ -52,6 +52,7 @@ class Arch:
     ref_headers = None      # regular expression of the reference headers to cover
     types = {}              # type: (letter of fill() in runtime.c, size)
     protos = {}             # name: Fn, for macros that stand for a function
+    values = '$'            # regular expression of the macros that are numbers
     skip = {}               # name: why it has no test
     missing_ok = {}         # name: why we do not have it
 
@@ -117,7 +118,7 @@ def parse_functions(text):
         for a in args.split(','):
             a = normal(a)
             if a not in ('', 'void'):
-                pm = re.match(r'(.*?)\s*(\w+)$', a)
+                pm = re.match(r'(.*?)\s*(\w+)$', a) or re.match('(.*)()', a)
                 params.append((pm.group(1), pm.group(2)))
         out[name] = Fn(name, normal(head), params, os.path.basename(marks[at][1]))
     return out
@@ -159,6 +160,7 @@ def own_names(arch, incdir):
         names.update(re.findall(r'^\s*#\s*define\s+(\w+)', text, re.M))
         text = re.sub(r'^\s*#.*$', '', text.replace('\\\n', ' '), flags=re.M)
         names.update(re.findall(r'\b(\w+)\s*\([^(){};]*\)\s*\{', text))
+    names.discard('return')
     return names
 
 
@@ -187,7 +189,16 @@ def make_cases(arch, fn, rng):
     """The cases of a function: operands from memory, and constant operands.
     None if it has a type that the module does not know."""
     load, args, kinds, imms, mems = [], [], '', [], []
+    many = len(fn.params) > SLOTS
     for i, (type, _) in enumerate(fn.params):
+        if many:            # the lanes of a vector: all from one slot
+            if type not in arch.types:
+                return None
+            n = arch.types[type][1]
+            load.append('%s v%d; memcpy(&v%d, in + %d, %d);' % (type, i, i, i * n, n))
+            args.append('v%d' % i)
+            kinds = arch.types[type][0]
+            continue
         values = arch.imms(fn, i)
         if values is not None:
             imms.append((i, list(values)))
@@ -257,6 +268,7 @@ def make_cases(arch, fn, rng):
         argv = [a and arch.constant(fn.params[i][0], literal(rng, arch.kind(fn, i))) for i, a in enumerate(args)]
         if any(a and not c for a, c in zip(args, argv)):
             return cases
+        argv = [a and 'K(%s, %s)' % (fn.params[i][0], a) for i, a in enumerate(argv)]
         text.append('  %s: %s; break;' % ('default' if k == rows - 1 else 'case %d' % k,
                                           call(fill_imms(argv, rng.choice(combos)))))
     cases.append(Case(fn.name + '/const', '%sswitch (row) {\n%s\n  }%s' % (result, '\n'.join(text), store),
@@ -270,7 +282,14 @@ HEAD = '''%s
 #ifdef __cplusplus
 extern "C" const Test TABLE[];
 #endif
-#define ALIGNED __attribute__((aligned(16)))
+#define ALIGNED __attribute__((aligned(32)))
+/* A constant operand. gcc folds some calls to other results than the
+   instruction gives, so the reference does not get to see it. */
+#ifdef REFERENCE
+#define K(type, ...) __extension__({ type k = __VA_ARGS__; __asm__("" : "+m"(k)); k; })
+#else
+#define K(type, ...) (__VA_ARGS__)
+#endif
 '''
 
 
@@ -303,7 +322,7 @@ class Runner:
         table = 'batch_' + name
         src = os.path.join(self.out, name + ('.cc' if lang == 'c++' else '.c'))
         write_batch(src, self.arch, cases)
-        ref = self.arch.ref_cc[lang] + self.arch.ref_flags + ['-O1', '-DTABLE=ref_' + table]
+        ref = self.arch.ref_cc[lang] + self.arch.ref_flags + ['-O1', '-DREFERENCE', '-DTABLE=ref_' + table]
         with open(src) as f:
             key = hashlib.sha1((' '.join(ref) + f.read()).encode()).hexdigest()
         ref_obj = os.path.join(self.args.cache, key + '.o')
@@ -311,7 +330,7 @@ class Runner:
             tmp = os.path.join(self.out, name + '.ref.o')
             err = self.compile(ref, src, tmp)
             if err:
-                raise RuntimeError('the reference compiler fails:\n' + err)
+                sys.exit('the reference compiler fails: ' + '\n'.join([l for l in err.split('\n') if 'error' in l][:3]))
             os.replace(tmp, ref_obj)
         obj = os.path.join(self.out, name + '.o')
         cc = (self.args.cxx if lang == 'c++' else self.args.cc).split()
@@ -344,14 +363,17 @@ class Runner:
                 f.write('extern const Test ref_%s[], new_%s[];\n' % (t, t))
             f.write('const Tables tables[] = {%s {0, 0}};\n'
                     % ''.join('{ref_%s, new_%s}, ' % (t, t) for t, _, _ in objs))
-        exe = os.path.join(self.out, 'simd')
+        exe = os.path.join(self.out, 'simd.exe' if 'windows' in self.args.out else 'simd')
         capture(self.arch.link + ['-O1', '-I' + HERE, tables, os.path.join(HERE, 'runtime.c')]
                 + [o for _, r, n in objs for o in (r, n)] + ['-o', exe])
         p = subprocess.run(self.arch.run + [exe], capture_output=True, text=True)
         print('== %s, %s' % (lang, opts or 'no options'))
+        causes = {}             # message without the place: (first line, names)
         for name, err in self.broken:
-            first = [l for l in err.split('\n') if 'error' in l] or err.split('\n')
-            print('DOES NOT COMPILE %s\n    %s' % (name, first[0]))
+            first = ([l for l in err.split('\n') if 'error' in l] or err.split('\n'))[0]
+            causes.setdefault(re.sub(r'^\S*:\d+(:\d+)?:', '', first), (first, []))[1].append(name)
+        for first, names in causes.values():
+            print('DOES NOT COMPILE: %s\n    %s' % (' '.join(names), first.replace(ROOT + '/', '')))
         sys.stdout.write(p.stdout)
         if p.returncode not in (0, 1):
             print('the test program ended with status %d %s' % (p.returncode, p.stderr))
@@ -420,9 +442,15 @@ def main(arch, name):
         else:
             cases += cs
     for n, cs in extra.items():
-        cases += cs
+        if n not in arch.skip:
+            cases += cs
     covered = {c.name.split('/')[0] for c in cases} | set(arch.skip) | set(fns)
     untested += sorted(n for n, m in macros.items() if m[1] and n in ours and n not in covered)
+    # The values of the macros that are numbers.
+    values = [n for n, m in macros.items() if not m[1] and n in ours and re.fullmatch(arch.values, n)]
+    for k in range(0, len(values), 16):
+        cases.append(Case('constants%d' % (k // 16), 'long long r[16] = {%s}; memcpy(out, r, 128);'
+                          % ', '.join('(long long)(%s)' % n for n in values[k:k + 16]), '', 1))
     for u in untested:
         print('no test: ' + u)
     if args.pattern:
