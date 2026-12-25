@@ -32,9 +32,11 @@ static char *base_name(Type *ty) {
   case TY_LLONG: return ty->is_unsigned ? "unsigned long long" : "long long";
   case TY_INT128: return ty->is_unsigned ? "unsigned __int128" : "__int128";
   case TY_BITINT: return format("%s_BitInt(%d)", ty->is_unsigned ? "unsigned " : "", ty->bit_width);
+  case TY_HALF: return ty->half == HALF_FP16 ? "__fp16" : ty->half == HALF_BF16 ? "__bf16" : "_Float16";
   case TY_FLOAT: return "float";
   case TY_DOUBLE: return "double";
   case TY_LDOUBLE: return "long double";
+  case TY_VECTOR: return format("__attribute__((vector_size(%d))) %s", ty->size, base_name(ty->base));
   case TY_COMPLEX: return format("%s _Complex", base_name(ty->base));
   case TY_ENUM:
   case TY_STRUCT:
@@ -143,6 +145,8 @@ static Conv conversion(Node *e, Type *to) {
       }
     return CV_BAD;
   }
+  if (is_vector(to))
+    return is_vector(from) && vector_convertible(to, from) ? CV_OK : CV_BAD;
   if (is_numeric(to)) {
     if (is_numeric(from))
       return CV_OK;
@@ -284,6 +288,8 @@ Type *conditional_type(Node *then, Node *els, Token *tok) {
   if (a->kind == TY_VOID || b->kind == TY_VOID)
     return ty_void;
   if (is_struct_or_union(a) && is_struct_or_union(b) && is_compatible(a, b))
+    return a;
+  if (is_vector(a) && is_vector(b) && vector_convertible(a, b))
     return a;
   a = decay_type(a);
   b = decay_type(b);

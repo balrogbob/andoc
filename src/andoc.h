@@ -211,6 +211,23 @@ typedef struct {
   bool long_double_is_double; // long double has the format and size of double (Windows)
 } Target;
 
+// Instructions beyond the base architecture that code may use without asking
+// (-msse4.1, -march=...).
+enum {
+  ISA_SSE3 = 1 << 0, ISA_SSSE3 = 1 << 1, ISA_SSE41 = 1 << 2, ISA_SSE42 = 1 << 3, ISA_POPCNT = 1 << 4,
+  ISA_CRC32 = 1 << 5, ISA_AES = 1 << 6, ISA_PCLMUL = 1 << 7, ISA_SHA = 1 << 8, ISA_BMI = 1 << 9, ISA_BMI2 = 1 << 10,
+  ISA_LZCNT = 1 << 11, ISA_MOVBE = 1 << 12, ISA_ADX = 1 << 13, ISA_RDRND = 1 << 14, ISA_RDSEED = 1 << 15,
+  ISA_PRFCHW = 1 << 16, ISA_LAHF = 1 << 17,
+  ISA_ARM_CRC = 1 << 0, ISA_ARM_LSE = 1 << 1, ISA_ARM_RDMA = 1 << 2, ISA_ARM_AES = 1 << 3, ISA_ARM_SHA2 = 1 << 4,
+  ISA_ARM_CRYPTO = 1 << 5, ISA_ARM_SHA3 = 1 << 6, ISA_ARM_SM4 = 1 << 7, ISA_ARM_FP16 = 1 << 8, ISA_ARM_FP16FML = 1 << 9,
+  ISA_ARM_DOTPROD = 1 << 10, ISA_ARM_RCPC = 1 << 11, ISA_ARM_I8MM = 1 << 12, ISA_ARM_BF16 = 1 << 13,
+  ISA_ARM_FCMA = 1 << 14, ISA_ARM_JCVT = 1 << 15, ISA_ARM_FRINT = 1 << 16,
+};
+extern unsigned opt_isa;
+void isa_default(void);
+bool isa_option(char *a);
+void isa_macros(void (*define)(char *name, char *value));
+
 extern Target target;   // the single global target, set by the driver before anything else
 // Parse "aarch64-linux-android24", "x86_64-linux-android", "aarch64-linux-gnu",
 // "x86_64-pc-linux-gnu", "arm64", "x86_64"... Returns false if unknown.
@@ -321,6 +338,8 @@ extern StringArray embed_paths;          // --embed-dir, for #embed after the in
 void split_embed(Token *t, int64_t n);   // t := its first n bytes; ',' and the rest follow
 void embed_first(Token *t);              // t := the number of its first byte; the rest follows
 
+int math_function(char *name);           // of __builtin_NAME: the number of arguments
+
 extern bool opt_pp_asm;                  // assembler-with-cpp: looser rules for tokens and '#' lines
 extern bool opt_preprocess_only;         // -E: preprocess() leaves pp-numbers and names alone
 
@@ -369,7 +388,8 @@ struct Obj {
   bool is_used_attr;   // __attribute__((used)): always emit
   bool addr_taken;     // locals of _BitInt type, set by bitint.c: its address is used
   bool is_noinline;    // __attribute__((noinline)) / noipa: never inlined
-  bool fenv_access;    // #pragma STDC FENV_ACCESS ON: no optimization, not inlined
+  struct LazyBody *lazy;  // the body, not parsed yet (parse.c)
+  bool fenv_access;    // #pragma STDC FENV_ACCESS ON, or optnone: no optimization, not inlined
   bool is_always_inline; // __attribute__((always_inline)): inlined past size limits
   bool is_gnu_inline;  // __attribute__((gnu_inline)): `extern inline` only serves inlining
   bool is_placeholder; // declared by the compiler (a builtin, an implicit declaration):
@@ -493,6 +513,14 @@ typedef enum {
   ND_EH_SEL,    // int: the selector value of the type_info object var (NULL: catch (...))
   ND_EH_RESUME, // goes on with the exception outside the ND_TRY whose handler this is in
   ND_COMPLEX,   // the complex value with the parts lhs and rhs; complex.c replaces it
+  // Vectors. vector.c replaces them, and most operators on vectors, except ND_INSN.
+  ND_VSPLAT,    // the vector whose elements are all lhs
+  ND_VLANES,    // the vector of the elements args
+  ND_VELEM,     // element rhs of the vector lhs: an lvalue when lhs is one
+  ND_VSHUF,     // the elements `lanes` of lhs and rhs (one after the other); -1: any value
+  ND_VSHUFV,    // the same with the vector cond instead of constants; rhs may be NULL
+  ND_VCONV,     // each element of lhs converted
+  ND_INSN,      // an instruction with the operands args (insn.h)
   // C++ expressions that exist only inside the front end (cxx.h)
   ND_CXX_SET,   // names a set of overloaded functions, or a member function of lhs
   ND_CXX_PRV,   // class prvalue without an object yet
@@ -542,7 +570,11 @@ struct Node {
   Node *next;    // Next node (statement lists, argument lists)
   Type *ty;      // Type, e.g. int or pointer to int
   Token *tok;    // Representative token
-  Node *lowered; // bitint.c: this node's replacement, once made
+  union {
+    Node *lowered; // bitint.c: this node's replacement, once made
+    Node *half;    // half.c: likewise, later
+    Node *vec;     // vector.c: likewise, after that
+  };
   Node *cx;      // complex.c: likewise
   bool cx_limited; // * and / of complex numbers under CX_LIMITED_RANGE ON
   int8_t expect; // __builtin_expect(this, c): 1 expected zero, 2 nonzero
@@ -589,7 +621,11 @@ struct Node {
   // "asm" statement (asm_stmt.h). A register operand is a value in asm_inputs
   // and a local variable in asm_outputs; a memory operand is an address in
   // asm_inputs. asm_labels are the ND_GOTO of asm goto.
-  struct AsmStmt *asm_stmt;
+  union {
+    struct AsmStmt *asm_stmt;
+    struct Insn *insn;   // ND_INSN
+    int8_t *lanes;       // ND_VSHUF: ty->array_len of them
+  };
   Node *asm_outputs;   // ND_VAR nodes (via next)
   Node *asm_inputs;    // (via next)
   Node *asm_labels;    // (via next)
@@ -686,6 +722,17 @@ extern bool opt_eh_syntax;          // -fandoc-eh: syntax for exceptions in C, f
 extern bool opt_dump_ir;          // -fdump-ir: print the IR (or why a function fell back) to stderr
 
 //
+// vector.c
+//
+
+// The operands of the operator n, one of them a vector, made alike; sets n->ty.
+void vector_operator(Node *n);
+bool vector_convertible(Type *to, Type *from);   // without a cast
+void vector_constant(Node *n, char *out);        // the bytes of a constant
+void scalar_constant(Node *n, Type *ty, char *out);   // parse.c: the same for a number
+void lower_vectors(Obj *prog);
+
+//
 // type.c
 //
 
@@ -699,9 +746,11 @@ typedef enum {
   TY_LLONG,   // same size as long (LP64) but a distinct type for _Generic
   TY_INT128,  // __int128 (supported by the frontend; backend codegen in progress)
   TY_BITINT,  // _BitInt(N); parse() replaces the kind before code generation (see bitint.c)
+  TY_HALF,    // _Float16 and the like, by Type.half
   TY_FLOAT,
   TY_DOUBLE,
   TY_LDOUBLE,
+  TY_VECTOR,  // array_len elements of type base (see docs/SIMD.md)
   TY_COMPLEX, // `base` _Complex; parse() replaces the kind before code generation (see complex.c)
   TY_ENUM,
   TY_PTR,
@@ -737,7 +786,9 @@ struct Type {
 
   // Array
   int array_len;
-  Token *vector_tok;   // __attribute__((vector_size)): only its size and alignment count
+  char *vec_name;      // TY_VECTOR: its name in the ABI if that is not made from base and array_len
+  int half;            // TY_HALF: which (HALF_FLOAT16...)
+  bool may_alias;      // TY_VECTOR: an access through a pointer to it may be to any object
 
   // Variable-length array
   Node *vla_len;   // # of elements
@@ -861,7 +912,20 @@ bool is_struct_or_union(Type *ty);
 Type *copy_type(Type *ty);
 Type *pointer_to(Type *base);
 Type *func_type(Type *return_ty);
-void check_not_vector(Type *ty);
+Type *vector_of(Type *base, int len, char *name);   // one object per type
+Type *int_promote(Type *ty);
+Type *arith_common(Type *a, Type *b);
+bool is_vector(Type *ty);
+// _Float16; __fp16, which becomes a float in every operation; __bf16, which has none.
+enum { HALF_FLOAT16, HALF_FP16, HALF_BF16, HALF_NUM };
+extern Type *ty_half[HALF_NUM];
+extern Type *half_element[HALF_NUM];  // the same as elements of vectors (see half.c)
+extern bool have_halfs;        // the file uses one
+Type *canonical(Type *ty);     // the type that ty is a (qualified) copy of
+void lower_halfs(Obj *prog);
+uint16_t half_bits(long double v);        // rounded once
+long double half_value(uint16_t bits);
+extern bool have_vectors;      // vector_of() was called
 Type *array_of(Type *base, int size);
 Type *vla_of(Type *base, Node *expr);
 Type *enum_type(void);

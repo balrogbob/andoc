@@ -203,6 +203,9 @@ static int64_t arm_reach(AsmOperand *op) {
   return (strstr(op->constraint, "Ump") ? 63 : 4095) * size;
 }
 
+// What an offset beyond 255 must be a multiple of there.
+static int arm_unit(AsmOperand *op) { return op->size >= 16 ? 16 : MAX(op->size, 1); }
+
 static int64_t slots_size(IrFunc *f) {
   int64_t total = 0;
   for (int i = 0; i < f->nslots; i++)
@@ -246,8 +249,7 @@ static void prep_inst(Prep *p, IrBlock *b, int k) {
         // (stack switching). The frame may still grow by spill slots.
         if (w.off < 0 || w.off + slots_size(p->f) + 256 > arm_reach(op))
           continue;
-      } else if (w.base < 0 || w.off < 0 || w.off > 63 * MIN(MAX(op->size, 1), 8) ||
-                 w.off % MIN(MAX(op->size, 1), 8)) {
+      } else if (w.base < 0 || w.off < 0 || w.off > 63 * MIN(MAX(op->size, 1), 8) || w.off % arm_unit(op)) {
         continue;
       }
       if (w.base >= 0)
@@ -345,7 +347,7 @@ void ir_asm_prep(IrFunc *f) {
 // --- Registers ----------------------------------------------------------------
 
 static uint32_t fixed_regs(AsmOperand *op) {
-  if (op->kind != AO_REG || op->match >= 0 || __builtin_popcount(op->regs) != 1)
+  if (op->kind != AO_REG || op->match >= 0 || op->list || __builtin_popcount(op->regs) != 1)
     return 0;
   return op->regs;
 }
@@ -373,16 +375,17 @@ int ir_asm_wants(IrInst *in, int a, int out) {
   return -1;
 }
 
-// The argument whose value starts in the place of output out, or -1.
-int ir_asm_tied(IrInst *in, int out) {
+// The argument whose value starts in the place of result r, or -1.
+int ir_asm_tied(IrInst *in, IrInst *r) {
   AsmStmt *s = in->as->s;
+  int out = (int)r->imm;
   if (out >= s->nops)
     return -1;
   if (s->ops[out].kind == AO_REG && in->as->arg[out] >= 0)
-    return in->as->arg[out];
+    return in->as->arg[out] + r->nfixed;
   for (int i = s->nout; i < s->nops; i++)
     if (s->ops[i].match == out && s->ops[i].kind == AO_REG)
-      return in->as->arg[i];
+      return in->as->arg[i] + r->nfixed;
   return -1;
 }
 
@@ -393,14 +396,19 @@ int ir_asm_outs(IrBlock *b, int k) {
   return n;
 }
 
-static IrInst *result_of(IrInst *in, int nout, int op) {
+static IrInst *result_of(IrInst *in, int nout, int op, int part) {
   for (int j = nout; j > 0; j--)       // the last one, if two go to one variable
-    if (in[j].imm == op)
+    if (in[j].imm == op && in[j].nfixed == part)
       return &in[j];
   return NULL;
 }
 
-static uint32_t pick_regs(AsmPick *q) { return (uint32_t)1 << q->reg; }
+static int pick_count(AsmPick *q) { return MAX(q->list, 1); }
+
+static uint32_t pick_regs(AsmPick *q) { return (((uint32_t)1 << pick_count(q)) - 1) << q->reg; }
+
+// The size of the value of vreg v in the frame.
+static int frame_size(IrFunc *f, int v) { return f->vregs[v].type == IRT_V128 ? 16 : 8; }
 
 // busy: registers of values that live across the statement; owned: callee-saved
 // registers that the function saves.
@@ -420,7 +428,10 @@ void ir_asm_assign(IrFunc *f, IrInst *in, int nout, const uint32_t busy[2], uint
       if (s->ops[i].kind == AO_REG && s->ops[i].cls == AC_INT && keep == 3u << 16 &&
           (s->ops[i].regs == 1u << 16 || s->ops[i].regs == 1u << 17))
         keep &= ~s->ops[i].regs;
-    if (slots_size(f) > 16000)
+    bool far = slots_size(f) > 16000;
+    for (int i = 0; i < s->nops && !far; i++)
+      far = pl->op[i].slot >= 0 && slots_size(f) > 200;    // below the frame register it is 256 bytes
+    if (far)
       clobber[AC_INT] |= keep;
   }
   pl->pick = calloc(2 * s->nops + 1, sizeof(AsmPick));
@@ -443,25 +454,34 @@ void ir_asm_assign(IrFunc *f, IrInst *in, int nout, const uint32_t busy[2], uint
           continue;
         if (tries && op->mem_ok && !part) {
           if (o->tmp < 0)
-            o->tmp = ir_new_slot(f, 8, 8, NULL);
+            o->tmp = ir_new_slot(f, 16, 16, NULL);
           o->pick = -1;
           continue;
         }
         AsmPick q = {.cls = mem || op->kind == AO_FLAG ? AC_INT : op->cls, .allowed = op->regs,
                      .in = a >= 0, .out = !mem && op->is_out, .early = op->early,
+                     .list = op->kind == AO_REG ? op->list : 0,
                      .in_reg = -1, .out_reg = -1, .in_id = -1};
         if (mem)
           q.allowed = is_arm() ? 0x1FFBFFFF : 0xFFEF;
         if (a >= 0 && in->args[a].kind == IRO_VREG) {
           IrLoc *l = &f->vregs[in->args[a].vreg].loc;
-          q.in_id = l->kind == IRL_REG ? l->reg : 64 + in->args[a].vreg;
+          if (q.list < 2)
+            q.in_id = l->kind == IRL_REG ? l->reg : 64 + in->args[a].vreg;
           if (l->kind == IRL_REG) {
             q.in_reg = l->reg;
             q.in_dies = !(busy[q.cls] >> l->reg & 1);
           }
+          for (int j = 1; j < q.list && q.in_reg >= 0; j++) {   // all of a list, or nothing
+            l = &f->vregs[in->args[a + j].vreg].loc;
+            if (l->kind != IRL_REG || l->reg != q.in_reg + j)
+              q.in_reg = -1;
+            else
+              q.in_dies &= !(busy[q.cls] >> l->reg & 1);
+          }
         }
         if (q.out) {
-          IrInst *r = result_of(in, nout, i);
+          IrInst *r = result_of(in, nout, i, 0);
           if (r && f->vregs[r->dst].loc.kind == IRL_REG)
             q.out_reg = f->vregs[r->dst].loc.reg;
         }
@@ -550,7 +570,7 @@ static void load_arg(IrAsmEnv *e, ByteBuf *b, IrInst *in, int a, int cls, int re
     return;
   IrLoc *l = &e->f->vregs[o->vreg].loc;
   if (l->kind == IRL_SPILL) {
-    asm_load(b, cls, reg, 8, e->base, e->slot(l->slot));
+    asm_load(b, cls, reg, cls == AC_FP ? frame_size(e->f, o->vreg) : 8, e->base, e->slot(l->slot));
   } else if (l->kind == IRL_REMAT) {
     flush(e, b, in);
     e->remat(o->vreg, reg);
@@ -561,7 +581,7 @@ static void load_arg(IrAsmEnv *e, ByteBuf *b, IrInst *in, int a, int cls, int re
 static void after(IrAsmEnv *e, ByteBuf *b, IrInst *in, int nout) {
   AsmStmt *s = in->as->s;
   struct IrAsmPlan *pl = in->as->plan;
-  AsmMove *mv = calloc(pl->npick + 1, sizeof(AsmMove));
+  AsmMove *mv = calloc(4 * pl->npick + 1, sizeof(AsmMove));
   int n = 0;
   for (int i = 0; i < pl->npick; i++)
     if (pl->pout[i] >= 0 && s->ops[pl->pout[i]].kind == AO_FLAG)
@@ -573,14 +593,16 @@ static void after(IrAsmEnv *e, ByteBuf *b, IrInst *in, int nout) {
       continue;
     if (s->ops[op].kind == AO_FLAG && !is_arm())
       asm_extend8(b, pl->pick[i].reg);
-    IrInst *r = result_of(in, nout, op);
-    if (!r)
-      continue;
-    IrLoc *l = &e->f->vregs[r->dst].loc;
-    if (l->kind == IRL_SPILL)
-      asm_store(b, cls, pl->pick[i].reg, 8, e->base, e->slot(l->slot));
-    else if (l->kind == IRL_REG)
-      mv[n++] = (AsmMove){cls, l->reg, pl->pick[i].reg};
+    for (int j = 0; j < pick_count(&pl->pick[i]); j++) {
+      IrInst *r = result_of(in, nout, op, j);
+      if (!r)
+        continue;
+      IrLoc *l = &e->f->vregs[r->dst].loc;
+      if (l->kind == IRL_SPILL)
+        asm_store(b, cls, pl->pick[i].reg + j, frame_size(e->f, r->dst), e->base, e->slot(l->slot));
+      else if (l->kind == IRL_REG)
+        mv[n++] = (AsmMove){cls, l->reg, pl->pick[i].reg + j};
+    }
   }
   asm_moves(b, mv, n);
   free(mv);
@@ -588,17 +610,20 @@ static void after(IrAsmEnv *e, ByteBuf *b, IrInst *in, int nout) {
     if (pl->save[r / 32] >> r % 32 & 1)
       asm_load(b, r / 32, r % 32, r < 32 ? 8 : 16, e->base, e->slot(pl->save_slot[r]));
   for (int i = 0; i < s->nout; i++) {
-    IrInst *r = pl->op[i].tmp >= 0 ? result_of(in, nout, i) : NULL;
+    IrInst *r = pl->op[i].tmp >= 0 ? result_of(in, nout, i, 0) : NULL;
     if (!r)
       continue;
     IrLoc *l = &e->f->vregs[r->dst].loc;
     bool reg = l->kind == IRL_REG;
     if (!reg && l->kind != IRL_SPILL)
       continue;
-    int cls = reg ? s->ops[i].cls : AC_INT, to = reg ? l->reg : scratch();
-    asm_load(b, cls, to, 8, e->base, e->slot(pl->op[i].tmp));
-    if (!reg)
-      asm_store(b, cls, to, 8, e->base, e->slot(l->slot));
+    int size = frame_size(e->f, r->dst);
+    if (reg)
+      asm_load(b, s->ops[i].cls, l->reg, size, e->base, e->slot(pl->op[i].tmp));
+    for (int k = 0; !reg && k < size; k += 8) {
+      asm_load(b, AC_INT, scratch(), 8, e->base, e->slot(pl->op[i].tmp) + k);
+      asm_store(b, AC_INT, scratch(), 8, e->base, e->slot(l->slot) + k);
+    }
   }
 }
 
@@ -606,7 +631,7 @@ static void after(IrAsmEnv *e, ByteBuf *b, IrInst *in, int nout) {
 static void set_taken(IrAsmEnv *e, ByteBuf *b, IrInst *in, int nout, Pending *p, int taken) {
   AsmStmt *s = in->as->s;
   for (int k = 0; k < s->nlabels; k++) {
-    IrInst *r = result_of(in, nout, s->nops + k);
+    IrInst *r = result_of(in, nout, s->nops + k, 0);
     if (!r || p->direct[k])
       continue;
     IrLoc *l = &e->f->vregs[r->dst].loc;
@@ -692,6 +717,15 @@ void ir_asm_emit(IrAsmEnv *e, IrBlock *blk, int k) {
       continue;
     IrLoc *l = in->args[a].kind == IRO_VREG ? &e->f->vregs[in->args[a].vreg].loc : NULL;
     bool reg = l && l->kind == IRL_REG;
+    if (l && frame_size(e->f, in->args[a].vreg) == 16) {
+      if (reg)
+        asm_store(&b, AC_FP, l->reg, 16, e->base, e->slot(t));
+      for (int c = 0; !reg && c < 16; c += 8) {
+        asm_load(&b, AC_INT, scratch(), 8, e->base, e->slot(l->slot) + c);
+        asm_store(&b, AC_INT, scratch(), 8, e->base, e->slot(t) + c);
+      }
+      continue;
+    }
     if (!reg)
       load_arg(e, &b, in, a, AC_INT, scratch());
     asm_store(&b, reg ? s->ops[i].cls : AC_INT, reg ? l->reg : scratch(), 8, e->base, e->slot(t));
@@ -701,17 +735,20 @@ void ir_asm_emit(IrAsmEnv *e, IrBlock *blk, int k) {
       asm_store(&b, r / 32, r % 32, r < 32 ? 8 : 16, e->base, e->slot(pl->save_slot[r]));
 
   // Values into their registers.
-  AsmMove *mv = calloc(pl->npick + 1, sizeof(AsmMove));
+  AsmMove *mv = calloc(4 * pl->npick + 1, sizeof(AsmMove));
   int n = 0;
   for (int i = 0; i < pl->npick; i++)
-    if (pl->pick[i].in && pl->pick[i].in_reg >= 0)
-      mv[n++] = (AsmMove){pl->pick[i].cls, pl->pick[i].reg, pl->pick[i].in_reg};
+    for (int j = 0; j < pick_count(&pl->pick[i]) && pl->parg[i] >= 0; j++) {
+      IrOperand *a = &in->args[pl->parg[i] + j];
+      if (a->kind == IRO_VREG && e->f->vregs[a->vreg].loc.kind == IRL_REG)
+        mv[n++] = (AsmMove){pl->pick[i].cls, pl->pick[i].reg + j, e->f->vregs[a->vreg].loc.reg};
+    }
   asm_moves(&b, mv, n);
   free(mv);
   for (int c = 1; c >= 0; c--)
     for (int i = 0; i < pl->npick; i++)
-      if (pl->pick[i].cls == c && pl->parg[i] >= 0)
-        load_arg(e, &b, in, pl->parg[i], c, pl->pick[i].reg);
+      for (int j = 0; j < pick_count(&pl->pick[i]) && pl->pick[i].cls == c && pl->parg[i] >= 0; j++)
+        load_arg(e, &b, in, pl->parg[i] + j, c, pl->pick[i].reg + j);
 
   AsmLoc *loc = calloc(s->nops + 1, sizeof(AsmLoc));
   for (int i = 0; i < s->nops; i++) {
@@ -739,7 +776,7 @@ void ir_asm_emit(IrAsmEnv *e, IrBlock *blk, int k) {
       if (o->slot >= 0) {
         l->base = e->base;
         l->val += e->slot(o->slot);
-        if (is_arm() && (l->val > arm_reach(op) || (l->val > 255 && l->val % MIN(MAX(op->size, 1), 8))))
+        if (is_arm() && (l->val > arm_reach(op) || l->val < (strstr(op->constraint, "Ump") ? -8 * arm_unit(op) : -256) || (l->val > 255 && l->val % arm_unit(op))))
           far_slot(e, &b, in, l);
       }
       if (o->ipick >= 0) {

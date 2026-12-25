@@ -52,7 +52,10 @@ backends are in `src/andoc.h`. The optimizing backend has its own interface in
 | `preprocess.c` | full C preprocessor with GNU/Clang extensions, predefined macros |
 | `type.c` | types, `add_type`, usual arithmetic conversions |
 | `parse.c` | recursive-descent parser, constant folding, initializers, builtins |
-| `bitint.c`, `complex.c` | rewrite `_BitInt` and complex arithmetic into what the backends know |
+| `bitint.c`, `complex.c`, `half.c` | rewrite `_BitInt`, complex and 2-byte floating arithmetic into what the backends know |
+| `vector.c` | vector types: operators, builtins, constants; rewrites them into instructions, see `docs/SIMD.md` |
+| `insn.c` | `__builtin_andoc_insn`: texts of instructions, assembled once for each choice of registers |
+| `cpu_builtin.c`, `isa.c` | builtins about the processor; `-march`, `-m...` and their macros |
 | `codegen_common.c` | backend dispatch (`ANDOC_OPT_LEVEL`), global data emission |
 | `codegen_x86_64.c` | SysV AMD64 code generation straight to machine code (-O0, fallback) |
 | `codegen_arm64.c` | AAPCS64 code generation straight to machine code (-O0, fallback) |
@@ -62,6 +65,8 @@ backends are in `src/andoc.h`. The optimizing backend has its own interface in
 | `ir_sroa.c` | splits frame slots of structures into vregs |
 | `ir_opt.c` | scalar optimizer, LICM, IV strength reduction, division lowering, loop rotation |
 | `ir_vec.c` | inner-loop and outer-loop vectorizers |
+| `ir_insn.c` | instructions of the program's own vectors: peepholes, loads as operands |
+| `ir_vecloop.c` | counters and addresses of loops with such vectors |
 | `asm_stmt.c` | `asm` statements: constraints, registers, templates, code of the direct back ends |
 | `ir_asm.c` | `asm` statements in the IR |
 | `ir_complex.c` | complex arguments and results as the ABI passes them |
@@ -549,8 +554,9 @@ Both run at level 2 and up and can be turned off with `ANDOC_IR_VEC=0`.
   fast-math is needed. Runtime hulls of the accesses decide between the vector
   and the scalar version.
 
-Vector code is only produced after inlining, so the builder and the inliner
-never see `V128`. The IR passes that would not understand vectors skip them.
+This code is only produced after inlining. The vectors that a program declares itself
+are `V128` (or `F64`, for 8 bytes) from the start and are worked on by `IR_INSN`
+(docs/SIMD.md); loops that have them are not vectorized again.
 
 ### Register allocation (`src/ir_regalloc.c`)
 
@@ -1075,7 +1081,7 @@ unchanged.
   `tests/c/*.c` with `-fdump-ir` and fails on a crash or invalid IR;
   `opt_check.sh` compares `-O0` against `-O2` on targeted optimizer programs;
   `inline_check.sh` does the same for `tests/ir/inline/`; `vec_check.sh` for
-  `tests/ir/vec/`; `argregs_check.sh` checks call setup with arguments in
+  `tests/ir/vec/`; `vecloop_check.sh` for loops with intrinsics; `argregs_check.sh` checks call setup with arguments in
   argument registers (cycles, struct returns, indirect calls, variadic calls)
   against gcc. All run on x86_64 and, under `qemu-aarch64`, on aarch64.
 * `tests/bench/cxx/` - small C++ programs, and `run.py`, which compares their run

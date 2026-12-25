@@ -217,10 +217,8 @@ compare_exchange_*/fetch_*`, `_explicit` forms, `atomic_flag`,
 `ATOMIC_*_LOCK_FREE`, `atomic_thread_fence`, `atomic_signal_fence`,
 `atomic_init`, `kill_dependency`, `ATOMIC_VAR_INIT`), `varargs.h` (error),
 `stdckdint.h` (`ckd_add/sub/mul` via the overflow builtins), `unwind.h`
-(the functions are in `libandocxx.a`), `cpuid.h` (what the processor has; andoc has no intrinsics for it), `arm_neon.h` /
-`immintrin.h` / `emmintrin.h` / `xmmintrin.h` / `x86intrin.h` (an `#error`
-"SIMD intrinsics are not supported by andoc" so configure checks fail
-cleanly), `float.h`, `tgmath.h` (error: not supported).
+(the functions are in `libandocxx.a`), `cpuid.h` (what the processor has), `arm_neon.h` /
+`immintrin.h` / `emmintrin.h` / `xmmintrin.h` / `x86intrin.h` (see [SIMD.md](../SIMD.md)), `float.h`, `tgmath.h` (error: not supported).
 
 ## Tests (`tests/driver/run.sh`)
 

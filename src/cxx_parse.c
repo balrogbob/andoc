@@ -279,6 +279,8 @@ Type *try_type_specifier(Token **rest, Token *tok) {
   if (d->kind == D_TEMPLATE || (is(tok->next, T_LT) && template_name(tok, d)))
     return template_type(rest, tok, d);
   *rest = tok->next;
+  if (d->ty && d->ty->kind == TY_HALF)
+    have_halfs = true;
   return d->ty;
 }
 
@@ -495,7 +497,7 @@ void parse_specifiers(Token **rest, Token *tok, Spec *s, int where) {
   for (;; tok = tok->next) {
     if (tok->kind == TK_KEYWORD) {
       switch (tok->val) {
-      case T_TYPEDEF: s->is_typedef = in_typedef = true; continue;
+      case T_TYPEDEF: s->is_typedef = true; continue;
       case T_STATIC: s->is_static = true; continue;
       case T_EXTERN:
         if (tok->next->kind == TK_STR)
@@ -609,12 +611,12 @@ void parse_specifiers(Token **rest, Token *tok, Spec *s, int where) {
   if (f)
     ty = arithmetic_type(f, tok);
   if (complex) {
-    if (ty && (!is_real(ty) || ty->kind == TY_BOOL || ty->kind == TY_ENUM))
+    if (ty && (!is_real(ty) || ty->kind == TY_BOOL || ty->kind == TY_HALF || ty->kind == TY_ENUM))
       error_tok(tok, "_Complex cannot be applied to '%s'", cxx_type_str(ty));
     ty = complex_type(ty ? ty : ty_double);
   }
   if (ty)
-    ty = cv_type(ty, c, v);
+    ty = vector_attribute(cv_type(ty, c, v), &s->attr);
   s->ty = ty;
   *rest = tok;
   return;
@@ -1089,7 +1091,7 @@ void parse_declarator(Token **rest, Token *tok, Declarator *d, Type *base, int m
   cx.scope = saved;
   if (!base)
     base = d->conversion ? d->conversion : ty_void;
-  d->ty = apply_ops(base, ops, d);
+  d->ty = vector_attribute(apply_ops(base, ops, d), &d->attr);
   if (!d->tok)
     d->tok = tok;
 }
@@ -1199,8 +1201,6 @@ static Token *parse_param(Token *tok, Param *p) {
   tok = skip_attributes(tok);
   *p = (Param){0};
   p->ty = d.ty;
-  no_vector();
-  check_not_vector(p->ty);
   if (p->ty->kind == TY_ARRAY)
     p->ty = pointer_to(p->ty->base);
   else if (p->ty->kind == TY_FUNC)
@@ -1499,6 +1499,7 @@ void symbol_attributes(Obj *o, Attr *a) {
   o->is_weak |= a->is_weak;
   o->is_used_attr |= a->is_used;
   o->is_noinline |= a->is_noinline;
+  o->fenv_access |= a->no_optimization;
   o->is_always_inline |= a->is_always_inline;
   o->is_noreturn |= a->is_noreturn;
   o->constructor_prio = MAX(o->constructor_prio, a->ctor_prio);
@@ -2067,6 +2068,7 @@ void merge_attributes(Attr *to, Attr *a) {
   to->is_weak |= a->is_weak;
   to->is_used |= a->is_used;
   to->is_noinline |= a->is_noinline;
+  to->no_optimization |= a->no_optimization;
   to->is_always_inline |= a->is_always_inline;
   to->is_noreturn |= a->is_noreturn;
   to->is_dllexport |= a->is_dllexport;
@@ -2095,6 +2097,8 @@ Token *declarator_end(Token *tok, Declarator *d) {
       tok = skip_tok(tok, T_RPAREN);
     } else if (is(tok, T_ATTRIBUTE) || is_attr_list(tok)) {
       any_attributes(&tok, tok, &d->attr);
+      if (d->ty)
+        d->ty = vector_attribute(d->ty, &d->attr);
     } else {
       return tok;
     }
@@ -2459,7 +2463,9 @@ static void variable(Token **rest, Token *tok, Spec *s, Declarator *d) {
 
 // next is the token after the declarator.
 void declare_typedef(Spec *s, Declarator *d, Token *next) {
-  d->ty = vector_type(d->ty, next);
+  Attr attr = s->attr;
+  merge_attributes(&attr, &d->attr);
+  d->ty = typedef_type(d->ty, &attr);
   if (d->qual)
     error_tok(d->tok, "a typedef name cannot be qualified");
   Decl *old = declared_here(cx.scope, d->name);
@@ -2739,7 +2745,6 @@ static void add_field(CxxClass *c, Spec *s, Declarator *d, Token *width, Token *
     error_tok(at, "invalid specifier for a member");
   if (s->is_mutable && (ty->is_const || is_ref(ty)))
     error_tok(at, "a const member or a reference cannot be mutable");
-  no_vector();
   Member *m = xcalloc(1, sizeof(Member));
   m->ty = ty;
   m->tok = at;
@@ -3750,8 +3755,11 @@ Token *replay_declaration(Token *tok) {
 }
 
 static void declare_builtins(void) {
-  static struct { char *name; Type **ty; } types[] = {{"__int128_t", &ty_int128}, {"__uint128_t", &ty_uint128}};
-  for (size_t i = 0; i < sizeof(types) / sizeof(*types); i++) {
+  static struct { char *name; Type **ty; } types[] = {{"__int128_t", &ty_int128}, {"__uint128_t", &ty_uint128},
+                                                  {"_Float16", &ty_half[HALF_FLOAT16]},
+                                                  {"__fp16", &ty_half[HALF_FP16]}, {"__bf16", &ty_half[HALF_BF16]}};
+  size_t n = sizeof(types) / sizeof(*types) - (target.arch == ARCH_ARM64 ? 0 : 2);
+  for (size_t i = 0; i < n; i++) {
     Decl *d = new_decl(D_TYPE, intern_name(types[i].name, strlen(types[i].name)), NULL, global_ns);
     d->ty = *types[i].ty;
     bind_decl(global_ns, d->name, d);

@@ -1005,7 +1005,7 @@ void set_return_type(Type *ty) {
 // Whether e names a variable of this function that `return` can move from.
 bool is_movable(Node *e) {
   Obj *o = e->kind == ND_VAR ? e->var : e->kind == ND_DEREF && e->lhs->kind == ND_VAR && (e->lhs->var->is_by_ptr || e->lhs->var == cx.sret) ? e->lhs->var : NULL;
-  return o && o->is_local && is_class(e->ty) && !e->ty->is_volatile && e->cat != CAT_XVALUE;
+  return o && o->is_local && !is_ref(e->ty) && !e->ty->is_volatile && e->cat != CAT_XVALUE;
 }
 
 // Returns v, a value of the return type, where nothing is left to undo.

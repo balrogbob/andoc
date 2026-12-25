@@ -308,7 +308,9 @@ static bool read_alt(AsmStmt *s, AsmOperand *op, int k, Alt *a) {
   return true;
 }
 
-static bool is_fp_type(Type *t) { return t->kind == TY_FLOAT || t->kind == TY_DOUBLE || t->kind == TY_LDOUBLE; }
+static bool is_fp_type(Type *t) {
+  return t->kind == TY_FLOAT || t->kind == TY_DOUBLE || t->kind == TY_LDOUBLE || t->kind == TY_VECTOR;
+}
 
 static bool logical_imm(uint64_t v, int bits) {
   if (bits == 32) {
@@ -382,12 +384,44 @@ bool asm_imm_ok(AsmOperand *op, Obj *sym, int64_t v) {
   return false;
 }
 
+int vector_regs(Type *ty, int *size) {
+  if (ty->kind == TY_VECTOR) {
+    *size = ty->size;
+    return 1;
+  }
+  int n = 0;
+  if (ty->kind == TY_ARRAY) {
+    n = ty->array_len > 0 && ty->array_len <= 4 ? ty->array_len * vector_regs(ty->base, size) : 0;
+  } else if (ty->kind == TY_STRUCT) {
+    for (Member *m = ty->members; m; m = m->next) {
+      int one = 0, k = vector_regs(m->ty, &one);
+      if (!k || (n && one != *size) || m->offset != n * one)
+        return 0;
+      n += k;
+      *size = one;
+    }
+  }
+  return n <= 4 && n * *size == ty->size ? n : 0;
+}
+
 // Settles op as a register of alternative a, if one can hold its type.
 static bool take_reg(AsmOperand *op, Alt *a) {
   int size = op->size;
   bool scalar = size == 1 || size == 2 || size == 4 || size == 8;
   bool fp = is_fp_type(op->ty);
   bool x87 = op->ty->kind == TY_LDOUBLE && !target.long_double_is_quad && !target.long_double_is_double;
+  int part = 0, nvec = is_arm() ? vector_regs(op->ty, &part) : 0;
+  if (nvec > 1 && a->regs[AC_FP]) {
+    // A list of registers, for the template's %S0 to %V0.
+    op->kind = AO_REG;
+    op->cls = AC_FP;
+    op->regs = a->regs[AC_FP];
+    for (int i = 1; i < nvec; i++)
+      op->regs &= a->regs[AC_FP] >> i;
+    op->pair = op->mem_ok = false;
+    op->list = nvec;
+    return op->regs != 0;
+  }
   static const int order[2][AC_NUM] = {{AC_INT, AC_FP, AC_MMX, AC_X87}, {AC_FP, AC_X87, AC_INT, AC_MMX}};
   for (int i = 0; i < AC_NUM; i++) {
     int c = order[fp][i];
@@ -408,7 +442,7 @@ static bool take_reg(AsmOperand *op, Alt *a) {
       if (x87 || !(scalar || size == 16))
         continue;
     } else if (c == AC_X87) {
-      if (!fp || (size == 16 && !x87))   // a binary128 does not fit an x87 register
+      if (!fp || op->ty->kind == TY_VECTOR || (size == 16 && !x87))   // a binary128 does not fit an x87 register
         continue;
     } else if (size != 8) {
       continue;
@@ -450,6 +484,7 @@ static void settle(AsmStmt *s, AsmOperand *op, Alt *a) {
     op->cls = o->cls;
     op->regs = o->regs;
     op->pair = o->pair;
+    op->list = o->list;
     if (o->kind == AO_FLAG)
       error_tok(op->tok, "a flag output cannot be matched");
     return;
@@ -645,7 +680,7 @@ static void put_x86(AsmStmt *s, ByteBuf *b, AsmOperand *op, AsmLoc *l, char m) {
 }
 
 static void put_arm64(AsmStmt *s, ByteBuf *b, AsmOperand *op, AsmLoc *l, char m) {
-  if (m && !strchr("wxbhsdqacZHnLA", m))
+  if (m && !strchr("wxbhsdqacZHnLASTUV", m))
     error_tok(s->tok, "invalid 'asm': invalid operand prefix '%%%c'", m);
   if (l->kind == AO_IMM) {
     if (m && strchr("wx", m) && !l->sym && !l->val) {
@@ -671,6 +706,10 @@ static void put_arm64(AsmStmt *s, ByteBuf *b, AsmOperand *op, AsmLoc *l, char m)
     return;
   }
   if (op->cls == AC_FP) {
+    if (m >= 'S' && m <= 'V') {   // one of consecutive registers
+      asm_outf(b, "v%d", l->reg + m - 'S');
+      return;
+    }
     if (m && !strchr("bhsdqZ", m))
       bad_modifier(s, m);
     asm_outf(b, "%c%d", m == 'Z' ? 'z' : m ? m : 'v', l->reg);
@@ -797,6 +836,8 @@ char *asm_text_of(AsmStmt *s, AsmLoc *loc, int id) {
 // The registers of p when it starts at reg.
 static uint32_t reg_mask(const AsmPick *p, int reg) {
   uint32_t m = B(reg);
+  for (int i = 1; i < p->list; i++)
+    m |= B(reg + i);
   if (p->pair)
     m |= is_arm() ? B(reg + 1) : B(RDX);
   return m;
@@ -882,7 +923,7 @@ void asm_check_fixed(AsmStmt *s) {
     if (op->kind != AO_REG || op->match >= 0 || op->mem_ok || op->imm || op->cls > AC_FP ||
         __builtin_popcount(op->regs) != 1 || (op->cls == AC_INT && op->regs == B(asm_sp())))
       continue;
-    AsmPick q = {.cls = op->cls, .allowed = op->regs, .pair = op->pair, .in = op->is_in, .out = op->is_out,
+    AsmPick q = {.cls = op->cls, .allowed = op->regs, .pair = op->pair, .list = op->list, .in = op->is_in, .out = op->is_out,
                  .early = op->early, .in_reg = -1, .out_reg = -1, .in_id = -1};
     for (int j = s->nout; j < s->nops; j++)
       q.in |= s->ops[j].match == i;
@@ -1178,7 +1219,7 @@ AsmPlan asm_direct_plan(AsmStmt *s, Node *inputs) {
       if (op->kind == AO_IMM)
         error_tok(op->tok, "impossible constraint in 'asm': the operand is not a constant");
       AsmPick k = {.cls = op->kind == AO_REG ? op->cls : AC_INT, .allowed = op->regs, .pair = op->pair,
-                   .in = op->is_in, .out = op->is_out, .early = op->early,
+                   .list = op->list, .in = op->is_in, .out = op->is_out, .early = op->early,
                    .in_reg = -1, .out_reg = -1, .in_id = -1};
       if (op->kind == AO_MEM) {
         if (op->match >= 0)
@@ -1302,6 +1343,12 @@ void asm_direct(ObjFile *o, ObjSection *sec, AsmStmt *s, AsmPlan *p, int64_t *in
       if (reg < 0 || op->input < 0 || l->kind == AO_IMM || (op->kind == AO_MEM && op->match >= 0) ||
           cls == AC_X87 || (cls == AC_INT) != pass)
         continue;
+      if (op->kind == AO_REG && op->list) {
+        int size = op->size / op->list;
+        for (int k = 0; k < op->list; k++)
+          asm_load(&b, cls, reg + k, size, fp, in[op->input] + k * size);
+        continue;
+      }
       asm_load(&b, cls, reg, cls == AC_FP && op->size < 8 ? 8 : op->size, fp, in[op->input]);
       if (op->pair && op->kind == AO_REG)
         asm_load(&b, cls, is_arm() ? reg + 1 : RDX, 8, fp, in[op->input] + 8);
@@ -1363,6 +1410,12 @@ void asm_direct_after(ObjFile *o, ObjSection *sec, AsmStmt *s, AsmPlan *p, int64
     int reg = q->reg;
     if (op->kind == AO_FLAG && !is_arm())
       asm_extend8(&b, reg);
+    if (op->list) {
+      int size = op->size / op->list;
+      for (int k = 0; k < op->list; k++)
+        store_tmp(&b, q->cls, reg + k, size, fp, op->var->offset + k * size, tmp);
+      continue;
+    }
     store_tmp(&b, q->cls, reg, op->pair ? 8 : op->size, fp, op->var->offset, tmp);
     if (op->pair)
       store_tmp(&b, q->cls, is_arm() ? reg + 1 : RDX, 8, fp, op->var->offset + 8, tmp);

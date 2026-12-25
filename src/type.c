@@ -22,6 +22,8 @@ Type *ty_intptr;     // pointer-sized signed/unsigned integers (long long when l
 Type *ty_uintptr;
 
 Type *ty_float;
+Type *ty_half[HALF_NUM];
+Type *half_element[HALF_NUM];
 Type *ty_double;
 Type *ty_ldouble;
 Type *ty_int128;     // __int128 (16 bytes, align 16)
@@ -42,7 +44,7 @@ Type *ty_char32;
 static Type *va_list_ty;
 
 // Follow copy_type() links back to the type the copies were made from.
-static Type *canonical(Type *ty) {
+Type *canonical(Type *ty) {
   while (ty->origin)
     ty = ty->origin;
   return ty;
@@ -69,10 +71,16 @@ static Type *new_char_type(Type *like, int chr) {
   return ty;
 }
 
+bool have_vectors;
+static Type **vectors;     // all that vector_of() made
+static int nvectors;
+
 void init_types(void) {
   bitint_types = NULL;
   nwide_bitint = 0;
   memset(small_bitint, 0, sizeof(small_bitint));
+  nvectors = 0;
+  have_vectors = false;
   complex_types = NULL;
   memset(complex_of, 0, sizeof(complex_of));
   ty_void = new_type(TY_VOID, 1, 1);
@@ -96,6 +104,13 @@ void init_types(void) {
   ty_uintptr = target.long_size == 8 ? ty_ulong : ty_ullong;
 
   ty_float = new_type(TY_FLOAT, 4, 4);
+  for (int i = 0; i < HALF_NUM; i++) {
+    ty_half[i] = new_type(TY_HALF, 2, 2);
+    ty_half[i]->half = i;
+    half_element[i] = copy_type(ty_half[i]);
+    half_element[i]->origin = NULL;
+  }
+  have_halfs = false;
   ty_double = new_type(TY_DOUBLE, 8, 8);
   ty_ldouble = new_type(TY_LDOUBLE, target.long_double_size, target.long_double_size);
   ty_int128 = new_type(TY_INT128, 16, 16);
@@ -130,7 +145,7 @@ bool is_integer(Type *ty) {
 }
 
 bool is_flonum(Type *ty) {
-  return ty->kind == TY_FLOAT || ty->kind == TY_DOUBLE || ty->kind == TY_LDOUBLE;
+  return ty->kind == TY_FLOAT || ty->kind == TY_DOUBLE || ty->kind == TY_LDOUBLE || ty->kind == TY_HALF;
 }
 
 bool is_numeric(Type *ty) {
@@ -140,6 +155,8 @@ bool is_numeric(Type *ty) {
 bool is_real(Type *ty) {
   return is_integer(ty) || is_flonum(ty);
 }
+
+bool is_vector(Type *ty) { return ty->kind == TY_VECTOR; }
 
 bool is_struct_or_union(Type *ty) {
   return ty->kind == TY_STRUCT || ty->kind == TY_UNION;
@@ -164,6 +181,28 @@ Type *copy_type(Type *ty) {
     root->copies = t;
   }
   return t;
+}
+
+Type *vector_of(Type *base, int len, char *name) {
+  have_vectors = true;
+  base = canonical(base);
+  if (base->kind == TY_HALF)
+    base = half_element[base->half];
+  if (base->kind == TY_LDOUBLE && base->size == 8)
+    base = ty_double;
+  for (int i = 0; i < nvectors; i++) {
+    Type *v = vectors[i];
+    if (v->base == base && v->array_len == len && (v->vec_name && name ? !strcmp(v->vec_name, name) : v->vec_name == name))
+      return v;
+  }
+  Type *v = new_type(TY_VECTOR, base->size * len, base->size * len);
+  v->base = base;
+  v->array_len = len;
+  v->vec_name = name;
+  if (nvectors % 64 == 0)
+    vectors = realloc(vectors, sizeof(Type *) * (nvectors + 64));
+  vectors[nvectors++] = v;
+  return v;
 }
 
 // _BitInt(width). Up to 64 bits: size and alignment of the smallest standard
@@ -502,8 +541,13 @@ static bool compatible(Type *t1, Type *t2, bool top) {
   case TY_DOUBLE:
   case TY_LDOUBLE:
     return t1->is_unsigned == t2->is_unsigned && t1->bit_width == t2->bit_width;
+  case TY_HALF:
+    return t1->half == t2->half;
   case TY_COMPLEX:
     return compatible(t1->base, t2->base, true);
+  case TY_VECTOR:   // int8x16_t is compatible with vector_size(16) signed char, not with poly8x16_t
+    return t1->array_len == t2->array_len && compatible(t1->base, t2->base, true) &&
+           (!t1->vec_name || !t2->vec_name || !strcmp(t1->vec_name, t2->vec_name));
   case TY_PTR:
     return t1->is_nullptr == t2->is_nullptr && compatible(t1->base, t2->base, false);
   case TY_ARRAY:
@@ -543,7 +587,9 @@ bool is_compatible(Type *t1, Type *t2) {
 //
 
 // Integer promotion (C11 6.3.1.1) of an arithmetic type.
-static Type *int_promote(Type *ty) {
+Type *int_promote(Type *ty) {
+  if (ty->kind == TY_HALF && ty->half == HALF_FP16)
+    return ty_float;
   if (ty->kind == TY_ENUM) {
     if (ty->enum_base)
       return int_promote(ty->enum_base);
@@ -606,7 +652,7 @@ static Type *integer_of(int rank, bool is_unsigned) {
 
 // Usual arithmetic conversions (C11 6.3.1.8): the common type of a and b,
 // which is complex when one of them is.
-static Type *arith_common(Type *a, Type *b) {
+Type *arith_common(Type *a, Type *b) {
   if (a->kind == TY_COMPLEX || b->kind == TY_COMPLEX)
     return complex_type(arith_common(a->kind == TY_COMPLEX ? a->base : a, b->kind == TY_COMPLEX ? b->base : b));
   if (a->kind == TY_LDOUBLE || b->kind == TY_LDOUBLE)
@@ -615,6 +661,10 @@ static Type *arith_common(Type *a, Type *b) {
     return ty_double;
   if (a->kind == TY_FLOAT || b->kind == TY_FLOAT)
     return ty_float;
+  if (a->kind == TY_HALF || b->kind == TY_HALF) {
+    Type *h = a->kind == TY_HALF ? a : b, *o = h == a ? b : a;
+    return h->half == HALF_FP16 || (o->kind == TY_HALF && o->half != h->half) ? ty_float : ty_half[h->half];
+  }
 
   a = int_promote(a);
   b = int_promote(b);
@@ -720,14 +770,8 @@ static bool is_ptr_like(Type *ty) {
   return ty->kind == TY_PTR || ty->kind == TY_ARRAY || ty->kind == TY_VLA;
 }
 
-void check_not_vector(Type *ty) {
-  if (ty->vector_tok)
-    error_tok(ty->vector_tok, "values of vector types are not supported");
-}
-
 // Result pointer type for an array/pointer operand.
 static Type *decayed(Type *ty) {
-  check_not_vector(ty);
   if (ty->kind == TY_ARRAY || ty->kind == TY_VLA)
     return pointer_to(ty->base);
   if (ty->kind == TY_FUNC)
@@ -811,8 +855,17 @@ void add_type(Node *node) {
   case ND_COND: {
     add_type(node->then);
     add_type(node->els);
+    if (node->cond && node->cond->ty && is_vector(node->cond->ty)) {
+      vector_operator(node);
+      return;
+    }
     Type *t = conditional_type(node->then, node->els, node->tok);
     node->ty = t;
+    if (is_vector(t)) {
+      node->then = cast_to(node->then, t);
+      node->els = cast_to(node->els, t);
+      return;
+    }
     if (t->kind == TY_PTR && is_integer(node->then->ty))
       node->then = cast_to(node->then, t);
     if (t->kind == TY_PTR && is_integer(node->els->ty))
@@ -838,6 +891,10 @@ void add_type(Node *node) {
     add_type(node->lhs);
     if (node->rhs)
       add_type(node->rhs);
+    if (is_vector(node->lhs->ty) || (node->rhs && is_vector(node->rhs->ty))) {
+      vector_operator(node);
+      return;
+    }
     if (node->kind == ND_NOT || node->kind == ND_LOGAND || node->kind == ND_LOGOR) {
       check_scalar(node->lhs, node->tok);
       if (node->rhs)
@@ -885,6 +942,10 @@ void add_type(Node *node) {
   case ND_NEG:
   case ND_BITNOT: {
     add_type(node->lhs);
+    if (is_vector(node->lhs->ty)) {
+      vector_operator(node);
+      return;
+    }
     Type *t = int_promote(value_type(node->lhs));
     if (!is_numeric(node->lhs->ty))
       error_tok(node->tok, "invalid operand");
@@ -900,6 +961,10 @@ void add_type(Node *node) {
   case ND_SHR: {
     add_type(node->lhs);
     add_type(node->rhs);
+    if (is_vector(node->lhs->ty) || is_vector(node->rhs->ty)) {
+      vector_operator(node);
+      return;
+    }
     Type *a = int_promote(value_type(node->lhs));
     Type *b = int_promote(value_type(node->rhs));
     if (!is_integer(node->lhs->ty) || !is_integer(node->rhs->ty))
@@ -918,6 +983,10 @@ void add_type(Node *node) {
     Type *a = node->lhs->ty, *b = node->rhs->ty;
     if (is_numeric(a) && is_numeric(b)) {
       node->ty = convert_operands(node);
+      return;
+    }
+    if (is_vector(a) || is_vector(b)) {
+      vector_operator(node);
       return;
     }
     if (is_ptr_like(a) && is_integer(b)) {
@@ -944,6 +1013,10 @@ void add_type(Node *node) {
     Type *a = node->lhs->ty, *b = node->rhs->ty;
     if (is_numeric(a) && is_numeric(b)) {
       node->ty = convert_operands(node);
+      return;
+    }
+    if (is_vector(a) || is_vector(b)) {
+      vector_operator(node);
       return;
     }
     if (is_ptr_like(a) && is_integer(b)) {
@@ -981,6 +1054,10 @@ void add_type(Node *node) {
     add_type(node->lhs);
     add_type(node->rhs);
     Type *a = node->lhs->ty, *b = node->rhs->ty;
+    if (is_vector(a) || is_vector(b)) {
+      vector_operator(node);
+      return;
+    }
     if (!is_numeric(a) || !is_numeric(b))
       error_tok(node->tok, "invalid operands");
     if (node->kind == ND_MOD || node->kind == ND_BITAND || node->kind == ND_BITOR ||

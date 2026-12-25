@@ -21,7 +21,7 @@
 
 #include <float.h>
 #include "andoc.h"
-#include "asm_stmt.h"
+#include "insn.h"
 #include "ir.h"
 
 // ===========================================================================
@@ -560,10 +560,15 @@ static void call_rt(char *name) {
 // The kind of a floating type as code generation sees it: long double with
 // the format of double (Windows, target.long_double_is_double) is generated
 // exactly as double (SSE scalar double), so it maps to TY_DOUBLE.
+// An 8-byte vector moves like a double too.
 static TypeKind fpk(Type *t) {
+  if (t->kind == TY_VECTOR && t->size == 8)
+    return TY_DOUBLE;
   return t->kind == TY_LDOUBLE && target.long_double_is_double ? TY_DOUBLE : t->kind;
 }
-static bool is_fp(Type *t) { return t->kind == TY_FLOAT || t->kind == TY_DOUBLE || t->kind == TY_LDOUBLE; }
+static bool is_fp(Type *t) {
+  return t->kind == TY_FLOAT || t->kind == TY_DOUBLE || t->kind == TY_LDOUBLE || t->kind == TY_VECTOR;
+}
 static bool is_ldbl(Type *t) { return fpk(t) == TY_LDOUBLE; }
 static bool is_agg(Type *t) { return t->kind == TY_STRUCT || t->kind == TY_UNION; }
 // Pointers and bool count as unsigned.
@@ -633,8 +638,9 @@ static bool is_overaligned(Obj *v) {
 
 // SysV classification of a value (psABI 3.2.3).
 // CL_X87 / CL_X87UP: the two halves of an x87 long double (x86_64 Linux only).
+// CL_SSEUP: the upper half of the register of the CL_SSE before it.
 // CL_MEM is a merged class that forces the whole value into memory.
-typedef enum { CL_NONE, CL_INT, CL_SSE, CL_X87, CL_X87UP, CL_MEM } EightClass;
+typedef enum { CL_NONE, CL_INT, CL_SSE, CL_SSEUP, CL_X87, CL_X87UP, CL_MEM } EightClass;
 typedef struct {
   bool mem;        // MEMORY class: passed/returned in memory
   int n;           // eightbytes (0 for empty aggregates and void)
@@ -688,6 +694,7 @@ static void classify_into(Type *t, int64_t base, ArgClass *c) {
       classify_into(t->base, base + i * t->base->size, c);
     return;
   }
+  case TY_HALF:
   case TY_FLOAT:
   case TY_DOUBLE:
     merge_class(&c->cls[base / 8 % 2], CL_SSE);
@@ -695,14 +702,22 @@ static void classify_into(Type *t, int64_t base, ArgClass *c) {
   case TY_LDOUBLE:
     if (target.long_double_is_quad) {
       merge_class(&c->cls[0], CL_SSE);
-      merge_class(&c->cls[1], CL_SSE);
-      c->wide = true;
+      merge_class(&c->cls[1], CL_SSEUP);
     } else if (base != 0) {
       c->mem = true;   // long double is 16-aligned, so this cannot happen
     } else {
       merge_class(&c->cls[0], CL_X87);
       merge_class(&c->cls[1], CL_X87UP);
     }
+    return;
+  case TY_VECTOR:
+    if (base % 16 + t->size > 16) {
+      c->mem = true;
+      return;
+    }
+    merge_class(&c->cls[base / 8 % 2], CL_SSE);
+    if (t->size == 16)
+      merge_class(&c->cls[1], CL_SSEUP);
     return;
   case TY_INT128:
     merge_class(&c->cls[0], CL_INT);
@@ -756,6 +771,7 @@ static ArgClass classify(Type *t) {
     return c;
   }
   if (!is_agg(t)) {
+    c.wide = t->kind == TY_VECTOR && t->size == 16;
     c.n = 1;
     c.cls[0] = is_fp(t) ? CL_SSE : CL_INT;
     return c;
@@ -774,6 +790,7 @@ static ArgClass classify(Type *t) {
   for (int i = 0; i < c.n; i++)
     if (c.cls[i] == CL_NONE)
       c.cls[i] = CL_SSE;   // padding-only eightbyte
+  c.wide = c.n == 2 && c.cls[0] == CL_SSE && c.cls[1] == CL_SSEUP;
   if (!target.long_double_is_quad)
     classify_x87(&c);
   return c;
@@ -818,7 +835,7 @@ static bool place_in_regs(ArgClass c, int *gp, int *sse) {
 static int64_t stack_slot_size(Type *t) {
   if (is_agg(t))
     return align_up(t->size, 8);
-  return (fpk(t) == TY_LDOUBLE || t->kind == TY_INT128) ? 16 : 8;
+  return (fpk(t) == TY_LDOUBLE || t->kind == TY_INT128 || t->kind == TY_VECTOR) ? MAX(t->size, 8) : 8;
 }
 
 // Alignment of a stack-passed argument: its full type alignment (attributes
@@ -827,6 +844,8 @@ static int64_t stack_slot_size(Type *t) {
 static int64_t stack_slot_align(Type *t) {
   if (fpk(t) == TY_LDOUBLE)
     return 16;
+  if (t->kind == TY_VECTOR)
+    return t->size;   // whatever its typedef says
   return MAX(8, t->align);
 }
 
@@ -853,8 +872,11 @@ static const int ms_gp_regs[4] = {RCX, RDX, R8, R9};
 static bool ms_by_value(Type *t) {
   if (is_agg(t))
     return t->size == 1 || t->size == 2 || t->size == 4 || t->size == 8;
-  return t->kind != TY_INT128;
+  return t->kind != TY_INT128 && !(t->kind == TY_VECTOR && t->size > 8);
 }
+
+// Whether a value travels in an xmm register: 8-byte vectors do not.
+static bool ms_in_xmm(Type *t) { return is_fp(t) && t->kind != TY_VECTOR; }
 
 // Aggregate results that need the hidden result pointer, for either ABI.
 static bool ret_in_mem(Type *t) {
@@ -914,7 +936,7 @@ static void load(Type *t) {
   case TY_DOUBLE:
     enc_sse(code, PFX_F2, false, 0x10, 0, rm_mem(RAX, 0));
     return;
-  case TY_LDOUBLE:
+  case TY_LDOUBLE: case TY_VECTOR:
     enc_movups_load(code, 0, rm_mem(RAX, 0));
     return;
   case TY_INT128:
@@ -948,7 +970,7 @@ static void store(Type *t) {
   case TY_DOUBLE:
     enc_sse(code, PFX_F2, false, 0x11, 0, rm_mem(RDI, 0));
     return;
-  case TY_LDOUBLE:
+  case TY_LDOUBLE: case TY_VECTOR:
     enc_movups_store(code, rm_mem(RDI, 0), 0);
     return;
   case TY_STRUCT: case TY_UNION:
@@ -1232,6 +1254,8 @@ static void convert_i128(Type *from, Type *to) {
 
 // Convert between types; the value is in rax (integers, pointers) or xmm0.
 static void convert(Type *from, Type *to) {
+  if (from->kind == TY_VECTOR || to->kind == TY_VECTOR)
+    return;   // vector.c leaves only those that change nothing
   if (to->kind == TY_VOID || is_agg(to))
     return;
   if (to->kind == TY_INT128 || (from->kind == TY_INT128 && is_fp(to))) {
@@ -2127,8 +2151,44 @@ static void gen_asm(Node *n) {
   define_label(done);
 }
 
+// An instruction with its operands in the registers insn_direct_regs() names.
+static void gen_insn(Node *n) {
+  Insn *in = n->insn;
+  int reg[INSN_MAXOPS], tmp[INSN_MAXOPS], depth0 = depth, k = 0;
+  for (Node *a = n->args; a; a = a->next, k++) {
+    gen_expr(a);
+    if (is_agg(a->ty))   // of one vector
+      enc_movups_load(code, 0, rm_mem(RAX, 0));
+    tmp[k] = is_fp(a->ty) || is_agg(a->ty) ? push_xmm0() : push_rax();
+  }
+  insn_direct_regs(in, reg);
+  for (k = 0; k < in->nargs; k++) {
+    Rm slot = rm_mem(RBP, temp_disp(tmp[k]));
+    AsmOperand *op = &in->s.ops[in->arg[k]];
+    if (op->kind == AO_REG && op->cls == AC_FP)
+      enc_movups_load(code, reg[in->arg[k]], slot);
+    else
+      enc_load(code, 8, reg[in->arg[k]], slot);
+  }
+  insn_emit(out_obj, text_sec, in, reg, n->tok);
+  depth = depth0;
+  if (is_agg(n->ty)) {
+    local_lea(RAX, n->ret_buffer);
+    enc_mov_rr(code, 8, RDI, RAX);
+    if (n->ty->size == 16)
+      enc_movups_store(code, rm_mem(RDI, 0), 0);
+    else
+      enc_sse(code, PFX_F2, false, 0x11, 0, rm_mem(RDI, 0));
+  } else if (!is_fp(n->ty) && n->ty->kind != TY_VOID) {
+    normalize(n->ty);
+  }
+}
+
 static void gen_expr(Node *n) {
   switch (n->kind) {
+  case ND_INSN:
+    gen_insn(n);
+    return;
   case ND_NULL_EXPR:
     return;
   case ND_EH_SEL:
@@ -2400,7 +2460,7 @@ static void gen_funcall_ms(Node *n) {
       } else if (is_agg(ty[i])) {
         enc_load(code, 8, R11, src);
         load_zext(ty[i]->size, reg, rm_mem(R11, 0));
-      } else if (is_fp(ty[i])) {
+      } else if (ms_in_xmm(ty[i])) {
         if (in_reg) {
           enc_sse(code, PFX_F2, false, 0x10, s, src);   // movsd xmm<s>
           if (!dup)
@@ -2454,6 +2514,8 @@ static void gen_funcall_ms(Node *n) {
     enc_load(code, 8, RDX, rm_mem(RBP, scratch_off + 8));
     return;
   }
+  if (rty->kind == TY_VECTOR && rty->size == 8)
+    enc_movq_xg(code, true, 0, RAX);
   if (is_fp(rty))
     return;
   normalize(rty);
@@ -3497,7 +3559,9 @@ static void gen_stmt(Node *n) {
         enc_store(code, 8, rm_mem(RBP, scratch_off), RAX);   // returned in xmm0
         enc_store(code, 8, rm_mem(RBP, scratch_off + 8), RDX);
         enc_movups_load(code, 0, rm_mem(RBP, scratch_off));
-      } else if (fpk(rt) == TY_LDOUBLE && !target.long_double_is_quad)
+      } else if (target.ms_abi && rt->kind == TY_VECTOR && rt->size == 8)
+        enc_movq_gx(code, true, RAX, 0);
+      else if (fpk(rt) == TY_LDOUBLE && !target.long_double_is_quad)
         x87_push_from_xmm0(TY_LDOUBLE);
     }
     emit_jmp(ret_label);
@@ -3580,7 +3644,7 @@ static void scan_expr(Node *n) {
     if (n->kind == ND_FUNCALL && n->lhs->kind == ND_VAR && n->lhs->var->ty->kind == TY_FUNC &&
         strstr(n->lhs->var->name, "setjmp"))
       returns_twice_fn = true;
-    if (n->kind == ND_FUNCALL && n->ret_buffer)
+    if ((n->kind == ND_FUNCALL || n->kind == ND_INSN) && n->ret_buffer)
       add_extra(n->ret_buffer);
     if (n->kind == ND_TRY) {
       has_try = true;
@@ -3724,7 +3788,7 @@ static void emit_prologue_ms(Obj *fn, ArgPlace *pp, int np, bool ret_mem, size_t
   for (int s = 0; s < nreg && s < 4; s++)
     enc_store(code, 8, rm_mem(RSP, 8 + 8 * s), ms_gp_regs[s]);
   for (int i = 0; i < np; i++)
-    if (pp[i].in_regs && !pp[i].addr_only && is_fp(pp[i].ty))
+    if (pp[i].in_regs && !pp[i].addr_only && ms_in_xmm(pp[i].ty))
       enc_sse(code, PFX_F2, false, 0x11, (int)(pp[i].stack_off - MS_PARAM_BASE) / 8,
               rm_mem(RSP, pp[i].stack_off - MS_PARAM_BASE + 8));
   memset(&ms_unw, 0, sizeof(ms_unw));

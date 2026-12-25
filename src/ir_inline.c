@@ -32,13 +32,13 @@ static bool uses_vreg(IrInst *in, int v) {
     return true;
   if (in->b.kind == IRO_VREG && in->b.vreg == v)
     return true;
-  if (in->op == IR_LOAD || in->op == IR_STORE || in->op == IR_ADDR) {
+  if (ir_has_addr(in)) {
     if (in->addr.kind == IRA_VREG && in->addr.vreg == v)
       return true;
     if (in->addr.has_index && in->addr.index == v)
       return true;
   }
-  if (in->op == IR_CALL || in->op == IR_CXMUL || in->op == IR_ASM)
+  if (ir_has_args(in))
     for (int i = 0; i < in->nargs; i++)
       if (in->args[i].kind == IRO_VREG && in->args[i].vreg == v)
         return true;
@@ -63,6 +63,8 @@ static bool is_pure(IrInst *in) {
   case IR_LOAD: case IR_STORE: case IR_CALL: case IR_COPY: case IR_ZERO: case IR_PARAM:
   case IR_RES2: case IR_ASM: case IR_ASMOUT: case IR_LPAD:
     return false;
+  case IR_INSN:
+    return !in->insn_mem && in->has_dst;
   default:
     return !ir_is_terminator(in->op) && !in->is_volatile;
   }
@@ -680,7 +682,7 @@ static void inline_call(IrFunc *f, int bi, int k, IrFunc *cf, int **depth) {
       // with aggr); the args are copied whole, so their aggr fields survive.
       if (d->b.kind == IRO_VREG)
         d->b.vreg = vmap[d->b.vreg];
-      if (d->op == IR_LOAD || d->op == IR_STORE || d->op == IR_ADDR) {
+      if (ir_has_addr(d)) {
         if (d->addr.kind == IRA_VREG)
           d->addr.vreg = vmap[d->addr.vreg];
         else if (d->addr.kind == IRA_SLOT)

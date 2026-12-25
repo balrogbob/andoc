@@ -34,6 +34,8 @@ Type *ty_uint = &t_uint;
 Type *ty_ulong = &t_ulong;
 Type *ty_ullong = &t_ullong;
 Type *ty_float = &t_float;
+Type *ty_half[HALF_NUM];
+bool have_halfs;
 Type *ty_double = &t_double;
 Type *ty_ldouble = &t_ldouble;
 

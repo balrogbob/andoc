@@ -64,7 +64,6 @@ Obj *var_obj(Decl *v);
 void symbol_attributes(Obj *o, Attr *a);
 void merge_attributes(Attr *to, Attr *a);
 Node *parse_initializer(Token **rest, Token *tok, Node *dst, Type **ty, bool *is_list); // cxx_stmt.c
-bool in_system_header(Token *tok);
 typedef struct {
   Scope *scope;
   Node **stmts;

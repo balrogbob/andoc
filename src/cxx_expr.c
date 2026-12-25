@@ -33,6 +33,7 @@ int cat_of(Node *n) {
   case ND_CXX_SET:
     return CAT_LVALUE;
   case ND_MEMBER:
+  case ND_VELEM:
     return cat_of(n->lhs) == CAT_LVALUE ? CAT_LVALUE : CAT_XVALUE;
   case ND_COMMA:
     return cat_of(n->rhs);
@@ -58,6 +59,10 @@ Node *zero_value(Type *ty, Token *tok) {
     return pmf_value(num(0, ty_intptr, tok), 0, ty, tok);
   if (is_complex(ty))
     return new_cast(num(0, ty_int, tok), ty);
+  if (is_vector(ty)) {
+    Node *z = is_flonum(ty->base) ? new_float_node(0, ty->base, tok) : num(0, ty->base, tok);
+    return typed(ND_VSPLAT, z, NULL, uncv(ty), tok);
+  }
   return num(ty->mclass ? -1 : 0, uncv(ty), tok);
 }
 
@@ -270,6 +275,11 @@ Node *save_glvalue(Node *n, Node **pre) {
     n->lhs = save_glvalue(n->lhs, pre);
     return n;
   }
+  if (n->kind == ND_VELEM) {
+    n->lhs = save_glvalue(n->lhs, pre);
+    n->rhs = save_value(n->rhs, pre);
+    return n;
+  }
   Type *ty = n->ty;
   int cat = cat_of(n);
   Obj *p = plain_temp(pointer_to(ty), n->tok);
@@ -323,7 +333,6 @@ Node *load(Node *n) {
   if (ty->kind == TY_FUNC)
     return addr_of(n);
   if (ty->kind == TY_ARRAY) {
-    check_not_vector(ty);
     Node *a = addr_of(n->kind == ND_CXX_PRV ? materialize(n) : n);
     return retype(a, pointer_to(ty->base));
   }
@@ -913,6 +922,10 @@ static Node *name_expr(Token **rest, Token *tok) {
   }
   *rest = tok;
   Decl *d = sc ? lookup_in(sc, name, LK_ALL) : lookup(name, LK_ALL);
+  if (d && conv && d->kind == D_FUNC && d->fn->cls) {     // the one to that type
+    Decl *to = find_conversion(d->fn->cls, conv);
+    d = to ? to : d;
+  }
   if (d && is(tok, T_LT) && names_template(d) && skip_angles(tok))
     return template_id(rest, at, tok, d, sc);
   if (d)
@@ -1187,6 +1200,8 @@ static Node *primary(Token **rest, Token *tok) {
 //
 
 static Node *subscript(Node *a, Node *b, Token *tok) {
+  if (a->kind != ND_CXX_SET && b->kind != ND_CXX_LIST && is_vector(a->ty))
+    return vector_element(a, load(b), tok);
   if (b->kind == ND_CXX_LIST || (is_class(a->ty) && a->kind != ND_CXX_SET)) {
     Node *r = is_class(a->ty) ? call_member(materialize(a), operator_name(T_INDEX), &b, 1, tok) : NULL;
     if (r)
@@ -1561,7 +1576,7 @@ static Node *variadic_arg(Node *e, Token *tok) {
   e = load(e);
   if (e->ty->is_nullptr)
     return num(0, pointer_to(ty_void), tok);
-  if (e->ty->kind == TY_FLOAT)
+  if (e->ty->kind == TY_FLOAT || (e->ty->kind == TY_HALF && e->ty->half == HALF_FP16))
     return cast(e, ty_double);
   if (is_integer(e->ty) && !e->ty->mclass)
     return cast(e, e->ty->kind == TY_ENUM && e->ty->is_scoped ? uncv(e->ty->enum_base) : promote(value_type(e)));
@@ -2114,7 +2129,33 @@ static Type *arith_type(Type *a, Type *b) {
   return uncv(usual_arith_type(a, b));
 }
 
+// An operator with a vector. vector_operator() in vector.c checks it.
+static Node *vector_operation(int op, Node *a, Node *b, Token *tok) {
+  a = load(a);
+  b = load(b);
+  if (op == T_GT || op == T_GE) {
+    Node *t = a;
+    a = b;
+    b = t;
+  }
+  static struct { int op; NodeKind kind; } kinds[] = {
+    {T_PLUS, ND_ADD}, {T_MINUS, ND_SUB}, {T_STAR, ND_MUL}, {T_SLASH, ND_DIV}, {T_PERCENT, ND_MOD}, {T_AND, ND_BITAND},
+    {T_OR, ND_BITOR}, {T_CARET, ND_BITXOR}, {T_SHL, ND_SHL}, {T_SHR, ND_SHR}, {T_EQ, ND_EQ}, {T_NE, ND_NE},
+    {T_LT, ND_LT}, {T_GT, ND_LT}, {T_LE, ND_LE}, {T_GE, ND_LE}, {T_ANDAND, ND_LOGAND}, {T_OROR, ND_LOGOR}};
+  for (size_t i = 0; i < sizeof(kinds) / sizeof(*kinds); i++)
+    if (kinds[i].op == op) {
+      Node *n = typed(kinds[i].kind, a, b, NULL, tok);
+      vector_operator(n);
+      return n;
+    }
+  bad_operands(op, a, b, tok);
+}
+
+static bool has_vector_type(Node *n) { return n->kind != ND_CXX_SET && n->kind != ND_CXX_LIST && is_vector(n->ty); }
+
 static Node *operate(int op, Node *a, Node *b, Token *tok) {
+  if (has_vector_type(a) || has_vector_type(b))
+    return vector_operation(op, a, b, tok);
   Node *oa = a, *ob = b;
   Type *va = a->kind == ND_MEMBER && a->member->is_bitfield ? value_type(a) : NULL;
   Type *vb = b->kind == ND_MEMBER && b->member->is_bitfield ? value_type(b) : NULL;
@@ -2281,9 +2322,9 @@ static Node *assign_op(int op, Node *a, Node *b, Token *tok) {
     b = save_value(load(b), &pre);
   Node *g = save_glvalue(a, &pre);
   Node *v = arith(op, copy_glvalue(g), b, tok);
-  if (!is_arith(ty) && !is_object_ptr(ty))
+  if (!is_arith(ty) && !is_object_ptr(ty) && !is_vector(ty))
     bad_operands(op, a, b, tok);
-  if (ty->kind == TY_ENUM || (v->ty->kind == TY_PTR && ty->kind != TY_PTR))
+  if (is_vector(v->ty) != is_vector(ty) || ty->kind == TY_ENUM || (v->ty->kind == TY_PTR && ty->kind != TY_PTR))
     error_tok(tok, "cannot convert '%s' to '%s'", cxx_type_str(v->ty), cxx_type_str(ty));
   return comma(pre, assign_node(g, cast(v, ty)));
 }
@@ -2427,6 +2468,8 @@ Node *unary_op(int op, Node *a, bool postfix, Token *tok) {
       bad_operands(op, a, NULL, tok);
     return deref(a, tok);
   case T_NOT:
+    if (is_vector(a->ty))
+      goto vector;
     return typed(ND_NOT, contextual_bool(a), NULL, ty_bool, tok);
   case T_PLUS:
   case T_MINUS:
@@ -2435,8 +2478,10 @@ Node *unary_op(int op, Node *a, bool postfix, Token *tok) {
     a = load(a);
     if (v && is_arith(a->ty))
       a = cast(a, v);
-    if (op == T_PLUS && is_object_ptr(a->ty))
+    if (op == T_PLUS && (is_object_ptr(a->ty) || is_vector(a->ty)))
       return a;
+    if (is_vector(a->ty))
+      goto vector;
     if (!is_arith(a->ty) || (op == T_TILDE && is_flonum(a->ty)))
       bad_operands(op, a, NULL, tok);
     if (is_integer(a->ty))
@@ -2453,7 +2498,7 @@ Node *unary_op(int op, Node *a, bool postfix, Token *tok) {
   case T_DEC: {
     check_modifiable(a, tok);
     Type *ty = uncv(a->ty);
-    if ((!is_arith(ty) && !is_object_ptr(ty)) || ty->kind == TY_ENUM || (ty->kind == TY_BOOL && (op == T_DEC || opt_cxx_version >= 201703)))
+    if ((!is_arith(ty) && !is_object_ptr(ty) && !is_vector(ty)) || ty->kind == TY_ENUM || (ty->kind == TY_BOOL && (op == T_DEC || opt_cxx_version >= 201703)))
       bad_operands(op, a, NULL, tok);
     Node *pre = NULL;
     Node *g = save_glvalue(a, &pre);
@@ -2468,6 +2513,10 @@ Node *unary_op(int op, Node *a, bool postfix, Token *tok) {
   }
   }
   bad_operands(op, a, NULL, tok);
+vector:;
+  Node *n = typed(op == T_NOT ? ND_NOT : op == T_MINUS ? ND_NEG : ND_BITNOT, load(a), NULL, NULL, tok);
+  vector_operator(n);
+  return n;
 }
 
 //
@@ -2531,6 +2580,10 @@ static Node *reinterpret_cast_to(Node *e, Type *ty, Token *tok) {
     return from->mclass && ty->mclass && from->kind == ty->kind ? retype(e, ty) : NULL;
   if (same_type(from, ty))
     return e;
+  if (is_vector(from) || is_vector(ty)) {   // the bits stay
+    bool fits = from->size == ty->size && (is_vector(from) || is_integer(from)) && (is_vector(ty) || is_integer(ty));
+    return fits ? cast(e, ty) : NULL;
+  }
   bool fp = is_object_ptr(from), tp = is_object_ptr(ty);
   if ((fp && tp) || (tp && is_integer(from)))
     return cast(tp && is_integer(from) && from->size < ty->size ? cast(e, from->is_unsigned ? ty_uintptr : ty_intptr) : e, ty);
@@ -3098,6 +3151,8 @@ Node *conditional(Node *c, Node *a, Node *b, Token *tok) {
       Node *g = conditional(c, materialize(a), materialize(b), tok);
       return g;
     }
+  } else if (is_vector(a->ty) && is_vector(b->ty) && vector_convertible(a->ty, b->ty)) {
+    t = a->ty;
   } else if (is_arith(a->ty) && is_arith(b->ty)) {
     t = arith_type(va ? va : a->ty, vb ? vb : b->ty);
   } else if (a->ty->mclass || b->ty->mclass) {
@@ -3161,13 +3216,18 @@ Node *parse_conditional(Token **rest, Token *tok) {
     }
     tok = tok->next;
   }
-  c = contextual_bool(c);
+  bool select = has_vector_type(c);
+  c = select ? load(c) : contextual_bool(c);
   cx.cond++;
   if (!a)
     a = parse_expr(&tok, tok->next);
   tok = skip_tok(tok, T_COLON);
   Node *b = parse_assign(rest, tok);
-  Node *n = comma(pre, conditional(c, a, b, op));
+  Node *n = comma(pre, select ? cond_node(c, load(a), load(b), NULL, op) : conditional(c, a, b, op));
+  if (select)
+    vector_operator(n->kind == ND_COMMA ? n->rhs : n);
+  if (select && n->kind == ND_COMMA)
+    n->ty = n->rhs->ty;
   cx.cond--;
   return n;
 }
