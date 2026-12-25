@@ -433,6 +433,8 @@ expect "-fno-exceptions" sh -c "'$ANDOC' -fno-exceptions -DSTD=1 prog.cc -o cxx1
 ln -sf "$ANDOC" bin/andoc++
 cp prog.cc prog-as.c
 expect "andoc++ takes .c as C++" sh -c "bin/andoc++ -DSTD=1 prog-as.c -o cxx1 && ./cxx1 | cmp - want.txt"
+expect "--driver-mode=g++ is andoc++" sh -c "'$ANDOC' --driver-mode=g++ -DSTD=1 prog-as.c -o cxx1m && ./cxx1m | cmp - want.txt"
+expect "--driver-mode=gcc is andoc" sh -c "echo 'int class = 0;' > cmode.c && bin/andoc++ --driver-mode=gcc -c cmode.c"
 echo 'int f(int class) { return class; }' > inc.c
 expect "C and C++ in one command" sh -c "'$ANDOC' -DSTD=1 prog.cc inc.c -o cxx1 && ./cxx1 | cmp - want.txt"
 

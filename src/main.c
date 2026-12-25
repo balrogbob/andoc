@@ -1710,6 +1710,7 @@ static void print_immediate(void) {
           "  -I DIR -D NAME[=VAL] -U NAME -include FILE   Preprocessor options\n"
           "  -shared -L DIR -l LIB -Wl,OPTS -Xlinker OPT  Link options\n"
           "  --target=TRIPLE    Target, e.g. aarch64-linux-android24\n"
+          "  --driver-mode=g++  Be andoc++, the C++ driver, whatever this program is called\n"
           "  -v --version -dumpversion -dumpmachine -print-search-dirs\n",
           stdout);
   }
@@ -2121,7 +2122,19 @@ int main(int argc, char **argv) {
     }
   }
 
+  // --driver-mode=, as clang has it, is for where the program has one name only.
   cxx_driver = endswith(base, "++") || !strcmp(tool, "c++");
+  for (int i = 0; mode == MODE_CC && i < args.len; i++) {
+    if (!startswith(args.data[i], "--driver-mode="))
+      continue;
+    char *name = args.data[i] + strlen("--driver-mode=");
+    if (strcmp(name, "g++") && strcmp(name, "gcc"))
+      drv_error("unknown --driver-mode '%s': g++ and gcc are supported", name);
+    cxx_driver = !strcmp(name, "g++");
+    memmove(args.data + i, args.data + i + 1, sizeof(char *) * (args.len - i - 1));
+    args.len--;
+    i--;
+  }
 
   switch (mode) {
   case MODE_LD:

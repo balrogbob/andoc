@@ -58,7 +58,8 @@ Accept and implement:
   files using `included_files` (`-MM`/`-MMD` exclude system headers, i.e.
   files found via system include dirs). `-M`/`-MM` with `-o FILE` write the
   rule to FILE (no object is produced).
-* C++: `.cc .cpp .cxx .c++ .C .ii` and `-x c++`; as `andoc++` also `.c`, and
+* C++: `.cc .cpp .cxx .c++ .C .ii` and `-x c++`; as `andoc++` (or with
+  `--driver-mode=g++`, for where the program has one name only) also `.c`, and
   links add andoc's C++ library as g++'s do. `-std=c++11` to `c++20` (the
   library works from C++11 on), `c++23` counts as C++20. `-lstdc++`, `-lc++`,
   `-lsupc++`, `-lgcc_s` and `-lgcc_eh` stand for andoc's own archives, which
