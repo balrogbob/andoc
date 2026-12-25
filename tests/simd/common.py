@@ -48,6 +48,7 @@ class Arch:
     link = ['gcc']
     run = []                # e.g. ['qemu-aarch64', '-L', '...']
     include = ''            # the #include lines of a test file
+    source = 'include'      # directory of our headers as written by hand
     own = []                # our headers whose names are compared
     ref_headers = None      # regular expression of the reference headers to cover
     types = {}              # type: (letter of fill() in runtime.c, size)
@@ -401,7 +402,7 @@ def main(arch, name):
     args.cache = os.path.join(args.out, 'ref')
     os.makedirs(args.cache, exist_ok=True)
     args.shim_flags = []
-    include = os.path.join(ROOT, 'include')
+    include = os.path.join(ROOT, arch.source)
     if args.shim:
         args.cc, args.cxx = (' '.join(arch.ref_cc[l] + arch.ref_flags) for l in ('c', 'c++'))
         d = os.path.join(args.out, 'shim')

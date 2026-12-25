@@ -1,8 +1,7 @@
-/* x86intrin.h - all functions for x86 instructions. */
+/* x86intrin.h - all functions for x86 instructions.
+   Written by tools/gen_x86.py from tools/x86/x86intrin.h: change that, not this file. */
 #ifndef _X86INTRIN_H_INCLUDED
 #define _X86INTRIN_H_INCLUDED
 #include <immintrin.h>
-
-__x86_fn void _m_prefetchw(void *__p) { __builtin_prefetch(__p, 1, 3); }
-
+#pragma andoc table "x86intrin.tab"
 #endif

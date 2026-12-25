@@ -1,0 +1,8 @@
+_loadbe_i16 __x86_fn short _loadbe_i16(const void *__p) { return (short)__builtin_bswap16(*(const __x86_hi *)__p); }
+_loadbe_i32 __x86_fn int _loadbe_i32(const void *__p) { return (int)__builtin_bswap32(*(const __x86_si *)__p); }
+_loadbe_i64 __x86_fn long long _loadbe_i64(const void *__p) { return (long long)__builtin_bswap64(*(const __x86_di *)__p); }
+_storebe_i16 __x86_fn void _storebe_i16(void *__p, short __a) { *(__x86_hi *)__p = (short)__builtin_bswap16(__a); }
+_storebe_i32 __x86_fn void _storebe_i32(void *__p, int __a) { *(__x86_si *)__p = (int)__builtin_bswap32(__a); }
+_storebe_i64 __x86_fn void _storebe_i64(void *__p, long long __a) { *(__x86_di *)__p = (long long)__builtin_bswap64(__a); }
+_mm_clflushopt __x86_fn void _mm_clflushopt(const void *__p) { __asm__ __volatile__("clflushopt %0" : : "m"(*(const char *)__p) : "memory"); }
+_mm_clwb __x86_fn void _mm_clwb(const void *__p) { __asm__ __volatile__("clwb %0" : : "m"(*(const char *)__p) : "memory"); }

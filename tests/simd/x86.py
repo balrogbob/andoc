@@ -5,6 +5,7 @@ import itertools
 import os
 import re
 import struct
+import subprocess
 import sys
 
 import common
@@ -80,6 +81,7 @@ class X86(common.Arch):
     ref_flags = ['-msse4.2', '-maes', '-mpclmul', '-msha', '-mpopcnt', '-mlzcnt', '-mbmi', '-mbmi2', '-madx',
                  '-mrdrnd', '-mrdseed', '-mfsgsbase', '-mrdpid', '-mmovbe', '-mclflushopt', '-mclwb', '-mxsave']
     include = '#include <x86intrin.h>\n#include <immintrin.h>'
+    source = 'tools/x86'
     own = OWN
     ref_headers = '|'.join(OWN + ['rdseedintrin.h', 'movbeintrin.h', 'clflushoptintrin.h', 'clwbintrin.h'])
     types = {
@@ -291,6 +293,8 @@ def shim_macros():
 
 
 def main():
+    if subprocess.run([sys.executable, '-B', os.path.join(common.ROOT, 'tools/gen_x86.py'), '--check']).returncode:
+        return 1
     arch = X86()
     arch.protos = {k: Fn(k, v[0], [(t, 'a') for t in v[1:]], '') for k, v in PROTOS.items()}
     if '--avx' in sys.argv:

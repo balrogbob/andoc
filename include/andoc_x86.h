@@ -13,5 +13,9 @@
 #ifndef __x86_64__
 #error "the headers for x86 instructions need an x86_64 target"
 #endif
+/* Numbers in memory that may belong to an object of any type, at any address. */
+typedef short __x86_hi __attribute__((__may_alias__, __aligned__(1)));
+typedef int __x86_si __attribute__((__may_alias__, __aligned__(1)));
+typedef long long __x86_di __attribute__((__may_alias__, __aligned__(1)));
 #define __x86_fn static __inline __attribute__((__always_inline__, __artificial__))
 #endif
