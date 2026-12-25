@@ -123,8 +123,8 @@ call into libgcc; the headers count bits themselves there.
   `directory_entry` caches nothing.
 * `unordered_map` and `unordered_set` chain their nodes; they are not flat
   tables. `valarray` has no expression templates.
-* `tuple` has no allocator-extended constructors; `shared_ptr` has no atomic
-  functions; `promise` and `packaged_task` have no `*_at_thread_exit`;
+* `tuple` has no allocator-extended constructors; there is no
+  `atomic<shared_ptr>`; `promise` and `packaged_task` have no `*_at_thread_exit`;
   `<chrono>` has no calendar or time zones; `<random>`'s stream operators
   cover the engines `linear_congruential` and `mersenne_twister` only, and the
   distributions give other sequences than libstdc++'s (the standard fixes

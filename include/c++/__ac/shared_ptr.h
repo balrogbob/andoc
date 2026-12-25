@@ -534,6 +534,71 @@ template<class T> struct hash<shared_ptr<T>> {
   }
 };
 
+// Atomic access to shared_ptr objects: a lock chosen by the address. What is
+// replaced is destroyed when the lock is free again. The order is always
+// memory_order_seq_cst; <atomic> has the type of the last parameters.
+struct __sp_lock {
+  bool* __flag;
+  explicit __sp_lock(const void* p) noexcept {
+    static bool __locks[32];
+    __flag = &__locks[(reinterpret_cast<uintptr_t>(p) >> 4) % 32];
+    while (__atomic_test_and_set(__flag, __ATOMIC_SEQ_CST))
+      while (__atomic_load_n(__flag, __ATOMIC_RELAXED)) {}
+  }
+  __sp_lock(const __sp_lock&) = delete;
+  ~__sp_lock() { __atomic_clear(__flag, __ATOMIC_SEQ_CST); }
+};
+template<class T> bool atomic_is_lock_free(const shared_ptr<T>*) { return false; }
+template<class T> shared_ptr<T> atomic_load(const shared_ptr<T>* p) {
+  __sp_lock __l(p);
+  return *p;
+}
+template<class T> shared_ptr<T> atomic_exchange(shared_ptr<T>* p, shared_ptr<T> r) {
+  __sp_lock __l(p);
+  p->swap(r);
+  return r;
+}
+template<class T> void atomic_store(shared_ptr<T>* p, shared_ptr<T> r) {
+  __sp_lock __l(p);
+  p->swap(r);
+}
+template<class T>
+bool atomic_compare_exchange_strong(shared_ptr<T>* p, shared_ptr<T>* expected, shared_ptr<T> r) {
+  shared_ptr<T> __old;
+  {
+    __sp_lock __l(p);
+    if (*p == *expected && !p->owner_before(*expected) && !expected->owner_before(*p)) {
+      p->swap(r);
+      return true;
+    }
+    __old = *p;
+  }
+  expected->swap(__old);
+  return false;
+}
+template<class T>
+bool atomic_compare_exchange_weak(shared_ptr<T>* p, shared_ptr<T>* expected, shared_ptr<T> r) {
+  return __ac::atomic_compare_exchange_strong(p, expected, __ac::move(r));
+}
+template<class T, class O> shared_ptr<T> atomic_load_explicit(const shared_ptr<T>* p, O) {
+  return __ac::atomic_load(p);
+}
+template<class T, class O> void atomic_store_explicit(shared_ptr<T>* p, shared_ptr<T> r, O) {
+  __ac::atomic_store(p, __ac::move(r));
+}
+template<class T, class O>
+shared_ptr<T> atomic_exchange_explicit(shared_ptr<T>* p, shared_ptr<T> r, O) {
+  return __ac::atomic_exchange(p, __ac::move(r));
+}
+template<class T, class O>
+bool atomic_compare_exchange_strong_explicit(shared_ptr<T>* p, shared_ptr<T>* e, shared_ptr<T> r, O, O) {
+  return __ac::atomic_compare_exchange_strong(p, e, __ac::move(r));
+}
+template<class T, class O>
+bool atomic_compare_exchange_weak_explicit(shared_ptr<T>* p, shared_ptr<T>* e, shared_ptr<T> r, O, O) {
+  return __ac::atomic_compare_exchange_strong(p, e, __ac::move(r));
+}
+
 __AC_END
 
 #endif

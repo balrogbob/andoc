@@ -262,8 +262,33 @@ static void futures() {
   moveonly(MoveOnly(2));
 }
 
+static void shared_pointers() {
+  auto a = std::make_shared<int>(1), b = std::make_shared<int>(2);
+  std::shared_ptr<int> p = a;
+  CHECK(std::atomic_load(&p) == a && !std::atomic_is_lock_free(&p));
+  std::atomic_store(&p, b);
+  CHECK(a.use_count() == 1 && b.use_count() == 2);
+  auto e = a;
+  CHECK(!std::atomic_compare_exchange_strong(&p, &e, a) && e == b);
+  CHECK(std::atomic_compare_exchange_weak_explicit(&p, &e, a, std::memory_order_acq_rel, std::memory_order_relaxed));
+  CHECK(p == a && std::atomic_exchange(&p, b) == a);
+  CHECK(std::atomic_load_explicit(&p, std::memory_order_acquire) == b);
+  std::shared_ptr<int> sum = std::make_shared<int>(0);
+  std::vector<std::thread> ts;
+  for (int i = 0; i < 4; i++)
+    ts.emplace_back([&] {
+      for (int k = 0; k < 500; k++) {
+        auto old = std::atomic_load(&sum);
+        while (!std::atomic_compare_exchange_weak(&sum, &old, std::make_shared<int>(*old + 1))) {}
+      }
+    });
+  for (auto& t : ts) t.join();
+  CHECK(*sum == 2000 && sum.use_count() == 1);
+}
+
 int main() {
   atomics();
+  shared_pointers();
   threads();
   conditions();
   futures();
