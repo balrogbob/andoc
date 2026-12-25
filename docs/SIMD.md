@@ -25,6 +25,13 @@ length are the same type, except those with a name of their own in the ABI (NEON
 `int8x16_t` is mangled as `__Int8x16_t`, `poly8_t` is a type of its own).
 `may_alias` counts for accesses through a pointer to such a type.
 
+`neon_vector_type(n)` gives a type its name for the ABI, from the element and the
+number: `__Int8x16_t` for `signed char`, `__Uint8x16_t`, `__Float32x4_t`, ...;
+`neon_polyvector_type(n)` gives `__Poly8x16_t`. Any other name (half precision, say, whose
+element type andoc does not have) comes from `andoc_vector_name("__Float16x4_t")`
+beside `vector_size`. Implicit conversions between two vector types of the same size
+are allowed when both have integer elements (Clang's default) or the elements are the same.
+
 GNU's operations on them: `+ - * / % & | ^ ~ << >>`, unary `-`, comparisons
 (the result is a vector of signed integers, 0 or -1), a scalar operand that is spread out,
 `?:` with a vector condition (C++), `[]` (also as an lvalue), initializers with braces, casts
@@ -59,9 +66,22 @@ the header has a macro.
   not known to be aligned (`_mm_loadu_si128`) folds only into those that do not care.
 * Fixed registers (`pblendvb` uses xmm0, `pcmpestri` rax, rdx and rcx) and flags
   results: these few stay `asm` statements in the header.
+* An operand or a result can be a structure of one to four vectors
+  (`uint8x16x4_t`). It is in consecutive registers, which `%S1`, `%T1`, `%U1` and
+  `%V1` name, as in GCC (`%1` is the first one too):
+  `"tbl %0.16b, {%S1.16b - %V1.16b}, %2.16b"`.
 * Loads and stores are ordinary accesses in C (`*(__m128i_u *)p`), so that alias
-  analysis sees them. `ld2`-`ld4` and `st2`-`st4` are `asm` statements, or
-  this builtin with a multiple-register aggregate as its type.
+  analysis sees them. Instructions that load or store in another way (`ld2`-`ld4`,
+  `st2`-`st4`, their lane forms, `maskmovdqu`) have builtins of their own:
+
+      __builtin_andoc_load_insn(type, "ld2 {%S0.16b, %T0.16b}, %1", *(T *)p, ...)
+      __builtin_andoc_store_insn("st2 {%S1.16b, %T1.16b}, %0", *(T *)p, value, ...)
+
+  The first operand after the text is an lvalue, whose memory (all `sizeof(T)`
+  bytes of it) is read or written; it is written as an address, `[x9]` or
+  `(%rsi)`. Everything else is as above. The memory may be any object: such an
+  access is not subject to type-based alias analysis. If the text of a load has
+  no `%2`, operand 2 has the register of the result (lane loads).
 
 An instruction is assembled once for each combination of text and registers,
 into a table of bytes; the emitter copies them (`asm_insn_bytes`). In the
