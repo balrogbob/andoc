@@ -428,7 +428,10 @@ void ir_asm_assign(IrFunc *f, IrInst *in, int nout, const uint32_t busy[2], uint
       if (s->ops[i].kind == AO_REG && s->ops[i].cls == AC_INT && keep == 3u << 16 &&
           (s->ops[i].regs == 1u << 16 || s->ops[i].regs == 1u << 17))
         keep &= ~s->ops[i].regs;
-    if (slots_size(f) > 16000)
+    bool far = slots_size(f) > 16000;
+    for (int i = 0; i < s->nops && !far; i++)
+      far = pl->op[i].slot >= 0 && slots_size(f) > 200;    // below the frame register it is 256 bytes
+    if (far)
       clobber[AC_INT] |= keep;
   }
   pl->pick = calloc(2 * s->nops + 1, sizeof(AsmPick));
@@ -773,7 +776,7 @@ void ir_asm_emit(IrAsmEnv *e, IrBlock *blk, int k) {
       if (o->slot >= 0) {
         l->base = e->base;
         l->val += e->slot(o->slot);
-        if (is_arm() && (l->val > arm_reach(op) || (l->val > 255 && l->val % arm_unit(op))))
+        if (is_arm() && (l->val > arm_reach(op) || l->val < (strstr(op->constraint, "Ump") ? -8 * arm_unit(op) : -256) || (l->val > 255 && l->val % arm_unit(op))))
           far_slot(e, &b, in, l);
       }
       if (o->ipick >= 0) {
