@@ -1116,33 +1116,77 @@ static Node *parse_postfix(Token **rest, Token *tok) {
 }
 
 // { .a = 1, .b{2} }
-static void designated_list(Token **rest, Token *tok, CxxInfo *x) {
-  int cap = 0, cap2 = 0, n = 0;
-  do {
-    tok = tok->next;
-    if (is(tok, T_RBRACE))
-      break;
-    if (!is(tok, T_DOT) || tok->next->kind != TK_IDENT)
-      error_tok(tok, "designated and other initializers cannot be mixed");
-    Name *name = name_of(tok->next);
+static bool is_designator(Token *tok) {
+  if (is(tok, T_DOT))
+    return tok->next->kind == TK_IDENT;
+  if (!is(tok, T_LBRACKET) || is(tok->next, T_LBRACKET) || is(tok->next, T_RBRACKET))
+    return false;
+  Token *t = skip_balanced(tok);         // else a lambda
+  return is(t, T_ASSIGN) || is(t, T_DOT) || is(t, T_LBRACKET);
+}
+
+// Adds the clause at tok, which has a designator or follows one that has, to the
+// list. In .a.b = 1 the member a has the list { .b = 1 }, which .a.c = 2 after it
+// goes on with.
+static void designated_clause(Token **rest, Token *tok, CxxInfo *x) {
+  Name *name = NULL;
+  int64_t at = -1;
+  Token *start = tok;
+  if (is(tok, T_DOT)) {
+    if (tok->next->kind != TK_IDENT)
+      error_tok(tok->next, "expected a member's name");
+    name = name_of(tok->next);
     tok = tok->next->next;
-    if (is(tok, T_DOT) || is(tok, T_LBRACKET))
-      error_tok(tok, "nested designators are not allowed in C++");
-    Node *e = parse_init_clause(&tok, is(tok, T_ASSIGN) ? tok->next : tok);
-    PUSH(x->elems, x->n, cap, e);
-    PUSH(x->names, n, cap2, name);
-  } while (is(tok, T_COMMA));
-  *rest = skip_tok(tok, T_RBRACE);
+  } else if (is_designator(tok)) {
+    at = parse_const_int(&tok, tok->next, NULL);
+    if (at < 0)
+      error_tok(start, "a negative array designator");
+    tok = skip_tok(tok, T_RBRACKET);
+  }
+  bool designated = name || at >= 0;
+  if (x->n && (x->names[0] != NULL) != (name != NULL))
+    error_tok(start, "designated and other initializers cannot be mixed");
+  Node *e = NULL;
+  bool same = x->n && designated && x->names[x->n - 1] == name && x->at[x->n - 1] == at;
+  if (designated && (is(tok, T_DOT) || is(tok, T_LBRACKET))) {
+    Node *last = same ? x->elems[x->n - 1] : NULL;
+    if (last && last->kind == ND_CXX_LIST && last->cxx->is_nested) {
+      designated_clause(rest, tok, last->cxx);
+      return;
+    }
+    e = new_node(ND_CXX_LIST, tok);
+    e->ty = ty_void;
+    e->cxx = xcalloc(1, sizeof(CxxInfo));
+    e->cxx->is_nested = true;
+    designated_clause(rest, tok, e->cxx);
+  } else {
+    e = parse_init_clause(rest, designated && is(tok, T_ASSIGN) ? tok->next : tok);
+  }
+  if (x->n % 8 == 0) {
+    x->elems = realloc(x->elems, (x->n + 8) * sizeof(Node *));
+    x->names = realloc(x->names, (x->n + 8) * sizeof(Name *));
+    x->at = realloc(x->at, (x->n + 8) * sizeof(int64_t));
+  }
+  x->elems[x->n] = e;
+  x->names[x->n] = name;
+  x->at[x->n++] = at;
 }
 
 Node *braced_list(Token **rest, Token *tok) {
   Node *n = new_node(ND_CXX_LIST, tok);
   n->ty = ty_void;
   n->cxx = xcalloc(1, sizeof(CxxInfo));
-  if (is(tok->next, T_DOT))
-    designated_list(rest, tok, n->cxx);
-  else
+  if (!is_designator(tok->next)) {
     n->cxx->n = parse_args(rest, tok, &n->cxx->elems);
+    return n;
+  }
+  do {
+    tok = tok->next;
+    if (is(tok, T_RBRACE))
+      break;
+    designated_clause(&tok, tok, n->cxx);
+  } while (is(tok, T_COMMA));
+  *rest = skip_tok(tok, T_RBRACE);
   return n;
 }
 
@@ -1158,7 +1202,7 @@ int parse_args(Token **rest, Token *tok, Node ***args) {
       if (end == T_RBRACE && is(tok, T_RBRACE))
         break;
     }
-    if (is(tok, T_DOT) && end == T_RBRACE)
+    if (end == T_RBRACE && is_designator(tok))
       error_tok(tok, "designated and other initializers cannot be mixed");
     if (n == cap) {
       cap = cap ? cap * 2 : 4;

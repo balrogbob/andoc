@@ -714,6 +714,8 @@ Node *init_copy(Node *dst, Type *ty, Node *e, Token *tok) {
   return assign_node(dst, v);
 }
 
+static Node *init_parenthesized(Node *dst, Type *ty, Node **args, int n, Token *tok);
+
 Node *init_direct(Node *dst, Type *ty, Node **args, int n, Token *tok) {
   if (n == 0)
     return init_value(dst, ty, tok);
@@ -724,8 +726,10 @@ Node *init_direct(Node *dst, Type *ty, Node **args, int n, Token *tok) {
   }
   if (!is_class(ty)) {
     if (n > 1 || ty->kind == TY_ARRAY) {
-      if (n == 1 && string_fits(ty, args[0]))
+      if (n == 1 && ty->kind == TY_ARRAY && args[0]->kind != ND_CXX_LIST && string_fits(ty, args[0]))
         return init_copy(dst, ty, args[0], tok);
+      if (ty->kind == TY_ARRAY && opt_cxx_version >= 202002)
+        return init_parenthesized(dst, ty, args, n, tok);
       error_tok(tok, "'%s' cannot be initialized with %d values in parentheses", cxx_type_str(ty), n);
     }
     Node *v = convert_direct(args[0], ty, tok);
@@ -754,7 +758,9 @@ Node *init_direct(Node *dst, Type *ty, Node **args, int n, Token *tok) {
       }
     }
   }
-  return construct(dst, overload(c->ctors, NULL, NULL, args, n, false, tok, false), args, n, false, tok);
+  bool try_members = c->is_aggregate && opt_cxx_version >= 202002;
+  CxxFunc *f = overload(c->ctors, NULL, NULL, args, n, false, tok, try_members);
+  return f ? construct(dst, f, args, n, false, tok) : init_parenthesized(dst, ty, args, n, tok);
 }
 
 typedef struct {
@@ -941,7 +947,8 @@ static Node *init_aggregate(Node *dst, Type *ty, Cursor *cur, Token *tok) {
     if (cur->names && cur->i < cur->n) {
       Node *m = member_object(dst, f->member, tok);
       if (f->decl && f->decl->name == cur->names[cur->i]) {
-        add_part(&l, init_next(m, f->member->ty, cur, tok), f->decl ? member_object(dst, f->member, tok) : NULL, f->member->ty, tok);
+        Cursor one = {cur->el + cur->i++, 1, 0};
+        add_part(&l, init_next(m, f->member->ty, &one, tok), f->decl ? member_object(dst, f->member, tok) : NULL, f->member->ty, tok);
         any = true;
         continue;
       }
@@ -970,6 +977,55 @@ static Node *init_aggregate(Node *dst, Type *ty, Cursor *cur, Token *tok) {
   return join_parts(&l, NULL, NULL, tok);
 }
 
+static Node *init_from_parens(Node *dst, Type *ty, Node *e, Token *tok) {
+  cx.in_ctor_init++;                   // such a reference does not extend a lifetime
+  Node *n = init_copy(dst, ty, e, tok);
+  cx.in_ctor_init--;
+  return n;
+}
+
+// Initializes the parts of an aggregate from the values in parentheses (C++20).
+// Unlike with braces each is for one part, and conversions may lose values.
+static Node *init_parenthesized(Node *dst, Type *ty, Node **args, int n, Token *tok) {
+  Parts l = {0};
+  int k = 0;
+  if (ty->kind == TY_ARRAY) {
+    if (n > ty->array_len)
+      error_tok(tok, "too many initializers for '%s'", cxx_type_str(ty));
+    for (; k < n; k++)
+      add_part(&l, init_from_parens(element(dst, k, tok), ty->base, args[k], tok), element(dst, k, tok), ty->base, tok);
+    if (k < ty->array_len) {
+      Type *t = array_of(ty->base, ty->array_len - k);
+      add(&l.list, init_value(deref(retype(addr_of(element(dst, k, tok)), pointer_to(t)), tok), t, tok));
+    }
+    return join_parts(&l, dst, ty, tok);
+  }
+  CxxClass *c = ty->cls;
+  for (int i = 0; i < c->nbases; i++) {
+    Node *b = direct_base(copy_glvalue(dst), &c->bases[i], tok);
+    Type *t = c->bases[i].ty;
+    Node *made = copy_glvalue(b);
+    add_part(&l, k < n ? init_copy(b, t, args[k], tok) : init_value(b, t, tok), made, t, tok);
+    k++;
+  }
+  for (int i = 0; i < c->nfields && !(c->is_union && i); i++) {
+    Field *f = &c->fields[i];
+    if (!f->decl && !f->anon)
+      continue;
+    Node *m = member_object(dst, f->member, tok);
+    Node *init;
+    if (k < n)
+      init = init_from_parens(m, f->member->ty, args[k], tok);
+    else
+      init = f->init ? default_member_init(c, f, m, dst) : init_missing(c, f, m, dst, tok);
+    add_part(&l, init, f->decl ? member_object(dst, f->member, tok) : NULL, f->member->ty, tok);
+    k++;
+  }
+  if (k < n)
+    error_tok(tok, "too many initializers for '%s'", cxx_type_str(ty));
+  return join_parts(&l, NULL, NULL, tok);
+}
+
 // Initialization with {}.
 static Node *init_empty(Node *dst, Type *ty, Token *tok) {
   Type *e = elem_type(ty);
@@ -985,11 +1041,56 @@ static Node *init_empty(Node *dst, Type *ty, Token *tok) {
   return init_value(dst, ty, tok);
 }
 
+// The elements of arr from number i up to n with {}.
+static Node *init_gap(Node *arr, int64_t i, int64_t n, Token *tok) {
+  Type *t = array_of(arr->ty->base, n - i);
+  return init_empty(deref(retype(addr_of(element(arr, i, tok)), pointer_to(t)), tok), t, tok);
+}
+
+// An array whose list has designators. They have to be in order.
+static Node *init_designated(Node *dst, Type **ty, CxxInfo *x, Token *tok) {
+  if (x->names[0])
+    error_tok(tok, "only a class can have designated initializers");
+  int64_t n = 0;
+  for (int k = 0; k < x->n; k++) {
+    if (x->at[k] >= 0 && x->at[k] < n)
+      error_tok(x->elems[k]->tok, "array designators must be in increasing order");
+    n = MAX(n, x->at[k]) + 1;
+    x->at[k] = n - 1;
+  }
+  if ((*ty)->array_len < 0)
+    *ty = array_of((*ty)->base, n);
+  dst->ty = *ty;
+  if (n > (*ty)->array_len)
+    error_tok(x->elems[x->n - 1]->tok, "too many initializers for '%s'", cxx_type_str(*ty));
+  Type *e = (*ty)->base;
+  Parts l = {0};
+  bool zero = zero_is_enough(e) && !is_hole(dst);
+  if (zero)
+    add(&l.list, zero_object(copy_glvalue(dst), tok));
+  n = 0;
+  for (int k = 0; k < x->n; k++) {
+    Cursor one = {x->elems + k, 1, 0};
+    if (x->at[k] > n && !zero)
+      add(&l.list, init_gap(dst, n, x->at[k], tok));
+    n = x->at[k];
+    add_part(&l, init_next(element(dst, n, tok), e, &one, tok), element(dst, n, tok), e, tok);
+    n++;
+  }
+  if (n < (*ty)->array_len && !zero)
+    add(&l.list, init_gap(dst, n, (*ty)->array_len, tok));
+  if (!zero && needs_destroy(e) && l.n && x->at[x->n - 1] != x->n - 1)
+    l.n = 0;                             // elements between them are not counted
+  return join_parts(&l, dst, *ty, tok);
+}
+
 // An array from a braced list; *ty gets the length if it had none.
 Node *init_array_list(Node *dst, Type **ty, Node *list, Token *tok) {
   CxxInfo *x = list->cxx;
   if (x->n == 1 && x->elems[0]->kind != ND_CXX_LIST && string_fits(*ty, x->elems[0]))
     return init_string(dst, ty, x->elems[0], tok);
+  if (x->at)
+    return init_designated(dst, ty, x, tok);
   Cursor cur = {x->elems, x->n, 0};
   if ((*ty)->array_len < 0) {
     Parts l = {0};
@@ -1013,10 +1114,12 @@ Node *init_list(Node *dst, Type *ty, Node *list, bool copy, Token *tok) {
   CxxInfo *x = list->cxx;
   if (is_ref(ty))
     return init_reference(dst, ty, list, tok);
-  if (x->names && !is_class(ty))
+  if (x->names && x->names[0] && !is_class(ty))
     error_tok(tok, "only a class can have designated initializers");
   if (ty->kind == TY_ARRAY)
     return init_array_list(dst, &ty, list, tok);
+  if (x->names && !x->names[0])
+    error_tok(tok, "only an array can have array designators");
   if (!is_class(ty)) {
     if (x->n == 0)
       return zero_object(dst, tok);
@@ -1277,9 +1380,9 @@ Node *new_expr(Token **rest, Token *tok, bool global) {
         known *= inner;
     } else {
       if (ty->array_len < 0) {
-        if (!list)
+        if (!list && !(n > 0 && opt_cxx_version >= 202002))
           error_tok(start, "new of an array of unknown size");
-        ty = array_of(first, list->cxx->n);
+        ty = array_of(first, list ? list->cxx->n : n);
       }
       known = element_count(ty);
       total = num(known, ty_uintptr, start);
@@ -1380,7 +1483,10 @@ Node *new_expr(Token **rest, Token *tok, bool global) {
       init = comma(init, more);
     }
   } else if (n > 0) {
-    error_tok(start, "an array is initialized with a braced list");
+    if (opt_cxx_version < 202002 || (count && known < 0))
+      error_tok(start, "an array is initialized with a braced list");
+    Type *t = !count ? ty : array_of(ty->base, known / inner);
+    init = init_parenthesized(deref(retype(addr_of(obj), pointer_to(t)), start), t, args, n, start);
   } else {
     bool value = n == 0 || list;
     NewInit a = {start, uncv(elem)};

@@ -1004,18 +1004,27 @@ Ics implicit_conversion(Node *e, Type *to, bool no_user) {
 // Whether the braced list initializes the members of aggregate c.
 static bool aggregate_fits(CxxClass *c, Node *list) {
   int n = list->cxx->n, k = 0;
-  for (int i = 0; i < c->nbases && k < n; i++, k++)
+  Name **names = list->cxx->names;
+  if (names && !names[0])              // array designators
+    return false;
+  for (int i = 0; i < c->nbases && k < n && !names; i++, k++)
     if (implicit_conversion(list->cxx->elems[k], c->bases[i].ty, false).kind == ICS_BAD)
       return false;
   for (int i = 0; i < c->nfields && k < n; i++) {
     Field *f = &c->fields[i];
     if (!f->decl && !f->anon)
       continue;
+    if (names && !(f->decl ? f->decl->name == names[k] : lookup_class(f->anon, names[k], LK_ALL) != NULL))
+      continue;
     Type *ty = f->member->ty;
     // Without looking into nested aggregates whose braces are left out.
     if ((ty->kind == TY_ARRAY || is_class(ty)) && list->cxx->elems[k]->kind != ND_CXX_LIST) {
-      if (ty->kind == TY_ARRAY || ty->cls->is_aggregate)
-        return true;
+      if (ty->kind == TY_ARRAY || ty->cls->is_aggregate) {
+        if (!names)
+          return true;
+        k++;
+        continue;
+      }
     }
     if (ty->kind != TY_ARRAY && !f->anon && implicit_conversion(list->cxx->elems[k], ty, false).kind == ICS_BAD)
       return false;
@@ -1044,6 +1053,8 @@ static Ics list_conversion(Node *list, Type *to, bool no_user) {
     return r;
   }
   Ics user = {.kind = ICS_USER, .from = to, .to = to};
+  if (list->cxx->names && to->kind != TY_ARRAY && !(is_class(to) && (require_complete(to, list->tok), to->cls->is_aggregate)))
+    return bad;
   if (to->kind == TY_ARRAY) {
     for (int i = 0; i < n; i++)
       if (implicit_conversion(el[i], to->base, no_user).kind == ICS_BAD)

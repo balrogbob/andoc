@@ -151,8 +151,13 @@ Node *parse_initializer(Token **rest, Token *tok, Node *dst, Type **ty, bool *is
       return init_with(dst, ty, args[0], args[0]->tok);
     }
     if (is_unsized(*ty)) {
-      if (!list && !(n == 1 && args[0]->tok->kind == TK_STR))
-        error_tok(tok, "an array needs a braced list as its initializer");
+      if (!list && !(n == 1 && args[0]->tok->kind == TK_STR)) {
+        if (opt_cxx_version < 202002 || !n)
+          error_tok(tok, "an array needs a braced list as its initializer");
+        *ty = array_of((*ty)->base, n);
+        set_dst(dst, *ty);
+        return init_direct(dst, *ty, args, n, tok);
+      }
       return init_with(dst, ty, list ? list : args[0], tok);
     }
     if (!list && !n)
@@ -484,6 +489,8 @@ static bool has_init_statement(Token *tok) {
 static void init_statement(Token **rest, Token *tok) {
   if (is(tok, T_SEMI)) {
     *rest = tok->next;
+  } else if (is(tok, T_USING) && !is(tok->next, T_NAMESPACE)) {
+    *rest = common_declaration(tok);
   } else if (starts_declaration(tok)) {
     local_declaration(rest, tok);
   } else {

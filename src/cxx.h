@@ -365,7 +365,9 @@ typedef struct CxxInfo {
   Node *dests;             // nodes in init, linked by `next`, that stand for the object
   // ND_CXX_LIST
   Node **elems;
-  Name **names;            // of designated initializers, or NULL
+  Name **names;            // of designated initializers, or NULL; each may be NULL
+  int64_t *at;             // with names: array designators, or -1
+  bool is_nested;          // from a designator with more than one part
   int n;
   // ND_LABEL
   Cleanup *cleanups;       // what is alive there
