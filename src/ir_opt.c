@@ -2247,11 +2247,21 @@ static void loop_mem(IrFunc *f, const Dom *dom, int h, const bool *inloop, LoopM
   }
 }
 
+// Whether f may have a loop: a loop has an edge to an earlier block or to its
+// own, whatever the order of the blocks. Most small functions have none.
+static bool may_loop(IrFunc *f) {
+  for (int i = 0; i < f->nblocks; i++)
+    for (int s = 0; s < f->blocks[i]->nsuccs; s++)
+      if (f->blocks[i]->succs[s]->id <= i)
+        return true;
+  return false;
+}
+
 static bool licm_step(IrFunc *f) {
   ir_drop_unreachable(f);   // also computes predecessors and successors
   int nb = f->nblocks;
   int nv = f->nvregs;
-  if (nb < 2)
+  if (nb < 2 || !may_loop(f))
     return false;
   Dom dom = compute_dominators(f);
 
@@ -3461,7 +3471,7 @@ static bool iv_loop(IvCtx *c) {
 static bool iv_step(IrFunc *f) {
   ir_drop_unreachable(f);
   int nb = f->nblocks, nv = f->nvregs;
-  if (nb < 2)
+  if (nb < 2 || !may_loop(f))
     return false;
   Dom dom = compute_dominators(f);
   int *ndefs = calloc(nv + 1, sizeof(int));
@@ -3590,7 +3600,7 @@ static bool leaves_loop(IrFunc *f, const Dom *dom, IrBlock *h, int *mark, int *w
 static bool loop_rotate(IrFunc *f) {
   ir_remove_unreachable(f);
   int nb = f->nblocks;
-  if (nb < 2)
+  if (nb < 2 || !may_loop(f))
     return false;
   Dom dom = compute_dominators(f);
   bool changed = false;
