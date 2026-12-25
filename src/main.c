@@ -1492,12 +1492,10 @@ static bool known_option(char *a) {
   static char *f_no_only[] = {"strict-overflow", "lto", "stack-check", "gnu89-inline",
     "openmp-simd", "function-sections", "data-sections", "ident", NULL};
   static char *f_with_value[] = {"visibility=", "diagnostics-color=", "message-length=", NULL};
-  static char *m_options[] = {"64", "sse", "sse2", "fpmath=sse", "cmodel=small", "arch=x86-64", "tune=generic",
-    "arch=armv8-a", NULL};
   if (startswith(a, "-W"))
     return diag_known(a);
   if (startswith(a, "-m"))
-    return in_list(a + 2, m_options, false);
+    return true;   // see setup_isa
   if (!startswith(a, "-f"))
     return true;
   char *f = a + 2;
@@ -1505,6 +1503,24 @@ static bool known_option(char *a) {
   if (!no && in_list(f, f_with_value, true))
     return true;
   return in_list(no ? f + 3 : f, f_options, false) && (no || !in_list(f, f_no_only, false));
+}
+
+static StringArray m_opts;   // -m options, for setup_isa
+static bool strict_options;  // -Werror=unknown-warning-option
+
+// The processor's features, once the target is known. -march=... counts first,
+// wherever it stands.
+static void setup_isa(void) {
+  static char *m_options[] = {"64", "sse", "sse2", "mmx", "fxsr", "fpmath=sse", "cmodel=small", "tune=generic", NULL};
+  isa_default();
+  for (int first = 1; first >= 0; first--)
+    for (int i = 0; i < m_opts.len; i++) {
+      char *a = m_opts.data[i];
+      if ((startswith(a, "-march=") || startswith(a, "-mcpu=")) != first)
+        continue;
+      if (!isa_option(a) && !in_list(a + 2, m_options, false) && strict_options)
+        drv_error("unknown option '%s'", a);
+    }
 }
 
 static void cc_parse(StringArray *args) {
@@ -1525,6 +1541,7 @@ static void cc_parse(StringArray *args) {
 
     if (strict && !known_option(a))
       drv_error("unknown option '%s'", a);
+    strict_options = strict;
 
     // Immediate actions
     if (!strcmp(a, "--version")) show_version = true;
@@ -1679,8 +1696,9 @@ static void cc_parse(StringArray *args) {
       // andoc has one C++ library and runtime, always linked statically
     }
     else if (!strcmp(a, "-m32")) drv_error("-m32 is not supported: andoc only builds 64-bit code");
+    else if (startswith(a, "-m")) strarray_push(&m_opts, a);
     else if (startswith(a, "-O") || startswith(a, "-g") || startswith(a, "-W") ||
-             startswith(a, "-f") || startswith(a, "-m") || startswith(a, "-pedantic") ||
+             startswith(a, "-f") || startswith(a, "-pedantic") ||
              startswith(a, "-d") || startswith(a, "-P") || startswith(a, "-B") ||
              startswith(a, "-no-")) {
       // accepted and ignored
@@ -1770,6 +1788,7 @@ static int cc_main(StringArray *raw) {
   expand_responses(raw, &args);
   cc_parse(&args);
   setup_target();
+  setup_isa();
   resolve_sysroot();
 
   if (show_help || show_version || dump_version || dump_machine || print_search_dirs ||
