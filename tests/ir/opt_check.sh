@@ -3274,7 +3274,7 @@ run_arch() {
             local obj="$dir/$p.$tag.O$o.o" exe="$dir/$p.$tag.O$o" out="$dir/$p.$tag.O$o.out"
             local pic=""
             case $p in s51|s53) pic=-fPIC ;; esac
-            if ! "$ANDOC" $tgt $pic -O$o -c -o "$obj" "$dir/$p.c" 2> "$dir/err"; then
+            if ! "$ANDOC" $tgt $pic -O$o -ffp-contract=off -c -o "$obj" "$dir/$p.c" 2> "$dir/err"; then
                 echo "FAIL $tag $p: andoc -O$o failed"; cat "$dir/err"; fail=1; continue
             fi
             if ! $cc -o "$exe" "$obj" -lm 2> "$dir/err"; then

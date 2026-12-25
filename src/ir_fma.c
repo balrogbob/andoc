@@ -38,6 +38,8 @@ static bool decode(IrInst *in, Fp *r) {
   if (in->insn->kind != INSN_PURE || in->insn_mem || !in->has_dst || in->nargs < 1)
     return false;
   char *t = in->insn->s.text;
+  if (*t != (arm ? 'f' : 'v'))   // it may be empty, too
+    return false;
   r->a = &in->args[0];
   r->b = in->nargs == 2 ? &in->args[1] : NULL;
   r->op = !strncmp(t + 1, "mul", 3) ? IR_FMUL : !strncmp(t + 1, "add", 3) ? IR_FADD : !strncmp(t + 1, "sub", 3) ? IR_FSUB
@@ -46,10 +48,10 @@ static bool decode(IrInst *in, Fp *r) {
     return false;
   if (!arm) {                  // "vmulps %2, %1, %0"
     memcpy(r->shape, t + 4, 2);
-    return *t == 'v' && r->op != IR_FNEG && (!strncmp(t + 4, "ps ", 3) || !strncmp(t + 4, "pd ", 3)) &&
+    return r->op != IR_FNEG && (!strncmp(t + 4, "ps ", 3) || !strncmp(t + 4, "pd ", 3)) &&
            !strcmp(t + 6, " %2, %1, %0");
   }
-  if (*t != 'f' || strncmp(t + 4, " %0.", 4))     // "fmul %0.4s, %1.4s, %2.s[0]"
+  if (strncmp(t + 4, " %0.", 4))     // "fmul %0.4s, %1.4s, %2.s[0]"
     return false;
   int n = strcspn(t + 7, ",");
   if (n > 3)

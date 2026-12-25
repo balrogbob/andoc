@@ -179,10 +179,10 @@ fuzz_one() {
   fi
   check x86_O0 "$seed" "$src" "$ANDOC" -O0 -o "$WORK/bin_x86_O0" "$src"
   check x86_O1 "$seed" "$src" "$ANDOC" -O1 -o "$WORK/bin_x86_O1" "$src"
-  check x86_O2 "$seed" "$src" "$ANDOC" -O2 -o "$WORK/bin_x86_O2" "$src"
+  check x86_O2 "$seed" "$src" "$ANDOC" -O2 -ffp-contract=off -o "$WORK/bin_x86_O2" "$src"
   if [ "$RUN_AARCH64" = 1 ]; then
     check arm64_O1 "$seed" "$src" "$ANDOC" --target=aarch64-linux-gnu -O1 -o "$WORK/bin_arm64_O1" "$src"
-    check arm64_O2 "$seed" "$src" "$ANDOC" --target=aarch64-linux-gnu -O2 -o "$WORK/bin_arm64_O2" "$src"
+    check arm64_O2 "$seed" "$src" "$ANDOC" --target=aarch64-linux-gnu -O2 -ffp-contract=off -o "$WORK/bin_arm64_O2" "$src"
   fi
 }
 

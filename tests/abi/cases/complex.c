@@ -1,4 +1,5 @@
 // Complex arguments, results, structure members and variable arguments.
+// flags: -ffp-contract=off
 #include "../common.h"
 #include <stdarg.h>
 
