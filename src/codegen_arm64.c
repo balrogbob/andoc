@@ -22,7 +22,7 @@
 // beyond x29/x30 and the x8 result pointer saved in the frame.
 
 #include "andoc.h"
-#include "asm_stmt.h"
+#include "insn.h"
 #include "ir.h"
 #include <float.h>
 #include <string.h>
@@ -850,13 +850,16 @@ typedef struct {
 } ArgLoc;
 
 // Counts the scalar leaves of an HFA. Returns false if ty is not an HFA.
-// Elements are float (4), double (8) or long double (16, quad precision).
+// Elements are float (4), double (8), long double (16, quad precision) or
+// vectors of one size, whatever is in them (VEC_LEAF + 8 or 16).
+enum { VEC_LEAF = 32 };
 static bool hfa_scan(Type *ty, int *kind, int *count) {
   switch (ty->kind) {
   case TY_FLOAT:
   case TY_DOUBLE:
-  case TY_LDOUBLE: {
-    int k = ty->kind == TY_FLOAT ? 4 : ty->kind == TY_DOUBLE ? 8 : 16;
+  case TY_LDOUBLE:
+  case TY_VECTOR: {
+    int k = ty->kind == TY_VECTOR ? VEC_LEAF + ty->size : ty->kind == TY_FLOAT ? 4 : ty->kind == TY_DOUBLE ? 8 : 16;
     if (*kind && *kind != k)
       return false;
     *kind = k;
@@ -907,6 +910,7 @@ static int hfa_count(Type *ty, int *elt_size) {
   int kind = 0, count = 0;
   if (!hfa_scan(ty, &kind, &count) || count == 0)
     return 0;
+  kind %= VEC_LEAF;
   // The members must fill the whole type. An aligned() attribute that pads
   // the type out is not an HFA: gcc passes struct { double d; } aligned(32)
   // (size 32) by reference, not in d0.
@@ -923,7 +927,7 @@ static bool is_agg(Type *ty) {
 }
 
 static bool is_fp_ty(Type *ty) {
-  return ty->kind == TY_FLOAT || ty->kind == TY_DOUBLE || ty->kind == TY_LDOUBLE;
+  return ty->kind == TY_FLOAT || ty->kind == TY_DOUBLE || ty->kind == TY_LDOUBLE || ty->kind == TY_VECTOR;
 }
 
 // The address of a C++ class result, the first parameter, goes in x8.
@@ -947,8 +951,8 @@ static void classify_arg(Type *ty, ArgState *st, ArgLoc *loc) {
     loc->kind = LOC_NONE;
     return;
   }
-  if (ty->kind == TY_FLOAT || ty->kind == TY_DOUBLE || ty->kind == TY_LDOUBLE) {
-    loc->fp_size = ty->kind == TY_FLOAT ? 4 : ty->kind == TY_DOUBLE ? 8 : 16;
+  if (is_fp_ty(ty)) {
+    loc->fp_size = ty->kind == TY_LDOUBLE ? 16 : ty->size;
     if (st->nsrn < 8) {
       loc->kind = LOC_FP;
       loc->reg = st->nsrn++;
@@ -1166,6 +1170,9 @@ static void load(Type *ty) {
   case TY_DOUBLE:
     ld_fp(8, 0, 0, 0);
     return;
+  case TY_VECTOR:
+    ld_fp(ty->size, 0, 0, 0);
+    return;
   case TY_LDOUBLE:
     ld_fp(16, 0, 0, 0);
     return;
@@ -1197,6 +1204,9 @@ static void store(Type *ty) {
     return;
   case TY_DOUBLE:
     st_fp(8, 0, 1, 0);
+    return;
+  case TY_VECTOR:
+    st_fp(ty->size, 0, 1, 0);
     return;
   case TY_LDOUBLE:
     st_fp(16, 0, 1, 0);
@@ -1230,8 +1240,8 @@ static void test_nonzero(Type *ty) {
 static void cast(Type *from, Type *to) {
   if (to->kind == TY_VOID || from->kind == TY_VOID)
     return;
-  if (is_agg(from) || is_agg(to))
-    return;
+  if (is_agg(from) || is_agg(to) || from->kind == TY_VECTOR || to->kind == TY_VECTOR)
+    return;     // vector.c leaves only casts that change nothing
   bool from_fp = is_fp_ty(from), to_fp = is_fp_ty(to);
 
   bool from128 = from->kind == TY_INT128, to128 = to->kind == TY_INT128;
@@ -1899,9 +1909,53 @@ static void gen_assign(Node *node) {
   store(lty);
 }
 
+// An instruction with its operands in the registers insn_direct_regs() names.
+static void gen_insn(Node *node) {
+  Insn *in = node->insn;
+  int reg[INSN_MAXOPS], slot[INSN_MAXOPS], base = PUSH_DEPTH, k = 0;
+  for (Node *a = node->args; a; a = a->next, k++) {
+    gen_expr(a);
+    if (is_fp_ty(a->ty))
+      push_q();
+    else
+      push_gp();           // aggregates: the address, of a value that stays
+    slot[k] = PUSH_SLOT[PUSH_DEPTH - 1];
+  }
+  insn_direct_regs(in, reg);
+  k = 0;
+  for (Node *a = node->args; a; a = a->next, k++) {
+    int i = in->arg[k];
+    AsmOperand *op = &in->s.ops[i];
+    if (op->kind != AO_REG || op->cls != AC_FP) {
+      ld_gp(8, false, reg[i], FP, slot[k]);
+    } else if (is_agg(a->ty)) {
+      ld_gp(8, false, 9, FP, slot[k]);
+      for (int j = 0; j < in->nregs[i]; j++)
+        ld_fp(op->size, reg[i] + j, 9, j * op->size);
+    } else {
+      ld_fp(is_fp_ty(a->ty) ? a->ty->size : 8, reg[i], FP, slot[k]);
+    }
+  }
+  PUSH_DEPTH = base;
+  insn_emit(OUT, TEXT, in, reg, node->tok);
+  if (is_agg(node->ty)) {
+    ensure_local(node->ret_buffer);
+    int align = MAX(16, node->ret_buffer->align);
+    frame_addr(9, node->ret_buffer->offset, align);
+    for (int j = 0; j < in->nregs[0]; j++)
+      st_fp(in->s.ops[0].size, j, 9, j * in->s.ops[0].size);
+    frame_addr(0, node->ret_buffer->offset, align);
+  } else if (!is_fp_ty(node->ty) && node->ty->kind != TY_VOID && node->ty->size < 8) {
+    normalize_int(node->ty->size, node->ty->is_unsigned);
+  }
+}
+
 // Value of an expression. Aggregates yield their address.
 static void gen_expr(Node *node) {
   switch (node->kind) {
+  case ND_INSN:
+    gen_insn(node);
+    return;
   case ND_NULL_EXPR:
     return;
   case ND_EH_SEL:
@@ -2057,7 +2111,7 @@ typedef struct {
 } Leaf;
 
 static void leaves_of(Type *ty, int64_t off, Leaf *out, int *n) {
-  if (ty->kind == TY_FLOAT || ty->kind == TY_DOUBLE || ty->kind == TY_LDOUBLE) {
+  if (is_fp_ty(ty)) {
     out[*n].off = off;
     out[*n].size = ty->size;
     (*n)++;
@@ -2535,7 +2589,7 @@ static void gen_funcall(Node *node) {
         frame_addr(0, tmp, talign);
       }
       push_gp();
-    } else if (t->kind == TY_LDOUBLE) {
+    } else if (t->kind == TY_LDOUBLE || t->kind == TY_VECTOR) {
       push_q();
     } else if (is_fp_ty(t)) {
       push_fp(t->kind == TY_DOUBLE);
@@ -3317,7 +3371,7 @@ static void gen_asm(Node *node) {
       continue;
     gen_expr(e);
     in[nin] = alloc_frame(16, 16);
-    if (is_flonum(e->ty)) {
+    if (is_fp_ty(e->ty)) {
       st_fp(e->ty->size, 0, FP, in[nin]);
     } else {
       st_gp(8, 0, FP, in[nin]);

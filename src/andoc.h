@@ -211,6 +211,11 @@ typedef struct {
   bool long_double_is_double; // long double has the format and size of double (Windows)
 } Target;
 
+// Instructions beyond the base architecture that code may use without asking
+// (-msse4.1, -march=...).
+enum { ISA_SSE3 = 1, ISA_SSSE3 = 2, ISA_SSE41 = 4, ISA_SSE42 = 8 };
+extern unsigned opt_isa;
+
 extern Target target;   // the single global target, set by the driver before anything else
 // Parse "aarch64-linux-android24", "x86_64-linux-android", "aarch64-linux-gnu",
 // "x86_64-pc-linux-gnu", "arm64", "x86_64"... Returns false if unknown.
@@ -493,6 +498,14 @@ typedef enum {
   ND_EH_SEL,    // int: the selector value of the type_info object var (NULL: catch (...))
   ND_EH_RESUME, // goes on with the exception outside the ND_TRY whose handler this is in
   ND_COMPLEX,   // the complex value with the parts lhs and rhs; complex.c replaces it
+  // Vectors. vector.c replaces them, and most operators on vectors, except ND_INSN.
+  ND_VSPLAT,    // the vector whose elements are all lhs
+  ND_VLANES,    // the vector of the elements args
+  ND_VELEM,     // element rhs of the vector lhs: an lvalue when lhs is one
+  ND_VSHUF,     // the elements `lanes` of lhs and rhs (one after the other); -1: any value
+  ND_VSHUFV,    // the same with the vector cond instead of constants; rhs may be NULL
+  ND_VCONV,     // each element of lhs converted
+  ND_INSN,      // an instruction with the operands args (insn.h)
   // C++ expressions that exist only inside the front end (cxx.h)
   ND_CXX_SET,   // names a set of overloaded functions, or a member function of lhs
   ND_CXX_PRV,   // class prvalue without an object yet
@@ -542,7 +555,10 @@ struct Node {
   Node *next;    // Next node (statement lists, argument lists)
   Type *ty;      // Type, e.g. int or pointer to int
   Token *tok;    // Representative token
-  Node *lowered; // bitint.c: this node's replacement, once made
+  union {
+    Node *lowered; // bitint.c: this node's replacement, once made
+    Node *vec;     // vector.c: likewise, later
+  };
   Node *cx;      // complex.c: likewise
   bool cx_limited; // * and / of complex numbers under CX_LIMITED_RANGE ON
   int8_t expect; // __builtin_expect(this, c): 1 expected zero, 2 nonzero
@@ -589,7 +605,11 @@ struct Node {
   // "asm" statement (asm_stmt.h). A register operand is a value in asm_inputs
   // and a local variable in asm_outputs; a memory operand is an address in
   // asm_inputs. asm_labels are the ND_GOTO of asm goto.
-  struct AsmStmt *asm_stmt;
+  union {
+    struct AsmStmt *asm_stmt;
+    struct Insn *insn;   // ND_INSN
+    int8_t *lanes;       // ND_VSHUF: ty->array_len of them
+  };
   Node *asm_outputs;   // ND_VAR nodes (via next)
   Node *asm_inputs;    // (via next)
   Node *asm_labels;    // (via next)
@@ -686,6 +706,17 @@ extern bool opt_eh_syntax;          // -fandoc-eh: syntax for exceptions in C, f
 extern bool opt_dump_ir;          // -fdump-ir: print the IR (or why a function fell back) to stderr
 
 //
+// vector.c
+//
+
+// The operands of the operator n, one of them a vector, made alike; sets n->ty.
+void vector_operator(Node *n);
+bool vector_convertible(Type *to, Type *from);   // without a cast
+void vector_constant(Node *n, char *out);        // the bytes of a constant
+void scalar_constant(Node *n, Type *ty, char *out);   // parse.c: the same for a number
+void lower_vectors(Obj *prog);
+
+//
 // type.c
 //
 
@@ -702,6 +733,7 @@ typedef enum {
   TY_FLOAT,
   TY_DOUBLE,
   TY_LDOUBLE,
+  TY_VECTOR,  // array_len elements of type base (see docs/SIMD.md)
   TY_COMPLEX, // `base` _Complex; parse() replaces the kind before code generation (see complex.c)
   TY_ENUM,
   TY_PTR,
@@ -737,7 +769,8 @@ struct Type {
 
   // Array
   int array_len;
-  Token *vector_tok;   // __attribute__((vector_size)): only its size and alignment count
+  char *vec_name;      // TY_VECTOR: its name in the ABI if that is not made from base and array_len
+  bool may_alias;      // TY_VECTOR: an access through a pointer to it may be to any object
 
   // Variable-length array
   Node *vla_len;   // # of elements
@@ -861,7 +894,11 @@ bool is_struct_or_union(Type *ty);
 Type *copy_type(Type *ty);
 Type *pointer_to(Type *base);
 Type *func_type(Type *return_ty);
-void check_not_vector(Type *ty);
+Type *vector_of(Type *base, int len, char *name);   // one object per type
+Type *int_promote(Type *ty);
+Type *arith_common(Type *a, Type *b);
+bool is_vector(Type *ty);
+extern bool have_vectors;      // vector_of() was called
 Type *array_of(Type *base, int size);
 Type *vla_of(Type *base, Node *expr);
 Type *enum_type(void);

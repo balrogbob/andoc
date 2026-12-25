@@ -64,6 +64,8 @@ the header has a macro.
 * If the text has no `%1`, operand 1 has the register of the result, whatever its class
   (two-address instructions of x86, `tbx` and `mla` on arm64). No other operand has
   that register then, unless it is the same value as operand 1.
+* arm64: an operand that the text names as `%2.h[...]` is in v0 to v15, the only registers
+  the instructions with one lane of 16 bits can name there.
 * Without that tie the result may share its register with an operand if the text is a
   single instruction, and never does if there are several.
 * x86: a text that begins with `{m}` lets the last vector operand be in memory. All 16

@@ -1,6 +1,6 @@
 // cg_stubs_x86_64.c - stand-ins for parser and aarch64 symbols referenced by
 // codegen_common.c when the x86_64 encoder test links it.
-#include "andoc.h"
+#include "insn.h"
 
 Obj *find_global(char *name) {
   (void)name;
@@ -41,4 +41,10 @@ bool ir_handled(Obj *fn) {
 bool ldouble_literal_bits(Node *node, uint64_t *lo, uint64_t *hi) {
   (void)node; (void)lo; (void)hi;
   return false;
+}
+
+// insn.c
+void insn_direct_regs(Insn *in, int *reg) { (void)in; (void)reg; }
+void insn_emit(ObjFile *o, ObjSection *sec, Insn *in, const int *reg, Token *tok) {
+  (void)o; (void)sec; (void)in; (void)reg; (void)tok;
 }

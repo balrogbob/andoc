@@ -1609,10 +1609,10 @@ static void check_block(Block *b) {
 }
 
 // The parts of a C constant that the interpreter does not know: complex
-// numbers and _BitInt.
+// numbers, vectors and _BitInt.
 static bool c_constant(Obj *var, Type *ty, Node *init) {
   if (!init || init->kind != ND_ASSIGN || init->lhs->kind != ND_VAR || init->lhs->var != var ||
-      (ty->kind != TY_COMPLEX && ty->kind != TY_BITINT) || !is_const_node(init->rhs))
+      (ty->kind != TY_COMPLEX && ty->kind != TY_BITINT && ty->kind != TY_VECTOR) || !is_const_node(init->rhs))
     return false;
   char *saved = gbuf;
   gbuf = xcalloc(1, ty->size);

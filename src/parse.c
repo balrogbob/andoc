@@ -558,32 +558,61 @@ static char *string_value(Token *tok) {
   return concat_strings(&tok, tok)->str;
 }
 
-// Vector types are not supported, but headers have typedefs of them for the
-// members of structures that nobody touches (glibc's <link.h>). Such a type is
-// an array with the size and alignment of the vector; using its value is an
-// error, as is the attribute anywhere else.
-bool in_typedef;
-static Token *vector_tok;
-static int64_t vector_bytes;
-
-void no_vector(void) {
-  if (vector_tok)
-    error_tok(vector_tok, "vector types are not supported");
+// The name of a NEON type in the ABI, __Int8x16_t: it is a type of its own.
+static char *neon_name(Type *base, int len, bool poly) {
+  char *kind = poly ? "Poly" : base->kind == TY_FLOAT || base->kind == TY_DOUBLE ? "Float" : base->is_unsigned ? "Uint" : "Int";
+  return format("__%s%dx%d_t", kind, base->size * 8, len);
 }
 
-// The type that a typedef gives ty; next is the token after the declarator.
-Type *vector_type(Type *ty, Token *next) {
-  in_typedef = false;
-  if (!vector_tok)
+Type *vector_attribute(Type *ty, Attr *a) {
+  if (!a->vec_tok)
     return ty;
-  if (!is_numeric(ty) || is_complex(ty) || vector_bytes < ty->size || vector_bytes % ty->size ||
-      (vector_bytes & (vector_bytes - 1)) || vector_bytes > 1 << 20 || !equal(next, ";"))
-    no_vector();
-  Type *v = array_of(unqualified(ty), (int)(vector_bytes / ty->size));
-  v->align = (int)vector_bytes;
-  v->vector_tok = vector_tok;
-  vector_tok = NULL;
-  return v;
+  if (ty->kind == TY_PTR || ty->kind == TY_ARRAY || ty->kind == TY_VLA) {
+    Type *base = vector_attribute(ty->base, a);
+    if (base == ty->base)
+      return ty;
+    Type *t = ty->kind == TY_ARRAY ? array_of(base, ty->array_len) : copy_type(ty);
+    t->base = base;
+    if (t->kind == TY_PTR)
+      t->origin = NULL;
+    return t;
+  }
+  if (ty->kind == TY_FUNC) {
+    Type *t = copy_type(ty);
+    t->origin = NULL;
+    t->return_ty = vector_attribute(ty->return_ty, a);
+    return t;
+  }
+  Token *at = a->vec_tok;
+  a->vec_tok = NULL;
+  if (ty->kind == TY_DEPENDENT)
+    error_tok(at, "a vector type with elements of a dependent type is not supported");
+  Type *base = unqualified(ty);
+  if (base->kind == TY_ENUM && base->enum_base)
+    base = base->enum_base;
+  if (!is_real(base) || is_bitint(base) || base->kind == TY_BOOL || base->kind == TY_ENUM)
+    error_tok(at, "invalid element type '%s' of a vector", type_str(ty));
+  int64_t bytes = a->vec_bytes ? a->vec_bytes : a->vec_len * base->size;
+  if (bytes < base->size || bytes % base->size)
+    error_tok(at, "the size of a vector is not a multiple of the size of its elements");
+  if ((bytes & (bytes - 1)) || bytes > 1 << 20)
+    error_tok(at, "the number of elements of a vector is not a power of two");
+  int len = (int)(bytes / base->size);
+  char *name = a->vec_name && a->vec_name[0] < '_' ? neon_name(base, len, a->vec_name[0]) : a->vec_name;
+  Type *v = vector_of(base, len, name);
+  if (a->may_alias) {
+    v = copy_type(v);
+    v->may_alias = true;
+  }
+  return with_quals(v, ty->is_const, ty->is_volatile, false);
+}
+
+Type *typedef_type(Type *ty, Attr *a) {
+  if (!is_vector(ty) || !a->align || a->align == ty->align)
+    return ty;
+  ty = copy_type(ty);
+  ty->align = a->align;
+  return ty;
 }
 
 // Apply one __attribute__ item. `open` is the '(' of its argument list, or
@@ -602,7 +631,7 @@ static void apply_attr(Attr *attr, Token *name, Token *open) {
       attr->align = 16;
     }
   } else if (attr_is(name, "may_alias")) {
-    opt_strict_aliasing = false;   // for the whole file: types do not record it
+    attr->may_alias = true;
   } else if (attr_is(name, "packed")) {
     attr->is_packed = true;
   } else if (attr_is(name, "weak")) {
@@ -688,12 +717,23 @@ static void apply_attr(Attr *attr, Token *name, Token *open) {
     attr->init_priority = (int)n;
   } else if (attr_is(name, "cleanup")) {
     error_tok(name, "attribute cleanup is not supported yet");
-  } else if (attr_is(name, "vector_size")) {
+  } else if (attr_is(name, "vector_size") || attr_is(name, "ext_vector_type") || attr_is(name, "neon_vector_type") ||
+             attr_is(name, "neon_polyvector_type")) {
+    if (!arg)
+      error_tok(name, "attribute '%.*s' needs a size", name->len, name->loc);
     Token *t = arg;
-    vector_tok = name;
-    if (!in_typedef || !arg)
-      no_vector();
-    vector_bytes = const_expr(&t, arg);
+    int64_t n = const_expr(&t, arg);
+    if (n < 1 || n > 1 << 20)
+      error_tok(arg, "invalid size of a vector");
+    attr->vec_tok = name;
+    attr->vec_bytes = attr_is(name, "vector_size") ? n : 0;
+    attr->vec_len = n;
+    if (attr_is(name, "neon_vector_type"))
+      attr->vec_name = "";
+    else if (attr_is(name, "neon_polyvector_type"))
+      attr->vec_name = "P";
+  } else if (attr_is(name, "andoc_vector_name") && arg) {
+    attr->vec_name = string_value(arg);
   }
   // Everything else (unused, format, nonnull, deprecated, ...) is ignored.
 }
@@ -813,6 +853,9 @@ void parse_attributes(Token **rest, Token *tok, Attr *attr) {
     tok = skip(tok, ")");
     tok = skip(tok, ")");
   }
+  // Only vector types record it, when both are in one list of attributes.
+  if (attr->may_alias && !attr->vec_tok)
+    opt_strict_aliasing = false;
   *rest = tok;
 }
 
@@ -1032,7 +1075,6 @@ static Type *declspec(Token **rest, Token *tok, Attr *attr) {
     }
     if (equal(tok, "typedef")) {
       once(&attr->is_typedef, tok);
-      in_typedef = true;
     } else if (equal(tok, "static")) {
       once(&attr->is_static, tok);
     } else if (equal(tok, "extern")) {
@@ -1306,7 +1348,7 @@ static Type *declspec(Token **rest, Token *tok, Attr *attr) {
     ty = copy_type(ty);
     ty->is_restrict = true;
   }
-  return with_quals(ty, is_const, is_volatile, is_atomic);
+  return vector_attribute(with_quals(ty, is_const, is_volatile, is_atomic), attr);
 }
 
 //
@@ -1604,6 +1646,7 @@ static Type *struct_decl(Token **rest, Token *tok, bool is_union) {
           error_tok(ma.alignas_tok, "alignas applied to a bit-field");
       }
       parse_attributes(&tok, tok, &ma);
+      mty = vector_attribute(mty, &ma);
 
       if (is_flex && !is_union)
         error_tok(decl_tok, "a flexible array member must be the last one");
@@ -1633,7 +1676,6 @@ static Type *struct_decl(Token **rest, Token *tok, bool is_union) {
       m->tok = name ? name : decl_tok;
       m->idx = idx++;
       m->deprecated = ma.deprecated;
-      no_vector();
 
       if (width >= 0) {
         int64_t unit = (int64_t)mty->size * 8;
@@ -2091,7 +2133,6 @@ static Type *func_params(Token **rest, Token *tok, Type *ret, Attr *attr) {
       if (pa.noreturn_tok || pa.nodiscard_tok || pa.fallthrough_tok)
         error_tok(start, "this specifier or attribute does not apply to a parameter");
       if (pty->kind == TY_ARRAY || pty->kind == TY_VLA) {
-        check_not_vector(pty);
         pty = pointer_to(pty->base);
         pty->is_restrict = array_quals.is_restrict;
         pty->is_const = array_quals.is_const;
@@ -2101,7 +2142,6 @@ static Type *func_params(Token **rest, Token *tok, Type *ret, Attr *attr) {
       else if (pty->kind == TY_VOID)
         error_tok(name ? name : tok, "parameter has void type");
 
-      no_vector();
       Type *p = copy_type(pty);
       p->name = name;
       p->next = NULL;
@@ -2185,7 +2225,7 @@ static Type *declarator(Token **rest, Token *tok, Type *ty, Token **name, Attr *
     Token *dummy;
     ty = declarator(&dummy, inner, ty, name, attr);
     *rest = end;
-    return ty;
+    return vector_attribute(ty, attr);
   }
 
   if (tok->kind == TK_IDENT && name) {
@@ -2204,7 +2244,7 @@ static Type *declarator(Token **rest, Token *tok, Type *ty, Token **name, Attr *
     parse_attributes(&tok, tok, attr);   // attributes may follow the asm label
   }
   *rest = tok;
-  return ty;
+  return vector_attribute(ty, attr);
 }
 
 // type-name: specifiers followed by an abstract declarator.
@@ -2320,15 +2360,25 @@ bool is_const_node(Node *n) {
     return is_const_subobject(n);
   case ND_DEREF:
     return is_const_subobject(n);
+  case ND_VLANES:
+    for (Node *a = n->args; a; a = a->next)
+      if (!is_const_node(a))
+        return false;
+    return true;
   case ND_CAST:
+    if (is_vector(n->lhs->ty) && n->ty->kind == TY_INT128)
+      return false;
+    return is_const_node(n->lhs);
   case ND_NEG:
   case ND_BITNOT:
   case ND_NOT:
+  case ND_VSPLAT:
+  case ND_VCONV:
     return is_const_node(n->lhs);
   case ND_ADD: case ND_SUB: case ND_MUL: case ND_DIV: case ND_MOD:
   case ND_BITAND: case ND_BITOR: case ND_BITXOR: case ND_SHL: case ND_SHR:
   case ND_EQ: case ND_NE: case ND_LT: case ND_LE: case ND_LOGAND: case ND_LOGOR:
-  case ND_COMPLEX:
+  case ND_COMPLEX: case ND_VELEM: case ND_VSHUF:
     return is_const_node(n->lhs) && is_const_node(n->rhs);
   case ND_COND:
     return is_const_node(n->cond) && is_const_node(n->then) && is_const_node(n->els);
@@ -2423,6 +2473,32 @@ long double fp_at(Type *ty, char *p) {
   return se >> 15 ? -m : m;
 }
 
+// A constant that is computed from vectors, as a number of its type. The
+// bytes of a wider one than 64 bits are in *wide too.
+static Node *from_vector(Node *node) {
+  Type *ty = unqualified(node->ty);
+  char *bytes = xcalloc(MAX(node->lhs->ty->size, 16), 1), *p = bytes;
+  vector_constant(node->lhs, bytes);
+  if (node->kind == ND_VELEM) {
+    int64_t i = eval(node->rhs);
+    if (i < 0 || i >= node->lhs->ty->array_len)
+      error_tok(node->tok, "the index of a vector element is out of range");
+    p += i * ty->size;
+  }
+  if (is_flonum(ty))
+    return new_float_node(fp_at(ty, p), ty, node->tok);
+  int64_t v = 0;
+  memcpy(&v, p, MIN(ty->size, 8));
+  Node *n = new_int_node(truncate_int(v, ty), ty, node->tok);
+  if (ty->size > 8)
+    n->wide = (uint64_t *)p;
+  return n;
+}
+
+static bool is_from_vector(Node *n) {
+  return n->kind == ND_VELEM || (n->kind == ND_CAST && is_vector(n->lhs->ty));
+}
+
 static void eval_complex(Node *node, u128 out[2]);
 static void eval_complex_int(Node *node, int64_t out[2]);
 static bool complex_equal(Node *a, Node *b);
@@ -2434,6 +2510,8 @@ static int part_index(Node *n) {
 }
 
 long double eval_fp(Node *node) {
+  if (is_from_vector(node))
+    return eval_fp(from_vector(node));
   switch (node->kind) {
   case ND_MEMBER:
   case ND_DEREF:
@@ -2529,6 +2607,8 @@ static int64_t eval_addr(Node *node, char ***label) {
 // is the addend.
 int64_t eval_rel(Node *node, char ***label) {
   Type *ty = node->ty;
+  if (is_from_vector(node))
+    return eval_rel(from_vector(node), label);
   // A value of more than 64 bits is computed by wide_eval; this gives its low
   // 64 bits.
   if (is_wide_int(ty)) {
@@ -2803,7 +2883,7 @@ static bool not_constexpr_type(Type *ty) {
     for (Member *m = ty->members; m; m = m->next)
       if (not_constexpr_type(m->ty))
         return true;
-  return ty->is_volatile || ty->is_atomic || ty->is_restrict || is_vm_type(ty);
+  return ty->is_volatile || ty->is_atomic || ty->is_restrict || is_vm_type(ty) || is_vector(ty);
 }
 
 // Validates a declarator with constexpr and returns the object's type
@@ -2989,7 +3069,7 @@ Token *concat_strings(Token **rest, Token *tok) {
 //
 
 static bool is_aggregate(Type *ty) {
-  return ty->kind == TY_ARRAY || ty->kind == TY_VLA || is_struct_or_union(ty);
+  return ty->kind == TY_ARRAY || ty->kind == TY_VLA || is_struct_or_union(ty) || is_vector(ty);
 }
 
 // A constexpr object of this type has its value in ConstexprVal.data.
@@ -3041,7 +3121,7 @@ static Initializer *new_initializer(Type *ty, Token *tok) {
   init->tok = tok;
   if (ty->kind == TY_VLA)
     error_tok(tok, "variable-sized object may not be initialized");
-  if (ty->kind == TY_ARRAY) {
+  if (ty->kind == TY_ARRAY || is_vector(ty)) {
     init->nchildren = ty->array_len < 0 ? 0 : ty->array_len;
     // Long arrays get their entries when they are needed (init_child_slot).
     init->cap = init->nchildren <= 4096 ? init->nchildren : 0;
@@ -3065,7 +3145,7 @@ static Initializer *new_initializer(Type *ty, Token *tok) {
 }
 
 static Initializer *child_init(Initializer *init, int idx) {
-  if (init->ty->kind == TY_ARRAY) {
+  if (init->ty->kind == TY_ARRAY || is_vector(init->ty)) {
     if (idx >= init->nchildren) {
       if (init->ty->array_len >= 0)
         error_tok(init->tok, "array index %d out of bounds", idx);
@@ -3130,7 +3210,7 @@ static Initializer *designation(Token **rest, Token *tok, Initializer *init, Des
   *hi_out = -1;
   while (is_designator_start(tok)) {
     if (equal(tok, "[")) {
-      if (cur->ty->kind != TY_ARRAY)
+      if (cur->ty->kind != TY_ARRAY && !is_vector(cur->ty))
         error_tok(tok, "array index in non-array initializer");
       Token *t = tok->next;
       int64_t lo = const_expr(&t, t);
@@ -3230,6 +3310,19 @@ static int init_limit(Initializer *init) {
   if (init->ty->kind == TY_ARRAY)
     return init->ty->array_len < 0 ? INT32_MAX : init->ty->array_len;
   return init->ty->kind == TY_UNION ? 1 : init->nchildren;
+}
+
+// The value of a vector whose elements have initializers of their own.
+static void vector_init(Initializer *init) {
+  Type *ty = init->ty, *base = ty->base;
+  Node *n = new_node(ND_VLANES, init->tok), **end = &n->args;
+  n->ty = unqualified(ty);
+  for (int i = 0; i < ty->array_len; i++, end = &(*end)->next) {
+    Initializer *c = i < init->cap ? init->children[i] : NULL;
+    *end = c && c->expr ? dup_node(c->expr)
+           : is_flonum(base) ? new_float_node(0, base, init->tok) : new_int_node(0, base, init->tok);
+  }
+  init->expr = n;
 }
 
 // Items of a braced list (braced) or of an elided sub-aggregate, from child
@@ -3392,11 +3485,19 @@ static void initializer(Token **rest, Token *tok, Initializer *init, bool elided
       Token *t = tok->next;
       init_items(&t, t, init, true, 0);
       *rest = skip(t, "}");
+      if (is_vector(ty))
+        vector_init(init);
       return;
     }
-    if (is_struct_or_union(ty)) {
+    if (is_struct_or_union(ty) || is_vector(ty)) {
       Token *t = tok;
       Node *e = init_expr(&t, tok);
+      if (is_vector(ty) && (is_vector(e->ty) || !elided)) {
+        check_conversion(e, ty, tok, "initialization");
+        init->expr = new_cast(e, ty);
+        *rest = t;
+        return;
+      }
       if (is_struct_or_union(e->ty) && is_compatible(e->ty, ty)) {
         if (constexpr_init_var && !const_subobject(e))
           error_tok(tok, "initializer of a constexpr object is not a constant expression");
@@ -3408,6 +3509,8 @@ static void initializer(Token **rest, Token *tok, Initializer *init, bool elided
     if (!elided)
       error_tok(tok, "invalid initializer for aggregate type");
     init_items(rest, tok, init, false, 0);
+    if (is_vector(ty))
+      vector_init(init);
     return;
   }
 
@@ -4244,6 +4347,13 @@ static bool complex_equal(Node *a, Node *b) {
   return true;
 }
 
+void scalar_constant(Node *n, Type *ty, char *out) {
+  char *saved = gbuf;
+  gbuf = out;
+  write_scalar(n, ty, 0);
+  gbuf = saved;
+}
+
 // The bytes of a complex constant; false if n is not one.
 bool complex_constant(Node *n, char *out) {
   if (!is_const_node(n))
@@ -4268,6 +4378,10 @@ long double constant_part(char *bytes, Type *base) {
 }
 
 void write_scalar(Node *expr, Type *ty, int64_t off) {
+  if (is_vector(ty)) {
+    vector_constant(expr, gbuf + off);
+    return;
+  }
   if (is_complex(ty)) {
     if (!complex_constant(new_cast(expr, ty), gbuf + off))
       error_tok(expr->tok, "initializer element is not a compile-time constant");
@@ -4519,7 +4633,7 @@ static Node *init_assignments(Node *lhs, Initializer *init, Token *tok) {
 // Node that zeroes var and then assigns its initialized parts.
 static Node *lvar_init_node(Obj *var, Initializer *init) {
   Token *tok = var->tok;
-  if ((is_wide_bitint(var->ty) || is_complex(var->ty)) && init->expr)
+  if ((is_wide_bitint(var->ty) || is_complex(var->ty) || is_vector(var->ty)) && init->expr)
     return init_assignments(var_ref(var, tok), init, tok);
   Node *zero = new_node(ND_MEMZERO, tok);
   zero->var = var;
@@ -4700,6 +4814,7 @@ static bool is_lvalue(Node *n) {
   case ND_VLA_PTR:       // the pointer slot of a VLA (see var_ref)
     return true;
   case ND_MEMBER:
+  case ND_VELEM:
     return is_lvalue(n->lhs);
   case ND_COMMA:
     return n->is_literal;
@@ -4732,7 +4847,7 @@ static void check_assignable(Node *lhs, Token *tok) {
     error_tok(tok, "not an lvalue");
   if (is_incomplete(lhs->ty))
     error_tok(tok, "assignment to an object of the incomplete type '%s'", type_str(lhs->ty));
-  if (lhs->ty->is_const)
+  if (lhs->ty->is_const || (lhs->kind == ND_VELEM && lhs->lhs->ty->is_const))
     error_tok(tok, "cannot assign to a const-qualified object");
   if (has_const_member(lhs->ty))
     error_tok(tok, "cannot assign to a '%s', which has a const-qualified member", type_str(lhs->ty));
@@ -4802,6 +4917,19 @@ static Node *lvalue_once(Node *lhs, Node **pre, Token *tok) {
     m->member = lhs->member;
     m->ty = lhs->ty;
     return m;
+  }
+  case ND_VELEM: {
+    Node *base = lvalue_once(lhs->lhs, pre, tok), *idx = lhs->rhs;
+    if (idx->kind != ND_NUM) {
+      Obj *tmp = new_lvar("", idx->ty, tok);
+      *pre = new_comma(*pre, assign_to(var_ref(tmp, tok), idx, tok), tok);
+      idx = var_ref(tmp, tok);
+    }
+    Node *e = new_node(ND_VELEM, lhs->tok);
+    e->lhs = base;
+    e->rhs = idx;
+    e->ty = lhs->ty;
+    return e;
   }
   default:
     error_tok(tok, "not an lvalue");
@@ -4886,7 +5014,9 @@ static Node *compound_assign(NodeKind op, Node *lhs, Node *rhs, Token *tok) {
   add_type(lhs);
   add_type(rhs);
   check_assignable(lhs, tok);
-  if (lhs->ty->kind == TY_PTR ? !(op == ND_ADD || op == ND_SUB) || !is_integer(rhs->ty)
+  if (is_vector(lhs->ty) || is_vector(rhs->ty)) {
+    // vector_operator() checks the operands
+  } else if (lhs->ty->kind == TY_PTR ? !(op == ND_ADD || op == ND_SUB) || !is_integer(rhs->ty)
                               : !is_numeric(lhs->ty) || !is_numeric(rhs->ty))
     error_tok(tok, "invalid operands to a compound assignment ('%s' and '%s')", type_str(lhs->ty),
               type_str(rhs->ty));
@@ -4907,6 +5037,8 @@ static Node *compound_assign(NodeKind op, Node *lhs, Node *rhs, Token *tok) {
   Node *pre = NULL;
   Node *lv = lvalue_once(lhs, &pre, tok);
   Node *val = new_binary(op, dup_node(lv), rhs, tok);
+  if (is_vector(val->ty))
+    check_conversion(val, lhs->ty, tok, "assignment");
   Node *asg = assign_to(lv, val, tok);
   return new_comma(pre, asg, tok);
 }
@@ -4914,7 +5046,7 @@ static Node *compound_assign(NodeKind op, Node *lhs, Node *rhs, Token *tok) {
 static Node *incdec(Node *lhs, bool inc, bool is_post, Token *tok) {
   add_type(lhs);
   check_assignable(lhs, tok);
-  if (!is_numeric(lhs->ty) && (lhs->ty->kind != TY_PTR || lhs->ty->is_nullptr))
+  if (!is_numeric(lhs->ty) && !is_vector(lhs->ty) && (lhs->ty->kind != TY_PTR || lhs->ty->is_nullptr))
     error_tok(tok, "'%s' operand of ++ or --", type_str(lhs->ty));
   if (needs_atomic_update(ND_ADD, lhs, ty_int))
     return atomic_update(inc ? ND_ADD : ND_SUB, lhs, new_int_node(1, ty_int, tok), is_post, tok);
@@ -5076,7 +5208,7 @@ static Node *operand_order(Node **lhs, Node **rhs, Effects start, Effects mid, T
   if (!first || !cur_fn || (first == lhs ? *rhs : *lhs)->kind == ND_NUM)
     return NULL;
   add_type(*first);
-  if (!is_numeric((*first)->ty) && decay_type((*first)->ty)->kind != TY_PTR)
+  if (!is_numeric((*first)->ty) && !is_vector((*first)->ty) && decay_type((*first)->ty)->kind != TY_PTR)
     return NULL;
   return into_temp(first, tok);
 }
@@ -5293,6 +5425,11 @@ static Node *cast_to_type(Token **rest, Token *tok, Type *ty, Token *start) {
   }
   Type *from = decay_type(e->ty);
   bool to_ptr = ty->kind == TY_PTR, from_ptr = from->kind == TY_PTR;
+  if (is_vector(ty) || is_vector(from)) {   // the bits stay
+    if (ty->size != from->size || !(is_vector(ty) || is_integer(ty)) || !(is_vector(from) || is_integer(from)))
+      error_tok(start, "invalid cast from '%s' to '%s'", type_str(e->ty), type_str(ty));
+    return new_cast(e, ty);
+  }
   if (ty->kind == TY_ARRAY || ty->kind == TY_VLA || ty->kind == TY_FUNC)
     error_tok(start, "invalid cast to an array or function type");
   if (!(is_numeric(from) || from_ptr) || (to_ptr && !is_integer(from) && !from_ptr) ||
@@ -5328,6 +5465,8 @@ static Node *unary(Token **rest, Token *tok) {
   if (equal(tok, "+")) {
     Node *e = cast_expr(rest, tok->next);
     add_type(e);
+    if (is_vector(e->ty))
+      return new_cast(e, unqualified(e->ty));
     if (!is_numeric(e->ty))
       error_tok(tok, "'%s' operand of unary +", type_str(e->ty));
     return new_cast(e, promoted_type(value_type(e)));
@@ -5560,6 +5699,35 @@ static Node *funcall(Token **rest, Token *tok, Node *fn) {
   return n;
 }
 
+// a[i], where either may be the array; an element of a vector.
+static Node *subscript(Node *a, Node *i, Token *tok) {
+  add_type(a);
+  add_type(i);
+  if (!is_vector(a->ty) && !is_vector(i->ty))
+    return new_unary_node(ND_DEREF, new_binary(ND_ADD, a, i, tok), tok);
+  return vector_element(a, i, tok);
+}
+
+Node *vector_element(Node *a, Node *i, Token *tok) {
+  if (!is_vector(a->ty)) {
+    Node *t = a;
+    a = i;
+    i = t;
+  }
+  if (!is_vector(a->ty) || !is_integer(i->ty))
+    error_tok(tok, "the index of a vector element is not an integer");
+  Node *n = new_node(ND_VELEM, tok);
+  n->lhs = a;
+  n->rhs = new_cast(i, ty_intptr);
+  if (is_const_node(i)) {
+    n->rhs = new_int_node(eval(i), ty_intptr, tok);
+    if (n->rhs->val < 0 || n->rhs->val >= a->ty->array_len)
+      diag_tok(tok, DG_WARN, "array-bounds", "the index of a vector element is out of range");
+  }
+  n->ty = with_quals(a->ty->base, a->ty->is_const, a->ty->is_volatile, false);
+  return n;
+}
+
 static Node *postfix_rest(Token **rest, Token *tok, Node *node) {
   for (;;) {
     if (equal(tok, "(")) {
@@ -5568,7 +5736,7 @@ static Node *postfix_rest(Token **rest, Token *tok, Node *node) {
       Token *t = tok;
       Node *idx = expr(&tok, tok->next);
       tok = skip(tok, "]");
-      node = new_unary_node(ND_DEREF, new_binary(ND_ADD, node, idx, t), t);
+      node = subscript(node, idx, t);
     } else if (equal(tok, ".")) {
       node = struct_ref(node, tok->next);
       tok = tok->next->next;
@@ -5798,6 +5966,14 @@ static Node *primary(Token **rest, Token *tok) {
 //
 
 // Parse "( arg, ... )" at open into argv (at most max kept); returns the count.
+Node *builtin_arg(Token **rest, Token *tok) {
+  Node *e = assign(rest, tok);
+  add_type(e);
+  return e;
+}
+
+Type *builtin_type_arg(Token **rest, Token *tok) { return type_name(rest, tok); }
+
 static int parse_args(Token **rest, Token *open, Node **argv, int max) {
   Token *tok = skip(open, "(");
   int n = 0;
@@ -6352,6 +6528,9 @@ Node *builtin_expr(Token **rest, Token *tok) {
   if (!equal(open, "("))
     return NULL;
 
+  Node *vec = vector_builtin(rest, tok, nm);
+  if (vec)
+    return vec;
   char *ln = lib_builtin_name(nm);
   if (ln && opt_cxx_version)
     return cxx_library_call(rest, open, library_function(ln, tok));
@@ -6949,7 +7128,7 @@ static Node *declaration(Token **rest, Token *tok) {
     }
 
     if (va.is_typedef) {
-      push_typedef(name, vector_type(ty, tok), va.deprecated);
+      push_typedef(name, typedef_type(ty, &va), va.deprecated);
       // A typedef of a VLA computes its size where the typedef is declared.
       Node *pre = flush_vla_pending(name);
       if (pre)
@@ -8176,7 +8355,7 @@ static void global_declaration(Token **rest, Token *tok) {
     if (va.is_typedef) {
       if (equal(tok, "="))
         error_tok(tok, "a typedef cannot be initialized");
-      push_typedef(name, vector_type(ty, tok), va.deprecated);
+      push_typedef(name, typedef_type(ty, &va), va.deprecated);
     } else if (ty->kind == TY_FUNC &&
                (equal(tok, "{") || (ty->is_oldstyle && !equal(tok, ";") && !equal(tok, ",")))) {
       if (!first)
@@ -8450,6 +8629,8 @@ Obj *parse_end(void) {
     lower_bitints(globals_head);
   if (complex_types)
     lower_complex(globals_head);
+  if (have_vectors)
+    lower_vectors(globals_head);
   compute_liveness();
   if (use_emutls())
     lower_emutls();
