@@ -1311,7 +1311,7 @@ void begin_function(CxxFunc *fn, Obj *obj) {
     cx.this_obj = new_param("this", pointer_to(c->ty), fn->tok);
     cx.this_cls = c;
     cx.this_cv = fn->ty->is_const | fn->ty->is_volatile << 1;
-    if (c->lambda && c->lambda->op == fn) {
+    if (lambda_of(fn)) {
       cx.closure = cx.this_obj;
       cx.this_obj = NULL;
       cx.this_cls = c->lambda->this_cls;
@@ -1400,6 +1400,8 @@ static void function_code(CxxFunc *fn, Obj *obj, bool complete) {
     handlers(&tok, tok, try, cx.rethrows);
     push(try);
   }
+  if (cx.closure)
+    check_captures(fn);
   if (uses_auto(fn->ty->return_ty))
     set_return_type(ty_void);
   if (fn->is_extern_c && !strcmp(fn->name->s, "main")) {

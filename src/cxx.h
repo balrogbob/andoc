@@ -984,6 +984,9 @@ struct Lambda {
   int this_cv;
   struct LambdaContext *context;
   int number;              // among the closures of its context with the same parameters
+  Template *tmpl;          // generic: operator()
+  Scope *names;            // generic: of the init-captures
+  Capture *loose;          // generic: constants used in a body although they are not captured
 };
 
 // Where closures outside of function bodies are: they are numbered and named
@@ -1004,6 +1007,8 @@ LambdaContext *lambda_context(Decl *var, CxxFunc *fn, int arg);
 Node *captured(Decl *d, Token *tok);             // NULL if d is no variable of an enclosing function
 Node *captured_this(Token *tok);
 Node *captured_constant(Node *n);                // n, or the value of the constant that it is
+Lambda *lambda_of(CxxFunc *fn);                  // whose operator() fn is, or a specialization of it; or NULL
+void check_captures(CxxFunc *fn);                // after the body of an operator()
 void lambda_body(CxxFunc *fn);                   // of the functions besides operator()
 
 //
