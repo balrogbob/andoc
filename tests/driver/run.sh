@@ -471,6 +471,12 @@ if command -v readelf >/dev/null; then
   echo 'int a(void) { return 1; } __attribute__((visibility("default"))) int b(void) { return a(); }' > vis.c
   "$ANDOC" -fPIC -fvisibility=hidden -shared vis.c -o libvis.so
   expect "-fvisibility=hidden in C" [ "$(defined libvis.so)" = "b " ]
+  echo '__attribute__((weak)) int a(void) { return 1; } int c(void) { return a(); }' > vis1.c
+  echo '__attribute__((weak, visibility("hidden"))) int a(void) { return 1; } int d(void) { return a(); }' > vis2.c
+  for order in "vis1.c vis2.c" "vis2.c vis1.c"; do
+    "$ANDOC" -fPIC -shared $order -o libvis.so
+    expect "the strictest visibility of $order" [ "$(defined libvis.so)" = "c d " ]
+  done
   echo 'int c(void) { return 1; }' > excl.c
   echo 'int c(void); int b(void) { return c(); }' > vis.c
   "$ANDOC" -fPIC -c excl.c && bin/ar rcs libexcl.a excl.o
