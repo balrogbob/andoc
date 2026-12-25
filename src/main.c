@@ -1014,7 +1014,17 @@ static void cxx_macros(void) {
     {"__cpp_fold_expressions", "201603L", 201703}, {"__cpp_structured_bindings", "201606L", 201703},
     {"__cpp_guaranteed_copy_elision", "201606L", 201703}, {"__cpp_noexcept_function_type", "201510L", 201703},
     {"__cpp_aggregate_bases", "201603L", 201703}, {"__cpp_deduction_guides", "201703L", 201703},
+    {"__cpp_constexpr", "201304L", 201402}, {"__cpp_constexpr", "201603L", 201703},
+    {"__cpp_hex_float", "201603L", 201402}, {"__cpp_inheriting_constructors", "201511L", 201402},
+    {"__cpp_aligned_new", "201606L", 201703}, {"__cpp_capture_star_this", "201603L", 201703},
+    {"__cpp_enumerator_attributes", "201411L", 201703}, {"__cpp_namespace_attributes", "201411L", 201703},
+    {"__cpp_nontype_template_args", "201411L", 201703}, {"__cpp_nontype_template_parameter_auto", "201606L", 201703},
+    {"__cpp_template_auto", "201606L", 201703}, {"__cpp_template_template_args", "201611L", 201703},
+    {"__cpp_range_based_for", "201603L", 201703}, {"__cpp_static_assert", "201411L", 201703},
+    {"__cpp_unicode_characters", "201411L", 201703}, {"__cpp_variadic_using", "201611L", 201703},
     {"__cpp_char8_t", "201811L", 202002},
+    // pybind11 asks which standard library an extension is built with.
+    {"PYBIND11_BUILD_ABI", "\"_andocxx\"", 0},
   };
   undef_macro("__STDC_VERSION__");
   undef_macro("__GNUC_STDC_INLINE__");

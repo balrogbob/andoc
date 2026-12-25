@@ -103,31 +103,6 @@ struct Name {
   int trait;        // TraitId of a builtin type trait, else 0
 };
 
-// The builtin type traits: those from SAME to NOTHROW_ASSIGNABLE take two
-// types, the CONSTRUCTIBLE ones any number and the others one.
-#define CXX_TRAITS(X) \
-  X(SAME, "is_same") X(BASE_OF, "is_base_of") X(CONVERTIBLE, "is_convertible") X(CONVERTIBLE_TO, "is_convertible_to") \
-  X(ASSIGNABLE, "is_assignable") X(TRIVIALLY_ASSIGNABLE, "is_trivially_assignable") \
-  X(NOTHROW_ASSIGNABLE, "is_nothrow_assignable") \
-  X(CONSTRUCTIBLE, "is_constructible") X(TRIVIALLY_CONSTRUCTIBLE, "is_trivially_constructible") \
-  X(NOTHROW_CONSTRUCTIBLE, "is_nothrow_constructible") \
-  X(CLASS, "is_class") X(UNION, "is_union") X(ENUM, "is_enum") X(EMPTY, "is_empty") X(POLYMORPHIC, "is_polymorphic") \
-  X(ABSTRACT, "is_abstract") X(FINAL, "is_final") X(AGGREGATE, "is_aggregate") X(POD, "is_pod") X(TRIVIAL, "is_trivial") \
-  X(TRIVIALLY_COPYABLE, "is_trivially_copyable") X(STANDARD_LAYOUT, "is_standard_layout") \
-  X(LITERAL_TYPE, "is_literal_type") X(DESTRUCTIBLE, "is_destructible") \
-  X(NOTHROW_DESTRUCTIBLE, "is_nothrow_destructible") X(TRIVIALLY_DESTRUCTIBLE, "is_trivially_destructible") \
-  X(TRIVIAL_DTOR, "has_trivial_destructor") X(VIRTUAL_DTOR, "has_virtual_destructor") \
-  X(TRIVIAL_COPY, "has_trivial_copy") X(TRIVIAL_CTOR, "has_trivial_constructor") \
-  X(TRIVIAL_ASSIGN, "has_trivial_assign") X(UNIQUE, "has_unique_object_representations")
-
-typedef enum {
-  TR_NONE,
-#define X(id, s) TR_##id,
-  CXX_TRAITS(X)
-#undef X
-  TR_COUNT,
-} TraitId;
-
 Name *intern_name(char *s, int len);
 Name *operator_name(int op);
 static inline Name *name_of(Token *tok) { return (Name *)tok->str; }

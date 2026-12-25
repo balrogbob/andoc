@@ -1521,29 +1521,16 @@ static int64_t value_bytes(Type *ty) {
   return bits % 8 ? -1 : sum + bits / 8;
 }
 
-static char *trait_names[] = {
-#define X(id, s) [TR_##id] = "__" s,
-  CXX_TRAITS(X)
-#undef X
-};
-
 void init_traits(void) {
   for (int i = 1; i < TR_COUNT; i++)
-    intern_name(trait_names[i], strlen(trait_names[i]))->trait = i;
-}
-
-bool is_trait_name(char *s) {
-  for (int i = 1; i < TR_COUNT; i++)
-    if (!strcmp(trait_names[i], s))
-      return true;
-  return false;
+    intern_name(cxx_trait_names[i], strlen(cxx_trait_names[i]))->trait = i;
 }
 
 int64_t type_trait(TraitId id, Type **ty, int n, Token *tok) {
   bool constructs = id >= TR_CONSTRUCTIBLE && id <= TR_NOTHROW_CONSTRUCTIBLE;
   bool two = id >= TR_SAME && id <= TR_NOTHROW_ASSIGNABLE;
   if (constructs ? n < 1 : n != 1 + two)
-    error_tok(tok, "'%s' needs %s", trait_names[id], constructs ? "at least one type" : two ? "two types" : "one type");
+    error_tok(tok, "'%s' needs %s", cxx_trait_names[id], constructs ? "at least one type" : two ? "two types" : "one type");
   Type *t = ty[0], *u = n > 1 ? ty[1] : NULL;
   CxxClass *c = is_class(t) ? t->cls : NULL;
   switch (id) {

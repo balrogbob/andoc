@@ -526,15 +526,28 @@ public:
   }
 };
 
+namespace __detail {
+// How many numbers with `range` values each cover that many bits.
+constexpr int __draws(long double range, size_t bits) noexcept {
+  long double want = 1, have = 1;
+  for (; bits; bits--)
+    want *= 2;
+  int n = 0;
+  for (; have < want; have *= range)
+    n++;
+  return n;
+}
+}
+
 template<class Real, size_t Bits, class G>
 Real generate_canonical(G& g) {
   constexpr size_t digits = numeric_limits<Real>::digits;
   constexpr size_t b = Bits < digits ? Bits : digits;
-  const long double range =
+  constexpr long double range =
       static_cast<long double>(G::max()) - static_cast<long double>(G::min()) + 1;
+  constexpr int draws = __detail::__draws(range, b);
   Real sum = 0, scale = 1;
-  // Draws until they cover b bits.
-  for (long double have = 1, want = __ac::ldexp(1.0L, int(b)); have < want; have *= range) {
+  for (int i = 0; i < draws; i++) {
     sum += static_cast<Real>(g() - G::min()) * scale;
     scale *= static_cast<Real>(range);
   }

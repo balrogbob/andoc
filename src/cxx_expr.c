@@ -922,6 +922,8 @@ static Node *name_expr(Token **rest, Token *tok) {
     n->cxx->adl = true;
     return n;
   }
+  if (opt_cxx_version >= 202002 && !strcmp(name->s, "requires"))
+    error_tok(at, "concepts are not supported yet");
   error_tok(at, "'%s' was not declared in this scope", name->s);
 }
 

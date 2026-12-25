@@ -1443,6 +1443,19 @@ static bool name_in(char **list, char *name) {
   return false;
 }
 
+char *cxx_trait_names[] = {
+#define X(id, s) [TR_##id] = "__" s,
+  CXX_TRAITS(X)
+#undef X
+};
+
+static bool is_trait_name(char *s) {
+  for (int i = 1; i < TR_COUNT; i++)
+    if (!strcmp(cxx_trait_names[i], s))
+      return true;
+  return false;
+}
+
 static bool name_is_builtin(char *name) {
   static char *cxx_names[] = {
     "__builtin_addressof", "__builtin_launder", "__builtin_bit_cast", "__builtin_is_constant_evaluated",

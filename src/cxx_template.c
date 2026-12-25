@@ -1746,6 +1746,8 @@ static Decl *variable_of(Template *t, TArgs *args, Token *tok) {
   Spec sp;
   Declarator d;
   Token *rest;
+  if (decl->tok->kind == TK_IDENT && equal(decl->tok, "concept"))
+    error_tok(decl->tok, "concepts are not supported yet");
   parse_specifiers(&rest, decl->tok, &sp, IN_NAMESPACE);
   parse_declarator(&rest, rest, &d, sp.ty, NAMED | MAY_INIT);
   rest = declarator_end(rest, &d);
