@@ -2160,6 +2160,8 @@ static Node *operate(int op, Node *a, Node *b, Token *tok) {
     if (is_object_ptr(x) && is_object_ptr(y)) {
       if (!same_type_nocv(x->base, y->base) || x->base->kind == TY_FUNC)
         bad_operands(op, oa, ob, tok);
+      if (x->base->kind != TY_VOID)
+        require_complete(x->base, tok);
       Node *d = typed(ND_SUB, cast(a, ty_intptr), cast(b, ty_intptr), ty_intptr, tok);
       int64_t size = MAX(x->base->size, 1);
       return size == 1 ? d : typed(ND_DIV, d, num(size, ty_intptr, tok), ty_intptr, tok);

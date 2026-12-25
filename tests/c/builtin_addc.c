@@ -26,6 +26,8 @@ int main(void) {
   ASSERT(6, (int)__builtin_addcl(n += 3, 2, 1, &k));
   ASSERT(3, n);
   ASSERT(0, (int)k);
-  ASSERT(1, __has_builtin(__builtin_addcll) && __has_builtin(__builtin_subc));
+#if !__has_builtin(__builtin_addcll) || !__has_builtin(__builtin_subc)
+  ASSERT(1, 0);
+#endif
   return 0;
 }

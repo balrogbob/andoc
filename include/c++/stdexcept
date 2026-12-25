@@ -4,6 +4,7 @@
 
 #include <__ac/exception_base.h>
 #include <__ac/string_fwd.h>
+#include <cstdio>                      // not needed, but programs count on it
 
 __AC_BEGIN
 
