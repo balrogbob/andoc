@@ -1,0 +1,22 @@
+// <utility>
+#ifndef _AC_UTILITY
+#define _AC_UTILITY
+
+#include <__ac/pair.h>
+#include <initializer_list>
+
+__AC_BEGIN
+
+template<class T> constexpr add_const_t<T>& as_const(T& t) noexcept { return t; }
+template<class T> void as_const(const T&&) = delete;
+
+namespace rel_ops {
+template<class T> bool operator!=(const T& a, const T& b) { return !(a == b); }
+template<class T> bool operator>(const T& a, const T& b) { return b < a; }
+template<class T> bool operator<=(const T& a, const T& b) { return !(b < a); }
+template<class T> bool operator>=(const T& a, const T& b) { return !(a < b); }
+}
+
+__AC_END
+
+#endif

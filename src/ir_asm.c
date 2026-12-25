@@ -193,7 +193,7 @@ static void address(Prep *p, IrBlock *b, int k, Where *w) {
 // time, so that it is addressed directly (as the emitters do).
 static bool direct_symbol(Obj *v) {
   return startswith(obj_symbol_name(v), ".L") || !target.pic ||
-         (v->is_definition && (v->is_static || v->is_hidden || v->is_protected));
+         (v->is_definition && (v->is_static || v->is_hidden || v->is_protected || exe_variable(v)));
 }
 
 // The furthest offset from the frame register for a memory operand on

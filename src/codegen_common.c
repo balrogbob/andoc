@@ -12,10 +12,6 @@ void codegen(Obj *prog, ObjFile *out) {
     codegen_arm64(prog, out);
 }
 
-int data_reloc_type(void) {
-  return target.arch == ARCH_X86_64 ? R_X86_64_64 : R_AARCH64_ABS64;
-}
-
 static void set_binding(ObjSymbol *sym, Obj *var) {
   if (var->is_static)
     sym->bind = SB_LOCAL;
@@ -161,8 +157,8 @@ void emit_global_data(Obj *prog, ObjFile *out) {
 
   // Aliases: copy the target's location.
   for (Obj *var = prog; var; var = var->next) {
-    if (!var->alias_target)
-      continue;
+    if (!var->alias_target || (var->is_function && var->is_static && !var->is_live))
+      continue;                        // the target may be gone too
     Obj *t = find_global(var->alias_target);
     char *tname = t ? obj_symbol_name(t) : var->alias_target;
     ObjSymbol *ts = obj_symbol(out, tname);

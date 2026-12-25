@@ -1,0 +1,245 @@
+// <any>
+#ifndef _AC_ANY
+#define _AC_ANY
+
+#include <__ac/move.h>
+#include <__ac/pair.h>
+#include <initializer_list>
+#include <new>
+#include <typeinfo>
+
+__AC_BEGIN
+
+class bad_any_cast : public bad_cast {
+public:
+  bad_any_cast() noexcept = default;
+  ~bad_any_cast() noexcept override;
+  const char* what() const noexcept override;
+};
+
+namespace __detail {
+[[noreturn]] void __throw_bad_any_cast();
+
+union __any_store {
+  void* ptr;
+  alignas(void*) char buf[2 * sizeof(void*)];
+};
+enum class __any_op { destroy, move, copy, type };
+
+template<class T> inline constexpr bool __any_local =
+    sizeof(T) <= sizeof(__any_store) && alignof(T) <= alignof(void*) &&
+    is_nothrow_move_constructible_v<T>;
+
+template<class T>
+struct __any_target {
+  static T* get(const __any_store& s) noexcept {
+    if constexpr (__any_local<T>)
+      return const_cast<T*>(__builtin_launder(reinterpret_cast<const T*>(s.buf)));
+    else
+      return static_cast<T*>(s.ptr);
+  }
+  template<class... A> static T* create(__any_store& s, A&&... a) {
+    if constexpr (__any_local<T>) {
+      return ::new (static_cast<void*>(s.buf)) T(static_cast<A&&>(a)...);
+    } else {
+      T* p = new T(static_cast<A&&>(a)...);
+      s.ptr = p;
+      return p;
+    }
+  }
+  static const void* manage(__any_op op, __any_store& dst, __any_store* src) {
+    switch (op) {
+    case __any_op::destroy:
+      if constexpr (__any_local<T>)
+        get(dst)->~T();
+      else
+        delete get(dst);
+      break;
+    case __any_op::move:
+      if constexpr (__any_local<T>) {
+        create(dst, static_cast<T&&>(*get(*src)));
+        get(*src)->~T();
+      } else {
+        dst.ptr = src->ptr;
+      }
+      break;
+    case __any_op::copy:
+      create(dst, static_cast<const T&>(*get(*src)));
+      break;
+    case __any_op::type:
+#if defined(__cpp_rtti) || defined(__GXX_RTTI)
+      return &typeid(T);
+#endif
+      break;
+    }
+    return nullptr;
+  }
+};
+template<class T> inline constexpr bool __is_type_tag = false;
+template<class T> inline constexpr bool __is_type_tag<in_place_type_t<T>> = true;
+}
+
+class any {
+  using Manage = const void* (*)(__detail::__any_op, __detail::__any_store&,
+                                 __detail::__any_store*);
+  __detail::__any_store __s;
+  Manage __manage = nullptr;
+
+  template<class T> friend const T* any_cast(const any* a) noexcept;
+
+public:
+  constexpr any() noexcept : __s{nullptr} {}
+  any(const any& o) : __s{nullptr} {
+    if (o.__manage) {
+      o.__manage(__detail::__any_op::copy, __s, const_cast<__detail::__any_store*>(&o.__s));
+      __manage = o.__manage;
+    }
+  }
+  any(any&& o) noexcept : __s{nullptr} { __take(o); }
+  template<class V, class T = decay_t<V>,
+           enable_if_t<!is_same_v<T, any> && !__detail::__is_type_tag<T> &&
+                       is_copy_constructible_v<T>, int> = 0>
+  any(V&& v) : __s{nullptr} {
+    __detail::__any_target<T>::create(__s, __ac::forward<V>(v));
+    __manage = &__detail::__any_target<T>::manage;
+  }
+  template<class V, class... A, class T = decay_t<V>,
+           enable_if_t<is_constructible_v<T, A...> && is_copy_constructible_v<T>, int> = 0>
+  explicit any(in_place_type_t<V>, A&&... a) : __s{nullptr} {
+    __detail::__any_target<T>::create(__s, __ac::forward<A>(a)...);
+    __manage = &__detail::__any_target<T>::manage;
+  }
+  template<class V, class E, class... A, class T = decay_t<V>,
+           enable_if_t<is_constructible_v<T, initializer_list<E>&, A...> &&
+                       is_copy_constructible_v<T>, int> = 0>
+  explicit any(in_place_type_t<V>, initializer_list<E> l, A&&... a) : __s{nullptr} {
+    __detail::__any_target<T>::create(__s, l, __ac::forward<A>(a)...);
+    __manage = &__detail::__any_target<T>::manage;
+  }
+  ~any() { reset(); }
+
+  any& operator=(const any& o) {
+    any(o).swap(*this);
+    return *this;
+  }
+  any& operator=(any&& o) noexcept {
+    if (this != &o) {
+      reset();
+      __take(o);
+    }
+    return *this;
+  }
+  template<class V, class T = decay_t<V>,
+           enable_if_t<!is_same_v<T, any> && is_copy_constructible_v<T>, int> = 0>
+  any& operator=(V&& v) {
+    any(__ac::forward<V>(v)).swap(*this);
+    return *this;
+  }
+
+  template<class V, class... A, class T = decay_t<V>,
+           enable_if_t<is_constructible_v<T, A...> && is_copy_constructible_v<T>, int> = 0>
+  T& emplace(A&&... a) {
+    reset();
+    T* p = __detail::__any_target<T>::create(__s, __ac::forward<A>(a)...);
+    __manage = &__detail::__any_target<T>::manage;
+    return *p;
+  }
+  template<class V, class E, class... A, class T = decay_t<V>,
+           enable_if_t<is_constructible_v<T, initializer_list<E>&, A...> &&
+                       is_copy_constructible_v<T>, int> = 0>
+  T& emplace(initializer_list<E> l, A&&... a) {
+    reset();
+    T* p = __detail::__any_target<T>::create(__s, l, __ac::forward<A>(a)...);
+    __manage = &__detail::__any_target<T>::manage;
+    return *p;
+  }
+  void reset() noexcept {
+    if (__manage) {
+      __manage(__detail::__any_op::destroy, __s, nullptr);
+      __manage = nullptr;
+    }
+  }
+  void swap(any& o) noexcept {
+    any t(__ac::move(o));
+    o.__take(*this);
+    __take(t);
+  }
+  bool has_value() const noexcept { return __manage != nullptr; }
+#if defined(__cpp_rtti) || defined(__GXX_RTTI)
+  const type_info& type() const noexcept {
+    if (!__manage)
+      return typeid(void);
+    return *static_cast<const type_info*>(__manage(
+        __detail::__any_op::type, const_cast<__detail::__any_store&>(__s), nullptr));
+  }
+#endif
+
+private:
+  // Moves o's value into this, which must be empty.
+  void __take(any& o) noexcept {
+    if (o.__manage) {
+      o.__manage(__detail::__any_op::move, __s, &o.__s);
+      __manage = o.__manage;
+      o.__manage = nullptr;
+    }
+  }
+};
+
+inline void swap(any& a, any& b) noexcept { a.swap(b); }
+
+template<class T>
+const T* any_cast(const any* a) noexcept {
+  static_assert(!is_void_v<T>);
+  if constexpr (is_reference_v<T> || is_array_v<T> || is_function_v<T>) {
+    return nullptr;
+  } else {
+    using U = remove_cv_t<T>;
+    if (!a || !a->__manage)
+      return nullptr;
+    if (a->__manage != &__detail::__any_target<U>::manage) {
+      // Another shared object may have its own copy of the function.
+#if defined(__cpp_rtti) || defined(__GXX_RTTI)
+      if (a->type() != typeid(U))
+        return nullptr;
+#else
+      return nullptr;
+#endif
+    }
+    return __detail::__any_target<U>::get(a->__s);
+  }
+}
+template<class T>
+T* any_cast(any* a) noexcept {
+  return const_cast<T*>(__ac::any_cast<T>(static_cast<const any*>(a)));
+}
+template<class T>
+T any_cast(const any& a) {
+  auto p = __ac::any_cast<remove_cvref_t<T>>(&a);
+  if (!p)
+    __detail::__throw_bad_any_cast();
+  return static_cast<T>(*p);
+}
+template<class T>
+T any_cast(any& a) {
+  auto p = __ac::any_cast<remove_cvref_t<T>>(&a);
+  if (!p)
+    __detail::__throw_bad_any_cast();
+  return static_cast<T>(*p);
+}
+template<class T>
+T any_cast(any&& a) {
+  auto p = __ac::any_cast<remove_cvref_t<T>>(&a);
+  if (!p)
+    __detail::__throw_bad_any_cast();
+  return static_cast<T>(__ac::move(*p));
+}
+template<class T, class... A>
+any make_any(A&&... a) { return any(in_place_type<T>, __ac::forward<A>(a)...); }
+template<class T, class E, class... A>
+any make_any(initializer_list<E> l, A&&... a) {
+  return any(in_place_type<T>, l, __ac::forward<A>(a)...);
+}
+
+__AC_END
+
+#endif

@@ -1,0 +1,79 @@
+// <stack>
+#ifndef _AC_STACK
+#define _AC_STACK
+
+#include <__ac/alloc.h>
+#include <deque>
+
+__AC_BEGIN
+
+template<class T, class Container = deque<T>>
+class stack {
+public:
+  using container_type = Container;
+  using value_type = typename Container::value_type;
+  using size_type = typename Container::size_type;
+  using reference = typename Container::reference;
+  using const_reference = typename Container::const_reference;
+
+protected:
+  Container c;
+
+public:
+  stack() : c() {}
+  explicit stack(const Container& x) : c(x) {}
+  explicit stack(Container&& x) : c(__ac::move(x)) {}
+  template<class I, class = __detail::__iter_cat<I>>
+  stack(I first, I last) : c(first, last) {}
+  template<class A, enable_if_t<uses_allocator_v<Container, A>, int> = 0>
+  explicit stack(const A& a) : c(a) {}
+  template<class A, enable_if_t<uses_allocator_v<Container, A>, int> = 0>
+  stack(const Container& x, const A& a) : c(x, a) {}
+  template<class A, enable_if_t<uses_allocator_v<Container, A>, int> = 0>
+  stack(Container&& x, const A& a) : c(__ac::move(x), a) {}
+  template<class A, enable_if_t<uses_allocator_v<Container, A>, int> = 0>
+  stack(const stack& x, const A& a) : c(x.c, a) {}
+  template<class A, enable_if_t<uses_allocator_v<Container, A>, int> = 0>
+  stack(stack&& x, const A& a) : c(__ac::move(x.c), a) {}
+
+  bool empty() const { return c.empty(); }
+  size_type size() const { return c.size(); }
+  reference top() { return c.back(); }
+  const_reference top() const { return c.back(); }
+  void push(const value_type& v) { c.push_back(v); }
+  void push(value_type&& v) { c.push_back(__ac::move(v)); }
+  template<class... A> decltype(auto) emplace(A&&... a) {
+    return c.emplace_back(__ac::forward<A>(a)...);
+  }
+  void pop() { c.pop_back(); }
+  void swap(stack& o) noexcept(is_nothrow_swappable_v<Container>) {
+    using __ac::swap;
+    swap(c, o.c);
+  }
+  const Container& __container() const noexcept { return c; }
+};
+
+template<class C, class = enable_if_t<!__detail::__is_alloc<C>>>
+stack(C) -> stack<typename C::value_type, C>;
+template<class C, class A, class = enable_if_t<uses_allocator_v<C, A>>>
+stack(C, A) -> stack<typename C::value_type, C>;
+template<class T, class C>
+bool operator==(const stack<T, C>& a, const stack<T, C>& b) { return a.__container() == b.__container(); }
+template<class T, class C>
+bool operator!=(const stack<T, C>& a, const stack<T, C>& b) { return a.__container() != b.__container(); }
+template<class T, class C>
+bool operator<(const stack<T, C>& a, const stack<T, C>& b) { return a.__container() < b.__container(); }
+template<class T, class C>
+bool operator>(const stack<T, C>& a, const stack<T, C>& b) { return a.__container() > b.__container(); }
+template<class T, class C>
+bool operator<=(const stack<T, C>& a, const stack<T, C>& b) { return a.__container() <= b.__container(); }
+template<class T, class C>
+bool operator>=(const stack<T, C>& a, const stack<T, C>& b) { return a.__container() >= b.__container(); }
+template<class T, class C, enable_if_t<is_swappable_v<C>, int> = 0>
+void swap(stack<T, C>& a, stack<T, C>& b) noexcept(noexcept(a.swap(b))) { a.swap(b); }
+template<class T, class C, class A>
+struct uses_allocator<stack<T, C>, A> : uses_allocator<C, A> {};
+
+__AC_END
+
+#endif

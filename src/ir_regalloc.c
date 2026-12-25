@@ -98,9 +98,9 @@ typedef struct {
   int nown;
   int64_t own_num;
   bool own_crosses;
-  uint32_t avoid;      // registers that an asm statement in its ranges changes
+  uint32_t avoid;      // registers that an asm statement or call in its ranges changes
   uint32_t own_avoid;
-  int want;            // the register that an asm statement needs it in, or -1
+  int want;            // the register that an asm statement or a call needs it in, or -1
 } Iv;
 
 // One occupied range of a register (or spill slot): the vreg that holds it.
@@ -809,9 +809,15 @@ static void split_loops(IrFunc *f, const bool *remat) {
         }
       }
     }
+    // A loop that can be entered past its header reaches back to the entry. It
+    // has no single place for the copies.
+    if (h && bod[q][0]) {
+      free(bod[q]);
+      hdrs[q--] = hdrs[--nh];
+    }
   }
   free(body);
-  bool *outer = malloc(nh ? nh : 1);
+  bool *outer = malloc(nh > 0 ? nh : 1);
   for (int q = 0; q < nh; q++) {
     outer[q] = true;
     for (int r = 0; r < nh; r++)
@@ -826,7 +832,7 @@ static void split_loops(IrFunc *f, const bool *remat) {
   int *map = malloc(sizeof(int) * nv);
   bool *in_loop_ref = malloc(nv), *out_ref = malloc(nv);
   for (int q = 0; q < nh; q++) {
-    if (!outer[q] || hdrs[q] == 0)
+    if (!outer[q] || hdrs[q] == 0 || f->blocks[hdrs[q]]->pad)
       continue;
     bool *L = bod[q];
     int h = hdrs[q];
@@ -859,6 +865,15 @@ static void split_loops(IrFunc *f, const bool *remat) {
           in_loop_ref[in->b.vreg] = false, out_ref[in->b.vreg] = false;
       }
     }
+    // No copy can be put between a call and a landing pad outside the loop.
+    for (int b = 0; b < nb; b++) {
+      IrBlock *pad = L[b] ? ir_unwind(f->blocks[b]) : NULL;
+      if (!pad || (pad->id < nb && L[pad->id]))
+        continue;
+      for (int v = 0; v < nv; v++)
+        if (bit_get(lin + (size_t)pad->id * W, v))
+          in_loop_ref[v] = false;
+    }
     int nsplit = 0;
     for (int v = 0; v < nv; v++) {
       map[v] = -1;
@@ -879,7 +894,8 @@ static void split_loops(IrFunc *f, const bool *remat) {
       IrBlock *bl = f->blocks[b];
       for (int s2 = 0; s2 < bl->nsuccs; s2++) {
         int x = bl->succs[s2]->id;
-        if (x < nb && L[x])   // blocks added for earlier loops (>= nb) are outside
+        if ((x < nb && L[x]) ||   // blocks added for earlier loops (>= nb) are outside
+            bl->succs[s2]->pad)
           continue;
         bool dup = false;
         for (int e = 0; e < nex; e++)
@@ -1122,7 +1138,9 @@ static void sink_copies(IrFunc *f) {
 //    terminator when all of X's successors are exits and the terminator does
 //    not read T; at the start of Y when X is Y's only predecessor (Y neither B
 //    nor the entry); else in a new block that splits the edge, placed right
-//    after X in the block order.
+//    after X in the block order. Nothing goes between a call with a landing
+//    pad and the end of its block, and the edge to a landing pad cannot be
+//    split.
 // Copies "at the start" go after copies this pass already put there, and
 // those are checked like the region (they run between p and the copy).
 //
@@ -1149,7 +1167,7 @@ typedef struct {
   size_t W;
   int cap;            // rows of the per-block arrays
   uint64_t *lin;      // live-in bits, W words per block
-  int *nhead;         // copies this pass placed at the start of the block
+  int *nhead;         // IR_LPADs and copies this pass placed at the start of the block
   int *in_r, *in_x;   // == stamp: in R / a live exit target (current candidate)
   int *seen, *npin;   // == stamp: npin is the number of predecessors in R+B
   int *inq;           // == stamp: queued to join R
@@ -1349,7 +1367,7 @@ static bool rot_try(Rot *R, int b, int k, bool *into_b) {
       }
       if (!any)
         continue;
-      if (all_exit && !inst_reads(&XB->insts[XB->ninsts - 1], T)) {
+      if (all_exit && !ir_unwind(XB) && !inst_reads(&XB->insts[XB->ninsts - 1], T)) {
         plan[np][0] = PL_TERM, plan[np][1] = X, plan[np][2] = -1, np++;
         continue;
       }
@@ -1364,6 +1382,9 @@ static bool rot_try(Rot *R, int b, int k, bool *into_b) {
             return false;
           }
           plan[np][0] = PL_HEAD, plan[np][1] = X, plan[np][2] = y, np++;
+        } else if (Y->pad) {
+          free(plan);
+          return false;
         } else {
           plan[np][0] = PL_SPLIT, plan[np][1] = X, plan[np][2] = y, np++;
         }
@@ -1428,6 +1449,9 @@ static void sink_rotations(IrFunc *f) {
   uint64_t *lin0 = block_live_in(f, R.W);
   memcpy(R.lin, lin0, sizeof(uint64_t) * (size_t)nb0 * R.W);
   free(lin0);
+  for (int b = 0; b < nb0; b++)
+    while (f->blocks[b]->pad && f->blocks[b]->insts[R.nhead[b]].op == IR_LPAD)
+      R.nhead[b]++;
   for (int b = 0; b < nb0; b++) {
     IrBlock *B = f->blocks[b];
     // Copies put back before B's terminator are not candidates again: lim
@@ -1551,6 +1575,102 @@ static void asm_registers(IrFunc *f, const IrTarget *t, const Iv *iv, const AsmA
   }
 }
 
+// Whether the emitters write nothing for in: its result is not used or is
+// recomputed at the uses, or it is a copy within one register or slot.
+static bool emits_nothing(IrFunc *f, const IrInst *in) {
+  if (in->op != IR_MOV && in->op != IR_CONST && in->op != IR_ADDR)
+    return false;
+  const IrLoc *d = &f->vregs[in->dst].loc;
+  if (d->kind == IRL_NONE || d->kind == IRL_REMAT)
+    return true;
+  if (in->op != IR_MOV || in->a.kind != IRO_VREG)
+    return false;
+  const IrLoc *s = &f->vregs[in->a.vreg].loc;
+  return d->kind == s->kind && (d->kind == IRL_REG ? d->reg == s->reg : d->slot == s->slot);
+}
+
+// Removes the blocks that only jump on; the jumps to them go to where they lead.
+static void thread_jumps(IrFunc *f) {
+  int nb = f->nblocks, n = 0;
+  IrBlock **to = calloc(nb + 1, sizeof(IrBlock *));   // by id; NULL: stays
+  for (int b = 0; b < nb; b++)
+    f->blocks[b]->id = b;
+  for (int b = 1; b < nb; b++) {
+    IrBlock *x = f->blocks[b];
+    int last = x->ninsts - 1;
+    if (x->pad || last < 0 || x->insts[last].op != IR_JMP)
+      continue;
+    bool empty = true;
+    for (int k = 0; k < last && empty; k++)
+      empty = emits_nothing(f, &x->insts[k]);
+    // Not when that closes a circle of such blocks.
+    IrBlock *t = x->insts[last].target[0];
+    for (int hops = 0; t && to[t->id] && hops < nb; hops++)
+      t = to[t->id];
+    if (empty && t && t != x) {
+      to[b] = t;
+      n++;
+    }
+  }
+  for (int b = 0; b < nb && n; b++)
+    for (int k = 0; k < f->blocks[b]->ninsts; k++) {
+      IrInst *in = &f->blocks[b]->insts[k];
+      for (int i = 0; i < 2; i++)
+        while (in->target[i] && to[in->target[i]->id])
+          in->target[i] = to[in->target[i]->id];
+    }
+  if (n) {
+    int m = 0;
+    for (int b = 0; b < nb; b++) {
+      IrBlock *x = f->blocks[b];
+      if (!to[b]) {
+        f->blocks[m++] = x;
+        continue;
+      }
+      // The emitters look up what defines a recomputed value.
+      IrBlock *t = x->insts[x->ninsts - 1].target[0];
+      for (int k = 0; k < x->ninsts; k++) {
+        int **ps;
+        int nu = inst_uses(&x->insts[k], &ps);
+        for (int i = 0; i < nu; i++)
+          f->vregs[*ps[i]].also_read = true;
+        if (x->insts[k].has_dst && f->vregs[x->insts[k].dst].loc.kind == IRL_REMAT) {
+          ir_append(t, IR_CONST);
+          memmove(t->insts + 1, t->insts, sizeof(IrInst) * (t->ninsts - 1));
+          t->insts[0] = x->insts[k];
+        }
+      }
+    }
+    f->nblocks = m;
+    ir_compute_cfg(f);
+  }
+  free(to);
+}
+
+// Spills the rematerializable vregs that need no register at any use.
+static void spill_free_remats(IrFunc *f, const IrTarget *t, Iv *iv, bool *rm) {
+  IrInst **def = calloc(f->nvregs + 1, sizeof(IrInst *));
+  for (int b = 0; b < f->nblocks; b++)
+    for (int k = 0; k < f->blocks[b]->ninsts; k++) {
+      int d = ir_inst_def(&f->blocks[b]->insts[k]);
+      if (d >= 0 && rm[d])
+        def[d] = &f->blocks[b]->insts[k];
+    }
+  for (int b = 0; b < f->nblocks; b++)
+    for (int k = 0; k < f->blocks[b]->ninsts; k++) {
+      IrInst *in = &f->blocks[b]->insts[k];
+      int **ps;
+      int n = inst_uses(in, &ps);
+      for (int i = 0; i < n; i++)
+        if (rm[*ps[i]] && !t->remat_free(def[*ps[i]], in, ps[i]))
+          rm[*ps[i]] = false;
+    }
+  for (int v = 0; v < f->nvregs; v++)
+    if (rm[v] && iv[v].remat)
+      iv[v].spilled = true;
+  free(def);
+}
+
 void ir_regalloc(IrFunc *f, const IrTarget *t) {
   ir_compute_cfg(f);
   build_webs(f);
@@ -1562,7 +1682,10 @@ void ir_regalloc(IrFunc *f, const IrTarget *t) {
   }
   sink_copies(f);
   sink_rotations(f);
-  if (opt_level >= 2)
+  bool pads = false;
+  for (int b = 0; b < f->nblocks; b++)
+    pads |= f->blocks[b]->pad != NULL;
+  if (opt_level >= 2 || pads)
     ir_layout(f);
   drop_unused_params(f);
   int nv = f->nvregs, nb = f->nblocks;
@@ -1599,6 +1722,16 @@ void ir_regalloc(IrFunc *f, const IrTarget *t) {
     iv[v].alias_head = iv[v].alias_next = -1;
     iv[v].slot = -1;
     iv[v].want = -1;
+  }
+  const char *wants = getenv("ANDOC_RA_WANTS");
+  if (t->wants && !(wants && !strcmp(wants, "0"))) {
+    int *want = malloc(sizeof(int) * (nv + 1));
+    for (int v = 0; v < nv; v++)
+      want[v] = -1;
+    t->wants(f, want);
+    for (int v = 0; v < nv; v++)
+      iv[v].want = want[v];
+    free(want);
   }
   // Call positions, in increasing order (layout order is position order).
   int64_t *calls = NULL;
@@ -1698,6 +1831,21 @@ void ir_regalloc(IrFunc *f, const IrTarget *t) {
       if (lo < ncalls && calls[lo] + 1 < r.e)
         iv[v].crosses = true;
     }
+    for (int i = 0; t->call_fp && iv[v].fp && i < iv[v].nr; i++) {
+      Rng r = iv[v].r[i];
+      int lo = 0, hi = ncalls;
+      while (lo < hi) {
+        int mid = (lo + hi) / 2;
+        if (calls[mid] >= r.s)
+          hi = mid;
+        else
+          lo = mid + 1;
+      }
+      if (lo < ncalls && calls[lo] <= r.e) {
+        iv[v].avoid |= t->call_fp;
+        break;
+      }
+    }
     // A V128 that crosses a call has no register it may use: spill it now.
     if (iv[v].crosses && iv[v].vec)
       iv[v].spilled = true;
@@ -1714,6 +1862,8 @@ void ir_regalloc(IrFunc *f, const IrTarget *t) {
     if (rm) {
       for (int v = 0; v < nv; v++)
         iv[v].remat = rm[v] && iv[v].ref && !iv[v].fp && !iv[v].vec;
+      if (t->remat_free)
+        spill_free_remats(f, t, iv, rm);
       free(rm);
     }
   }
@@ -2139,11 +2289,13 @@ void ir_regalloc(IrFunc *f, const IrTarget *t) {
     asm_registers(f, t, iv, asms, nasm);
   free(asms);
   free(coal);
+  if (!nasm)
+    thread_jumps(f);
   {
     const char *dn = getenv("ANDOC_RA_DUMP");
     if (dn && f->fn && !strcmp(dn, f->fn->name)) {
       ir_print(f, stderr);
-      for (int b = 0; b < nb; b++)
+      for (int b = 0; b < f->nblocks; b++)
         fprintf(stderr, "; b%d first pos %lld\n", b, 2 * (long long)first[b]);
       for (int v = 0; v < nv; v++) {
         if (!iv[v].ref)

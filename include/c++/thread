@@ -1,0 +1,120 @@
+// <thread>
+#ifndef _AC_THREAD
+#define _AC_THREAD
+
+#include <__ac/deadline.h>
+#include <__ac/hash.h>
+#include <__ac/refwrap.h>
+#include <__ac/throw.h>
+#include <__ac/unique_ptr.h>
+#include <iosfwd>
+#include <pthread.h>
+#include <sched.h>
+#include <__ac/exception_base.h>
+#include <tuple>
+
+__AC_BEGIN
+
+class thread {
+public:
+  using native_handle_type = pthread_t;
+
+  class id {
+    pthread_t __t = pthread_t();
+
+  public:
+    id() noexcept = default;
+    explicit id(pthread_t t) noexcept : __t(t) {}
+    pthread_t __handle() const noexcept { return __t; }
+    friend bool operator==(id a, id b) noexcept { return a.__t == b.__t; }
+    friend bool operator!=(id a, id b) noexcept { return a.__t != b.__t; }
+    friend bool operator<(id a, id b) noexcept { return a.__t < b.__t; }
+    friend bool operator>(id a, id b) noexcept { return a.__t > b.__t; }
+    friend bool operator<=(id a, id b) noexcept { return a.__t <= b.__t; }
+    friend bool operator>=(id a, id b) noexcept { return a.__t >= b.__t; }
+  };
+
+private:
+  pthread_t __t = pthread_t();
+
+  template<class Tuple, size_t... I>
+  static void __call(Tuple& t, index_sequence<I...>) {
+    __ac::invoke(__ac::move(__ac::get<I>(t))...);
+  }
+  // An exception that leaves the function ends the program.
+  template<class Tuple>
+  static void* __run(void* p) noexcept {
+    unique_ptr<Tuple> t(static_cast<Tuple*>(p));
+    __call(*t, make_index_sequence<tuple_size_v<Tuple>>());
+    return nullptr;
+  }
+  void __start(void* (*f)(void*), void* arg);
+
+public:
+  thread() noexcept = default;
+  template<class F, class... A, enable_if_t<!is_same_v<remove_cvref_t<F>, thread>, int> = 0>
+  explicit thread(F&& f, A&&... a) {
+    using Tuple = tuple<decay_t<F>, decay_t<A>...>;
+    unique_ptr<Tuple> t(new Tuple(__ac::forward<F>(f), __ac::forward<A>(a)...));
+    __start(&__run<Tuple>, t.get());
+    t.release();
+  }
+  thread(const thread&) = delete;
+  thread(thread&& o) noexcept : __t(o.__t) { o.__t = pthread_t(); }
+  thread& operator=(thread&& o) noexcept {
+    if (joinable())
+      terminate();
+    __t = o.__t;
+    o.__t = pthread_t();
+    return *this;
+  }
+  ~thread() {
+    if (joinable())
+      terminate();
+  }
+
+  bool joinable() const noexcept { return __t != pthread_t(); }
+  id get_id() const noexcept { return id(__t); }
+  native_handle_type native_handle() { return __t; }
+  void join();
+  void detach();
+  void swap(thread& o) noexcept {
+    pthread_t t = __t;
+    __t = o.__t;
+    o.__t = t;
+  }
+  static unsigned hardware_concurrency() noexcept;
+};
+
+inline void swap(thread& a, thread& b) noexcept { a.swap(b); }
+
+template<> struct hash<thread::id> {
+  size_t operator()(thread::id i) const noexcept {
+    return hash<pthread_t>()(i.__handle());
+  }
+};
+
+template<class C, class Tr>
+basic_ostream<C, Tr>& operator<<(basic_ostream<C, Tr>& os, thread::id i) {
+  return os << static_cast<unsigned long long>(i.__handle());
+}
+
+namespace __detail {
+void __sleep(chrono::nanoseconds d) noexcept;
+}
+
+namespace this_thread {
+inline thread::id get_id() noexcept { return thread::id(pthread_self()); }
+inline void yield() noexcept { sched_yield(); }
+template<class R, class P> void sleep_for(const chrono::duration<R, P>& d) {
+  __detail::__sleep(__detail::__clamp_ns(d));
+}
+template<class C, class D> void sleep_until(const chrono::time_point<C, D>& t) {
+  while (C::now() < t)
+    sleep_for(t - C::now());
+}
+}
+
+__AC_END
+
+#endif

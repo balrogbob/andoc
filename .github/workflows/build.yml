@@ -114,7 +114,9 @@ jobs:
           cp andoc${{ matrix.exe }} $d/
           cp -r include $d/
           for a in x86_64 aarch64; do
-            mkdir -p $d/lib/$a && cp lib/$a/libandoc_rt.a lib/$a/libandoc_c23.a lib/$a/libandoc_c23_gnu.a $d/lib/$a/
+            mkdir -p $d/lib/$a && cp lib/$a/libandoc_rt.a lib/$a/libandoc_c23.a lib/$a/libandoc_c23_gnu.a lib/$a/libandocxx.a $d/lib/$a/
+            # Built where glibc's headers for the target are at hand
+            if [ -f lib/$a/libandocstd_gnu.a ]; then cp lib/$a/libandocstd_gnu.a $d/lib/$a/; fi
           done
           # Windows runtime: crt0.o, libandoc_rt.a (when built) and the .def import lists
           mkdir -p $d/lib/x86_64-windows
@@ -168,7 +170,7 @@ jobs:
           for p in art/andoc-*; do
             [ "$p" = art/andoc-linux-x86_64 ] && continue
             for a in x86_64 aarch64; do
-              for l in libandoc_rt.a libandoc_c23.a libandoc_c23_gnu.a; do
+              for l in libandoc_rt.a libandoc_c23.a libandoc_c23_gnu.a libandocxx.a; do
                 cmp -s art/andoc-linux-x86_64/lib/$a/$l $p/lib/$a/$l && continue
                 echo "DIFFERENT runtime library: ${p#art/andoc-} $a $l"; fail=1
                 rm -rf xa xb && mkdir xa xb

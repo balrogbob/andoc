@@ -38,6 +38,7 @@
 #include <assert.h>
 #include <ctype.h>
 #include <errno.h>
+#include <setjmp.h>
 #include <stdarg.h>
 #include <stdbool.h>
 #include <stddef.h>
@@ -105,6 +106,7 @@ extern StringArray dll_exports;   // names of the __declspec(dllexport) definiti
 char *format(char *fmt, ...) __attribute__((format(ANDOC_PRINTF, 1, 2)));
 char *xstrndup(const char *s, size_t n);
 void *xcalloc(size_t n, size_t size);   // aborts on out-of-memory
+void *arena_alloc(size_t size);         // zeroed memory that is never freed
 bool startswith(const char *p, const char *q);
 bool endswith(const char *p, const char *q);
 uint64_t align_to(uint64_t n, uint64_t align);   // align must be a power of 2 (or 0/1)
@@ -165,6 +167,9 @@ noreturn void error_at(char *loc, char *fmt, ...) __attribute__((format(ANDOC_PR
 noreturn void error_tok(Token *tok, char *fmt, ...) __attribute__((format(ANDOC_PRINTF, 2, 3)));
 void warn_tok(Token *tok, char *fmt, ...) __attribute__((format(ANDOC_PRINTF, 2, 3)));
 extern bool opt_quiet_warnings;   // -w
+extern jmp_buf *error_trap;       // when set, error_tok jumps there and prints nothing (C++: cxx_try)
+extern void (*error_context)(void);  // called after an error's message
+void note_tok(Token *tok, char *fmt, ...) __attribute__((format(printf, 2, 3)));
 
 // Diagnostics with a -W name. The level is what happens without options:
 // DG_OFF nothing, DG_WARN a warning, DG_ERROR an error. -W<opt>, -Wno-<opt>,
@@ -258,7 +263,8 @@ struct Token {
   int len;
   Type *ty;         // TK_NUM / TK_STR type
   uint64_t *wide;   // TK_NUM of a _BitInt type wider than 64 bits: its limbs (ty->size bytes)
-  char *str;        // TK_STR contents, already decoded, with terminating NUL(s)
+  char *str;        // TK_STR contents, already decoded, with terminating NUL(s);
+                    // C++: the Name of an identifier, the ud-suffix of a TK_NUM
 
   File *file;
   char *filename;   // display name (honours #line)
@@ -274,8 +280,19 @@ struct Token {
 // C90); 201112 without -std=. Rules that conflict with older code apply only
 // when it is at least 202311.
 extern int opt_c_version;
+extern int opt_cxx_version;   // C++: 201103, 201402, 201703 or 202002; 0 in C
+extern bool opt_exceptions;   // C++: not -fno-exceptions
 
-bool equal(Token *tok, char *op);           // tok's text == op
+bool same_text(Token *tok, char *op);
+// tok's text == op. Most calls are told apart by the first character (but a
+// punctuator can have another spelling, see same_text).
+static inline bool equal(Token *tok, char *op) {
+  char c = *tok->loc;
+  if (tok->len > 0 && c != *op &&
+      (tok->kind != TK_PUNCT || !(c == '<' || c == ':' || c == '%' || (unsigned)((c | 32) - 'a') < 26)))
+    return false;
+  return same_text(tok, op);
+}
 Token *skip(Token *tok, char *op);          // error unless equal(tok, op)
 bool consume(Token **rest, Token *tok, char *str);
 void convert_pp_tokens(Token *tok);         // TK_PP_NUM -> TK_NUM, idents -> keywords
@@ -345,6 +362,7 @@ struct Obj {
   bool is_dllexport;   // __declspec(dllexport): listed in the object's .andoc.exports
   bool is_dllimport;   // __declspec(dllimport) data: used as *__imp_<name>
   bool is_hidden;      // visibility("hidden"/"internal") or -fvisibility=hidden default
+  bool has_visibility; // some declaration has the visibility attribute
   bool is_protected;   // visibility("protected")
   char *section;       // __attribute__((section("name"))), or NULL
   char *alias_target;  // __attribute__((alias("sym"))), or NULL
@@ -365,6 +383,14 @@ struct Obj {
   char *nodiscard;     // [[nodiscard]] / [[deprecated]] message ("" without one), or NULL
   char *deprecated;
   struct ConstexprVal *constval; // value of a constexpr object (parse.c), or NULL
+  Node *cval;          // C++: value of a constant variable of scalar type, or NULL
+  bool is_constant;    // C++: init_data and rel are its value for good
+  bool emit_on_use;    // C++: a definition once something refers to it
+  bool is_no_destroy;  // C++: [[clang::no_destroy]]
+  bool is_by_ptr;      // C++: parameter that is the address of its object
+  struct CxxFunc *fn;  // C++: the function this is a symbol of
+  struct Decl *cxx_decl;  // C++: the variable with linkage
+  void *eval;          // C++: the object in the constant evaluation that is running
 
   // Global variable
   bool is_tentative;
@@ -463,7 +489,14 @@ typedef enum {
   ND_VA_COPY,   // va_copy(lhs dst, rhs src) both pointers to va_list objects
   ND_ALLOCA,    // __builtin_alloca(lhs size) -> void*
   ND_BUILTIN,   // other builtins, see BuiltinKind; operands in args/lhs/rhs
+  ND_TRY,       // then = body, els = handler for exceptions that leave a call in it (docs/CXX.md)
+  ND_EH_SEL,    // int: the selector value of the type_info object var (NULL: catch (...))
+  ND_EH_RESUME, // goes on with the exception outside the ND_TRY whose handler this is in
   ND_COMPLEX,   // the complex value with the parts lhs and rhs; complex.c replaces it
+  // C++ expressions that exist only inside the front end (cxx.h)
+  ND_CXX_SET,   // names a set of overloaded functions, or a member function of lhs
+  ND_CXX_PRV,   // class prvalue without an object yet
+  ND_CXX_LIST,  // braced initializer list
 } NodeKind;
 
 typedef enum {
@@ -575,11 +608,23 @@ struct Node {
   // Variable
   Obj *var;
 
+  // C++ exceptions (ND_TRY, ND_FUNCALL)
+  Obj *eh_ptr;      // local that receives the exception's pointer
+  Obj *eh_sel;      // local int that receives the selector
+  Obj **eh_types;   // type_info objects caught, in order; NULL for catch (...)
+  int eh_ntypes;
+  bool eh_cleanup;  // the handler also runs for exceptions that others catch
+  bool nothrow;     // ND_FUNCALL: cannot throw
+  bool exact;       // ND_DIV: a pointer difference, which has no remainder
+
   // Labels, gotos, switches: the innermost declaration of a variably modified
   // type in scope here (parse.c)
   struct VmDecl *vm_scope;
 
   bool is_literal;     // ND_COMMA(initialization, object) of a compound literal: an lvalue
+
+  uint8_t cat;         // C++: value category if it is not the one of the kind (cxx.h)
+  struct CxxInfo *cxx; // C++ nodes that no other module sees
 
   // Numeric literal
   int64_t val;
@@ -596,16 +641,48 @@ typedef struct TopAsm {   // a top-level asm declaration
 extern TopAsm *top_asms;
 
 Obj *parse(Token *tok);   // returns the list of globals and functions
+Obj *cxx_parse(Token *tok);   // the same for C++
+
+// The builtin type traits: those from SAME to NOTHROW_ASSIGNABLE take two
+// types, the CONSTRUCTIBLE ones any number and the others one.
+#define CXX_TRAITS(X) \
+  X(SAME, "is_same") X(BASE_OF, "is_base_of") X(CONVERTIBLE, "is_convertible") X(CONVERTIBLE_TO, "is_convertible_to") \
+  X(ASSIGNABLE, "is_assignable") X(TRIVIALLY_ASSIGNABLE, "is_trivially_assignable") \
+  X(NOTHROW_ASSIGNABLE, "is_nothrow_assignable") \
+  X(CONSTRUCTIBLE, "is_constructible") X(TRIVIALLY_CONSTRUCTIBLE, "is_trivially_constructible") \
+  X(NOTHROW_CONSTRUCTIBLE, "is_nothrow_constructible") \
+  X(CLASS, "is_class") X(UNION, "is_union") X(ENUM, "is_enum") X(EMPTY, "is_empty") X(POLYMORPHIC, "is_polymorphic") \
+  X(ABSTRACT, "is_abstract") X(FINAL, "is_final") X(AGGREGATE, "is_aggregate") X(POD, "is_pod") X(TRIVIAL, "is_trivial") \
+  X(TRIVIALLY_COPYABLE, "is_trivially_copyable") X(STANDARD_LAYOUT, "is_standard_layout") \
+  X(LITERAL_TYPE, "is_literal_type") X(DESTRUCTIBLE, "is_destructible") \
+  X(NOTHROW_DESTRUCTIBLE, "is_nothrow_destructible") X(TRIVIALLY_DESTRUCTIBLE, "is_trivially_destructible") \
+  X(TRIVIAL_DTOR, "has_trivial_destructor") X(VIRTUAL_DTOR, "has_virtual_destructor") \
+  X(TRIVIAL_COPY, "has_trivial_copy") X(TRIVIAL_CTOR, "has_trivial_constructor") \
+  X(TRIVIAL_ASSIGN, "has_trivial_assign") X(UNIQUE, "has_unique_object_representations")
+
+typedef enum {
+  TR_NONE,
+#define X(id, s) TR_##id,
+  CXX_TRAITS(X)
+#undef X
+  TR_COUNT,
+} TraitId;
+
+extern char *cxx_trait_names[];  // C++: "__is_same" at TR_SAME, ...
 // Look up a global by C name after parse() (used by codegen for refs).
 Obj *find_global(char *name);
 extern bool opt_fcommon;          // -fcommon
 extern bool opt_visibility_hidden;// -fvisibility=hidden
+extern bool opt_visibility_inlines_hidden; // -fvisibility-inlines-hidden: C++ inline functions
 // -O level: 0 uses the direct backend only; 1 and above compile each
 // function through the IR (ir.h) when it can. -Os/-Oz count as 2, -Ofast as 3.
 // The environment variable ANDOC_OPT_LEVEL overrides the command line.
 extern int opt_level;
 extern bool opt_fast_math;        // -ffast-math / -Ofast: fp reassociation allowed
+extern bool opt_exe;                // the object becomes part of an executable (default), not of a shared library (-fPIC)
+extern bool opt_strict_aliasing;    // -fstrict-aliasing (default): an object is only accessed as its own type (see alias_class)
 extern bool opt_delete_null_checks; // -fdelete-null-pointer-checks (default): a dereferenced pointer is non-null
+extern bool opt_eh_syntax;          // -fandoc-eh: syntax for exceptions in C, for runtime/cxx and tests (see eh_syntax_stmt)
 extern bool opt_dump_ir;          // -fdump-ir: print the IR (or why a function fell back) to stderr
 
 //
@@ -633,6 +710,7 @@ typedef enum {
   TY_VLA,     // variable-length array
   TY_STRUCT,
   TY_UNION,
+  TY_DEPENDENT, // C++: depends on template parameters; only in the front end's patterns
 } TypeKind;
 
 struct Type {
@@ -659,6 +737,7 @@ struct Type {
 
   // Array
   int array_len;
+  Token *vector_tok;   // __attribute__((vector_size)): only its size and alignment count
 
   // Variable-length array
   Node *vla_len;   // # of elements
@@ -694,6 +773,21 @@ struct Type {
   bool is_variadic;
   bool is_oldstyle;  // K&R "int f()" declaration: unknown parameters
   Type *next;
+
+  // C++ (cxx.h). A reference is a TY_PTR; a member function's type has its cv
+  // in is_const and is_volatile.
+  uint8_t ref;       // 1: lvalue reference, 2: rvalue reference; TY_FUNC: ref-qualifier
+  uint8_t chr;       // wchar_t (1), char8_t (2), char16_t (3), char32_t (4)
+  bool is_scoped;    // enum class
+  bool is_small;     // enum without ": type" that is promoted to a signed type
+  bool is_noexcept;  // TY_FUNC
+  bool is_sret;      // TY_FUNC, lowered: the first parameter is the address of the result
+  struct CxxClass *cls;  // TY_STRUCT, TY_UNION
+  struct Decl *decl;     // TY_ENUM: its name
+  struct Dep *dep;       // TY_DEPENDENT: what it is; TY_ARRAY, TY_FUNC: bound or noexcept that depends
+                         // on parameters; a placeholder for a class template: which
+  bool is_pack;          // in the parameters of a dependent TY_FUNC: followed by '...'
+  Type *mclass;      // pointer to member of this class; `base` is the member's type
 };
 
 struct Enumerator {
@@ -715,6 +809,7 @@ struct Member {
 
   // Bitfield
   bool is_bitfield;
+  bool is_packed_member;   // C++: declared packed
   char *deprecated;  // [[deprecated]] message, or NULL
   int bit_offset;  // bit offset inside the storage unit starting at `offset`
   int bf_unit;     // bytes one access reads or writes; 0: byte by byte
@@ -744,6 +839,10 @@ extern Type *ty_float;
 extern Type *ty_double;
 extern Type *ty_ldouble;
 extern Type *ty_nullptr;   // nullptr_t (C23)
+extern Type *ty_wchar;     // the distinct types of C++
+extern Type *ty_char8;
+extern Type *ty_char16;
+extern Type *ty_char32;
 
 // Type.array_len of a struct, union or enum that has no definition yet.
 #define INCOMPLETE_TAG (-2)
@@ -762,6 +861,7 @@ bool is_struct_or_union(Type *ty);
 Type *copy_type(Type *ty);
 Type *pointer_to(Type *base);
 Type *func_type(Type *return_ty);
+void check_not_vector(Type *ty);
 Type *array_of(Type *base, int size);
 Type *vla_of(Type *base, Node *expr);
 Type *enum_type(void);
@@ -774,6 +874,10 @@ static inline bool is_bitint(Type *ty) { return ty && ty->kind == TY_BITINT; }
 static inline bool is_wide_bitint(Type *ty) { return is_bitint(ty) && ty->bit_width > 64; }
 Type *complex_type(Type *base);                   // one object per component type
 extern Type *complex_types;                       // every TY_COMPLEX type made so far
+// Whether v is a variable that this unit defines for an executable: no other
+// module's definition can take its place, so it needs no GOT entry.
+static inline bool exe_variable(Obj *v) { return opt_exe && v->is_definition && !v->is_function; }
+
 static inline bool is_complex(Type *ty) { return ty && ty->kind == TY_COMPLEX; }
 Type *va_list_type(void);  // target-specific __builtin_va_list
 void add_type(Node *node);
@@ -993,6 +1097,7 @@ ObjSymbol *obj_local_symbol(ObjFile *o, char *name, ObjSection *sec, uint64_t va
 // Define sym at the current end of sec (or at `value`).
 void obj_define(ObjSymbol *sym, ObjSection *sec, uint64_t value, uint64_t size, SymType type);
 void obj_reloc(ObjSection *sec, uint64_t offset, int type, ObjSymbol *sym, int64_t addend);
+int data_reloc_type(void);                     // R_X86_64_64 or R_AARCH64_ABS64
 uint64_t obj_sec_size(ObjSection *sec);
 void obj_sec_reserve_bss(ObjSection *sec, uint64_t size, uint64_t align); // grow a NOBITS section
 
@@ -1010,7 +1115,6 @@ void codegen(Obj *prog, ObjFile *out);   // dispatches on target.arch (in codege
 // Helpers shared by both backends (codegen_common.c)
 char *obj_symbol_name(Obj *var);              // asm_name or name
 void emit_global_data(Obj *prog, ObjFile *out); // .data/.bss/.rodata/.tdata + data relocs
-int data_reloc_type(void);                     // R_X86_64_64 or R_AARCH64_ABS64
 
 // Windows x64 unwind information (target.ms_abi; codegen_common.c). A back end
 // records the prologue's operations in order, each with the offset just past
@@ -1033,6 +1137,48 @@ typedef struct {
 } WinUnwind;
 void win_unwind_op(WinUnwind *u, int op, int end, int reg, uint32_t val);
 void win_unwind_emit(ObjFile *o, ObjSection *text, uint64_t begin, uint64_t end, WinUnwind *u);
+
+//
+// eh_frame.c
+//
+
+// Write .eh_frame (and .gcc_except_table for functions with an ND_TRY): the
+// default for C++, -fexceptions, -funwind-tables, -fasynchronous-unwind-tables.
+extern bool opt_unwind_tables;
+
+typedef struct {     // a landing pad: where the unwinder enters a function
+  int *types;        // selector values of the types caught here or further out, in order
+  int ntypes;
+  bool cleanup;      // entered for every exception that is caught somewhere
+  uint64_t pos;      // in the text section
+} EhPad;
+
+typedef struct { uint64_t at; int op, reg; int64_t off; } EhCfi;
+typedef struct { uint64_t begin, end; EhPad *pad; } EhCall;
+
+typedef struct {     // the tables of one function
+  bool on;           // tables are wanted; the functions below do nothing otherwise
+  uint64_t begin;
+  EhCfi *cfi;        // what the prologue does
+  int ncfi, cap_cfi;
+  EhCall *calls;     // the calls that can throw, in order
+  int ncalls, cap_calls;
+  bool has_pads;
+} EhFunc;
+
+int eh_type_id(Obj *type);                       // the selector value of a type_info (NULL: catch (...))
+Obj *eh_type_obj(int id);                        // the inverse
+bool eh_catches_all(EhPad *p);                   // whether p has a catch (...)
+void eh_pad_types(EhPad *p, Obj **types, int n); // appends types to p
+void eh_pad_add(EhPad *p, EhPad *outer);         // appends what the pad further out catches
+void eh_start(EhFunc *f, uint64_t begin);        // keeps the arrays of the last function
+// From offset `at` on, the CFA (the stack pointer before the call) is reg + off.
+void eh_cfa(EhFunc *f, uint64_t at, int reg, int64_t off);
+// From offset `at` on, the caller's reg is at CFA + off.
+void eh_saved(EhFunc *f, uint64_t at, int reg, bool fp, int64_t off);
+void eh_call(EhFunc *f, uint64_t begin, uint64_t end, EhPad *pad);   // pad NULL: no handler here
+void eh_emit(ObjFile *o, ObjSection *text, EhFunc *f, uint64_t end);
+void eh_finish(void);                            // after the last function: the type tables
 
 //
 // elf_write.c / elf_read.c
@@ -1061,6 +1207,7 @@ typedef struct {
   char *path;
   char *soname;        // DT_SONAME, or basename of path
   StringArray defined; // dynamic symbols this shared library defines
+  StringArray undefined; // and those that it expects from another module
 } SharedLib;
 
 // Read an ELF shared object's dynamic symbol table. NULL if not an ELF .so.
@@ -1096,6 +1243,7 @@ typedef struct {
   uint64_t heap_reserve, heap_commit;    // --heap, 0 = 1 MiB / 4 KiB
   bool no_dynamic_base;  // --disable-dynamicbase
   bool no_startfiles;    // -nostartfiles: do not pull the C runtime startup for the entry
+  StringArray hidden_libs; // --exclude-libs: archives whose symbols are not exported ("ALL": every one)
 } LinkOptions;
 
 // Link; returns 0 on success. Diagnostics go to stderr.

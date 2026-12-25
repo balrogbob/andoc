@@ -1,0 +1,7 @@
+// <cerrno>
+#ifndef _AC_CERRNO
+#define _AC_CERRNO
+
+#include <errno.h>
+
+#endif

@@ -39,6 +39,42 @@ for exe in "$OUT"/bin/*; do
   run_dev "device/$t" "./bin/$t"
 done
 
+# Exceptions: the output is compared with OUT/eh/NAME.txt.
+if [ -d "$OUT/eh" ]; then
+  adb push "$OUT/eh" "$D/" >/dev/null && adb shell "chmod 755 $D/eh/*"
+  for exp in "$OUT"/eh/*.txt; do
+    t=$(basename "$exp" .txt)
+    adb shell "cd $D/eh && timeout 60 ./$t 2>err; echo __STATUS=\$?" 2>&1 | tr -d '\r' > "$OUT/eh-$t.out"
+    if (cat "$exp"; echo __STATUS=0) | cmp -s - "$OUT/eh-$t.out"; then
+      echo "PASS device/eh-$t"; pass=$((pass+1))
+    else
+      echo "FAIL device/eh-$t"; diff "$exp" "$OUT/eh-$t.out" | head -20 | sed 's/^/    /'
+      adb shell "tail -n 5 $D/eh/err" | sed 's/^/    /'
+      fail=$((fail+1)); failed+=("eh-$t")
+    fi
+  done
+fi
+
+# The C++ library's tests: the output is one of OUT/cxx/NAME.*.txt.
+if [ -d "$OUT/cxx" ]; then
+  adb push "$OUT/cxx" "$D/" >/dev/null && adb shell "chmod 755 $D/cxx/*"
+  for exe in "$OUT"/cxx/*; do
+    case $exe in *.txt) continue ;; esac
+    t=$(basename "$exe")
+    adb shell "cd $D/cxx && TMPDIR=$D/cxx timeout 60 ./$t 2>&1 </dev/null; echo __STATUS=\$?" | tr -d '\r' > "$OUT/cxx-$t.out"
+    ok=0
+    for exp in "$exe".*.txt; do
+      [ -f "$exp" ] && (cat "$exp"; echo __STATUS=0) | cmp -s - "$OUT/cxx-$t.out" && ok=1
+    done
+    if [ $ok = 1 ]; then
+      echo "PASS device/cxx-$t"; pass=$((pass+1))
+    else
+      echo "FAIL device/cxx-$t"; diff "$exe.g++.txt" "$OUT/cxx-$t.out" | (head -12; echo ...; tail -8) | sed 's/^/    /'
+      fail=$((fail+1)); failed+=("cxx-$t")
+    fi
+  done
+fi
+
 if [ -n "$ANDOC_DEV" ]; then
   adb push "$ANDOC_DEV" "$D/andoc" >/dev/null && adb shell "chmod 755 $D/andoc"
   adb push "$OUT/res" "$D/" >/dev/null

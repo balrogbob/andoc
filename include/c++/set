@@ -1,0 +1,181 @@
+// <set>
+#ifndef _AC_SET
+#define _AC_SET
+
+#include <__ac/tree.h>
+#include <__ac/operators.h>
+
+__AC_BEGIN
+
+template<class Key, class Compare = less<Key>, class Alloc = allocator<Key>>
+class set;
+template<class Key, class Compare = less<Key>, class Alloc = allocator<Key>>
+class multiset;
+
+template<class Key, class Compare, class Alloc>
+class set : public __detail::__tree<Key, Key, __detail::__key_self, Compare, Alloc, false> {
+  using Base = __detail::__tree<Key, Key, __detail::__key_self, Compare, Alloc, false>;
+
+public:
+  using typename Base::value_type;
+  using typename Base::iterator;
+  using typename Base::const_iterator;
+  using value_compare = Compare;
+  value_compare value_comp() const { return this->__comp(); }
+
+  set() : set(Compare()) {}
+  explicit set(const Compare& c, const Alloc& a = Alloc()) : Base(c, a) {}
+  explicit set(const Alloc& a) : Base(Compare(), a) {}
+  template<class I>
+  set(I first, I last, const Compare& c = Compare(), const Alloc& a = Alloc()) : Base(c, a) {
+    this->insert(first, last);
+  }
+  template<class I>
+  set(I first, I last, const Alloc& a) : set(first, last, Compare(), a) {}
+  set(initializer_list<value_type> l, const Compare& c = Compare(), const Alloc& a = Alloc())
+      : Base(c, a) {
+    this->insert(l);
+  }
+  set(initializer_list<value_type> l, const Alloc& a) : set(l, Compare(), a) {}
+  set(const set&) = default;
+  set(set&&) = default;
+  set(const set& o, const Alloc& a) : Base(o, a) {}
+  set(set&& o, const Alloc& a) : Base(static_cast<Base&&>(o), a) {}
+  set& operator=(const set&) = default;
+  set& operator=(set&&) = default;
+  set& operator=(initializer_list<value_type> l) {
+    this->clear();
+    this->insert(l);
+    return *this;
+  }
+};
+
+template<class I, class C = less<__detail::__iter_value<I>>, class A = allocator<__detail::__iter_value<I>>,
+         class = enable_if_t<!__detail::__is_alloc<C>>>
+set(I, I, C = C(), A = A()) -> set<__detail::__iter_value<I>, C, A>;
+template<class K, class C = less<K>, class A = allocator<K>,
+         class = enable_if_t<!__detail::__is_alloc<C>>>
+set(initializer_list<K>, C = C(), A = A()) -> set<K, C, A>;
+template<class K, class C, class A>
+bool operator==(const set<K, C, A>& a, const set<K, C, A>& b) {
+  return a.size() == b.size() && __ac::equal(a.begin(), a.end(), b.begin());
+}
+template<class K, class C, class A>
+bool operator!=(const set<K, C, A>& a, const set<K, C, A>& b) {
+  return !(a == b);
+}
+template<class K, class C, class A>
+bool operator<(const set<K, C, A>& a, const set<K, C, A>& b) {
+  return __ac::lexicographical_compare(a.begin(), a.end(), b.begin(), b.end());
+}
+template<class K, class C, class A>
+bool operator>(const set<K, C, A>& a, const set<K, C, A>& b) {
+  return b < a;
+}
+template<class K, class C, class A>
+bool operator<=(const set<K, C, A>& a, const set<K, C, A>& b) {
+  return !(b < a);
+}
+template<class K, class C, class A>
+bool operator>=(const set<K, C, A>& a, const set<K, C, A>& b) {
+  return !(a < b);
+}
+template<class K, class C, class A>
+void swap(set<K, C, A>& a, set<K, C, A>& b) noexcept(noexcept(a.swap(b))) { a.swap(b); }
+template<class K, class C, class A, class Pred>
+size_t erase_if(set<K, C, A>& c, Pred pred) {
+  size_t before = c.size();
+  for (auto it = c.begin(); it != c.end();) {
+    if (pred(*it))
+      it = c.erase(it);
+    else
+      ++it;
+  }
+  return before - c.size();
+}
+
+template<class Key, class Compare, class Alloc>
+class multiset : public __detail::__tree<Key, Key, __detail::__key_self, Compare, Alloc, true> {
+  using Base = __detail::__tree<Key, Key, __detail::__key_self, Compare, Alloc, true>;
+
+public:
+  using typename Base::value_type;
+  using typename Base::iterator;
+  using typename Base::const_iterator;
+  using value_compare = Compare;
+  value_compare value_comp() const { return this->__comp(); }
+
+  multiset() : multiset(Compare()) {}
+  explicit multiset(const Compare& c, const Alloc& a = Alloc()) : Base(c, a) {}
+  explicit multiset(const Alloc& a) : Base(Compare(), a) {}
+  template<class I>
+  multiset(I first, I last, const Compare& c = Compare(), const Alloc& a = Alloc()) : Base(c, a) {
+    this->insert(first, last);
+  }
+  template<class I>
+  multiset(I first, I last, const Alloc& a) : multiset(first, last, Compare(), a) {}
+  multiset(initializer_list<value_type> l, const Compare& c = Compare(), const Alloc& a = Alloc())
+      : Base(c, a) {
+    this->insert(l);
+  }
+  multiset(initializer_list<value_type> l, const Alloc& a) : multiset(l, Compare(), a) {}
+  multiset(const multiset&) = default;
+  multiset(multiset&&) = default;
+  multiset(const multiset& o, const Alloc& a) : Base(o, a) {}
+  multiset(multiset&& o, const Alloc& a) : Base(static_cast<Base&&>(o), a) {}
+  multiset& operator=(const multiset&) = default;
+  multiset& operator=(multiset&&) = default;
+  multiset& operator=(initializer_list<value_type> l) {
+    this->clear();
+    this->insert(l);
+    return *this;
+  }
+};
+
+template<class I, class C = less<__detail::__iter_value<I>>, class A = allocator<__detail::__iter_value<I>>,
+         class = enable_if_t<!__detail::__is_alloc<C>>>
+multiset(I, I, C = C(), A = A()) -> multiset<__detail::__iter_value<I>, C, A>;
+template<class K, class C = less<K>, class A = allocator<K>,
+         class = enable_if_t<!__detail::__is_alloc<C>>>
+multiset(initializer_list<K>, C = C(), A = A()) -> multiset<K, C, A>;
+template<class K, class C, class A>
+bool operator==(const multiset<K, C, A>& a, const multiset<K, C, A>& b) {
+  return a.size() == b.size() && __ac::equal(a.begin(), a.end(), b.begin());
+}
+template<class K, class C, class A>
+bool operator!=(const multiset<K, C, A>& a, const multiset<K, C, A>& b) {
+  return !(a == b);
+}
+template<class K, class C, class A>
+bool operator<(const multiset<K, C, A>& a, const multiset<K, C, A>& b) {
+  return __ac::lexicographical_compare(a.begin(), a.end(), b.begin(), b.end());
+}
+template<class K, class C, class A>
+bool operator>(const multiset<K, C, A>& a, const multiset<K, C, A>& b) {
+  return b < a;
+}
+template<class K, class C, class A>
+bool operator<=(const multiset<K, C, A>& a, const multiset<K, C, A>& b) {
+  return !(b < a);
+}
+template<class K, class C, class A>
+bool operator>=(const multiset<K, C, A>& a, const multiset<K, C, A>& b) {
+  return !(a < b);
+}
+template<class K, class C, class A>
+void swap(multiset<K, C, A>& a, multiset<K, C, A>& b) noexcept(noexcept(a.swap(b))) { a.swap(b); }
+template<class K, class C, class A, class Pred>
+size_t erase_if(multiset<K, C, A>& c, Pred pred) {
+  size_t before = c.size();
+  for (auto it = c.begin(); it != c.end();) {
+    if (pred(*it))
+      it = c.erase(it);
+    else
+      ++it;
+  }
+  return before - c.size();
+}
+
+__AC_END
+
+#endif

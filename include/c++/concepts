@@ -1,0 +1,221 @@
+// <concepts>
+#ifndef _AC_CONCEPTS
+#define _AC_CONCEPTS
+
+#include <__ac/config.h>
+
+#if __AC_CXX20
+
+#include <__ac/move.h>
+#include <new>
+#include <type_traits>
+
+__AC_BEGIN
+
+// common_reference
+template<class T, class U, template<class> class TQ, template<class> class UQ>
+struct basic_common_reference {};
+template<class... T> struct common_reference;
+template<class... T> using common_reference_t = typename common_reference<T...>::type;
+
+namespace __detail {
+template<class X, class Y>
+using __cond_ref = decltype(false ? __ac::declval<X (&)()>()() : __ac::declval<Y (&)()>()());
+
+// For references X and Y: the reference that both bind to directly.
+template<class X, class Y> struct __simple_ref {};
+template<class X, class Y>
+using __merged_ref = __cond_ref<typename __copy_cv<X, Y>::type&, typename __copy_cv<Y, X>::type&>;
+template<class X, class Y> requires requires { typename __merged_ref<X, Y>; } &&
+  is_reference_v<__merged_ref<X, Y>>
+struct __simple_ref<X&, Y&> { using type = __merged_ref<X, Y>; };
+template<class X, class Y>
+using __moved_ref = remove_reference_t<typename __simple_ref<X&, Y&>::type>&&;
+template<class X, class Y> requires requires { typename __moved_ref<X, Y>; } &&
+  is_convertible_v<X&&, __moved_ref<X, Y>> && is_convertible_v<Y&&, __moved_ref<X, Y>>
+struct __simple_ref<X&&, Y&&> { using type = __moved_ref<X, Y>; };
+template<class X, class Y>
+using __const_ref = typename __simple_ref<const X&, Y&>::type;
+template<class X, class Y> requires requires { typename __const_ref<X, Y>; } &&
+  is_convertible_v<X&&, __const_ref<X, Y>>
+struct __simple_ref<X&&, Y&> { using type = __const_ref<X, Y>; };
+template<class X, class Y> struct __simple_ref<X&, Y&&> : __simple_ref<Y&&, X&> {};
+
+template<class T> struct __quals_of {
+  template<class U> using apply = typename __copy_cv<T, U>::type;
+};
+template<class T> struct __quals_of<T&> {
+  template<class U> using apply = typename __copy_cv<T, U>::type&;
+};
+template<class T> struct __quals_of<T&&> {
+  template<class U> using apply = typename __copy_cv<T, U>::type&&;
+};
+template<class T, class U>
+using __basic_ref = typename basic_common_reference<remove_cvref_t<T>, remove_cvref_t<U>,
+    __quals_of<T>::template apply, __quals_of<U>::template apply>::type;
+
+template<class T, class U> struct __common_ref3 {};
+template<class T, class U> requires requires { typename common_type_t<T, U>; }
+struct __common_ref3<T, U> { using type = common_type_t<T, U>; };
+template<class T, class U> struct __common_ref2 : __common_ref3<T, U> {};
+template<class T, class U> requires requires { typename __cond_ref<T, U>; }
+struct __common_ref2<T, U> { using type = __cond_ref<T, U>; };
+template<class T, class U> struct __common_ref1 : __common_ref2<T, U> {};
+template<class T, class U> requires requires { typename __basic_ref<T, U>; }
+struct __common_ref1<T, U> { using type = __basic_ref<T, U>; };
+template<class T, class U> struct __common_ref : __common_ref1<T, U> {};
+template<class T, class U> requires is_reference_v<T> && is_reference_v<U> &&
+  requires { typename __simple_ref<T, U>::type; }
+struct __common_ref<T, U> : __simple_ref<T, U> {};
+
+template<class... T> struct __common_ref_n {};
+template<class T, class U, class... R> requires requires { typename common_reference_t<T, U>; }
+struct __common_ref_n<T, U, R...> : common_reference<common_reference_t<T, U>, R...> {};
+}
+template<> struct common_reference<> {};
+template<class T> struct common_reference<T> { using type = T; };
+template<class T, class U> struct common_reference<T, U> : __detail::__common_ref<T, U> {};
+template<class T, class U, class V, class... R>
+struct common_reference<T, U, V, R...> : __detail::__common_ref_n<T, U, V, R...> {};
+
+// The language's concepts
+namespace __detail {
+template<class T, class U> concept __same = is_same_v<T, U>;
+template<class T> using __cref = const remove_reference_t<T>&;
+template<class T> concept __class_or_enum =
+  is_class_v<remove_cvref_t<T>> || is_union_v<remove_cvref_t<T>> || is_enum_v<remove_cvref_t<T>>;
+}
+template<class T, class U> concept same_as = __detail::__same<T, U> && __detail::__same<U, T>;
+template<class D, class B> concept derived_from =
+  is_base_of_v<B, D> && is_convertible_v<const volatile D*, const volatile B*>;
+template<class From, class To> concept convertible_to =
+  is_convertible_v<From, To> && requires { static_cast<To>(__ac::declval<From>()); };
+template<class T, class U> concept common_reference_with =
+  same_as<common_reference_t<T, U>, common_reference_t<U, T>> &&
+  convertible_to<T, common_reference_t<T, U>> && convertible_to<U, common_reference_t<T, U>>;
+template<class T, class U> concept common_with =
+  same_as<common_type_t<T, U>, common_type_t<U, T>> &&
+  requires {
+    static_cast<common_type_t<T, U>>(__ac::declval<T>());
+    static_cast<common_type_t<T, U>>(__ac::declval<U>());
+  } &&
+  common_reference_with<add_lvalue_reference_t<const T>, add_lvalue_reference_t<const U>> &&
+  common_reference_with<add_lvalue_reference_t<common_type_t<T, U>>,
+      common_reference_t<add_lvalue_reference_t<const T>, add_lvalue_reference_t<const U>>>;
+template<class T> concept integral = is_integral_v<T>;
+template<class T> concept signed_integral = integral<T> && is_signed_v<T>;
+template<class T> concept unsigned_integral = integral<T> && !signed_integral<T>;
+template<class T> concept floating_point = is_floating_point_v<T>;
+template<class L, class R> concept assignable_from =
+  is_lvalue_reference_v<L> && common_reference_with<__detail::__cref<L>, __detail::__cref<R>> &&
+  requires(L l, R&& r) { { l = static_cast<R&&>(r) } -> same_as<L>; };
+template<class T> concept destructible = is_nothrow_destructible_v<T>;
+template<class T, class... A> concept constructible_from =
+  destructible<T> && is_constructible_v<T, A...>;
+template<class T> concept default_initializable =
+  constructible_from<T> && requires { T{}; ::new (static_cast<void*>(nullptr)) T; };
+template<class T> concept move_constructible = constructible_from<T, T> && convertible_to<T, T>;
+template<class T> concept copy_constructible =
+  move_constructible<T> && constructible_from<T, T&> && convertible_to<T&, T> &&
+  constructible_from<T, const T&> && convertible_to<const T&, T> &&
+  constructible_from<T, const T> && convertible_to<const T, T>;
+
+// ranges::swap
+namespace ranges {
+namespace __swap_ns {
+template<class T> void swap(T&, T&) = delete;
+template<class T, class U> concept __found =
+  (__detail::__class_or_enum<T> || __detail::__class_or_enum<U>) &&
+  requires(T&& t, U&& u) { swap(static_cast<T&&>(t), static_cast<U&&>(u)); };
+struct __fn {
+  template<class T, class U> requires __found<T, U>
+  constexpr void operator()(T&& t, U&& u) const
+      noexcept(noexcept(swap(static_cast<T&&>(t), static_cast<U&&>(u)))) {
+    swap(static_cast<T&&>(t), static_cast<U&&>(u));
+  }
+  template<class T> requires (!__found<T&, T&> && move_constructible<T> && assignable_from<T&, T>)
+  constexpr void operator()(T& a, T& b) const
+      noexcept(is_nothrow_move_constructible_v<T> && is_nothrow_move_assignable_v<T>) {
+    T t = static_cast<T&&>(a);
+    a = static_cast<T&&>(b);
+    b = static_cast<T&&>(t);
+  }
+  template<class T, class U, size_t N>
+    requires (!__found<T (&)[N], U (&)[N]> && requires(const __fn& f, T& a, U& b) { f(a, b); })
+  constexpr void operator()(T (&a)[N], U (&b)[N]) const
+      noexcept(noexcept(__ac::declval<const __fn&>()(*a, *b))) {
+    for (size_t i = 0; i < N; i++)
+      (*this)(a[i], b[i]);
+  }
+};
+}
+inline namespace __cpo { inline constexpr __swap_ns::__fn swap{}; }
+}
+template<class T> concept swappable = requires(T& a, T& b) { ranges::swap(a, b); };
+template<class T, class U> concept swappable_with =
+  common_reference_with<T, U> && requires(T&& t, U&& u) {
+    ranges::swap(static_cast<T&&>(t), static_cast<T&&>(t));
+    ranges::swap(static_cast<U&&>(u), static_cast<U&&>(u));
+    ranges::swap(static_cast<T&&>(t), static_cast<U&&>(u));
+    ranges::swap(static_cast<U&&>(u), static_cast<T&&>(t));
+  };
+
+// Comparison
+namespace __detail {
+template<class T> concept __to_bool = convertible_to<T, bool>;
+template<class T> concept __boolean =
+  __to_bool<T> && requires(T&& t) { { !static_cast<T&&>(t) } -> __to_bool; };
+template<class T, class U> concept __equality = requires(__cref<T> t, __cref<U> u) {
+  { t == u } -> __boolean;
+  { t != u } -> __boolean;
+  { u == t } -> __boolean;
+  { u != t } -> __boolean;
+};
+template<class T, class U> concept __ordered = requires(__cref<T> t, __cref<U> u) {
+  { t < u } -> __boolean;
+  { t > u } -> __boolean;
+  { t <= u } -> __boolean;
+  { t >= u } -> __boolean;
+  { u < t } -> __boolean;
+  { u > t } -> __boolean;
+  { u <= t } -> __boolean;
+  { u >= t } -> __boolean;
+};
+}
+template<class T> concept equality_comparable = __detail::__equality<T, T>;
+template<class T, class U> concept equality_comparable_with =
+  equality_comparable<T> && equality_comparable<U> &&
+  common_reference_with<__detail::__cref<T>, __detail::__cref<U>> &&
+  equality_comparable<common_reference_t<__detail::__cref<T>, __detail::__cref<U>>> &&
+  __detail::__equality<T, U>;
+template<class T> concept totally_ordered = equality_comparable<T> && __detail::__ordered<T, T>;
+template<class T, class U> concept totally_ordered_with =
+  totally_ordered<T> && totally_ordered<U> && equality_comparable_with<T, U> &&
+  totally_ordered<common_reference_t<__detail::__cref<T>, __detail::__cref<U>>> &&
+  __detail::__ordered<T, U>;
+
+// Objects
+template<class T> concept movable =
+  is_object_v<T> && move_constructible<T> && assignable_from<T&, T> && swappable<T>;
+template<class T> concept copyable =
+  copy_constructible<T> && movable<T> && assignable_from<T&, T&> &&
+  assignable_from<T&, const T&> && assignable_from<T&, const T>;
+template<class T> concept semiregular = copyable<T> && default_initializable<T>;
+template<class T> concept regular = semiregular<T> && equality_comparable<T>;
+
+// Calls
+template<class F, class... A> concept invocable = is_invocable_v<F, A...>;
+template<class F, class... A> concept regular_invocable = invocable<F, A...>;
+template<class F, class... A> concept predicate =
+  regular_invocable<F, A...> && __detail::__boolean<invoke_result_t<F, A...>>;
+template<class R, class T, class U> concept relation =
+  predicate<R, T, T> && predicate<R, U, U> && predicate<R, T, U> && predicate<R, U, T>;
+template<class R, class T, class U> concept equivalence_relation = relation<R, T, U>;
+template<class R, class T, class U> concept strict_weak_order = relation<R, T, U>;
+
+__AC_END
+
+#define __cpp_lib_concepts 202002L
+
+#endif
+#endif

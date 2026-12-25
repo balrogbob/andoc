@@ -11,6 +11,7 @@
 //
 
 int opt_c_version = 201112;   // see andoc.h
+int opt_cxx_version;
 
 static File **input_files;
 static int input_files_cap;
@@ -173,7 +174,7 @@ static void count_to(Lexer *lx, char *p) {
 }
 
 static Token *new_tok(File *f, TokenKind kind, char *loc, int len, int line) {
-  Token *t = xcalloc(1, sizeof(Token));
+  Token *t = arena_alloc(sizeof(Token));
   t->kind = kind;
   t->loc = loc;
   t->len = len;
@@ -360,6 +361,48 @@ static uint32_t read_escape(char **pp, uint32_t max, bool *ucn) {
     lit_bad = true;
     *pp = p;
     return (unsigned char)c;
+  }
+}
+
+// Length of the prefix and the R of a raw string literal at p (up to its quote),
+// or 0. The literal must be complete.
+static int raw_prefix_len(char *p) {
+  int n = *p == 'L' || *p == 'U' ? 1 : *p == 'u' ? (p[1] == '8' ? 2 : 1) : 0;
+  if (p[n] != 'R' || p[n + 1] != '"')
+    return 0;
+  char *open = p + n + 2;
+  int d = strcspn(open, "( )\\\t\v\f\n");
+  if (d > 16 || open[d] != '(')
+    return 0;
+  for (char *e = strchr(open + d, ')'); e; e = strchr(e + 1, ')'))
+    if (!strncmp(e + 1, open, d) && e[1 + d] == '"')
+      return n + 1;
+  return 0;
+}
+
+static void add_code_point(Units *u, uint32_t cp, int elemsize);
+
+// Reads the raw string whose quote is at p and returns the position after it.
+// The backslash-newlines that canonicalize() removed are put back.
+static char *read_raw_body(File *f, char *p, int elemsize, Units *u) {
+  char *delim = ++p;
+  int d = strcspn(p, "(");
+  p += d + 1;
+  LineMap *lm = find_line_map(f);
+  int k = 0;
+  while (lm && k < lm->n && f->contents + lm->pos[k] < p)
+    k++;
+  for (;;) {
+    for (; lm && k < lm->n && f->contents + lm->pos[k] == p; k++) {
+      units_push(u, '\\');
+      units_push(u, '\n');
+    }
+    if (*p == ')' && !strncmp(p + 1, delim, d) && p[1 + d] == '"')
+      return p + d + 2;
+    if (elemsize == 1)
+      units_push(u, (unsigned char)*p++);
+    else
+      add_code_point(u, utf8_decode(&p), elemsize);
   }
 }
 
@@ -653,9 +696,48 @@ static void convert_real_number(Token *tok, char *s, int len) {
   tok->ty = ty;
 }
 
+// Length of the suffix of a user-defined literal at p, after a literal. Names
+// without an underscore are the standard library's; any other name there is a
+// token of its own, as in "%"PRId64.
+static int ud_suffix_len(char *p) {
+  static char *std[] = {"s", "sv", "h", "min", "ms", "us", "ns", "d", "y", "i", "il", "if"};
+  int n = 0;
+  if (opt_cxx_version && (isalpha((unsigned char)*p) || *p == '_'))
+    while (isalnum((unsigned char)p[n]) || p[n] == '_')
+      n++;
+  if (n && *p != '_') {
+    for (size_t i = 0; i < sizeof(std) / sizeof(*std); i++)
+      if ((int)strlen(std[i]) == n && !memcmp(std[i], p, n))
+        return n;
+    return 0;
+  }
+  return n;
+}
+
+// Splits a user-defined numeric literal: str becomes the suffix.
+static bool convert_ud_number(Token *tok) {
+  char *s = tok->loc, *end = s + tok->len, *p = memchr(s, '_', tok->len);
+  if (!p) {
+    if (s[0] == '0' && (s[1] == 'x' || s[1] == 'X'))
+      return false;
+    for (p = end; p > s && isalpha((unsigned char)p[-1]);)
+      p--;
+    if (p == end || ud_suffix_len(p) != end - p)
+      return false;
+  }
+  tok->str = xstrndup(p, end - p);
+  int len = tok->len;
+  tok->len = p - s;
+  convert_real_number(tok, s, tok->len);
+  tok->len = len;
+  return true;
+}
+
 // The same with imaginary constants (GNU): an i or j anywhere in the suffix.
 // No other part of a number has these letters.
 static void convert_number(Token *tok) {
+  if (opt_cxx_version && convert_ud_number(tok))
+    return;
   int at = 0;
   while (at < tok->len && !strchr("iIjJ", tok->loc[at]))
     at++;
@@ -701,6 +783,11 @@ static Type *wchar_type(void) {
 
 // Element type of a literal given its prefix (up to two characters).
 static Type *literal_base_type(char *prefix, bool is_string) {
+  if (opt_cxx_version) {
+    if (prefix[0] == 'u' && prefix[1] == '8')
+      return opt_cxx_version >= 202002 ? ty_char8 : ty_char;
+    return prefix[0] == 'u' ? ty_char16 : prefix[0] == 'U' ? ty_char32 : prefix[0] == 'L' ? ty_wchar : ty_char;
+  }
   if (prefix[0] == 'u' && prefix[1] == '8')
     return is_string && opt_c_version < 202311 ? ty_char : ty_uchar;   // char8_t in C23
   if (prefix[0] == 'u')
@@ -736,7 +823,7 @@ static void set_char_value(Token *t, Units *u, Type *basety, char *prefix) {
           warn_tok(lit_tok, "character constant is too long");
       }
     }
-    t->ty = ty_int;
+    t->ty = opt_cxx_version && u->n == 1 ? ty_char : ty_int;
     return;
   }
   if (u->n > 1) {
@@ -753,14 +840,18 @@ static void set_char_value(Token *t, Units *u, Type *basety, char *prefix) {
 // Decodes the literal t (its file, loc and position are set), whose prefix has
 // prefix_len characters: sets its kind, len, value and type.
 static void decode_literal(Token *t, int prefix_len) {
-  char prefix[3] = {0, 0, 0};
+  char prefix[4] = {0};
   for (int i = 0; i < prefix_len; i++)
     prefix[i] = t->loc[i];
   bool is_string = t->loc[prefix_len] == '"';
   Type *basety = literal_base_type(prefix, is_string);
 
   Units u = {0};
-  char *end = read_literal_body(t->loc + prefix_len + 1, is_string ? '"' : '\'', basety->size, &u);
+  char *end;
+  if (prefix_len && t->loc[prefix_len - 1] == 'R')
+    end = read_raw_body(t->file, t->loc + prefix_len, basety->size, &u);
+  else
+    end = read_literal_body(t->loc + prefix_len + 1, is_string ? '"' : '\'', basety->size, &u);
   t->len = end - t->loc;
   if (is_string) {
     int nbytes;
@@ -769,6 +860,12 @@ static void decode_literal(Token *t, int prefix_len) {
     t->ty = array_of(basety, u.n + 1);
   } else {
     set_char_value(t, &u, basety, prefix);
+  }
+  int suffix = ud_suffix_len(end);
+  if (suffix) {
+    if (!is_string)
+      t->str = xstrndup(end, suffix);
+    t->len += suffix;
   }
   free(u.v);
 }
@@ -924,6 +1021,40 @@ static char *punctuators[] = {
   "<:", ":>", "<%", "%>", "%:", NULL,
 };
 
+static char *cxx_punctuators[] = {
+  "%:%:", "<=>", "<<=", ">>=", "...", "->*",
+  "==", "!=", "<=", ">=", "->", "+=", "-=", "*=", "/=", "++", "--", "%=",
+  "&=", "|=", "^=", "&&", "||", "<<", ">>", "##", "::", ".*",
+  "<:", ":>", "<%", "%>", "%:", NULL,
+};
+
+// Length of the C++ punctuator at p, or 0.
+static int cxx_punctuator_len(char *p) {
+  if (!strncmp(p, "<::", 3) && p[3] != ':' && p[3] != '>')
+    return 1;
+  for (int i = 0; cxx_punctuators[i]; i++) {
+    if (*p != *cxx_punctuators[i])
+      continue;
+    int n = strlen(cxx_punctuators[i]);
+    if (!strncmp(p, cxx_punctuators[i], n) && !(p[2] == '>' && *p == '<' && p[1] == '=' && opt_cxx_version < 202002))
+      return n;
+  }
+  return 0;
+}
+
+// The punctuator that an alternative token of C++ stands for, or NULL.
+static char *alternative_token(char *p, int len) {
+  static char *names[][2] = {
+    {"and", "&&"}, {"or", "||"}, {"not", "!"}, {"xor", "^"}, {"compl", "~"}, {"bitand", "&"}, {"bitor", "|"},
+    {"and_eq", "&="}, {"or_eq", "|="}, {"xor_eq", "^="}, {"not_eq", "!="}};
+  if (len < 2 || len > 6 || !strchr("aonxcb", *p))
+    return NULL;
+  for (size_t i = 0; i < sizeof(names) / sizeof(*names); i++)
+    if ((int)strlen(names[i][0]) == len && !memcmp(names[i][0], p, len))
+      return names[i][1];
+  return NULL;
+}
+
 //
 // The lexer proper
 //
@@ -973,6 +1104,8 @@ Token *tokenize(File *file) {
     if (isdigit(c) || (c == '.' && isdigit((unsigned char)p[1]))) {
       int len = pp_number_len(p);
       t = new_tok(file, TK_PP_NUM, p, len, lx.line);
+    } else if (opt_cxx_version && (c == 'R' || c == 'u' || c == 'U' || c == 'L') && (pl = raw_prefix_len(p)) > 0) {
+      t = lex_literal(&lx, p, pl);
     } else if ((pl = literal_prefix_len(p, '"')) >= 0 && literal_closed(p + pl + 1, '"')) {
       t = lex_literal(&lx, p, pl);
     } else if ((pl = literal_prefix_len(p, '\'')) >= 0 && literal_closed(p + pl + 1, '\'')) {
@@ -986,11 +1119,17 @@ Token *tokenize(File *file) {
       if (is_extended(p + len))
         len = extended_ident(p, len, &consumed);
       t = new_tok(file, TK_IDENT, p, len, lx.line);
+      if (opt_cxx_version && alternative_token(p, len))
+        t->kind = TK_PUNCT;
     } else if (is_extended(p) && (pl = extended_ident(p, 0, &consumed)) > 0) {
       t = new_tok(file, TK_IDENT, p, pl, lx.line);
     } else {
       int len = 0;
-      for (int i = 0; punctuators[i]; i++) {
+      if (opt_cxx_version)
+        len = cxx_punctuator_len(p);
+      for (int i = 0; !len && punctuators[i]; i++) {
+        if (*p != *punctuators[i])
+          continue;
         int n = strlen(punctuators[i]);
         if (!strncmp(p, punctuators[i], n)) {
           len = n;
@@ -1068,13 +1207,17 @@ Token *tokenize_scratch(char *name, char *text, File *origin) {
 Token *tokenize_string_literal(Token *tok, Type *basety) {
   // Skip any prefix up to the opening quote.
   char *p = tok->loc;
+  bool raw = opt_cxx_version && raw_prefix_len(p);
   while (*p != '"')
     p++;
   int elemsize = basety->size;
   Units u = {0};
-  read_literal_body(p + 1, '"', elemsize, &u);
+  if (raw)
+    read_raw_body(tok->file, p, elemsize, &u);
+  else
+    read_literal_body(p + 1, '"', elemsize, &u);
   int nbytes;
-  Token *t = xcalloc(1, sizeof(Token));
+  Token *t = arena_alloc(sizeof(Token));
   *t = *tok;
   t->kind = TK_STR;
   t->str = encode_units(&u, elemsize, &nbytes);
@@ -1134,6 +1277,8 @@ static void init_keywords(void) {
 static char *digraph_canonical(Token *tok) {
   if (tok->kind != TK_PUNCT)
     return NULL;
+  if (opt_cxx_version && isalpha((unsigned char)*tok->loc))
+    return alternative_token(tok->loc, tok->len);
   if (tok->len == 4 && !memcmp(tok->loc, "%:%:", 4))
     return "##";
   if (tok->len != 2)
@@ -1146,7 +1291,7 @@ static char *digraph_canonical(Token *tok) {
   return NULL;
 }
 
-bool equal(Token *tok, char *op) {
+bool same_text(Token *tok, char *op) {
   char *canon = digraph_canonical(tok);
   if (canon)
     return !strcmp(canon, op);
@@ -1172,7 +1317,7 @@ void convert_pp_tokens(Token *tok) {
   init_keywords();
   for (; tok && tok->kind != TK_EOF; tok = tok->next) {
     if (tok->kind == TK_IDENT) {
-      if (hashmap_get2(&keyword_map, tok->loc, tok->len))
+      if (!opt_cxx_version && hashmap_get2(&keyword_map, tok->loc, tok->len))
         tok->kind = TK_KEYWORD;
     } else if (tok->kind == TK_PP_NUM) {
       if (isdigit((unsigned char)*tok->loc) || *tok->loc == '.')

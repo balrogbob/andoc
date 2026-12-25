@@ -1,0 +1,297 @@
+// <complex>
+#ifndef _AC_COMPLEX
+#define _AC_COMPLEX
+
+#include <__ac/hash.h>
+#include <cmath>
+#include <iosfwd>
+
+__AC_BEGIN
+
+template<class T>
+class complex {
+  T __re, __im;
+
+public:
+  using value_type = T;
+
+  constexpr complex(const T& re = T(), const T& im = T()) : __re(re), __im(im) {}
+  constexpr complex(const complex&) = default;
+  template<class U, enable_if_t<is_convertible_v<U, T>, int> = 0>
+  constexpr complex(const complex<U>& o) : __re(o.real()), __im(o.imag()) {}
+  template<class U, enable_if_t<!is_convertible_v<U, T>, int> = 0>
+  explicit constexpr complex(const complex<U>& o)
+      : __re(static_cast<T>(o.real())), __im(static_cast<T>(o.imag())) {}
+
+  constexpr T real() const { return __re; }
+  constexpr T imag() const { return __im; }
+  constexpr void real(T v) { __re = v; }
+  constexpr void imag(T v) { __im = v; }
+
+  constexpr complex& operator=(const complex&) = default;
+  constexpr complex& operator=(T v) {
+    __re = v;
+    __im = T();
+    return *this;
+  }
+  constexpr complex& operator+=(T v) {
+    __re += v;
+    return *this;
+  }
+  constexpr complex& operator-=(T v) {
+    __re -= v;
+    return *this;
+  }
+  constexpr complex& operator*=(T v) {
+    __re *= v;
+    __im *= v;
+    return *this;
+  }
+  constexpr complex& operator/=(T v) {
+    __re /= v;
+    __im /= v;
+    return *this;
+  }
+  template<class U> constexpr complex& operator=(const complex<U>& o) {
+    __re = o.real();
+    __im = o.imag();
+    return *this;
+  }
+  template<class U> constexpr complex& operator+=(const complex<U>& o) {
+    __re += o.real();
+    __im += o.imag();
+    return *this;
+  }
+  template<class U> constexpr complex& operator-=(const complex<U>& o) {
+    __re -= o.real();
+    __im -= o.imag();
+    return *this;
+  }
+  template<class U> constexpr complex& operator*=(const complex<U>& o) {
+    T re = __re * o.real() - __im * o.imag();
+    __im = __re * o.imag() + __im * o.real();
+    __re = re;
+    return *this;
+  }
+  template<class U> constexpr complex& operator/=(const complex<U>& o) {
+    // Smith's algorithm: no overflow in the denominator.
+    T c = o.real(), d = o.imag(), re = __re, im = __im;
+    if ((c < 0 ? -c : c) >= (d < 0 ? -d : d)) {
+      T r = d / c, den = c + d * r;
+      __re = (re + im * r) / den;
+      __im = (im - re * r) / den;
+    } else {
+      T r = c / d, den = c * r + d;
+      __re = (re * r + im) / den;
+      __im = (im * r - re) / den;
+    }
+    return *this;
+  }
+};
+
+#define __AC_BINARY(op)                                                               \
+  template<class T> constexpr complex<T> operator op(const complex<T>& a,             \
+                                                     const complex<T>& b) {           \
+    complex<T> r = a;                                                                 \
+    r op##= b;                                                                        \
+    return r;                                                                         \
+  }                                                                                   \
+  template<class T> constexpr complex<T> operator op(const complex<T>& a, const T& b) { \
+    complex<T> r = a;                                                                 \
+    r op##= b;                                                                        \
+    return r;                                                                         \
+  }                                                                                   \
+  template<class T> constexpr complex<T> operator op(const T& a, const complex<T>& b) { \
+    complex<T> r(a);                                                                  \
+    r op##= b;                                                                        \
+    return r;                                                                         \
+  }
+__AC_BINARY(+) __AC_BINARY(-) __AC_BINARY(*) __AC_BINARY(/)
+#undef __AC_BINARY
+
+template<class T> constexpr complex<T> operator+(const complex<T>& a) { return a; }
+template<class T> constexpr complex<T> operator-(const complex<T>& a) {
+  return complex<T>(-a.real(), -a.imag());
+}
+template<class T> constexpr bool operator==(const complex<T>& a, const complex<T>& b) {
+  return a.real() == b.real() && a.imag() == b.imag();
+}
+template<class T> constexpr bool operator==(const complex<T>& a, const T& b) {
+  return a.real() == b && a.imag() == T();
+}
+template<class T> constexpr bool operator==(const T& a, const complex<T>& b) { return b == a; }
+template<class T> constexpr bool operator!=(const complex<T>& a, const complex<T>& b) {
+  return !(a == b);
+}
+template<class T> constexpr bool operator!=(const complex<T>& a, const T& b) { return !(a == b); }
+template<class T> constexpr bool operator!=(const T& a, const complex<T>& b) { return !(b == a); }
+
+template<class T> constexpr T real(const complex<T>& z) { return z.real(); }
+template<class T> constexpr T imag(const complex<T>& z) { return z.imag(); }
+template<class T> T abs(const complex<T>& z) { return __ac::hypot(z.real(), z.imag()); }
+template<class T> T arg(const complex<T>& z) { return __ac::atan2(z.imag(), z.real()); }
+template<class T> constexpr T norm(const complex<T>& z) {
+  return z.real() * z.real() + z.imag() * z.imag();
+}
+template<class T> constexpr complex<T> conj(const complex<T>& z) {
+  return complex<T>(z.real(), -z.imag());
+}
+template<class T> complex<T> proj(const complex<T>& z) {
+  if (__ac::isinf(z.real()) || __ac::isinf(z.imag()))
+    return complex<T>(__builtin_huge_val(), __ac::copysign(T(0), z.imag()));
+  return z;
+}
+template<class T> complex<T> polar(const T& rho, const T& theta = T()) {
+  return complex<T>(rho * __ac::cos(theta), rho * __ac::sin(theta));
+}
+
+// A real argument counts as a complex number with a zero imaginary part.
+namespace __detail {
+template<class T> using __real_t = enable_if_t<is_arithmetic_v<T>,
+    conditional_t<is_integral_v<T>, double, T>>;
+}
+template<class T> constexpr __detail::__real_t<T> real(T x) { return x; }
+template<class T> constexpr __detail::__real_t<T> imag(T) { return 0; }
+template<class T> __detail::__real_t<T> arg(T x) {
+  return __ac::atan2(__detail::__real_t<T>(0), __detail::__real_t<T>(x));
+}
+template<class T> constexpr __detail::__real_t<T> norm(T x) {
+  return __detail::__real_t<T>(x) * x;
+}
+template<class T> constexpr complex<__detail::__real_t<T>> conj(T x) {
+  return complex<__detail::__real_t<T>>(x);
+}
+template<class T> complex<__detail::__real_t<T>> proj(T x) {
+  return __ac::proj(complex<__detail::__real_t<T>>(x));
+}
+
+// Elementary functions.
+template<class T> complex<T> exp(const complex<T>& z) {
+  T m = __ac::exp(z.real());
+  if (z.imag() == T(0))
+    return complex<T>(m, z.imag());
+  return complex<T>(m * __ac::cos(z.imag()), m * __ac::sin(z.imag()));
+}
+template<class T> complex<T> log(const complex<T>& z) {
+  return complex<T>(__ac::log(__ac::abs(z)), __ac::arg(z));
+}
+template<class T> complex<T> log10(const complex<T>& z) {
+  return __ac::log(z) / __ac::log(T(10));
+}
+template<class T> complex<T> sqrt(const complex<T>& z) {
+  T x = z.real(), y = z.imag();
+  if (x == T(0) && y == T(0))
+    return complex<T>(T(0), y);
+  T w = __ac::sqrt((__ac::abs(x) + __ac::hypot(x, y)) / T(2));
+  if (x >= T(0))
+    return complex<T>(w, y / (T(2) * w));
+  return complex<T>(__ac::abs(y) / (T(2) * w), __ac::copysign(w, y));
+}
+template<class T> complex<T> pow(const complex<T>& x, const complex<T>& y) {
+  if (x == T(0))
+    return y == T(0) ? complex<T>(1) : complex<T>(0);
+  return __ac::exp(y * __ac::log(x));
+}
+template<class T> complex<T> pow(const complex<T>& x, const T& y) {
+  if (x.imag() == T(0) && x.real() > T(0))
+    return complex<T>(__ac::pow(x.real(), y));
+  return __ac::pow(x, complex<T>(y));
+}
+template<class T> complex<T> pow(const T& x, const complex<T>& y) {
+  return __ac::pow(complex<T>(x), y);
+}
+template<class T> complex<T> sinh(const complex<T>& z) {
+  return complex<T>(__ac::sinh(z.real()) * __ac::cos(z.imag()),
+                    __ac::cosh(z.real()) * __ac::sin(z.imag()));
+}
+template<class T> complex<T> cosh(const complex<T>& z) {
+  return complex<T>(__ac::cosh(z.real()) * __ac::cos(z.imag()),
+                    __ac::sinh(z.real()) * __ac::sin(z.imag()));
+}
+template<class T> complex<T> tanh(const complex<T>& z) {
+  T x = z.real(), y = z.imag();
+  if (__ac::abs(x) > T(22))  // beyond any format's precision
+    return complex<T>(__ac::copysign(T(1), x),
+                      T(4) * __ac::cos(y) * __ac::sin(y) * __ac::exp(T(-2) * __ac::abs(x)));
+  T d = __ac::cosh(T(2) * x) + __ac::cos(T(2) * y);
+  return complex<T>(__ac::sinh(T(2) * x) / d, __ac::sin(T(2) * y) / d);
+}
+template<class T> complex<T> sin(const complex<T>& z) {
+  complex<T> r = __ac::sinh(complex<T>(-z.imag(), z.real()));
+  return complex<T>(r.imag(), -r.real());
+}
+template<class T> complex<T> cos(const complex<T>& z) {
+  return __ac::cosh(complex<T>(-z.imag(), z.real()));
+}
+template<class T> complex<T> tan(const complex<T>& z) {
+  complex<T> r = __ac::tanh(complex<T>(-z.imag(), z.real()));
+  return complex<T>(r.imag(), -r.real());
+}
+template<class T> complex<T> asinh(const complex<T>& z) {
+  return __ac::log(z + __ac::sqrt(z * z + T(1)));
+}
+template<class T> complex<T> acosh(const complex<T>& z) {
+  return T(2) * __ac::log(__ac::sqrt((z + T(1)) / T(2)) + __ac::sqrt((z - T(1)) / T(2)));
+}
+template<class T> complex<T> atanh(const complex<T>& z) {
+  return (__ac::log(T(1) + z) - __ac::log(T(1) - z)) / T(2);
+}
+template<class T> complex<T> asin(const complex<T>& z) {
+  complex<T> r = __ac::asinh(complex<T>(-z.imag(), z.real()));
+  return complex<T>(r.imag(), -r.real());
+}
+template<class T> complex<T> acos(const complex<T>& z) {
+  complex<T> r = __ac::asin(z);
+  return complex<T>(__ac::acos(T(0)) - r.real(), -r.imag());
+}
+template<class T> complex<T> atan(const complex<T>& z) {
+  complex<T> r = __ac::atanh(complex<T>(-z.imag(), z.real()));
+  return complex<T>(r.imag(), -r.real());
+}
+
+template<class T, class C, class Tr>
+basic_ostream<C, Tr>& operator<<(basic_ostream<C, Tr>& os, const complex<T>& z) {
+  return os << '(' << z.real() << ',' << z.imag() << ')';
+}
+// Reads "re", "(re)" or "(re,im)".
+template<class T, class C, class Tr>
+basic_istream<C, Tr>& operator>>(basic_istream<C, Tr>& is, complex<T>& z) {
+  C c;
+  T re = T(), im = T();
+  if (!(is >> c))
+    return is;
+  if (c == C('(')) {
+    is >> re >> c;
+    if (is && c == C(','))
+      is >> im >> c;
+    if (is && c != C(')'))
+      is.setstate(4);  // failbit
+  } else {
+    is.putback(c);
+    is >> re;
+  }
+  if (is)
+    z = complex<T>(re, im);
+  return is;
+}
+
+inline namespace literals {
+inline namespace complex_literals {
+constexpr complex<double> operator""i(long double v) { return {0, static_cast<double>(v)}; }
+constexpr complex<double> operator""i(unsigned long long v) {
+  return {0, static_cast<double>(v)};
+}
+constexpr complex<float> operator""if(long double v) { return {0, static_cast<float>(v)}; }
+constexpr complex<float> operator""if(unsigned long long v) {
+  return {0, static_cast<float>(v)};
+}
+constexpr complex<long double> operator""il(long double v) { return {0, v}; }
+constexpr complex<long double> operator""il(unsigned long long v) {
+  return {0, static_cast<long double>(v)};
+}
+}
+}
+
+__AC_END
+
+#endif

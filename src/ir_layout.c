@@ -5,8 +5,10 @@
 //   - it is the unlikely side of an IR_CBR with a hint (__builtin_expect,
 //     carried by ir_build onto the branch), or
 //   - it leads to a doomed block while the branch's other side does not. A
-//     block is doomed when it ends in IR_UNREACHABLE or IR_TRAP (a noreturn
-//     call is followed by IR_UNREACHABLE), or every successor is doomed.
+//     block is doomed when it ends in IR_UNREACHABLE, IR_TRAP or IR_RESUME (a
+//     noreturn call is followed by IR_UNREACHABLE), or every successor is doomed
+//     or a landing pad, or
+//   - it leads to a landing pad (which is not followed below).
 // Hot blocks are those reachable from the entry over the other edges; all
 // others are cold. Cython guards every C-API call with unlikely(), so error
 // handling and traceback code is cold, as are assertion failures.
@@ -24,7 +26,7 @@ static bool ends_doomed(IrBlock *b) {
   if (b->ninsts == 0)
     return false;
   IrOp op = b->insts[b->ninsts - 1].op;
-  return op == IR_UNREACHABLE || op == IR_TRAP;
+  return op == IR_UNREACHABLE || op == IR_TRAP || op == IR_RESUME;
 }
 
 void ir_layout(IrFunc *f) {
@@ -46,7 +48,7 @@ void ir_layout(IrFunc *f) {
         continue;
       bool all = true;
       for (int k = 0; k < b->nsuccs; k++)
-        if (!doomed[b->succs[k]->id])
+        if (!doomed[b->succs[k]->id] && !b->succs[k]->pad)
           all = false;
       if (all) {
         doomed[i] = true;

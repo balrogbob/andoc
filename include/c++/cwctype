@@ -1,0 +1,20 @@
+// <cwctype>
+#ifndef _AC_CWCTYPE
+#define _AC_CWCTYPE
+
+#include <__ac/config.h>
+#include <wctype.h>
+
+__AC_BEGIN
+
+using ::wint_t; using ::wctrans_t; using ::wctype_t; using ::iswalnum; using ::iswalpha;
+using ::iswblank; using ::iswcntrl; using ::iswdigit; using ::iswgraph; using ::iswlower;
+using ::iswprint; using ::iswpunct; using ::iswspace; using ::iswupper; using ::iswxdigit;
+using ::iswctype; using ::wctype; using ::towlower; using ::towupper;
+#if !defined(__ANDROID__) || __ANDROID_API__ >= 26
+using ::towctrans; using ::wctrans;
+#endif
+
+__AC_END
+
+#endif

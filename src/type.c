@@ -35,6 +35,10 @@ Type *complex_types;
 static Type *complex_of[TY_LDOUBLE + 1][2];   // by component kind and signedness
 
 Type *ty_nullptr;    // nullptr_t
+Type *ty_wchar;
+Type *ty_char8;
+Type *ty_char16;
+Type *ty_char32;
 static Type *va_list_ty;
 
 // Follow copy_type() links back to the type the copies were made from.
@@ -45,7 +49,7 @@ static Type *canonical(Type *ty) {
 }
 
 static Type *new_type(TypeKind kind, int size, int align) {
-  Type *ty = xcalloc(1, sizeof(Type));
+  Type *ty = arena_alloc(sizeof(Type));
   ty->kind = kind;
   ty->size = size;
   ty->align = align;
@@ -55,6 +59,13 @@ static Type *new_type(TypeKind kind, int size, int align) {
 static Type *new_unsigned(TypeKind kind, int size) {
   Type *ty = new_type(kind, size, size);
   ty->is_unsigned = true;
+  return ty;
+}
+
+static Type *new_char_type(Type *like, int chr) {
+  Type *ty = new_type(like->kind, like->size, like->align);
+  ty->is_unsigned = like->is_unsigned;
+  ty->chr = chr;
   return ty;
 }
 
@@ -93,6 +104,12 @@ void init_types(void) {
   ty_nullptr = pointer_to(ty_void);
   ty_nullptr->is_nullptr = true;
   va_list_ty = NULL;
+
+  bool wchar16 = target.os == OS_WINDOWS && !target.posix;
+  ty_wchar = new_char_type(wchar16 ? ty_ushort : target.arch == ARCH_ARM64 ? ty_uint : ty_int, 1);
+  ty_char8 = new_char_type(ty_uchar, 2);
+  ty_char16 = new_char_type(ty_ushort, 3);
+  ty_char32 = new_char_type(ty_uint, 4);
 }
 
 bool is_integer(Type *ty) {
@@ -129,7 +146,7 @@ bool is_struct_or_union(Type *ty) {
 }
 
 Type *copy_type(Type *ty) {
-  Type *t = xcalloc(1, sizeof(Type));
+  Type *t = arena_alloc(sizeof(Type));
   *t = *ty;
   t->origin = ty;
   if (t->kind == TY_BITINT) {
@@ -257,7 +274,7 @@ static Token *builtin_name(char *name) {
     file->name = "<built-in>";
     file->contents = "";
   }
-  Token *tok = xcalloc(1, sizeof(Token));
+  Token *tok = arena_alloc(sizeof(Token));
   tok->kind = TK_IDENT;
   tok->loc = name;
   tok->len = strlen(name);
@@ -626,7 +643,7 @@ static Type *arith_common(Type *a, Type *b) {
 
 // Node constructors used only while typing (new_cast is in parse.c).
 static Node *new_node_like(NodeKind kind, Node *from, Type *ty) {
-  Node *n = xcalloc(1, sizeof(Node));
+  Node *n = arena_alloc(sizeof(Node));
   n->kind = kind;
   n->tok = from->tok;
   n->ty = ty;
@@ -703,8 +720,14 @@ static bool is_ptr_like(Type *ty) {
   return ty->kind == TY_PTR || ty->kind == TY_ARRAY || ty->kind == TY_VLA;
 }
 
+void check_not_vector(Type *ty) {
+  if (ty->vector_tok)
+    error_tok(ty->vector_tok, "values of vector types are not supported");
+}
+
 // Result pointer type for an array/pointer operand.
 static Type *decayed(Type *ty) {
+  check_not_vector(ty);
   if (ty->kind == TY_ARRAY || ty->kind == TY_VLA)
     return pointer_to(ty->base);
   if (ty->kind == TY_FUNC)
@@ -738,6 +761,10 @@ void add_type(Node *node) {
   case ND_ASM:
   case ND_FENCE:
     node->ty = ty_void;
+    return;
+
+  case ND_EH_SEL:
+    node->ty = ty_int;
     return;
 
   case ND_NUM:
@@ -936,6 +963,7 @@ void add_type(Node *node) {
       diff->tok = node->tok;
       Node *sz = elem_size_node(node, ptr_base(decayed(a)));
       node->kind = ND_DIV;
+      node->exact = true;
       node->lhs = diff;
       node->rhs = sz;
       node->ty = ty_intptr;

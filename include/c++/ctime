@@ -1,0 +1,19 @@
+// <ctime>
+#ifndef _AC_CTIME
+#define _AC_CTIME
+
+#include <__ac/config.h>
+#include <time.h>
+
+__AC_BEGIN
+
+using ::clock_t; using ::time_t; using ::tm; using ::clock; using ::difftime; using ::mktime;
+using ::time; using ::asctime; using ::ctime; using ::gmtime; using ::localtime;
+using ::strftime;
+#if defined(TIME_UTC) && (!defined(__ANDROID__) || __ANDROID_API__ >= 29)
+using ::timespec; using ::timespec_get;
+#endif
+
+__AC_END
+
+#endif

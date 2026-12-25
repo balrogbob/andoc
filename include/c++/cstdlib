@@ -1,0 +1,30 @@
+// <cstdlib>
+#ifndef _AC_CSTDLIB
+#define _AC_CSTDLIB
+
+#include <__ac/config.h>
+#include <__ac/abs.h>
+#include <stdlib.h>
+
+__AC_BEGIN
+
+using ::div_t; using ::ldiv_t; using ::lldiv_t; using ::abort; using ::atexit; using ::exit;
+using ::_Exit; using ::getenv; using ::system; using ::atof; using ::atoi; using ::atol;
+using ::atoll; using ::strtod; using ::strtof; using ::strtold; using ::strtol; using ::strtoll;
+using ::strtoul; using ::strtoull; using ::rand; using ::srand; using ::malloc; using ::calloc;
+using ::realloc; using ::free; using ::bsearch; using ::qsort; using ::labs; using ::llabs;
+using ::div; using ::ldiv; using ::lldiv; using ::mbstowcs; using ::mbtowc; using ::wcstombs;
+using ::wctomb;
+#if !defined(__ANDROID__) || __ANDROID_API__ >= 26
+using ::mblen;
+#endif
+#if !defined(__ANDROID__) || __ANDROID_API__ >= 28
+using ::aligned_alloc;
+#endif
+#ifndef _WIN32
+using ::at_quick_exit; using ::quick_exit;
+#endif
+
+__AC_END
+
+#endif

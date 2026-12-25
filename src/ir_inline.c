@@ -8,11 +8,13 @@
 #define INLINE_DEPTH_MAX 3     // nesting of inlined bodies inside inlined bodies
 #define INLINE_SIZE_O1 30      // callee size limit at -O1
 #define INLINE_SIZE_O2 60      // at -O2 and above
-#define INLINE_SIZE_INLINE 200 // for functions declared `inline`
+#define INLINE_SIZE_INLINE 80  // for functions declared `inline`, and for templates
+#define INLINE_SIZE_MOVED 200  // a static function with a single call site
+#define INLINE_SIZE_SELF 100   // for a recursive call, with what is inlined into the function
 #define INLINE_GROWTH_PCT 4    // a caller may grow to this many times its size...
 #define INLINE_GROWTH_ADD 200  // ...plus this many instructions
 #define INLINE_SIZE_TINY 12    // callees this small are inlined past the growth budget
-#define INLINE_SIZE_ONCE 2000  // a static function with a single call site, in a loop (-O2)
+#define INLINE_SIZE_ONCE 2000  // the same in a loop (-O2)
 #define INLINE_FRAME_MAX 1024  // callee frame (slot bytes) above which it is not inlined
 
 // --- Helpers -------------------------------------------------------------
@@ -59,7 +61,7 @@ static int count_uses(IrFunc *f, int v) {
 static bool is_pure(IrInst *in) {
   switch (in->op) {
   case IR_LOAD: case IR_STORE: case IR_CALL: case IR_COPY: case IR_ZERO: case IR_PARAM:
-  case IR_RES2: case IR_ASM: case IR_ASMOUT:
+  case IR_RES2: case IR_ASM: case IR_ASMOUT: case IR_LPAD:
     return false;
   default:
     return !ir_is_terminator(in->op) && !in->is_volatile;
@@ -79,9 +81,9 @@ static int64_t accumulate_identity(IrOp op) {
   }
 }
 
-// Does f take or return an aggregate by value? Such functions are neither
-// inlined nor turned into loops: their parameters are stored from memory and
-// their result goes through an address.
+// Does f take or return an aggregate by value? Such functions are not turned
+// into loops: their parameters are stored from memory and their result goes
+// through an address.
 static bool has_aggr_abi(IrFunc *f) {
   if (f->ret_aggr)
     return true;
@@ -365,7 +367,7 @@ void ir_tail_recursion(IrFunc *f, int level) {
     IrBlock *b = f->blocks[bi];
     for (int k = 0; k < b->ninsts; k++) {
       IrInst *in = &b->insts[k];
-      if (in->op != IR_CALL || in->callee != f->fn || in->is_noreturn || in->variadic ||
+      if (in->op != IR_CALL || in->callee != f->fn || in->is_noreturn || in->variadic || in->target[1] ||
           in->nargs != f->nparams || in->nfixed != in->nargs || in->has_dst != f->has_ret)
         continue;
       if (call_has_aggr(in))
@@ -505,13 +507,15 @@ static IrInst *second_result(IrBlock *b, int k) {
   return k + 1 < b->ninsts && b->insts[k + 1].op == IR_RES2 ? &b->insts[k + 1] : NULL;
 }
 
+// Whether both are scalars, or aggregates that can be copied to each other.
+static bool same_aggr(Type *a, Type *b) {
+  return a && b ? a->size == b->size : a == b;
+}
+
 static bool may_inline(IrFunc *f, IrFunc *cf, IrInst *call, bool ret_cx, int depth, int level) {
   if (!cf->fn || cf->nblocks == 0 || !call->callee)
     return false;
   if (cf->fn->is_noinline)
-    return false;
-  // The copy would read the aggregate's address as a scalar argument.
-  if (has_aggr_abi(cf) || call_has_aggr(call))
     return false;
   if (cf->nparams != call->nargs || call->nfixed != call->nargs || call->variadic)
     return false;
@@ -519,8 +523,11 @@ static bool may_inline(IrFunc *f, IrFunc *cf, IrInst *call, bool ret_cx, int dep
     return false;
   if (cf->ret_cx != ret_cx)
     return false;
+  if (!same_aggr(cf->ret_aggr, call->aggr))
+    return false;
   for (int i = 0; i < cf->nparams; i++)
     if (cf->param_types[i] != call->args[i].type ||
+        !same_aggr(cf->param_aggr ? cf->param_aggr[i] : NULL, call->args[i].aggr) ||
         (cf->param_cx && cf->param_cx[i]) != call->args[i].cx)
       return false;
   // Recursion is unrolled one level, from the function's own body only:
@@ -546,15 +553,66 @@ static bool may_inline(IrFunc *f, IrFunc *cf, IrInst *call, bool ret_cx, int dep
     return false;
   if (once_mode)
     return cf->called_once &&
-           count_insts(cf) <= (site_loop_depth > 0 ? INLINE_SIZE_ONCE : INLINE_SIZE_INLINE);
+           count_insts(cf) <= (site_loop_depth > 0 ? INLINE_SIZE_ONCE : INLINE_SIZE_MOVED);
   if (cf->fn->is_always_inline)
     return true;
   int limit = cf->fn->is_inline ? INLINE_SIZE_INLINE : level >= 2 ? INLINE_SIZE_O2 : INLINE_SIZE_O1;
   return count_insts(cf) <= limit;
 }
 
+// Where the exceptions that leave an inlined body go on: the landing pad's
+// block without its IR_LPADs, which get the vregs *ptr and *sel. Returns NULL
+// if that block is there already, and the new block otherwise.
+static IrBlock *split_pad(IrBlock *pad, IrBlock **rest, int *ptr, int *sel) {
+  int n = 0;
+  *ptr = *sel = -1;
+  for (; pad->insts[n].op == IR_LPAD; n++)
+    *(pad->insts[n].imm ? sel : ptr) = pad->insts[n].dst;
+  if (pad->insts[n].op == IR_JMP) {
+    *rest = pad->insts[n].target[0];
+    return NULL;
+  }
+  IrBlock *b = *rest = calloc(1, sizeof(IrBlock));
+  b->ninsts = b->cap = pad->ninsts - n;
+  b->insts = calloc(b->ninsts, sizeof(IrInst));
+  memcpy(b->insts, pad->insts + n, sizeof(IrInst) * b->ninsts);
+  pad->ninsts = n;
+  ir_append(pad, IR_JMP)->target[0] = b;
+  return b;
+}
+
+static void push_block(IrBlock ***list, int *n, IrBlock *b) {
+  *list = realloc(*list, sizeof(IrBlock *) * (*n + 1));
+  (*list)[(*n)++] = b;
+}
+
+static void copy_operand(IrBlock *b, IrType t, int dst, IrOperand a) {
+  if (dst < 0)
+    return;
+  IrInst mv = mk_inst(a.kind == IRO_VREG ? IR_MOV : IR_CONST, t);
+  mv.has_dst = true;
+  mv.dst = dst;
+  if (a.kind == IRO_VREG)
+    mv.a = a;
+  else
+    mv.imm = a.imm;
+  *ir_append(b, mv.op) = mv;
+}
+
+// Appends a copy of size bytes at the address in `from` to the one in vreg to.
+static void put_copy(IrFunc *f, IrBlock *b, int to, IrOperand from, int64_t size) {
+  IrInst c = mk_inst(IR_COPY, IRT_I64);
+  c.a = ir_vreg_op(f, to);
+  c.b = from;
+  c.b.aggr = NULL;
+  c.imm = size;
+  *ir_append(b, IR_COPY) = c;
+}
+
 // Replaces the call at b->insts[k] by a copy of cf's body. The copied
 // blocks are placed after b, followed by the continuation (the rest of b).
+// If the call has a landing pad, so do the calls of the copy: their own ones
+// also take what that pad takes, and what they pass on goes on after it.
 static void inline_call(IrFunc *f, int bi, int k, IrFunc *cf, int **depth) {
   IrBlock *b = f->blocks[bi];
   IrInst call = b->insts[k];
@@ -584,11 +642,35 @@ static void inline_call(IrFunc *f, int bi, int k, IrFunc *cf, int **depth) {
   jmp.target[0] = nb[0];
   *ir_append(b, IR_JMP) = jmp;
 
+  IrBlock *pad = call.target[1], *pad_rest = NULL, *pad_new = NULL;
+  int pad_ptr = -1, pad_sel = -1;
+  if (pad)
+    pad_new = split_pad(pad, &pad_rest, &pad_ptr, &pad_sel);
+
+  // Layout: the copies right after b, then the continuation.
+  IrBlock **all = NULL;
+  int nall = 0;
   for (int j = 0; j < nc; j++) {
-    IrBlock *src = cf->blocks[j];
+    IrBlock *src = cf->blocks[j], *dst = nb[j];
+    push_block(&all, &nall, dst);
+    if (src->pad) {
+      dst->pad = ir_copy_pad(src->pad);
+      if (pad)
+        eh_pad_add(dst->pad, pad->pad);
+    }
     for (int q = 0; q < src->ninsts; q++) {
       IrInst *s = &src->insts[q];
-      IrInst *d = ir_append(nb[j], s->op);
+      if (pad && q && s->op != IR_RES2 && s->op != IR_UNREACHABLE) {
+        // After a call that had no landing pad.
+        IrInst *p = &src->insts[q - 1 - (src->insts[q - 1].op == IR_RES2)];
+        if (p->op == IR_CALL && !p->nothrow && !p->target[1]) {
+          IrBlock *next = calloc(1, sizeof(IrBlock));
+          ir_append(dst, IR_JMP)->target[0] = next;
+          push_block(&all, &nall, next);
+          dst = next;
+        }
+      }
+      IrInst *d = ir_append(dst, s->op);
       *d = *s;
       if (d->has_dst)
         d->dst = vmap[d->dst];
@@ -617,7 +699,34 @@ static void inline_call(IrFunc *f, int bi, int k, IrFunc *cf, int **depth) {
       for (int t = 0; t < 2; t++)
         if (d->target[t])
           d->target[t] = nb[callee_index(cf, d->target[t])];
-      if (d->op == IR_PARAM) {
+      if (d->op == IR_CALL && !d->nothrow && !d->target[1]) {
+        d->target[1] = pad;
+        d->nothrow = call.nothrow;
+      }
+      if (d->op == IR_RESUME && pad) {
+        IrInst r = *d;
+        dst->ninsts--;
+        copy_operand(dst, IRT_I64, pad_ptr, r.a);
+        copy_operand(dst, IRT_I32, pad_sel, r.b);
+        ir_append(dst, IR_JMP)->target[0] = pad_rest;
+        continue;
+      }
+      if (d->op == IR_PARAM && d->aggr) {
+        // The slot gets a copy of the argument.
+        IrAddr to = d->addr;
+        int64_t size = d->aggr->size;
+        *d = mk_inst(IR_ADDR, IRT_I64);
+        d->has_dst = true;
+        d->addr = to;
+        d->addr.slot = smap[to.slot];
+        d->dst = ir_new_vreg(f, IRT_I64, NULL);
+        put_copy(f, dst, d->dst, call.args[s->imm], size);
+      } else if (d->op == IR_RET && call.aggr) {
+        IrOperand from = d->a;
+        dst->ninsts--;
+        put_copy(f, dst, call.b.vreg, from, call.aggr->size);
+        ir_append(dst, IR_JMP)->target[0] = cont;
+      } else if (d->op == IR_PARAM) {
         // The argument of the call, read at the entry of the copy.
         IrOperand arg = call.args[d->imm];
         if (arg.kind == IRO_VREG) {
@@ -640,11 +749,11 @@ static void inline_call(IrFunc *f, int bi, int k, IrFunc *cf, int **depth) {
             mv.dst = im;
             mv.a = d->b;
             d->b = (IrOperand){0};
-            *ir_append(nb[j], IR_MOV) = mv;
+            *ir_append(dst, IR_MOV) = mv;
           }
           IrInst jj = mk_inst(IR_JMP, IRT_I32);
           jj.target[0] = cont;
-          *ir_append(nb[j], IR_JMP) = jj;
+          *ir_append(dst, IR_JMP) = jj;
         } else {
           d->op = IR_JMP;
           d->has_a = false;
@@ -654,23 +763,39 @@ static void inline_call(IrFunc *f, int bi, int k, IrFunc *cf, int **depth) {
     }
   }
 
-  // Layout: copies right after b, then the continuation.
-  IrBlock **all = calloc(nc + 1, sizeof(IrBlock *));
-  int *ins_depth = calloc(nc + 1, sizeof(int));
-  for (int j = 0; j < nc; j++) {
-    all[j] = nb[j];
-    ins_depth[j] = (*depth)[bi] + 1;
-  }
-  all[nc] = cont;
-  ins_depth[nc] = (*depth)[bi];
-  splice_blocks(f, bi, all, nc + 1, ins_depth, depth);
+  int ncopy = nall;
+  push_block(&all, &nall, cont);
+  if (pad_new)
+    push_block(&all, &nall, pad_new);
+  int *ins_depth = calloc(nall, sizeof(int));
+  for (int j = 0; j < nall; j++)
+    ins_depth[j] = (*depth)[bi] + (j < ncopy);
+  for (int j = 0; pad_new && j < f->nblocks; j++)
+    if (f->blocks[j] == pad)
+      ins_depth[nall - 1] = (*depth)[j];
+  splice_blocks(f, bi, all, nall, ins_depth, depth);
+}
+
+// The size of a recursive function with the bodies that it will take in.
+static int full_size(IrFunc *f, IrLookup lookup) {
+  int n = count_insts(f);
+  for (int i = 0; i < f->nblocks; i++)
+    for (int k = 0; k < f->blocks[i]->ninsts; k++) {
+      IrInst *in = &f->blocks[i]->insts[k];
+      IrFunc *cf = in->op == IR_CALL && in->callee && in->callee != f->fn ? lookup(in->callee) : NULL;
+      if (cf && !cf->fn->is_noinline && count_insts(cf) <= INLINE_SIZE_INLINE)
+        n += count_insts(cf);
+    }
+  return n;
 }
 
 void ir_inline(IrFunc *f, IrLookup lookup, int level) {
   if (level < 1 || f->nblocks == 0)
     return;
+  for (int s = 0; s < f->nslots; s++)
+    f->slots[s].whole = false;     // for ir_sroa to look at again
   int budget = count_insts(f) * INLINE_GROWTH_PCT + INLINE_GROWTH_ADD;
-  int cur = count_insts(f);
+  int cur = count_insts(f), self_size = 0;
   int *depth = calloc(f->nblocks, sizeof(int));
   // Blocks are visited in layout order; copies are inserted after the
   // block being visited, so they and the continuation get visited too.
@@ -684,6 +809,12 @@ void ir_inline(IrFunc *f, IrLookup lookup, int level) {
       site_loop_depth = b->loop_depth;
       if (!cf || !may_inline(f, cf, in, second_result(b, k) != NULL, depth[bi], level))
         continue;
+      if (cf->fn == f->fn) {
+        if (!self_size)
+          self_size = full_size(cf, lookup);
+        if (self_size > INLINE_SIZE_SELF)
+          continue;
+      }
       int csize = count_insts(cf);
       // Tiny callees (CPython/Cython helper macros as functions) are always
       // worth inlining; larger ones must fit the caller's growth budget.

@@ -19,6 +19,7 @@ struct LFile {
   ObjFile *obj;        // object (NULL for shared libraries)
   SharedLib *so;       // shared library (NULL for objects)
   int machine;
+  bool hidden;         // from an archive of --exclude-libs
   bool as_needed;      // shared library from AS_NEEDED(): DT_NEEDED only if used
   bool used;           // shared library provides a referenced symbol
 };
@@ -65,6 +66,7 @@ struct Sym {
   uint64_t csize, calign;
   // shared library that defines it (first one wins)
   LFile *so_def;
+  bool so_undef;       // a shared library refers to it, but does not define it
   // undefined references
   bool undef;
   bool strong_undef;
@@ -76,6 +78,7 @@ struct Sym {
   char *lsec;          // section name for LK_SEC_START / LK_SEC_STOP
   // output properties
   uint8_t vis;
+  uint8_t in_vis;      // the strictest visibility in the input objects
   uint8_t bind;        // SB_* for the dynamic symbol
   bool exported;       // defined and in .dynsym
   bool preempt;        // preemptible at run time
@@ -95,6 +98,7 @@ struct Archive {
   int n;
   ObjFile **parsed;    // parsed members (lazy)
   bool *loaded;
+  bool hidden;         // --exclude-libs: what it defines is not exported
 };
 
 // Input loading and symbol resolution shared with the PE writer.
@@ -114,6 +118,12 @@ void pull_archives(void);
 void alloc_commons(void);
 void define_dso_handle(void);
 void link_sort_init_isecs(ISec **a, int n);
+
+// link_eh.c
+ISec *eh_frame_merge(ISec **in, int n);
+uint64_t eh_frame_hdr_size(void);
+void eh_frame_hdr_write(uint8_t *hdr, uint64_t hdr_addr, const uint8_t *eh, uint64_t eh_addr,
+                        uint64_t size);
 
 // pe_write.c
 bool pe_add_def(char *path, char *text, bool as_library);

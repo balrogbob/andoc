@@ -1,0 +1,158 @@
+// <unordered_set>
+#ifndef _AC_UNORDERED_SET
+#define _AC_UNORDERED_SET
+
+#include <__ac/hashtable.h>
+
+__AC_BEGIN
+
+template<class Key, class Hash = hash<Key>, class Eq = equal_to<Key>,
+         class Alloc = allocator<Key>>
+class unordered_set;
+template<class Key, class Hash = hash<Key>, class Eq = equal_to<Key>,
+         class Alloc = allocator<Key>>
+class unordered_multiset;
+
+template<class Key, class Hash, class Eq, class Alloc>
+class unordered_set : public __detail::__hashtable<Key, Key, __detail::__key_self, Hash, Eq, Alloc, false> {
+  using Base = __detail::__hashtable<Key, Key, __detail::__key_self, Hash, Eq, Alloc, false>;
+
+public:
+  using typename Base::value_type;
+  using typename Base::size_type;
+  using typename Base::iterator;
+  using typename Base::const_iterator;
+
+  unordered_set() : unordered_set(size_type(0)) {}
+  explicit unordered_set(size_type n, const Hash& h = Hash(), const Eq& e = Eq(),
+      const Alloc& a = Alloc()) : Base(n, h, e, a) {}
+  unordered_set(size_type n, const Alloc& a) : Base(n, Hash(), Eq(), a) {}
+  unordered_set(size_type n, const Hash& h, const Alloc& a) : Base(n, h, Eq(), a) {}
+  explicit unordered_set(const Alloc& a) : Base(0, Hash(), Eq(), a) {}
+  template<class I>
+  unordered_set(I first, I last, size_type n = 0, const Hash& h = Hash(), const Eq& e = Eq(),
+      const Alloc& a = Alloc()) : Base(n, h, e, a) {
+    this->insert(first, last);
+  }
+  template<class I>
+  unordered_set(I first, I last, size_type n, const Alloc& a) : unordered_set(first, last, n, Hash(), Eq(), a) {}
+  template<class I>
+  unordered_set(I first, I last, size_type n, const Hash& h, const Alloc& a)
+      : unordered_set(first, last, n, h, Eq(), a) {}
+  unordered_set(initializer_list<value_type> l, size_type n = 0, const Hash& h = Hash(),
+      const Eq& e = Eq(), const Alloc& a = Alloc()) : Base(n, h, e, a) {
+    this->insert(l);
+  }
+  unordered_set(initializer_list<value_type> l, size_type n, const Alloc& a)
+      : unordered_set(l, n, Hash(), Eq(), a) {}
+  unordered_set(initializer_list<value_type> l, size_type n, const Hash& h, const Alloc& a)
+      : unordered_set(l, n, h, Eq(), a) {}
+  unordered_set(const unordered_set&) = default;
+  unordered_set(unordered_set&&) = default;
+  unordered_set(const unordered_set& o, const Alloc& a) : Base(o, a) {}
+  unordered_set(unordered_set&& o, const Alloc& a) : Base(static_cast<Base&&>(o), a) {}
+  unordered_set& operator=(const unordered_set&) = default;
+  unordered_set& operator=(unordered_set&&) = default;
+  unordered_set& operator=(initializer_list<value_type> l) {
+    this->clear();
+    this->insert(l);
+    return *this;
+  }
+};
+
+template<class K, class H, class E, class A>
+bool operator==(const unordered_set<K, H, E, A>& a, const unordered_set<K, H, E, A>& b) { return a.__equals(b); }
+template<class K, class H, class E, class A>
+bool operator!=(const unordered_set<K, H, E, A>& a, const unordered_set<K, H, E, A>& b) { return !a.__equals(b); }
+template<class K, class H, class E, class A>
+void swap(unordered_set<K, H, E, A>& a, unordered_set<K, H, E, A>& b) noexcept(noexcept(a.swap(b))) { a.swap(b); }
+template<class K, class H, class E, class A, class Pred>
+size_t erase_if(unordered_set<K, H, E, A>& c, Pred pred) {
+  size_t before = c.size();
+  for (auto it = c.begin(); it != c.end();) {
+    if (pred(*it))
+      it = c.erase(it);
+    else
+      ++it;
+  }
+  return before - c.size();
+}
+
+template<class I, class K = __detail::__iter_value<I>>
+unordered_set(I, I, size_t = 0) -> unordered_set<K>;
+template<class K>
+unordered_set(initializer_list<K>, size_t = 0) -> unordered_set<K>;
+
+template<class Key, class Hash, class Eq, class Alloc>
+class unordered_multiset : public __detail::__hashtable<Key, Key, __detail::__key_self, Hash, Eq, Alloc, true> {
+  using Base = __detail::__hashtable<Key, Key, __detail::__key_self, Hash, Eq, Alloc, true>;
+
+public:
+  using typename Base::value_type;
+  using typename Base::size_type;
+  using typename Base::iterator;
+  using typename Base::const_iterator;
+
+  unordered_multiset() : unordered_multiset(size_type(0)) {}
+  explicit unordered_multiset(size_type n, const Hash& h = Hash(), const Eq& e = Eq(),
+      const Alloc& a = Alloc()) : Base(n, h, e, a) {}
+  unordered_multiset(size_type n, const Alloc& a) : Base(n, Hash(), Eq(), a) {}
+  unordered_multiset(size_type n, const Hash& h, const Alloc& a) : Base(n, h, Eq(), a) {}
+  explicit unordered_multiset(const Alloc& a) : Base(0, Hash(), Eq(), a) {}
+  template<class I>
+  unordered_multiset(I first, I last, size_type n = 0, const Hash& h = Hash(), const Eq& e = Eq(),
+      const Alloc& a = Alloc()) : Base(n, h, e, a) {
+    this->insert(first, last);
+  }
+  template<class I>
+  unordered_multiset(I first, I last, size_type n, const Alloc& a) : unordered_multiset(first, last, n, Hash(), Eq(), a) {}
+  template<class I>
+  unordered_multiset(I first, I last, size_type n, const Hash& h, const Alloc& a)
+      : unordered_multiset(first, last, n, h, Eq(), a) {}
+  unordered_multiset(initializer_list<value_type> l, size_type n = 0, const Hash& h = Hash(),
+      const Eq& e = Eq(), const Alloc& a = Alloc()) : Base(n, h, e, a) {
+    this->insert(l);
+  }
+  unordered_multiset(initializer_list<value_type> l, size_type n, const Alloc& a)
+      : unordered_multiset(l, n, Hash(), Eq(), a) {}
+  unordered_multiset(initializer_list<value_type> l, size_type n, const Hash& h, const Alloc& a)
+      : unordered_multiset(l, n, h, Eq(), a) {}
+  unordered_multiset(const unordered_multiset&) = default;
+  unordered_multiset(unordered_multiset&&) = default;
+  unordered_multiset(const unordered_multiset& o, const Alloc& a) : Base(o, a) {}
+  unordered_multiset(unordered_multiset&& o, const Alloc& a) : Base(static_cast<Base&&>(o), a) {}
+  unordered_multiset& operator=(const unordered_multiset&) = default;
+  unordered_multiset& operator=(unordered_multiset&&) = default;
+  unordered_multiset& operator=(initializer_list<value_type> l) {
+    this->clear();
+    this->insert(l);
+    return *this;
+  }
+};
+
+template<class K, class H, class E, class A>
+bool operator==(const unordered_multiset<K, H, E, A>& a, const unordered_multiset<K, H, E, A>& b) { return a.__equals(b); }
+template<class K, class H, class E, class A>
+bool operator!=(const unordered_multiset<K, H, E, A>& a, const unordered_multiset<K, H, E, A>& b) { return !a.__equals(b); }
+template<class K, class H, class E, class A>
+void swap(unordered_multiset<K, H, E, A>& a, unordered_multiset<K, H, E, A>& b) noexcept(noexcept(a.swap(b))) { a.swap(b); }
+template<class K, class H, class E, class A, class Pred>
+size_t erase_if(unordered_multiset<K, H, E, A>& c, Pred pred) {
+  size_t before = c.size();
+  for (auto it = c.begin(); it != c.end();) {
+    if (pred(*it))
+      it = c.erase(it);
+    else
+      ++it;
+  }
+  return before - c.size();
+}
+
+template<class I, class K = __detail::__iter_value<I>>
+unordered_multiset(I, I, size_t = 0) -> unordered_multiset<K>;
+template<class K>
+unordered_multiset(initializer_list<K>, size_t = 0) -> unordered_multiset<K>;
+
+__AC_END
+
+#endif

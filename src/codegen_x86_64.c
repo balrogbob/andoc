@@ -463,6 +463,8 @@ static bool uses_dynamic_stack(void);
 static bool jumps_restore_sp(void);
 static int label_stub(int id);
 static void live_vla_push(int64_t off);
+static EhFunc eh;             // unwind tables of the function
+static void end_call(size_t at, bool nothrow);
 static int64_t scratch_off;   // 16-byte scratch slot (struct returns, constants)
 static int64_t hidden_ret_off;// saved hidden result pointer (MEMORY returns)
 static int64_t va_save_off;   // register save area of variadic functions
@@ -1341,7 +1343,7 @@ static bool is_local_binding(Obj *v) {
     return true;
   if (!target.pic)
     return true;   // no GOT (Windows: the PE linker resolves every address)
-  return v->is_definition && (v->is_static || v->is_hidden || v->is_protected);
+  return v->is_definition && (v->is_static || v->is_hidden || v->is_protected || exe_variable(v));
 }
 
 // Address of a global function or variable into rax.
@@ -2037,6 +2039,14 @@ static void gen_stmt_expr(Node *n) {
 }
 
 // __builtin_alloca: move rsp down, return the new bottom.
+// Keeps rsp for the landing pads of a function that moves it (see gen_try).
+static int64_t cur_sp_off;    // its frame slot, or 0
+
+static void note_sp(void) {
+  if (cur_sp_off)
+    enc_store(code, 8, rm_mem(RBP, cur_sp_off), RSP);
+}
+
 static void gen_alloca(Node *n) {
   gen_expr(n->lhs);
   enc_alu_ri(code, ALU_ADD, 8, rm_reg(RAX), 15);
@@ -2062,6 +2072,7 @@ static void gen_alloca(Node *n) {
     if (n->vla_storage)
       live_vla_push(n->var->offset);
   }
+  note_sp();
   enc_mov_rr(code, 8, RAX, RSP);
 }
 
@@ -2119,6 +2130,9 @@ static void gen_asm(Node *n) {
 static void gen_expr(Node *n) {
   switch (n->kind) {
   case ND_NULL_EXPR:
+    return;
+  case ND_EH_SEL:
+    enc_mov_imm(code, RAX, eh_type_id(n->var));
     return;
   case ND_NUM:
     gen_num(n);
@@ -2565,12 +2579,14 @@ static void gen_funcall(Node *n) {
   if (kcallee >= 0)
     enc_load(code, 8, R11, rm_mem(RBP, temp_disp(kcallee)));
   enc_mov_imm(code, RAX, sse);
+  size_t call = code->len;
   if (direct) {
     size_t at = enc_call(code);
     reloc(at, R_X86_64_PLT32, obj_symbol_name(n->lhs->var), -4);
   } else {
     enc_call_r(code, R11);
   }
+  end_call(call, n->nothrow);
 
   if (realign)
     enc_load(code, 8, RSP, rm_mem(RBP, n->var->offset));   // undoes the area and the alignment
@@ -3186,6 +3202,7 @@ static int save_sp(void) {
 
 static void restore_sp(int k) {
   enc_load(code, 8, RSP, rm_mem(RBP, temp_disp(k)));
+  note_sp();
 }
 
 // Jumps out of VLA scopes (C11 6.2.4: a VLA's storage lasts until its scope
@@ -3243,7 +3260,97 @@ static void emit_label_stubs(void) {
       continue;
     define_label(ls.stub);
     enc_load(code, 8, RSP, rm_mem(RBP, ls.level ? ls.level : base_sp_off));
+    note_sp();
     emit_jmp(id);
+  }
+}
+
+// ND_TRY. The unwinder enters a function at a landing pad, with the registers
+// that the function saved, rbp above all, as they were at the call; rax is the
+// exception's pointer and edx the selector. The pads of a function come after
+// its last instruction. A pad restores rsp, stores the two values in the
+// variables of its ND_TRY and jumps to the handler if the exception is meant
+// for it: the selector may be that of an ND_TRY further out.
+typedef struct Try Try;
+struct Try {
+  Try *next;        // the function's next ND_TRY
+  Try *outer;       // the ND_TRY around this one
+  Node *node;
+  EhPad pad;
+  int enter;        // label: rax and rdx hold the pointer and the selector
+  int handler;
+};
+
+static Try *all_try, **last_try;
+static Try *cur_try;       // the ND_TRY whose body the code is in
+static Try *cur_handler;   // the ND_TRY whose handler the code is in
+
+// The code since `at` was a call.
+static void end_call(size_t at, bool nothrow) {
+  if (!nothrow)
+    eh_call(&eh, at, code->len, cur_try ? &cur_try->pad : NULL);
+}
+
+static void gen_try(Node *n) {
+  Try *t = xcalloc(1, sizeof(Try)), *handler = cur_handler;
+  t->outer = cur_try;
+  t->node = n;
+  t->pad.cleanup = n->eh_cleanup;
+  eh_pad_types(&t->pad, n->eh_types, n->eh_ntypes);
+  if (cur_try)
+    eh_pad_add(&t->pad, &cur_try->pad);
+  t->enter = new_label();
+  t->handler = new_label();
+  *last_try = t;
+  last_try = &t->next;
+
+  int end = new_label();
+  cur_try = t;
+  gen_stmt(n->then);
+  cur_try = t->outer;
+  emit_jmp(end);
+  define_label(t->handler);
+  cur_handler = t;
+  gen_stmt(n->els);
+  cur_handler = handler;
+  define_label(end);
+}
+
+// Goes on with the exception of t outside of it.
+static void gen_resume(Try *t) {
+  enc_load(code, 8, RAX, rm_mem(RBP, t->node->eh_ptr->offset));
+  enc_load(code, 4, RDX, rm_mem(RBP, t->node->eh_sel->offset));
+  if (t->outer) {
+    emit_jmp(t->outer->enter);
+    return;
+  }
+  enc_mov_rr(code, 8, RDI, RAX);
+  size_t call = code->len, at = enc_call(code);
+  reloc(at, R_X86_64_PLT32, "_Unwind_Resume", -4);
+  eh_call(&eh, call, code->len, NULL);
+  enc_ud2(code);
+}
+
+static void emit_landing_pads(int64_t frame) {
+  for (Try *t = all_try; t; t = t->next) {
+    Node *n = t->node;
+    t->pad.pos = code->len;
+    if (cur_sp_off)
+      enc_load(code, 8, RSP, rm_mem(RBP, cur_sp_off));
+    else
+      enc_lea(code, RSP, rm_mem(RBP, -frame));
+    define_label(t->enter);
+    enc_store(code, 8, rm_mem(RBP, n->eh_ptr->offset), RAX);
+    enc_store(code, 4, rm_mem(RBP, n->eh_sel->offset), RDX);
+    if (n->eh_cleanup) {
+      emit_jmp(t->handler);
+      continue;
+    }
+    for (int i = 0; i < n->eh_ntypes; i++) {
+      enc_alu_ri(code, ALU_CMP, 4, rm_reg(RDX), eh_type_id(n->eh_types[i]));
+      emit_jcc(CC_E, t->handler);
+    }
+    gen_resume(t);
   }
 }
 
@@ -3420,6 +3527,12 @@ static void gen_stmt(Node *n) {
     if (n->lhs)
       gen_stmt(n->lhs);
     return;
+  case ND_TRY:
+    gen_try(n);
+    return;
+  case ND_EH_RESUME:
+    gen_resume(cur_handler);
+    return;
   default:
     gen_expr(n);
     return;
@@ -3458,6 +3571,8 @@ static bool call_needs_realign(Node *n) {
 // are read by frame allocation, so a file-local type keeps this unit-testable.
 static Type call_slot_ty = {.kind = TY_LONG, .size = 8, .align = 8};
 
+static bool has_try;   // scan_expr saw an ND_TRY
+
 static void scan_expr(Node *n) {
   for (; n; n = n->next) {
     if (n->kind == ND_VAR && n->var->is_local)
@@ -3467,6 +3582,11 @@ static void scan_expr(Node *n) {
       returns_twice_fn = true;
     if (n->kind == ND_FUNCALL && n->ret_buffer)
       add_extra(n->ret_buffer);
+    if (n->kind == ND_TRY) {
+      has_try = true;
+      add_extra(n->eh_ptr);
+      add_extra(n->eh_sel);
+    }
     if (n->kind == ND_FUNCALL && call_needs_realign(n)) {
       Obj *s = xcalloc(1, sizeof(Obj));
       s->ty = &call_slot_ty;   // saved rsp
@@ -3656,7 +3776,10 @@ static void emit_prologue(Obj *fn, ArgPlace *pp, int np, bool ret_mem, size_t *f
     return;
   }
   enc_push(code, RBP);
+  eh_cfa(&eh, code->len, RSP, 16);
+  eh_saved(&eh, code->len, RBP, false, -16);
   enc_mov_rr(code, 8, RBP, RSP);
+  eh_cfa(&eh, code->len, RBP, 16);
   buf_u8(code, 0x48);          // sub rsp, imm32 (patched with the frame size)
   buf_u8(code, 0x81);
   buf_u8(code, 0xEC);
@@ -3771,6 +3894,7 @@ static void gen_function(Obj *fn) {
 
   // Frame: fixed slots first, then parameters, locals and scanned objects.
   nextra = 0;
+  has_try = false;
   scan_expr(fn->body);
   if (target.ms_abi) {
     if (ret_mem)
@@ -3793,17 +3917,23 @@ static void gen_function(Obj *fn) {
     memset(label_sp, 0, sizeof(LabelSp) * cap_label_sp);
   if (uses_dynamic_stack())
     base_sp_off = alloc_frame(8, 8);
+  cur_sp_off = has_try && uses_dynamic_stack() ? alloc_frame(8, 8) : 0;
+  all_try = cur_try = cur_handler = NULL;
+  last_try = &all_try;
 
   size_t frame_imm;
+  eh_start(&eh, start);
   emit_prologue(fn, pp, np, ret_mem, &frame_imm);
   if (uses_dynamic_stack())
     enc_store(code, 8, rm_mem(RBP, base_sp_off), RSP);
+  note_sp();
 
   int nsaves = asm_fn_saves(fn);
   int64_t *saves = xcalloc(nsaves + 1, sizeof(int64_t));
   for (int k = 0; k < nsaves; k++)
     saves[k] = alloc_frame(16, 16);
   asm_fn_save(out_obj, text_sec, fn, saves, false);
+  asm_fn_unwind(&eh, code->len, fn, saves);
 
   gen_stmt(fn->body);
 
@@ -3827,6 +3957,7 @@ static void gen_function(Obj *fn) {
     emit_label_stubs();
 
   int64_t frame = align_to((uint64_t)(locals_size + 16 * (int64_t)max_depth), 16);
+  emit_landing_pads(frame);
   buf_patch_u32(code, frame_imm, (uint32_t)frame);
   if (target.ms_abi) {
     ms_unw.ops[ms_unw.nops - 1].val = (uint32_t)frame;   // the sub (>= 16: the scratch slot)
@@ -3841,6 +3972,7 @@ static void gen_function(Obj *fn) {
   set_func_binding(sym, fn);
   if (target.ms_abi)
     win_unwind_emit(out_obj, text_sec, start, code->len, &ms_unw);
+  eh_emit(out_obj, text_sec, &eh, code->len);
 }
 
 void codegen_x86_64(Obj *prog, ObjFile *out) {
@@ -3854,5 +3986,6 @@ void codegen_x86_64(Obj *prog, ObjFile *out) {
       continue;
     gen_function(fn);
   }
+  eh_finish();
   emit_global_data(prog, out);
 }

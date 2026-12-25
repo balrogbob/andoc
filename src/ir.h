@@ -142,6 +142,10 @@ typedef enum {
   //   both with IrOperand.cx set. nargs and nfixed count both;
   // - a result is in dst (the real part) and in the dst of an IR_RES2 that
   //   follows the call.
+  //
+  // An exception that leaves the call enters the landing pad target[1], if
+  // that is set (see "Exceptions" below).
+  //
   // ir_lower_complex_abi turns them into what the ABI passes before register
   // allocation. After it no operand has cx, and an IR_RES2 means that the
   // call returns two values, in the first two floating result registers.
@@ -185,6 +189,11 @@ typedef enum {
   // - A complex parameter is two scalar ones (IrFunc.param_cx).
   IR_PARAM,
 
+  // The first instructions of a landing pad: dst = the exception's pointer
+  // (Inst.imm 0, I64) or its selector (Inst.imm 1, I32). Unused ones are
+  // removed.
+  IR_LPAD,
+
   // Vectors (128-bit, see IRT_V128). Inst.lane is the lane type (I32, I64,
   // F32 or F64). These are the only instructions that read or write V128
   // values besides IR_MOV; existing scalar passes must leave them alone.
@@ -221,6 +230,8 @@ typedef enum {
                      // it to the hidden result pointer (and returns that
                      // pointer in rax on x86_64). A complex result has its
                      // imaginary part in b (IrFunc.ret_cx).
+  IR_RESUME,         // goes on with the exception a (I64) with selector b (I32)
+                     // outside the function: _Unwind_Resume(a)
   IR_UNREACHABLE,    // __builtin_unreachable(); also after noreturn calls
   IR_TRAP,           // __builtin_trap(): executes a trap instruction (ud2 / brk).
                      // Unlike IR_UNREACHABLE it is reached at run time, so
@@ -284,6 +295,8 @@ typedef struct IrAsm {
   struct IrAsmPlan *plan;
 } IrAsm;
 
+#define IR_ALIAS_CLASSES 7
+
 typedef struct IrInst {
   IrOp op : 8;
   IrType type : 8;
@@ -298,6 +311,9 @@ typedef struct IrInst {
   uint8_t bits;      // IR_SEXT / IR_ZEXT
   uint8_t mem_size;
   bool mem_signed;
+  uint8_t alias;     // IR_LOAD / IR_STORE: what the object is accessed as; two
+                     // accesses with different classes are to different objects.
+                     // 0: it may be to any object (alias_class in ir_build.c)
   bool is_volatile;  // a volatile access: never removed, merged or reordered
   bool is_signed;    // IR_ADDO / IR_SUBO / IR_MULO
   IrType lane : 8;   // IR_V*: lane type
@@ -321,6 +337,10 @@ typedef struct IrInst {
   bool unproto;      // IR_CALL: the callee has no prototype (MS ABI: its
                      // floating arguments also go in integer registers)
   bool is_noreturn;
+  bool is_sret;      // IR_CALL: the first argument is the address of a C++ class
+                     // result (Type.is_sret)
+  bool nothrow;      // IR_CALL: no exception leaves it
+  bool exact;        // IR_SDIV: no remainder; IR_SAR: the bits shifted out are 0
   bool split_copy;   // IR_MOV: a copy that split_loops (ir_regalloc.c) put
                      // on a loop's entry or exit edge. The allocator's copy
                      // coalescing, copy sinking and rotation sinking leave
@@ -329,8 +349,19 @@ typedef struct IrInst {
                      // passes; false everywhere else (ir_append zeroes it).
 } IrInst;
 
+// Exceptions. A call in an ND_TRY that can throw ends its block: the call has
+// the landing pad as target[1], and only its IR_RES2 and the IR_JMP to the next
+// block, or an IR_UNREACHABLE, follow it. ir_compute_edges makes the pad the
+// second successor. What the passes rely on (ir_verify checks it):
+//  - the next block has no other predecessor, so nothing has to be put between
+//    the call and the jump: a pass puts it there;
+//  - the results of the call are not live in the pad;
+//  - only unwinding enters a pad.
+// In the pad, a register has the value that it had at the call only if it is
+// callee-saved. That is so for all values that are live out of the call's block.
 struct IrBlock {
   int id;            // index in IrFunc.blocks
+  EhPad *pad;        // set in a landing pad: the exceptions that enter it
   IrInst *insts;
   int ninsts, cap;
   // Filled by ir_compute_cfg():
@@ -359,6 +390,8 @@ typedef struct {
 typedef struct {
   IrType type;
   IrLoc loc;
+  bool also_read;    // read by a move that needs no code and was removed with its
+                     // block (ir_regalloc): no count of the uses shows that
   char *name;        // C variable name for promoted locals (debug dumps)
 } IrVreg;
 
@@ -367,6 +400,7 @@ typedef struct {
   int align;         // at most 16
   int64_t offset;    // assigned by the emitter (frame layout)
   Obj *var;          // the C object, if the slot holds one (debug dumps)
+  bool whole;        // ir_sroa made it: an aggregate as the ABI passes it
 } IrSlot;
 
 typedef struct {
@@ -404,6 +438,9 @@ IrInst *ir_append(IrBlock *b, IrOp op);    // zeroed instruction at the end
 bool ir_is_terminator(IrOp op);
 IrOperand ir_vreg_op(IrFunc *f, int vreg);
 IrOperand ir_imm_op(int64_t v, IrType t);
+
+// The landing pad of the call that ends b, or NULL.
+IrBlock *ir_unwind(IrBlock *b);
 
 // Block layout (ir_layout.c): marks cold blocks and moves them after the hot
 // ones, keeping each group in its current order. Run by ir_regalloc at -O2.
@@ -477,6 +514,10 @@ void ir_optimize(IrFunc *f, int level);
 // inlining, so its size is measured on cleaned-up IR (see ir_compile_module).
 void ir_optimize_early(IrFunc *f, int level);
 
+// ir_sroa.c: splits small aggregates into vregs. Called in the rounds of
+// ir_optimize and ir_optimize_early.
+bool ir_sroa(IrFunc *f);
+
 // ir_vec.c: loop vectorizer, called from ir_optimize (level >= 2). Turns
 // suitable loops into 128-bit vector loops (IR_V*) with a scalar remainder.
 // Floating-point reductions, which reorder the additions, only with
@@ -505,6 +546,7 @@ typedef IrFunc *(*IrLookup)(Obj *callee);
 void ir_inline(IrFunc *f, IrLookup lookup, int level);
 void ir_inline_once(IrFunc *f, IrLookup lookup, int level);  // called_once callees (ir_inline.c)
 void ir_tail_recursion(IrFunc *f, int level);
+EhPad *ir_copy_pad(EhPad *p);
 // Deep copy of a function's IR (blocks, instructions, vregs, slots).
 IrFunc *ir_clone(IrFunc *f);
 // Frees what a function's IR takes, apart from the arguments of calls, which
@@ -519,6 +561,12 @@ typedef struct {
   const int *fp_regs;   int n_fp_regs;
   // For each allocatable register: preserved across calls?
   bool (*callee_saved)(int reg, bool is_fp);
+  // Mask of allocatable fp registers that call setup writes one after another:
+  // not for a vreg that is live at a call, as one that it passes.
+  uint32_t call_fp;
+  // Sets want[v] to the register that the ABI passes v in, as a parameter or an
+  // argument of a call; a vreg with -1 there has no such wish. NULL: none.
+  void (*wants)(const IrFunc *f, int *want);
   // Rematerialization (both NULL: never). remat_def: may the value defined
   // by this IR_CONST / IR_ADDR be recomputed at its uses? remat_use: may the
   // vreg operand at `use` (a pointer into `in`, as ir_inst_uses gives it)
@@ -526,6 +574,9 @@ typedef struct {
   // has one definition that remat_def accepts and every use is accepted.
   bool (*remat_def)(const IrInst *def);
   bool (*remat_use)(const IrInst *in, const int *use);
+  // Is recomputing the value that def defines at this use as cheap as reading
+  // it from a register? A vreg with only such uses gets no register.
+  bool (*remat_free)(const IrInst *def, const IrInst *in, const int *use);
 } IrTarget;
 
 // ir_regalloc.c. Assigns IrVreg.loc for every vreg that is used. A vreg

@@ -30,7 +30,9 @@ typedef __PTRDIFF_TYPE__ ptrdiff_t;
 #if defined(_ANDOC_STDDEF_ALL) || defined(__need_wchar_t)
 #ifndef _ANDOC_WCHAR_T_DEFINED
 #define _ANDOC_WCHAR_T_DEFINED
+#ifndef __cplusplus
 typedef __WCHAR_TYPE__ wchar_t;
+#endif
 #endif
 #undef __need_wchar_t
 #endif
@@ -45,7 +47,11 @@ typedef __WINT_TYPE__ wint_t;
 
 #if defined(_ANDOC_STDDEF_ALL) || defined(__need_NULL)
 #undef NULL
+#ifdef __cplusplus
+#define NULL __null
+#else
 #define NULL ((void *)0)
+#endif
 #undef __need_NULL
 #endif
 

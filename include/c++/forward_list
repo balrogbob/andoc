@@ -1,0 +1,457 @@
+// <forward_list>
+#ifndef _AC_FORWARD_LIST
+#define _AC_FORWARD_LIST
+
+#include <__ac/algo_base.h>
+#include <__ac/alloc.h>
+#include <__ac/ebo.h>
+#include <__ac/iterator_base.h>
+#include <__ac/operators.h>
+#include <initializer_list>
+#include <new>
+
+__AC_BEGIN
+
+namespace __detail {
+
+struct __flist_link {
+  __flist_link* next;
+};
+template<class T>
+struct __flist_node : __flist_link {
+  union {
+    T value;
+  };
+  __flist_node() {}
+  ~__flist_node() {}
+};
+
+// Moves the nodes after `before`, up to and including `last`, after pos.
+inline void __flist_transfer(__flist_link* pos, __flist_link* before,
+                             __flist_link* last) noexcept {
+  __flist_link* first = before->next;
+  before->next = last->next;
+  last->next = pos->next;
+  pos->next = first;
+}
+
+template<class T, bool Const>
+struct __flist_iter {
+  using iterator_category = forward_iterator_tag;
+  using value_type = T;
+  using difference_type = ptrdiff_t;
+  using pointer = conditional_t<Const, const T*, T*>;
+  using reference = conditional_t<Const, const T&, T&>;
+
+  __flist_link* __n;
+
+  __flist_iter() noexcept : __n(nullptr) {}
+  explicit __flist_iter(const __flist_link* n) noexcept : __n(const_cast<__flist_link*>(n)) {}
+  template<bool C, enable_if_t<Const && !C, int> = 0>
+  __flist_iter(__flist_iter<T, C> o) noexcept : __n(o.__n) {}
+
+  reference operator*() const noexcept { return static_cast<__flist_node<T>*>(__n)->value; }
+  pointer operator->() const noexcept { return __builtin_addressof(**this); }
+  __flist_iter& operator++() noexcept {
+    __n = __n->next;
+    return *this;
+  }
+  __flist_iter operator++(int) noexcept {
+    __flist_iter t = *this;
+    __n = __n->next;
+    return t;
+  }
+  friend bool operator==(__flist_iter a, __flist_iter b) noexcept { return a.__n == b.__n; }
+  friend bool operator!=(__flist_iter a, __flist_iter b) noexcept { return a.__n != b.__n; }
+};
+
+}
+
+template<class T, class A = allocator<T>>
+class forward_list {
+  using Node = __detail::__flist_node<T>;
+  using Link = __detail::__flist_link;
+  using NodeAlloc = typename allocator_traits<A>::template rebind_alloc<Node>;
+  using Traits = allocator_traits<NodeAlloc>;
+
+public:
+  using value_type = T;
+  using allocator_type = A;
+  using size_type = size_t;
+  using difference_type = ptrdiff_t;
+  using reference = T&;
+  using const_reference = const T&;
+  using pointer = typename allocator_traits<A>::pointer;
+  using const_pointer = typename allocator_traits<A>::const_pointer;
+  using iterator = __detail::__flist_iter<T, false>;
+  using const_iterator = __detail::__flist_iter<T, true>;
+
+private:
+  Link __head{nullptr};  // before the first element
+  __detail::__ebo<NodeAlloc> __a;
+
+  NodeAlloc& __alloc() noexcept { return __a.__get(); }
+  const NodeAlloc& __alloc() const noexcept { return __a.__get(); }
+
+  template<class... Args> Node* __create(Args&&... args) {
+    Node* n = Traits::allocate(__alloc(), 1);
+    ::new (static_cast<void*>(n)) Node;
+    __AC_TRY {
+      Traits::construct(__alloc(), __builtin_addressof(n->value), __ac::forward<Args>(args)...);
+    } __AC_CATCH_ALL {
+      Traits::deallocate(__alloc(), n, 1);
+      __AC_RETHROW;
+    }
+    return n;
+  }
+  void __drop_after(Link* p) noexcept {
+    Node* n = static_cast<Node*>(p->next);
+    p->next = n->next;
+    Traits::destroy(__alloc(), __builtin_addressof(n->value));
+    Traits::deallocate(__alloc(), n, 1);
+  }
+  static Link* __last_of(Link* p) noexcept {
+    while (p->next)
+      p = p->next;
+    return p;
+  }
+  template<class I> using __if_input =
+      enable_if_t<is_convertible_v<__detail::__iter_cat<I>, input_iterator_tag>, int>;
+
+public:
+  forward_list() noexcept(is_nothrow_default_constructible_v<A>) : __a() {}
+  explicit forward_list(const A& a) noexcept : __a(0, NodeAlloc(a)) {}
+  explicit forward_list(size_type n, const A& a = A()) : forward_list(a) { resize(n); }
+  forward_list(size_type n, const T& v, const A& a = A()) : forward_list(a) {
+    insert_after(before_begin(), n, v);
+  }
+  template<class I, __if_input<I> = 0>
+  forward_list(I first, I last, const A& a = A()) : forward_list(a) {
+    insert_after(before_begin(), first, last);
+  }
+  forward_list(initializer_list<T> l, const A& a = A()) : forward_list(l.begin(), l.end(), a) {}
+  forward_list(const forward_list& o)
+      : forward_list(o.begin(), o.end(),
+                     A(Traits::select_on_container_copy_construction(o.__alloc()))) {}
+  forward_list(const forward_list& o, const A& a) : forward_list(o.begin(), o.end(), a) {}
+  forward_list(forward_list&& o) noexcept : __a(0, __ac::move(o.__alloc())) {
+    __head.next = o.__head.next;
+    o.__head.next = nullptr;
+  }
+  forward_list(forward_list&& o, const A& a) : forward_list(a) {
+    if (__alloc() == o.__alloc()) {
+      __head.next = o.__head.next;
+      o.__head.next = nullptr;
+    } else {
+      __move_elements(o);
+    }
+  }
+  ~forward_list() { clear(); }
+
+  forward_list& operator=(const forward_list& o) {
+    if (this != &o) {
+      if constexpr (Traits::propagate_on_container_copy_assignment::value) {
+        if (__alloc() != o.__alloc())
+          clear();
+        __alloc() = o.__alloc();
+      }
+      assign(o.begin(), o.end());
+    }
+    return *this;
+  }
+  forward_list& operator=(forward_list&& o) noexcept(Traits::is_always_equal::value) {
+    if (this == &o)
+      return *this;
+    clear();
+    constexpr bool propagate = Traits::propagate_on_container_move_assignment::value;
+    if constexpr (propagate)
+      __alloc() = __ac::move(o.__alloc());
+    if (propagate || __alloc() == o.__alloc()) {
+      __head.next = o.__head.next;
+      o.__head.next = nullptr;
+    } else {
+      __move_elements(o);
+    }
+    return *this;
+  }
+  forward_list& operator=(initializer_list<T> l) {
+    assign(l.begin(), l.end());
+    return *this;
+  }
+  template<class I, __if_input<I> = 0>
+  void assign(I first, I last) {
+    iterator p = before_begin(), d = begin();
+    for (; first != last && d != end(); ++first, ++p, ++d)
+      *d = *first;
+    if (first == last)
+      erase_after(p, end());
+    else
+      insert_after(p, first, last);
+  }
+  void assign(size_type n, const T& v) {
+    iterator p = before_begin(), d = begin();
+    for (; n && d != end(); --n, ++p, ++d)
+      *d = v;
+    if (!n)
+      erase_after(p, end());
+    else
+      insert_after(p, n, v);
+  }
+  void assign(initializer_list<T> l) { assign(l.begin(), l.end()); }
+  allocator_type get_allocator() const noexcept { return allocator_type(__alloc()); }
+
+  iterator before_begin() noexcept { return iterator(&__head); }
+  const_iterator before_begin() const noexcept { return const_iterator(&__head); }
+  const_iterator cbefore_begin() const noexcept { return before_begin(); }
+  iterator begin() noexcept { return iterator(__head.next); }
+  const_iterator begin() const noexcept { return const_iterator(__head.next); }
+  iterator end() noexcept { return iterator(); }
+  const_iterator end() const noexcept { return const_iterator(); }
+  const_iterator cbegin() const noexcept { return begin(); }
+  const_iterator cend() const noexcept { return end(); }
+  bool empty() const noexcept { return !__head.next; }
+  size_type max_size() const noexcept { return Traits::max_size(__alloc()); }
+  reference front() noexcept { return *begin(); }
+  const_reference front() const noexcept { return *begin(); }
+
+  template<class... Args>
+  iterator emplace_after(const_iterator pos, Args&&... args) {
+    Node* n = __create(__ac::forward<Args>(args)...);
+    n->next = pos.__n->next;
+    pos.__n->next = n;
+    return iterator(n);
+  }
+  template<class... Args> reference emplace_front(Args&&... args) {
+    return *emplace_after(cbefore_begin(), __ac::forward<Args>(args)...);
+  }
+  void push_front(const T& v) { emplace_front(v); }
+  void push_front(T&& v) { emplace_front(__ac::move(v)); }
+  void pop_front() noexcept { __drop_after(&__head); }
+
+  iterator insert_after(const_iterator pos, const T& v) { return emplace_after(pos, v); }
+  iterator insert_after(const_iterator pos, T&& v) {
+    return emplace_after(pos, __ac::move(v));
+  }
+  iterator insert_after(const_iterator pos, size_type n, const T& v) {
+    forward_list t(get_allocator());
+    while (n--)
+      t.push_front(v);
+    return __insert_list(pos, t);
+  }
+  template<class I, __if_input<I> = 0>
+  iterator insert_after(const_iterator pos, I first, I last) {
+    forward_list t(get_allocator());
+    for (iterator tail = t.before_begin(); first != last; ++first)
+      tail = t.emplace_after(tail, *first);
+    return __insert_list(pos, t);
+  }
+  iterator insert_after(const_iterator pos, initializer_list<T> l) {
+    return insert_after(pos, l.begin(), l.end());
+  }
+  iterator erase_after(const_iterator pos) noexcept {
+    __drop_after(pos.__n);
+    return iterator(pos.__n->next);
+  }
+  iterator erase_after(const_iterator pos, const_iterator last) noexcept {
+    while (pos.__n->next != last.__n)
+      __drop_after(pos.__n);
+    return iterator(last.__n);
+  }
+  void clear() noexcept {
+    while (__head.next)
+      __drop_after(&__head);
+  }
+  void resize(size_type n) {
+    Link* p = __skip(n);
+    erase_after(const_iterator(p), end());
+    while (n--)
+      p = emplace_after(const_iterator(p)).__n;
+  }
+  void resize(size_type n, const T& v) {
+    Link* p = __skip(n);
+    erase_after(const_iterator(p), end());
+    if (n)
+      insert_after(const_iterator(p), n, v);
+  }
+  void swap(forward_list& o) noexcept(Traits::is_always_equal::value) {
+    using __ac::swap;
+    if constexpr (Traits::propagate_on_container_swap::value)
+      swap(__alloc(), o.__alloc());
+    swap(__head.next, o.__head.next);
+  }
+
+  void splice_after(const_iterator pos, forward_list& o) noexcept {
+    if (o.__head.next)
+      __detail::__flist_transfer(pos.__n, &o.__head, __last_of(&o.__head));
+  }
+  void splice_after(const_iterator pos, forward_list&& o) noexcept { splice_after(pos, o); }
+  // Moves the element after `it`.
+  void splice_after(const_iterator pos, forward_list&, const_iterator it) noexcept {
+    Link* n = it.__n->next;
+    if (pos.__n != it.__n && pos.__n != n)
+      __detail::__flist_transfer(pos.__n, it.__n, n);
+  }
+  void splice_after(const_iterator pos, forward_list&& o, const_iterator it) noexcept {
+    splice_after(pos, o, it);
+  }
+  // Moves the elements between first and last, both excluded.
+  void splice_after(const_iterator pos, forward_list&, const_iterator first,
+                    const_iterator last) noexcept {
+    Link* end = first.__n;
+    while (end->next != last.__n)
+      end = end->next;
+    if (end != first.__n)
+      __detail::__flist_transfer(pos.__n, first.__n, end);
+  }
+  void splice_after(const_iterator pos, forward_list&& o, const_iterator first,
+                    const_iterator last) noexcept {
+    splice_after(pos, o, first, last);
+  }
+
+  template<class Pred> size_type remove_if(Pred pred) {
+    // Removed elements live until the end: the value compared may be one.
+    forward_list gone(get_allocator());
+    size_type n = 0;
+    for (Link* p = &__head; p->next;) {
+      if (pred(static_cast<Node*>(p->next)->value)) {
+        __detail::__flist_transfer(&gone.__head, p, p->next);
+        n++;
+      } else {
+        p = p->next;
+      }
+    }
+    return n;
+  }
+  size_type remove(const T& v) {
+    return remove_if([&](const T& x) { return x == v; });
+  }
+  template<class Pred> size_type unique(Pred pred) {
+    size_type n = 0;
+    for (Link* p = __head.next; p && p->next;) {
+      if (pred(static_cast<Node*>(p)->value, static_cast<Node*>(p->next)->value)) {
+        __drop_after(p);
+        n++;
+      } else {
+        p = p->next;
+      }
+    }
+    return n;
+  }
+  size_type unique() { return unique(equal_to<>()); }
+
+  template<class C> void merge(forward_list& o, C comp) {
+    if (this == &o)
+      return;
+    Link* p = &__head;
+    while (p->next && o.__head.next) {
+      if (comp(o.front(), static_cast<Node*>(p->next)->value))
+        __detail::__flist_transfer(p, &o.__head, o.__head.next);
+      p = p->next;
+    }
+    if (o.__head.next) {
+      p->next = o.__head.next;
+      o.__head.next = nullptr;
+    }
+  }
+  template<class C> void merge(forward_list&& o, C comp) { merge(o, comp); }
+  void merge(forward_list& o) { merge(o, less<>()); }
+  void merge(forward_list&& o) { merge(o, less<>()); }
+
+  // Merge sort on the links; stable.
+  template<class C> void sort(C comp) {
+    size_t n = 0;
+    for (Link* p = __head.next; p; p = p->next)
+      n++;
+    if (n < 2)
+      return;
+    Link* mid = __head.next;
+    for (size_t i = n / 2; --i;)
+      mid = mid->next;
+    forward_list rest(get_allocator());
+    rest.__head.next = mid->next;
+    mid->next = nullptr;
+    __AC_TRY {
+      sort(comp);
+      rest.sort(comp);
+      merge(rest, comp);
+    } __AC_CATCH_ALL {
+      splice_after(const_iterator(__last_of(&__head)), rest);
+      __AC_RETHROW;
+    }
+  }
+  void sort() { sort(less<>()); }
+
+  void reverse() noexcept {
+    Link* done = nullptr;
+    for (Link* p = __head.next; p;) {
+      Link* next = p->next;
+      p->next = done;
+      done = p;
+      p = next;
+    }
+    __head.next = done;
+  }
+
+private:
+  void __move_elements(forward_list& o) {
+    iterator tail = before_begin();
+    for (T& v : o)
+      tail = emplace_after(tail, __ac::move(v));
+  }
+  // The link before position n, or the last one; n becomes what is missing.
+  Link* __skip(size_type& n) noexcept {
+    Link* p = &__head;
+    while (n && p->next) {
+      p = p->next;
+      --n;
+    }
+    return p;
+  }
+  // Splices all of t after pos; returns the last element inserted, or pos.
+  iterator __insert_list(const_iterator pos, forward_list& t) noexcept {
+    if (!t.__head.next)
+      return iterator(pos.__n);
+    Link* last = __last_of(&t.__head);
+    __detail::__flist_transfer(pos.__n, &t.__head, last);
+    return iterator(last);
+  }
+};
+
+template<class I, class A = allocator<__detail::__iter_value<I>>,
+         class = enable_if_t<__detail::__is_alloc<A>>>
+forward_list(I, I, A = A()) -> forward_list<__detail::__iter_value<I>, A>;
+
+template<class T, class A>
+bool operator==(const forward_list<T, A>& a, const forward_list<T, A>& b) {
+  auto i = a.begin(), j = b.begin();
+  for (; i != a.end() && j != b.end(); ++i, ++j)
+    if (!(*i == *j))
+      return false;
+  return i == a.end() && j == b.end();
+}
+template<class T, class A>
+bool operator!=(const forward_list<T, A>& a, const forward_list<T, A>& b) { return !(a == b); }
+template<class T, class A>
+bool operator<(const forward_list<T, A>& a, const forward_list<T, A>& b) {
+  return __ac::lexicographical_compare(a.begin(), a.end(), b.begin(), b.end());
+}
+template<class T, class A>
+bool operator>(const forward_list<T, A>& a, const forward_list<T, A>& b) { return b < a; }
+template<class T, class A>
+bool operator<=(const forward_list<T, A>& a, const forward_list<T, A>& b) { return !(b < a); }
+template<class T, class A>
+bool operator>=(const forward_list<T, A>& a, const forward_list<T, A>& b) { return !(a < b); }
+template<class T, class A>
+void swap(forward_list<T, A>& a, forward_list<T, A>& b) noexcept(noexcept(a.swap(b))) {
+  a.swap(b);
+}
+template<class T, class A, class Pred>
+size_t erase_if(forward_list<T, A>& c, Pred pred) { return c.remove_if(pred); }
+template<class T, class A, class U>
+size_t erase(forward_list<T, A>& c, const U& v) {
+  return c.remove_if([&](const T& x) { return x == v; });
+}
+
+__AC_END
+
+#endif

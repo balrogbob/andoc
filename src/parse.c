@@ -4,59 +4,16 @@
 // initializers. Builtins are lowered here; see docs/components/parser.md.
 #include "andoc.h"
 #include "asm_stmt.h"
+#include "parse.h"
 #include "softfp128.h"
 #include <math.h>
 #include <float.h>
 
 extern const char *andoc_builtin_names[];
-Type *usual_arith_type(Type *a, Type *b);   // type.c
-Type *promoted_type(Type *ty);              // type.c
-Type *value_type(Node *n);                  // type.c
-Type *decay_type(Type *ty);                 // type.c
 
 //
 // Parser state
 //
-
-typedef struct {
-  bool is_typedef;
-  bool is_static;
-  bool is_extern;
-  bool is_inline;
-  bool is_tls;
-  bool is_noreturn;
-  bool is_weak;
-  bool is_used;
-  bool is_noinline;     // noinline / noipa
-  bool is_always_inline;
-  bool is_gnu_inline;
-  bool is_overloadable; // Clang's overloadable (see check_redeclaration)
-  bool is_packed;
-  bool is_dllimport;  // __declspec(dllimport)
-  bool is_dllexport;  // __declspec(dllexport)
-  bool is_constexpr;  // C23 constexpr object (see check_constexpr_decl)
-  bool is_auto;       // C23 `auto` storage class (type may be inferred)
-  bool is_register;
-  bool is_const_auto, is_volatile_auto, is_atomic_auto; // qualifiers of an inferred type
-  bool is_transparent; // __attribute__((transparent_union))
-  int align;          // 0: not specified
-  Token *alignas_tok; // _Alignas: `align` comes from it
-  char *nodiscard;    // message of [[nodiscard]] / [[deprecated]] ("" without one)
-  char *deprecated;
-  // where standard attributes that fit only some declarations were met
-  Token *nodiscard_tok;
-  Token *noreturn_tok;    // also _Noreturn
-  Token *fallthrough_tok;
-  Token *function_tok;   // unsequenced or reproducible: for function types
-  Token *inline_tok;
-  int mode_size;      // 0: no mode() attribute
-  int visibility;     // 0 none, 1 default, 2 hidden, 3 protected
-  int ctor_prio;      // 0: not a constructor
-  int dtor_prio;      // 0: not a destructor
-  char *section;
-  char *alias;
-  char *asm_name;
-} Attr;
 
 typedef struct VarScope VarScope;
 struct VarScope {
@@ -100,13 +57,13 @@ typedef struct InitData {
   char *bytes;
 } InitData;
 
-static Obj *globals_head;
+Obj *globals_head;
 static Obj *globals_tail;
-static HashMap global_map;          // C name -> Obj, for find_global()
+HashMap global_map;          // C name -> Obj, for find_global()
 static Scope *global_scope;
 static Scope *scope;
-static Obj *cur_fn;                 // function being parsed, NULL at file scope
-static Obj *cur_ref_owner;          // Obj whose refs[] record global references
+Obj *cur_fn;                 // function being parsed, NULL at file scope
+Obj *cur_ref_owner;          // Obj whose refs[] record global references
 static Obj *cur_func_str;           // __func__ object of cur_fn (created lazily)
 static Obj *last_params;            // Obj list built by the last parameter list
 static Scope *last_param_scope;     // and the scope with the names declared in it
@@ -125,24 +82,28 @@ static Node *cur_brk_node;          // innermost break target (ND_FOR/ND_DO/ND_S
 static Node *cur_switch;            // innermost switch
 static char *cur_brk_label;
 static char *cur_cont_label;
-static HashMap cur_labels;          // label name -> ND_LABEL, per function
-static Node *pending_gotos;         // ND_GOTO / ND_LABEL_VAL to resolve at function end
+HashMap cur_labels;          // label name -> ND_LABEL, per function
+Node *pending_gotos;         // ND_GOTO / ND_LABEL_VAL to resolve at function end
 static Node *vla_pending;           // VLA size/allocation statements waiting for a declaration
 
-static int unique_counter;
-static int string_counter;
+int unique_counter;
+int string_counter;
 static int pack_stack[16];
 static int pack_depth;
-static int pack_cur;               // 0 = default alignment
+int pack_cur;               // 0 = default alignment
 static int vis_stack[16];
 static int vis_depth;
-static int vis_cur;                // 0 default, 2 hidden (from #pragma GCC visibility)
+int vis_cur;                // 0 default, 2 hidden (from #pragma GCC visibility)
 static HashMap pragma_placeholder; // names created only by __andoc_pragma_weak
 
 bool opt_fcommon;
 bool opt_visibility_hidden;
+bool opt_visibility_inlines_hidden;
 int opt_level;
 bool opt_dump_ir;
+bool opt_eh_syntax;
+bool opt_strict_aliasing = true;
+bool opt_exe = true;
 bool opt_delete_null_checks = true;
 bool opt_fast_math;
 
@@ -150,7 +111,7 @@ bool opt_fast_math;
 // Diagnostics and token helpers
 //
 
-static char *tok_name(Token *tok) {
+char *tok_name(Token *tok) {
   return xstrndup(tok->loc, tok->len);
 }
 
@@ -160,12 +121,12 @@ static bool is_kw(Token *tok, char *s) {
   return tok->kind == TK_KEYWORD && equal(tok, s);
 }
 
-static bool name_is(Token *tok, char *s) {
+bool name_is(Token *tok, char *s) {
   return tok->len == (int)strlen(s) && !strncmp(tok->loc, s, tok->len);
 }
 
 // Strip one leading and trailing "__" pair (for __attribute__ spellings).
-static bool attr_is(Token *tok, char *s) {
+bool attr_is(Token *tok, char *s) {
   int n = tok->len;
   char *p = tok->loc;
   if (n > 4 && p[0] == '_' && p[1] == '_' && p[n - 1] == '_' && p[n - 2] == '_') {
@@ -178,13 +139,13 @@ static bool attr_is(Token *tok, char *s) {
 extern Type *ty_int128;
 extern Type *ty_uint128;
 
-static char *new_label(void) {
+char *new_label(void) {
   return format(".L.%d", unique_counter++);
 }
 
 // Skip a balanced "( ... )" starting at tok (which must be '(').
 // Returns the token after the matching ')'.
-static Token *skip_parens(Token *tok) {
+Token *skip_parens(Token *tok) {
   int depth = 0;
   for (;;) {
     if (tok->kind == TK_EOF)
@@ -308,8 +269,8 @@ static bool cx_limited_range;   // #pragma STDC CX_LIMITED_RANGE ON is in effect
 // them to learn what an operand contains without walking it.
 static unsigned long nodes_calling, nodes_storing;
 
-static Node *new_node(NodeKind kind, Token *tok) {
-  Node *n = xcalloc(1, sizeof(Node));
+Node *new_node(NodeKind kind, Token *tok) {
+  Node *n = arena_alloc(sizeof(Node));
   n->kind = kind;
   n->tok = tok;
   if (kind == ND_FUNCALL || (kind >= ND_CAS && kind <= ND_VA_ARG) || kind == ND_ASM)
@@ -319,7 +280,7 @@ static Node *new_node(NodeKind kind, Token *tok) {
   return n;
 }
 
-static Node *new_unary_node(NodeKind kind, Node *lhs, Token *tok) {
+Node *new_unary_node(NodeKind kind, Node *lhs, Token *tok) {
   Node *n = new_node(kind, tok);
   n->lhs = lhs;
   if (kind == ND_NEG || kind == ND_NOT || kind == ND_BITNOT) {
@@ -329,7 +290,7 @@ static Node *new_unary_node(NodeKind kind, Node *lhs, Token *tok) {
   return n;
 }
 
-static Node *new_binary(NodeKind kind, Node *lhs, Node *rhs, Token *tok) {
+Node *new_binary(NodeKind kind, Node *lhs, Node *rhs, Token *tok) {
   Node *n = new_node(kind, tok);
   n->lhs = lhs;
   n->rhs = rhs;
@@ -348,7 +309,7 @@ static Node *new_binary(NodeKind kind, Node *lhs, Node *rhs, Token *tok) {
   return n;
 }
 
-static Node *new_comma(Node *a, Node *b, Token *tok) {
+Node *new_comma(Node *a, Node *b, Token *tok) {
   if (!a)
     return b;
   if (!b)
@@ -356,30 +317,26 @@ static Node *new_comma(Node *a, Node *b, Token *tok) {
   return new_binary(ND_COMMA, a, b, tok);
 }
 
-static Node *new_int_node(int64_t val, Type *ty, Token *tok) {
+Node *new_int_node(int64_t val, Type *ty, Token *tok) {
   Node *n = new_node(ND_NUM, tok);
   n->val = val;
   n->ty = ty;
   return n;
 }
 
-static Node *new_ulong_node(uint64_t val, Token *tok) {
+Node *new_ulong_node(uint64_t val, Token *tok) {
   return new_int_node((int64_t)val, ty_uintptr, tok);
 }
 
-static Node *new_float_node(long double val, Type *ty, Token *tok) {
+Node *new_float_node(long double val, Type *ty, Token *tok) {
   Node *n = new_node(ND_NUM, tok);
   n->fval = val;
   n->ty = ty;
   return n;
 }
 
-static bool is_const_node(Node *n);
-static Node *new_comma(Node *a, Node *b, Token *tok);
-static Node *member_node(Node *base, Member *m, Token *tok);
-static Type *unqualified(Type *ty);
 
-static Node *new_complex_node(Node *re, Node *im, Token *tok) {
+Node *new_complex_node(Node *re, Node *im, Token *tok) {
   Node *n = new_node(ND_COMPLEX, tok);
   n->lhs = re;
   n->rhs = im;
@@ -389,7 +346,7 @@ static Node *new_complex_node(Node *re, Node *im, Token *tok) {
 
 // The real (k = 0) or imaginary (k = 1) part of n: an lvalue when n is one. A
 // real number is its own real part.
-static Node *complex_part(Node *n, int k) {
+Node *complex_part(Node *n, int k) {
   add_type(n);
   if (!is_complex(n->ty)) {
     if (k == 0)
@@ -413,7 +370,7 @@ static bool use_emutls(void) {
 
 static Node *imp_ref(Obj *var, Token *tok);
 
-static Node *new_var_node(Obj *var, Token *tok) {
+Node *new_var_node(Obj *var, Token *tok) {
   if (var->is_tls && use_emutls())
     return emutls_ref(var, tok);
   if (var->is_dllimport && !var->is_local)
@@ -424,14 +381,14 @@ static Node *new_var_node(Obj *var, Token *tok) {
   return n;
 }
 
-static Node *dup_node(Node *n) {
-  Node *c = xcalloc(1, sizeof(Node));
+Node *dup_node(Node *n) {
+  Node *c = arena_alloc(sizeof(Node));
   *c = *n;
   c->next = NULL;
   return c;
 }
 
-static Obj *new_obj(char *name, Type *ty, Token *tok) {
+Obj *new_obj(char *name, Type *ty, Token *tok) {
   Obj *o = xcalloc(1, sizeof(Obj));
   o->name = name;
   o->ty = ty;
@@ -440,7 +397,7 @@ static Obj *new_obj(char *name, Type *ty, Token *tok) {
   return o;
 }
 
-static void add_global(Obj *o) {
+void add_global(Obj *o) {
   o->next = NULL;
   if (globals_tail)
     globals_tail->next = o;
@@ -451,7 +408,7 @@ static void add_global(Obj *o) {
 }
 
 // Local variable in the current function (or a hidden temporary).
-static Obj *new_lvar(char *name, Type *ty, Token *tok) {
+Obj *new_lvar(char *name, Type *ty, Token *tok) {
   Obj *o = new_obj(name, ty, tok);
   o->is_local = true;
   if (cur_fn) {
@@ -463,7 +420,7 @@ static Obj *new_lvar(char *name, Type *ty, Token *tok) {
 }
 
 // Anonymous static object: string literals and file-scope compound literals.
-static Obj *new_anon_gvar(Type *ty, Token *tok) {
+Obj *new_anon_gvar(Type *ty, Token *tok) {
   Obj *o = new_obj(format(".L..%d", string_counter++), ty, tok);
   o->is_static = true;
   o->is_definition = true;
@@ -516,7 +473,7 @@ static void need_alloca_bottom(Token *tok) {
 }
 
 // Record a reference from the object being parsed to a file-scope name.
-static void add_ref(Obj *var) {
+void add_ref(Obj *var) {
   if (!var || var->is_local || !cur_ref_owner)
     return;
   strarray_push(&cur_ref_owner->refs, var->name);
@@ -531,17 +488,11 @@ static Type *declarator(Token **rest, Token *tok, Type *ty, Token **name, Attr *
 static Type *type_name(Token **rest, Token *tok);
 static Type *type_name_attr(Token **rest, Token *tok, Attr *attr);
 static bool is_typename(Token *tok);
-static bool is_builtin_type_name(Token *tok);
-static Type *unqualified(Type *ty);
 static Type *struct_decl(Token **rest, Token *tok, bool is_union);
 static Type *enum_specifier(Token **rest, Token *tok);
-static void parse_attributes(Token **rest, Token *tok, Attr *attr);
-static void init_attr(Attr *attr);
-static int64_t eval(Node *node);
 static Node *const_expr_node(Token **rest, Token *tok);
 static Node *expr(Token **rest, Token *tok);
 static Node *assign(Token **rest, Token *tok);
-static Token *concat_strings(Token **rest, Token *tok);
 static Node *conditional(Token **rest, Token *tok);
 static Node *logor_expr(Token **rest, Token *tok);
 static Node *logand_expr(Token **rest, Token *tok);
@@ -557,11 +508,8 @@ static Node *cast_expr(Token **rest, Token *tok);
 static Node *postfix_rest(Token **rest, Token *tok, Node *node);
 static Node *compound_literal(Token **rest, Token *tok, Type *ty, Token *start, Attr *attr);
 static Obj *library_function(char *ln, Token *tok);
-static Node *assign_to(Node *lhs, Node *rhs, Token *tok);
 static Node *sizeof_expr(Node *e, Token *tok);
 static void check_sizeof(Type *ty, Token *tok);
-static Node *generic_selection(Token **rest, Token *tok);
-static Node *string_node(Token *tok);
 static Node *func_name_node(Token *tok);
 static Node *struct_ref(Node *node, Token *name);
 static Node *funcall(Token **rest, Token *tok, Node *fn);
@@ -574,26 +522,22 @@ static Node *compound_stmt(Token **rest, Token *tok);
 static Node *stmt(Token **rest, Token *tok);
 static Token *skip_attr_specs(Token *tok);
 static Token *static_assert_message(Token *t, char **msg);
-static Node *builtin_expr(Token **rest, Token *tok);
 static bool is_stack_pointer(Obj *o);
 static Node *read_stack_pointer(Obj *o, Token *tok);
 static Node *lvar_init_expr(Obj *var, Token **rest, Token *tok);
 static Initializer *new_initializer(Type *ty, Token *tok);
 static void initializer(Token **rest, Token *tok, Initializer *init, bool elided);
-static bool is_const_node(Node *n);
 static Obj *declare_global(Token *name_tok, Type *ty, Attr *attr, bool is_def);
-static Obj *find_global_obj(char *name);
-static Token *skip_parens(Token *tok);
 
 //
 // Attributes and pragmas
 //
 
-static void init_attr(Attr *attr) {
+void init_attr(Attr *attr) {
   memset(attr, 0, sizeof(*attr));
 }
 
-static Type *with_quals(Type *ty, bool c, bool v, bool a) {
+Type *with_quals(Type *ty, bool c, bool v, bool a) {
   if (!c && !v && !a)
     return ty;
   if (ty->kind == TY_ARRAY || ty->kind == TY_VLA) {   // the elements are qualified
@@ -611,7 +555,35 @@ static Type *with_quals(Type *ty, bool c, bool v, bool a) {
 static char *string_value(Token *tok) {
   if (tok->kind != TK_STR)
     error_tok(tok, "expected a string literal");
-  return tok->str;
+  return concat_strings(&tok, tok)->str;
+}
+
+// Vector types are not supported, but headers have typedefs of them for the
+// members of structures that nobody touches (glibc's <link.h>). Such a type is
+// an array with the size and alignment of the vector; using its value is an
+// error, as is the attribute anywhere else.
+bool in_typedef;
+static Token *vector_tok;
+static int64_t vector_bytes;
+
+void no_vector(void) {
+  if (vector_tok)
+    error_tok(vector_tok, "vector types are not supported");
+}
+
+// The type that a typedef gives ty; next is the token after the declarator.
+Type *vector_type(Type *ty, Token *next) {
+  in_typedef = false;
+  if (!vector_tok)
+    return ty;
+  if (!is_numeric(ty) || is_complex(ty) || vector_bytes < ty->size || vector_bytes % ty->size ||
+      (vector_bytes & (vector_bytes - 1)) || vector_bytes > 1 << 20 || !equal(next, ";"))
+    no_vector();
+  Type *v = array_of(unqualified(ty), (int)(vector_bytes / ty->size));
+  v->align = (int)vector_bytes;
+  v->vector_tok = vector_tok;
+  vector_tok = NULL;
+  return v;
 }
 
 // Apply one __attribute__ item. `open` is the '(' of its argument list, or
@@ -629,6 +601,8 @@ static void apply_attr(Attr *attr, Token *name, Token *open) {
     } else {
       attr->align = 16;
     }
+  } else if (attr_is(name, "may_alias")) {
+    opt_strict_aliasing = false;   // for the whole file: types do not record it
   } else if (attr_is(name, "packed")) {
     attr->is_packed = true;
   } else if (attr_is(name, "weak")) {
@@ -662,6 +636,12 @@ static void apply_attr(Attr *attr, Token *name, Token *open) {
     attr->is_gnu_inline = true;
   } else if (attr_is(name, "overloadable")) {
     attr->is_overloadable = true;
+  } else if (opt_cxx_version && attr_is(name, "enable_if") && arg) {
+    // Only constants are understood: Bionic's enable_if(1, "") breaks ties.
+    if (equal(arg->next, ",") && (equal(arg, "true") || (arg->kind == TK_NUM && arg->val)))
+      attr->enable_if++;
+    else
+      attr->enable_if_fails = true;
   } else if (attr_is(name, "alias") && arg) {
     attr->alias = string_value(arg);
   } else if (attr_is(name, "section") && arg) {
@@ -689,15 +669,36 @@ static void apply_attr(Attr *attr, Token *name, Token *open) {
       attr->mode_size = 8;
     else
       error_tok(arg, "unknown machine mode");
+  } else if (opt_cxx_version && attr_is(name, "abi_tag")) {
+    int n = 0;
+    while (attr->abi_tags && attr->abi_tags[n])
+      n++;
+    attr->has_abi_tag = true;
+    for (Token *t = arg; t && !equal(t, ")"); t = t->next)
+      if (!equal(t, ",")) {
+        attr->abi_tags = realloc(attr->abi_tags, (n + 2) * sizeof(char *));
+        attr->abi_tags[n++] = string_value(t);
+        attr->abi_tags[n] = NULL;
+      }
+  } else if (opt_cxx_version && attr_is(name, "init_priority") && arg) {
+    Token *t = arg;
+    int64_t n = const_expr(&t, arg);
+    if (n < 101 || n > 65535)
+      error_tok(arg, "init_priority needs a number from 101 to 65535");
+    attr->init_priority = (int)n;
   } else if (attr_is(name, "cleanup")) {
     error_tok(name, "attribute cleanup is not supported yet");
   } else if (attr_is(name, "vector_size")) {
-    error_tok(name, "vector types are not supported");
+    Token *t = arg;
+    vector_tok = name;
+    if (!in_typedef || !arg)
+      no_vector();
+    vector_bytes = const_expr(&t, arg);
   }
   // Everything else (unused, format, nonnull, deprecated, ...) is ignored.
 }
 
-static bool is_attr_list(Token *tok) {
+bool is_attr_list(Token *tok) {
   return equal(tok, "[") && equal(tok->next, "[");
 }
 
@@ -734,6 +735,10 @@ static void apply_std_attr(Attr *attr, Token *name, Token *open) {
       attr->noreturn_tok = name;
     }
     // unsequenced and reproducible promise what the optimizer does not use.
+  } else if (opt_cxx_version && attr_is(name, "no_unique_address")) {
+    attr->is_overlapping = true;
+  } else if (opt_cxx_version && (attr_is(name, "likely") || attr_is(name, "unlikely") || attr_is(name, "carries_dependency"))) {
+    // no effect
   } else {
     diag_tok(name, DG_WARN, "attributes", "unknown attribute '%.*s' ignored", name->len, name->loc);
   }
@@ -778,7 +783,7 @@ static Token *std_attributes(Token *tok, Attr *attr) {
 }
 
 // Parse any number of __attribute__((...)) groups and [[...]] lists at tok.
-static void parse_attributes(Token **rest, Token *tok, Attr *attr) {
+void parse_attributes(Token **rest, Token *tok, Attr *attr) {
   for (;;) {
     if (is_attr_list(tok)) {
       tok = std_attributes(tok, attr);
@@ -812,7 +817,7 @@ static void parse_attributes(Token **rest, Token *tok, Attr *attr) {
 }
 
 // #pragma pack: __andoc_pragma_pack ( args ). Returns the token after ')'.
-static Token *pragma_pack(Token *tok) {
+Token *pragma_pack(Token *tok) {
   tok = skip(tok->next, "(");
   int n = -1;
   bool push = false, pop = false;
@@ -852,7 +857,7 @@ static Token *pragma_pack(Token *tok) {
 // #pragma STDC CX_LIMITED_RANGE: ( CX_ON | CX_OFF ), to the end of the block.
 static bool fenv_access;
 
-static Token *pragma_fenv(Token *tok) {
+Token *pragma_fenv(Token *tok) {
   Token *arg = tok->next->next;
   bool on = equal(arg, "ON");
   if (equal(arg, "CX_ON") || equal(arg, "CX_OFF"))
@@ -865,7 +870,7 @@ static Token *pragma_fenv(Token *tok) {
 }
 
 // #pragma GCC visibility push(hidden) / pop: __andoc_pragma_visibility ( ... )
-static Token *pragma_visibility(Token *tok) {
+Token *pragma_visibility(Token *tok) {
   tok = skip(tok->next, "(");
   while (!equal(tok, ")")) {
     if (name_is(tok, "push")) {
@@ -876,14 +881,14 @@ static Token *pragma_visibility(Token *tok) {
     } else if (name_is(tok, "hidden") || name_is(tok, "internal")) {
       vis_cur = 2;
     } else if (name_is(tok, "default")) {
-      vis_cur = 0;
+      vis_cur = opt_cxx_version ? 1 : 0;
     }
     tok = tok->next;
   }
   return tok->next;
 }
 
-static Obj *find_global_obj(char *name) {
+Obj *find_global_obj(char *name) {
   return hashmap_get(&global_map, name);
 }
 
@@ -905,7 +910,7 @@ static Obj *pragma_symbol(Token *name_tok) {
   return o;
 }
 
-static Token *pragma_weak(Token *tok) {
+Token *pragma_weak(Token *tok) {
   tok = skip(tok->next, "(");
   Token *name = tok;
   Obj *o = pragma_symbol(name);
@@ -952,7 +957,7 @@ static bool is_typename(Token *tok) {
 }
 
 // Type names of GCC that are identifiers for the tokenizer.
-static bool is_builtin_type_name(Token *tok) {
+bool is_builtin_type_name(Token *tok) {
   return *tok->loc == '_' &&
          (equal(tok, "__int128_t") || equal(tok, "__uint128_t") || equal(tok, "_Float32") ||
           equal(tok, "_Float64") || equal(tok, "_Float32x") || equal(tok, "_Float64x") ||
@@ -1027,6 +1032,7 @@ static Type *declspec(Token **rest, Token *tok, Attr *attr) {
     }
     if (equal(tok, "typedef")) {
       once(&attr->is_typedef, tok);
+      in_typedef = true;
     } else if (equal(tok, "static")) {
       once(&attr->is_static, tok);
     } else if (equal(tok, "extern")) {
@@ -1350,9 +1356,6 @@ static int64_t min_i64(int64_t a, int64_t b) { return a < b ? a : b; }
 
 static Type *struct_decl(Token **rest, Token *tok, bool is_union);
 static Type *enum_specifier(Token **rest, Token *tok);
-static void parse_attributes(Token **rest, Token *tok, Attr *attr);
-static void init_attr(Attr *attr);
-static int64_t eval(Node *node);
 static Node *expr(Token **rest, Token *tok);
 static Node *assign(Token **rest, Token *tok);
 static Node *conditional(Token **rest, Token *tok);
@@ -1362,13 +1365,10 @@ static Node *postfix(Token **rest, Token *tok);
 static Node *primary(Token **rest, Token *tok);
 static Node *compound_stmt(Token **rest, Token *tok);
 static Node *stmt(Token **rest, Token *tok);
-static Node *builtin_expr(Token **rest, Token *tok);
 static Node *lvar_init_expr(Obj *var, Token **rest, Token *tok);
 static Initializer *new_initializer(Type *ty, Token *tok);
 static void initializer(Token **rest, Token *tok, Initializer *init, bool elided);
-static bool is_const_node(Node *n);
 static Obj *declare_global(Token *name_tok, Type *ty, Attr *attr, bool is_def);
-static Obj *find_global_obj(char *name);
 
 // True if a `__attribute__((packed))` follows the struct body whose first
 // member token is tok (the body's '{' has been consumed).
@@ -1451,7 +1451,7 @@ static void tag_attributes(Type *ty, Attr *attr) {
 // How the bit-field m of a structure of `size` bytes is read and written: as
 // one unit of its type or, where that would reach past the end (packed), as a
 // smaller one; 0: byte by byte, when no unit holds the field.
-static int bitfield_unit(Member *m, int size) {
+int bitfield_unit(Member *m, int size) {
   if (m->ty->size > 8)
     return m->ty->size;   // wide _BitInt: accessed in limbs (bitint.c)
   for (int u = m->ty->size; u; u /= 2)
@@ -1633,6 +1633,7 @@ static Type *struct_decl(Token **rest, Token *tok, bool is_union) {
       m->tok = name ? name : decl_tok;
       m->idx = idx++;
       m->deprecated = ma.deprecated;
+      no_vector();
 
       if (width >= 0) {
         int64_t unit = (int64_t)mty->size * 8;
@@ -2090,6 +2091,7 @@ static Type *func_params(Token **rest, Token *tok, Type *ret, Attr *attr) {
       if (pa.noreturn_tok || pa.nodiscard_tok || pa.fallthrough_tok)
         error_tok(start, "this specifier or attribute does not apply to a parameter");
       if (pty->kind == TY_ARRAY || pty->kind == TY_VLA) {
+        check_not_vector(pty);
         pty = pointer_to(pty->base);
         pty->is_restrict = array_quals.is_restrict;
         pty->is_const = array_quals.is_const;
@@ -2099,6 +2101,7 @@ static Type *func_params(Token **rest, Token *tok, Type *ret, Attr *attr) {
       else if (pty->kind == TY_VOID)
         error_tok(name ? name : tok, "parameter has void type");
 
+      no_vector();
       Type *p = copy_type(pty);
       p->name = name;
       p->next = NULL;
@@ -2206,6 +2209,8 @@ static Type *declarator(Token **rest, Token *tok, Type *ty, Token **name, Attr *
 
 // type-name: specifiers followed by an abstract declarator.
 static Type *type_name(Token **rest, Token *tok) {
+  if (opt_cxx_version)
+    return cxx_type_name(rest, tok);
   Attr attr;
   init_attr(&attr);
   Token *start = tok;
@@ -2264,7 +2269,6 @@ static ConstexprVal *constexpr_register(Obj *var) {
   return var->constval;
 }
 
-static int64_t eval_rel(Node *node, char ***label);
 
 // The bytes of the subobject that n (a member or element of a constexpr
 // aggregate) designates, or NULL if n is something else.
@@ -2300,7 +2304,7 @@ static bool is_const_subobject(Node *n) {
   return (is_numeric(n->ty) || n->ty->kind == TY_PTR) && const_subobject(n);
 }
 
-static bool is_const_node(Node *n) {
+bool is_const_node(Node *n) {
   if (!n)
     return false;
   switch (n->kind) {
@@ -2333,7 +2337,7 @@ static bool is_const_node(Node *n) {
   }
 }
 
-static int64_t truncate_int(int64_t v, Type *ty) {
+int64_t truncate_int(int64_t v, Type *ty) {
   if (ty->kind == TY_BOOL)
     return v != 0;
   if (is_bitint(ty) && ty->bit_width < 64) {
@@ -2349,7 +2353,7 @@ static int64_t truncate_int(int64_t v, Type *ty) {
   }
 }
 
-static long double round_fp(long double x, Type *ty) {
+long double round_fp(long double x, Type *ty) {
   if (ty->kind == TY_FLOAT)
     return (float)x;
   if (ty->kind == TY_DOUBLE || (ty->kind == TY_LDOUBLE && target.long_double_is_double))
@@ -2385,7 +2389,7 @@ static u128 load_u128(char *p) {
 }
 
 // Floating value of type ty at p (target format).
-static long double fp_at(Type *ty, char *p) {
+long double fp_at(Type *ty, char *p) {
   if (ty->kind == TY_FLOAT) {
     float f;
     memcpy(&f, p, 4);
@@ -2419,7 +2423,6 @@ static long double fp_at(Type *ty, char *p) {
   return se >> 15 ? -m : m;
 }
 
-static bool eval_truth(Node *node);
 static void eval_complex(Node *node, u128 out[2]);
 static void eval_complex_int(Node *node, int64_t out[2]);
 static bool complex_equal(Node *a, Node *b);
@@ -2430,7 +2433,7 @@ static int part_index(Node *n) {
   return n->kind == ND_MEMBER && is_complex(n->lhs->ty) && !const_subobject(n) ? n->member->idx : -1;
 }
 
-static long double eval_fp(Node *node) {
+long double eval_fp(Node *node) {
   switch (node->kind) {
   case ND_MEMBER:
   case ND_DEREF:
@@ -2492,7 +2495,7 @@ static long double eval_fp(Node *node) {
 }
 
 // Truth value of a constant expression; the address of an object is true.
-static bool eval_truth(Node *node) {
+bool eval_truth(Node *node) {
   if (is_complex(node->ty))
     return !complex_equal(node, new_int_node(0, ty_int, node->tok));
   if (is_flonum(node->ty))
@@ -2524,7 +2527,7 @@ static int64_t eval_addr(Node *node, char ***label) {
 // Integer value of a constant expression. If `label` is non-NULL, an address
 // constant is accepted: its symbol is stored in *label and the returned value
 // is the addend.
-static int64_t eval_rel(Node *node, char ***label) {
+int64_t eval_rel(Node *node, char ***label) {
   Type *ty = node->ty;
   // A value of more than 64 bits is computed by wide_eval; this gives its low
   // 64 bits.
@@ -2686,7 +2689,7 @@ static int64_t eval_rel(Node *node, char ***label) {
   }
 }
 
-static int64_t eval(Node *node) {
+int64_t eval(Node *node) {
   if (is_flonum(node->ty))
     return (int64_t)eval_fp(node);
   return eval_rel(node, NULL);
@@ -2735,6 +2738,8 @@ bool constant_limbs(Node *node, uint64_t *out, int n) {
 
 // Parse an integer constant expression; its value is eval() of the result.
 static Node *const_expr_node(Token **rest, Token *tok) {
+  if (opt_cxx_version)
+    return cxx_const_operand(rest, tok);
   Node *node = conditional(rest, tok);
   add_type(node);
   if (!is_const_node(node))
@@ -2773,7 +2778,7 @@ bool is_null_pointer_constant(Node *n) {
 //
 
 // The type of a constexpr object: const-qualified (for arrays, the elements).
-static Type *const_qualify(Type *ty) {
+Type *const_qualify(Type *ty) {
   if (ty->kind == TY_ARRAY) {
     Type *t = copy_type(ty);
     t->base = const_qualify(ty->base);
@@ -2932,7 +2937,7 @@ static void constexpr_record(Obj *var, Node *expr) {
 
 // The encoding prefix of a string literal token ("" if none).
 static char *string_prefix(Token *tok) {
-  if (tok->loc[0] == '"')
+  if (tok->loc[0] == '"' || tok->loc[0] == 'R')
     return "";
   return tok->loc[1] == '8' ? "u8" : tok->loc[0] == 'u' ? "u" : tok->loc[0] == 'U' ? "U" : "L";
 }
@@ -2940,9 +2945,9 @@ static char *string_prefix(Token *tok) {
 // Join adjacent string literal tokens into one token with a combined value.
 // Literals without a prefix take the encoding of the prefixed ones, which must
 // all have the same prefix.
-static Token *concat_strings(Token **rest, Token *tok) {
+Token *concat_strings(Token **rest, Token *tok) {
   if (tok->next->kind != TK_STR) {
-    Token *out = xcalloc(1, sizeof(Token));
+    Token *out = arena_alloc(sizeof(Token));
     *out = *tok;
     out->next = NULL;
     out->len = 0;
@@ -2969,7 +2974,7 @@ static Token *concat_strings(Token **rest, Token *tok) {
   }
   int n = b.len / width;
   buf_zero(&b, width);
-  Token *out = xcalloc(1, sizeof(Token));
+  Token *out = arena_alloc(sizeof(Token));
   *out = *tok;
   out->next = NULL;
   out->str = (char *)b.data;
@@ -3466,12 +3471,12 @@ static Type *finalize_type(Initializer *init) {
 // Global initializer data
 //
 
-static char *gbuf;
-static Relocation *grel_head;
-static Relocation **grel_tail;
+char *gbuf;
+Relocation *grel_head;
+Relocation **grel_tail;
 
 // Store v (of `bits` bits) at bit position `pos` of gbuf.
-static void put_bits(char *buf, int64_t pos, int64_t width, uint64_t val) {
+void put_bits(char *buf, int64_t pos, int64_t width, uint64_t val) {
   for (int64_t i = 0; i < width; i++) {
     int64_t p = pos + i;
     uint8_t mask = (uint8_t)(1u << (p & 7));
@@ -4262,7 +4267,7 @@ long double constant_part(char *bytes, Type *base) {
   return fp_at(base, bytes);
 }
 
-static void write_scalar(Node *expr, Type *ty, int64_t off) {
+void write_scalar(Node *expr, Type *ty, int64_t off) {
   if (is_complex(ty)) {
     if (!complex_constant(new_cast(expr, ty), gbuf + off))
       error_tok(expr->tok, "initializer element is not a compile-time constant");
@@ -4438,7 +4443,7 @@ static void global_init(Obj *var, Token **rest, Token *tok) {
 // Local initializers: zero the object, then assign the initialized parts
 //
 
-static Node *var_ref(Obj *var, Token *tok) {
+Node *var_ref(Obj *var, Token *tok) {
   if (var->ty->kind == TY_VLA) {
     Node *n = new_node(ND_VLA_PTR, tok);
     n->var = var;
@@ -4660,9 +4665,15 @@ static Obj *declare_global(Token *name_tok, Type *ty, Attr *attr, bool is_def) {
       o->is_hidden = true;
     else if (vis == 3)
       o->is_protected = true;
+    if (attr->visibility)
+      o->has_visibility = true;
   }
-  if (is_def)
+  if (is_def) {
     o->is_definition = true;
+    // Only what is defined here: other declarations may be another library's.
+    if (opt_visibility_hidden && !o->has_visibility && !o->is_static)
+      o->is_hidden = true;
+  }
   return o;
 }
 
@@ -4736,7 +4747,7 @@ static Node *assignment(Node *lhs, Node *rhs, Token *tok) {
 }
 
 // Store rhs, converted, in lhs; no constraints are checked.
-static Node *assign_to(Node *lhs, Node *rhs, Token *tok) {
+Node *assign_to(Node *lhs, Node *rhs, Token *tok) {
   add_type(lhs);
   add_type(rhs);
   if (lhs->kind == ND_COMMA && lhs->is_literal)   // (T){init} = rhs
@@ -4750,7 +4761,7 @@ static Node *assign_to(Node *lhs, Node *rhs, Token *tok) {
   return new_binary(ND_ASSIGN, lhs, rhs, tok);
 }
 
-static Type *unqualified(Type *ty) {
+Type *unqualified(Type *ty) {
   if ((ty->kind == TY_ARRAY || ty->kind == TY_VLA) && unqualified(ty->base) != ty->base) {
     Type *t = copy_type(ty);
     t->base = unqualified(ty->base);
@@ -4931,7 +4942,11 @@ static Node *incdec(Node *lhs, bool inc, bool is_post, Token *tok) {
   return new_comma(pre, result, tok);
 }
 
+// Attributes, builtins and asm statements come here for their operands, so in
+// C++ the operand parsers hand over to the C++ ones.
 static Node *expr(Token **rest, Token *tok) {
+  if (opt_cxx_version)
+    return cxx_operand(rest, tok);
   Node *node = assign(&tok, tok);
   while (equal(tok, ",")) {
     Token *t = tok;
@@ -4958,6 +4973,8 @@ static Node *into_temp(Node **e, Token *tok) {
 }
 
 static Node *assign(Token **rest, Token *tok) {
+  if (opt_cxx_version)
+    return cxx_operand(rest, tok);
   Effects start = effects_now();
   Node *node = conditional(&tok, tok);
   if (equal(tok, "=")) {
@@ -5433,7 +5450,7 @@ static Member *find_member_direct(Type *ty, Token *name) {
   return NULL;
 }
 
-static Node *member_node(Node *base, Member *m, Token *tok) {
+Node *member_node(Node *base, Member *m, Token *tok) {
   Node *n = new_node(ND_MEMBER, tok);
   n->lhs = base;
   n->member = m;
@@ -5577,7 +5594,7 @@ static Node *postfix(Token **rest, Token *tok) {
   return postfix_rest(rest, tok, node);
 }
 
-static Node *string_node(Token *tok) {
+Node *string_node(Token *tok) {
   Obj *o = new_anon_gvar(tok->ty, tok);
   o->init_data = xcalloc(tok->ty->size ? tok->ty->size : 1, 1);
   memcpy(o->init_data, tok->str, tok->ty->size);
@@ -5628,7 +5645,7 @@ static Node *compound_literal(Token **rest, Token *tok, Type *ty, Token *start, 
   return n;
 }
 
-static Node *generic_selection(Token **rest, Token *tok) {
+Node *generic_selection(Token **rest, Token *tok) {
   Token *start = tok;
   tok = skip(tok->next, "(");
   Node *ctrl = assign(&tok, tok);
@@ -5673,7 +5690,14 @@ static Node *generic_selection(Token **rest, Token *tok) {
   return sel;
 }
 
+static Node *eh_syntax_expr(Token **rest, Token *tok);
+
 static Node *primary(Token **rest, Token *tok) {
+  if (opt_eh_syntax) {
+    Node *n = eh_syntax_expr(rest, tok);
+    if (n)
+      return n;
+  }
   if (tok->kind == TK_EMBED)
     embed_first(tok);
   if (equal(tok, "(") && equal(tok->next, "{")) {
@@ -5819,7 +5843,7 @@ static Type *mk_fn(Type *ret, Type **ps, int n, bool variadic) {
 static char *lib_builtin_name(char *nm) {
   static char *names[] = {"fabs", "fabsf", "fabsl", "copysign", "copysignf", "copysignl",
                           "sqrt", "sqrtf", "memcpy", "memmove", "memset", "memcmp", "strlen",
-                          "strcmp", "strncmp", "strcpy", "strchr", "abort", "exit", "malloc",
+                          "strcmp", "strncmp", "strcpy", "strchr", "memchr", "abort", "exit", "malloc",
                           "free", "abs", "labs", "llabs", NULL};
   if (!startswith(nm, "__builtin_"))
     return NULL;
@@ -5853,6 +5877,8 @@ static Type *lib_type(char *name) {
     { ps[0] = vp; ps[1] = cvp; ps[2] = sz; return mk_fn(vp, ps, 3, false); }
   if (!strcmp(name, "memset"))
     { ps[0] = vp; ps[1] = ty_int; ps[2] = sz; return mk_fn(vp, ps, 3, false); }
+  if (!strcmp(name, "memchr"))
+    { ps[0] = cvp; ps[1] = ty_int; ps[2] = sz; return mk_fn(vp, ps, 3, false); }
   if (!strcmp(name, "memcmp"))
     { ps[0] = cvp; ps[1] = cvp; ps[2] = sz; return mk_fn(ty_int, ps, 3, false); }
   if (!strcmp(name, "strlen"))
@@ -5865,6 +5891,8 @@ static Type *lib_type(char *name) {
     { ps[0] = pointer_to(ty_char); ps[1] = cp; return mk_fn(pointer_to(ty_char), ps, 2, false); }
   if (!strcmp(name, "strchr"))
     { ps[0] = cp; ps[1] = ty_int; return mk_fn(pointer_to(ty_char), ps, 2, false); }
+  if (!strcmp(name, "memchr"))
+    { ps[0] = cvp; ps[1] = ty_int; ps[2] = sz; return mk_fn(vp, ps, 3, false); }
   if (!strcmp(name, "abort"))
     return mk_fn(ty_void, ps, 0, false);
   if (!strcmp(name, "exit"))
@@ -6074,6 +6102,16 @@ static Node *atomic_builtin(Token **rest, Token *tok, char *nm, Node **a, int n)
     error_tok(tok, "too few arguments to %s", nm);
   Node *p = a[0];
   Type *pt = unqual_pointee(p, tok);
+  if ((pt->kind == TY_STRUCT || pt->kind == TY_UNION) &&
+      (!strcmp(b, "__atomic_load") || !strcmp(b, "__atomic_store") || !strcmp(b, "__atomic_exchange") ||
+       !strcmp(b, "__atomic_compare_exchange"))) {
+    // As an integer of the same size.
+    pt = pt->size == 1 ? ty_uchar : pt->size == 2 ? ty_ushort : pt->size == 4 ? ty_uint : ty_ullong;
+    int nptrs = !strcmp(b, "__atomic_exchange") || !strcmp(b, "__atomic_compare_exchange") ? 3 : 2;
+    for (int i = 0; i < nptrs && i < n; i++)
+      a[i] = new_cast(a[i], pointer_to(pt));
+    p = a[0];
+  }
   Node *pv = p;
 
   if (!strcmp(b, "__atomic_load_n") || !strcmp(b, "__c11_atomic_load")) {
@@ -6168,7 +6206,7 @@ static Node *emutls_ref(Obj *var, Token *tok) {
   char *ln = "__emutls_get_address";
   Obj *fn = find_global_obj(ln);
   if (!fn) {
-    Token *t = xcalloc(1, sizeof(Token));
+    Token *t = arena_alloc(sizeof(Token));
     *t = *tok;
     t->loc = ln;
     t->len = strlen(ln);
@@ -6242,7 +6280,7 @@ static Node *bitint_overflow(NodeKind op, Node *x, Node *y, Node *p, Token *tok)
 static Obj *library_function(char *ln, Token *tok) {
   Obj *o = find_global_obj(ln);
   if (!o) {
-    Token *t = xcalloc(1, sizeof(Token));
+    Token *t = arena_alloc(sizeof(Token));
     *t = *tok;
     t->loc = ln;
     t->len = strlen(ln);
@@ -6271,14 +6309,52 @@ static Node *complex_function(char *nm, Node **a, int n, Token *tok) {
   return NULL;
 }
 
+// The type of __builtin_{add,sub}c{b,s,,l,ll}, or NULL for another name.
+static Type *carry_type(char *nm) {
+  if (strncmp(nm, "__builtin_addc", 14) && strncmp(nm, "__builtin_subc", 14))
+    return NULL;
+  char *s = nm + 14;
+  return !*s ? ty_uint : !strcmp(s, "b") ? ty_uchar : !strcmp(s, "s") ? ty_ushort :
+         !strcmp(s, "l") ? ty_ulong : !strcmp(s, "ll") ? ty_ullong : NULL;
+}
+
+static Node *overflow_into(BuiltinKind op, Node *x, Node *y, Obj *sum, Token *tok) {
+  Node *n = new_node(ND_BUILTIN, tok);
+  n->builtin = op;
+  n->lhs = x;
+  n->rhs = y;
+  n->cond = new_unary_node(ND_ADDR, new_var_node(sum, tok), tok);
+  add_type(n->cond);
+  n->ty = ty_bool;
+  return n;
+}
+
+// __builtin_addc(x, y, carry_in, &carry_out) and its kin.
+static Node *add_with_carry(char *nm, Node **a, Token *tok) {
+  Type *t = carry_type(nm);
+  BuiltinKind op = nm[10] == 'a' ? BI_ADD_OVERFLOW : BI_SUB_OVERFLOW;
+  Obj *sum = new_lvar("", t, tok), *out = new_lvar("", t, tok), *in = new_lvar("", t, tok);
+  Node *n = new_binary(ND_ASSIGN, new_var_node(in, tok), new_cast(a[2], t), tok);
+  Node *first = overflow_into(op, new_cast(a[0], t), new_cast(a[1], t), sum, tok);
+  n = new_binary(ND_COMMA, n, new_binary(ND_ASSIGN, new_var_node(out, tok), new_cast(first, t), tok), tok);
+  Node *both = overflow_into(op, new_var_node(sum, tok), new_var_node(in, tok), sum, tok);
+  both = new_binary(ND_BITOR, new_var_node(out, tok), new_cast(both, t), tok);
+  n = new_binary(ND_COMMA, n, new_binary(ND_ASSIGN, new_unary_node(ND_DEREF, a[3], tok), new_cast(both, t), tok), tok);
+  n = new_binary(ND_COMMA, n, new_cast(new_var_node(sum, tok), t), tok);
+  add_type(n);
+  return n;
+}
+
 // Builtins that take a type argument or are otherwise special-cased.
-static Node *builtin_expr(Token **rest, Token *tok) {
+Node *builtin_expr(Token **rest, Token *tok) {
   char *nm = tok_name(tok);
   Token *open = tok->next;
   if (!equal(open, "("))
     return NULL;
 
   char *ln = lib_builtin_name(nm);
+  if (ln && opt_cxx_version)
+    return cxx_library_call(rest, open, library_function(ln, tok));
   if (ln)
     return funcall(rest, open, new_var_node(library_function(ln, tok), tok));
 
@@ -6307,6 +6383,7 @@ static Node *builtin_expr(Token **rest, Token *tok) {
     t = skip(t, ",");
     int64_t off = 0;
     Type *cur = ty;
+    Node *var = NULL;                  // GNU: the part of indices that are not constant
     while (!equal(t, ")")) {
       if (equal(t, ".") || t->kind == TK_IDENT) {
         // offsetof(type, member) or offsetof(type, .member)
@@ -6336,16 +6413,25 @@ static Node *builtin_expr(Token **rest, Token *tok) {
         cur = found->ty;
       } else if (equal(t, "[")) {
         Token *e = t->next;
-        int64_t idx = const_expr(&e, e);
+        Node *i = expr(&e, e);
         t = skip(e, "]");
-        off += idx * cur->base->size;
+        add_type(i);
+        if (!is_integer(i->ty))
+          error_tok(e, "the index is not an integer");
         cur = cur->base;
+        if (is_const_node(i)) {
+          off += eval(i) * cur->size;
+        } else {
+          i = new_binary(ND_MUL, new_cast(i, ty_ulong), new_ulong_node(cur->size, tok), tok);
+          var = var ? new_binary(ND_ADD, var, i, tok) : i;
+        }
       } else {
         error_tok(t, "invalid offsetof designator");
       }
     }
     *rest = t->next;
-    return new_ulong_node(off, tok);
+    Node *fixed = new_ulong_node(off, tok);
+    return var ? new_binary(ND_ADD, var, fixed, tok) : fixed;
   }
   if (!strcmp(nm, "__builtin_choose_expr")) {
     Node *a[3] = {0};
@@ -6569,6 +6655,11 @@ static Node *builtin_expr(Token **rest, Token *tok) {
     r->ty = t;
     return r;
   }
+  if (carry_type(nm)) {
+    if (n != 4)
+      error_tok(tok, "'%s' needs four arguments", nm);
+    return add_with_carry(nm, a, tok);
+  }
   if (startswith(nm, "__builtin_add_overflow") || startswith(nm, "__builtin_sub_overflow") ||
       startswith(nm, "__builtin_mul_overflow") || startswith(nm, "__builtin_sadd_overflow") ||
       startswith(nm, "__builtin_saddl_overflow") || startswith(nm, "__builtin_saddll_overflow") ||
@@ -6648,7 +6739,7 @@ static Node *builtin_expr(Token **rest, Token *tok) {
 // Statements
 //
 
-static Node *expr_stmt(Node *e, Token *tok) {
+Node *expr_stmt(Node *e, Token *tok) {
   Node *n = new_node(ND_EXPR_STMT, tok);
   n->lhs = e;
   add_type(e);
@@ -6764,7 +6855,7 @@ static Node *vla_zero_init(Token **rest, Token *tok, Obj *o) {
 }
 
 // register long x asm("r10");
-static void set_register(Obj *o, Attr *a, Token *name) {
+void set_register(Obj *o, Attr *a, Token *name) {
   int cls, reg;
   if (!a->is_register)
     error_tok(name, "a register name needs 'register' or 'static' in the declaration of '%s'", o->name);
@@ -6858,7 +6949,7 @@ static Node *declaration(Token **rest, Token *tok) {
     }
 
     if (va.is_typedef) {
-      push_typedef(name, ty, va.deprecated);
+      push_typedef(name, vector_type(ty, tok), va.deprecated);
       // A typedef of a VLA computes its size where the typedef is declared.
       Node *pre = flush_vla_pending(name);
       if (pre)
@@ -7108,6 +7199,8 @@ static Node *asm_operands(Token **rest, Token *tok, AsmStmt *s, bool out) {
     }
     tok = skip(tok, ")");
     add_type(e);
+    if (opt_cxx_version && !out && strpbrk(op->constraint, "inIJKLMNSZsgX"))
+      e = cxx_constant(e);
     if (e->ty->kind == TY_VOID)
       error_tok(op->tok, "'asm' operand has the type 'void'");
     cur = cur->next = expr_stmt(e, op->tok);
@@ -7150,7 +7243,7 @@ static Node *asm_as_int(Node *e, Token *tok) {
 // Statements seen so far, for branch().
 static int num_labels, num_asms;
 
-static Node *asm_node(Token **rest, Token *tok) {
+Node *asm_node(Token **rest, Token *tok) {
   Token *start = tok;
   AsmStmt *s = xcalloc(1, sizeof(AsmStmt));
   s->tok = tok;
@@ -7405,6 +7498,70 @@ static Node *branch(Token **rest, Token *tok, Node *cond, bool taken_if_zero) {
       is_constant(cond) && !eval_int(cond) != taken_if_zero)
     return new_node(ND_BLOCK, tok);
   return n;
+}
+
+// The nodes for C++ exceptions, in C for tests and runtime/cxx (-fandoc-eh):
+//
+//   __andoc_try stmt __andoc_catch(ptr, sel; type, ..., 0; cleanup) stmt
+//   __andoc_resume;
+//   __andoc_sel(type)       the selector value of a type
+//   __andoc_nothrow(call)
+//
+// ptr and sel are local variables, a type is a global one or 0 for all types.
+static Obj *eh_syntax_type(Token **rest, Token *tok) {
+  *rest = tok->next;
+  if (equal(tok, "0"))
+    return NULL;
+  VarScope *vs = tok->kind == TK_IDENT ? find_var(tok) : NULL;
+  if (!vs || !vs->var)
+    error_tok(tok, "expected a variable");
+  return vs->var;
+}
+
+static Node *eh_syntax_stmt(Token **rest, Token *tok) {
+  if (equal(tok, "__andoc_resume")) {
+    *rest = skip(tok->next, ";");
+    return new_node(ND_EH_RESUME, tok);
+  }
+  if (!equal(tok, "__andoc_try"))
+    return NULL;
+  Node *n = new_node(ND_TRY, tok);
+  n->then = stmt(&tok, tok->next);
+  tok = skip(skip(tok, "__andoc_catch"), "(");
+  n->eh_ptr = eh_syntax_type(&tok, tok);
+  n->eh_sel = eh_syntax_type(&tok, skip(tok, ","));
+  tok = skip(tok, ";");
+  while (!equal(tok, ";")) {
+    n->eh_types = realloc(n->eh_types, sizeof(Obj *) * (n->eh_ntypes + 1));
+    n->eh_types[n->eh_ntypes++] = eh_syntax_type(&tok, tok);
+    if (equal(tok, ","))
+      tok = tok->next;
+  }
+  tok = tok->next;
+  if (equal(tok, "cleanup")) {
+    n->eh_cleanup = true;
+    tok = tok->next;
+  }
+  n->els = stmt(rest, skip(tok, ")"));
+  return n;
+}
+
+static Node *eh_syntax_expr(Token **rest, Token *tok) {
+  if (equal(tok, "__andoc_sel")) {
+    Node *n = new_node(ND_EH_SEL, tok);
+    n->var = eh_syntax_type(&tok, skip(tok->next, "("));
+    *rest = skip(tok, ")");
+    return n;
+  }
+  if (equal(tok, "__andoc_nothrow")) {
+    Node *n = assign(&tok, skip(tok->next, "("));
+    if (n->kind != ND_FUNCALL)
+      error_tok(tok, "expected a call");
+    n->nothrow = true;
+    *rest = skip(tok, ")");
+    return n;
+  }
+  return NULL;
 }
 
 static Node *stmt(Token **rest, Token *tok) {
@@ -7722,6 +7879,12 @@ static Node *stmt(Token **rest, Token *tok) {
   if (equal(tok, "asm") || equal(tok, "__asm") || equal(tok, "__asm__"))
     return asm_node(rest, tok);
 
+  if (opt_eh_syntax) {
+    Node *n = eh_syntax_stmt(rest, tok);
+    if (n)
+      return n;
+  }
+
   Node *e = expr(&tok, tok);
   *rest = skip(tok, ";");
   add_type(e);
@@ -7825,7 +7988,7 @@ static void attach_size_vars(Node *n) {
   attach_size_vars(n->rhs);
 }
 
-static void resolve_gotos(void) {
+void resolve_gotos(void) {
   for (Node *g = pending_gotos; g; g = g->goto_next) {
     Node *l = hashmap_get(&cur_labels, g->label);
     if (!l)
@@ -8013,7 +8176,7 @@ static void global_declaration(Token **rest, Token *tok) {
     if (va.is_typedef) {
       if (equal(tok, "="))
         error_tok(tok, "a typedef cannot be initialized");
-      push_typedef(name, ty, va.deprecated);
+      push_typedef(name, vector_type(ty, tok), va.deprecated);
     } else if (ty->kind == TY_FUNC &&
                (equal(tok, "{") || (ty->is_oldstyle && !equal(tok, ";") && !equal(tok, ",")))) {
       if (!first)
@@ -8087,12 +8250,15 @@ static void compute_liveness(void) {
     } else {
       // Every data definition is emitted (codegen_common.c), so whatever its
       // initializer points at must be emitted too, even if nothing uses it.
-      o->is_root = !o->is_static || o->is_used_attr || o->is_definition;
+      o->is_root = !o->emit_on_use && (!o->is_static || o->is_used_attr || o->is_definition);
     }
   }
   for (Obj *o = globals_head; o; o = o->next)
     if (o->is_root)
       mark_live(o);
+  for (Obj *o = globals_head; o; o = o->next)
+    if (o->emit_on_use && o->is_live)
+      o->is_definition = true;
 }
 
 //
@@ -8188,8 +8354,22 @@ static void lower_emutls(void) {
 
 TopAsm *top_asms;
 
-static Token *top_level_asm(Token *tok) {
+static void push_top_level_asm(Token *text) {
   static TopAsm **end = &top_asms;
+  *end = xcalloc(1, sizeof(TopAsm));
+  (*end)->tok = text;
+  end = &(*end)->next;
+}
+
+// Text for the assembler that the compiler made itself; tok is for errors.
+void add_top_level_asm(char *text, Token *tok) {
+  Token *t = arena_alloc(sizeof(Token));
+  *t = *tok;
+  t->str = text;
+  push_top_level_asm(t);
+}
+
+Token *top_level_asm(Token *tok) {
   tok = tok->next;
   while (equal(tok, "volatile") || equal(tok, "__volatile__") || equal(tok, "__volatile") ||
          equal(tok, "inline") || equal(tok, "__inline__") || equal(tok, "__inline"))
@@ -8197,15 +8377,13 @@ static Token *top_level_asm(Token *tok) {
   tok = skip(tok, "(");
   if (tok->kind != TK_STR || tok->ty->base->size != 1)
     error_tok(tok, "expected a string literal");
-  *end = xcalloc(1, sizeof(TopAsm));
-  (*end)->tok = concat_strings(&tok, tok);
-  end = &(*end)->next;
+  push_top_level_asm(concat_strings(&tok, tok));
   if (equal(tok, ":"))
     error_tok(tok, "a top-level asm cannot have operands");
   return skip(skip(tok, ")"), ";");
 }
 
-Obj *parse(Token *tok) {
+void parse_begin(void) {
   globals_head = NULL;
   globals_tail = NULL;
   global_scope = xcalloc(1, sizeof(Scope));
@@ -8215,7 +8393,11 @@ Obj *parse(Token *tok) {
   vis_depth = 0;
   vis_cur = 0;
   vla_pending = NULL;
+}
 
+
+Obj *parse(Token *tok) {
+  parse_begin();
   while (tok->kind != TK_EOF) {
     if (static_assertion(&tok, tok))
       continue;
@@ -8245,7 +8427,11 @@ Obj *parse(Token *tok) {
     }
     global_declaration(&tok, tok);
   }
+  return parse_end();
+}
 
+// What follows the last declaration, in C and in C++.
+Obj *parse_end(void) {
   // Tentative definitions (C11 6.9.2): with no real definition in the
   // file, `int x;` defines x zero-initialized.
   for (Obj *o = globals_head; o; o = o->next) {

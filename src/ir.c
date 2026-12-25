@@ -42,6 +42,7 @@ int ir_new_slot(IrFunc *f, int64_t size, int align, Obj *var) {
   s->size = size < 1 ? 1 : size;
   s->align = align < 1 ? 1 : align;
   s->var = var;
+  s->whole = false;
   return f->nslots++;
 }
 
@@ -59,7 +60,14 @@ IrInst *ir_append(IrBlock *b, IrOp op) {
 
 bool ir_is_terminator(IrOp op) {
   return op == IR_JMP || op == IR_BR || op == IR_CBR || op == IR_RET || op == IR_UNREACHABLE ||
-         op == IR_TRAP;
+         op == IR_TRAP || op == IR_RESUME;
+}
+
+IrBlock *ir_unwind(IrBlock *b) {
+  int k = b->ninsts - 2;
+  if (k > 0 && b->insts[k].op == IR_RES2)
+    k--;
+  return k >= 0 && b->insts[k].op == IR_CALL ? b->insts[k].target[1] : NULL;
 }
 
 IrOperand ir_vreg_op(IrFunc *f, int vreg) {
@@ -128,6 +136,11 @@ void ir_compute_edges(IrFunc *f) {
       b->succs[b->nsuccs++] = s;
       add_pred(s, b);
     }
+    IrBlock *pad = ir_unwind(b);
+    if (pad) {
+      b->succs[b->nsuccs++] = pad;
+      add_pred(pad, b);
+    }
   }
 }
 
@@ -178,30 +191,34 @@ void ir_compute_cfg(IrFunc *f) {
           first = false;
       if (!first)
         continue;
-      int nw = 0;
+      int nw = 0, n = 0;
       mark[h] = h + 1;
-      f->blocks[h]->loop_depth++;
       for (int j = i; j < nbe; j++) {
         if (be[2 * j + 1] != h)
           continue;
         int u = be[2 * j];
         if (mark[u] != h + 1) {
           mark[u] = h + 1;
-          f->blocks[u]->loop_depth++;
           work[nw++] = u;
         }
       }
-      while (nw) {
-        IrBlock *x = f->blocks[work[--nw]];
+      for (; n < nw; n++) {
+        IrBlock *x = f->blocks[work[n]];
         for (int k = 0; k < x->npreds; k++) {
           int p = x->preds[k]->id;
           if (mark[p] != h + 1 && state[p] != 0) {   // reachable blocks only
             mark[p] = h + 1;
-            f->blocks[p]->loop_depth++;
             work[nw++] = p;
           }
         }
       }
+      // A loop that can be entered past its header reaches back to the entry:
+      // it is not a natural loop.
+      if (h && mark[0] == h + 1)
+        continue;
+      f->blocks[h]->loop_depth++;
+      for (n = 0; n < nw; n++)
+        f->blocks[work[n]]->loop_depth++;
     }
     free(mark);
     free(work);
@@ -234,6 +251,11 @@ void ir_drop_unreachable(IrFunc *f) {
         seen[s->id] = true;
         stack[sp++] = s;
       }
+    }
+    IrBlock *pad = ir_unwind(b);
+    if (pad && !seen[pad->id]) {
+      seen[pad->id] = true;
+      stack[sp++] = pad;
     }
   }
   int n = 0;
@@ -275,6 +297,7 @@ static const char *op_names[IR_NUM_OPS] = {
   [IR_VLOAD] = "vload", [IR_VSTORE] = "vstore", [IR_VSPLAT] = "vsplat", [IR_VBIN] = "vbin",
   [IR_VEXTRACT] = "vextract",
   [IR_RES2] = "res2", [IR_ASM] = "asm", [IR_ASMOUT] = "asmout", [IR_CXMUL] = "cxmul", [IR_FPAIR] = "fpair", [IR_FPART] = "fpart",
+  [IR_LPAD] = "lpad", [IR_RESUME] = "resume",
 };
 
 static const char *cond_names[] = {
@@ -396,7 +419,7 @@ static void print_inst(IrFunc *f, IrInst *in, FILE *out) {
     }
     fprintf(out, ")");
     break;
-  case IR_ASMOUT:
+  case IR_ASMOUT: case IR_LPAD:
     fprintf(out, " #%d", (int)in->imm);
     break;
   case IR_CXMUL:
@@ -418,6 +441,8 @@ static void print_inst(IrFunc *f, IrInst *in, FILE *out) {
     fprintf(out, ")");
     if (in->aggr)
       fprintf(out, " -> agg%d", in->aggr->size);
+    if (in->target[1])
+      fprintf(out, " unwind b%d", in->target[1]->id);
     break;
   default:
     break;
@@ -454,6 +479,13 @@ void ir_print(IrFunc *f, FILE *out) {
     fprintf(out, "  b%d:", i);
     if (b->loop_depth)
       fprintf(out, "  ; loop depth %d", b->loop_depth);
+    if (b->pad) {
+      fprintf(out, "  ; landing pad:");
+      for (int k = 0; k < b->pad->ntypes; k++)
+        fprintf(out, " %d", b->pad->types[k]);
+      if (b->pad->cleanup)
+        fprintf(out, " cleanup");
+    }
     fprintf(out, "\n");
     for (int k = 0; k < b->ninsts; k++)
       print_inst(f, &b->insts[k], out);
@@ -559,7 +591,9 @@ static void check_vector(IrFunc *f, IrBlock *b, int k, IrInst *in) {
   (void)f;
 }
 
+static bool live_into(IrFunc *f, IrBlock *b, int v);
 static void verify_defs(IrFunc *f);
+static void verify_unwind(IrFunc *f);
 
 void ir_verify(IrFunc *f, const char *when) {
   verify_f = f;
@@ -766,6 +800,15 @@ void ir_verify(IrFunc *f, const char *when) {
         if (!in->target[0])
           vfail(b, k, "jmp without target");
         break;
+      case IR_LPAD:
+        if (!b->pad || !in->has_dst || in->type != (in->imm ? IRT_I32 : IRT_I64) ||
+            (k > 0 && b->insts[k - 1].op != IR_LPAD))
+          vfail(b, k, "misplaced landing pad value");
+        break;
+      case IR_RESUME:
+        check_operand(b, k, &in->a, IRT_I64, false);
+        check_operand(b, k, &in->b, IRT_I32, true);
+        break;
       default:
         break;
       }
@@ -774,6 +817,65 @@ void ir_verify(IrFunc *f, const char *when) {
     }
   }
   verify_defs(f);
+  verify_unwind(f);
+}
+
+// See "Exceptions" in ir.h. The edges are up to date.
+static void verify_unwind(IrFunc *f) {
+  for (int i = 0; i < f->nblocks; i++) {
+    IrBlock *b = f->blocks[i], *pad = ir_unwind(b);
+    for (int k = 0; k < b->ninsts; k++) {
+      IrInst *in = &b->insts[k];
+      if (in->op != IR_CALL || !in->target[1])
+        continue;
+      if (!pad || in->target[1] != pad || k < b->ninsts - 3)
+        vfail(b, k, "a call with a landing pad does not end its block");
+      if (in->nothrow || !pad->pad)
+        vfail(b, k, "bad landing pad");
+      IrInst *t = &b->insts[b->ninsts - 1];
+      if (t->op != IR_UNREACHABLE && (t->op != IR_JMP || t->target[0]->npreds != 1 || t->target[0]->pad))
+        vfail(b, k, "the block after a call with a landing pad has another predecessor");
+      for (; k < b->ninsts - 1; k++) {
+        int d = ir_inst_def(&b->insts[k]);
+        if (d >= 0 && live_into(f, pad, d))
+          vfail(b, k, "the result of a call is live in its landing pad");
+      }
+    }
+    if (!b->pad)
+      continue;
+    if (i == 0)
+      vfail(b, 0, "the entry is a landing pad");
+    for (int p = 0; p < b->npreds; p++)
+      if (ir_unwind(b->preds[p]) != b)
+        vfail(b, 0, "a jump to a landing pad");
+  }
+}
+
+// Whether v is read in b or after it before it is written.
+static bool live_into(IrFunc *f, IrBlock *b, int v) {
+  bool *seen = calloc(f->nblocks, 1), live = false;
+  IrBlock **stack = calloc(f->nblocks, sizeof(IrBlock *));
+  int sp = 0;
+  seen[b->id] = true;
+  stack[sp++] = b;
+  while (sp && !live) {
+    b = stack[--sp];
+    bool def = false;
+    for (int k = 0; k < b->ninsts && !live && !def; k++) {
+      int *uses[64], n = ir_inst_uses(&b->insts[k], uses, 64);
+      for (int u = 0; u < n && u < 64; u++)
+        live |= *uses[u] == v;
+      def = ir_inst_def(&b->insts[k]) == v;
+    }
+    for (int s = 0; s < b->nsuccs && !def; s++)
+      if (!seen[b->succs[s]->id]) {
+        seen[b->succs[s]->id] = true;
+        stack[sp++] = b->succs[s];
+      }
+  }
+  free(seen);
+  free(stack);
+  return live;
 }
 
 // Use-before-definition check: forward "possibly defined" dataflow. A use
@@ -782,9 +884,9 @@ void ir_verify(IrFunc *f, const char *when) {
 // them; for the others there is nothing to check.
 static void verify_defs(IrFunc *f) {
   int nv = f->nvregs, ng = 0;
+  ir_compute_edges(f);
   if (nv == 0)
     return;
-  ir_compute_edges(f);
   int *bit = calloc(nv, sizeof(int)), *mark = calloc(nv, sizeof(int));   // bit + 1; the last definer + 1
   for (int i = 0; i < f->nblocks; i++) {
     IrBlock *b = f->blocks[i];
@@ -886,6 +988,12 @@ static void verify_defs(IrFunc *f) {
 
 // --- Clone ---
 
+EhPad *ir_copy_pad(EhPad *p) {
+  EhPad *q = malloc(sizeof(EhPad));
+  *q = *p;   // the list of types never changes
+  return q;
+}
+
 IrFunc *ir_clone(IrFunc *src) {
   IrFunc *f = calloc(1, sizeof(IrFunc));
   *f = *src;
@@ -900,6 +1008,8 @@ IrFunc *ir_clone(IrFunc *src) {
     memcpy(b->insts, src->blocks[i]->insts, sizeof(IrInst) * b->ninsts);
     b->preds = NULL;
     b->npreds = b->cap_preds = 0;
+    if (b->pad)
+      b->pad = ir_copy_pad(b->pad);
     f->blocks[i] = b;
   }
   for (int i = 0; i < f->nblocks; i++) {
@@ -944,6 +1054,7 @@ void ir_free(IrFunc *f) {
   for (int i = 0; i < f->nblocks; i++) {
     free(f->blocks[i]->insts);
     free(f->blocks[i]->preds);
+    free(f->blocks[i]->pad);
     free(f->blocks[i]);
   }
   free(f->blocks);
@@ -1014,11 +1125,111 @@ static bool emit_ir(IrFunc *f, ObjFile *out) {
   return ok;
 }
 
-static void mark_kept(HashMap *kept, char *name) {
-  hashmap_put(kept, name, (void *)1);
+// Whether fn is emitted even if nothing in this file refers to it. A C++ inline
+// function or template instantiation is not: each file that uses it has its own.
+static bool is_kept_root(Obj *fn) {
+  return fn->is_used_attr || fn->constructor_prio > 0 || fn->destructor_prio > 0 ||
+         (!fn->is_static && (fn->is_root || !fn->is_inline));
 }
 
-// Marks called_once (ir.h) on the inlined IR of static functions that, after
+// Whether the data o is emitted only if something kept refers to it.
+static bool is_literal(Obj *o) {
+  return o->is_static && !o->is_used_attr && !strncmp(o->name, ".L", 2);
+}
+
+static bool is_kept_on_use(Obj *o) {
+  return !o->is_function && (o->emit_on_use || is_literal(o));
+}
+
+// What the module's kept functions and data refer to, transitively.
+typedef struct {
+  Obj *prog;
+  HashMap objs;        // name -> Obj *
+  HashMap index;       // name of a function with IR -> i + 1
+  HashMap kept;        // names referred to
+  int *work, nw;       // functions with IR that are kept and have not been seen to yet
+  bool *queued;
+  bool literals;       // all literals are kept
+} Keep;
+
+static void keep_obj_refs(Keep *k, Obj *o);
+
+static void keep_name(Keep *k, char *name) {
+  if (hashmap_get(&k->kept, name))
+    return;
+  hashmap_put(&k->kept, name, (void *)1);
+  intptr_t i = (intptr_t)hashmap_get(&k->index, name);
+  if (i) {
+    if (!k->queued[i - 1]) {
+      k->queued[i - 1] = true;
+      k->work[k->nw++] = (int)(i - 1);
+    }
+    return;
+  }
+  Obj *o = hashmap_get(&k->objs, name);
+  if (o)
+    keep_obj_refs(k, o);
+}
+
+static void keep_obj_refs(Keep *k, Obj *o) {
+  for (int r = 0; r < o->refs.len; r++)
+    keep_name(k, o->refs.data[r]);
+  for (Relocation *r = o->rel; r; r = r->next)
+    keep_name(k, *r->label);
+  if (o->alias_target)
+    keep_name(k, o->alias_target);
+  // The references of a function do not include literals.
+  if (o->is_function && o->is_definition && !k->literals) {
+    k->literals = true;
+    for (Obj *l = k->prog; l; l = l->next)
+      if (is_literal(l))
+        keep_name(k, l->name);
+  }
+}
+
+// What the IR of f refers to.
+static void keep_ir_refs(Keep *k, IrFunc *f) {
+  for (int b = 0; b < f->nblocks; b++) {
+    IrBlock *bl = f->blocks[b];
+    for (int j = 0; bl->pad && j < bl->pad->ntypes; j++)
+      if (eh_type_obj(bl->pad->types[j]))
+        keep_name(k, eh_type_obj(bl->pad->types[j])->name);
+    for (int i = 0; i < bl->ninsts; i++) {
+      IrInst *in = &bl->insts[i];
+      if ((in->op == IR_CALL || in->op == IR_CXMUL) && in->callee)
+        keep_name(k, in->callee->name);
+      if (ir_op_has_addr(in->op) && in->addr.kind == IRA_SYM && in->addr.sym)
+        keep_name(k, in->addr.sym->name);
+    }
+  }
+}
+
+static void keep_free(Keep *k) {
+  free(k->objs.buckets);
+  free(k->index.buckets);
+  free(k->kept.buckets);
+  free(k->work);
+  free(k->queued);
+}
+
+// The roots, and what they refer to outside the IR.
+static void keep_init(Keep *k, Obj *prog, Obj **fns, int nf) {
+  memset(k, 0, sizeof(*k));
+  k->prog = prog;
+  for (Obj *o = prog; o; o = o->next)
+    hashmap_put(&k->objs, o->name, o);
+  k->work = calloc(nf ? nf : 1, sizeof(int));
+  k->queued = calloc(nf ? nf : 1, sizeof(bool));
+  for (int i = 0; i < nf; i++)
+    hashmap_put(&k->index, fns[i]->name, (void *)(intptr_t)(i + 1));
+  for (Obj *o = prog; o; o = o->next)
+    if (o->is_function ? o->is_live && (o->alias_target || (o->is_definition && is_kept_root(o)))
+                       : o->alias_target || !is_kept_on_use(o))
+      keep_name(k, o->name);
+}
+
+// Inlines into the functions that will be emitted (inl[i] stays NULL for the
+// others), and marks called_once (ir.h) on those static and inline ones that, after
 // the bottom-up inlining, have exactly one call site among the functions that
 // will be emitted, and no other reference. Emitted functions are found
 // transitively from the roots (non-static, used, ctor/dtor, and whatever data
@@ -1027,62 +1238,59 @@ static void mark_kept(HashMap *kept, char *name) {
 // after inlining matters: a helper called once from a small inline wrapper is
 // copied into every caller of the wrapper, and is not called once at all.
 static void mark_called_once(Obj *prog, Obj **fns, IrFunc **inl, int nf) {
-  HashMap index = {0};   // name -> i + 1
-  for (int i = 0; i < nf; i++)
-    hashmap_put(&index, fns[i]->name, (void *)(intptr_t)(i + 1));
-  HashMap other = {0};   // names referenced other than by a direct call
-  bool *kept = calloc(nf ? nf : 1, sizeof(bool));
-  int *work = calloc(nf ? nf : 1, sizeof(int)), nw = 0;
-  for (Obj *o = prog; o; o = o->next) {
-    if (!(o->is_function && hashmap_get(&index, o->name)))
-      for (int r = 0; r < o->refs.len; r++)
-        hashmap_put(&other, o->refs.data[r], (void *)1);
-    if (o->alias_target)
-      hashmap_put(&other, o->alias_target, (void *)1);
-  }
-  for (int i = 0; i < nf; i++) {
-    Obj *fn = fns[i];
-    bool root = !fn->is_static || fn->is_used_attr || fn->constructor_prio > 0 ||
-                fn->destructor_prio > 0 || hashmap_get(&other, fn->name);
-    if (root) {
-      kept[i] = true;
-      work[nw++] = i;
-    }
-  }
-  HashMap sites = {0};   // name -> call sites in kept functions
-  while (nw > 0) {
-    IrFunc *f = inl[work[--nw]];
+  Keep keep;
+  keep_init(&keep, prog, fns, nf);
+  HashMap sites = {0};   // name -> call sites in kept functions; -1 with another reference
+  while (keep.nw > 0) {
+    int w = keep.work[--keep.nw];
+    IrFunc *f = inl[w] = inlined_of(fns[w]);
+    keep_ir_refs(&keep, f);
     for (int b = 0; b < f->nblocks; b++)
       for (int k = 0; k < f->blocks[b]->ninsts; k++) {
         IrInst *in = &f->blocks[b]->insts[k];
-        Obj *ref = NULL;
         if ((in->op == IR_CALL || in->op == IR_CXMUL) && in->callee) {
-          ref = in->callee;
-          intptr_t c = (intptr_t)hashmap_get(&sites, ref->name);
-          hashmap_put(&sites, ref->name, (void *)(c + 1));
+          intptr_t c = (intptr_t)hashmap_get(&sites, in->callee->name);
+          hashmap_put(&sites, in->callee->name, (void *)(c < 0 ? c : c + 1));
         } else if (ir_op_has_addr(in->op) && in->addr.kind == IRA_SYM && in->addr.sym) {
-          ref = in->addr.sym;
-          hashmap_put(&other, ref->name, (void *)1);
-        }
-        intptr_t j = ref ? (intptr_t)hashmap_get(&index, ref->name) : 0;
-        if (j && !kept[j - 1]) {
-          kept[j - 1] = true;
-          work[nw++] = (int)(j - 1);
+          hashmap_put(&sites, in->addr.sym->name, (void *)(intptr_t)-1);
         }
       }
   }
-  for (int i = 0; i < nf; i++) {
-    Obj *fn = fns[i];
-    inl[i]->called_once = fn->is_static && !fn->is_used_attr && !fn->is_noinline &&
-                          fn->constructor_prio <= 0 && fn->destructor_prio <= 0 &&
-                          (intptr_t)hashmap_get(&sites, fn->name) == 1 &&
-                          !hashmap_get(&other, fn->name);
+  // References from what is not in the IR.
+  for (Obj *o = prog; o; o = o->next) {
+    if (!hashmap_get(&keep.kept, o->name) || hashmap_get(&keep.index, o->name))
+      continue;
+    for (int r = 0; r < o->refs.len; r++)
+      hashmap_put(&sites, o->refs.data[r], (void *)(intptr_t)-1);
+    if (o->alias_target)
+      hashmap_put(&sites, o->alias_target, (void *)(intptr_t)-1);
   }
-  free(index.buckets);
-  free(other.buckets);
+  for (int i = 0; i < nf; i++)
+    if (inl[i])
+      inl[i]->called_once = !is_kept_root(fns[i]) && !fns[i]->is_noinline &&
+                            (intptr_t)hashmap_get(&sites, fns[i]->name) == 1;
   free(sites.buckets);
-  free(kept);
-  free(work);
+  keep_free(&keep);
+}
+
+// Optimizes the functions of k->work, and those that they refer to then.
+// The later calls are for functions that nothing referred to until the emitter
+// declined another one.
+static void optimize_kept(Keep *k, IrFunc **inl, IrFunc **irs, bool later) {
+  while (k->nw > 0) {
+    int i = k->work[--k->nw];
+    IrFunc *f = inl[i] ? ir_clone(inl[i]) : irs[i];
+    if (!later) {
+      ir_inline_once(f, lookup_inlined, opt_level);
+      ir_verify(f, "after ir_inline_once");
+    }
+    ir_optimize(f, opt_level);
+    ir_verify(f, "after ir_optimize");
+    ir_lower_complex_abi(f);
+    ir_verify(f, "after ir_lower_complex_abi");
+    irs[i] = f;
+    keep_ir_refs(k, f);
+  }
 }
 
 void ir_compile_module(Obj *prog, ObjFile *out) {
@@ -1115,114 +1323,62 @@ void ir_compile_module(Obj *prog, ObjFile *out) {
     nf++;
   }
 
-  // 2. Module passes and optimization, on copies (the built IR stays
-  //    pristine for inlining into later functions).
+  // 2. Module passes, on copies (the built IR stays pristine for inlining
+  //    into later functions), for the functions that will be emitted.
   IrFunc **inl = calloc(nf ? nf : 1, sizeof(IrFunc *));
-  for (int i = 0; i < nf; i++)
-    inl[i] = inlined_of(fns[i]);
-  for (int i = 0; i < nf; i++)
-    ir_free(irs[i]);        // only the names in built_ir count from here on
   mark_called_once(prog, fns, inl, nf);
-  for (int i = 0; i < nf; i++) {
-    IrFunc *f = ir_clone(inl[i]);
-    ir_inline_once(f, lookup_inlined, opt_level);
-    ir_verify(f, "after ir_inline_once");
-    ir_optimize(f, opt_level);
-    ir_verify(f, "after ir_optimize");
-    ir_lower_complex_abi(f);
-    ir_verify(f, "after ir_lower_complex_abi");
-    irs[i] = f;
-  }
-  // What each one refers to, for step 3: its IR is freed once it is emitted.
-  StringArray *names = calloc(nf ? nf : 1, sizeof(StringArray));
-  for (int i = 0; i < nf; i++) {
-    ir_free(inl[i]);
-    IrFunc *f = irs[i];
-    HashMap seen = {0};
-    for (int b = 0; b < f->nblocks; b++)
-      for (int k = 0; k < f->blocks[b]->ninsts; k++) {
-        IrInst *in = &f->blocks[b]->insts[k];
-        Obj *ref[2] = {NULL, NULL};
-        if (in->op == IR_CALL || in->op == IR_CXMUL)
-          ref[0] = in->callee;
-        if (ir_op_has_addr(in->op) && in->addr.kind == IRA_SYM)
-          ref[1] = in->addr.sym;
-        for (int r = 0; r < 2; r++)
-          if (ref[r] && !hashmap_get(&seen, ref[r]->name)) {
-            hashmap_put(&seen, ref[r]->name, (void *)1);
-            strarray_push(&names[i], ref[r]->name);
-          }
-      }
-    free(seen.buckets);
-  }
-  free(inl);
+  for (int i = 0; i < nf; i++)
+    if (inl[i])
+      ir_free(irs[i]);
 
-  // 3./4. Which static functions are still referenced, and emission.
-  //    References come from every remaining call or symbol address in the
-  //    optimized IR, from the recorded references of functions the old
-  //    backend compiles, from data initializers, and from aliases. Roots
-  //    (non-static, used, ctor/dtor) are always kept. An emitter may still
-  //    decline a function; the old backend then compiles its AST, whose
-  //    references (static callees the inliner absorbed, say) must be kept
-  //    too. So functions are emitted as they become kept, declines add their
-  //    AST references, and the remaining ones are dropped only at the end.
+  // 3. Optimization of what is still referred to. References come from the
+  //    calls and symbol addresses in the optimized IR, and outside it from the
+  //    recorded references of functions the old backend compiles, from data
+  //    initializers, and from aliases.
+  Keep keep;
+  keep_init(&keep, prog, fns, nf);
+  optimize_kept(&keep, inl, irs, false);
+  for (int i = 0; i < nf; i++)
+    if (inl[i] && keep.queued[i])
+      ir_free(inl[i]);
+
+  // 4. Emission. An emitter may still decline a function; the old backend then
+  //    compiles its AST, whose references (static callees the inliner absorbed,
+  //    say) must be kept too. The functions that nothing keeps are dropped at
+  //    the end.
   bool *done = calloc(nf ? nf : 1, sizeof(bool));
-  bool *declined = calloc(nf ? nf : 1, sizeof(bool));
   for (bool again = true; again;) {
     again = false;
-    HashMap kept = {0};
     for (int i = 0; i < nf; i++) {
-      if (declined[i])
-        continue;
-      for (int r = 0; r < names[i].len; r++)
-        mark_kept(&kept, names[i].data[r]);
-    }
-    for (Obj *o = prog; o; o = o->next) {
-      bool in_ir = o->is_function && hashmap_get(&built_ir, o->name);
-      if (in_ir)
-        for (int i = 0; i < nf; i++)
-          if (fns[i] == o && declined[i])
-            in_ir = false;
-      if (!in_ir)
-        for (int r = 0; r < o->refs.len; r++)
-          mark_kept(&kept, o->refs.data[r]);
-      if (o->alias_target)
-        mark_kept(&kept, o->alias_target);
-    }
-    for (int i = 0; i < nf; i++) {
-      if (done[i])
-        continue;
-      Obj *fn = fns[i];
-      bool root = !fn->is_static || fn->is_used_attr || fn->constructor_prio > 0 ||
-                  fn->destructor_prio > 0;
-      if (!root && !hashmap_get(&kept, fn->name))
+      if (done[i] || !keep.queued[i])
         continue;
       done[i] = true;
       if (opt_dump_ir)
         ir_print(irs[i], stderr);
       if (emit_ir(irs[i], out)) {
-        hashmap_put(&handled, fn->name, (void *)1);
+        hashmap_put(&handled, fns[i]->name, (void *)1);
       } else {
-        declined[i] = true;
-        again = true;   // its AST references may keep more functions
+        again = true;
+        keep_obj_refs(&keep, fns[i]);
+        optimize_kept(&keep, inl, irs, true);
       }
       ir_free(irs[i]);
     }
-    free(kept.buckets);
   }
-  for (int i = 0; i < nf; i++) {
-    if (done[i])
+  free(inl);
+  for (Obj *o = prog; o; o = o->next) {
+    if (!o->is_live || hashmap_get(&keep.kept, o->name) || !(o->is_function ? o->is_definition : is_kept_on_use(o)))
       continue;
-    if (opt_dump_ir)
-      fprintf(stderr, "; %s: dropped (no references left)\n", fns[i]->name);
-    fns[i]->is_live = false;   // so emit_global_data emits no ctor entry etc.
-    hashmap_put(&handled, fns[i]->name, (void *)1);
+    if (opt_dump_ir && o->is_function)
+      fprintf(stderr, "; %s: dropped (no references left)\n", o->name);
+    o->is_live = false;   // so emit_global_data emits no ctor entry etc.
+    if (o->is_function)
+      hashmap_put(&handled, o->name, (void *)1);
+    else
+      o->is_definition = false;
   }
-  for (int i = 0; i < nf; i++)
-    free(names[i].data);
-  free(names);
   free(done);
-  free(declined);
+  keep_free(&keep);
 }
 
 // Single function, no module passes (kept for tests and tools).

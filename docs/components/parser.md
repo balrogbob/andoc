@@ -124,7 +124,9 @@ Everything in C11 except `_Imaginary` and `_Atomic` complex types:
   `used`, `noreturn`, `mode(QI|HI|SI|DI|word|pointer|byte)` (and the
   `__QI__` spellings; changes the integer type), `cleanup(fn)` (error:
   "attribute cleanup is not supported yet"), `vector_size` (error: "vector
-  types are not supported"). Ignore all others, including unknown ones.
+  types are not supported", except in a typedef, for structures as in glibc's
+  `<link.h>`: an array with the size and alignment of the vector, whose value
+  cannot be used). Ignore all others, including unknown ones.
 * `__asm__("name")` / `asm("name")` after a declarator sets `Obj.asm_name`
   (glibc and Bionic use this to rename functions).
 * `__andoc_pragma_weak ( name )` marks a symbol weak; `( name , target )`

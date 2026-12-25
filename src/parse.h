@@ -1,0 +1,149 @@
+// parse.h - what the C++ front end (cxx_*.c) shares with parse.c: attributes,
+// node and object constructors, builtins, constant evaluation and the writer
+// of static data.
+#ifndef PARSE_H
+#define PARSE_H
+#include "andoc.h"
+
+Type *usual_arith_type(Type *a, Type *b);   // type.c
+Type *promoted_type(Type *ty);
+Type *value_type(Node *n);
+Type *decay_type(Type *ty);
+extern Type *ty_int128;
+extern Type *ty_uint128;
+
+// What the specifiers and attributes of a declaration say.
+typedef struct {
+  char **abi_tags;       // C++: ends with NULL
+  bool has_abi_tag;
+  int init_priority;
+  bool is_typedef;
+  bool is_static;
+  bool is_extern;
+  bool is_inline;
+  bool is_tls;
+  bool is_noreturn;
+  bool is_weak;
+  bool is_used;
+  bool is_noinline;     // noinline / noipa
+  bool is_always_inline;
+  bool is_gnu_inline;
+  bool is_overloadable; // Clang's overloadable (see check_redeclaration)
+  int enable_if;         // C++: how many of Clang's enable_if conditions hold
+  bool enable_if_fails;  // one does not, or needs the arguments' values
+  bool is_packed;
+  bool is_overlapping; // C++: [[no_unique_address]]
+  bool is_dllimport;  // __declspec(dllimport)
+  bool is_dllexport;  // __declspec(dllexport)
+  bool is_constexpr;  // C23 constexpr object (see check_constexpr_decl)
+  bool is_auto;       // C23 `auto` storage class (type may be inferred)
+  bool is_register;
+  bool is_const_auto, is_volatile_auto, is_atomic_auto; // qualifiers of an inferred type
+  bool is_transparent; // __attribute__((transparent_union))
+  int align;          // 0: not specified
+  Token *alignas_tok; // _Alignas: `align` comes from it
+  char *nodiscard;    // message of [[nodiscard]] / [[deprecated]] ("" without one)
+  char *deprecated;
+  // where standard attributes that fit only some declarations were met
+  Token *nodiscard_tok;
+  Token *noreturn_tok;    // also _Noreturn
+  Token *fallthrough_tok;
+  Token *function_tok;   // unsequenced or reproducible: for function types
+  Token *inline_tok;
+  int mode_size;      // 0: no mode() attribute
+  int visibility;     // 0 none, 1 default, 2 hidden, 3 protected
+  int ctor_prio;      // 0: not a constructor
+  int dtor_prio;      // 0: not a destructor
+  char *section;
+  char *alias;
+  char *asm_name;
+} Attr;
+
+// Parser state
+extern Obj *cur_fn;                 // function being parsed, NULL at file scope
+extern Obj *cur_ref_owner;          // Obj whose refs[] record global references
+extern char *gbuf;
+extern Relocation *grel_head;
+extern Relocation **grel_tail;
+extern int pack_cur;               // 0 = default alignment
+void set_register(Obj *o, Attr *a, Token *name);
+Node *complex_part(Node *n, int k);
+Node *new_complex_node(Node *re, Node *im, Token *tok);
+extern int vis_cur;                // 0 default, 2 hidden (from #pragma GCC visibility)
+extern int unique_counter;
+extern int string_counter;
+extern HashMap cur_labels;          // label name -> ND_LABEL, per function
+extern Node *pending_gotos;         // ND_GOTO / ND_LABEL_VAL to resolve at function end
+extern Obj *globals_head;
+extern HashMap global_map;          // C name -> Obj, for find_global()
+
+char *new_label(void);
+Token *skip_parens(Token *tok);
+Node *new_node(NodeKind kind, Token *tok);
+Node *new_unary_node(NodeKind kind, Node *lhs, Token *tok);
+Node *new_binary(NodeKind kind, Node *lhs, Node *rhs, Token *tok);
+Node *new_comma(Node *a, Node *b, Token *tok);
+Node *new_int_node(int64_t val, Type *ty, Token *tok);
+Node *new_ulong_node(uint64_t val, Token *tok);
+Node *new_float_node(long double val, Type *ty, Token *tok);
+Node *new_var_node(Obj *var, Token *tok);
+Node *dup_node(Node *n);
+Obj *new_obj(char *name, Type *ty, Token *tok);
+void add_global(Obj *o);
+Obj *new_lvar(char *name, Type *ty, Token *tok);
+Obj *new_anon_gvar(Type *ty, Token *tok);
+void add_ref(Obj *var);
+Type *with_quals(Type *ty, bool c, bool v, bool a);
+Type *unqualified(Type *ty);
+char *tok_name(Token *tok);
+bool name_is(Token *tok, char *s);
+bool attr_is(Token *tok, char *s);
+void parse_attributes(Token **rest, Token *tok, Attr *attr);
+void init_attr(Attr *attr);
+bool is_attr_list(Token *tok);
+
+// __attribute__((vector_size(n))) counts for a typedef only (see vector_type).
+extern bool in_typedef;
+Type *vector_type(Type *ty, Token *next);
+void no_vector(void);
+Token *pragma_pack(Token *tok);
+Token *pragma_visibility(Token *tok);
+Token *pragma_weak(Token *tok);
+Token *pragma_fenv(Token *tok);
+Obj *find_global_obj(char *name);
+Token *concat_strings(Token **rest, Token *tok);
+Node *string_node(Token *tok);
+Node *builtin_expr(Token **rest, Token *tok);
+Node *member_node(Node *base, Member *m, Token *tok);
+bool is_const_node(Node *n);
+int64_t eval(Node *node);
+int64_t eval_rel(Node *node, char ***label);
+bool eval_truth(Node *node);
+long double eval_fp(Node *node);
+void write_scalar(Node *expr, Type *ty, int64_t off);
+void put_bits(char *buf, int64_t pos, int64_t width, uint64_t val);
+Node *expr_stmt(Node *e, Token *tok);
+Node *asm_node(Token **rest, Token *tok);
+Token *top_level_asm(Token *tok);
+void add_top_level_asm(char *text, Token *tok);
+Node *assign_to(Node *lhs, Node *rhs, Token *tok);
+int bitfield_unit(Member *m, int size);
+Node *var_ref(Obj *var, Token *tok);
+bool is_builtin_type_name(Token *tok);
+Type *const_qualify(Type *ty);
+int64_t truncate_int(int64_t v, Type *ty);
+long double round_fp(long double x, Type *ty);
+long double fp_at(Type *ty, char *p);
+void resolve_gotos(void);
+Node *generic_selection(Token **rest, Token *tok);
+void parse_begin(void);
+Obj *parse_end(void);
+
+// cxx_expr.c: operands in C++ mode
+Node *cxx_operand(Token **rest, Token *tok);
+Node *cxx_constant(Node *n);
+Node *cxx_const_operand(Token **rest, Token *tok);
+Type *cxx_type_name(Token **rest, Token *tok);
+Node *cxx_library_call(Token **rest, Token *open, Obj *fn);
+
+#endif

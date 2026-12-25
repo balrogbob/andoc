@@ -1,0 +1,56 @@
+// <typeinfo>
+#ifndef _AC_TYPEINFO
+#define _AC_TYPEINFO
+
+#include <__ac/exception_base.h>
+
+namespace std {
+
+// The layout the Itanium ABI prescribes: a vtable pointer and the name. A name
+// that starts with '*' is compared by address only.
+class type_info {
+public:
+  virtual ~type_info();
+  bool operator==(const type_info& o) const noexcept {
+    return __name == o.__name || (__name[0] != '*' && __builtin_strcmp(__name, o.__name) == 0);
+  }
+  bool operator!=(const type_info& o) const noexcept { return !(*this == o); }
+  bool before(const type_info& o) const noexcept {
+    if (__name[0] == '*' && o.__name[0] == '*')
+      return __name < o.__name;
+    return __builtin_strcmp(__name, o.__name) < 0;
+  }
+  size_t hash_code() const noexcept {
+    if (__name[0] == '*')
+      return reinterpret_cast<size_t>(__name);
+    size_t h = static_cast<size_t>(0xcbf29ce484222325ULL);
+    for (const char* p = __name; *p; p++)
+      h = (h ^ static_cast<unsigned char>(*p)) * static_cast<size_t>(0x100000001b3ULL);
+    return h;
+  }
+  const char* name() const noexcept { return __name[0] == '*' ? __name + 1 : __name; }
+  type_info(const type_info&) = delete;
+  type_info& operator=(const type_info&) = delete;
+
+protected:
+  const char* __name;
+  explicit type_info(const char* n) noexcept : __name(n) {}
+};
+
+class bad_cast : public exception {
+public:
+  bad_cast() noexcept = default;
+  ~bad_cast() noexcept override;
+  const char* what() const noexcept override;
+};
+
+class bad_typeid : public exception {
+public:
+  bad_typeid() noexcept = default;
+  ~bad_typeid() noexcept override;
+  const char* what() const noexcept override;
+};
+
+}
+
+#endif

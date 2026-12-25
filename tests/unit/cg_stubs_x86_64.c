@@ -22,6 +22,7 @@ File **get_input_files(void) {
 int opt_level;
 bool opt_dump_ir;
 bool opt_fast_math;
+bool opt_exe;
 bool ir_compile_function(Obj *fn, ObjFile *out) {
   (void)fn;
   (void)out;

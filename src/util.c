@@ -1,6 +1,12 @@
 // util.c - strings, buffers, hash map and diagnostics shared by all modules.
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE   // MAP_ANONYMOUS, madvise
+#endif
 #include "andoc.h"
 #include <fcntl.h>
+#ifndef _WIN32
+#include <sys/mman.h>
+#endif
 
 bool opt_quiet_warnings;
 
@@ -49,6 +55,34 @@ void *xcalloc(size_t n, size_t size) {
     fprintf(stderr, "andoc: out of memory\n");
     exit(1);
   }
+  return p;
+}
+
+void *arena_alloc(size_t size) {
+  static char *cur, *end;
+  static size_t chunk = 1 << 20;
+  size = (size + 15) & ~(size_t)15;
+  if ((size_t)(end - cur) < size) {
+    size_t n = size > chunk ? size : chunk;
+#ifdef _WIN32
+    cur = xcalloc(1, n);
+#else
+    // Straight from the kernel, which gives zeroed pages: calloc would clear
+    // them again. Big chunks with big pages, for fewer page faults.
+    cur = mmap(NULL, n, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (cur == MAP_FAILED)
+      error("out of memory");
+#ifdef MADV_HUGEPAGE
+    if (n >= 8 << 20)
+      madvise(cur, n, MADV_HUGEPAGE);
+#endif
+    if (chunk < 16 << 20)
+      chunk *= 2;
+#endif
+    end = cur + n;
+  }
+  char *p = cur;
+  cur += size;
   return p;
 }
 
@@ -316,7 +350,7 @@ uint32_t buf_read_u32(ByteBuf *b, size_t off) {
 // HashMap (open addressing, linear probing)
 //
 
-#define INIT_SIZE 16
+#define INIT_SIZE 16   // the capacity is always a power of 2
 #define HIGH_WATERMARK 70
 #define LOW_WATERMARK 50
 #define TOMBSTONE ((void *)-1)
@@ -362,7 +396,7 @@ static HashEntry *get_entry(HashMap *map, char *key, int keylen) {
     return NULL;
   uint64_t hash = fnv_hash(key, keylen);
   for (int i = 0; i < map->capacity; i++) {
-    HashEntry *ent = &map->buckets[(hash + i) % map->capacity];
+    HashEntry *ent = &map->buckets[(hash + i) & (map->capacity - 1)];
     if (match(ent, key, keylen))
       return ent;
     if (ent->key == NULL)
@@ -382,7 +416,7 @@ static HashEntry *get_or_insert_entry(HashMap *map, char *key, int keylen) {
   uint64_t hash = fnv_hash(key, keylen);
   HashEntry *tomb = NULL;
   for (int i = 0; i < map->capacity; i++) {
-    HashEntry *ent = &map->buckets[(hash + i) % map->capacity];
+    HashEntry *ent = &map->buckets[(hash + i) & (map->capacity - 1)];
     if (match(ent, key, keylen))
       return ent;
     if (ent->key == TOMBSTONE) {
@@ -501,16 +535,30 @@ noreturn void error_at(char *loc, char *fmt, ...) {
   exit(1);
 }
 
+jmp_buf *error_trap;
+void (*error_context)(void);
+
 noreturn void error_tok(Token *tok, char *fmt, ...) {
+  if (error_trap)
+    longjmp(*error_trap, 1);
   va_list ap;
   va_start(ap, fmt);
   verror_at("error", tok->filename, tok->file->contents, tok->line_no, tok->loc, fmt, ap);
   va_end(ap);
+  if (error_context)
+    error_context();
   exit(1);
 }
 
+void note_tok(Token *tok, char *fmt, ...) {
+  va_list ap;
+  va_start(ap, fmt);
+  verror_at("note", tok->filename, tok->file->contents, tok->line_no, tok->loc, fmt, ap);
+  va_end(ap);
+}
+
 void warn_tok(Token *tok, char *fmt, ...) {
-  if (opt_quiet_warnings)
+  if (opt_quiet_warnings || error_trap)
     return;
   va_list ap;
   va_start(ap, fmt);
@@ -549,8 +597,8 @@ bool diag_known(char *a) {
   static char *names[] = {
     "all", "extra", "error", "pedantic", "fatal-errors", "attributes", "compare-distinct-pointer-types",
     "deprecated-declarations", "discarded-qualifiers", "excess-initializers", "implicit-function-declaration",
-    "incompatible-pointer-types", "int-conversion", "invalid-noreturn", "missing-declarations",
-    "pointer-integer-compare", "pointer-sign", "return-mismatch", "unused-result",
+    "incompatible-pointer-types", "int-conversion", "invalid-noreturn", "missing-declarations", "narrowing",
+    "pointer-integer-compare", "pointer-sign", "return-mismatch", "unused-result", "write-strings", "delete-incomplete",
     // about options, for the driver
     "unknown-warning-option", "unused-command-line-argument", "ignored-optimization-argument", "invalid-pch"};
   a += 2;
@@ -643,6 +691,11 @@ void diag_tok(Token *tok, int level, char *opt, char *fmt, ...) {
     level = DG_ERROR;
   else if (st == DS_NO_ERROR || (st == DS_ON && level == DG_OFF))
     level = DG_WARN;
+  if (error_trap) {
+    if (level == DG_ERROR)
+      longjmp(*error_trap, 1);
+    return;
+  }
   if (level == DG_OFF || (level == DG_WARN && opt_quiet_warnings) || in_system_header(use->file))
     return;
   va_list ap;

@@ -1,0 +1,345 @@
+// <chrono>: durations, time points and clocks. The C++20 calendar and time
+// zones are not here.
+#ifndef _AC_CHRONO
+#define _AC_CHRONO
+
+#include <__ac/config.h>
+#include <cstdint>
+#include <ctime>
+#include <limits>
+#include <ratio>
+
+__AC_BEGIN
+
+namespace chrono {
+template<class Rep, class Period = ratio<1>> class duration;
+template<class Clock, class D = typename Clock::duration> class time_point;
+}
+
+namespace __detail {
+template<class A, class B> struct __common_period {
+  static constexpr long long num = __gcd_ll(A::num, B::num);
+  static constexpr long long den = A::den / __gcd_ll(A::den, B::den) * B::den;
+  using type = ratio<num, den>;
+};
+template<class D> inline constexpr bool __is_duration = false;
+template<class R, class P>
+inline constexpr bool __is_duration<chrono::duration<R, P>> = true;
+template<class R> inline constexpr bool __is_ratio = false;
+template<long long N, long long D> inline constexpr bool __is_ratio<ratio<N, D>> = true;
+}
+
+template<class R1, class P1, class R2, class P2>
+struct common_type<chrono::duration<R1, P1>, chrono::duration<R2, P2>> {
+  using type = chrono::duration<common_type_t<R1, R2>,
+                                typename __detail::__common_period<P1, P2>::type>;
+};
+template<class C, class D1, class D2>
+struct common_type<chrono::time_point<C, D1>, chrono::time_point<C, D2>> {
+  using type = chrono::time_point<C, common_type_t<D1, D2>>;
+};
+
+namespace chrono {
+
+template<class Rep> struct treat_as_floating_point : is_floating_point<Rep> {};
+template<class Rep>
+inline constexpr bool treat_as_floating_point_v = treat_as_floating_point<Rep>::value;
+
+template<class Rep> struct duration_values {
+  static constexpr Rep zero() { return Rep(0); }
+  static constexpr Rep max() { return numeric_limits<Rep>::max(); }
+  static constexpr Rep min() { return numeric_limits<Rep>::lowest(); }
+};
+
+template<class To, class Rep, class Period,
+         enable_if_t<__detail::__is_duration<To>, int> = 0>
+constexpr To duration_cast(const duration<Rep, Period>& d) {
+  using CF = ratio_divide<Period, typename To::period>;
+  using CR = common_type_t<typename To::rep, Rep, intmax_t>;
+  CR v = static_cast<CR>(d.count());
+  if constexpr (CF::num != 1)
+    v *= static_cast<CR>(CF::num);
+  if constexpr (CF::den != 1)
+    v /= static_cast<CR>(CF::den);
+  return To(static_cast<typename To::rep>(v));
+}
+
+template<class Rep, class Period>
+class duration {
+  static_assert(__detail::__is_ratio<Period> && !__detail::__is_duration<Rep>);
+  static_assert(Period::num > 0, "a duration's period is positive");
+  Rep __count;
+
+  // Periods convert without loss when the one divides the other.
+  template<class P2> static constexpr bool __exact = ratio_divide<P2, Period>::den == 1;
+
+public:
+  using rep = Rep;
+  using period = typename Period::type;
+
+  constexpr duration() = default;
+  duration(const duration&) = default;
+  duration& operator=(const duration&) = default;
+  template<class R2, enable_if_t<is_convertible_v<const R2&, Rep> &&
+                                 (treat_as_floating_point_v<Rep> ||
+                                  !treat_as_floating_point_v<R2>), int> = 0>
+  constexpr explicit duration(const R2& v) : __count(static_cast<Rep>(v)) {}
+  template<class R2, class P2, enable_if_t<treat_as_floating_point_v<Rep> ||
+                                           (__exact<P2> && !treat_as_floating_point_v<R2>),
+                                           int> = 0>
+  constexpr duration(const duration<R2, P2>& d)
+      : __count(duration_cast<duration>(d).count()) {}
+
+  constexpr Rep count() const { return __count; }
+  static constexpr duration zero() { return duration(duration_values<Rep>::zero()); }
+  static constexpr duration max() { return duration(duration_values<Rep>::max()); }
+  static constexpr duration min() { return duration(duration_values<Rep>::min()); }
+
+  constexpr duration operator+() const { return *this; }
+  constexpr duration operator-() const { return duration(-__count); }
+  constexpr duration& operator++() {
+    ++__count;
+    return *this;
+  }
+  constexpr duration operator++(int) { return duration(__count++); }
+  constexpr duration& operator--() {
+    --__count;
+    return *this;
+  }
+  constexpr duration operator--(int) { return duration(__count--); }
+  constexpr duration& operator+=(const duration& d) {
+    __count += d.count();
+    return *this;
+  }
+  constexpr duration& operator-=(const duration& d) {
+    __count -= d.count();
+    return *this;
+  }
+  constexpr duration& operator*=(const Rep& v) {
+    __count *= v;
+    return *this;
+  }
+  constexpr duration& operator/=(const Rep& v) {
+    __count /= v;
+    return *this;
+  }
+  constexpr duration& operator%=(const Rep& v) {
+    __count %= v;
+    return *this;
+  }
+  constexpr duration& operator%=(const duration& d) {
+    __count %= d.count();
+    return *this;
+  }
+};
+
+#define __AC_BOTH template<class R1, class P1, class R2, class P2>
+#define __AC_A const duration<R1, P1>& a
+#define __AC_B const duration<R2, P2>& b
+#define __AC_C common_type_t<duration<R1, P1>, duration<R2, P2>>
+__AC_BOTH constexpr __AC_C operator+(__AC_A, __AC_B) {
+  return __AC_C(__AC_C(a).count() + __AC_C(b).count());
+}
+__AC_BOTH constexpr __AC_C operator-(__AC_A, __AC_B) {
+  return __AC_C(__AC_C(a).count() - __AC_C(b).count());
+}
+__AC_BOTH constexpr common_type_t<R1, R2> operator/(__AC_A, __AC_B) {
+  return __AC_C(a).count() / __AC_C(b).count();
+}
+__AC_BOTH constexpr __AC_C operator%(__AC_A, __AC_B) {
+  return __AC_C(__AC_C(a).count() % __AC_C(b).count());
+}
+__AC_BOTH constexpr bool operator==(__AC_A, __AC_B) {
+  return __AC_C(a).count() == __AC_C(b).count();
+}
+__AC_BOTH constexpr bool operator<(__AC_A, __AC_B) {
+  return __AC_C(a).count() < __AC_C(b).count();
+}
+__AC_BOTH constexpr bool operator!=(__AC_A, __AC_B) { return !(a == b); }
+__AC_BOTH constexpr bool operator>(__AC_A, __AC_B) { return b < a; }
+__AC_BOTH constexpr bool operator<=(__AC_A, __AC_B) { return !(b < a); }
+__AC_BOTH constexpr bool operator>=(__AC_A, __AC_B) { return !(a < b); }
+#undef __AC_C
+#undef __AC_B
+#undef __AC_A
+#undef __AC_BOTH
+
+#define __AC_SCALED(op)                                                                \
+  template<class R1, class P, class R2,                                                \
+           enable_if_t<is_convertible_v<const R2&, common_type_t<R1, R2>>, int> = 0>   \
+  constexpr duration<common_type_t<R1, R2>, P> operator op(const duration<R1, P>& d,   \
+                                                           const R2& s) {              \
+    using C = duration<common_type_t<R1, R2>, P>;                                      \
+    return C(C(d).count() op static_cast<common_type_t<R1, R2>>(s));                   \
+  }
+__AC_SCALED(*) __AC_SCALED(/) __AC_SCALED(%)
+#undef __AC_SCALED
+template<class R1, class P, class R2,
+         enable_if_t<is_convertible_v<const R1&, common_type_t<R1, R2>>, int> = 0>
+constexpr duration<common_type_t<R1, R2>, P> operator*(const R1& s,
+                                                       const duration<R2, P>& d) {
+  return d * s;
+}
+
+using nanoseconds = duration<long long, nano>;
+using microseconds = duration<long long, micro>;
+using milliseconds = duration<long long, milli>;
+using seconds = duration<long long>;
+using minutes = duration<long long, ratio<60>>;
+using hours = duration<long long, ratio<3600>>;
+
+// The nearest values not above, not below, and nearest (ties to even).
+template<class To, class Rep, class Period,
+         enable_if_t<__detail::__is_duration<To>, int> = 0>
+constexpr To floor(const duration<Rep, Period>& d) {
+  To t = duration_cast<To>(d);
+  return t > d ? t - To(1) : t;
+}
+template<class To, class Rep, class Period,
+         enable_if_t<__detail::__is_duration<To>, int> = 0>
+constexpr To ceil(const duration<Rep, Period>& d) {
+  To t = duration_cast<To>(d);
+  return t < d ? t + To(1) : t;
+}
+template<class To, class Rep, class Period,
+         enable_if_t<__detail::__is_duration<To> &&
+                     !treat_as_floating_point_v<typename To::rep>, int> = 0>
+constexpr To round(const duration<Rep, Period>& d) {
+  To low = chrono::floor<To>(d), high = low + To(1);
+  auto below = d - low, above = high - d;
+  if (below == above)
+    return low.count() & 1 ? high : low;
+  return below < above ? low : high;
+}
+template<class Rep, class Period, enable_if_t<numeric_limits<Rep>::is_signed, int> = 0>
+constexpr duration<Rep, Period> abs(duration<Rep, Period> d) {
+  return d >= d.zero() ? d : -d;
+}
+
+template<class Clock, class D>
+class time_point {
+  D __d;
+
+public:
+  using clock = Clock;
+  using duration = D;
+  using rep = typename D::rep;
+  using period = typename D::period;
+
+  constexpr time_point() : __d(D::zero()) {}
+  constexpr explicit time_point(const D& d) : __d(d) {}
+  template<class D2, enable_if_t<is_convertible_v<D2, D>, int> = 0>
+  constexpr time_point(const time_point<Clock, D2>& t) : __d(t.time_since_epoch()) {}
+
+  constexpr D time_since_epoch() const { return __d; }
+  constexpr time_point& operator+=(const D& d) {
+    __d += d;
+    return *this;
+  }
+  constexpr time_point& operator-=(const D& d) {
+    __d -= d;
+    return *this;
+  }
+  static constexpr time_point min() { return time_point(D::min()); }
+  static constexpr time_point max() { return time_point(D::max()); }
+};
+
+template<class C, class D1, class R, class P>
+constexpr time_point<C, common_type_t<D1, duration<R, P>>>
+operator+(const time_point<C, D1>& t, const duration<R, P>& d) {
+  using T = time_point<C, common_type_t<D1, duration<R, P>>>;
+  return T(t.time_since_epoch() + d);
+}
+template<class C, class D1, class R, class P>
+constexpr time_point<C, common_type_t<D1, duration<R, P>>>
+operator+(const duration<R, P>& d, const time_point<C, D1>& t) { return t + d; }
+template<class C, class D1, class R, class P>
+constexpr time_point<C, common_type_t<D1, duration<R, P>>>
+operator-(const time_point<C, D1>& t, const duration<R, P>& d) {
+  using T = time_point<C, common_type_t<D1, duration<R, P>>>;
+  return T(t.time_since_epoch() - d);
+}
+template<class C, class D1, class D2>
+constexpr common_type_t<D1, D2> operator-(const time_point<C, D1>& a,
+                                          const time_point<C, D2>& b) {
+  return a.time_since_epoch() - b.time_since_epoch();
+}
+#define __AC_COMPARE(op)                                                             \
+  template<class C, class D1, class D2>                                              \
+  constexpr bool operator op(const time_point<C, D1>& a, const time_point<C, D2>& b) { \
+    return a.time_since_epoch() op b.time_since_epoch();                             \
+  }
+__AC_COMPARE(==) __AC_COMPARE(!=) __AC_COMPARE(<) __AC_COMPARE(>) __AC_COMPARE(<=)
+__AC_COMPARE(>=)
+#undef __AC_COMPARE
+
+#define __AC_CAST(name)                                                        \
+  template<class To, class C, class D,                                         \
+           enable_if_t<__detail::__is_duration<To>, int> = 0>                  \
+  constexpr time_point<C, To> name(const time_point<C, D>& t) {                \
+    return time_point<C, To>(chrono::name<To>(t.time_since_epoch()));          \
+  }
+__AC_CAST(floor) __AC_CAST(ceil) __AC_CAST(round)
+#undef __AC_CAST
+template<class To, class C, class D, enable_if_t<__detail::__is_duration<To>, int> = 0>
+constexpr time_point<C, To> time_point_cast(const time_point<C, D>& t) {
+  return time_point<C, To>(duration_cast<To>(t.time_since_epoch()));
+}
+
+struct system_clock {
+  using duration = nanoseconds;
+  using rep = duration::rep;
+  using period = duration::period;
+  using time_point = chrono::time_point<system_clock>;
+  static constexpr bool is_steady = false;
+  static time_point now() noexcept;
+  static time_t to_time_t(const time_point& t) noexcept {
+    return static_cast<time_t>(duration_cast<seconds>(t.time_since_epoch()).count());
+  }
+  static time_point from_time_t(time_t t) noexcept {
+    return time_point(duration_cast<duration>(seconds(t)));
+  }
+};
+struct steady_clock {
+  using duration = nanoseconds;
+  using rep = duration::rep;
+  using period = duration::period;
+  using time_point = chrono::time_point<steady_clock>;
+  static constexpr bool is_steady = true;
+  static time_point now() noexcept;
+};
+using high_resolution_clock = steady_clock;
+
+#if __cplusplus >= 202002L
+template<class D> using sys_time = time_point<system_clock, D>;
+using sys_seconds = sys_time<seconds>;
+using sys_days = sys_time<duration<int, ratio<86400>>>;
+using days = duration<int, ratio<86400>>;
+using weeks = duration<int, ratio<604800>>;
+#endif
+
+}
+
+inline namespace literals {
+inline namespace chrono_literals {
+#define __AC_LITERAL(suffix, D, P)                                                 \
+  constexpr chrono::D operator"" suffix(unsigned long long v) {                     \
+    return chrono::D(static_cast<long long>(v));                                   \
+  }                                                                                \
+  constexpr chrono::duration<long double, P> operator"" suffix(long double v) {     \
+    return chrono::duration<long double, P>(v);                                    \
+  }
+__AC_LITERAL(h, hours, ratio<3600>)
+__AC_LITERAL(min, minutes, ratio<60>)
+__AC_LITERAL(s, seconds, ratio<1>)
+__AC_LITERAL(ms, milliseconds, milli)
+__AC_LITERAL(us, microseconds, micro)
+__AC_LITERAL(ns, nanoseconds, nano)
+#undef __AC_LITERAL
+}
+}
+namespace chrono { using namespace literals::chrono_literals; }
+
+__AC_END
+
+#endif

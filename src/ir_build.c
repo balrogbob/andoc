@@ -46,8 +46,18 @@ typedef struct {
   HashMap vars;          // Obj * -> VarInfo *
   HashMap labels;        // unique_label string -> IrBlock *
   HashMap cases;         // ND_CASE node * -> IrBlock *
+  struct Try *cur_try;       // the ND_TRY whose body is being built
+  struct Try *cur_handler;   // the ND_TRY whose handler is being built
   IrInst *last_cbr;      // the IR_CBR emit_cbr made last (gen_cond_br_h sets its hint)
 } Ctx;
+
+typedef struct Try {
+  struct Try *outer;     // the ND_TRY around this one
+  Node *node;
+  EhPad pad;             // what enters it
+  IrBlock *lpad;         // its landing pad, once a call needs one
+  IrBlock *enter;        // where the variables have the pointer and the selector
+} Try;
 
 // The two parts of a complex value.
 typedef struct { int re, im; } Pair;
@@ -120,22 +130,32 @@ static bool aggr_enabled(void) {
   return on;
 }
 
+// Whether a structure of this size is passed and returned in memory whatever
+// its members are.
+static bool agg_always_mem(Type *t) {
+  return target.arch == ARCH_X86_64 ? t->size > 16 : t->size > 64;
+}
+
 // Reason an aggregate passed or returned by value cannot be built, or NULL.
 // Flexible array members, zero-sized and over-aligned types keep the old
 // backend (its frame and ABI code treat them specially).
-static const char *agg_problem(Type *t, int depth) {
+static const char *agg_problem(Type *t, int depth, bool mem) {
   if (!t)
     return NULL;
   if (depth > 32)
     return "type nested too deeply";
   switch (t->kind) {
   case TY_ARRAY:
-    return agg_problem(t->base, depth + 1);
+    return agg_problem(t->base, depth + 1, mem);
+  case TY_LDOUBLE:
+    return target.long_double_is_double || mem ? NULL : "long double by value";
+  case TY_INT128:
+    return "__int128 by value";
   case TY_STRUCT: case TY_UNION:
     if (t->is_flexible)
       return "struct or union with a flexible array member by value";
     for (Member *m = t->members; m; m = m->next) {
-      const char *p = agg_problem(m->ty, depth + 1);
+      const char *p = agg_problem(m->ty, depth + 1, mem);
       if (p)
         return p;
     }
@@ -151,7 +171,7 @@ static const char *agg_value_problem(Type *t) {
     return "zero-sized struct or union by value";
   if (t->align > 16)
     return "over-aligned struct or union by value";
-  return agg_problem(t, 0);
+  return agg_problem(t, 0, agg_always_mem(t));
 }
 
 // Unsignedness of a comparison after the usual conversions.
@@ -160,8 +180,24 @@ static bool common_unsigned(Type *a, Type *b) {
   return (a->size == s && is_uns(a)) || (b->size == s && is_uns(b));
 }
 
-// Reason the function cannot be built when type t (or a part of it) is one
-// the IR does not model, or NULL.
+// Whether a function is built though a structure that it uses has a member of a
+// type that the IR does not model. That is always possible: only an access to
+// the member is not, and it is an expression of its own (by value:
+// agg_problem). But it is not free: src/parse.c, where half of the functions use
+// such a structure (Node), then takes 2.6 times as long to compile at -O2, for
+// code of half the size. So it is only done for C++, and in C with
+// ANDOC_IR_MEMBERS=1.
+static bool members_in_ir(void) {
+  static int on = -1;
+  if (on < 0) {
+    const char *e = getenv("ANDOC_IR_MEMBERS");
+    on = e ? strcmp(e, "0") != 0 : opt_cxx_version != 0;
+  }
+  return on;
+}
+
+// Reason the function cannot be built when it has an expression of type t, or
+// NULL.
 static const char *type_problem(Type *t, int depth) {
   if (!t)
     return NULL;
@@ -179,7 +215,8 @@ static const char *type_problem(Type *t, int depth) {
   case TY_ARRAY:
     return type_problem(t->base, depth + 1);
   case TY_STRUCT: case TY_UNION:
-    for (Member *m = t->members; m; m = m->next) {
+    // (_Complex long double is a structure here, but has rules of its own.)
+    for (Member *m = members_in_ir() && !t->is_complex ? NULL : t->members; m; m = m->next) {
       const char *p = type_problem(m->ty, depth + 1);
       if (p)
         return p;
@@ -373,6 +410,10 @@ static void scan(Ctx *c, Node *n) {
       break;
     case ND_FUNCALL:
       scan_call(c, n);
+      break;
+    case ND_TRY:
+      note_local(c, n->eh_ptr);
+      note_local(c, n->eh_sel);
       break;
     default:
       break;
@@ -758,6 +799,7 @@ static Pair gen_pair(Ctx *c, Node *n);
 static void gen_effects(Ctx *c, Node *n);
 static int gen_expr(Ctx *c, Node *n);
 static void gen_stmt(Ctx *c, Node *n);
+static IrBlock *landing_pad(Ctx *c, Try *t);
 
 // Address of an lvalue (or of an aggregate-valued expression).
 static IrAddr gen_addr(Ctx *c, Node *n) {
@@ -987,6 +1029,9 @@ static int gen_cond_expr(Ctx *c, Node *n) {
 }
 
 // Mirrors gen_int_binop / gen_fp_binop: rhs first, then lhs.
+static int load_lvalue(Ctx *c, IrAddr a, Node *n);
+static int alias_class(Node *n);
+
 static int gen_binop(Ctx *c, Node *n) {
   Type *t = n->ty;
   int b = gen_expr(c, n->rhs);
@@ -1024,7 +1069,9 @@ static int gen_binop(Ctx *c, Node *n) {
   case ND_SHR: op = uns ? IR_SHR : IR_SAR; break;
   default: bail(c, "invalid integer operator");
   }
-  return emit_bin(c, op, it, a, vop(c, b));
+  int d = emit_bin(c, op, it, a, vop(c, b));
+  c->cur->insts[c->cur->ninsts - 1].exact = n->exact;
+  return d;
 }
 
 // The variable of n when n is a complex variable held in two vregs.
@@ -1103,6 +1150,7 @@ static int gen_assign(Ctx *c, Node *n) {
   int v = gen_expr(c, n->rhs);
   v = conv(c, v, n->rhs->ty, l->ty);
   store_value(c, a, l->ty, v, vol_node(l));
+  c->cur->insts[c->cur->ninsts - 1].alias = alias_class(l);
   return v;
 }
 
@@ -1190,7 +1238,11 @@ static int gen_call(Ctx *c, Node *n, Pair *pair) {
   in->nfixed = nfixed;
   in->variadic = variadic;
   in->unproto = ft->is_oldstyle;
+  in->is_sret = ft->is_sret;
   in->is_noreturn = noret;
+  in->nothrow = n->nothrow;
+  if (c->cur_try && !n->nothrow)
+    in->target[1] = landing_pad(c, c->cur_try);
   if (!direct)
     in->a = vop(c, fp);
   if (ret_agg) {
@@ -1211,6 +1263,8 @@ static int gen_call(Ctx *c, Node *n, Pair *pair) {
   if (noret) {
     emit(c, IR_UNREACHABLE, IRT_I32);
     c->cur = NULL;
+  } else if (c->cur_try && !n->nothrow) {
+    place(c, alloc_block(c));
   }
   if (ret_agg)
     return agg_addr;
@@ -1246,6 +1300,70 @@ static int gen_stmt_expr(Ctx *c, Node *n, Pair *pair) {
   if (res < 0 || !last)
     return zero_vreg(c, ir_type(c, n->ty));
   return conv(c, res, last, n->ty);
+}
+
+// Whether the lvalue n is, or lies in, a member of a union. Such an access may
+// read what another member has written.
+static bool in_union(Node *n) {
+  while (n) {
+    switch (n->kind) {
+    case ND_MEMBER:
+      if (n->lhs->ty->kind == TY_UNION)
+        return true;
+      n = n->lhs;
+      break;
+    case ND_ADD: case ND_SUB:
+      if (in_union(n->rhs))
+        return true;
+      n = n->lhs;
+      break;
+    case ND_COMMA:
+      n = n->rhs;
+      break;
+    case ND_COND:
+      if (in_union(n->then))
+        return true;
+      n = n->els;
+      break;
+    case ND_DEREF: case ND_ADDR: case ND_CAST:
+      n = n->lhs;
+      break;
+    default:
+      return false;
+    }
+  }
+  return false;
+}
+
+// The class of an access to the lvalue n (IrInst.alias). By the rules of C and
+// C++ an object is accessed as its own type or as characters, so a store to an
+// int does not change a pointer. The classes are coarser than the types:
+// integers of one size are one class, and so are all pointers.
+static int alias_class(Node *n) {
+  Type *t = n->ty;
+  if (!opt_strict_aliasing || in_union(n))
+    return 0;
+  switch (fpk(t)) {
+  case TY_SHORT: case TY_INT: case TY_LONG: case TY_LLONG:
+    return t->size == 2 ? 1 : t->size == 4 ? 2 : t->size == 8 ? 3 : 0;
+  case TY_FLOAT:
+    return 4;
+  case TY_DOUBLE:
+    return 5;
+  case TY_PTR:
+    return 6;
+  default:
+    return 0;
+  }
+}
+
+// The value of the lvalue n, which is at address a.
+static int load_lvalue(Ctx *c, IrAddr a, Node *n) {
+  int v = load_value(c, a, n->ty, vol_node(n));
+  IrInst *in = c->cur->ninsts ? &c->cur->insts[c->cur->ninsts - 1] : NULL;
+  if (in && in->op == IR_LOAD && in->dst == v)
+    in->alias = alias_class(n);
+  return v;
 }
 
 // The parts of the complex expression n, which has float or double parts.
@@ -1481,13 +1599,18 @@ static int gen_expr(Ctx *c, Node *n) {
     return -1;
   case ND_NUM:
     return gen_num(c, n);
+  case ND_EH_SEL: {
+    int d = new_vreg(c, IRT_I32);
+    const_into(c, d, eh_type_id(n->var));
+    return d;
+  }
   case ND_VAR:
     if (n->var->is_local) {
       VarInfo *vi = var_info(c, n->var);
       if (vi->promoted)
         return vi->vreg;
     }
-    return load_value(c, var_addr(c, n->var), n->ty, vol_node(n));
+    return load_lvalue(c, var_addr(c, n->var), n);
   case ND_MEMBER:
     if (n->member->is_bitfield)
       return gen_bitfield_load(c, n);
@@ -1495,9 +1618,9 @@ static int gen_expr(Ctx *c, Node *n) {
       Pair p = gen_pair(c, n->lhs);
       return n->member->offset ? p.im : p.re;
     }
-    return load_value(c, gen_addr(c, n), n->ty, vol_node(n));
+    return load_lvalue(c, gen_addr(c, n), n);
   case ND_DEREF:
-    return load_value(c, gen_addr(c, n), n->ty, vol_node(n));
+    return load_lvalue(c, gen_addr(c, n), n);
   case ND_ADDR:
     return addr_vreg(c, gen_addr(c, n->lhs));
   case ND_CAST: {
@@ -1723,6 +1846,92 @@ static void gen_asm(Ctx *c, Node *n) {
   free(out);
 }
 
+// --- Exceptions ------------------------------------------------------------
+
+static IrBlock *landing_pad(Ctx *c, Try *t) {
+  if (!t->lpad) {
+    t->lpad = alloc_block(c);
+    t->lpad->pad = ir_copy_pad(&t->pad);
+  }
+  return t->lpad;
+}
+
+static void set_local(Ctx *c, Obj *v, int val) {
+  VarInfo *vi = var_info(c, v);
+  if (vi->promoted)
+    emit_mov(c, vi->vreg, val);
+  else
+    store_value(c, (IrAddr){.kind = IRA_SLOT, .slot = vi->slot}, v->ty, val, false);
+}
+
+static int get_local(Ctx *c, Obj *v) {
+  VarInfo *vi = var_info(c, v);
+  return vi->promoted ? vi->vreg : load_value(c, (IrAddr){.kind = IRA_SLOT, .slot = vi->slot}, v->ty, false);
+}
+
+// Goes on with the exception of t outside of it.
+static void gen_resume(Ctx *c, Try *t) {
+  int ptr = get_local(c, t->node->eh_ptr), sel = get_local(c, t->node->eh_sel);
+  if (t->outer) {
+    set_local(c, t->outer->node->eh_ptr, ptr);
+    set_local(c, t->outer->node->eh_sel, sel);
+    jump(c, t->outer->enter);
+    return;
+  }
+  IrInst *in = emit(c, IR_RESUME, IRT_I64);
+  in->a = vop(c, ptr);
+  in->b = vop(c, sel);
+  c->cur = NULL;
+}
+
+// The landing pad stores the pointer and the selector in the variables of the
+// ND_TRY. The handler is then entered only if the exception is meant for it:
+// the selector may be that of an ND_TRY further out.
+static void gen_try(Ctx *c, Node *n) {
+  Try *t = xcalloc(1, sizeof(Try)), *handler = c->cur_handler;
+  t->outer = c->cur_try;
+  t->node = n;
+  t->pad.cleanup = n->eh_cleanup;
+  eh_pad_types(&t->pad, n->eh_types, n->eh_ntypes);
+  if (t->outer)
+    eh_pad_add(&t->pad, &t->outer->pad);
+  t->enter = alloc_block(c);
+
+  IrBlock *end = alloc_block(c);
+  c->cur_try = t;
+  gen_stmt(c, n->then);
+  c->cur_try = t->outer;
+  jump(c, end);
+  if (t->lpad) {
+    place(c, t->lpad);
+    int val[2];
+    for (int i = 0; i < 2; i++) {
+      IrInst *in = emit(c, IR_LPAD, i ? IRT_I32 : IRT_I64);
+      in->has_dst = true;
+      in->dst = val[i] = new_vreg(c, in->type);
+      in->imm = i;
+    }
+    set_local(c, n->eh_ptr, val[0]);
+    set_local(c, n->eh_sel, val[1]);
+  }
+  place(c, t->enter);
+  c->cur_handler = t;
+  if (!n->eh_cleanup) {
+    IrBlock *body = alloc_block(c);
+    int sel = get_local(c, n->eh_sel);
+    for (int i = 0; i < n->eh_ntypes; i++) {
+      IrBlock *next = alloc_block(c);
+      emit_cbr(c, IRC_EQ, sel, ir_imm_op(eh_type_id(n->eh_types[i]), IRT_I32), body, next);
+      place(c, next);
+    }
+    gen_resume(c, t);
+    place(c, body);
+  }
+  gen_stmt(c, n->els);
+  c->cur_handler = handler;
+  place(c, end);
+}
+
 static void gen_stmt(Ctx *c, Node *n) {
   if (!n)
     return;
@@ -1800,6 +2009,12 @@ static void gen_stmt(Ctx *c, Node *n) {
   case ND_EXPR_STMT:
     if (n->lhs)
       gen_effects(c, n->lhs);
+    return;
+  case ND_TRY:
+    gen_try(c, n);
+    return;
+  case ND_EH_RESUME:
+    gen_resume(c, c->cur_handler);
     return;
   default:
     if (n->ty)

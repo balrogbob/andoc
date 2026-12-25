@@ -1,0 +1,832 @@
+// <string>
+#ifndef _AC_STRING
+#define _AC_STRING
+
+#include <locale.h>  // programs rely on it, as with libstdc++
+#include <__ac/alloc.h>
+#include <__ac/ebo.h>
+#include <initializer_list>
+#include <stdexcept>
+#include <string_view>
+
+#if __BYTE_ORDER__ != __ORDER_LITTLE_ENDIAN__
+#error "the string layout assumes a little-endian target"
+#endif
+
+__AC_BEGIN
+
+// 24 bytes. A short string (up to 22 chars) sits in the object: its first byte
+// holds size << 1. A long one has {capacity << 1 | 1, size, pointer}.
+template<class C, class Tr, class A>
+class basic_string : private __detail::__ebo<A> {
+  using Alloc = __detail::__ebo<A>;
+  using AT = allocator_traits<A>;
+  using View = basic_string_view<C, Tr>;
+
+  struct Long {
+    size_t cap;
+    size_t size;
+    C* data;
+  };
+  static constexpr size_t __short_cap = (sizeof(Long) - sizeof(C)) / sizeof(C) - 1;
+  struct Short {
+    unsigned char size;
+    C data[__short_cap + 1];
+  };
+  union Rep {
+    Long l;
+    Short s;
+  };
+  Rep __r;
+
+  // A type that converts to the view but is no pointer (the standard's overloads
+  // for string_view and the like).
+  template<class T> using __if_view = enable_if_t<
+      is_convertible_v<const T&, View> && !is_convertible_v<const T&, const C*>, int>;
+
+public:
+  using traits_type = Tr;
+  using value_type = C;
+  using allocator_type = A;
+  using size_type = size_t;
+  using difference_type = ptrdiff_t;
+  using reference = C&;
+  using const_reference = const C&;
+  using pointer = C*;
+  using const_pointer = const C*;
+  using iterator = __wrap_iter<C>;
+  using const_iterator = __wrap_iter<const C>;
+  using reverse_iterator = __ac::reverse_iterator<iterator>;
+  using const_reverse_iterator = __ac::reverse_iterator<const_iterator>;
+  static constexpr size_type npos = size_type(-1);
+
+  basic_string() noexcept(noexcept(A())) : Alloc() { __init_empty(); }
+  explicit basic_string(const A& a) noexcept : Alloc(0, a) { __init_empty(); }
+  basic_string(const basic_string& o)
+      : Alloc(0, AT::select_on_container_copy_construction(o.__alloc())) {
+    if (!o.__is_long())
+      __r = o.__r;
+    else
+      __init(o.__r.l.data, o.__r.l.size);
+  }
+  basic_string(const basic_string& o, const A& a) : Alloc(0, a) { __init(o.data(), o.size()); }
+  basic_string(basic_string&& o) noexcept : Alloc(0, __ac::move(o.__alloc())), __r(o.__r) {
+    o.__init_empty();
+  }
+  basic_string(basic_string&& o, const A& a) : Alloc(0, a) {
+    if (a == o.__alloc()) {
+      __r = o.__r;
+      o.__init_empty();
+    } else {
+      __init(o.data(), o.size());
+    }
+  }
+  basic_string(const basic_string& o, size_type pos, const A& a = A()) : Alloc(0, a) {
+    View v = View(o).substr(pos);
+    __init(v.data(), v.size());
+  }
+  basic_string(const basic_string& o, size_type pos, size_type n, const A& a = A())
+      : Alloc(0, a) {
+    View v = View(o).substr(pos, n);
+    __init(v.data(), v.size());
+  }
+  basic_string(const C* s, size_type n, const A& a = A()) : Alloc(0, a) { __init(s, n); }
+  basic_string(const C* s, const A& a = A()) : Alloc(0, a) { __init(s, Tr::length(s)); }
+  basic_string(size_type n, C c, const A& a = A()) : Alloc(0, a) {
+    Tr::assign(__init_size(n), n, c);
+  }
+  template<class I, __detail::__require_input<I> = 0>
+  basic_string(I first, I last, const A& a = A()) : Alloc(0, a) {
+    if constexpr (__detail::__is_forward<I>) {
+      C* d = __init_size(static_cast<size_type>(__ac::distance(first, last)));
+      auto p = __detail::__to_raw(first);
+      for (auto e = __detail::__to_raw(last); p != e; ++p, (void)++d)
+        *d = *p;
+    } else {
+      __init_empty();
+      __AC_TRY {
+        for (; first != last; ++first)
+          push_back(*first);
+      }
+      __AC_CATCH_ALL {
+        __free();
+        __AC_RETHROW;
+      }
+    }
+  }
+  basic_string(initializer_list<C> l, const A& a = A()) : Alloc(0, a) {
+    __init(l.begin(), l.size());
+  }
+  template<class T, __if_view<T> = 0>
+  explicit basic_string(const T& t, const A& a = A()) : Alloc(0, a) {
+    View v = t;
+    __init(v.data(), v.size());
+  }
+  template<class T, __if_view<T> = 0>
+  basic_string(const T& t, size_type pos, size_type n, const A& a = A()) : Alloc(0, a) {
+    View v = View(t).substr(pos, n);
+    __init(v.data(), v.size());
+  }
+  basic_string(nullptr_t) = delete;
+  ~basic_string() { __free(); }
+
+  operator View() const noexcept { return View(data(), size()); }
+  allocator_type get_allocator() const noexcept { return __alloc(); }
+
+  basic_string& operator=(const basic_string& o) {
+    if (this == &o)
+      return *this;
+    if constexpr (AT::propagate_on_container_copy_assignment::value) {
+      if (__alloc() != o.__alloc()) {
+        __free();
+        __init_empty();
+      }
+      __alloc() = o.__alloc();
+    }
+    return assign(o.data(), o.size());
+  }
+  basic_string& operator=(basic_string&& o) noexcept(
+      AT::propagate_on_container_move_assignment::value || AT::is_always_equal::value) {
+    if (this == &o)
+      return *this;
+    if constexpr (!AT::propagate_on_container_move_assignment::value &&
+                  !AT::is_always_equal::value) {
+      if (__alloc() != o.__alloc())
+        return assign(o.data(), o.size());
+    }
+    __free();
+    if constexpr (AT::propagate_on_container_move_assignment::value)
+      __alloc() = __ac::move(o.__alloc());
+    __r = o.__r;
+    o.__init_empty();
+    return *this;
+  }
+  basic_string& operator=(const C* s) { return assign(s); }
+  basic_string& operator=(C c) { return assign(size_type(1), c); }
+  basic_string& operator=(initializer_list<C> l) { return assign(l.begin(), l.size()); }
+  template<class T, __if_view<T> = 0>
+  basic_string& operator=(const T& t) {
+    View v = t;
+    return assign(v.data(), v.size());
+  }
+  basic_string& operator=(nullptr_t) = delete;
+
+  // Iterators and elements.
+  iterator begin() noexcept { return iterator(__data()); }
+  const_iterator begin() const noexcept { return const_iterator(data()); }
+  const_iterator cbegin() const noexcept { return begin(); }
+  iterator end() noexcept { return iterator(__data() + size()); }
+  const_iterator end() const noexcept { return const_iterator(data() + size()); }
+  const_iterator cend() const noexcept { return end(); }
+  reverse_iterator rbegin() noexcept { return reverse_iterator(end()); }
+  const_reverse_iterator rbegin() const noexcept { return const_reverse_iterator(end()); }
+  const_reverse_iterator crbegin() const noexcept { return rbegin(); }
+  reverse_iterator rend() noexcept { return reverse_iterator(begin()); }
+  const_reverse_iterator rend() const noexcept { return const_reverse_iterator(begin()); }
+  const_reverse_iterator crend() const noexcept { return rend(); }
+
+  const C* data() const noexcept { return __is_long() ? __r.l.data : __r.s.data; }
+  C* data() noexcept { return __data(); }
+  const C* c_str() const noexcept { return data(); }
+  size_type size() const noexcept { return __is_long() ? __r.l.size : __r.s.size >> 1; }
+  size_type length() const noexcept { return size(); }
+  [[nodiscard]] bool empty() const noexcept { return size() == 0; }
+  size_type capacity() const noexcept { return __is_long() ? __r.l.cap >> 1 : __short_cap; }
+  size_type max_size() const noexcept { return (size_type(-1) >> 1) / sizeof(C) - 16; }
+
+  C& operator[](size_type i) { return __data()[i]; }
+  const C& operator[](size_type i) const { return data()[i]; }
+  C& at(size_type i) {
+    if (i >= size())
+      __throw_out_of_range("string::at");
+    return __data()[i];
+  }
+  const C& at(size_type i) const {
+    if (i >= size())
+      __throw_out_of_range("string::at");
+    return data()[i];
+  }
+  C& front() { return __data()[0]; }
+  const C& front() const { return data()[0]; }
+  C& back() { return __data()[size() - 1]; }
+  const C& back() const { return data()[size() - 1]; }
+
+  // Capacity.
+  void reserve(size_type n);
+  void reserve() { shrink_to_fit(); }
+  void shrink_to_fit();
+  void clear() noexcept { __set_size(0); }
+  void resize(size_type n, C c);
+  void resize(size_type n) { resize(n, C()); }
+
+  // Appending.
+  void push_back(C c) {
+    size_type n = size();
+    if (n == capacity())
+      __grow(n + 1);
+    C* d = __data();
+    d[n] = c;
+    __set_size(n + 1);
+  }
+  void pop_back() { __set_size(size() - 1); }
+  basic_string& append(const C* s, size_type n) {
+    size_type old = size();
+    if (n <= capacity() - old) {
+      // s may point into this string, but never at or past old.
+      Tr::move(__data() + old, s, n);
+      __set_size(old + n);
+      return *this;
+    }
+    return __replace(old, 0, s, n);
+  }
+  basic_string& append(const C* s) { return append(s, Tr::length(s)); }
+  basic_string& append(const basic_string& o) { return append(o.data(), o.size()); }
+  basic_string& append(const basic_string& o, size_type pos, size_type n = npos) {
+    View v = View(o).substr(pos, n);
+    return append(v.data(), v.size());
+  }
+  basic_string& append(size_type n, C c) { return __replace_fill(size(), 0, n, c); }
+  basic_string& append(initializer_list<C> l) { return append(l.begin(), l.size()); }
+  template<class I, __detail::__require_input<I> = 0>
+  basic_string& append(I first, I last) {
+    basic_string t(first, last, __alloc());
+    return append(t.data(), t.size());
+  }
+  template<class T, __if_view<T> = 0>
+  basic_string& append(const T& t) {
+    View v = t;
+    return append(v.data(), v.size());
+  }
+  template<class T, __if_view<T> = 0>
+  basic_string& append(const T& t, size_type pos, size_type n = npos) {
+    View v = View(t).substr(pos, n);
+    return append(v.data(), v.size());
+  }
+  basic_string& operator+=(const basic_string& o) { return append(o.data(), o.size()); }
+  basic_string& operator+=(const C* s) { return append(s); }
+  basic_string& operator+=(C c) {
+    push_back(c);
+    return *this;
+  }
+  basic_string& operator+=(initializer_list<C> l) { return append(l); }
+  template<class T, __if_view<T> = 0>
+  basic_string& operator+=(const T& t) { return append(t); }
+
+  // Assigning.
+  basic_string& assign(const C* s, size_type n) {
+    if (n <= capacity()) {
+      Tr::move(__data(), s, n);
+      __set_size(n);
+      return *this;
+    }
+    return __replace(0, size(), s, n);
+  }
+  basic_string& assign(const C* s) { return assign(s, Tr::length(s)); }
+  basic_string& assign(const basic_string& o) { return *this = o; }
+  basic_string& assign(basic_string&& o) noexcept(
+      AT::propagate_on_container_move_assignment::value || AT::is_always_equal::value) {
+    return *this = __ac::move(o);
+  }
+  basic_string& assign(const basic_string& o, size_type pos, size_type n = npos) {
+    View v = View(o).substr(pos, n);
+    return assign(v.data(), v.size());
+  }
+  basic_string& assign(size_type n, C c) { return __replace_fill(0, size(), n, c); }
+  basic_string& assign(initializer_list<C> l) { return assign(l.begin(), l.size()); }
+  template<class I, __detail::__require_input<I> = 0>
+  basic_string& assign(I first, I last) {
+    basic_string t(first, last, __alloc());
+    return assign(t.data(), t.size());
+  }
+  template<class T, __if_view<T> = 0>
+  basic_string& assign(const T& t) {
+    View v = t;
+    return assign(v.data(), v.size());
+  }
+  template<class T, __if_view<T> = 0>
+  basic_string& assign(const T& t, size_type pos, size_type n = npos) {
+    View v = View(t).substr(pos, n);
+    return assign(v.data(), v.size());
+  }
+
+  // Inserting.
+  basic_string& insert(size_type pos, const C* s, size_type n) {
+    __check(pos);
+    return __replace(pos, 0, s, n);
+  }
+  basic_string& insert(size_type pos, const C* s) { return insert(pos, s, Tr::length(s)); }
+  basic_string& insert(size_type pos, const basic_string& o) {
+    return insert(pos, o.data(), o.size());
+  }
+  basic_string& insert(size_type pos, const basic_string& o, size_type pos2, size_type n = npos) {
+    View v = View(o).substr(pos2, n);
+    return insert(pos, v.data(), v.size());
+  }
+  basic_string& insert(size_type pos, size_type n, C c) {
+    __check(pos);
+    return __replace_fill(pos, 0, n, c);
+  }
+  iterator insert(const_iterator p, C c) { return insert(p, size_type(1), c); }
+  iterator insert(const_iterator p, size_type n, C c) {
+    size_type pos = p.base() - data();
+    __replace_fill(pos, 0, n, c);
+    return begin() + pos;
+  }
+  iterator insert(const_iterator p, initializer_list<C> l) {
+    size_type pos = p.base() - data();
+    __replace(pos, 0, l.begin(), l.size());
+    return begin() + pos;
+  }
+  template<class I, __detail::__require_input<I> = 0>
+  iterator insert(const_iterator p, I first, I last) {
+    size_type pos = p.base() - data();
+    basic_string t(first, last, __alloc());
+    __replace(pos, 0, t.data(), t.size());
+    return begin() + pos;
+  }
+  template<class T, __if_view<T> = 0>
+  basic_string& insert(size_type pos, const T& t) {
+    View v = t;
+    return insert(pos, v.data(), v.size());
+  }
+
+  // Erasing.
+  basic_string& erase(size_type pos = 0, size_type n = npos) {
+    __check(pos);
+    size_type len = size();
+    if (n >= len - pos) {
+      __set_size(pos);
+    } else if (n) {
+      C* d = __data();
+      Tr::move(d + pos, d + pos + n, len - pos - n);
+      __set_size(len - n);
+    }
+    return *this;
+  }
+  iterator erase(const_iterator p) {
+    size_type pos = p.base() - data();
+    erase(pos, 1);
+    return begin() + pos;
+  }
+  iterator erase(const_iterator first, const_iterator last) {
+    size_type pos = first.base() - data();
+    erase(pos, last - first);
+    return begin() + pos;
+  }
+
+  // Replacing.
+  basic_string& replace(size_type pos, size_type n1, const C* s, size_type n2) {
+    __check(pos);
+    return __replace(pos, __limit(pos, n1), s, n2);
+  }
+  basic_string& replace(size_type pos, size_type n1, const C* s) {
+    return replace(pos, n1, s, Tr::length(s));
+  }
+  basic_string& replace(size_type pos, size_type n1, const basic_string& o) {
+    return replace(pos, n1, o.data(), o.size());
+  }
+  basic_string& replace(size_type pos, size_type n1, const basic_string& o, size_type pos2,
+                        size_type n2 = npos) {
+    View v = View(o).substr(pos2, n2);
+    return replace(pos, n1, v.data(), v.size());
+  }
+  basic_string& replace(size_type pos, size_type n1, size_type n2, C c) {
+    __check(pos);
+    return __replace_fill(pos, __limit(pos, n1), n2, c);
+  }
+  basic_string& replace(const_iterator a, const_iterator b, const C* s, size_type n) {
+    return __replace(a.base() - data(), b - a, s, n);
+  }
+  basic_string& replace(const_iterator a, const_iterator b, const C* s) {
+    return replace(a, b, s, Tr::length(s));
+  }
+  basic_string& replace(const_iterator a, const_iterator b, const basic_string& o) {
+    return replace(a, b, o.data(), o.size());
+  }
+  basic_string& replace(const_iterator a, const_iterator b, size_type n, C c) {
+    return __replace_fill(a.base() - data(), b - a, n, c);
+  }
+  template<class I, __detail::__require_input<I> = 0>
+  basic_string& replace(const_iterator a, const_iterator b, I first, I last) {
+    basic_string t(first, last, __alloc());
+    return replace(a, b, t.data(), t.size());
+  }
+  basic_string& replace(const_iterator a, const_iterator b, initializer_list<C> l) {
+    return replace(a, b, l.begin(), l.size());
+  }
+  template<class T, __if_view<T> = 0>
+  basic_string& replace(size_type pos, size_type n1, const T& t) {
+    View v = t;
+    return replace(pos, n1, v.data(), v.size());
+  }
+  template<class T, __if_view<T> = 0>
+  basic_string& replace(const_iterator a, const_iterator b, const T& t) {
+    View v = t;
+    return replace(a, b, v.data(), v.size());
+  }
+
+  size_type copy(C* d, size_type n, size_type pos = 0) const {
+    return View(*this).copy(d, n, pos);
+  }
+  basic_string substr(size_type pos = 0, size_type n = npos) const {
+    return basic_string(*this, pos, n);
+  }
+  void swap(basic_string& o) noexcept(
+      AT::propagate_on_container_swap::value || AT::is_always_equal::value) {
+    Rep t = __r;
+    __r = o.__r;
+    o.__r = t;
+    if constexpr (AT::propagate_on_container_swap::value) {
+      using __ac::swap;
+      swap(__alloc(), o.__alloc());
+    }
+  }
+
+  // Comparing.
+  int compare(const basic_string& o) const noexcept { return View(*this).compare(View(o)); }
+  int compare(const C* s) const { return View(*this).compare(View(s)); }
+  int compare(size_type pos, size_type n, const basic_string& o) const {
+    return View(*this).substr(pos, n).compare(View(o));
+  }
+  int compare(size_type pos, size_type n, const basic_string& o, size_type pos2,
+              size_type n2 = npos) const {
+    return View(*this).substr(pos, n).compare(View(o).substr(pos2, n2));
+  }
+  int compare(size_type pos, size_type n, const C* s) const {
+    return View(*this).substr(pos, n).compare(View(s));
+  }
+  int compare(size_type pos, size_type n, const C* s, size_type m) const {
+    return View(*this).substr(pos, n).compare(View(s, m));
+  }
+  template<class T, __if_view<T> = 0>
+  int compare(const T& t) const { return View(*this).compare(View(t)); }
+  template<class T, __if_view<T> = 0>
+  int compare(size_type pos, size_type n, const T& t) const {
+    return View(*this).substr(pos, n).compare(View(t));
+  }
+
+  bool starts_with(View v) const noexcept { return View(*this).starts_with(v); }
+  bool starts_with(C c) const noexcept { return View(*this).starts_with(c); }
+  bool starts_with(const C* s) const { return View(*this).starts_with(s); }
+  bool ends_with(View v) const noexcept { return View(*this).ends_with(v); }
+  bool ends_with(C c) const noexcept { return View(*this).ends_with(c); }
+  bool ends_with(const C* s) const { return View(*this).ends_with(s); }
+  bool contains(View v) const noexcept { return View(*this).contains(v); }
+  bool contains(C c) const noexcept { return View(*this).contains(c); }
+  bool contains(const C* s) const { return View(*this).contains(s); }
+
+#define __AC_SEARCH(name, DEFPOS)                                                 \
+  size_type name(const basic_string& o, size_type pos = DEFPOS) const noexcept { \
+    return View(*this).name(View(o), pos);                                        \
+  }                                                                               \
+  size_type name(const C* s, size_type pos, size_type n) const {                  \
+    return View(*this).name(s, pos, n);                                           \
+  }                                                                               \
+  size_type name(const C* s, size_type pos = DEFPOS) const {                      \
+    return View(*this).name(s, pos);                                              \
+  }                                                                               \
+  size_type name(C c, size_type pos = DEFPOS) const noexcept {                    \
+    return View(*this).name(c, pos);                                              \
+  }                                                                               \
+  template<class T, __if_view<T> = 0>                                             \
+  size_type name(const T& t, size_type pos = DEFPOS) const {                      \
+    return View(*this).name(View(t), pos);                                        \
+  }
+  __AC_SEARCH(find, 0)
+  __AC_SEARCH(rfind, npos)
+  __AC_SEARCH(find_first_of, 0)
+  __AC_SEARCH(find_first_not_of, 0)
+  __AC_SEARCH(find_last_of, npos)
+  __AC_SEARCH(find_last_not_of, npos)
+#undef __AC_SEARCH
+
+private:
+  A& __alloc() noexcept { return Alloc::__get(); }
+  const A& __alloc() const noexcept { return Alloc::__get(); }
+  bool __is_long() const noexcept {
+    return *reinterpret_cast<const unsigned char*>(&__r) & 1;
+  }
+  C* __data() noexcept { return __is_long() ? __r.l.data : __r.s.data; }
+  void __init_empty() noexcept {
+    __r.s.size = 0;
+    __r.s.data[0] = C();
+  }
+  void __set_size(size_type n) noexcept {
+    if (__is_long()) {
+      __r.l.size = n;
+      __r.l.data[n] = C();
+    } else {
+      __r.s.size = static_cast<unsigned char>(n << 1);
+      __r.s.data[n] = C();
+    }
+  }
+  // Sets up room for n characters and returns where they go.
+  C* __init_size(size_type n) {
+    if (n <= __short_cap) {
+      __r.s.size = static_cast<unsigned char>(n << 1);
+      __r.s.data[n] = C();
+      return __r.s.data;
+    }
+    if (n > max_size())
+      __throw_length_error("string too long");
+    C* d = AT::allocate(__alloc(), n + 1);
+    __r.l.cap = n << 1 | 1;
+    __r.l.size = n;
+    __r.l.data = d;
+    d[n] = C();
+    return d;
+  }
+  void __init(const C* s, size_type n) { Tr::copy(__init_size(n), s, n); }
+  void __free() noexcept {
+    if (__is_long())
+      AT::deallocate(__alloc(), __r.l.data, (__r.l.cap >> 1) + 1);
+  }
+  // Takes over the buffer d of capacity cap holding n characters.
+  void __adopt(C* d, size_type cap, size_type n) noexcept {
+    __free();
+    __r.l.cap = cap << 1 | 1;
+    __r.l.size = n;
+    __r.l.data = d;
+    d[n] = C();
+  }
+  size_type __next_capacity(size_type need) const {
+    if (need > max_size())
+      __throw_length_error("string too long");
+    size_type grown = capacity() * 2;
+    // Round the allocation up to a multiple of 16 bytes.
+    size_type n = need > grown ? need : grown;
+    return (n + 16 / sizeof(C)) / (16 / sizeof(C)) * (16 / sizeof(C)) - 1;
+  }
+  void __grow(size_type need);
+  void __check(size_type pos) const {
+    if (pos > size())
+      __throw_out_of_range("string position");
+  }
+  size_type __limit(size_type pos, size_type n) const {
+    size_type rest = size() - pos;
+    return n < rest ? n : rest;
+  }
+  // Replaces n1 characters at pos (both in range) by the n2 at s, which may be
+  // part of this string.
+  basic_string& __replace(size_type pos, size_type n1, const C* s, size_type n2);
+  basic_string& __replace_fill(size_type pos, size_type n1, size_type n2, C c);
+};
+
+template<class C, class Tr, class A>
+void basic_string<C, Tr, A>::__grow(size_type need) {
+  size_type cap = __next_capacity(need), n = size();
+  C* d = AT::allocate(__alloc(), cap + 1);
+  Tr::copy(d, data(), n);
+  __adopt(d, cap, n);
+}
+
+template<class C, class Tr, class A>
+void basic_string<C, Tr, A>::reserve(size_type n) {
+  if (n > capacity()) {
+    size_type len = size();
+    if (n > max_size())
+      __throw_length_error("string::reserve");
+    C* d = AT::allocate(__alloc(), n + 1);
+    Tr::copy(d, data(), len);
+    __adopt(d, n, len);
+  }
+}
+
+template<class C, class Tr, class A>
+void basic_string<C, Tr, A>::shrink_to_fit() {
+  if (!__is_long())
+    return;
+  size_type n = size();
+  if (n <= __short_cap) {
+    C* d = __r.l.data;
+    size_type cap = __r.l.cap >> 1;
+    __init_size(n);
+    Tr::copy(__r.s.data, d, n);
+    AT::deallocate(__alloc(), d, cap + 1);
+  } else if (n < capacity()) {
+    C* d = AT::allocate(__alloc(), n + 1);
+    Tr::copy(d, data(), n);
+    __adopt(d, n, n);
+  }
+}
+
+template<class C, class Tr, class A>
+void basic_string<C, Tr, A>::resize(size_type n, C c) {
+  size_type len = size();
+  if (n <= len)
+    __set_size(n);
+  else
+    __replace_fill(len, 0, n - len, c);
+}
+
+template<class C, class Tr, class A>
+basic_string<C, Tr, A>& basic_string<C, Tr, A>::__replace(size_type pos, size_type n1,
+                                                          const C* s, size_type n2) {
+  size_type len = size();
+  if (n2 > max_size() - (len - n1))
+    __throw_length_error("string too long");
+  size_type newlen = len - n1 + n2;
+  if (newlen <= capacity()) {
+    C* d = __data();
+    bool inside = !less<const C*>()(s, d) && less<const C*>()(s, d + len);
+    if (inside && n1 != n2) {
+      basic_string t(s, n2, __alloc());
+      return __replace(pos, n1, t.data(), n2);
+    }
+    if (n1 != n2)
+      Tr::move(d + pos + n2, d + pos + n1, len - pos - n1);
+    Tr::move(d + pos, s, n2);
+    __set_size(newlen);
+  } else {
+    size_type cap = __next_capacity(newlen);
+    C* d = AT::allocate(__alloc(), cap + 1);
+    const C* old = data();
+    Tr::copy(d, old, pos);
+    Tr::copy(d + pos, s, n2);
+    Tr::copy(d + pos + n2, old + pos + n1, len - pos - n1);
+    __adopt(d, cap, newlen);
+  }
+  return *this;
+}
+
+template<class C, class Tr, class A>
+basic_string<C, Tr, A>& basic_string<C, Tr, A>::__replace_fill(size_type pos, size_type n1,
+                                                               size_type n2, C c) {
+  size_type len = size();
+  if (n2 > max_size() - (len - n1))
+    __throw_length_error("string too long");
+  size_type newlen = len - n1 + n2;
+  if (newlen > capacity())
+    __grow(newlen);
+  C* d = __data();
+  if (n1 != n2)
+    Tr::move(d + pos + n2, d + pos + n1, len - pos - n1);
+  Tr::assign(d + pos, n2, c);
+  __set_size(newlen);
+  return *this;
+}
+
+template<class I, class A = allocator<__detail::__iter_value<I>>,
+         __detail::__require_input<I> = 0>
+basic_string(I, I, A = A()) -> basic_string<__detail::__iter_value<I>,
+                                            char_traits<__detail::__iter_value<I>>, A>;
+template<class C, class Tr, class A = allocator<C>>
+explicit basic_string(basic_string_view<C, Tr>, const A& = A()) -> basic_string<C, Tr, A>;
+
+// Concatenation.
+namespace __detail {
+template<class C, class Tr, class A>
+basic_string<C, Tr, A> __concat(const C* a, size_t n, const C* b, size_t m, const A& al) {
+  basic_string<C, Tr, A> r(al);
+  r.reserve(n + m);
+  r.append(a, n);
+  r.append(b, m);
+  return r;
+}
+}
+#define __AC_STR basic_string<C, Tr, A>
+template<class C, class Tr, class A>
+__AC_STR operator+(const __AC_STR& a, const __AC_STR& b) {
+  return __detail::__concat<C, Tr, A>(a.data(), a.size(), b.data(), b.size(), a.get_allocator());
+}
+template<class C, class Tr, class A>
+__AC_STR operator+(const __AC_STR& a, const C* b) {
+  return __detail::__concat<C, Tr, A>(a.data(), a.size(), b, Tr::length(b), a.get_allocator());
+}
+template<class C, class Tr, class A>
+__AC_STR operator+(const C* a, const __AC_STR& b) {
+  return __detail::__concat<C, Tr, A>(a, Tr::length(a), b.data(), b.size(), b.get_allocator());
+}
+template<class C, class Tr, class A>
+__AC_STR operator+(const __AC_STR& a, C b) {
+  return __detail::__concat<C, Tr, A>(a.data(), a.size(), &b, 1, a.get_allocator());
+}
+template<class C, class Tr, class A>
+__AC_STR operator+(C a, const __AC_STR& b) {
+  return __detail::__concat<C, Tr, A>(&a, 1, b.data(), b.size(), b.get_allocator());
+}
+template<class C, class Tr, class A>
+__AC_STR operator+(__AC_STR&& a, __AC_STR&& b) { return __ac::move(a.append(b)); }
+template<class C, class Tr, class A>
+__AC_STR operator+(__AC_STR&& a, const __AC_STR& b) { return __ac::move(a.append(b)); }
+template<class C, class Tr, class A>
+__AC_STR operator+(__AC_STR&& a, const C* b) { return __ac::move(a.append(b)); }
+template<class C, class Tr, class A>
+__AC_STR operator+(__AC_STR&& a, C b) {
+  a.push_back(b);
+  return __ac::move(a);
+}
+template<class C, class Tr, class A>
+__AC_STR operator+(const __AC_STR& a, __AC_STR&& b) { return __ac::move(b.insert(0, a)); }
+template<class C, class Tr, class A>
+__AC_STR operator+(const C* a, __AC_STR&& b) { return __ac::move(b.insert(0, a)); }
+template<class C, class Tr, class A>
+__AC_STR operator+(C a, __AC_STR&& b) {
+  b.insert(b.begin(), a);
+  return __ac::move(b);
+}
+
+#define __AC_COMPARE(op, expr)                                                           \
+  template<class C, class Tr, class A>                                                   \
+  bool operator op(const __AC_STR& a, const __AC_STR& b) noexcept { return expr; }       \
+  template<class C, class Tr, class A>                                                   \
+  bool operator op(const __AC_STR& a, const C* b) { return expr; }                       \
+  template<class C, class Tr, class A>                                                   \
+  bool operator op(const C* a, const __AC_STR& b) { return expr; }
+__AC_COMPARE(==, (basic_string_view<C, Tr>(a) == basic_string_view<C, Tr>(b)))
+__AC_COMPARE(!=, (basic_string_view<C, Tr>(a) != basic_string_view<C, Tr>(b)))
+__AC_COMPARE(<, (basic_string_view<C, Tr>(a) < basic_string_view<C, Tr>(b)))
+__AC_COMPARE(>, (basic_string_view<C, Tr>(a) > basic_string_view<C, Tr>(b)))
+__AC_COMPARE(<=, (basic_string_view<C, Tr>(a) <= basic_string_view<C, Tr>(b)))
+__AC_COMPARE(>=, (basic_string_view<C, Tr>(a) >= basic_string_view<C, Tr>(b)))
+#undef __AC_COMPARE
+
+template<class C, class Tr, class A>
+void swap(__AC_STR& a, __AC_STR& b) noexcept(noexcept(a.swap(b))) { a.swap(b); }
+template<class C, class Tr, class A, class P>
+typename __AC_STR::size_type erase_if(__AC_STR& s, P pred) {
+  C* out = s.data();
+  for (C c : s)
+    if (!pred(c))
+      *out++ = c;
+  auto n = s.data() + s.size() - out;
+  s.resize(out - s.data());
+  return n;
+}
+template<class C, class Tr, class A, class U>
+typename __AC_STR::size_type erase(__AC_STR& s, const U& v) {
+  return __ac::erase_if(s, [&](C c) { return c == v; });
+}
+#undef __AC_STR
+
+template<class A>
+struct hash<basic_string<char, char_traits<char>, A>> : __detail::__string_hash<char> {};
+template<class A>
+struct hash<basic_string<wchar_t, char_traits<wchar_t>, A>> : __detail::__string_hash<wchar_t> {};
+#ifdef __cpp_char8_t
+template<class A>
+struct hash<basic_string<char8_t, char_traits<char8_t>, A>> : __detail::__string_hash<char8_t> {};
+#endif
+template<class A>
+struct hash<basic_string<char16_t, char_traits<char16_t>, A>>
+    : __detail::__string_hash<char16_t> {};
+template<class A>
+struct hash<basic_string<char32_t, char_traits<char32_t>, A>>
+    : __detail::__string_hash<char32_t> {};
+
+// Numbers.
+int stoi(const string& s, size_t* pos = nullptr, int base = 10);
+long stol(const string& s, size_t* pos = nullptr, int base = 10);
+unsigned long stoul(const string& s, size_t* pos = nullptr, int base = 10);
+long long stoll(const string& s, size_t* pos = nullptr, int base = 10);
+unsigned long long stoull(const string& s, size_t* pos = nullptr, int base = 10);
+float stof(const string& s, size_t* pos = nullptr);
+double stod(const string& s, size_t* pos = nullptr);
+long double stold(const string& s, size_t* pos = nullptr);
+int stoi(const wstring& s, size_t* pos = nullptr, int base = 10);
+long stol(const wstring& s, size_t* pos = nullptr, int base = 10);
+unsigned long stoul(const wstring& s, size_t* pos = nullptr, int base = 10);
+long long stoll(const wstring& s, size_t* pos = nullptr, int base = 10);
+unsigned long long stoull(const wstring& s, size_t* pos = nullptr, int base = 10);
+float stof(const wstring& s, size_t* pos = nullptr);
+double stod(const wstring& s, size_t* pos = nullptr);
+long double stold(const wstring& s, size_t* pos = nullptr);
+
+string to_string(int v);
+string to_string(unsigned v);
+string to_string(long v);
+string to_string(unsigned long v);
+string to_string(long long v);
+string to_string(unsigned long long v);
+string to_string(float v);
+string to_string(double v);
+string to_string(long double v);
+wstring to_wstring(int v);
+wstring to_wstring(unsigned v);
+wstring to_wstring(long v);
+wstring to_wstring(unsigned long v);
+wstring to_wstring(long long v);
+wstring to_wstring(unsigned long long v);
+wstring to_wstring(float v);
+wstring to_wstring(double v);
+wstring to_wstring(long double v);
+
+inline namespace literals {
+inline namespace string_literals {
+inline string operator""s(const char* s, size_t n) { return string(s, n); }
+inline wstring operator""s(const wchar_t* s, size_t n) { return wstring(s, n); }
+#ifdef __cpp_char8_t
+inline u8string operator""s(const char8_t* s, size_t n) { return u8string(s, n); }
+#endif
+inline u16string operator""s(const char16_t* s, size_t n) { return u16string(s, n); }
+inline u32string operator""s(const char32_t* s, size_t n) { return u32string(s, n); }
+}
+}
+
+// The two common strings are compiled into the library.
+extern template class basic_string<char>;
+extern template class basic_string<wchar_t>;
+
+__AC_END
+
+#endif

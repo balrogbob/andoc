@@ -1,7 +1,9 @@
 tests/out/
 *.o
 /andoc
+/andoc++
 /libandoc.a
 /lib/
 .claude/worktrees/
 /tools/dllexports
+__pycache__/

@@ -1,0 +1,8 @@
+// <exception>
+#ifndef _AC_EXCEPTION
+#define _AC_EXCEPTION
+
+#include <__ac/exception_base.h>
+#include <__ac/exception_ptr.h>
+
+#endif

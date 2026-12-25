@@ -39,7 +39,7 @@ typedef struct {
   char *value;  // replacement text (MO_DEFINE, MO_RAW)
 } MacroOp;
 
-typedef enum { LANG_C, LANG_ASM, LANG_ASM_CPP } Lang;   // .c, .s, .S
+typedef enum { LANG_C, LANG_ASM, LANG_ASM_CPP, LANG_CXX } Lang;   // .c, .s, .S, .cc
 
 // One translation unit to compile (run in a forked child).
 typedef struct {
@@ -66,12 +66,13 @@ static bool opt_c, opt_E, opt_syntax, opt_dry_run, opt_verbose;
 static bool opt_dM, opt_P;  // -dM (macro definitions), -P (no line markers)
 static bool link_static;    // -static seen (only an error for executables)
 static bool warned_linker;  // the "ignoring unsupported linker option" warning is out
-static bool opt_nostdinc, opt_nostdlib, opt_nostartfiles, opt_nodefaultlibs;
+static bool opt_nostdinc, opt_nostdincxx, opt_nostdlib, opt_nostartfiles, opt_nodefaultlibs;
 static bool opt_pthread;
 static bool opt_dep_only, opt_dep_md, opt_dep_nosys, opt_dep_phony;
 static char *opt_output;
 static char *opt_dep_file;
 static char *opt_std;       // -std= (or c90 for -ansi)
+static bool cxx_driver;     // andoc++: .c files are C++ too, and the C++ library is linked
 static int opt_lang = -1;   // -x language (Lang) for following inputs, -1 = by extension
 
 // The version of Clang whose options andoc is closest to, for build systems.
@@ -303,6 +304,21 @@ static void sysroot_lib_dirs(StringArray *out) {
   strarray_push(out, path_join(sysroot, format("lib/%s", arch_triple())));
   strarray_push(out, path_join(sysroot, "usr/lib"));
   strarray_push(out, path_join(sysroot, "lib"));
+}
+
+// The directory of the newest installed gcc, or NULL. It is searched last: the
+// linker names libgomp.so, libquadmath.so and such are only there.
+static char *gcc_lib_dir(void) {
+  if (!sysroot || target.os != OS_LINUX)
+    return NULL;
+  char *base = sysroot_cross ? format("/usr/lib/gcc-cross/%s", arch_triple())
+                             : path_join(sysroot, format("usr/lib/gcc/%s", arch_triple()));
+  for (int v = 40; v >= 5; v--) {
+    char *dir = format("%s/%d", base, v);
+    if (file_exists(path_join(dir, "libgcc.a")))
+      return dir;
+  }
+  return NULL;
 }
 
 static char *default_dynamic_linker(void) {
@@ -588,14 +604,19 @@ static void ld_parse(LinkOptions *lo, StringArray *args, bool lenient) {
       printf("andoc ld (AndoC) %s (compatible with GNU linkers)\n", ANDOC_VERSION);
       exit(0);
     }
+    else if (!strcmp(a, "--exclude-libs") || startswith(a, "--exclude-libs=")) {
+      char *list = a[14] ? a + 15 : ld_value(args, &i);
+      for (char *p = strtok(xstrndup(list, strlen(list)), ",:"); p; p = strtok(NULL, ",:"))
+        strarray_push(&lo->hidden_libs, p);
+    }
     // Accepted GNU ld options with no effect here. The ones that take a
-    // separate value consume it, so "-Wl,--exclude-libs,ALL" does not make
-    // "ALL" an input file.
-    else if (!strcmp(a, "-Map") || !strcmp(a, "--Map") || !strcmp(a, "--exclude-libs") ||
+    // separate value consume it, so "-Wl,-Map,x.map" does not make
+    // "x.map" an input file.
+    else if (!strcmp(a, "-Map") || !strcmp(a, "--Map") ||
              !strcmp(a, "-rpath-link") || !strcmp(a, "--rpath-link") ||
              !strcmp(a, "-export-dynamic-symbol") || !strcmp(a, "--export-dynamic-symbol")) {
       ld_value(args, &i);  // map file, excluded libraries, link-time search rpath, ...
-    } else if (startswith(a, "-Map=") || startswith(a, "--Map=") || startswith(a, "--exclude-libs=") ||
+    } else if (startswith(a, "-Map=") || startswith(a, "--Map=") ||
                startswith(a, "-rpath-link=") || startswith(a, "--rpath-link=") ||
                startswith(a, "-export-dynamic-symbol=") || startswith(a, "--export-dynamic-symbol=") ||
                startswith(a, "--warn-") || startswith(a, "--no-warn-") || startswith(a, "--icf=") ||
@@ -609,6 +630,8 @@ static void ld_parse(LinkOptions *lo, StringArray *args, bool lenient) {
                !strcmp(a, "--print-gc-sections") || !strcmp(a, "--no-print-gc-sections") ||
                !strcmp(a, "--no-keep-memory") || !strcmp(a, "-EL") || !strcmp(a, "-EB")) {
       // ignored
+    } else if (a[0] == '-' && a[1] && a[1] != '-' && a[1] != 'o' && a[2]) {
+      args->data[i--] = format("-%s", a);  // long options may have one dash
     } else if (lenient) {
       if (!warned_linker) {
         warned_linker = true;
@@ -710,6 +733,17 @@ static int link_cc_windows(LinkOptions *lo, StringArray *resolved) {
   return link_main(lo);
 }
 
+// The libraries of gcc's and clang's C++ and support functions. andoc's own
+// take their place, and are linked in any case.
+static bool own_library(char *input) {
+  static char *names[] = {"-lstdc++", "-lstdc++fs", "-lsupc++", "-lc++", "-lc++abi", "-lc++_shared", "-lc++_static",
+                          "-lgcc", "-lgcc_s", "-lgcc_eh", "-lunwind"};
+  for (size_t i = 0; i < sizeof(names) / sizeof(*names); i++)
+    if (!strcmp(input, names[i]))
+      return true;
+  return false;
+}
+
 // Link with the cc driver's defaults (crt files, default libraries).
 static int link_cc(StringArray *resolved) {
   LinkOptions lo;
@@ -732,6 +766,8 @@ static int link_cc(StringArray *resolved) {
   if (std_libs)
     for (int i = 0; i < sysdirs.len; i++)
       strarray_push(&lo.lib_paths, sysdirs.data[i]);
+  if (std_libs && gcc_lib_dir())
+    strarray_push(&lo.lib_paths, gcc_lib_dir());
 
   char *rt_dir = path_join(andoc_resource_dir, format("lib/%s", rt_subdir()));
   StringArray inputs = {0};
@@ -755,16 +791,32 @@ static int link_cc(StringArray *resolved) {
   }
 
   for (int i = 0; i < lo.inputs.len; i++)
-    strarray_push(&inputs, lo.inputs.data[i]);
+    if (!std_libs || !own_library(lo.inputs.data[i]))
+      strarray_push(&inputs, lo.inputs.data[i]);
 
   if (std_libs) {
+    // The C++ library, compiled for this C library, then the C++ runtime,
+    // which C code may use too (_Unwind_Backtrace). Neither has names of the
+    // C library. They are not exported: other libraries in the process have
+    // their own, or those of another compiler.
+    char *cxxlibs[] = {path_join(rt_dir, android ? "libandocstd.a" : "libandocstd_gnu.a"),
+                       path_join(rt_dir, "libandocxx.a")};
+    for (int i = 0; i < 2; i++)
+      if (file_exists(cxxlibs[i])) {
+        strarray_push(&inputs, cxxlibs[i]);
+        strarray_push(&lo.hidden_libs, cxxlibs[i]);
+      }
     char *rt = path_join(rt_dir, "libandoc_rt.a");
-    if (file_exists(rt))
+    if (file_exists(rt)) {
       strarray_push(&inputs, rt);
+      strarray_push(&lo.hidden_libs, rt);
+    }
     // C23 functions: a member is used only when the C library lacks its names
     char *c23 = path_join(rt_dir, android ? "libandoc_c23.a" : "libandoc_c23_gnu.a");
-    if (file_exists(c23))
+    if (file_exists(c23)) {
       strarray_push(&inputs, c23);
+      strarray_push(&lo.hidden_libs, c23);
+    }
   }
 
   if (std_libs && !opt_nodefaultlibs) {
@@ -921,7 +973,7 @@ static Token *join_tokens(Token *first, Token *rest) {
 
 static void apply_std(void) {
   opt_c_version = 201112;
-  if (!opt_std)
+  if (!opt_std || strstr(opt_std, "++"))
     return;
   static struct {
     char *name;
@@ -962,11 +1014,117 @@ static void apply_std(void) {
   drv_error("unknown C standard '%s'", opt_std);
 }
 
+// opt_cxx_version for -std=, C++17 by default. A C standard is ignored: build
+// systems pass one set of flags for both languages.
+static int cxx_std(void) {
+  static struct {
+    char *name;
+    int version;
+  } table[] = {
+    {"c++98", 201103}, {"c++03", 201103}, {"c++11", 201103}, {"c++0x", 201103}, {"c++14", 201402},
+    {"c++1y", 201402}, {"c++17", 201703}, {"c++1z", 201703}, {"c++20", 202002}, {"c++2a", 202002},
+    {"c++23", 202002}, {"c++2b", 202002},   // as far as andoc++ goes
+  };
+  if (!opt_std || !strstr(opt_std, "++"))
+    return 201703;
+  char *name = startswith(opt_std, "gnu") ? format("c%s", opt_std + 3) : opt_std;
+  for (size_t i = 0; i < sizeof(table) / sizeof(table[0]); i++)
+    if (!strcmp(table[i].name, name))
+      return table[i].version;
+  drv_error("unknown C++ standard '%s'", opt_std);
+}
+
+static void cxx_macros(void) {
+  static struct {
+    char *name;
+    char *value;
+    int since;
+  } table[] = {
+    {"__ANDOC__", "1", 0}, {"__GNUG__", "11", 0}, {"_GNU_SOURCE", "1", 0}, {"__GXX_WEAK__", "1", 0}, {"__GXX_RTTI", "1", 0},
+    {"__GXX_EXPERIMENTAL_CXX0X__", "1", 0}, {"__GXX_ABI_VERSION", "1018", 0},
+    {"__STDCPP_DEFAULT_NEW_ALIGNMENT__", "16", 0}, {"__STDCPP_THREADS__", "1", 0},
+    {"__cpp_rtti", "199711L", 0}, {"__cpp_unicode_characters", "200704L", 0},
+    {"__cpp_raw_strings", "200710L", 0}, {"__cpp_unicode_literals", "200710L", 0},
+    {"__cpp_user_defined_literals", "200809L", 0}, {"__cpp_threadsafe_static_init", "200806L", 0},
+    {"__cpp_range_based_for", "200907L", 0}, {"__cpp_static_assert", "200410L", 0}, {"__cpp_decltype", "200707L", 0},
+    {"__cpp_attributes", "200809L", 0}, {"__cpp_rvalue_references", "200610L", 0},
+    {"__cpp_initializer_lists", "200806L", 0}, {"__cpp_delegating_constructors", "200604L", 0},
+    {"__cpp_nsdmi", "200809L", 0}, {"__cpp_inheriting_constructors", "200802L", 0},
+    {"__cpp_ref_qualifiers", "200710L", 0}, {"__cpp_alias_templates", "200704L", 0},
+    {"__cpp_variadic_templates", "200704L", 0}, {"__cpp_lambdas", "200907L", 0}, {"__cpp_constexpr", "200704L", 0},
+    {"__cpp_binary_literals", "201304L", 201402}, {"__cpp_digit_separators", "201309L", 201402},
+    {"__cpp_decltype_auto", "201304L", 201402}, {"__cpp_return_type_deduction", "201304L", 201402},
+    {"__cpp_aggregate_nsdmi", "201304L", 201402}, {"__cpp_variable_templates", "201304L", 201402},
+    {"__cpp_init_captures", "201304L", 201402}, {"__cpp_generic_lambdas", "201304L", 201402},
+    {"__cpp_sized_deallocation", "201309L", 201402}, {"__cpp_inline_variables", "201606L", 201703},
+    {"__cpp_nested_namespace_definitions", "201411L", 201703}, {"__cpp_if_constexpr", "201606L", 201703},
+    {"__cpp_fold_expressions", "201603L", 201703}, {"__cpp_structured_bindings", "201606L", 201703},
+    {"__cpp_guaranteed_copy_elision", "201606L", 201703}, {"__cpp_noexcept_function_type", "201510L", 201703},
+    {"__cpp_aggregate_bases", "201603L", 201703}, {"__cpp_deduction_guides", "201703L", 201703},
+    {"__cpp_constexpr", "201304L", 201402}, {"__cpp_constexpr", "201603L", 201703},
+    {"__cpp_hex_float", "201603L", 201402}, {"__cpp_inheriting_constructors", "201511L", 201402},
+    {"__cpp_aligned_new", "201606L", 201703}, {"__cpp_capture_star_this", "201603L", 201703},
+    {"__cpp_enumerator_attributes", "201411L", 201703}, {"__cpp_namespace_attributes", "201411L", 201703},
+    {"__cpp_nontype_template_args", "201411L", 201703}, {"__cpp_nontype_template_parameter_auto", "201606L", 201703},
+    {"__cpp_template_auto", "201606L", 201703}, {"__cpp_template_template_args", "201611L", 201703},
+    {"__cpp_range_based_for", "201603L", 201703}, {"__cpp_static_assert", "201411L", 201703},
+    {"__cpp_unicode_characters", "201411L", 201703}, {"__cpp_variadic_using", "201611L", 201703},
+    {"__cpp_char8_t", "201811L", 202002}, {"__GCC_ATOMIC_CHAR8_T_LOCK_FREE", "2", 202002},
+    {"__cpp_concepts", "202002L", 202002}, {"__cpp_impl_three_way_comparison", "201907L", 202002},
+    {"__cpp_conditional_explicit", "201806L", 202002}, {"__cpp_designated_initializers", "201707L", 202002},
+    {"__cpp_constinit", "201907L", 202002}, {"__cpp_generic_lambdas", "201707L", 202002},
+    // pybind11 and nanobind ask which standard library an extension is built
+    // with, to share types only with others of the same. nanobind knows no name
+    // but libc++'s; its tag becomes "_libcpp_abi_andocxx".
+    {"PYBIND11_BUILD_ABI", "\"_andocxx\"", 0},
+    {"_LIBCPP_ABI_VERSION", "_andocxx", 0},
+  };
+  undef_macro("__STDC_VERSION__");
+  undef_macro("__GNUC_STDC_INLINE__");
+  define_macro("__cplusplus", format("%dL", opt_cxx_version));
+  // C++ projects refuse older compilers, or work around their bugs.
+  undef_macro("__GNUC__");
+  undef_macro("__GNUC_MINOR__");
+  undef_macro("__GNUC_PATCHLEVEL__");
+  define_macro("__GNUC__", "11");
+  define_macro("__GNUC_MINOR__", "4");
+  define_macro("__GNUC_PATCHLEVEL__", "0");
+  if (opt_exceptions) {
+    define_macro("__EXCEPTIONS", "1");
+    define_macro("__cpp_exceptions", "199711L");
+  }
+  if (opt_std && startswith(opt_std, "c++"))
+    define_macro("__STRICT_ANSI__", "1");
+  for (size_t i = 0; i < sizeof(table) / sizeof(table[0]); i++)
+    if (opt_cxx_version >= table[i].since)
+      define_macro(table[i].name, table[i].value);
+}
+
+// The C++ library's headers come before the C library's, after -isystem.
+static void add_cxx_include_dir(void) {
+  strarray_push(&system_include_paths, NULL);
+  char **d = system_include_paths.data;
+  int at = opt_isystem.len;
+  memmove(d + at + 1, d + at, sizeof(char *) * (system_include_paths.len - 1 - at));
+  d[at] = path_join(andoc_resource_dir, "include/c++");
+  system_header_dirs = system_include_paths;
+}
+
 // Global state, set up in this order inside each compile.
-static void setup_compiler(void) {
+static void setup_compiler(Lang lang) {
+  if (lang == LANG_CXX) {
+    opt_cxx_version = cxx_std();
+    opt_unwind_tables = true;
+  }
   init_types();
   init_macros();
-  apply_std();
+  if (lang == LANG_CXX) {
+    cxx_macros();
+    if (!opt_nostdinc && !opt_nostdincxx)
+      add_cxx_include_dir();
+  }
+  else
+    apply_std();
   for (int i = 0; i < nmacro_ops; i++) {
     MacroOp *m = &macro_ops[i];
     switch (m->kind) {
@@ -1009,7 +1167,7 @@ static void assemble_now(Job *j, char *text, char *name) {
 }
 
 static void compile_now(Job *j) {
-  setup_compiler();
+  setup_compiler(j->lang);
 
   if (j->lang == LANG_ASM) {
     char *text = asm_read_file(j->src);
@@ -1075,7 +1233,7 @@ static void compile_now(Job *j) {
     return;
   }
 
-  Obj *prog = parse(tok);
+  Obj *prog = j->lang == LANG_CXX ? cxx_parse(tok) : parse(tok);
   if (j->stage == STAGE_SYNTAX)
     return;
 
@@ -1182,6 +1340,8 @@ static void set_lang(char *lang) {
     opt_lang = LANG_ASM;
   } else if (!strcmp(lang, "assembler-with-cpp")) {
     opt_lang = LANG_ASM_CPP;
+  } else if (!strcmp(lang, "c++") || !strcmp(lang, "c++-cpp-output")) {
+    opt_lang = LANG_CXX;
   } else if (!strcmp(lang, "c-header")) {
     drv_error("precompiled headers are not supported");
   } else {
@@ -1189,10 +1349,19 @@ static void set_lang(char *lang) {
   }
 }
 
+static bool is_cxx_name(char *name) {
+  static char *exts[] = {".cc", ".cpp", ".cxx", ".C", ".c++", ".cp", ".CPP", ".ii"};
+  for (size_t i = 0; i < sizeof(exts) / sizeof(*exts); i++)
+    if (endswith(name, exts[i]))
+      return true;
+  return false;
+}
+
 static void add_input(char *name) {
   int lang = opt_lang >= 0 ? opt_lang : endswith(name, ".s") ? LANG_ASM
              : endswith(name, ".S") || endswith(name, ".sx") ? LANG_ASM_CPP
-             : endswith(name, ".c") || endswith(name, ".i") || !strcmp(name, "-") ? LANG_C : -1;
+             : is_cxx_name(name) ? LANG_CXX
+             : endswith(name, ".c") || endswith(name, ".i") || !strcmp(name, "-") ? (cxx_driver ? LANG_CXX : LANG_C) : -1;
   if (lang >= 0) {
     strarray_push(&sources, name);
     source_langs = realloc(source_langs, sizeof(Lang) * sources.len);
@@ -1204,14 +1373,13 @@ static void add_input(char *name) {
     strarray_push(&headers, name);
     strarray_push(&sources, name);
     source_langs = realloc(source_langs, sizeof(Lang) * sources.len);
-    source_langs[sources.len - 1] = LANG_C;
+    source_langs[sources.len - 1] = cxx_driver ? LANG_CXX : LANG_C;
     return;
   }
   if (endswith(name, ".asm"))
     drv_error("the syntax of .asm files is not supported (%s)", name);
-  if (endswith(name, ".cc") || endswith(name, ".cpp") || endswith(name, ".cxx") ||
-      endswith(name, ".C") || endswith(name, ".m") || endswith(name, ".mm"))
-    drv_error("C++/Objective-C is not supported by andoc (%s)", name);
+  if (endswith(name, ".m") || endswith(name, ".mm"))
+    drv_error("Objective-C is not supported by andoc (%s)", name);
   strarray_push(&link_args, name);  // .o, .a, .so, .so.N and unknown: linker inputs
 }
 
@@ -1315,15 +1483,15 @@ static bool in_list(char *s, char **list, bool prefix) {
 
 static bool known_option(char *a) {
   static char *f_options[] = {
-    "common", "visibility=", "delete-null-pointer-checks", "fast-math", "associative-math", "cx-limited-range",
+    "common", "visibility=", "visibility-inlines-hidden", "delete-null-pointer-checks", "fast-math", "associative-math", "cx-limited-range",
     "cx-fortran-rules", "syntax-only", "PIC", "pic", "PIE", "pie", "strict-aliasing", "wrapv", "strict-overflow",
     "omit-frame-pointer", "math-errno", "trapping-math", "signed-zeros", "permissive", "diagnostics-color",
     "color-diagnostics", "gnu89-inline", "signed-char", "function-sections", "data-sections", "asynchronous-unwind-tables",
     "unwind-tables", "exceptions", "stack-check", "lto", "ident", "builtin", "inline", "inline-functions", "unroll-loops",
     "tree-vectorize", "vectorize", "plt", "semantic-interposition", "message-length=", "openmp-simd", NULL};
   // Only the "no-" form is what andoc does.
-  static char *f_no_only[] = {"strict-aliasing", "strict-overflow", "lto", "exceptions", "stack-check", "gnu89-inline",
-    "asynchronous-unwind-tables", "unwind-tables", "openmp-simd", "function-sections", "data-sections", "ident", NULL};
+  static char *f_no_only[] = {"strict-overflow", "lto", "stack-check", "gnu89-inline",
+    "openmp-simd", "function-sections", "data-sections", "ident", NULL};
   static char *f_with_value[] = {"visibility=", "diagnostics-color=", "message-length=", NULL};
   static char *m_options[] = {"64", "sse", "sse2", "fpmath=sse", "cmodel=small", "arch=x86-64", "tune=generic",
     "arch=armv8-a", NULL};
@@ -1341,9 +1509,13 @@ static bool known_option(char *a) {
 }
 
 static void cc_parse(StringArray *args) {
+  static int unwind_opts;   // which of the three options ask for unwind tables
   bool strict = false;
-  for (int i = 0; i < args->len; i++)
+  for (int i = 0; i < args->len; i++) {
     strict |= !strcmp(args->data[i], "-Werror=unknown-warning-option");
+    if (!strcmp(args->data[i], "-shared"))
+      opt_exe = false;
+  }
   for (int i = 0; i < args->len; i++) {
     char *a = args->data[i];
 
@@ -1389,6 +1561,7 @@ static void cc_parse(StringArray *args) {
     else if (startswith(a, "-D")) add_define(a[2] ? a + 2 : next_value(args, &i));
     else if (startswith(a, "-U")) add_macro_op(MO_UNDEF, a[2] ? a + 2 : next_value(args, &i), NULL);
     else if (!strcmp(a, "-nostdinc")) opt_nostdinc = true;
+    else if (!strcmp(a, "-nostdinc++")) opt_nostdincxx = true;
     else if (!strcmp(a, "--sysroot") || !strcmp(a, "-isysroot")) sysroot_opt = next_value(args, &i);
     else if (startswith(a, "--sysroot=")) sysroot_opt = a + 10;
     else if (!strcmp(a, "--embed-dir")) strarray_push(&embed_paths, norm_dir(next_value(args, &i)));
@@ -1462,8 +1635,22 @@ static void cc_parse(StringArray *args) {
     else if (!strcmp(a, "-fno-common")) opt_fcommon = false;
     else if (!strcmp(a, "-fvisibility=hidden")) opt_visibility_hidden = true;
     else if (!strcmp(a, "-fvisibility=default")) opt_visibility_hidden = false;
+    else if (!strcmp(a, "-fvisibility-inlines-hidden")) opt_visibility_inlines_hidden = true;
+    else if (!strcmp(a, "-fno-visibility-inlines-hidden")) opt_visibility_inlines_hidden = false;
+    else if (!strcmp(a, "-fPIC") || !strcmp(a, "-fpic")) opt_exe = false;
+    else if (!strcmp(a, "-fPIE") || !strcmp(a, "-fpie") || !strcmp(a, "-fno-PIC") || !strcmp(a, "-fno-pic"))
+      opt_exe = true;
+    else if (!strcmp(a, "-fstrict-aliasing")) opt_strict_aliasing = true;
+    else if (!strcmp(a, "-fno-strict-aliasing")) opt_strict_aliasing = false;
     else if (!strcmp(a, "-fdelete-null-pointer-checks")) opt_delete_null_checks = true;
     else if (!strcmp(a, "-fno-delete-null-pointer-checks")) opt_delete_null_checks = false;
+    else if (!strcmp(a, "-fexceptions")) opt_exceptions = true, unwind_opts |= 1;
+    else if (!strcmp(a, "-fno-exceptions")) opt_exceptions = false, unwind_opts &= ~1;
+    else if (!strcmp(a, "-funwind-tables")) unwind_opts |= 2;
+    else if (!strcmp(a, "-fno-unwind-tables")) unwind_opts &= ~2;
+    else if (!strcmp(a, "-fasynchronous-unwind-tables")) unwind_opts |= 4;
+    else if (!strcmp(a, "-fno-asynchronous-unwind-tables")) unwind_opts &= ~4;
+    else if (!strcmp(a, "-fandoc-eh")) opt_eh_syntax = true;
     else if (!strcmp(a, "-fdump-ir")) opt_dump_ir = true;
     else if (!strcmp(a, "-ffast-math") || !strcmp(a, "-fassociative-math")) {
       opt_fast_math = true;
@@ -1488,6 +1675,10 @@ static void cc_parse(StringArray *args) {
     else if (startswith(a, "-W") || startswith(a, "-pedantic") ||
              !strcmp(a, "-fpermissive"))
       diag_option(a);
+    else if (startswith(a, "-stdlib=") || !strcmp(a, "-static-libstdc++") || !strcmp(a, "-static-libgcc") ||
+             !strcmp(a, "-shared-libgcc")) {
+      // andoc has one C++ library and runtime, always linked statically
+    }
     else if (!strcmp(a, "-m32")) drv_error("-m32 is not supported: andoc only builds 64-bit code");
     else if (startswith(a, "-O") || startswith(a, "-g") || startswith(a, "-W") ||
              startswith(a, "-f") || startswith(a, "-m") || startswith(a, "-pedantic") ||
@@ -1501,6 +1692,7 @@ static void cc_parse(StringArray *args) {
       fprintf(stderr, "andoc: warning: ignoring unrecognized option '%s'\n", a);
     }
   }
+  opt_unwind_tables = unwind_opts || opt_eh_syntax;
 }
 
 //
@@ -1518,6 +1710,7 @@ static void print_immediate(void) {
           "  -I DIR -D NAME[=VAL] -U NAME -include FILE   Preprocessor options\n"
           "  -shared -L DIR -l LIB -Wl,OPTS -Xlinker OPT  Link options\n"
           "  --target=TRIPLE    Target, e.g. aarch64-linux-android24\n"
+          "  --driver-mode=g++  Be andoc++, the C++ driver, whatever this program is called\n"
           "  -v --version -dumpversion -dumpmachine -print-search-dirs\n",
           stdout);
   }
@@ -1927,6 +2120,20 @@ int main(int argc, char **argv) {
       memmove(args.data, args.data + 1, sizeof(char *) * (args.len - 1));
       args.len--;
     }
+  }
+
+  // --driver-mode=, as clang has it, is for where the program has one name only.
+  cxx_driver = endswith(base, "++") || !strcmp(tool, "c++");
+  for (int i = 0; mode == MODE_CC && i < args.len; i++) {
+    if (!startswith(args.data[i], "--driver-mode="))
+      continue;
+    char *name = args.data[i] + strlen("--driver-mode=");
+    if (strcmp(name, "g++") && strcmp(name, "gcc"))
+      drv_error("unknown --driver-mode '%s': g++ and gcc are supported", name);
+    cxx_driver = !strcmp(name, "g++");
+    memmove(args.data + i, args.data + i + 1, sizeof(char *) * (args.len - i - 1));
+    args.len--;
+    i--;
   }
 
   switch (mode) {

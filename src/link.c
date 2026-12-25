@@ -16,6 +16,7 @@
 #define LK_PT_INTERP 3
 #define LK_PT_PHDR 6
 #define LK_PT_TLS 7
+#define LK_PT_GNU_EH_FRAME 0x6474e550
 #define LK_PT_GNU_RELRO 0x6474e552
 #define LK_PT_GNU_STACK 0x6474e551
 
@@ -204,6 +205,9 @@ int nallsyms;
 static int capallsyms;
 HashMap symtab;
 static HashMap comdats;          // group signature -> LFile
+static ISec **eh_isecs;          // the inputs' .eh_frame
+static int neh_isecs, capeh_isecs;
+static ISec *eh_frame;           // the output's, or NULL
 static Archive **archives;
 static int narchives, caparchives;
 static bool cur_as_needed;
@@ -309,6 +313,14 @@ static Sym *bind_symbol(LFile *f, ObjSymbol *s) {
     y->local = true;
   }
   s->link_data = y;
+  if (global) {
+    // The strictest visibility counts, also that of a copy that is discarded:
+    // that file's code may reach the symbol without the GOT.
+    static const uint8_t rank[] = {[SV_DEFAULT] = 0, [SV_PROTECTED] = 1, [SV_HIDDEN] = 2, [SV_INTERNAL] = 3};
+    uint8_t vis = f->hidden && (s->sec || s->is_abs || s->is_common) ? SV_HIDDEN : s->vis;
+    if (rank[vis & 3] > rank[y->in_vis])
+      y->in_vis = vis & 3;
+  }
 
   if (s->is_common && global) {
     y->common = true;
@@ -355,10 +367,11 @@ static void register_object(LFile *f) {
     is->sec = s;
     is->file = f;
     is->alive = (s->flags & SECF_ALLOC) != 0;
-    // Unwind tables are dropped: without .eh_frame_hdr the unwinder cannot
-    // find them anyway, and their relocations may name discarded COMDAT copies.
-    if (name_matches(s->name, ".eh_frame"))
+    // Unwind tables do not go into the output as they are (see link_eh.c).
+    if (!strcmp(s->name, ".eh_frame")) {
       is->alive = false;
+      VEC_PUSH(eh_isecs, neh_isecs, capeh_isecs, is);
+    }
     // COMDAT group signature (ObjSection.comdat_sig); link_data is ours.
     char *sig = s->comdat_sig;
     if (is->alive && sig) {
@@ -385,8 +398,9 @@ static void register_shared(LFile *f) {
   }
 }
 
-static LFile *load_object_file(char *name, ObjFile *o) {
+static LFile *load_object_file(char *name, ObjFile *o, bool hidden) {
   LFile *f = new_lfile(name);
+  f->hidden = hidden;
   f->obj = o;
   check_machine(f, o->machine);
   register_object(f);
@@ -411,6 +425,12 @@ static void add_archive(char *path, uint8_t *data, size_t len) {
   Archive *a = zalloc(sizeof(Archive));
   a->path = path;
   a->n = ar_read_any(data, len, &a->mem);
+  char *slash = last_path_sep(path), *name = slash ? slash + 1 : path;
+  for (int i = 0; i < opts->hidden_libs.len; i++) {
+    char *lib = opts->hidden_libs.data[i];
+    if (!strcmp(lib, "ALL") || !strcmp(lib, path) || !strcmp(lib, name))
+      a->hidden = true;
+  }
   if (a->n < 0)
     error("%s: invalid archive", path);
   a->parsed = zalloc(sizeof(ObjFile *) * (a->n ? a->n : 1));
@@ -478,7 +498,7 @@ void pull_archives(void) {
         if (!member_defines_undef(o))
           continue;
         ar->loaded[i] = true;
-        load_object_file(format("%s(%s)", ar->path, ar->mem[i].name), o);
+        load_object_file(format("%s(%s)", ar->path, ar->mem[i].name), o, ar->hidden);
         changed = true;
       }
     }
@@ -516,7 +536,7 @@ static void add_file(char *path, int depth, bool as_needed) {
       ObjFile *o = elf_read_object(path, d, len);
       if (!o)
         error("%s: invalid object file", path);
-      load_object_file(path, o);
+      load_object_file(path, o, false);
     } else if (type == LK_ET_DYN) {
       SharedLib *so = elf_read_shared(path, d, len);
       if (!so)
@@ -847,6 +867,7 @@ void define_dso_handle(void) {
   cs->vis = SV_HIDDEN;
   y->def = cs;
   y->def_file = NULL;
+  y->in_vis = SV_HIDDEN;
 }
 
 // ---------------------------------------------------------------------------
@@ -860,7 +881,7 @@ static const struct {
 } known_ranks[] = {
     {".interp", 0},      {".hash", 1},        {".gnu.hash", 2},   {".dynsym", 3},
     {".dynstr", 4},      {".rela.dyn", 5},    {".rela.plt", 6},   {".rodata", 7},
-    {".eh_frame", 8},    {".init", 10},       {".plt", 11},       {".text", 12},
+    {".eh_frame_hdr", 8}, {".eh_frame", 8},   {".init", 10},       {".plt", 11},       {".text", 12},
     {".fini", 14},       {".tdata", 20},      {".tbss", 21},      {".init_array", 22},
     {".fini_array", 23}, {".data.rel.ro", 24}, {".dynamic", 25},   {".got", 26},
     {".got.plt", 27},    {".data", 28},       {".bss", 30},
@@ -907,7 +928,7 @@ static OSec *os_new(char *name, int rank, uint64_t flags, uint32_t type) {
 static char *out_name_of(ObjSection *s) {
   static const char *pfx[] = {".text",         ".rodata",    ".data.rel.ro", ".data",
                               ".bss",          ".tdata",     ".tbss",        ".init_array",
-                              ".fini_array",   ".init",      ".fini",        ".eh_frame",
+                              ".fini_array",   ".init",      ".fini",        ".gcc_except_table",
                               NULL};
   for (int i = 0; pfx[i]; i++)
     if (name_matches(s->name, pfx[i]))
@@ -995,16 +1016,22 @@ static void set_linker_syms(void) {
 // ---------------------------------------------------------------------------
 
 static void compute_preempt(void) {
+  for (int i = 0; i < nfiles; i++)
+    for (int k = 0; files[i]->so && k < files[i]->so->undefined.len; k++) {
+      Sym *y = hashmap_get(&symtab, files[i]->so->undefined.data[k]);
+      if (y)
+        y->so_undef = true;
+    }
   for (int i = 0; i < nallsyms; i++) {
     Sym *y = allsyms[i];
     if (y->local)
       continue;
     if (y->def || y->common) {
-      y->vis = y->def ? y->def->vis : SV_DEFAULT;
+      y->vis = y->in_vis;
       bool abs = y->def && y->def->is_abs;
       bool hidden = version_hidden(y->name);
       y->exported = !abs && !hidden && (y->vis == SV_DEFAULT || y->vis == SV_PROTECTED) &&
-                    (is_shared || opts->export_dynamic);
+                    (is_shared || opts->export_dynamic || y->so_def || y->so_undef);
       y->preempt = is_shared && y->vis == SV_DEFAULT && !opts->bsymbolic && y->exported;
     } else if (y->lkind) {
       y->preempt = false;
@@ -1286,6 +1313,8 @@ static void scan_relocations(void) {
       }
     }
   }
+  for (int k = 0; eh_frame && k < eh_frame->sec->nrelocs; k++)
+    scan_reloc(eh_frame->file, eh_frame, &eh_frame->sec->relocs[k]);
 }
 
 // ---------------------------------------------------------------------------
@@ -1418,7 +1447,7 @@ static char *interp_path(void) {
   return is_arm ? "/lib/ld-linux-aarch64.so.1" : "/lib64/ld-linux-x86-64.so.2";
 }
 
-static OSec *os_plt, *os_got, *os_gotplt, *os_dynamic, *os_dynsym, *os_dynstr;
+static OSec *os_ehhdr, *os_plt, *os_got, *os_gotplt, *os_dynamic, *os_dynsym, *os_dynstr;
 static OSec *os_hash, *os_gnuhash, *os_reladyn, *os_relplt, *os_interp;
 static DynEnt *dynents;
 static int ndynents, capdynents;
@@ -1454,6 +1483,8 @@ static void create_internal_sections(void) {
     os_relplt = os_internal(".rela.plt", LK_SHT_RELA, LK_SHF_INFO_LINK, 8, 24);
     os_plt = os_internal(".plt", LK_SHT_PROGBITS, LK_SHF_EXEC, 16, 0);
   }
+  if (eh_frame)
+    os_ehhdr = os_internal(".eh_frame_hdr", LK_SHT_PROGBITS, 0, 4, 0);
   if (got_size)
     os_got = os_internal(".got", LK_SHT_PROGBITS, LK_SHF_WRITE, 8, 8);
   os_gotplt = os_internal(".got.plt", LK_SHT_PROGBITS, LK_SHF_WRITE, 8, 8);
@@ -1473,6 +1504,10 @@ static void set_internal_sizes(void) {
     os_relplt->size = 24 * npltrels;
   if (os_plt)
     os_plt->size = plt_header_size() + plt_entry_size() * nplt;
+  if (os_ehhdr) {
+    os_ehhdr->size = eh_frame_hdr_size();
+    buf_zero(&os_ehhdr->buf, os_ehhdr->size);   // written at the end
+  }
   if (os_got)
     os_got->size = got_size;
   os_gotplt->size = 8 * (3 + nplt);
@@ -1486,10 +1521,15 @@ static char *base_name_of(char *path) {
 }
 
 static void build_dynamic(void) {
-  // DT_NEEDED
+  // DT_NEEDED, once also for a library that was given twice
   for (int i = 0; i < nfiles; i++) {
     LFile *f = files[i];
-    if (f->so && (!f->as_needed || f->used))
+    if (!f->so || (f->as_needed && !f->used))
+      continue;
+    bool seen = false;
+    for (int j = 0; j < i && !seen; j++)
+      seen = files[j]->so && (!files[j]->as_needed || files[j]->used) && !strcmp(files[j]->so->soname, f->so->soname);
+    if (!seen)
       add_dynent(LK_DT_NEEDED, DE_VAL, NULL, dynstr_add(f->so->soname));
   }
   if (opts->soname || is_shared)
@@ -1577,7 +1617,7 @@ static void count_phdrs(void) {
   for (int s = 0; s < LK_NSEG; s++)
     if (seg_present[s])
       nphdr++;
-  nphdr += 1 + (tls ? 1 : 0) + 1 + 1; // DYNAMIC, TLS, RELRO, STACK
+  nphdr += 1 + (tls ? 1 : 0) + (eh_frame ? 1 : 0) + 1 + 1; // DYNAMIC, TLS, EH_FRAME, RELRO, STACK
 }
 
 // Assigns addresses and file offsets. Within a segment, address - offset is
@@ -2502,6 +2542,9 @@ static void write_phdrs(uint8_t *img) {
     OSec *first = os_find(".tdata") ? os_find(".tdata") : os_find(".tbss");
     emit_phdr(&p, LK_PT_TLS, LK_PF_R, first->off, tls_start, tls_filesz, tls_mem, tls_align);
   }
+  if (os_ehhdr)
+    emit_phdr(&p, LK_PT_GNU_EH_FRAME, LK_PF_R, os_ehhdr->off, os_ehhdr->addr, os_ehhdr->size,
+              os_ehhdr->size, 4);
   // RELRO covers the whole of segment 2. Its end is rounded up to the common
   // page size (4 KiB, as lld does), not to page_size: the address range between
   // the two would have no mapping and mprotect() would fail. Bionic rounds to
@@ -2617,6 +2660,9 @@ static void write_output(void) {
     for (int j = 0; j < os->nisecs; j++)
       apply_relocs_of(os->isecs[j], img);
   }
+  if (eh_frame)
+    eh_frame_hdr_write(img + os_ehhdr->off, os_ehhdr->addr, img + eh_frame->out->off + eh_frame->off,
+                       eh_frame->out->addr + eh_frame->off, eh_frame->sec->data.len);
 
   // Non-alloc tables
   if (!strip) {
@@ -2698,6 +2744,9 @@ int link_main(LinkOptions *o) {
   pull_archives();
   alloc_commons();
   define_dso_handle();
+  eh_frame = eh_frame_merge(eh_isecs, neh_isecs);
+  if (eh_frame)
+    add_isec(eh_frame);
   collect_output_sections();
   set_linker_syms();
   compute_preempt();

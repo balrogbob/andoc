@@ -26,12 +26,14 @@ TC=$NDK/toolchains/llvm/prebuilt/linux-x86_64
 CLANG="$TC/bin/clang --target=$ARCH-linux-android$API"
 READELF=$TC/bin/llvm-readelf
 
-"$ROOT/tools/android-resources.sh" "$NDK" "$ARCH" "$API" "$OUT/res" || exit 1
+"$ROOT/tools/android-resources.sh" "$NDK" "$ARCH" "$API" "$OUT/res"
+res=$?
 export ANDOC_RESOURCE_DIR=$OUT/res
 TGT=--target=$ARCH-linux-android$API
 mkdir -p "$OUT/bin" "$OUT/log"
 
 pass=0 fail=0 failed=()
+[ $res = 0 ] || { fail=1; failed+=("the C++ library"); }
 note() { echo "$1"; [ "${1%% *}" = PASS ] && pass=$((pass+1)) || { fail=$((fail+1)); failed+=("${1#* }"); }; }
 
 # readelf checks shared by executables and shared objects.
@@ -50,23 +52,28 @@ check_elf() {  # FILE KIND(exe|so) -> prints problems
 }
 
 # Every header of the C library and the platform that the NDK's clang accepts on
-# its own must be accepted by andoc, before C23 and in it.
+# its own must be accepted by andoc, before C23, in it, and as C++.
 check_headers() {  # STD -> prints the rejected headers with the first error
   export CLANG ANDOC TGT OUT INC=$OUT/res/sysroot/$ARCH-linux-android/usr/include
   (cd "$INC" && find . -name '*.h' ! -path './c++/*' ! -path './asm*' |
       sed 's|^\./||' | sort) |
     xargs -P 4 -I{} bash -c '
       f=$OUT/log/hdr.$$; echo "#include <$1>" > $f.c
-      if ! $ANDOC $TGT -std=$2 -w -fsyntax-only $f.c > $f.log 2>&1 &&
-           $CLANG -std=$2 -w -fsyntax-only $f.c 2> /dev/null; then
+      x="-x c"; case $2 in *++*) x="-x c++"; [ "$1" != bits/stdatomic.h ] || exit 0 ;; esac   # _Atomic is C
+      if ! $ANDOC $TGT -std=$2 -w -fsyntax-only $x $f.c > $f.log 2>&1 &&
+           $CLANG -std=$2 -w -fsyntax-only $x $f.c 2> /dev/null; then
         echo "$1: $(grep -m1 error: $f.log | sed "s|$INC/||")"
       fi
       rm -f "$f.c" "$f.log"' _ {} "$1"
 }
-for std in gnu11 gnu23; do
+for std in gnu11 gnu23 gnu++17; do
   bad=$(check_headers $std)
   if [ -n "$bad" ]; then
     note "FAIL $ARCH/headers-$std ($(echo "$bad" | wc -l) rejected)"; echo "$bad" | sed 's/^/    /' | head -60
+    echo "    The lines:"
+    echo "$bad" | sed -n 's/^[^:]*: \([^:]*\):\([0-9]*\):.*/\1 \2/p' | sort -u | head -20 | while read -r f n; do
+      echo "    -- $f:$n"; sed -n "$((n > 5 ? n - 5 : 1)),$((n + 3))p" "$OUT/res/sysroot/$ARCH-linux-android/usr/include/$f" | sed 's/^/    /'
+    done
   else
     note "PASS $ARCH/headers-$std"
   fi
@@ -90,6 +97,48 @@ for src in "$ROOT"/tests/c/*.c; do
   probs=$(check_elf "$OUT/bin/$t" exe)
   if [ -n "$probs" ]; then note "FAIL $ARCH/$t ($probs)"; else note "PASS $ARCH/$t"; fi
 done
+
+# Exceptions (tests/cxx/eh): programs with libandocxx.a, and what they print.
+# abi.cpp and mix.cpp are compiled by the NDK's clang++.
+mkdir -p "$OUT/eh"
+EH=$ROOT/tests/cxx/eh
+eh() {  # NAME ANDOC-ARGS...: links OUT/eh/NAME
+  local t=$1; shift
+  if "$ANDOC" $TGT $CF -fandoc-eh "$@" -o "$OUT/eh/$t" > "$OUT/log/eh-$t.log" 2>&1; then
+    cp "$EH/expected/$t.txt" "$OUT/eh/$t.txt"; note "PASS $ARCH/eh-$t"
+  else
+    note "FAIL $ARCH/eh-$t"; sed 's/^/    /' "$OUT/log/eh-$t.log" | head -15
+  fi
+}
+for t in basic regs system ptr; do eh $t "$EH/$t.c"; done
+for t in abi mix; do
+  $TC/bin/clang++ --target=$ARCH-linux-android$API -std=c++17 -w -O2 -fPIC -c -o "$OUT/eh-$t.o" "$EH/$t.cpp" || exit 1
+done
+eh abi "$OUT/eh-abi.o"
+eh mix "$EH/mix.c" "$OUT/eh-mix.o"
+
+# The C++ library's tests (tests/cxx/lib) with andoc++ and our library. What
+# they print is g++'s or, as arguments may be evaluated in either order,
+# clang++'s output on this machine. OUT/cxx holds the programs.
+mkdir -p "$OUT/cxx"
+LT=$ROOT/tests/cxx/lib
+if [ "$(uname -m)" = "$ARCH" ]; then
+  for src in "$LT"/*.cpp; do
+    t=$(basename "$src" .cpp)
+    std=$(sed -n 's|^// std: ||p' "$src")
+    std=${std:-c++17}
+    if ! "$ANDOC" $TGT -std=$std ${ANDOC_TEST_OPT:--O0} -w -I"$LT/support" "$src" -o "$OUT/cxx/$t" > "$OUT/log/cxx-$t.log" 2>&1; then
+      note "FAIL $ARCH/cxx-$t"; grep -m8 -i "error\|undefined" "$OUT/log/cxx-$t.log" | sed 's/^/    /'
+      rm -f "$OUT/cxx/$t"
+      continue
+    fi
+    note "PASS $ARCH/cxx-$t"
+    for c in g++ clang++; do
+      "$c" -std=$std -w -pthread -I"$LT/support" "$src" -o "$OUT/ref" -lstdc++fs 2> /dev/null &&
+        (cd "$OUT/log" && "$OUT/ref") > "$OUT/cxx/$t.$c.txt" 2>&1 < /dev/null || rm -f "$OUT/cxx/$t.$c.txt"
+    done
+  done
+fi
 
 if [ -n "$CHAQ" ]; then
   case $ARCH in aarch64) ABI=arm64-v8a;; x86_64) ABI=x86_64;; esac

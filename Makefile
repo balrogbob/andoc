@@ -9,11 +9,14 @@ LIB_OBJS := $(filter-out src/main.o,$(OBJS))
 
 andoc: $(OBJS)
 	$(CC) $(CFLAGS) -o $@ $^ $(LDFLAGS)
+	ln -sf andoc andoc++
 
 $(OBJS): src/andoc.h src/ir.h src/asm.h src/asm_stmt.h
-src/link.o src/pe_write.o: src/link_priv.h
-src/asm.o src/asm_x86_64.o src/asm_arm64.o src/main.o src/parse.o: src/asm.h
+src/link.o src/link_eh.o src/pe_write.o: src/link_priv.h
+src/asm.o src/asm_cfi.o src/asm_x86_64.o src/asm_arm64.o src/main.o src/parse.o: src/asm.h
 src/parse.o: src/softfp128.h
+src/parse.o $(patsubst %.c,%.o,$(wildcard src/cxx_*.c)): src/parse.h
+$(patsubst %.c,%.o,$(wildcard src/cxx_*.c)): src/cxx.h src/cxx_parse.h
 src/bitint.o: src/bitint_limbs.h
 src/asm_arm64.o: src/asm.h src/asm_arm64_insns.h src/asm_arm64_sys.h
 
@@ -25,6 +28,9 @@ libandoc.a: $(LIB_OBJS)
 # andoc itself. One archive per arch under lib/, which the driver links.
 # $(sort) puts names in byte order; a shell's *.o depends on the locale.
 RT_SRCS := $(sort $(wildcard runtime/*.c))
+# The C++ runtime (libandocxx.a), written in C.
+CXX_RT_SRCS := $(sort $(wildcard runtime/cxx/*.c))
+CXX_RT_FLAGS := -O2 -fPIC -fvisibility=hidden -fandoc-eh
 # C23 library functions, for the C libraries without them (libandoc_c23.a for
 # Android, libandoc_c23_gnu.a for Linux with glibc; part of the runtime
 # archives for Windows).
@@ -101,6 +107,7 @@ rt: andoc rt-windows rt-posix
 	      -o lib/$$arch/rt-obj/$$(basename $$f .c).o || exit 1; \
 	  done; \
 	  $(AR) rcs lib/$$arch/libandoc_rt.a $(patsubst runtime/%.c,lib/$$arch/rt-obj/%.o,$(RT_SRCS)) || exit 1; \
+	  $(MAKE) --no-print-directory rt-cxx CXX_TRIPLE=$$triple CXX_DIR=lib/$$arch || exit 1; \
 	  $(MAKE) --no-print-directory rt-c23 C23_TRIPLE=$$triple C23_LIB=lib/$$arch/libandoc_c23.a \
 	    C23_OBJ=lib/$$arch/c23-obj || exit 1; \
 	  $(MAKE) --no-print-directory rt-c23 C23_TRIPLE=$$arch-linux-gnu \
@@ -116,6 +123,18 @@ rt-c23: andoc
 	    -o $(C23_OBJ)/$$(basename $$f .c).o || exit 1; \
 	done
 	$(AR) rcs $(C23_LIB) $(patsubst runtime/c23/%.c,$(C23_OBJ)/%.o,$(C23_SRCS))
+
+# The C++ runtime for the target CXX_TRIPLE, in the directory CXX_DIR. The
+# library's compiled part is for glibc here; build_lib.sh tells about Android's.
+rt-cxx: andoc
+	mkdir -p $(CXX_DIR)/cxx-obj
+	for f in $(CXX_RT_SRCS); do \
+	  ANDOC_RESOURCE_DIR=$(CURDIR) ./andoc --target=$(CXX_TRIPLE) $(CXX_RT_FLAGS) -c $$f \
+	    -o $(CXX_DIR)/cxx-obj/$$(basename $$f .c).o || exit 1; \
+	done
+	$(AR) rcs $(CXX_DIR)/libandocxx.a $(patsubst runtime/cxx/%.c,$(CXX_DIR)/cxx-obj/%.o,$(CXX_RT_SRCS))
+	ANDOC_RESOURCE_DIR=$(CURDIR) sh runtime/cxx/build_lib.sh $(firstword $(subst -, ,$(CXX_TRIPLE)))-linux-gnu \
+	  $(CXX_DIR)/libandocstd_gnu.a $(CXX_DIR)/std-gnu-obj "$(AR)"
 
 test-rt: rt
 	./tests/rt/run.sh
@@ -138,7 +157,7 @@ test-win: andoc rt
 	./tests/win/link_check.sh
 
 clean:
-	rm -f andoc libandoc.a src/*.o tools/dllexports
+	rm -f andoc andoc++ libandoc.a src/*.o tools/dllexports
 	rm -rf tests/out
 
-.PHONY: test test-unit test-c test-rt test-win rt rt-c23 rt-windows rt-posix rt-posix-build tools clean
+.PHONY: test test-unit test-c test-rt test-win rt rt-c23 rt-cxx rt-windows rt-posix rt-posix-build tools clean

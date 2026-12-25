@@ -1,0 +1,531 @@
+// <filesystem>, for POSIX paths made of char.
+#ifndef _AC_FILESYSTEM
+#define _AC_FILESYSTEM
+
+#include <__ac/shared_ptr.h>
+#include <chrono>
+#include <iomanip>
+#include <system_error>
+
+__AC_BEGIN
+
+// The clock of file times: nanoseconds since 1970.
+struct __file_clock {
+  using duration = chrono::nanoseconds;
+  using rep = duration::rep;
+  using period = duration::period;
+  using time_point = chrono::time_point<__file_clock>;
+  static constexpr bool is_steady = false;
+  static time_point now() noexcept {
+    return time_point(chrono::duration_cast<duration>(
+        chrono::system_clock::now().time_since_epoch()));
+  }
+};
+
+namespace filesystem {
+
+using file_time_type = __file_clock::time_point;
+
+namespace __path {
+template<class T, class = void> inline constexpr bool __is_char_iterator = false;
+template<class T>
+inline constexpr bool __is_char_iterator<T, void_t<typename iterator_traits<T>::value_type>> =
+    is_same_v<typename iterator_traits<T>::value_type, char> && !is_convertible_v<const T&, string_view>;
+}
+
+class path {
+public:
+  using value_type = char;
+  using string_type = basic_string<char>;
+  static constexpr value_type preferred_separator = '/';
+  enum format { native_format, generic_format, auto_format };
+  class iterator;
+  using const_iterator = iterator;
+
+  path() noexcept = default;
+  path(const path&) = default;
+  path(path&&) noexcept = default;
+  path(string_type&& s, format = auto_format) noexcept : __s(__ac::move(s)) {}
+  path(const string_type& s, format = auto_format) : __s(s) {}
+  path(string_view s, format = auto_format) : __s(s.data(), s.size()) {}
+  path(const char* s, format = auto_format) : __s(s) {}
+  template<class It>
+  path(It first, It last, format = auto_format) : __s(first, last) {}
+  // An iterator over a string that ends with a zero.
+  template<class It, enable_if_t<__path::__is_char_iterator<It>, int> = 0>
+  path(const It& first, format = auto_format) {
+    for (It i = first; *i; ++i)
+      __s.push_back(*i);
+  }
+
+  path& operator=(const path&) = default;
+  path& operator=(path&&) noexcept = default;
+  path& operator=(string_type&& s) noexcept {
+    __s = __ac::move(s);
+    return *this;
+  }
+  template<class S, enable_if_t<is_convertible_v<const S&, string_view> || __path::__is_char_iterator<S>, int> = 0>
+  path& operator=(const S& s) { return *this = path(s); }
+  path& assign(string_type&& s) noexcept { return *this = __ac::move(s); }
+  template<class S> path& assign(const S& s) { return *this = path(s); }
+  template<class It> path& assign(It first, It last) { return *this = path(first, last); }
+
+  path& operator/=(const path& p);
+  template<class S> path& append(const S& s) { return *this /= path(s); }
+  path& operator+=(const path& p) { return __add(p.__s); }
+  path& operator+=(const string_type& s) { return __add(s); }
+  path& operator+=(string_view s) { return __add(s); }
+  path& operator+=(const char* s) { return __add(s); }
+  path& operator+=(char c) {
+    __s.push_back(c);
+    return *this;
+  }
+  template<class S> path& concat(const S& s) { return *this += path(s); }
+
+  void clear() noexcept { __s.clear(); }
+  path& make_preferred() { return *this; }
+  path& remove_filename();
+  path& replace_filename(const path& name);
+  path& replace_extension(const path& ext = path());
+  void swap(path& o) noexcept { __s.swap(o.__s); }
+
+  const string_type& native() const noexcept { return __s; }
+  const char* c_str() const noexcept { return __s.c_str(); }
+  operator string_type() const { return __s; }
+  string_type string() const { return __s; }
+  string_type u8string() const { return __s; }
+  string_type generic_string() const { return __s; }
+
+  int compare(const path& p) const noexcept;
+  int compare(string_view s) const { return compare(path(s)); }
+
+  path root_name() const { return path(); }
+  path root_directory() const { return has_root_directory() ? path("/") : path(); }
+  path root_path() const { return root_directory(); }
+  path relative_path() const;
+  path parent_path() const;
+  path filename() const;
+  path stem() const;
+  path extension() const;
+
+  bool empty() const noexcept { return __s.empty(); }
+  bool has_root_name() const { return false; }
+  bool has_root_directory() const { return !__s.empty() && __s[0] == '/'; }
+  bool has_root_path() const { return has_root_directory(); }
+  bool has_relative_path() const { return !relative_path().empty(); }
+  bool has_parent_path() const { return !parent_path().empty(); }
+  bool has_filename() const { return !filename().empty(); }
+  bool has_stem() const { return !stem().empty(); }
+  bool has_extension() const { return !extension().empty(); }
+  bool is_absolute() const { return has_root_directory(); }
+  bool is_relative() const { return !is_absolute(); }
+
+  path lexically_normal() const;
+  path lexically_relative(const path& base) const;
+  path lexically_proximate(const path& base) const {
+    path r = lexically_relative(base);
+    return r.empty() ? *this : r;
+  }
+
+  iterator begin() const;
+  iterator end() const;
+
+  friend bool operator==(const path& a, const path& b) noexcept { return a.compare(b) == 0; }
+  friend bool operator!=(const path& a, const path& b) noexcept { return a.compare(b) != 0; }
+  friend bool operator<(const path& a, const path& b) noexcept { return a.compare(b) < 0; }
+  friend bool operator<=(const path& a, const path& b) noexcept { return a.compare(b) <= 0; }
+  friend bool operator>(const path& a, const path& b) noexcept { return a.compare(b) > 0; }
+  friend bool operator>=(const path& a, const path& b) noexcept { return a.compare(b) >= 0; }
+  friend path operator/(const path& a, const path& b) {
+    path r = a;
+    r /= b;
+    return r;
+  }
+  template<class C, class Tr>
+  friend basic_ostream<C, Tr>& operator<<(basic_ostream<C, Tr>& os, const path& p) {
+    return os << quoted(p.__s);
+  }
+  template<class C, class Tr>
+  friend basic_istream<C, Tr>& operator>>(basic_istream<C, Tr>& is, path& p) {
+    return is >> quoted(p.__s);
+  }
+
+private:
+  string_type __s;
+  path& __add(string_view s) {
+    __s.append(s.data(), s.size());
+    return *this;
+  }
+};
+
+// The root directory, each name, and an empty element for a trailing slash.
+class path::iterator {
+  const path* __p = nullptr;
+  size_t __pos = 0;  // of the element; the length of the path plus one at the end
+  path __elem;
+  friend class path;
+
+  void __load();
+
+public:
+  using iterator_category = bidirectional_iterator_tag;
+  using value_type = path;
+  using difference_type = ptrdiff_t;
+  using pointer = const path*;
+  using reference = const path&;
+
+  iterator() = default;
+  const path& operator*() const { return __elem; }
+  const path* operator->() const { return &__elem; }
+  iterator& operator++();
+  iterator operator++(int) {
+    iterator t = *this;
+    ++*this;
+    return t;
+  }
+  iterator& operator--();
+  iterator operator--(int) {
+    iterator t = *this;
+    --*this;
+    return t;
+  }
+  friend bool operator==(const iterator& a, const iterator& b) {
+    return a.__p == b.__p && a.__pos == b.__pos;
+  }
+  friend bool operator!=(const iterator& a, const iterator& b) { return !(a == b); }
+};
+
+inline void swap(path& a, path& b) noexcept { a.swap(b); }
+size_t hash_value(const path& p) noexcept;
+
+class filesystem_error : public system_error {
+  struct __data {
+    path p1, p2;
+    string what;
+  };
+  shared_ptr<__data> __d;
+  void __init(const path* p1, const path* p2);
+
+public:
+  filesystem_error(const string& what, error_code ec) : system_error(ec, what) {
+    __init(nullptr, nullptr);
+  }
+  filesystem_error(const string& what, const path& p1, error_code ec) : system_error(ec, what) {
+    __init(&p1, nullptr);
+  }
+  filesystem_error(const string& what, const path& p1, const path& p2, error_code ec)
+      : system_error(ec, what) {
+    __init(&p1, &p2);
+  }
+  ~filesystem_error() override;
+  const path& path1() const noexcept { return __d->p1; }
+  const path& path2() const noexcept { return __d->p2; }
+  const char* what() const noexcept override { return __d->what.c_str(); }
+};
+
+enum class file_type {
+  none = 0, not_found = -1, regular = 1, directory, symlink, block, character, fifo, socket,
+  unknown
+};
+enum class perms : unsigned {
+  none = 0, owner_read = 0400, owner_write = 0200, owner_exec = 0100, owner_all = 0700,
+  group_read = 040, group_write = 020, group_exec = 010, group_all = 070, others_read = 04,
+  others_write = 02, others_exec = 01, others_all = 07, all = 0777, set_uid = 04000,
+  set_gid = 02000, sticky_bit = 01000, mask = 07777, unknown = 0xffff
+};
+enum class perm_options { replace = 1, add = 2, remove = 4, nofollow = 8 };
+enum class copy_options {
+  none = 0, skip_existing = 1, overwrite_existing = 2, update_existing = 4, recursive = 8,
+  copy_symlinks = 16, skip_symlinks = 32, directories_only = 64, create_symlinks = 128,
+  create_hard_links = 256
+};
+enum class directory_options { none = 0, follow_directory_symlink = 1,
+                               skip_permission_denied = 2 };
+
+#define __AC_BITMASK(T)                                                                 \
+  constexpr T operator&(T a, T b) { return T(static_cast<int>(a) & static_cast<int>(b)); } \
+  constexpr T operator|(T a, T b) { return T(static_cast<int>(a) | static_cast<int>(b)); } \
+  constexpr T operator^(T a, T b) { return T(static_cast<int>(a) ^ static_cast<int>(b)); } \
+  constexpr T operator~(T a) { return T(~static_cast<int>(a)); }                        \
+  inline T& operator&=(T& a, T b) { return a = a & b; }                                 \
+  inline T& operator|=(T& a, T b) { return a = a | b; }                                 \
+  inline T& operator^=(T& a, T b) { return a = a ^ b; }
+__AC_BITMASK(perms)
+__AC_BITMASK(perm_options)
+__AC_BITMASK(copy_options)
+__AC_BITMASK(directory_options)
+#undef __AC_BITMASK
+
+class file_status {
+  file_type __type;
+  perms __perms;
+
+public:
+  file_status() noexcept : file_status(file_type::none) {}
+  explicit file_status(file_type t, perms p = perms::unknown) noexcept
+      : __type(t), __perms(p) {}
+  file_type type() const noexcept { return __type; }
+  perms permissions() const noexcept { return __perms; }
+  void type(file_type t) noexcept { __type = t; }
+  void permissions(perms p) noexcept { __perms = p; }
+};
+
+struct space_info {
+  uintmax_t capacity, free, available;
+};
+
+inline bool status_known(file_status s) noexcept { return s.type() != file_type::none; }
+inline bool exists(file_status s) noexcept {
+  return status_known(s) && s.type() != file_type::not_found;
+}
+inline bool is_block_file(file_status s) noexcept { return s.type() == file_type::block; }
+inline bool is_character_file(file_status s) noexcept {
+  return s.type() == file_type::character;
+}
+inline bool is_directory(file_status s) noexcept { return s.type() == file_type::directory; }
+inline bool is_fifo(file_status s) noexcept { return s.type() == file_type::fifo; }
+inline bool is_regular_file(file_status s) noexcept { return s.type() == file_type::regular; }
+inline bool is_socket(file_status s) noexcept { return s.type() == file_type::socket; }
+inline bool is_symlink(file_status s) noexcept { return s.type() == file_type::symlink; }
+inline bool is_other(file_status s) noexcept {
+  return exists(s) && !is_regular_file(s) && !is_directory(s) && !is_symlink(s);
+}
+
+// Each operation has a throwing form and one that reports through ec.
+#define __AC_OP(R, name, params)                  \
+  R name(__AC_UNPACK params);                     \
+  R name(__AC_UNPACK params, error_code& ec);
+#define __AC_UNPACK(...) __VA_ARGS__
+
+__AC_OP(path, absolute, (const path& p))
+__AC_OP(path, canonical, (const path& p))
+__AC_OP(path, weakly_canonical, (const path& p))
+__AC_OP(void, copy, (const path& from, const path& to))
+__AC_OP(void, copy, (const path& from, const path& to, copy_options options))
+__AC_OP(bool, copy_file, (const path& from, const path& to))
+__AC_OP(bool, copy_file, (const path& from, const path& to, copy_options options))
+__AC_OP(void, copy_symlink, (const path& from, const path& to))
+__AC_OP(bool, create_directories, (const path& p))
+__AC_OP(bool, create_directory, (const path& p))
+__AC_OP(void, create_hard_link, (const path& target, const path& link))
+__AC_OP(void, create_symlink, (const path& target, const path& link))
+__AC_OP(void, create_directory_symlink, (const path& target, const path& link))
+__AC_OP(void, current_path, (const path& p))
+__AC_OP(bool, equivalent, (const path& a, const path& b))
+__AC_OP(uintmax_t, file_size, (const path& p))
+__AC_OP(uintmax_t, hard_link_count, (const path& p))
+__AC_OP(bool, is_empty, (const path& p))
+__AC_OP(file_time_type, last_write_time, (const path& p))
+__AC_OP(void, last_write_time, (const path& p, file_time_type t))
+__AC_OP(path, read_symlink, (const path& p))
+__AC_OP(bool, remove, (const path& p))
+__AC_OP(uintmax_t, remove_all, (const path& p))
+__AC_OP(void, rename, (const path& from, const path& to))
+__AC_OP(void, resize_file, (const path& p, uintmax_t size))
+__AC_OP(space_info, space, (const path& p))
+__AC_OP(file_status, status, (const path& p))
+__AC_OP(file_status, symlink_status, (const path& p))
+
+path current_path();
+path current_path(error_code& ec);
+path temp_directory_path();
+path temp_directory_path(error_code& ec);
+void permissions(const path& p, perms prms, perm_options opts = perm_options::replace);
+void permissions(const path& p, perms prms, error_code& ec) noexcept;
+void permissions(const path& p, perms prms, perm_options opts, error_code& ec);
+
+inline path relative(const path& p, const path& base = current_path()) {
+  return weakly_canonical(p).lexically_relative(weakly_canonical(base));
+}
+inline path proximate(const path& p, const path& base = current_path()) {
+  return weakly_canonical(p).lexically_proximate(weakly_canonical(base));
+}
+path relative(const path& p, const path& base, error_code& ec);
+path proximate(const path& p, const path& base, error_code& ec);
+inline path relative(const path& p, error_code& ec) {
+  path base = current_path(ec);
+  return ec ? path() : relative(p, base, ec);
+}
+inline path proximate(const path& p, error_code& ec) {
+  path base = current_path(ec);
+  return ec ? path() : proximate(p, base, ec);
+}
+
+#define __AC_QUERY(name)                                                                 \
+  inline bool name(const path& p) { return name(status(p)); }                            \
+  inline bool name(const path& p, error_code& ec) noexcept { return name(status(p, ec)); }
+__AC_QUERY(is_block_file) __AC_QUERY(is_character_file) __AC_QUERY(is_directory)
+__AC_QUERY(is_fifo) __AC_QUERY(is_regular_file) __AC_QUERY(is_socket) __AC_QUERY(is_other)
+#undef __AC_QUERY
+inline bool is_symlink(const path& p) { return is_symlink(symlink_status(p)); }
+inline bool is_symlink(const path& p, error_code& ec) noexcept {
+  return is_symlink(symlink_status(p, ec));
+}
+inline bool exists(const path& p) { return exists(status(p)); }
+inline bool exists(const path& p, error_code& ec) noexcept {
+  file_status s = status(p, ec);
+  if (status_known(s))
+    ec.clear();
+  return exists(s);
+}
+
+// The file's status is looked up when asked for, not cached.
+class directory_entry {
+  filesystem::path __p;
+
+public:
+  directory_entry() noexcept = default;
+  explicit directory_entry(const filesystem::path& p) : __p(p) {}
+  void assign(const filesystem::path& p) { __p = p; }
+  void replace_filename(const filesystem::path& name) { __p.replace_filename(name); }
+  void refresh() noexcept {}
+
+  const filesystem::path& path() const noexcept { return __p; }
+  operator const filesystem::path&() const noexcept { return __p; }
+
+#define __AC_GET(R, name, call)                                              \
+  R name() const { return filesystem::call(__p); }                           \
+  R name(error_code& ec) const noexcept { return filesystem::call(__p, ec); }
+  __AC_GET(bool, exists, exists)
+  __AC_GET(bool, is_block_file, is_block_file)
+  __AC_GET(bool, is_character_file, is_character_file)
+  __AC_GET(bool, is_directory, is_directory)
+  __AC_GET(bool, is_fifo, is_fifo)
+  __AC_GET(bool, is_other, is_other)
+  __AC_GET(bool, is_regular_file, is_regular_file)
+  __AC_GET(bool, is_socket, is_socket)
+  __AC_GET(bool, is_symlink, is_symlink)
+  __AC_GET(uintmax_t, file_size, file_size)
+  __AC_GET(uintmax_t, hard_link_count, hard_link_count)
+  __AC_GET(file_time_type, last_write_time, last_write_time)
+  __AC_GET(file_status, status, status)
+  __AC_GET(file_status, symlink_status, symlink_status)
+#undef __AC_GET
+
+  bool operator==(const directory_entry& o) const noexcept { return __p == o.__p; }
+  bool operator!=(const directory_entry& o) const noexcept { return __p != o.__p; }
+  bool operator<(const directory_entry& o) const noexcept { return __p < o.__p; }
+  bool operator<=(const directory_entry& o) const noexcept { return __p <= o.__p; }
+  bool operator>(const directory_entry& o) const noexcept { return __p > o.__p; }
+  bool operator>=(const directory_entry& o) const noexcept { return __p >= o.__p; }
+};
+
+namespace __detail_fs {
+struct __walk;  // the open directories of an iteration
+}
+
+// Both directory iterators: the recursive one also descends.
+class __dir_base {
+protected:
+  shared_ptr<__detail_fs::__walk> __w;  // empty at the end
+
+  __dir_base() noexcept = default;
+  void __open(const path& p, directory_options options, bool recursive, error_code* ec);
+  void __next(error_code* ec);
+  const directory_entry& __entry() const noexcept;
+  int __depth() const noexcept;
+  directory_options __options() const noexcept;
+  bool __pending() const noexcept;
+  void __no_recurse() noexcept;
+  void __up(error_code* ec);
+};
+
+class directory_iterator : __dir_base {
+public:
+  using iterator_category = input_iterator_tag;
+  using value_type = directory_entry;
+  using difference_type = ptrdiff_t;
+  using pointer = const directory_entry*;
+  using reference = const directory_entry&;
+
+  directory_iterator() noexcept = default;
+  explicit directory_iterator(const path& p, directory_options o = directory_options::none) {
+    __open(p, o, false, nullptr);
+  }
+  directory_iterator(const path& p, error_code& ec) {
+    __open(p, directory_options::none, false, &ec);
+  }
+  directory_iterator(const path& p, directory_options o, error_code& ec) {
+    __open(p, o, false, &ec);
+  }
+  const directory_entry& operator*() const noexcept { return __entry(); }
+  const directory_entry* operator->() const noexcept { return &__entry(); }
+  directory_iterator& operator++() {
+    __next(nullptr);
+    return *this;
+  }
+  directory_iterator& increment(error_code& ec) {
+    __next(&ec);
+    return *this;
+  }
+  friend bool operator==(const directory_iterator& a, const directory_iterator& b) noexcept {
+    return a.__w == b.__w;
+  }
+  friend bool operator!=(const directory_iterator& a, const directory_iterator& b) noexcept {
+    return a.__w != b.__w;
+  }
+};
+
+class recursive_directory_iterator : __dir_base {
+public:
+  using iterator_category = input_iterator_tag;
+  using value_type = directory_entry;
+  using difference_type = ptrdiff_t;
+  using pointer = const directory_entry*;
+  using reference = const directory_entry&;
+
+  recursive_directory_iterator() noexcept = default;
+  explicit recursive_directory_iterator(const path& p,
+                                        directory_options o = directory_options::none) {
+    __open(p, o, true, nullptr);
+  }
+  recursive_directory_iterator(const path& p, error_code& ec) {
+    __open(p, directory_options::none, true, &ec);
+  }
+  recursive_directory_iterator(const path& p, directory_options o, error_code& ec) {
+    __open(p, o, true, &ec);
+  }
+  const directory_entry& operator*() const noexcept { return __entry(); }
+  const directory_entry* operator->() const noexcept { return &__entry(); }
+  directory_options options() const noexcept { return __options(); }
+  int depth() const noexcept { return __depth(); }
+  bool recursion_pending() const noexcept { return __pending(); }
+  void disable_recursion_pending() noexcept { __no_recurse(); }
+  void pop() { __up(nullptr); }
+  void pop(error_code& ec) { __up(&ec); }
+  recursive_directory_iterator& operator++() {
+    __next(nullptr);
+    return *this;
+  }
+  recursive_directory_iterator& increment(error_code& ec) {
+    __next(&ec);
+    return *this;
+  }
+  friend bool operator==(const recursive_directory_iterator& a,
+                         const recursive_directory_iterator& b) noexcept {
+    return a.__w == b.__w;
+  }
+  friend bool operator!=(const recursive_directory_iterator& a,
+                         const recursive_directory_iterator& b) noexcept {
+    return a.__w != b.__w;
+  }
+};
+
+inline directory_iterator begin(directory_iterator i) noexcept { return i; }
+inline directory_iterator end(directory_iterator) noexcept { return directory_iterator(); }
+inline recursive_directory_iterator begin(recursive_directory_iterator i) noexcept { return i; }
+inline recursive_directory_iterator end(recursive_directory_iterator) noexcept {
+  return recursive_directory_iterator();
+}
+
+}
+
+template<> struct hash<filesystem::path> {
+  size_t operator()(const filesystem::path& p) const noexcept {
+    return filesystem::hash_value(p);
+  }
+};
+
+__AC_END
+
+#endif

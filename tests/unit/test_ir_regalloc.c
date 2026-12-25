@@ -19,6 +19,8 @@
 
 #include "ir.h"
 
+bool opt_exe;
+
 // --- Stubs for symbols the ir.c driver refers to ---------------------------
 
 Target target;

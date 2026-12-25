@@ -1,0 +1,9 @@
+// <locale>: the "C" locale with the facets the streams use. The money, time,
+// message, collate, codecvt and num_get/num_put facets are not here.
+#ifndef _AC_LOCALE
+#define _AC_LOCALE
+
+#include <__ac/locale_core.h>
+#include <clocale>
+
+#endif

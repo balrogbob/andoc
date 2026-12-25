@@ -1,0 +1,102 @@
+// <ratio>
+#ifndef _AC_RATIO
+#define _AC_RATIO
+
+#include <type_traits>
+
+__AC_BEGIN
+
+namespace __detail {
+constexpr long long __gcd_ll(long long a, long long b) noexcept {
+  if (a < 0) a = -a;
+  if (b < 0) b = -b;
+  while (b) {
+    long long t = a % b;
+    a = b;
+    b = t;
+  }
+  return a;
+}
+// Not constexpr, so that a call in a constant expression is an error.
+long long __ratio_overflow();
+constexpr long long __mul_ll(long long a, long long b) {
+  long long r = 0;
+  return __builtin_mul_overflow(a, b, &r) ? __ratio_overflow() : r;
+}
+constexpr long long __add_ll(long long a, long long b) {
+  long long r = 0;
+  return __builtin_add_overflow(a, b, &r) ? __ratio_overflow() : r;
+}
+}
+
+template<long long N, long long D = 1>
+struct ratio {
+  static_assert(D != 0, "ratio with a zero denominator");
+  static constexpr long long num =
+      (D < 0 ? -1 : 1) * N / (__detail::__gcd_ll(N, D) ? __detail::__gcd_ll(N, D) : 1);
+  static constexpr long long den =
+      (D < 0 ? -D : D) / (__detail::__gcd_ll(N, D) ? __detail::__gcd_ll(N, D) : 1);
+  using type = ratio<num, den>;
+};
+
+namespace __detail {
+template<class A, class B> struct __ratio_add {
+  static constexpr long long g = __gcd_ll(A::den, B::den);
+  using type = typename ratio<__add_ll(__mul_ll(A::num, B::den / g),
+                                       __mul_ll(B::num, A::den / g)),
+                              __mul_ll(A::den, B::den / g)>::type;
+};
+template<class A, class B> struct __ratio_multiply {
+  static constexpr long long g1 = __gcd_ll(A::num, B::den), g2 = __gcd_ll(B::num, A::den);
+  using type = typename ratio<__mul_ll(A::num / g1, B::num / g2),
+                              __mul_ll(A::den / g2, B::den / g1)>::type;
+};
+template<class A, class B> struct __ratio_divide {
+  static_assert(B::num != 0, "division by a zero ratio");
+  using type = typename __ratio_multiply<A, ratio<B::den, B::num>>::type;
+};
+}
+
+template<class A, class B> using ratio_add = typename __detail::__ratio_add<A, B>::type;
+template<class A, class B> using ratio_subtract =
+    typename __detail::__ratio_add<A, ratio<-B::num, B::den>>::type;
+template<class A, class B> using ratio_multiply =
+    typename __detail::__ratio_multiply<A, B>::type;
+template<class A, class B> using ratio_divide = typename __detail::__ratio_divide<A, B>::type;
+
+template<class A, class B> inline constexpr bool ratio_equal_v =
+    A::num == B::num && A::den == B::den;
+// Both denominators are positive, so the cross products keep the order.
+template<class A, class B> inline constexpr bool ratio_less_v =
+    static_cast<__int128>(A::num) * B::den < static_cast<__int128>(B::num) * A::den;
+template<class A, class B> inline constexpr bool ratio_not_equal_v = !ratio_equal_v<A, B>;
+template<class A, class B> inline constexpr bool ratio_greater_v = ratio_less_v<B, A>;
+template<class A, class B> inline constexpr bool ratio_less_equal_v = !ratio_less_v<B, A>;
+template<class A, class B> inline constexpr bool ratio_greater_equal_v = !ratio_less_v<A, B>;
+#define __AC_RATIO_CMP(name) \
+  template<class A, class B> struct name : bool_constant<name##_v<A, B>> {};
+__AC_RATIO_CMP(ratio_equal) __AC_RATIO_CMP(ratio_not_equal) __AC_RATIO_CMP(ratio_less)
+__AC_RATIO_CMP(ratio_greater) __AC_RATIO_CMP(ratio_less_equal)
+__AC_RATIO_CMP(ratio_greater_equal)
+#undef __AC_RATIO_CMP
+
+using atto = ratio<1, 1000000000000000000>;
+using femto = ratio<1, 1000000000000000>;
+using pico = ratio<1, 1000000000000>;
+using nano = ratio<1, 1000000000>;
+using micro = ratio<1, 1000000>;
+using milli = ratio<1, 1000>;
+using centi = ratio<1, 100>;
+using deci = ratio<1, 10>;
+using deca = ratio<10, 1>;
+using hecto = ratio<100, 1>;
+using kilo = ratio<1000, 1>;
+using mega = ratio<1000000, 1>;
+using giga = ratio<1000000000, 1>;
+using tera = ratio<1000000000000, 1>;
+using peta = ratio<1000000000000000, 1>;
+using exa = ratio<1000000000000000000, 1>;
+
+__AC_END
+
+#endif

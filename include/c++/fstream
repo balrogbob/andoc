@@ -1,0 +1,285 @@
+// <fstream>. Files are read and written through a buffer on POSIX descriptors;
+// wide characters are converted as the "C" locale does.
+#ifndef _AC_FSTREAM
+#define _AC_FSTREAM
+
+#include <__ac/unique_ptr.h>
+#include <istream>
+
+__AC_BEGIN
+
+namespace __detail {
+// -1 and errno on failure.
+int __file_open(const char* name, unsigned mode) noexcept;
+int __file_close(int fd) noexcept;
+long long __file_seek(int fd, long long off, int way) noexcept;
+long long __file_left(int fd) noexcept;  // bytes readable without blocking
+// The number of characters read, 0 at the end of the file.
+ptrdiff_t __file_read(int fd, char* s, size_t n) noexcept;
+ptrdiff_t __file_read(int fd, wchar_t* s, size_t n) noexcept;
+bool __file_write(int fd, const char* s, size_t n) noexcept;
+bool __file_write(int fd, const wchar_t* s, size_t n) noexcept;
+size_t __file_bytes(const char* s, size_t n) noexcept;  // encoded length
+size_t __file_bytes(const wchar_t* s, size_t n) noexcept;
+}
+
+template<class C, class Tr>
+class basic_filebuf : public basic_streambuf<C, Tr> {
+  static_assert(is_same_v<C, char> || is_same_v<C, wchar_t>);
+  using Base = basic_streambuf<C, Tr>;
+  enum State { idle, reading, writing };
+  static constexpr size_t default_size = 8192 / sizeof(C);
+
+  int __fd = -1;
+  unsigned __mode = 0;
+  State __now = idle;
+  C* __buf = nullptr;       // __size characters and one in front for putback
+  size_t __size = default_size;
+  bool __owned = false;
+
+  C* __buffer() {
+    if (!__buf) {
+      __buf = new C[__size + 1];
+      __owned = true;
+    }
+    return __buf;
+  }
+  // Ends writing or reading, leaving the file where the stream is.
+  bool __settle() {
+    bool ok = true;
+    if (__now == writing) {
+      size_t n = this->pptr() - this->pbase();
+      ok = !n || __detail::__file_write(__fd, this->pbase(), n);
+      this->setp(nullptr, nullptr);
+    } else if (__now == reading) {
+      size_t left = this->egptr() - this->gptr();
+      if (left) {
+        long long back = __detail::__file_bytes(this->gptr(), left);
+        ok = __detail::__file_seek(__fd, -back, ios_base::cur) >= 0;
+      }
+      this->setg(nullptr, nullptr, nullptr);
+    }
+    __now = idle;
+    return ok;
+  }
+
+public:
+  using int_type = typename Tr::int_type;
+  using pos_type = typename Tr::pos_type;
+  using off_type = typename Tr::off_type;
+
+  basic_filebuf() = default;
+  basic_filebuf(const basic_filebuf&) = delete;
+  basic_filebuf(basic_filebuf&& o) { swap(o); }
+  basic_filebuf& operator=(basic_filebuf&& o) {
+    close();
+    swap(o);
+    return *this;
+  }
+  ~basic_filebuf() override {
+    close();
+    if (__owned)
+      delete[] __buf;
+  }
+  void swap(basic_filebuf& o) {
+    Base::swap(o);
+    using __ac::swap;
+    swap(__fd, o.__fd);
+    swap(__mode, o.__mode);
+    swap(__now, o.__now);
+    swap(__buf, o.__buf);
+    swap(__size, o.__size);
+    swap(__owned, o.__owned);
+  }
+
+  bool is_open() const { return __fd >= 0; }
+  basic_filebuf* open(const char* name, ios_base::openmode mode) {
+    if (is_open())
+      return nullptr;
+    __fd = __detail::__file_open(name, mode);
+    if (__fd < 0)
+      return nullptr;
+    __mode = mode;
+    return this;
+  }
+  basic_filebuf* open(const string& name, ios_base::openmode mode) {
+    return open(name.c_str(), mode);
+  }
+  // For filesystem::path.
+  template<class P, class = decltype(declval<const P&>().native())>
+  basic_filebuf* open(const P& path, ios_base::openmode mode) {
+    return open(path.c_str(), mode);
+  }
+  basic_filebuf* close() {
+    if (!is_open())
+      return nullptr;
+    bool ok = __now != writing || __settle();
+    this->setg(nullptr, nullptr, nullptr);
+    __now = idle;
+    ok &= !__detail::__file_close(__fd);
+    __fd = -1;
+    return ok ? this : nullptr;
+  }
+
+protected:
+  int_type underflow() override {
+    if (!(__mode & ios_base::in) || __fd < 0)
+      return Tr::eof();
+    if (__now == writing && !__settle())
+      return Tr::eof();
+    if (this->gptr() < this->egptr())
+      return Tr::to_int_type(*this->gptr());
+    C* first = __buffer() + 1;
+    // The last character stays available for putback.
+    size_t kept = 0;
+    if (__now == reading && this->gptr() > this->eback()) {
+      first[-1] = this->gptr()[-1];
+      kept = 1;
+    }
+    ptrdiff_t n = __detail::__file_read(__fd, first, __size);
+    __now = reading;
+    this->setg(first - kept, first, first + (n > 0 ? n : 0));
+    return n > 0 ? Tr::to_int_type(*first) : Tr::eof();
+  }
+  int_type pbackfail(int_type c = Tr::eof()) override {
+    if (this->gptr() == this->eback())
+      return Tr::eof();
+    this->gbump(-1);
+    if (!Tr::eq_int_type(c, Tr::eof()))
+      *this->gptr() = Tr::to_char_type(c);
+    return Tr::not_eof(c);
+  }
+  int_type overflow(int_type c = Tr::eof()) override {
+    if (!(__mode & (ios_base::out | ios_base::app)) || __fd < 0)
+      return Tr::eof();
+    if (__now == reading && !__settle())
+      return Tr::eof();
+    if (__now == writing) {
+      size_t n = this->pptr() - this->pbase();
+      if (n && !__detail::__file_write(__fd, this->pbase(), n))
+        return Tr::eof();
+    }
+    __now = writing;
+    this->setp(__buffer(), __buffer() + __size);
+    if (!Tr::eq_int_type(c, Tr::eof())) {
+      *this->pptr() = Tr::to_char_type(c);
+      this->pbump(1);
+    }
+    return Tr::not_eof(c);
+  }
+  streamsize xsputn(const C* s, streamsize n) override {
+    // Large blocks go straight to the file.
+    if (n < static_cast<streamsize>(__size) || !(__mode & (ios_base::out | ios_base::app)) ||
+        __fd < 0)
+      return Base::xsputn(s, n);
+    if (!__settle() || !__detail::__file_write(__fd, s, n))
+      return 0;
+    return n;
+  }
+  Base* setbuf(C* s, streamsize n) override {
+    if (__now == idle && n >= 0) {
+      if (__owned)
+        delete[] __buf;
+      __owned = false;
+      __size = n > 1 ? n - 1 : 1;
+      __buf = n > 1 ? s : nullptr;
+    }
+    return this;
+  }
+  pos_type seekoff(off_type off, ios_base::seekdir way, ios_base::openmode) override {
+    // Character offsets mean nothing in bytes for wide files.
+    if (__fd < 0 || (sizeof(C) > 1 && off != 0) || !__settle())
+      return pos_type(off_type(-1));
+    return pos_type(off_type(__detail::__file_seek(__fd, off, way)));
+  }
+  pos_type seekpos(pos_type pos, ios_base::openmode) override {
+    if (__fd < 0 || !__settle())
+      return pos_type(off_type(-1));
+    return pos_type(off_type(__detail::__file_seek(__fd, off_type(pos), ios_base::beg)));
+  }
+  int sync() override {
+    if (__now == writing) {
+      size_t n = this->pptr() - this->pbase();
+      if (n && !__detail::__file_write(__fd, this->pbase(), n))
+        return -1;
+      this->setp(this->pbase(), this->epptr());
+    }
+    return 0;
+  }
+  streamsize showmanyc() override {
+    if (!(__mode & ios_base::in) || __fd < 0)
+      return -1;
+    return __detail::__file_left(__fd);
+  }
+};
+
+#define __AC_STREAM(Name, Base, default_mode, forced)                                   \
+  template<class C, class Tr>                                                           \
+  class Name : public Base<C, Tr> {                                                     \
+    basic_filebuf<C, Tr> __fb;                                                          \
+                                                                                        \
+  public:                                                                               \
+    Name() : Base<C, Tr>(&__fb) {}                                                      \
+    explicit Name(const char* name, ios_base::openmode mode = default_mode) : Name() {  \
+      open(name, mode);                                                                 \
+    }                                                                                   \
+    explicit Name(const string& name, ios_base::openmode mode = default_mode) : Name() { \
+      open(name.c_str(), mode);                                                         \
+    }                                                                                   \
+    template<class P, class = decltype(declval<const P&>().native())>                   \
+    explicit Name(const P& path, ios_base::openmode mode = default_mode) : Name() {     \
+      open(path.c_str(), mode);                                                         \
+    }                                                                                   \
+    Name(Name&& o) : Base<C, Tr>(__ac::move(o)), __fb(__ac::move(o.__fb)) {             \
+      this->set_rdbuf(&__fb);                                                           \
+    }                                                                                   \
+    Name& operator=(Name&& o) {                                                         \
+      Base<C, Tr>::operator=(__ac::move(o));                                            \
+      __fb = __ac::move(o.__fb);                                                        \
+      return *this;                                                                     \
+    }                                                                                   \
+    void swap(Name& o) {                                                                \
+      Base<C, Tr>::swap(o);                                                             \
+      __fb.swap(o.__fb);                                                                \
+    }                                                                                   \
+    basic_filebuf<C, Tr>* rdbuf() const {                                               \
+      return const_cast<basic_filebuf<C, Tr>*>(&__fb);                                  \
+    }                                                                                   \
+    bool is_open() const { return __fb.is_open(); }                                     \
+    void open(const char* name, ios_base::openmode mode = default_mode) {               \
+      if (__fb.open(name, mode | forced))                                               \
+        this->clear();                                                                  \
+      else                                                                              \
+        this->setstate(ios_base::failbit);                                              \
+    }                                                                                   \
+    void open(const string& name, ios_base::openmode mode = default_mode) {             \
+      open(name.c_str(), mode);                                                         \
+    }                                                                                   \
+    template<class P, class = decltype(declval<const P&>().native())>                   \
+    void open(const P& path, ios_base::openmode mode = default_mode) {                  \
+      open(path.c_str(), mode);                                                         \
+    }                                                                                   \
+    void close() {                                                                      \
+      if (!__fb.close())                                                                \
+        this->setstate(ios_base::failbit);                                              \
+    }                                                                                   \
+  };                                                                                    \
+  template<class C, class Tr>                                                           \
+  void swap(Name<C, Tr>& a, Name<C, Tr>& b) { a.swap(b); }
+__AC_STREAM(basic_ifstream, basic_istream, ios_base::in, ios_base::in)
+__AC_STREAM(basic_ofstream, basic_ostream, ios_base::out, ios_base::out)
+__AC_STREAM(basic_fstream, basic_iostream, ios_base::in | ios_base::out,
+            ios_base::openmode(0))
+#undef __AC_STREAM
+
+template<class C, class Tr>
+void swap(basic_filebuf<C, Tr>& a, basic_filebuf<C, Tr>& b) { a.swap(b); }
+
+extern template class basic_filebuf<char>;
+extern template class basic_ifstream<char>;
+extern template class basic_ofstream<char>;
+extern template class basic_fstream<char>;
+
+__AC_END
+
+#endif

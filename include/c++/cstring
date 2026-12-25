@@ -1,0 +1,18 @@
+// <cstring>
+#ifndef _AC_CSTRING
+#define _AC_CSTRING
+
+#include <__ac/config.h>
+#include <string.h>
+
+__AC_BEGIN
+
+using ::memcpy; using ::memmove; using ::memset; using ::memcmp; using ::memchr; using ::strcpy;
+using ::strncpy; using ::strcat; using ::strncat; using ::strcmp; using ::strncmp;
+using ::strcoll; using ::strxfrm; using ::strchr; using ::strrchr; using ::strspn;
+using ::strcspn; using ::strpbrk; using ::strstr; using ::strtok; using ::strlen;
+using ::strerror;
+
+__AC_END
+
+#endif
