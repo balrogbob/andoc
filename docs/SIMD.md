@@ -1,0 +1,98 @@
+# Vector types and intrinsics
+
+What `<emmintrin.h>`, `<arm_neon.h>` and programs with
+`__attribute__((vector_size(n)))` need, in C and in C++.
+
+## Goals
+
+* The intrinsics of SSE to SSE4.2, AES, PCLMUL, SHA and CRC32 on x86_64, and
+  of Advanced SIMD (with the crypto, CRC, dot product, FP16 conversion
+  extensions) on arm64. AVX, AVX2, FMA and F16C come after them: nothing here
+  may stand in their way (`IRT_V256`, 32-byte alignment, `vzeroupper`).
+* One mechanism for all of them, not a builtin for each.
+* Including a header costs little: under 5 ms for `<emmintrin.h>`, under 15 ms
+  for `<arm_neon.h>` when nothing of them is used.
+* At -O1 and above, code as good as that of gcc -O2: vectors stay in registers,
+  across blocks and loops, and loads fold into instructions (x86).
+
+## The type
+
+`TY_VECTOR`: `base` is the type of an element, `size` is 8 or 16 (later 32 and
+64), `align` is the size unless a typedef says less (`__m128i_u`) and
+`array_len` is the number of elements. Made by `vector_size(n)`,
+`neon_vector_type(n)` and `ext_vector_type(n)`. Types with the same base and
+length are the same type, except those with a name of their own in the ABI (NEON:
+`int8x16_t` is mangled as `__Int8x16_t`, `poly8_t` is a type of its own).
+`may_alias` counts for accesses through a pointer to such a type.
+
+GNU's operations on them: `+ - * / % & | ^ ~ << >>`, unary `-`, comparisons
+(the result is a vector of signed integers, 0 or -1), a scalar operand that is spread out,
+`?:` with a vector condition (C++), `[]` (also as an lvalue), initializers with braces, casts
+between vectors of one size (the bits stay), and to and from integers of the same size,
+`__builtin_shuffle`, `__builtin_shufflevector`, `__builtin_convertvector`.
+Vectors are passed, returned, assigned and stored whole. Constant vectors are allowed as
+initializers of static objects.
+
+ABI: x86_64: class SSE, SSEUP (one xmm register; 8 bytes: one xmm register too);
+aapcs64: a short vector, in a v register, also as a member of a homogeneous
+vector aggregate (`uint8x16x4_t`: four v registers). Windows x64: `__m128` by
+reference as an argument, in xmm0 as a result. Variadic arguments and `va_arg`
+work. Itanium names: `Dv4_f`, and `13__Int8x16_t` for NEON's (GCC and Clang agree).
+
+## Instructions
+
+    __builtin_andoc_insn(type, "paddsb %2, %0", a, b)
+
+is an expression of type `type`: the result of one instruction (or a few) with
+these operands. It is a pure function of its operands: the optimizer may
+remove it, move it out of loops and merge equal ones. `%0` is the result, `%1`, `%2`, ... are the operands, with the
+modifiers that `asm` statements have (`%w1`, `%k1`, `%q2`, `%s0`, ...).
+The operands are vectors, `float`/`double` (fp registers), integers (general
+registers) or integer constants, which are written into the text as `asm` does with
+an `i` operand, `$` on x86 included. Where an argument is constant at -O0 only because a macro gave it,
+the header has a macro.
+
+* If the text has no `%1`, operand 1 has the register of the result (two-address
+  instructions of x86, `tbx` and `mla` on arm64).
+* x86: the last vector operand may be in memory when the text begins with `{m}`;
+  legacy SSE instructions need it aligned, so a load that is
+  not known to be aligned (`_mm_loadu_si128`) folds only into those that do not care.
+* Fixed registers (`pblendvb` uses xmm0, `pcmpestri` rax, rdx and rcx) and flags
+  results: these few stay `asm` statements in the header.
+* Loads and stores are ordinary accesses in C (`*(__m128i_u *)p`), so that alias
+  analysis sees them. `ld2`-`ld4` and `st2`-`st4` are `asm` statements, or
+  this builtin with a multiple-register aggregate as its type.
+
+An instruction is assembled once for each combination of text and registers,
+into a table of bytes; the emitter copies them (`asm_insn_bytes`). In the
+IR it is `IR_INSN`: dst, a list of operands, and the text. The direct back
+ends load the operands into fixed registers, copy the bytes and push the
+result.
+
+What the IR has an operation for is written with GNU's operators in the
+headers (`_mm_add_epi32` is `(__m128i)((__v4su)a + (__v4su)b)`), so that constant
+folding and the peepholes see it. `IR_VBIN` therefore gets lanes of 8 and 16 bits.
+
+## The headers
+
+Functions are `static __inline __attribute__((always_inline, artificial))`, macros
+where an argument must be constant. To keep the cost of including them low, the body of a `static inline`
+function in a system header is not parsed until the function is used: the
+tokens between the braces are skipped and kept (C; C++ does so for members already).
+
+Predefined macros say what may be used without asking: `__SSE__`, `__SSE2__`,
+`__SSE2_MATH__`, `__MMX__` on x86_64, and what Android's ABI promises (SSE3, SSSE3, SSE4.1,
+SSE4.2, POPCNT) for that target; `__ARM_NEON`, `__ARM_FP`, `__ARM_FEATURE_*` on arm64.
+`-msse4.2`, `-mavx2`, `-march=...` define more. Every function of a header
+is there without them, as in Clang: `__attribute__((target("...")))` only sets what
+the assembler takes for granted, that is nothing, and never stops inlining.
+
+## Tests
+
+* `tests/c`, `tests/cxx/cases`: types, operators, conversions, names.
+* `tests/abi`: vectors and aggregates of them, with gcc's objects.
+* `tests/simd/run.sh`: every intrinsic with random and special operands,
+  compared with gcc's (and Clang's) result, at -O0 and -O2; arm64 under qemu.
+  It is made by a script from the headers, so that no function is forgotten.
+* `tests/bench/simd`: speed of a few real loops against gcc -O2.
+* PyPI: rapidfuzz, xxhash, numpy with its SIMD on, pandas.
