@@ -3559,6 +3559,8 @@ static Token *top_declaration(Token *tok) {
     cx.delay_access = true;
     parse_declarator(&tok, tok, &d, s.ty, NAMED | MAY_INIT);
     check_delayed_access(cx.explicit_spec || cx.inst ? NULL : d.scope);
+    if (cx.explicit_spec && d.qual && d.qual->kind == SC_CLASS)
+      complete_class(d.qual->cls, d.tok);
     tok = declarator_end(tok, &d);
     if (!d.typed && d.ty->kind != TY_FUNC)
       error_tok(d.tok, "'%s' does not name a type", d.name->s);

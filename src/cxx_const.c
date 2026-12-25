@@ -1059,6 +1059,8 @@ static __attribute__((noinline)) Value call(Node *n) {
   if (!is_thunk) {
     if (!fn)
       fail_with(n->tok, "it calls '%s', which is not constexpr", o->name);
+    if (!fn->is_defined && fn->in_template)
+      complete_function(fn);
     if (!fn->is_constexpr && !(fn->is_dtor && (fn->is_implicit || fn->is_defaulted)))
       fail_with(n->tok, "it calls '%s', which is not constexpr", func_str(fn));
     if (!fn->is_defined)

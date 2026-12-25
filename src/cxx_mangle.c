@@ -403,11 +403,16 @@ static void variable_prefix(Mangler *m, Decl *d) {
       put_seq(m, i, 36);
       return;
     }
-  prefix(m, d->scope);
-  if (internal_mark(d->is_internal, d->scope))
-    puts_(m, "L");
-  source_name(m, d->name);
-  puts_(m, "M");
+  if (d->tmpl) {
+    template_prefix(m, d->tmpl);
+    template_args(m, d->targs);
+  } else {
+    prefix(m, d->scope);
+    if (internal_mark(d->is_internal, d->scope))
+      puts_(m, "L");
+    source_name(m, d->name);
+    puts_(m, "M");
+  }
   Sub s = {.var = d};
   PUSH(m->subs, m->nsubs, m->cap_subs, s);
 }
@@ -830,6 +835,7 @@ static void insert(Mangler *m, int at, char *s) {
 }
 
 static void expression(Mangler *m, Token **rest, Token *tok);
+static void full_expression(Mangler *m, Token **rest, Token *tok);
 static void binary(Mangler *m, Token **rest, Token *tok, int min);
 
 static void write_args(Mangler *m, Token **rest, Token *lt) {
@@ -1133,10 +1139,46 @@ static void type_or_expression(Mangler *m, Token **rest, Token *tok, char *for_t
   binary(m, rest, tok, 100);
 }
 
+// A string is the list of its characters, without the zeros at its end.
+static void string(Mangler *m, Token *tok) {
+  Type *elem = cv_type(tok->ty->base, true, false);
+  int size = elem->size, n = tok->ty->array_len;
+  puts_(m, "tl");
+  type(m, array_of(elem, n));
+  int64_t v;
+  for (; n; n--) {
+    v = 0;
+    memcpy(&v, tok->str + (n - 1) * size, size);
+    if (v)
+      break;
+  }
+  for (int i = 0; i < n; i++) {
+    v = 0;
+    memcpy(&v, tok->str + i * size, size);
+    puts_(m, "L");
+    type(m, elem);
+    put_int(m, size == 1 && !elem->is_unsigned ? (int8_t)v : v);
+    puts_(m, "E");
+  }
+  puts_(m, "E");
+}
+
 static void literal(Mangler *m, Token *tok) {
   puts_(m, "L");
   type(m, tok->ty);
-  put_int(m, tok->val);
+  if (tok->ty->kind == TY_FLOAT || tok->ty->kind == TY_DOUBLE) {
+    float f = tok->fval;
+    double d = tok->fval;
+    uint32_t w;
+    uint64_t x;
+    memcpy(&w, &f, 4);
+    memcpy(&x, &d, 8);
+    puts_(m, tok->ty->kind == TY_FLOAT ? format("%08x", w) : format("%016llx", (unsigned long long)x));
+  } else if (is_flonum(tok->ty)) {
+    puts_(m, format("%La", tok->fval));
+  } else {
+    put_int(m, tok->val);
+  }
   puts_(m, "E");
 }
 
@@ -1184,6 +1226,9 @@ static void primary(Mangler *m, Token **rest, Token *tok) {
   if (tok->kind == TK_NUM) {
     literal(m, tok);
     *rest = tok->next;
+  } else if (tok->kind == TK_STR) {
+    string(m, tok);
+    *rest = tok->next;
   } else if (is(tok, T_TRUE) || is(tok, T_FALSE)) {
     puts_(m, is(tok, T_TRUE) ? "Lb1E" : "Lb0E");
     *rest = tok->next;
@@ -1200,7 +1245,7 @@ static void primary(Mangler *m, Token **rest, Token *tok) {
       type(m, ty);
       binary(m, rest, skip_tok(tok, T_RPAREN), 100);
     } else if (!fold(m, rest, tok)) {
-      expression(m, &tok, tok->next);
+      full_expression(m, &tok, tok->next);
       *rest = skip_tok(tok, T_RPAREN);
     }
   } else if (is(tok, T_STATIC_CAST) || is(tok, T_CONST_CAST) || is(tok, T_REINTERPRET_CAST) || is(tok, T_DYNAMIC_CAST)) {
@@ -1331,6 +1376,24 @@ static void binary(Mangler *m, Token **rest, Token *tok, int min) {
   } else if (is(tok, T_INC) || is(tok, T_DEC)) {
     puts_(m, is(tok, T_INC) ? "pp_" : "mm_");
     binary(m, &tok, tok->next, 100);
+  } else if (is(tok, T_DELETE)) {
+    bool array = is(tok->next, T_LBRACKET);
+    puts_(m, array ? "da" : "dl");
+    binary(m, &tok, array ? tok->next->next->next : tok->next, 100);
+  } else if (is(tok, T_NEW)) {
+    puts_(m, "nw");
+    tok = tok->next;
+    if (is(tok, T_LPAREN))
+      argument_list(m, &tok, tok, T_RPAREN);
+    puts_(m, "_");
+    type(m, parse_type_specifiers(&tok, tok));
+    if (is(tok, T_LPAREN)) {
+      puts_(m, "pi");
+      argument_list(m, &tok, tok, T_RPAREN);
+    } else if (is(tok, T_LBRACE)) {
+      expression(m, &tok, tok);
+    }
+    puts_(m, "E");
   } else {
     postfix(m, &tok, tok);
   }
@@ -1364,6 +1427,16 @@ static void expression(Mangler *m, Token **rest, Token *tok) {
   *rest = tok;
 }
 
+static void full_expression(Mangler *m, Token **rest, Token *tok) {
+  int at = m->len;
+  expression(m, &tok, tok);
+  while (is(tok, T_COMMA)) {
+    insert(m, at, "cm");
+    expression(m, &tok, tok->next);
+  }
+  *rest = tok;
+}
+
 typedef struct {
   Mangler *m;
   Dep *dep;
@@ -1383,7 +1456,8 @@ static void write_tokens(void *arg) {
     for (Token *k = t; !is(k->next, T_RPAREN) || k->next->next != d->end; k = k->next)
       simple &= k->kind == TK_IDENT || is(k, T_SCOPE) || is(k, T_DOT) || is(k, T_ARROW);
     puts_(m, simple ? "Dt" : "DT");
-    expression(m, &end, t);
+    full_expression(m, &end, t);
+    end = skip_tok(end, T_RPAREN);
     puts_(m, "E");
   } else {
     DepName n;

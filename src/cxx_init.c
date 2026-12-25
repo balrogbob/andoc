@@ -1445,9 +1445,12 @@ Node *new_expr(Token **rest, Token *tok, bool global) {
   *rest = tok;
   if (uses_auto(ty)) {
     Node *e = n == 1 ? args[0] : list && list->cxx->n == 1 ? list->cxx->elems[0] : NULL;
-    if (!e)
+    if (placeholder_template(ty))
+      ty = deduce_class(ty, list ? &list : args, list ? 1 : MAX(n, 0), false, start);
+    else if (e)
+      ty = deduce_auto(ty, e, start);
+    else
       error_tok(start, "'new auto' needs one initializer");
-    ty = deduce_auto(ty, e, start);
   }
   if (is_ref(ty) || ty->kind == TY_FUNC || ty->kind == TY_VOID)
     error_tok(start, "new of the type '%s'", cxx_type_str(ty));
