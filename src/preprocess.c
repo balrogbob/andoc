@@ -31,6 +31,7 @@ StringArray quote_include_paths;
 StringArray system_include_paths;
 StringArray included_files;
 bool opt_preprocess_only;
+char *andoc_resource_dir;
 bool opt_pp_asm;
 
 // Builtin function names for __has_builtin (the parser implements them).
@@ -361,6 +362,7 @@ struct Macro {
   Token **body;
   int nbody;
   DynKind dyn;        // not DYN_NONE for __FILE__, __LINE__, ...
+  bool in_table;      // from a table of definitions
 };
 
 typedef struct PushedMacro {
@@ -376,8 +378,138 @@ static HashMap guards;       // real path -> include guard macro name
 static HashMap seen_files;   // real path -> (void *)1 (included_files)
 static int counter;          // __COUNTER__
 
+//
+// Tables of definitions: #pragma andoc table "file"
+//
+// <arm_neon.h> has more than four thousand functions, of which a program uses
+// a few dozen. Declaring them all costs more than compiling most programs.
+// A table has one definition to a line, with its name in front:
+//
+//   vadd_s8 static inline int8x8_t vadd_s8(int8x8_t a, int8x8_t b) { ... }
+//   #vshl_n_s8(a, n) ...        (a macro; the name begins after the '#')
+//
+// Reading the pragma only notes where each line begins. A macro is defined when
+// its name is first looked up. A function whose name comes out of the
+// preprocessor is put where the pragma was, so the parser sees an ordinary
+// header that has just the functions that are used.
+//
+
+static HashMap table_lines;   // name -> its line, with the '#' of a macro
+
+typedef struct Table {
+  struct Table *next;   // the one read before this
+  char *path;
+  char **lines;         // in the order of the file, so sorted by address
+  int nlines;
+  Token *place;         // the last token before the pragma
+  Token *origin;        // the pragma
+  Token head, *tail;    // the functions used so far
+} Table;
+
+static Table *tables;
+static bool in_table;         // now preprocessing a function from a table
+
+// The table lies beside the header that names it.
+static void read_table(Token *hash, char *name, Token *place) {
+  if (!place->file)
+    error_tok(hash, "a declaration must come before #pragma andoc table");
+  char *header = hash->file->name;
+  char *path = format("%.*s/%s", (int)(strrchr(header, '/') - header), header, name);
+  size_t len;
+  char *p = read_file_contents(path, &len);
+  if (!p)
+    error_tok(hash, "%s: cannot open file", path);
+  strarray_push(&included_files, path);
+  if (strlen(p) != len || !len || p[len - 1] != '\n')
+    error_tok(hash, "%s: the table is damaged", path);
+  Table *tab = xcalloc(1, sizeof(Table));
+  tab->next = tables;
+  tab->path = path;
+  tab->place = place;
+  tab->origin = hash;
+  tab->tail = &tab->head;
+  tables = tab;
+  int cap = 0;
+  for (char *end; *p; p = end + 1) {
+    end = strchr(p, '\n');
+    *end = '\0';
+    if (tab->nlines == cap) {
+      cap = cap ? cap * 2 : 1024;
+      tab->lines = realloc(tab->lines, cap * sizeof(char *));
+      if (!tab->lines)
+        error("out of memory");
+    }
+    tab->lines[tab->nlines++] = p;
+    char *key = *p == '#' ? p + 1 : p;
+    int n = strcspn(key, " (");
+    if (!n || !key[n])
+      error_tok(hash, "%s:%d: the table is damaged", path, tab->nlines);
+    hashmap_put2(&table_lines, key, n, p);
+  }
+}
+
+// The tokens of a definition, which is a part of a line. Messages name the
+// table and the line, but it counts as a part of the header.
+static Token *table_tokens(char *line, char *text, Table **tab_out) {
+  Table *tab = tables;
+  while (line < tab->lines[0] || line > tab->lines[tab->nlines - 1])
+    tab = tab->next;
+  int lo = 0, hi = tab->nlines - 1;
+  while (lo < hi) {
+    int mid = (lo + hi + 1) / 2;
+    if (tab->lines[mid] <= line)
+      lo = mid;
+    else
+      hi = mid - 1;
+  }
+  File *f = new_file(tab->path, tab->origin->file->file_no, text);
+  f->line_delta = lo;
+  *tab_out = tab;
+  return tokenize(f);
+}
+
+// A name that is about to be output: adds its function, if a table has one.
+// Functions which that one calls are added first.
+static void use_table_function(Token *tok) {
+  char *line = table_lines.used ? hashmap_get2(&table_lines, tok->loc, tok->len) : NULL;
+  if (!line || *line == '#')
+    return;
+  hashmap_delete2(&table_lines, tok->loc, tok->len);
+  Table *tab;
+  Token *list = table_tokens(line, strchr(line, ' ') + 1, &tab);
+  if (list->kind == TK_EOF)
+    error_tok(tab->origin, "%s: no definition of %s", tab->path, line);
+  bool outer = in_table;
+  in_table = true;
+  list = pp_run_mode(list, false);
+  in_table = outer;
+  tab->tail->next = list;
+  while (tab->tail->next->kind != TK_EOF)
+    tab->tail = tab->tail->next;
+}
+
+static void insert_table_functions(void) {
+  for (Table *tab = tables; tab; tab = tab->next) {
+    if (tab->tail == &tab->head)
+      continue;
+    tab->tail->next = tab->place->next;
+    tab->place->next = tab->head.next;
+    tab->tail = &tab->head;
+  }
+}
+
 static Macro *find_macro(Token *tok) {
-  return hashmap_get2(&macros, tok->loc, tok->len);
+  Macro *m = hashmap_get2(&macros, tok->loc, tok->len);
+  if (m || !table_lines.used)
+    return m;
+  char *line = hashmap_get2(&table_lines, tok->loc, tok->len);
+  if (!line || *line != '#')
+    return NULL;
+  hashmap_delete2(&table_lines, tok->loc, tok->len);
+  Table *tab;
+  m = define_from_tokens(table_tokens(line, line + 1, &tab));
+  m->in_table = true;
+  return m;
 }
 
 static bool is_special_name(Token *tok) {
@@ -392,6 +524,9 @@ static bool is_defined_name(Token *tok) {
 }
 
 void undef_macro(char *name) {
+  char *line = hashmap_get(&table_lines, name);
+  if (line && *line == '#')
+    hashmap_delete(&table_lines, name);
   hashmap_delete(&macros, name);
 }
 
@@ -1116,6 +1251,10 @@ static bool expand_macro(Token **rest, Token *tok) {
     return false;
   if (hs_contains(tok->hideset, m->name))
     return false;
+  // The program may have defined macros between the header and the first use of
+  // a function. They are not meant for the header, whose own begin with '_'.
+  if (in_table && !m->in_table && *m->name != '_')
+    return false;
   if (m->dyn != DYN_NONE) {
     *rest = expand_dynamic(m, tok);
     return true;
@@ -1730,6 +1869,14 @@ static bool in_system_header(Token *tok) {
   return file_dir(use_file(tok)) >= quote_include_paths.len + include_paths.len;
 }
 
+// Whether a file is one of the headers that come with andoc.
+static bool is_own_header(File *f) {
+  size_t n = andoc_resource_dir ? strlen(andoc_resource_dir) : 0;
+  while (n > 1 && andoc_resource_dir[n - 1] == '/')
+    n--;
+  return n && !strncmp(f->name, andoc_resource_dir, n) && startswith(f->name + n, "/include/");
+}
+
 // Warns when tokens are left on a directive line.
 static void check_line_end(Token *name, Token *t) {
   if (t->kind != TK_EOF && !in_system_header(name))
@@ -1958,6 +2105,12 @@ static void do_pragma(Token *hash, Token *line, Token **cur) {
     Token *after;
     char *msg = t->next->kind == TK_STR ? destringize(t->next) : string_list_arg(t->next, &after);
     fprintf(stderr, "note: #pragma message: %s\n", msg);
+    return;
+  }
+  if (equal(t, "andoc") && equal(t->next, "table") && is_own_header(hash->file)) {
+    if (t->next->next->kind != TK_STR)
+      error_tok(t, "expected a string literal");
+    read_table(hash, destringize(t->next->next), *cur);
     return;
   }
   if (equal(t, "GCC") || equal(t, "clang")) {
@@ -2548,6 +2701,8 @@ static Token *pp_run_mode(Token *tok, bool directives) {
       }
       if (expand_macro(&tok, tok))
         continue;
+      if (!in_if_expr)
+        use_table_function(tok);
     }
     emit(&cur, tok);
     tok = tok->next;
@@ -2569,6 +2724,7 @@ Token *preprocess(Token *tok) {
   Token *out = pp_run_mode(tok, true);
   if (cond_stack)
     error_tok(cond_stack->tok, "unterminated conditional directive");
+  insert_table_functions();
   if (!opt_preprocess_only && !opt_pp_asm)
     convert_pp_tokens(out);
   return out;
