@@ -145,6 +145,10 @@ class Gen:
 '''
         return s
 
+# Operands of throw and of new are plain variables: when the destructor of a
+# temporary in them throws, g++ calls terminate for throw and destroys the new
+# array. This compiler and clang++ do neither.
+#
 # When an exception passes, g++ destroys what an initialization has made after
 # the temporaries. The standard's order is that of the construction, reversed.
 def normal(out):
