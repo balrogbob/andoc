@@ -392,6 +392,7 @@ typedef struct {
   int align;         // at most 16
   int64_t offset;    // assigned by the emitter (frame layout)
   Obj *var;          // the C object, if the slot holds one (debug dumps)
+  bool whole;        // ir_sroa made it: an aggregate as the ABI passes it
 } IrSlot;
 
 typedef struct {
@@ -504,6 +505,10 @@ void ir_optimize(IrFunc *f, int level);
 // >= 2, load forwarding; no IV steps, loop rotation or vectorization): run on a callee before it is offered for
 // inlining, so its size is measured on cleaned-up IR (see ir_compile_module).
 void ir_optimize_early(IrFunc *f, int level);
+
+// ir_sroa.c: splits small aggregates into vregs. Called in the rounds of
+// ir_optimize and ir_optimize_early.
+bool ir_sroa(IrFunc *f);
 
 // ir_vec.c: loop vectorizer, called from ir_optimize (level >= 2). Turns
 // suitable loops into 128-bit vector loops (IR_V*) with a scalar remainder.

@@ -42,7 +42,7 @@ int ir_new_slot(IrFunc *f, int64_t size, int align, Obj *var) {
   s->size = size < 1 ? 1 : size;
   s->align = align < 1 ? 1 : align;
   s->var = var;
-
+  s->whole = false;
   return f->nslots++;
 }
 

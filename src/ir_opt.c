@@ -67,6 +67,8 @@
 #define IV_NEW_MAX 4
 // Rounds with IV steps, per function.
 #define IV_ROUNDS_MAX 64
+// Rounds in which ir_sroa has split slots.
+#define SROA_ROUNDS_MAX 8
 
 // Host 128-bit integers for the magic-number and overflow arithmetic.
 typedef unsigned __int128 u128;
@@ -4590,6 +4592,16 @@ static bool gvn_enabled(void) {
 
 static void opt_rounds(IrFunc *f);
 
+// ANDOC_IR_SROA=0 turns ir_sroa off.
+static bool sroa_enabled(void) {
+  static int on = -1;
+  if (on < 0) {
+    const char *e = getenv("ANDOC_IR_SROA");
+    on = !(e && !strcmp(e, "0"));
+  }
+  return on;
+}
+
 // The induction-variable pass creates vregs between rounds: grow the per-vreg
 // arrays of the optimizer state to match.
 static void opt_resize(Opt *o) {
@@ -4767,8 +4779,8 @@ static void opt_rounds(IrFunc *f) {
   o->b01_epoch = calloc(o->nv + 1, sizeof(int));
   // A round with IV steps (at most IV_ROUNDS_MAX of them) buys one more, because
   // they leave copies and dead chains for the next round to fold.
-  int ivrounds = 0;
-  for (int round = 0; round < OPT_MAX_ROUNDS + ivrounds; round++) {
+  int ivrounds = 0, srounds = 0;
+  for (int round = 0; round < OPT_MAX_ROUNDS + ivrounds + srounds; round++) {
     o->changes = 0;
     opt_resize(o);
     ir_drop_unreachable(f);     // also computes predecessors
@@ -4798,6 +4810,14 @@ static void opt_rounds(IrFunc *f) {
       o->changes++;
     if (ir_opt_level >= 2 && mem_fwd_enabled() && mem_opt(f) > 0)
       o->changes++;
+    if (sroa_enabled() && srounds < SROA_ROUNDS_MAX && ir_sroa(f)) {
+      o->changes++;
+      srounds++;
+      opt_resize(o);
+      ir_drop_unreachable(f);
+      dce(o);
+      continue;
+    }
     if (ir_opt_level >= 2 && iv_allowed && ivrounds < IV_ROUNDS_MAX) {
       for (int i = 0; i < f->nblocks; i++)
         f->blocks[i]->iv_done = false;
