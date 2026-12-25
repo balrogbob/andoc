@@ -30,6 +30,10 @@ templates; few need concepts, and coroutines are rare. The common headers are
 | `src/cxx_class.c` | class hierarchy and layout, special member functions, what constructors and destructors do around their bodies |
 | `src/cxx_vtable.c` | vtables, thunks, RTTI |
 | `src/cxx_except.c` | `throw`, `try`, `noexcept`, lowered to `ND_TRY` |
+| `src/cxx_lambda.c` | lambda-expressions: closure classes, captures, conversion to a function pointer |
+| `src/cxx_bind.c` | structured bindings |
+| `src/cxx_compare.c` | `<=>`, defaulted comparisons, rewritten operator candidates |
+| `src/cxx_tls.c` | `thread_local` variables that need code: `_ZTW` and `_ZTH` functions |
 | `src/cxx_const.c` | constant evaluation, on the lowered tree |
 | `src/cxx_mangle.c` | Itanium C++ ABI names |
 | `src/cxx_template.c` | templates: deduction, specialization, instantiation (milestone 3) |
@@ -58,6 +62,38 @@ Symbols follow the Itanium C++ ABI on every target (also on Windows, as mingw
 does), so the names are checked against g++ and clang++. The ABI's class layout
 and vtables are followed too: objects can be shared with code built by other
 compilers where only plain classes are involved.
+
+Attributes that change a name or a symbol: `abi_tag` is part of the mangling,
+also where a function's return type or a variable's type brings a tag that its
+name does not show. Visibility comes from the declaration, its class, its
+namespace or the pragma, and also applies to vtables and typeinfo.
+
+## Constant evaluation
+
+`src/cxx_const.c` interprets the lowered tree, so it follows the same steps as
+the program: constructors and destructors are ordinary calls, a virtual call
+reads the table's pointer, temporaries are undone by the nodes `finish_expr`
+made. Memory is blocks of bytes, with a list of the addresses stored in each and
+a map of the bytes that have a value. `new` and `delete` make and free blocks;
+one that is left at the end, or is part of the result, is an error. A function
+is evaluated only while its body is known. The first reason for giving up is
+kept and printed when a constant was required.
+
+It accepts some things that the standard does not: reading a union's member that
+was not the last one written, an index past an array inside a larger object, and
+reads through a pointer to another type of the same size.
+
+The two branches of `if consteval` are both in the tree: the code generator sees
+only the one for run time.
+
+## Destructors that throw
+
+They are rare, but the order is defined, so it is followed. If one throws, the
+rest of its scope, its temporaries or its array is still destroyed, and a second
+exception during that ends in `std::terminate`. g++ differs in two places: it
+destroys an initialized variable after the remaining temporaries, and a
+function's result after its remaining variables. Here both are destroyed in the
+reverse order of construction. `tests/cxx/eh/throwing.py` allows for the first.
 
 ## Templates: token replay
 
@@ -194,7 +230,8 @@ needs for thread-local variables; a program that uses nothing of it gets nothing
 
 with `__andoc_resume;`, `__andoc_sel(type)` and `__andoc_nothrow(call)`. It is for
 `runtime/cxx` and the tests, not for programs. `stress.py` writes random programs
-in this C and in C++ and compares their output with g++'s.
+in this C and in C++ and compares their output with g++'s. `lambdas.py` does so
+with closures and exceptions, `throwing.py` with destructors that throw.
 
 ## The standard library
 
@@ -225,10 +262,13 @@ Each header can be tested without andoc++, with
 2. **Exceptions** (done): tables, unwinder, ABI runtime, both back ends, both
    linkers, and `throw`, `try`, `noexcept` and destructors in the front end.
 3. **Templates:** functions, classes, specializations, variadics, SFINAE.
-4. **C++11 to 17:** lambdas, constexpr, `auto`, structured bindings,
-   `if constexpr`, class template argument deduction.
+4. **C++11 to 17:** done are lambdas, structured bindings, constant evaluation,
+   `thread_local`, attributes, inline assembly. With templates come generic
+   lambdas, captured packs, bindings of tuple-like classes and class template
+   argument deduction.
 5. **Library:** the headers above, compiled by andoc++.
 6. **Packages:** Cython's C++ mode, then plain extensions (kiwisolver, greenlet,
    ujson), then pybind11 and the packages built on it. Then Andopy's `CXX`.
-7. **C++20:** concepts, `<=>`, designated initializers; coroutines last.
+7. **C++20:** done are `<=>`, designated initializers, `consteval`, `constinit`,
+   `using enum`, `char8_t`; then concepts, coroutines last.
 8. **Windows:** exceptions through SEH tables, both Windows targets.
