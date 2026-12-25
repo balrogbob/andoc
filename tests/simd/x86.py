@@ -87,7 +87,7 @@ class X86(common.Arch):
         'unsigned int': ('i', 4), 'unsigned': ('i', 4), 'long long': ('i', 8), 'unsigned long long': ('i', 8),
         'long long int': ('i', 8), 'unsigned long long int': ('i', 8), 'void': ('i', 16), 'long int': ('i', 8),
     }
-    values = r'(_MM_|_SIDD_|_CMP_)\w+'
+    values = r'(?!.*_INCLUDED)(_MM_|_SIDD_|_CMP_)\w+'
     skip = dict.fromkeys(['__rdpmc', '_rdpmc', '_wbinvd', '_ptwrite32', '_ptwrite64', '_writegsbase_u32', '_writegsbase_u64',
                           '_writefsbase_u32', '_readgsbase_u32', '_readfsbase_u32'], 'privileged, or it breaks the C library')
     missing_ok = {}
@@ -169,7 +169,7 @@ class X86(common.Arch):
             Case('_rdpid_u32', '*out = _rdpid_u32() < 4096;', '', 1),
             Case('_readfsbase_u64', 'unsigned long long r = _readfsbase_u64(); _writefsbase_u64(r); memcpy(out, &r, 8); r = _readgsbase_u64(); memcpy(out + 8, &r, 8);', '', 1),
             Case('__readeflags', '__writeeflags(__readeflags() | 1); *out = __readeflags() >> 9 & 1;', '', 5),
-            Case('_mm_pause', '_mm_pause(); __pause(); _mm_sfence(); _mm_lfence(); _mm_mfence(); _mm_clflush(in); _mm_clflushopt(in); _mm_clwb(in); _m_prefetchw(out); _mm_empty(); _m_empty();', '', 5),
+            Case('_mm_pause', '_mm_pause(); __pause(); _mm_sfence(); _mm_lfence(); _mm_mfence(); _mm_clflush(in); _mm_clflushopt(out); _mm_clwb(out); _m_prefetchw(out); _mm_empty(); _m_empty();', '', 5),
         ]
         out += [Case('_%s%d_step' % (f, n), '%s a[8] = {0}; int i, k = 0, same = 1; for (i = 0; i < 8; i++) { while (!_%s%d_step(a + i) && ++k < 9999); '
                      'same &= a[i] == a[0]; } *out = same;' % (t, f, n), '', 5)
