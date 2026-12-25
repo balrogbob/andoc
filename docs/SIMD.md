@@ -59,11 +59,18 @@ registers) or integer constants, which are written into the text as `asm` does w
 an `i` operand, `$` on x86 included. Where an argument is constant at -O0 only because a macro gave it,
 the header has a macro.
 
-* If the text has no `%1`, operand 1 has the register of the result (two-address
-  instructions of x86, `tbx` and `mla` on arm64).
-* x86: the last vector operand may be in memory when the text begins with `{m}`;
-  legacy SSE instructions need it aligned, so a load that is
-  not known to be aligned (`_mm_loadu_si128`) folds only into those that do not care.
+* The text may hold several instructions, separated by `;`. The flags of x86 always
+  count as clobbered.
+* If the text has no `%1`, operand 1 has the register of the result, whatever its class
+  (two-address instructions of x86, `tbx` and `mla` on arm64). No other operand has
+  that register then, unless it is the same value as operand 1.
+* Without that tie the result may share its register with an operand if the text is a
+  single instruction, and never does if there are several.
+* x86: a text that begins with `{m}` lets the last vector operand be in memory. All 16
+  bytes are read, at an aligned address: only loads known to be aligned fold.
+  `{m2}`, `{m4}` and `{m8}` say that the instruction reads so many bytes
+  (`pmovzxbw`, `addss`, `cvtdq2pd`) and needs no alignment: any load of at least that size folds.
+  `{mu}` is for those that read 16 bytes at any address (`pcmpistrm`, all of AVX).
 * Fixed registers (`pblendvb` uses xmm0, `pcmpestri` rax, rdx and rcx) and flags
   results: these few stay `asm` statements in the header.
 * An operand or a result can be a structure of one to four vectors
