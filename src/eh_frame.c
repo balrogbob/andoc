@@ -28,6 +28,8 @@ typedef struct {
   size_t *fix;
   int nfix, cap;
   int max_type;
+  bool *used;       // by selector value: whether a function of the section catches it
+  int cap_used;
 } LsdaSec;
 
 static ObjFile *obj;            // the object that the state below belongs to
@@ -50,6 +52,21 @@ int eh_type_id(Obj *type) {
   }
   eh_types[neh_types++] = type;
   return neh_types;
+}
+
+Obj *eh_type_obj(int id) {
+  return eh_types[id - 1];
+}
+
+static void use_type(LsdaSec *l, int id) {
+  if (id >= l->cap_used) {
+    int cap = MAX(2 * l->cap_used, id + 16);
+    l->used = realloc(l->used, cap);
+    memset(l->used + l->cap_used, 0, cap - l->cap_used);
+    l->cap_used = cap;
+  }
+  l->used[id] = true;
+  l->max_type = MAX(l->max_type, id);
 }
 
 bool eh_catches_all(EhPad *p) {
@@ -346,7 +363,7 @@ static uint64_t put_lsda(LsdaSec *l, EhFunc *f) {
         first = action(&acts, 0, -1);
       for (int k = c->pad->ntypes - 1; k >= 0; k--) {
         first = action(&acts, c->pad->types[k], first);
-        l->max_type = MAX(l->max_type, c->pad->types[k]);
+        use_type(l, c->pad->types[k]);
       }
     }
     uleb(&sites, c->begin - f->begin);
@@ -418,7 +435,7 @@ void eh_finish(void) {
     size_t end = b->len + 4 * (size_t)l->max_type;
     for (int id = l->max_type; id > 0; id--) {
       Obj *t = eh_types[id - 1];
-      if (!t) {
+      if (!t || !l->used[id]) {
         buf_u32(b, 0);
         continue;
       }
@@ -434,6 +451,7 @@ void eh_finish(void) {
                                     0x808080);
     }
     free(l->fix);
+    free(l->used);
   }
   free(refs);
   nlsdas = 0;

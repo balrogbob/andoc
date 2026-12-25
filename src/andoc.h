@@ -1146,6 +1146,7 @@ typedef struct {     // the tables of one function
 } EhFunc;
 
 int eh_type_id(Obj *type);                       // the selector value of a type_info (NULL: catch (...))
+Obj *eh_type_obj(int id);                        // the inverse
 bool eh_catches_all(EhPad *p);                   // whether p has a catch (...)
 void eh_pad_types(EhPad *p, Obj **types, int n); // appends types to p
 void eh_pad_add(EhPad *p, EhPad *outer);         // appends what the pad further out catches
