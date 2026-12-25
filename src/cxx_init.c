@@ -1344,7 +1344,7 @@ static CxxFunc *usual_delete(Type *elem, bool array, bool global, bool *sized, b
     }
     if (!ok || (s && !f->cls && opt_cxx_version < 201402))
       continue;
-    bool known = elem->size >= 0 && !(is_class(elem) && !elem->cls->is_complete);
+    bool known = elem->size >= 0 && elem->kind != TY_VOID && !(is_class(elem) && !elem->cls->is_complete);
     if (s && !known)
       continue;
     int score = (a == over) * 4 + (f->cls ? !s : s) * 2;
@@ -1654,14 +1654,17 @@ Node *delete_expr(Token **rest, Token *tok, bool global) {
       error_tok(start, "delete of a value that is not a pointer");
   }
   e = load(e);
-  if (e->ty->kind != TY_PTR || e->ty->is_nullptr || e->ty->base->kind == TY_FUNC || e->ty->base->kind == TY_VOID)
+  if (e->ty->kind != TY_PTR || e->ty->is_nullptr || e->ty->base->kind == TY_FUNC)
     error_tok(start, "delete of a value of type '%s'", cxx_type_str(e->ty));
   Type *ty = e->ty->base, *elem = uncv(elem_type(ty));
   Node *pre = NULL;
   Obj *p = plain_temp(pointer_to(elem), start);
   pre = assign_node(var_node(p, start), cast(e, p->ty));
 #define PTR() set_cat(var_node(p, start), CAT_PRVALUE)
-  bool complete = !is_class(elem) || is_complete(elem, start);
+  // Deleting a void * is undefined; g++ and clang++ free the memory.
+  bool complete = elem->kind != TY_VOID && (!is_class(elem) || is_complete(elem, start));
+  if (elem->kind == TY_VOID)
+    diag_tok(start, DG_WARN, "delete-incomplete", "deleting a 'void *' runs no destructor");
   if (complete)
     check_dtor(elem, start);
   Node *act = NULL;

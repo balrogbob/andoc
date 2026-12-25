@@ -662,6 +662,7 @@ extern char *cxx_trait_names[];  // C++: "__is_same" at TR_SAME, ...
 Obj *find_global(char *name);
 extern bool opt_fcommon;          // -fcommon
 extern bool opt_visibility_hidden;// -fvisibility=hidden
+extern bool opt_visibility_inlines_hidden; // -fvisibility-inlines-hidden: C++ inline functions
 // -O level: 0 uses the direct backend only; 1 and above compile each
 // function through the IR (ir.h) when it can. -Os/-Oz count as 2, -Ofast as 3.
 // The environment variable ANDOC_OPT_LEVEL overrides the command line.

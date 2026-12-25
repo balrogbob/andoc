@@ -1377,6 +1377,13 @@ static bool arg_is_internal(TArg *a) {
   return a->ty && type_is_internal(a->ty);
 }
 
+static bool in_std(CxxClass *c) {
+  Scope *sc = c->scope;
+  while (sc && sc != std_ns)
+    sc = sc->parent;
+  return sc != NULL;
+}
+
 // The visibility of a specialization: hidden also with a hidden class or
 // enumeration among the arguments.
 static int visibility_of(int vis, TArgs *a) {
@@ -1389,6 +1396,13 @@ static int visibility_of(int vis, TArgs *a) {
     Type *ty = g->ty;
     while (ty && ty->base && ty->kind != TY_ENUM)
       ty = ty->base;
+    if (ty && is_class(ty) && in_std(ty->cls)) {
+      // The library's own classes are hidden, which says nothing about the
+      // user's templates: what they are made of does.
+      if (ty->cls->targs)
+        vis = visibility_of(vis, ty->cls->targs);
+      continue;
+    }
     int own = g->obj ? g->obj->visibility : !ty ? 0 : is_class(ty) ? ty->cls->visibility : ty->decl ? ty->decl->visibility : 0;
     if (own == 2)
       vis = 2;

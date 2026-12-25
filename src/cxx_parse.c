@@ -1521,6 +1521,8 @@ Obj *func_obj(CxxFunc *fn) {
   bool is_extern = fn->is_extern_inst;
   set_linkage(o, fn->decl, fn->is_internal, (fn->is_inline || fn->in_template) && !is_extern);
   o->is_inline |= fn->is_inline && !is_extern;
+  if (opt_visibility_inlines_hidden && o->is_inline && !fn->is_internal && !fn->decl->visibility)
+    o->is_hidden = true;
   symbol_attributes(o, &fn->attr);
   return o;
 }
@@ -1810,6 +1812,11 @@ CxxFunc *declare_function(Spec *s, Declarator *d) {
 
   fn->is_inline_decl |= s->is_inline || s->is_constexpr;
   fn->is_inline |= s->is_inline || s->is_constexpr || fn->in_template;
+  if (fn->is_inline && fn->obj && !fn->is_internal && !fn->is_extern_inst) {   // used before it was known to be
+    fn->obj->is_inline = fn->obj->is_weak = true;
+    if (opt_visibility_inlines_hidden && !fn->decl->visibility)
+      fn->obj->is_hidden = true;
+  }
   fn->is_constexpr |= s->is_constexpr;
   fn->is_consteval |= s->is_consteval;
   fn->is_explicit |= s->is_explicit;
