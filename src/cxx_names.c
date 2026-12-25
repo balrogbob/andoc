@@ -157,7 +157,12 @@ void restore_state(SavedState *s) {
     *cx.stmts = NULL;         // what a failed attempt has added
 }
 
+// The accesses to check when a declaration is known (check_access). Those from
+// first_delayed on are the innermost declaration's.
+static int ndelayed, first_delayed;
+
 bool cxx_try(void (*f)(void *), void *arg) {
+  int first = first_delayed, n = ndelayed;
   jmp_buf here, *outer = error_trap;
   SavedState *s = xcalloc(1, sizeof(SavedState));
   save_state(s);
@@ -165,6 +170,8 @@ bool cxx_try(void (*f)(void *), void *arg) {
     error_trap = outer;
     restore_state(s);
     free(s);
+    first_delayed = first;
+    ndelayed = n;
     return false;
   }
   error_trap = &here;
@@ -617,7 +624,7 @@ typedef struct {
 } DelayedAccess;
 
 static DelayedAccess *delayed;
-static int ndelayed, cap_delayed;
+static int cap_delayed;
 
 void check_access(Decl *d, CxxClass *naming, Token *tok) {
   if (accessible(d, naming))
@@ -631,15 +638,26 @@ void check_access(Decl *d, CxxClass *naming, Token *tok) {
   error_tok(tok, "'%s' is %s", d->fn ? func_str(d->fn) : d->name ? format("%s", d->name->s) : "member", how);
 }
 
+// From here to check_delayed_access() accesses are not checked, as the scope of
+// what is declared is not known yet.
+AccessDelay delay_access(void) {
+  AccessDelay d = {first_delayed, cx.delay_access};
+  first_delayed = ndelayed;
+  cx.delay_access = true;
+  return d;
+}
+
 // The names in a declaration are used from the scope sc, or from anywhere if it
 // is NULL.
-void check_delayed_access(Scope *sc) {
+void check_delayed_access(AccessDelay d, Scope *sc) {
   cx.delay_access = false;
   Scope *saved = cx.scope;
   cx.scope = sc;
-  for (int i = 0; sc && i < ndelayed; i++)
+  for (int i = first_delayed; sc && i < ndelayed; i++)
     check_access(delayed[i].d, delayed[i].naming, delayed[i].tok);
-  ndelayed = 0;
+  ndelayed = first_delayed;
+  first_delayed = d.first;
+  cx.delay_access = d.was_delayed;
   cx.scope = saved;
 }
 

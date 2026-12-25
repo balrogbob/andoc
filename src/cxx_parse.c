@@ -3642,10 +3642,10 @@ static Token *top_declaration(Token *tok) {
   Spec s;
   bool only_declares = cx.single_linkage;
   cx.single_linkage = false;
-  cx.delay_access = true;
+  AccessDelay delay = delay_access();
   parse_specifiers(&tok, tok, &s, IN_NAMESPACE);
   if (is(tok, T_SEMI)) {
-    check_delayed_access(cx.scope);
+    check_delayed_access(delay, cx.scope);
     if (!s.ty && s.start != tok && !is_attr_list(s.start) && !is(s.start, T_ATTRIBUTE))
       error_tok(s.start, "a declaration that declares nothing");
     if (s.ty && is_class(s.ty) && !s.ty->cls->name && s.ty->cls->is_union && s.is_static && s.defines_type)
@@ -3657,7 +3657,7 @@ static Token *top_declaration(Token *tok) {
   if (s.is_friend || s.is_virtual || s.is_mutable || s.is_explicit || s.is_register)
     error_tok(s.start, "invalid specifier at namespace scope");
   if (starts_binding(tok)) {
-    check_delayed_access(cx.scope);
+    check_delayed_access(delay, cx.scope);
     Declarator d;
     Decl **names = parse_binding(&tok, tok, &s, &d);
     variable(&tok, tok, &s, &d);
@@ -3669,9 +3669,10 @@ static Token *top_declaration(Token *tok) {
   for (bool first = true;; first = false) {
     Declarator d;
     deduced_auto = NULL;
-    cx.delay_access = true;
+    if (!first)
+      delay = delay_access();
     parse_declarator(&tok, tok, &d, s.ty, NAMED | MAY_INIT);
-    check_delayed_access(cx.explicit_spec || cx.inst ? NULL : d.scope);
+    check_delayed_access(delay, cx.explicit_spec || cx.inst ? NULL : d.scope);
     if (cx.explicit_spec && d.qual && d.qual->kind == SC_CLASS)
       complete_class(d.qual->cls, d.tok);
     tok = declarator_end(tok, &d);

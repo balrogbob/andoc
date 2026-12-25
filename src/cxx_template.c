@@ -1622,8 +1622,10 @@ static void replay_function(TDecl *decl, bool is_guide, Scope *sc, Spec *s, Decl
     guide_declarator(rest, decl->tok, d);
     return;
   }
+  AccessDelay delay = delay_access();  // the return type of a member that is defined outside
   parse_specifiers(&tok, decl->tok, s, up->kind == SC_CLASS ? IN_CLASS : IN_NAMESPACE);
   parse_declarator(&tok, tok, d, s->ty, NAMED);
+  check_delayed_access(delay, d->scope);
   *rest = declarator_end(tok, d);
 }
 
@@ -2222,11 +2224,9 @@ static Scope *qualifier_scope(DeclName *n) {
   if (n->start == n->name)
     return NULL;
   Token *t;
-  bool delay = cx.delay_access;
-  cx.delay_access = true;              // a member may be named by private names
+  AccessDelay delay = delay_access();  // a member may be named by private names
   Scope *sc = nested_name(&t, n->start);
-  if (!delay)
-    check_delayed_access(sc == dependent_scope ? NULL : sc);
+  check_delayed_access(delay, sc == dependent_scope ? NULL : sc);
   if (t != n->name && !(is(t, T_TEMPLATE) && t->next == n->name))
     error_tok(n->name, "expected a name");
   if (sc != dependent_scope && !is(n->name, T_OPERATOR))
@@ -3017,9 +3017,9 @@ static Token *explicit_instantiation(Token *tok, bool is_extern) {
   if (is(tok, T_CLASS) || is(tok, T_STRUCT) || is(tok, T_UNION)) {
     Token *t = skip_attributes(tok->next), *after = after_name(t);
     if (is(after, T_SEMI)) {
-      cx.delay_access = true;
+      AccessDelay delay = delay_access();
       Type *ty = try_type_specifier(&t, t);
-      check_delayed_access(NULL);
+      check_delayed_access(delay, NULL);
       if (!ty || !is_class(ty) || !(ty->cls->in_template || ty->cls->tmpl))
         error_tok(start, "expected a specialization of a class template");
       if (ty->cls->in_template)        // it has no effect on an explicit specialization
@@ -3029,10 +3029,10 @@ static Token *explicit_instantiation(Token *tok, bool is_extern) {
   }
   Spec s;
   Declarator d;
-  cx.delay_access = true;             // an explicit instantiation may name anything
+  AccessDelay delay = delay_access(); // an explicit instantiation may name anything
   parse_specifiers(&tok, tok, &s, IN_NAMESPACE);
   parse_declarator(&tok, tok, &d, s.ty, NAMED);
-  check_delayed_access(NULL);
+  check_delayed_access(delay, NULL);
   tok = declarator_end(tok, &d);
   Scope *sc = d.qual ? d.qual : cx.scope;
   if (d.ty->kind == TY_FUNC) {

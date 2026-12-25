@@ -738,7 +738,12 @@ extern bool lookup_ambiguous;                   // the last lookup found differe
 Decl *lookup_class(CxxClass *c, Name *name, int what);
 void check_protected(Decl *d, CxxClass *obj, Token *tok);
 void check_access(Decl *d, CxxClass *naming, Token *tok);
-void check_delayed_access(Scope *sc);
+typedef struct {
+  int first;
+  bool was_delayed;
+} AccessDelay;
+AccessDelay delay_access(void);
+void check_delayed_access(AccessDelay d, Scope *sc);
 bool accessible(Decl *d, CxxClass *naming);
 bool base_access_ok(CxxClass *c, CxxClass *base);
 Scope *enclosing_ns(Scope *sc);
