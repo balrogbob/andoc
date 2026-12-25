@@ -739,6 +739,18 @@ static bool match_list(Deduction *d, Type *p, Node *e, Token *tok) {
 // converts to it will do.
 static bool is_given_type(Deduction *d, Type *p);
 
+static bool is_given_dep(Deduction *d, Dep *p);
+
+static bool are_given(Deduction *d, TArgs *args) {
+  for (int i = 0; i < args->n; i++) {
+    TArg *a = &args->args[i];
+    if ((a->pack && !are_given(d, a->pack)) || (a->dep && !is_given_dep(d, a->dep)) ||
+        (a->ty && !a->is_value && !is_given_type(d, a->ty)))
+      return false;
+  }
+  return true;
+}
+
 static bool is_given_dep(Deduction *d, Dep *p) {
   if (p->kind == DEP_PARAM) {
     int n = p->index < d->args->n ? d->fixed[p->index] : 0;
@@ -750,12 +762,7 @@ static bool is_given_dep(Deduction *d, Dep *p) {
     return is_given_type(d, p->base);
   if (p->kind != DEP_ID || p->tmpl->kind == TM_PARAM)
     return false;
-  for (int i = 0; i < p->args->n; i++) {
-    TArg *a = &p->args->args[i];
-    if (a->pack || (a->dep && !is_given_dep(d, a->dep)) || (a->ty && !a->is_value && !is_given_type(d, a->ty)))
-      return false;
-  }
-  return true;
+  return are_given(d, p->args);
 }
 
 static bool is_given_type(Deduction *d, Type *p) {

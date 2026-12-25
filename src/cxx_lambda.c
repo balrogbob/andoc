@@ -300,7 +300,7 @@ static void parse_captures(Token **rest, Token *tok, Lambda *l, Scope *names, No
       continue;
     }
     if (is(tok, T_ELLIPSIS))
-      error_tok(tok, "templates are not supported yet");
+      error_tok(tok, "a pack of captures with initializers is not supported yet");
     if (tok->kind != TK_IDENT)
       error_tok(tok, "expected a capture");
     Name *name = name_of(tok);

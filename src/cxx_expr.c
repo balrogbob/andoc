@@ -952,6 +952,7 @@ static Node *name_expr(Token **rest, Token *tok) {
           n->cat = CAT_PRVALUE;
         return n;
       }
+      *rest = tok;
       // Another function of the C library, if the program has declared it.
       Decl *f = startswith(name->s, "__builtin_") ? declared_here(global_ns, intern_name(name->s + 10, strlen(name->s) - 10)) : NULL;
       if (f && real_decl(f)->kind == D_FUNC && real_decl(f)->fn->is_extern_c)
@@ -1321,7 +1322,7 @@ static Node *parse_postfix(Token **rest, Token *tok) {
   Node *n = primary(&tok, tok);
   for (;;) {
     Token *op = tok;
-    if (tok->kind != TK_PUNCT)
+    if (tok->kind != TK_PUNCT || (is(tok, T_LBRACKET) && is(tok->next, T_LBRACKET)))   // "[[" starts attributes
       break;
     switch (tok->val) {
     case T_LBRACKET: {

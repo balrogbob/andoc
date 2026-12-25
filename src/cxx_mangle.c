@@ -1374,6 +1374,10 @@ static int level(Token *tok) {
 // min 100: a cast-expression
 static void binary(Mangler *m, Token **rest, Token *tok, int min) {
   int at = m->len;
+  if (is(tok, T_SCOPE) && (is(tok->next, T_NEW) || is(tok->next, T_DELETE))) {
+    puts_(m, "gs");
+    tok = tok->next;
+  }
   if (is(tok, T_NOT) || is(tok, T_TILDE) || is(tok, T_MINUS) || is(tok, T_PLUS) || is(tok, T_STAR) || is(tok, T_AND)) {
     puts_(m, operator_code(tok->val, true));
     binary(m, &tok, tok->next, 100);
@@ -1390,14 +1394,32 @@ static void binary(Mangler *m, Token **rest, Token *tok, int min) {
     if (is(tok, T_LPAREN))
       argument_list(m, &tok, tok, T_RPAREN);
     puts_(m, "_");
-    type(m, parse_type_specifiers(&tok, tok));
+    Type *ty = parse_type_specifiers(&tok, tok);
+    for (; is(tok, T_STAR); tok = tok->next)
+      ty = pointer_to(ty);
+    if (is(tok, T_LBRACKET))
+      m->buf[at + (m->buf[at] == 'g' ? 3 : 1)] = 'a';
+    while (is(tok, T_LBRACKET)) {
+      puts_(m, "A");
+      tok = tok->next;
+      if (tok->kind == TK_NUM && is(tok->next, T_RBRACKET)) {
+        put_int(m, tok->val);
+        tok = tok->next;
+      } else {
+        expression(m, &tok, tok);
+      }
+      puts_(m, "_");
+      tok = skip_tok(tok, T_RBRACKET);
+    }
+    type(m, ty);
     if (is(tok, T_LPAREN)) {
       puts_(m, "pi");
       argument_list(m, &tok, tok, T_RPAREN);
-    } else if (is(tok, T_LBRACE)) {
-      expression(m, &tok, tok);
     }
-    puts_(m, "E");
+    if (is(tok, T_LBRACE))
+      expression(m, &tok, tok);
+    else
+      puts_(m, "E");
   } else {
     postfix(m, &tok, tok);
   }
