@@ -375,7 +375,11 @@ path temp_directory_path(error_code& ec) {
       break;
     else
       dir = nullptr;
+#ifdef __ANDROID__
+  path p(dir ? dir : "/data/local/tmp");
+#else
   path p(dir ? dir : "/tmp");
+#endif
   if (!is_directory(status(p, ec))) {
     if (!ec)
       ec = make(errc::not_a_directory);

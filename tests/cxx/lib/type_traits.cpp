@@ -1,4 +1,6 @@
 // <type_traits> and <limits>.
+#include <cfloat>
+#include <climits>
 #include <limits>
 #include <type_traits>
 #include <test.h>
@@ -108,10 +110,11 @@ int main() {
   static_assert(std::numeric_limits<unsigned char>::max() == 255);
   static_assert(std::numeric_limits<const bool>::digits == 1);
   std::printf("%d %d %d %d\n", I::digits10, std::numeric_limits<long long>::digits10,
-              std::numeric_limits<unsigned short>::digits10, std::numeric_limits<char>::is_signed);
+              std::numeric_limits<unsigned short>::digits10, std::numeric_limits<char>::is_signed == (CHAR_MIN < 0));
   std::printf("%d %d %d %d %g %g %g %g\n", D::digits, D::digits10, D::max_digits10,
               D::max_exponent, D::max(), D::lowest(), D::epsilon(), D::denorm_min());
-  std::printf("%d %d %g %g %g\n", F::max_digits10, LD::max_digits10, double(F::min()),
+  static_assert(LD::max_digits10 == (LDBL_MANT_DIG == 113 ? 36 : LDBL_MANT_DIG == 64 ? 21 : 17));
+  std::printf("%d %g %g %g\n", F::max_digits10, double(F::min()),
               double(F::infinity()), double(F::quiet_NaN()));
   CHECK(!std::numeric_limits<Empty>::is_specialized);
 }
