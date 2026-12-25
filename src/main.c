@@ -26,7 +26,6 @@ __declspec(dllimport) unsigned long __stdcall GetModuleFileNameA(void *module, c
 #endif
 
 char *base_file;
-char *andoc_resource_dir;
 
 typedef enum { MODE_CC, MODE_LD, MODE_AR, MODE_RANLIB } Mode;
 typedef enum { STAGE_OBJ, STAGE_PP, STAGE_SYNTAX } Stage;

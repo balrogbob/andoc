@@ -552,6 +552,103 @@ if [ "$(uname -s)" = Linux ] && [ -e "$(gcc -print-file-name=libgomp.so 2>/dev/n
 fi
 expect "-Wl,-strip-all" sh -c "echo 'int main(void) { return 0; }' > strip.c && '$ANDOC' strip.c -Wl,-strip-all,-gc-sections -o strip 2> strip.err && ./strip && ! grep . strip.err"
 
+# Tables of definitions (#pragma andoc table), which <arm_neon.h> uses. The
+# header and its table are in a resource directory made for the test.
+mkdir -p res/include sub
+ln -s "$ROOT/lib" res/lib
+ln -s "$ROOT"/include/* res/include/
+cat > res/include/tab.h <<'EOF'
+#ifndef TAB_H
+#define TAB_H
+typedef int tab_t;
+#pragma andoc table "tab.tab"
+#endif
+EOF
+cat > res/include/tab.tab <<'EOF'
+t_inc static inline tab_t t_inc(tab_t a) { return a + 1; }
+t_inc2 static inline tab_t t_inc2(tab_t a) { return t_inc(t_inc(a)); }
+#t_twice(a) ((a) * 2)
+#t_twice_inc(a) t_twice(t_inc(a))
+t_line static inline tab_t t_line(void) { return t_twice_inc(3); }
+t_bad static inline tab_t t_bad(void) { return no_such_name; }
+EOF
+RES=$PWD/res
+tab() { ANDOC_RESOURCE_DIR=$RES "$ANDOC" "$@"; }
+tabrun() { tab "$@" -o tabprog && ./tabprog; }
+cat > tab1.c <<'EOF'
+#ifdef __cplusplus
+extern "C"
+#endif
+int g(void);
+#ifdef t_twice
+#error "defined before the header"
+#endif
+#include <tab.h>
+#include <tab.h>
+#ifndef t_twice
+#error "no t_twice"
+#endif
+#if !defined(t_twice_inc) || defined(t_inc) || defined(t_nothing)
+#error "defined()"
+#endif
+#define CAT(a, b) a##b
+#define UNUSED t_bad()
+#undef t_twice_inc
+#define t_twice_inc(a) ((a) + 100)
+struct S { int t_inc; };
+int main(void) {
+  struct S s = {5};
+  int t_inc2 = CAT(t_, inc)(s.t_inc);
+  if (t_inc2 != 6 || t_twice(4) != 8 || CAT(t_tw, ice)(4) != 8 || t_twice_inc(1) != 101)
+    return 1;
+  if (__LINE__ != 26)
+    return 2;
+  goto t_line;
+t_line:
+  return g() != 5;
+}
+EOF
+cat > tab2.c <<'EOF'
+#ifdef __cplusplus
+extern "C" {
+#endif
+#include <tab.h>
+int g(void);
+#ifdef __cplusplus
+}
+#endif
+#undef t_twice
+#define t_twice(a) t_inc2(a)
+int g(void) { return t_twice(3); }
+EOF
+for x in c c++; do
+  expect "a table of definitions, $x" tabrun -x $x tab1.c tab2.c
+  expect "a table: -E compiles again, $x" sh -c "ANDOC_RESOURCE_DIR='$RES' '$ANDOC' -x $x -E tab2.c -o sub/tab2.c &&
+    ANDOC_RESOURCE_DIR='$RES' '$ANDOC' -x $x -c tab2.c -o tab2a.o && cd sub && '$ANDOC' -x $x -c tab2.c -o tab2b.o && cmp ../tab2a.o tab2b.o"
+  mv sub/tab2.c tab2.$x.i
+done
+expect "a table: -E output is for gcc too" gcc -Werror -x c -c tab2.c.i -o tab2c.o
+expect "a table: several files with -c" tab -c tab1.c tab2.c
+expect "a table is a dependency" sh -c "ANDOC_RESOURCE_DIR='$RES' '$ANDOC' -M tab2.c | grep -q '/res/include/tab\.tab'"
+expect "a table: only what is used" sh -c "! grep -q 't_bad\|t_line' tab2.c.i"
+printf '#include <tab.h>\nint f(void) { return t_bad(); }\n' > tab3.c
+expect_fail "an error in a table names its line" "/tab.tab:6:" tab -c tab3.c
+printf '#include <tab.h>\nint f(void) {\n return zzz; }\n' > tab3.c
+expect_fail "an error after a table names its line" "^tab3.c:3:" tab -c tab3.c
+printf 'int f(void) { return t_inc(1); }\n#include <tab.h>\n' > tab3.c
+expect "a name before the header is not from the table" sh -c "ANDOC_RESOURCE_DIR='$RES' '$ANDOC' -E tab3.c -o tab3.i && ! grep -q inline tab3.i"
+printf 'int x;\n#pragma andoc table "none.tab"\n' > tab3.c
+expect "the pragma means nothing in a program" tab -c tab3.c
+sed 's/tab\.tab/none.tab/' res/include/tab.h > res/include/none.h
+echo '#include <none.h>' > tab3.c
+expect_fail "a missing table" "none.tab: cannot open file" tab -c tab3.c
+printf 't_inc static inline int t_inc(int a) { ret' > res/include/none.tab
+expect_fail "a cut table" "none.tab: the table is damaged" tab -c tab3.c
+printf 't_inc int t_inc(int);\nt_dec\n' > res/include/none.tab
+expect_fail "a damaged line of a table" "none.tab:2: the table is damaged" tab -c tab3.c
+RES=res/
+expect "a relative resource directory" tab -c tab2.c
+
 expect_fail "ranlib rejects a missing archive" "No such file" bin/ranlib missing.a
 
 if [ "$fail" -eq 0 ]; then
