@@ -778,7 +778,7 @@ static void place_field(Layout *l, Field *f, int64_t *bits) {
     l->align = MAX(l->align, align);
   } else {
     int64_t off = c->is_union ? 0 : align_to((*bits + 7) / 8, align);
-    while (visit_empty_type(&l->empties, ty, off, conflicts))
+    while (!c->is_union && visit_empty_type(&l->empties, ty, off, conflicts))
       off += align;
     visit_empty_type(&l->empties, ty, off, record);
     m->offset = off;
