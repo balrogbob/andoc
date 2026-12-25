@@ -812,16 +812,20 @@ static bool takes_any_number(TParams *ps) {
   return false;
 }
 
+static bool too_many_given(Template *t, TArgs *given) {
+  return given && given->n > t->params->n && !takes_any_number(t->params);
+}
+
 // The specialization of the function template d for a call, or NULL.
 CxxFunc *deduce_call(Decl *dl, Node **args, int n, Token *tok) {
   Template *t = dl->fn->tmpl;
   parse_pattern(t);
   if (n < t->nrequired || (n > t->npparams && !t->has_pack_param && !t->pattern->is_variadic))
     return NULL;
+  if (too_many_given(t, dl->targs))
+    return NULL;
   Deduction d;
   init_deduction(&d, t, dl->targs);
-  if (dl->targs && dl->targs->n > t->params->n && !takes_any_number(t->params))
-    return NULL;
   d.relaxed = true;
   int k = 0;
   for (int i = 0; i < t->npparams && k <= n; i++) {
@@ -852,6 +856,8 @@ CxxFunc *deduce_call(Decl *dl, Node **args, int n, Token *tok) {
 }
 
 static CxxFunc *deduce_type(Template *t, TArgs *given, Type *p, Type *a, bool relaxed, Token *tok) {
+  if (too_many_given(t, given))
+    return NULL;
   Deduction d;
   init_deduction(&d, t, given);
   d.relaxed = relaxed;

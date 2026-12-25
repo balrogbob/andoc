@@ -1546,13 +1546,44 @@ static void try_builtin(CxxFunc *fn, void *arg) {
     s->found[s->n++] = fn;
 }
 
+// How well an operand of the type t goes with a pointer of the type p: a
+// built-in operator for two pointers takes a type that both convert to.
+static int pair_rank(Type *t, Type *p) {
+  t = uncv(nonref(t));
+  if (t->kind == TY_ARRAY)
+    t = pointer_to(t->base);
+  Ics a = standard(NULL, t, p), b = standard(NULL, p, t);
+  int ra = a.kind == ICS_STD ? a.rank : RANK_CONVERSION + 1, rb = b.kind == ICS_STD ? b.rank : RANK_CONVERSION + 1;
+  return ra < rb ? ra : rb;
+}
+
 Node *to_builtin(Node *e, int want, Token *tok) {
+  return to_operand(e, NULL, want, tok);
+}
+
+// The other operand, if it is a pointer, narrows the choice.
+Node *to_operand(Node *e, Node *other, int want, Token *tok) {
   BuiltinSearch s = {.e = e, .want = want};
   CxxFunc *seen[64];
   int nseen = 0;
   each_conversion(e->ty->cls, try_builtin, &s, seen, &nseen);
   if (!s.n)
     return NULL;
+  if (s.n > 1 && other && other->kind != ND_CXX_SET && other->kind != ND_CXX_LIST &&
+      (is_ptr(other->ty) || other->ty->kind == TY_ARRAY)) {
+    Type *p = other->ty->kind == TY_ARRAY ? pointer_to(other->ty->base) : uncv(other->ty);
+    int best = RANK_CONVERSION, n = 0;
+    for (int i = 0; i < s.n; i++) {
+      int r = pair_rank(s.found[i]->ty->return_ty, p);
+      if (r < best) {
+        best = r;
+        n = 0;
+      }
+      if (r == best)
+        s.found[n++] = s.found[i];
+    }
+    s.n = n ? n : s.n;
+  }
   CxxFunc *fn = s.found[0];
   for (int i = 1; i < s.n; i++) {
     // const and non-const versions of one conversion

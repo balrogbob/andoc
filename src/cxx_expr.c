@@ -2329,6 +2329,10 @@ static Node *user_operator(int op, Node **args, int n, bool postfix, Token *tok)
   return pick_operator(members, others, all, total, op, tok);
 }
 
+static bool pairs_pointers(int op) {
+  return op == T_EQ || op == T_NE || op == T_LT || op == T_GT || op == T_LE || op == T_GE || op == T_SPACESHIP;
+}
+
 Node *binary_op(int op, Node *a, Node *b, Token *tok) {
   if (op == T_DOT_STAR)
     return member_ptr_access(a, b, tok);
@@ -2354,7 +2358,7 @@ Node *binary_op(int op, Node *a, Node *b, Token *tok) {
       if (op == T_ASSIGN)
         error_tok(tok, "no operator= of '%s' accepts '%s'", cxx_type_str(a->ty),
                   b->kind == ND_CXX_LIST ? "{...}" : b->kind == ND_CXX_SET ? "<function>" : cxx_type_str(b->ty));
-      Node *c = to_builtin(a, WANT_SCALAR, tok);
+      Node *c = to_operand(a, pairs_pointers(op) && !is_class(b->ty) ? b : NULL, WANT_SCALAR, tok);
       if (!c || (asg && cat_of(c) != CAT_LVALUE))
         bad_operands(op, a, b, tok);
       a = c;
@@ -2363,7 +2367,7 @@ Node *binary_op(int op, Node *a, Node *b, Token *tok) {
       if (op == T_ASSIGN)
         goto builtin;
       bool shift = op == T_SHL || op == T_SHR || op == T_PERCENT || op == T_SHL_EQ || op == T_SHR_EQ;
-      Node *c = to_builtin(b, shift ? WANT_INTEGER : WANT_SCALAR, tok);
+      Node *c = to_operand(b, pairs_pointers(op) ? a : NULL, shift ? WANT_INTEGER : WANT_SCALAR, tok);
       if (!c)
         bad_operands(op, a, b, tok);
       b = c;

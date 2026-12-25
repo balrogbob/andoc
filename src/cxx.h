@@ -877,6 +877,7 @@ CxxFunc *resolve_address(Node *set, Type *ty, bool *ambiguous);
 Node *std_convert(Node *e, Type *ty, Token *tok);
 enum { WANT_INTEGER, WANT_POINTER, WANT_ARITH, WANT_SCALAR };
 Node *to_builtin(Node *e, int want, Token *tok);
+Node *to_operand(Node *e, Node *other, int want, Token *tok);
 Type *promote(Type *ty);
 CxxFunc *single_function(Node *set);
 Type *initializer_list_elem(Type *ty);
