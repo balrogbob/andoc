@@ -5,6 +5,7 @@ import itertools
 import os
 import re
 import struct
+import subprocess
 import sys
 
 import common
@@ -80,6 +81,7 @@ class X86(common.Arch):
     ref_flags = ['-msse4.2', '-maes', '-mpclmul', '-msha', '-mpopcnt', '-mlzcnt', '-mbmi', '-mbmi2', '-madx',
                  '-mrdrnd', '-mrdseed', '-mfsgsbase', '-mrdpid', '-mmovbe', '-mclflushopt', '-mclwb', '-mxsave']
     include = '#include <x86intrin.h>\n#include <immintrin.h>'
+    source = 'tools/x86'
     own = OWN
     ref_headers = '|'.join(OWN + ['rdseedintrin.h', 'movbeintrin.h', 'clflushoptintrin.h', 'clwbintrin.h'])
     types = {
@@ -290,7 +292,16 @@ def shim_macros():
     return '\n'.join(out)
 
 
+def to_coff(obj):
+    """andoc writes ELF objects for Windows too; mingw's linker wants COFF."""
+    tool = os.path.join(common.ROOT, 'tests/win/elf2coff.py')
+    common.capture([sys.executable, '-B', tool, obj, obj + 'bj'])
+    os.replace(obj + 'bj', obj)
+
+
 def main():
+    if subprocess.run([sys.executable, '-B', os.path.join(common.ROOT, 'tools/gen_x86.py'), '--check']).returncode:
+        return 1
     arch = X86()
     arch.protos = {k: Fn(k, v[0], [(t, 'a') for t in v[1:]], '') for k, v in PROTOS.items()}
     if '--avx' in sys.argv:
@@ -311,6 +322,8 @@ def main():
         for n in '_lrotl', '_lrotr':
             arch.protos[n] = Fn(n, 'unsigned long', [('unsigned long', 'a'), ('int', 'n')], '')
         arch.types = dict(arch.types, **{'unsigned long': ('i', 4), 'long int': ('i', 4)})
+        if '--shim' not in sys.argv:
+            arch.finish = to_coff
         arch.skip = dict(arch.skip, _readfsbase_u64='not allowed under Windows')
         return common.main(arch, 'x86_64-windows')
     return common.main(arch, 'x86_64')
