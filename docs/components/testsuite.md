@@ -100,3 +100,20 @@ tests/run_c_tests.sh [--arch x86_64|aarch64|all] [--self-check] [--cc PATH] [tes
 * Prints `PASS`/`FAIL` per test and a summary; exit status non-zero if any
   test failed. Keeps going after failures. Shows the first 20 lines of
   output of a failing test.
+
+## SIMD intrinsics: `tests/simd/run.sh`
+
+Calls every function of the intrinsic headers with random and special operands
+and all allowed immediates, and compares the results with those of gcc's
+headers. The list of functions comes from gcc's headers, so none is forgotten.
+
+* `--arch arm64` for `arm_neon.h`, `--windows` for the x86 headers on Windows
+  (mingw gcc and Wine).
+* `--shim` compiles our x86 headers with gcc: is it the header or andoc?
+* `--avx` tests the headers from AVX to F16C, which only work with `--shim`
+  until andoc has vectors of 32 bytes. `<immintrin.h>` does not include them yet.
+
+The x86 headers are written in `tools/x86/`; `tools/gen_x86.py` makes those in
+`include/` from them.
+
+`tests/bench/simd/run.sh` compares seven loops at `-O2` with gcc.
