@@ -9,6 +9,7 @@ LIB_OBJS := $(filter-out src/main.o,$(OBJS))
 
 andoc: $(OBJS)
 	$(CC) $(CFLAGS) -o $@ $^ $(LDFLAGS)
+	ln -sf andoc andoc++
 
 $(OBJS): src/andoc.h src/ir.h src/asm.h src/asm_stmt.h
 src/link.o src/link_eh.o src/pe_write.o: src/link_priv.h
@@ -156,7 +157,7 @@ test-win: andoc rt
 	./tests/win/link_check.sh
 
 clean:
-	rm -f andoc libandoc.a src/*.o tools/dllexports
+	rm -f andoc andoc++ libandoc.a src/*.o tools/dllexports
 	rm -rf tests/out
 
 .PHONY: test test-unit test-c test-rt test-win rt rt-c23 rt-cxx rt-windows rt-posix rt-posix-build tools clean

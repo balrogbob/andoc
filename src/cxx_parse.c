@@ -3276,7 +3276,7 @@ static Type *class_specifier(Token **rest, Token *tok, Spec *s) {
     while (sc->kind == SC_PARAMS || sc->kind == SC_ENUM || sc->kind == SC_TEMPLATE)
       sc = sc->parent;
     if (!defines && !declares)
-      while (sc->kind == SC_CLASS)
+      while (sc->kind == SC_CLASS || sc->kind == SC_TEMPLATE)
         sc = sc->parent;
   }
   Type *ty = special;
@@ -3294,6 +3294,13 @@ static Type *class_specifier(Token **rest, Token *tok, Spec *s) {
         error_tok(name, "redeclaration of '%s' as a different kind of entity", name_of(name)->s);
     } else {
       d = qual ? lookup_in(sc, name_of(name), LK_TYPE) : lookup(name_of(name), LK_TYPE);
+      if (!d && cx.seq_limit != INT32_MAX) {
+        // It would declare the class: one declared since the template is the same.
+        int limit = cx.seq_limit;
+        cx.seq_limit = INT32_MAX;
+        d = lookup_here(sc, name_of(name), LK_TYPE);
+        cx.seq_limit = limit;
+      }
     }
     if (d) {
       ty = uncv(d->ty);

@@ -2,11 +2,17 @@
 #ifndef _AC_CONFIG_H
 #define _AC_CONFIG_H
 
-#if __cplusplus < 201703L
+// andoc++ accepts C++17 also with -std=c++11 and c++14; other compilers do not.
+#if __cplusplus < 201703L && !defined(__ANDOC__)
 #error "this library needs C++17 or later"
 #endif
 
+// What a program instantiates of the library is its own: not exported.
+#ifdef __ANDOC__
+#define __AC_BEGIN namespace std { inline namespace __ac __attribute__((visibility("hidden"))) {
+#else
 #define __AC_BEGIN namespace std { inline namespace __ac {
+#endif
 #define __AC_END }}
 
 #if __cplusplus > 201703L

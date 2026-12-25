@@ -212,7 +212,9 @@ template<class> struct __call_signature {};
   template<class C, class R, class... A>                          \
   struct __call_signature<R (C::*)(A...) q> { using type = R(A...); };
 __AC_SIG() __AC_SIG(const) __AC_SIG(&) __AC_SIG(const&)
+#ifdef __cpp_noexcept_function_type
 __AC_SIG(noexcept) __AC_SIG(const noexcept) __AC_SIG(& noexcept) __AC_SIG(const& noexcept)
+#endif
 #undef __AC_SIG
 }
 template<class R, class... A> function(R (*)(A...)) -> function<R(A...)>;

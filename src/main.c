@@ -589,14 +589,19 @@ static void ld_parse(LinkOptions *lo, StringArray *args, bool lenient) {
       printf("andoc ld (AndoC) %s (compatible with GNU linkers)\n", ANDOC_VERSION);
       exit(0);
     }
+    else if (!strcmp(a, "--exclude-libs") || startswith(a, "--exclude-libs=")) {
+      char *list = a[14] ? a + 15 : ld_value(args, &i);
+      for (char *p = strtok(xstrndup(list, strlen(list)), ",:"); p; p = strtok(NULL, ",:"))
+        strarray_push(&lo->hidden_libs, p);
+    }
     // Accepted GNU ld options with no effect here. The ones that take a
-    // separate value consume it, so "-Wl,--exclude-libs,ALL" does not make
-    // "ALL" an input file.
-    else if (!strcmp(a, "-Map") || !strcmp(a, "--Map") || !strcmp(a, "--exclude-libs") ||
+    // separate value consume it, so "-Wl,-Map,x.map" does not make
+    // "x.map" an input file.
+    else if (!strcmp(a, "-Map") || !strcmp(a, "--Map") ||
              !strcmp(a, "-rpath-link") || !strcmp(a, "--rpath-link") ||
              !strcmp(a, "-export-dynamic-symbol") || !strcmp(a, "--export-dynamic-symbol")) {
       ld_value(args, &i);  // map file, excluded libraries, link-time search rpath, ...
-    } else if (startswith(a, "-Map=") || startswith(a, "--Map=") || startswith(a, "--exclude-libs=") ||
+    } else if (startswith(a, "-Map=") || startswith(a, "--Map=") ||
                startswith(a, "-rpath-link=") || startswith(a, "--rpath-link=") ||
                startswith(a, "-export-dynamic-symbol=") || startswith(a, "--export-dynamic-symbol=") ||
                startswith(a, "--warn-") || startswith(a, "--no-warn-") || startswith(a, "--icf=") ||
@@ -711,6 +716,17 @@ static int link_cc_windows(LinkOptions *lo, StringArray *resolved) {
   return link_main(lo);
 }
 
+// The libraries of gcc's and clang's C++ and support functions. andoc's own
+// take their place, and are linked in any case.
+static bool own_library(char *input) {
+  static char *names[] = {"-lstdc++", "-lstdc++fs", "-lsupc++", "-lc++", "-lc++abi", "-lc++_shared", "-lc++_static",
+                          "-lgcc", "-lgcc_s", "-lgcc_eh", "-lunwind"};
+  for (size_t i = 0; i < sizeof(names) / sizeof(*names); i++)
+    if (!strcmp(input, names[i]))
+      return true;
+  return false;
+}
+
 // Link with the cc driver's defaults (crt files, default libraries).
 static int link_cc(StringArray *resolved) {
   LinkOptions lo;
@@ -756,18 +772,21 @@ static int link_cc(StringArray *resolved) {
   }
 
   for (int i = 0; i < lo.inputs.len; i++)
-    strarray_push(&inputs, lo.inputs.data[i]);
+    if (!std_libs || !own_library(lo.inputs.data[i]))
+      strarray_push(&inputs, lo.inputs.data[i]);
 
   if (std_libs) {
     // The C++ library, compiled for this C library, then the C++ runtime,
     // which C code may use too (_Unwind_Backtrace). Neither has names of the
-    // C library.
-    char *cxxstd = path_join(rt_dir, android ? "libandocstd.a" : "libandocstd_gnu.a");
-    if (file_exists(cxxstd))
-      strarray_push(&inputs, cxxstd);
-    char *cxx = path_join(rt_dir, "libandocxx.a");
-    if (file_exists(cxx))
-      strarray_push(&inputs, cxx);
+    // C library. They are not exported: other libraries in the process have
+    // their own, or those of another compiler.
+    char *cxxlibs[] = {path_join(rt_dir, android ? "libandocstd.a" : "libandocstd_gnu.a"),
+                       path_join(rt_dir, "libandocxx.a")};
+    for (int i = 0; i < 2; i++)
+      if (file_exists(cxxlibs[i])) {
+        strarray_push(&inputs, cxxlibs[i]);
+        strarray_push(&lo.hidden_libs, cxxlibs[i]);
+      }
     char *rt = path_join(rt_dir, "libandoc_rt.a");
     if (file_exists(rt))
       strarray_push(&inputs, rt);
@@ -981,6 +1000,7 @@ static int cxx_std(void) {
   } table[] = {
     {"c++98", 201103}, {"c++03", 201103}, {"c++11", 201103}, {"c++0x", 201103}, {"c++14", 201402},
     {"c++1y", 201402}, {"c++17", 201703}, {"c++1z", 201703}, {"c++20", 202002}, {"c++2a", 202002},
+    {"c++23", 202002}, {"c++2b", 202002},   // as far as andoc++ goes
   };
   if (!opt_std || !strstr(opt_std, "++"))
     return 201703;
@@ -997,7 +1017,7 @@ static void cxx_macros(void) {
     char *value;
     int since;
   } table[] = {
-    {"__GNUG__", "11", 0}, {"_GNU_SOURCE", "1", 0}, {"__GXX_WEAK__", "1", 0}, {"__GXX_RTTI", "1", 0},
+    {"__ANDOC__", "1", 0}, {"__GNUG__", "11", 0}, {"_GNU_SOURCE", "1", 0}, {"__GXX_WEAK__", "1", 0}, {"__GXX_RTTI", "1", 0},
     {"__GXX_EXPERIMENTAL_CXX0X__", "1", 0}, {"__GXX_ABI_VERSION", "1018", 0},
     {"__STDCPP_DEFAULT_NEW_ALIGNMENT__", "16", 0}, {"__STDCPP_THREADS__", "1", 0},
     {"__cpp_rtti", "199711L", 0}, {"__cpp_unicode_characters", "200704L", 0},
@@ -1619,6 +1639,10 @@ static void cc_parse(StringArray *args) {
     else if (startswith(a, "-W") || startswith(a, "-pedantic") ||
              !strcmp(a, "-fpermissive"))
       diag_option(a);
+    else if (startswith(a, "-stdlib=") || !strcmp(a, "-static-libstdc++") || !strcmp(a, "-static-libgcc") ||
+             !strcmp(a, "-shared-libgcc")) {
+      // andoc has one C++ library and runtime, always linked statically
+    }
     else if (!strcmp(a, "-m32")) drv_error("-m32 is not supported: andoc only builds 64-bit code");
     else if (startswith(a, "-O") || startswith(a, "-g") || startswith(a, "-W") ||
              startswith(a, "-f") || startswith(a, "-m") || startswith(a, "-pedantic") ||

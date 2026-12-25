@@ -4618,9 +4618,15 @@ static Obj *declare_global(Token *name_tok, Type *ty, Attr *attr, bool is_def) {
       o->is_hidden = true;
     else if (vis == 3)
       o->is_protected = true;
+    if (attr->visibility)
+      o->has_visibility = true;
   }
-  if (is_def)
+  if (is_def) {
     o->is_definition = true;
+    // Only what is defined here: other declarations may be another library's.
+    if (opt_visibility_hidden && !o->has_visibility && !o->is_static)
+      o->is_hidden = true;
+  }
   return o;
 }
 

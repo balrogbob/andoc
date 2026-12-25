@@ -936,7 +936,8 @@ static void try_conversion(CxxFunc *fn, void *arg) {
   if (second.kind == ICS_BAD)
     return;
   int before = s->cs.n;
-  add_candidate(&s->cs, fn->decl, s->e, NULL, NULL, 0, true);
+  // A conversion function counts as a member of the object's class.
+  add_candidate(&s->cs, fn->decl, s->e, s->e->ty->cls, NULL, 0, true);
   if (s->cs.n > before && before < 64)
     s->second[before] = second;
 }

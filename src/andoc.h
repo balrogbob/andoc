@@ -352,6 +352,7 @@ struct Obj {
   bool is_dllexport;   // __declspec(dllexport): listed in the object's .andoc.exports
   bool is_dllimport;   // __declspec(dllimport) data: used as *__imp_<name>
   bool is_hidden;      // visibility("hidden"/"internal") or -fvisibility=hidden default
+  bool has_visibility; // some declaration has the visibility attribute
   bool is_protected;   // visibility("protected")
   char *section;       // __attribute__((section("name"))), or NULL
   char *alias_target;  // __attribute__((alias("sym"))), or NULL
@@ -1220,6 +1221,7 @@ typedef struct {
   uint64_t heap_reserve, heap_commit;    // --heap, 0 = 1 MiB / 4 KiB
   bool no_dynamic_base;  // --disable-dynamicbase
   bool no_startfiles;    // -nostartfiles: do not pull the C runtime startup for the entry
+  StringArray hidden_libs; // --exclude-libs: archives whose symbols are not exported ("ALL": every one)
 } LinkOptions;
 
 // Link; returns 0 on success. Diagnostics go to stderr.
