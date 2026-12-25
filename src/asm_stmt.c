@@ -10,7 +10,6 @@
 // The moves of values from and to the frame are assembler text too: there is
 // one implementation of them for each machine, whatever the register class.
 #include "asm_stmt.h"
-#include "insn.h"
 #include <ctype.h>
 
 static bool is_arm(void) { return target.arch == ARCH_ARM64; }
@@ -383,6 +382,26 @@ bool asm_imm_ok(AsmOperand *op, Obj *sym, int64_t v) {
     }
   }
   return false;
+}
+
+int vector_regs(Type *ty, int *size) {
+  if (ty->kind == TY_VECTOR) {
+    *size = ty->size;
+    return 1;
+  }
+  int n = 0;
+  if (ty->kind == TY_ARRAY) {
+    n = ty->array_len > 0 && ty->array_len <= 4 ? ty->array_len * vector_regs(ty->base, size) : 0;
+  } else if (ty->kind == TY_STRUCT) {
+    for (Member *m = ty->members; m; m = m->next) {
+      int one = 0, k = vector_regs(m->ty, &one);
+      if (!k || (n && one != *size) || m->offset != n * one)
+        return 0;
+      n += k;
+      *size = one;
+    }
+  }
+  return n <= 4 && n * *size == ty->size ? n : 0;
 }
 
 // Settles op as a register of alternative a, if one can hold its type.

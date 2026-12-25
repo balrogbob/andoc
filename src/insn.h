@@ -38,9 +38,6 @@ Insn *new_insn(InsnKind kind, char *text, Type *ret, Node **args, Token *tok);
 // Appends the instruction to sec. reg: the (first) register of each operand by its number;
 // of the memory operand, the register with its address.
 void insn_emit(ObjFile *o, ObjSection *sec, Insn *in, const int *reg, Token *tok);
-// How many vectors, or 0 if ty is no vector or structure of one to four equal ones;
-// *size is the size of one.
-int vector_regs(Type *ty, int *size);
 
 // For the direct back ends: a register for each operand. All are free there.
 void insn_direct_regs(Insn *in, int *reg);

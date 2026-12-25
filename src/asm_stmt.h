@@ -72,6 +72,9 @@ typedef struct {
 bool asm_register(char *name, int *cls, int *reg);
 int asm_sp(void);
 
+// How many vectors, or 0 if ty is no vector or structure of one to four equal ones;
+// *size is the size of one.
+int vector_regs(Type *ty, int *size);
 // Reads the constraints of all operands and chooses kinds and registers.
 void asm_constraints(AsmStmt *s);
 // Resolves %[name] and checks the operand numbers of the template.

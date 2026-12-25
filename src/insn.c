@@ -10,26 +10,6 @@ struct InsnCode {
   uint8_t bytes[];
 };
 
-int vector_regs(Type *ty, int *size) {
-  if (ty->kind == TY_VECTOR) {
-    *size = ty->size;
-    return 1;
-  }
-  int n = 0;
-  if (ty->kind == TY_ARRAY) {
-    n = ty->array_len > 0 && ty->array_len <= 4 ? ty->array_len * vector_regs(ty->base, size) : 0;
-  } else if (ty->kind == TY_STRUCT) {
-    for (Member *m = ty->members; m; m = m->next) {
-      int one = 0, k = vector_regs(m->ty, &one);
-      if (!k || (n && one != *size) || m->offset != n * one)
-        return 0;
-      n += k;
-      *size = one;
-    }
-  }
-  return n <= 4 && n * *size == ty->size ? n : 0;
-}
-
 int insn_mem_op(Insn *in) { return in->kind == INSN_LOAD ? 1 : in->kind == INSN_STORE ? 0 : -1; }
 
 // Whether the text names operand n.
