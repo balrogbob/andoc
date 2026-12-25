@@ -24,13 +24,13 @@ build test_x86_64_enc tests/unit/test_x86_64_enc.c src/util.c src/obj.c \
 build test_arm64_enc tests/unit/test_arm64_enc.c tests/unit/cg_stubs_arm64.c \
   src/util.c src/obj.c src/target.c src/codegen_common.c $ASM
 build test_ir_emit_arm64 tests/unit/test_ir_emit_arm64.c tests/unit/ir_arm64_stubs.c \
-  src/ir.c src/ir_regalloc.c src/ir_layout.c src/ir_complex.c src/ir_emit_arm64.c src/ir_asm.c $ASM src/type.c src/check.c src/bitint.c src/complex.c src/vector.c src/insn.c src/isa.c src/parse.c $CXX src/tokenize.c src/unicode_id.c \
+  src/ir.c src/ir_insn.c src/ir_regalloc.c src/ir_layout.c src/ir_complex.c src/ir_emit_arm64.c src/ir_asm.c $ASM src/type.c src/check.c src/bitint.c src/complex.c src/vector.c src/insn.c src/isa.c src/parse.c $CXX src/tokenize.c src/unicode_id.c \
   src/preprocess.c src/util.c src/target.c src/obj.c src/elf_write.c src/codegen_common.c -lm
 build test_ir_emit_x86_64 tests/unit/test_ir_emit_x86_64.c src/ir.c src/ir_emit_x86_64.c src/ir_asm.c $ASM \
-  src/ir_regalloc.c src/ir_layout.c src/ir_complex.c src/obj.c src/util.c src/target.c src/elf_write.c src/codegen_common.c \
-  tests/unit/ir_stubs_x86_64.c
-build test_ir_regalloc tests/unit/test_ir_regalloc.c src/util.c src/ir.c src/ir_regalloc.c src/ir_layout.c src/ir_complex.c src/ir_asm.c \
-  $ASM src/obj.c
+  src/ir_insn.c src/ir_regalloc.c src/ir_layout.c src/ir_complex.c src/obj.c src/util.c src/target.c src/elf_write.c src/codegen_common.c \
+  tests/unit/ir_stubs_x86_64.c tests/unit/vec_stubs.c
+build test_ir_regalloc tests/unit/test_ir_regalloc.c src/util.c src/ir.c src/ir_insn.c src/ir_regalloc.c src/ir_layout.c src/ir_complex.c src/ir_asm.c \
+  $ASM src/obj.c tests/unit/vec_stubs.c
 
 run "$OUT/test_pp"
 run "$OUT/test_parse"

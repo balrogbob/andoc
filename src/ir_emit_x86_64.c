@@ -53,7 +53,7 @@
 
 #include <stdlib.h>
 #include <string.h>
-#include "asm_stmt.h"
+#include "insn.h"
 #include "ir.h"
 
 // ===========================================================================
@@ -822,6 +822,9 @@ static void mov_xmm(Rm d, Rm s, int scratch) {
 }
 
 // Store a 64-bit GPR result into vreg v (no-op for dead vregs).
+static void mov_vec(Rm d, Rm s, int scratch);
+static void put_vec(int v, int x);
+
 static void put_gpr(int v, int r) {
   if (vdead(v))
     return;
@@ -1964,7 +1967,8 @@ static bool agg_ok(Type *t) {
 // numbers; stk: bytes of the stack argument area used so far. Aggregates in
 // MEMORY class, or those that do not fit the remaining registers, go on the
 // stack as a whole, and the later arguments may still use registers.
-static void place_arg(PLoc *p, Type *aggr, bool fp, int *gi, int *xi, int64_t *stk) {
+static void place_arg(PLoc *p, Type *aggr, IrType t, int *gi, int *xi, int64_t *stk) {
+  bool fp = irt_is_fp(t);
   memset(p, 0, sizeof *p);
   if (aggr) {
     Cls c = classify_agg(aggr);
@@ -2003,8 +2007,8 @@ static void place_arg(PLoc *p, Type *aggr, bool fp, int *gi, int *xi, int64_t *s
     return;
   }
   p->kind = PK_STACK;
-  p->off = align_up(*stk, 8);
-  *stk = p->off + 8;
+  p->off = align_up(*stk, irt_is_vec(t) ? 16 : 8);
+  *stk = p->off + (irt_is_vec(t) ? 16 : 8);
 }
 
 // Places the arguments of a call, one PLoc each in pl. Returns the size of the
@@ -2022,9 +2026,9 @@ static int64_t place_call(IrInst *in, PLoc *pl, int *nvec) {
   for (int j = 0; j < in->nargs; j++) {
     IrOperand *o = &in->args[j];
     if (o->aggr)
-      place_arg(&pl[j], o->aggr, false, &gi, &xi, &stk);
+      place_arg(&pl[j], o->aggr, IRT_I64, &gi, &xi, &stk);
     else
-      place_arg(&pl[j], NULL, irt_is_fp(o->type), &gi, &xi, &stk);
+      place_arg(&pl[j], NULL, o->type, &gi, &xi, &stk);
   }
   *nvec = xi;
   return align_up(stk, 16);
@@ -2192,12 +2196,14 @@ static void load_part(int dst, int base, int64_t off, int64_t n, int tmp) {
 // --- Parallel moves of the incoming scalar parameters -------------------------
 
 // One move: dst <- src, each a register number or (-1) a memory operand.
-typedef struct { int dst, src; Rm dm, sm; bool done; } PMove;
+typedef struct { int dst, src; Rm dm, sm; bool done, vec; } PMove;
 
 static void pmove_do(PMove *m, bool fp) {
   Rm d = m->dst >= 0 ? rm_reg(m->dst) : m->dm;
   Rm s = m->src >= 0 ? rm_reg(m->src) : m->sm;
-  if (fp)
+  if (m->vec)
+    mov_vec(d, s, XMM_SCRATCH);
+  else if (fp)
     mov_xmm(d, s, XMM_SCRATCH);
   else
     mov_int(8, d, s, RAX);
@@ -2295,6 +2301,7 @@ static void emit_entry(IrBlock *b) {
     m->src = p->kind == PK_REGS ? p->reg[0] : -1;
     m->sm = rm_mem(frame_base, p->off + entry_adj);
     m->done = false;
+    m->vec = irt_is_vec(F->vregs[in->dst].type);
   }
   emit_pmoves(gm, ng, false);
   emit_pmoves(fm, nf, true);
@@ -2496,6 +2503,8 @@ static void emit_stack_arg(IrOperand *o, PLoc *p) {
   } else if (o->aggr) {
     int sb = gpr_of(o, R11);
     block_move(false, RSP, p->off, sb, 0, o->aggr->size);
+  } else if (irt_is_vec(o->type)) {
+    mov_vec(rm_mem(RSP, p->off), vrm(o->vreg), XMM_SCRATCH);
   } else if (irt_is_fp(o->type)) {
     Rm s = vrm(o->vreg);
     if (s.kind == RM_REG) {
@@ -2606,6 +2615,8 @@ static void emit_setup_unit(IrInst *in, PLoc *pl, int u) {
       else
         enc_sse(code, sse_part_pfx(p->cls[e], ne), false, 0x10, p->reg[e], rm_mem(base, 8 * e));
     }
+  } else if (irt_is_vec(o->type)) {
+    mov_vec(rm_reg(p->reg[0]), vrm(o->vreg), XMM_SCRATCH);
   } else if (irt_is_fp(o->type)) {
     mov_xmm(rm_reg(p->reg[0]), vrm(o->vreg), XMM_SCRATCH);
   } else if (o->kind == IRO_IMM) {
@@ -2792,7 +2803,9 @@ static void emit_call(IrInst *in) {
     eh_call(&eh, begin, code->len, in->target[1] ? in->target[1]->pad : NULL);
 
   if (in->has_dst && !vdead(in->dst)) {
-    if (irt_is_fp(F->vregs[in->dst].type))
+    if (irt_is_vec(F->vregs[in->dst].type))
+      put_vec(in->dst, 0);
+    else if (irt_is_fp(F->vregs[in->dst].type))
       put_xmm(in->dst, 0);
     else
       put_gpr(in->dst, RAX);
@@ -2847,11 +2860,6 @@ static void emit_epilogue(void) {
 // legacy SSE forms with a memory operand need 16-byte alignment, and the leaf
 // frame does not guarantee it.
 // ===========================================================================
-
-// Ops whose Inst.addr is a memory address (scalar and vector).
-static bool is_mem_op(IrOp op) {
-  return op == IR_LOAD || op == IR_STORE || op == IR_ADDR || op == IR_VLOAD || op == IR_VSTORE;
-}
 
 #define VS0 0
 #define VS1 1
@@ -3097,6 +3105,174 @@ static void emit_vstore(IrInst *in) {
   mem_fix(&m, at);
 }
 
+// ===========================================================================
+// 5c. Instructions with a text (IR_INSN)
+// ===========================================================================
+
+#define INSN_XMM(n) ((n) ? (n) - 1 : XMM_SCRATCH)
+static const int insn_gpr[4] = {RAX, RDX, R11, RCX};   // rcx: of a memory operand's address
+
+// The register that the instruction writes: that of dst, if no operand is in it
+// that is still needed then.
+static int insn_result(IrInst *in) {
+  Insn *s = in->insn;
+  bool fp = s->s.ops[0].cls == AC_FP;
+  int scratch = fp ? INSN_XMM(0) : insn_gpr[0];
+  Rm d = vrm(in->dst);
+  if (d.kind != RM_REG)
+    return scratch;
+  int tie = s->tied && in->nargs && in->args[0].kind == IRO_VREG ? in->args[0].vreg : -1;
+  for (int j = 0; s->early && j < in->nargs; j++) {
+    IrOperand *o = &in->args[j];
+    if ((j == 0 && s->tied) || o->kind != IRO_VREG || o->vreg == tie || irt_is_fp(o->type) != fp)
+      continue;
+    Rm m = vrm(o->vreg);
+    if (m.kind == RM_REG && m.reg == d.reg)
+      return scratch;
+  }
+  if (s->early && !fp && in->insn_mem) {
+    Rm m = in->addr.kind == IRA_VREG ? vrm(in->addr.vreg) : rm_reg(-1);
+    if ((m.kind == RM_REG && m.reg == d.reg) || (in->addr.has_index && vrm(in->addr.index).kind == RM_REG && vrm(in->addr.index).reg == d.reg))
+      return scratch;
+  }
+  return d.reg;
+}
+
+// Whether the last operand, which has no register, can be read from its spill slot.
+static bool insn_spilled_mem(IrInst *in) {
+  Insn *s = in->insn;
+  IrOperand *o = &in->args[in->nargs - 1];
+  if (s->kind != INSN_PURE || !s->mem_size || in->insn_mem || !in->nargs || (s->tied && in->nargs == 1) ||
+      strpbrk(s->s.text, ";\n") || o->kind != IRO_VREG)
+    return false;
+  return irt_is_vec(o->type) && vrm(o->vreg).kind == RM_MEM;
+}
+
+// Whether the scratch registers suffice.
+static bool insn_ok(IrInst *in) {
+  if (in->has_dst && vdead(in->dst))
+    return true;
+  int nfp = 0, nint = 0;
+  if (in->has_dst) {
+    int r = insn_result(in);
+    if (in->insn->s.ops[0].cls == AC_FP)
+      nfp += r == INSN_XMM(0);
+    else
+      nint += r == insn_gpr[0];
+  }
+  for (int j = in->insn->tied; j < in->nargs - insn_spilled_mem(in); j++) {
+    IrOperand *o = &in->args[j];
+    bool own = o->kind == IRO_VREG && vrm(o->vreg).kind == RM_REG;
+    if (irt_is_fp(o->type))
+      nfp += !own;
+    else
+      nint += !own;
+  }
+  return nfp <= 3 && nint <= 3;
+}
+
+// The instruction with operand number n in memory: the form with registers, whose
+// ModRM byte is made anew.
+static void insn_emit_mem(Insn *s, int *reg, int n, Mem m, Token *tok) {
+  size_t start = code->len;
+  reg[n] = 0;
+  insn_emit(O, sec, s, reg, tok);
+  uint8_t buf[16];
+  int len = (int)(code->len - start), i = 0, pfx = 0, rex = 0, nopc = 1;
+  if (len > 15)
+    error_tok(tok, "internal error: an instruction with {m} that is too long");
+  memcpy(buf, code->data + start, len);
+  buf[len] = 0;
+  code->len = start;
+  while (buf[i] == 0x66 || buf[i] == 0xF2 || buf[i] == 0xF3)
+    pfx = buf[i++];
+  if ((buf[i] & 0xF0) == 0x40)
+    rex = buf[i++];
+  int opc = i;
+  if (buf[i] == 0x0F)
+    nopc = buf[i + 1] == 0x38 || buf[i + 1] == 0x3A ? 3 : 2;
+  i += nopc;
+  int modrm = buf[i++];
+  if (nopc == 1 || modrm >> 6 != 3 || modrm & 7 || rex & 3)
+    error_tok(tok, "the last operand of '%s' cannot be in memory", s->s.text);
+  size_t at = e_insn(code, pfx, rex >> 3 & 1, false, &buf[opc], nopc, (modrm >> 3 & 7) | (rex << 1 & 8), m.rm);
+  m.addend -= len - i;
+  mem_fix(&m, at);
+  buf_write(code, &buf[i], len - i);
+}
+
+static void emit_insn(IrInst *in) {
+  Insn *s = in->insn;
+  if (in->has_dst && vdead(in->dst))
+    return;
+  int reg[INSN_MAXOPS] = {0}, nx = 0, ng = 0, memop = -1;
+  Mem mem = {0};
+  if (in->has_dst) {
+    reg[0] = insn_result(in);
+    if (s->s.ops[0].cls == AC_FP)
+      nx = reg[0] == INSN_XMM(0);
+    else
+      ng = reg[0] == insn_gpr[0];
+  }
+  bool spilled = in->nargs && insn_spilled_mem(in);
+  if (in->insn_mem && s->kind == INSN_PURE) {
+    memop = s->arg[s->nargs - 1];
+    mem = addr_mem(&in->addr);
+  } else if (spilled) {
+    memop = s->arg[s->nargs - 1];
+    mem.rm = vrm(in->args[in->nargs - 1].vreg);
+  }
+  int j = 0;
+  for (int k = 0; k < s->nargs; k++) {
+    int n = s->arg[k];
+    if (n == memop)
+      continue;
+    if (s->s.ops[n].kind == AO_MEM) {
+      IrOperand p = {.kind = IRO_VREG, .type = IRT_I64, .vreg = in->addr.vreg};
+      reg[n] = gpr_of(&p, RCX);
+      continue;
+    }
+    IrOperand *o = &in->args[j++];
+    bool tied = s->tied && j == 1;
+    if (!irt_is_fp(o->type)) {
+      if (!tied) {
+        bool own = o->kind == IRO_VREG && vrm(o->vreg).kind == RM_REG;
+        reg[n] = own ? vrm(o->vreg).reg : gpr_of(o, insn_gpr[ng++]);
+        continue;
+      }
+      reg[n] = reg[0];
+      if (o->kind == IRO_IMM)
+        enc_mov_imm(code, reg[0], imm_of(o));
+      else
+        mov_int(8, rm_reg(reg[0]), vrm(o->vreg), -1);
+      continue;
+    }
+    Rm m = vrm(o->vreg);
+    if (!tied && m.kind == RM_REG) {
+      reg[n] = m.reg;
+      continue;
+    }
+    reg[n] = tied ? reg[0] : INSN_XMM(nx);
+    nx += !tied;
+    if (irt_is_vec(o->type))
+      mov_vec(rm_reg(reg[n]), m, XMM_SCRATCH);
+    else
+      mov_xmm(rm_reg(reg[n]), m, XMM_SCRATCH);
+  }
+  if (memop >= 0)
+    insn_emit_mem(s, reg, memop, mem, in->tok);
+  else
+    insn_emit(O, sec, s, reg, in->tok);
+  if (!in->has_dst)
+    return;
+  if (irt_is_vec(in->type))
+    put_vec(in->dst, reg[0]);
+  else if (irt_is_fp(in->type))
+    put_xmm(in->dst, reg[0]);
+  else
+    put_gpr(in->dst, reg[0]);
+}
+
 // True when every machine instruction emit_store emits for `in` leaves the
 // flags alone. The value must be a vreg: an immediate may be materialized
 // with xor (enc_zero), and gpr_of's enc_mov_imm is a mov, but the restriction
@@ -3170,9 +3346,10 @@ static void emit_inst(IrInst *in) {
   case IR_FTOSI: case IR_FTOUI: case IR_FEXT: case IR_FTRUNC: case IR_BITCAST:
     emit_conv(in);
     break;
-  case IR_LOAD: emit_load(in); break;
+  case IR_LOAD: irt_is_vec(in->type) ? emit_vload(in) : emit_load(in); break;
+  case IR_INSN: emit_insn(in); break;
   case IR_STORE:
-    emit_store(in);
+    irt_is_vec(in->type) ? emit_vstore(in) : emit_store(in);
     if (store_keeps_flags(in)) {
       flags_v = prev_flags_v;
       flags_sz = prev_flags_sz;
@@ -3208,7 +3385,9 @@ static void emit_inst(IrInst *in) {
     } else if (in->has_a) {
       if (in->b.kind == IRO_VREG)
         mov_xmm(rm_reg(1), vrm(in->b.vreg), XMM_SCRATCH);
-      if (irt_is_fp(F->vregs[in->a.vreg].type))
+      if (irt_is_vec(F->vregs[in->a.vreg].type))
+        mov_vec(rm_reg(0), vrm(in->a.vreg), XMM_SCRATCH);
+      else if (irt_is_fp(F->vregs[in->a.vreg].type))
         mov_xmm(rm_reg(0), vrm(in->a.vreg), XMM_SCRATCH);
       else
         mov_int(8, rm_reg(RAX), vrm(in->a.vreg), -1);
@@ -3267,10 +3446,10 @@ static bool precheck(void) {
       IrInst *in = &b->insts[k];
       if (!operand_ok(&in->a) || !operand_ok(&in->b))
         return false;
-      if (is_mem_op(in->op) &&
+      if (ir_has_addr(in) &&
           in->addr.kind == IRA_VREG && !valid_loc(in->addr.vreg))
         return false;
-      if (is_mem_op(in->op) && in->addr.has_index &&
+      if (ir_has_addr(in) && in->addr.has_index &&
           (!valid_loc(in->addr.index) || !(in->addr.scale == 1 || in->addr.scale == 2 ||
                                            in->addr.scale == 4 || in->addr.scale == 8)))
         return false;
@@ -3280,7 +3459,7 @@ static bool precheck(void) {
         if (in->imm > (1 << 30))
           return false;
       }
-      if (in->op == IR_CALL || in->op == IR_CXMUL || in->op == IR_ASM) {
+      if (ir_has_args(in)) {
         for (int j = 0; j < in->nargs; j++) {
           if (!operand_ok(&in->args[j]))
             return false;
@@ -3292,9 +3471,11 @@ static bool precheck(void) {
       }
       if (in->has_dst && !vdead(in->dst) && !valid_loc(in->dst))
         return false;
+      if (in->op == IR_INSN && !insn_ok(in))
+        return false;
       // Symbol and slot addresses are disp32 operands. A vreg base with a big
       // offset is handled in addr_mem with an add.
-      if (is_mem_op(in->op) &&
+      if (ir_has_addr(in) &&
           in->addr.kind != IRA_VREG && !fits32(in->addr.offset))
         return false;
       if (in->op == IR_PARAM && (in->imm < 0 || in->imm >= F->nparams))
@@ -3377,7 +3558,7 @@ static void compute_param_locs(void) {
   int64_t stk = 0;
   for (int k = 0; k < F->nparams; k++) {
     Type *a = F->param_aggr ? F->param_aggr[k] : NULL;
-    place_arg(&ploc[k], a, !a && irt_is_fp(F->param_types[k]), &gi, &xi, &stk);
+    place_arg(&ploc[k], a, a ? IRT_I64 : F->param_types[k], &gi, &xi, &stk);
     if (ploc[k].kind == PK_STACK)
       ploc[k].off += 8;  // the return address comes first
   }
@@ -3462,7 +3643,7 @@ static int64_t layout_frame(void) {
     IrBlock *b = F->blocks[k];
     for (int i = 0; i < b->ninsts; i++) {
       IrInst *in = &b->insts[i];
-      if ((is_mem_op(in->op) ||
+      if ((ir_has_addr(in) ||
            (in->op == IR_PARAM && in->aggr)) && in->addr.kind == IRA_SLOT)
         slot_used[in->addr.slot] = true;
       if (in->op == IR_CALL) {
@@ -3772,6 +3953,7 @@ bool ir_emit_x86_64(IrFunc *f, ObjFile *out) {
   else
     cur_target = &x86_target;
   xmm_scratch = target.ms_abi ? 5 : 15;
+  ir_fold_insn_mem(f);
   if (!getenv("ANDOC_IR_TEST_NO_RA"))
     ir_regalloc(f, cur_target);
 

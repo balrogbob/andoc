@@ -59,6 +59,7 @@
 // simplify_int_bin, simplify_ext and fold_xor_cmp use local records (DefRec)
 // that are valid only inside one block: a record is trusted while its source
 // has not been redefined (the serial wser), and a block's epoch ends it.
+#include "insn.h"
 #include "ir.h"
 
 #define OPT_MAX_ROUNDS 6
@@ -1371,13 +1372,19 @@ static bool walk_inst(Opt *o, IrBlock *b, int k, IrInst *in, int g) {
   }
 
   // Uses: copies and constants (immediates where the slot allows them).
-  if (in->op == IR_CALL || in->op == IR_CXMUL || in->op == IR_ASM) {
+  if (ir_has_args(in)) {
     for (int i = 0; i < in->nargs; i++)
       rewrite_val(o, &in->args[i], !irt_is_fp(in->args[i].type) && !in->args[i].aggr);
     if (in->op == IR_CALL && !in->callee)
       rewrite_val(o, &in->a, false);
     if (in->op == IR_CALL)
       fold_mem_call(o, in);
+    if (in->op == IR_INSN && in->insn_mem) {
+      // Such an instruction has an address in a register, without an offset.
+      IrOperand p = ir_vreg_op(o->f, in->addr.vreg);
+      rewrite_val(o, &p, false);
+      in->addr.vreg = p.vreg;
+    }
   } else {
     bool imm_ok = (is_int_binop(in->op) || in->op == IR_CMP || in->op == IR_CBR) &&
                   !irt_is_fp(in->type);
@@ -1858,6 +1865,7 @@ static bool removable(IrInst *in) {
   switch (in->op) {
   case IR_LOAD:
     return !in->is_volatile;
+  case IR_INSN:
   case IR_CONST: case IR_MOV: case IR_ADD: case IR_SUB: case IR_MUL:
   case IR_SDIV: case IR_UDIV: case IR_SREM: case IR_UREM: case IR_AND: case IR_OR:
   case IR_XOR: case IR_SHL: case IR_SAR: case IR_SHR: case IR_NEG: case IR_NOT:
@@ -1979,6 +1987,9 @@ static void dce(Opt *o) {
       if (in->op == IR_ASM) {
         dead = !asm_used && ir_asm_removable(in);
         asm_used = false;
+      } else if (in->op == IR_INSN && !in->has_dst) {
+        dead = !asm_used && in->insn->kind != INSN_STORE;
+        asm_used = false;
       }
       keep[k] = !dead;
       if (dead) {
@@ -2048,8 +2059,10 @@ static void dce(Opt *o) {
 
 static bool mem_fwd_enabled(void);
 
-static bool licm_pure(IrOp op) {
-  switch (op) {
+static bool licm_pure(IrInst *in) {
+  switch (in->op) {
+  case IR_INSN:
+    return in->has_dst && !in->insn_mem;
   case IR_CONST: case IR_MOV: case IR_ADD: case IR_SUB: case IR_MUL:
   case IR_AND: case IR_OR: case IR_XOR: case IR_SHL: case IR_SAR: case IR_SHR:
   case IR_NEG: case IR_NOT: case IR_ADDO: case IR_SUBO: case IR_MULO:
@@ -2177,6 +2190,7 @@ static bool wide_imm_inst(IrInst *in) {
 // when the function changed.
 static bool range_overlap(const IrAddr *a, int na, const IrAddr *b, int nb);
 static int mem_size_of(IrInst *in);
+static bool insn_stores(IrInst *in) { return in->op == IR_INSN && in->insn->kind == INSN_STORE; }
 
 // What a loop writes.
 typedef struct {
@@ -2190,7 +2204,7 @@ typedef struct {
 // change in's address. escaped: the slots whose address is taken.
 static bool may_write(IrInst *w, IrInst *in, const bool *escaped) {
   bool own = in->addr.kind == IRA_SLOT && !escaped[in->addr.slot];   // reached only by its slot
-  if (w->op != IR_STORE && w->op != IR_VSTORE)
+  if (w->op != IR_STORE && w->op != IR_VSTORE && w->op != IR_INSN)
     return !own;
   const IrAddr *a = &w->addr, *b = &in->addr;
   if (a->kind == b->kind && (a->kind == IRA_SLOT   ? a->slot == b->slot
@@ -2206,7 +2220,7 @@ static bool may_write(IrInst *w, IrInst *in, const bool *escaped) {
 
 // Whether the load in, in block b of the loop, can be done before the loop.
 static bool load_can_move(LoopMem *m, const Dom *dom, IrInst *in, int b, const bool *escaped) {
-  if (in->is_volatile || irt_is_vec(in->type))
+  if (in->is_volatile)
     return false;
   for (int i = 0; i < m->n; i++)
     if (may_write(m->w[i], in, escaped))
@@ -2236,7 +2250,7 @@ static void loop_mem(IrFunc *f, const Dom *dom, int h, const bool *inloop, LoopM
     for (int k = 0; k < b->ninsts; k++) {
       IrInst *in = &b->insts[k];
       if (in->op != IR_STORE && in->op != IR_VSTORE && in->op != IR_COPY && in->op != IR_ZERO &&
-          in->op != IR_CALL && in->op != IR_ASM)
+          in->op != IR_CALL && in->op != IR_ASM && !insn_stores(in))
         continue;
       if (m->n == m->cap) {
         m->cap = m->cap ? 2 * m->cap : 32;
@@ -2368,7 +2382,7 @@ static bool licm_step(IrFunc *f) {
           continue;
         varies[in->dst] = h;
         bool load = in->op == IR_LOAD && ir_opt_level >= 2 && mem_fwd_enabled();
-        if (!(load || licm_pure(in->op)) || ndefs[in->dst] != 1 || !dom_uses[in->dst])
+        if (!(load || licm_pure(in)) || ndefs[in->dst] != 1 || !dom_uses[in->dst])
           continue;
         if (npos == npos_cap) {
           npos_cap = npos_cap ? 2 * npos_cap : 32;
@@ -3626,7 +3640,7 @@ static bool loop_rotate(IrFunc *f) {
       continue;
     bool pure = true;
     for (int k = 0; k + 1 < hb->ninsts && pure; k++)
-      if (!licm_pure(hb->insts[k].op) && hb->insts[k].op != IR_LOAD)
+      if (!licm_pure(&hb->insts[k]) && hb->insts[k].op != IR_LOAD)
         pure = false;
     if (!pure || ht->target[0] == hb || ht->target[1] == hb || !leaves_loop(f, &dom, hb, mark, work))
       continue;
@@ -3762,7 +3776,7 @@ static bool range_overlap(const IrAddr *a, int na, const IrAddr *b, int nb) {
 }
 
 static int mem_size_of(IrInst *in) {
-  return in->op == IR_VSTORE ? 16 : in->mem_size;
+  return in->op == IR_VSTORE ? 16 : in->mem_size ? in->mem_size : 1 << 20;   // (IR_INSN: any size)
 }
 
 // The fact instruction `in` generates, if any.
@@ -3771,16 +3785,12 @@ static bool mem_fact_of(MemOpt *m, IrInst *in, MemFact *mf) {
     return false;
   memset(mf, 0, sizeof(*mf));
   if (in->op == IR_LOAD) {
-    if (irt_is_vec(in->type))
-      return false;
     if ((in->addr.kind == IRA_VREG && in->addr.vreg == in->dst) ||
         (in->addr.has_index && in->addr.index == in->dst))
       return false;
     mf->val = in->dst;
     mf->sg = in->mem_signed;
   } else if (in->op == IR_STORE) {
-    if (irt_is_vec(in->type))
-      return false;
     mf->is_store = true;
     if (in->a.kind == IRO_VREG) {
       mf->val = in->a.vreg;
@@ -4001,6 +4011,10 @@ static void mem_transfer(MemOpt *m, IrInst *in, int g, uint64_t *s) {
     if (ir_asm_writes_mem(in))
       mem_kill_any(m, s);
     break;
+  case IR_INSN:
+    if (insn_stores(in))
+      mem_kill_write(m, s, &in->addr, mem_size_of(in), 0);
+    break;
   case IR_PARAM:
     if (in->aggr)
       mem_kill_write(m, s, &in->addr, (int)in->aggr->size, 0);
@@ -4195,7 +4209,7 @@ static int mem_opt(IrFunc *f) {
     for (int k = 0; k < b->ninsts; k++) {
       IrInst *in = &b->insts[k];
       int g = m.gen[m.base[i] + k];
-      if (in->op == IR_LOAD && !in->is_volatile && !irt_is_vec(in->type)) {
+      if (in->op == IR_LOAD && !in->is_volatile) {
         // The most recent matching fact is as good as any: all available
         // facts for one address hold the same value.
         for (int j = m.ahead[addr_hash(&in->addr) & (m.nhash - 1)]; j >= 0; j = m.anext[j]) {
@@ -4339,6 +4353,8 @@ static bool gvn_pure(IrInst *in) {
     return !irt_is_vec(in->type);
   case IR_ADDR:
     return in->addr.kind == IRA_VREG;
+  case IR_INSN:
+    return in->has_dst && !in->insn_mem && in->nargs <= 3;
   default:
     return false;
   }
@@ -4352,6 +4368,19 @@ static bool gvn_key(Gvn *g, IrInst *in, int blk, int k, VKey *key) {
   key->bits = in->bits;
   key->is_signed = in->is_signed;
   key->cond = in->op == IR_CMP ? in->cond : 0;
+  if (in->op == IR_INSN) {
+    // Its text and constants, and up to three operands.
+    key->off = (intptr_t)in->insn;
+    int kind[3] = {0};
+    int64_t val[3] = {0};
+    for (int i = 0; i < in->nargs; i++)
+      if (!gvn_operand(g, &in->args[i], blk, k, &kind[i], &val[i]))
+        return false;
+    key->ak = kind[0], key->ai = val[0];
+    key->bk = kind[1], key->bi = val[1];
+    key->scale = kind[2], key->index = val[2];
+    return true;
+  }
   if (!gvn_operand(g, &in->a, blk, k, &key->ak, &key->ai) ||
       !gvn_operand(g, &in->b, blk, k, &key->bk, &key->bi))
     return false;

@@ -65,7 +65,7 @@
 // ranges are O(total live-in and live-out bits); occupancy checks are
 // O(ranges * log(occupied ranges)) per register tried.
 
-#include "asm_stmt.h"
+#include "insn.h"
 #include "ir.h"
 
 typedef struct {
@@ -184,13 +184,17 @@ static bool is_callee_saved(const IrTarget *t, int reg, bool fp) {
   return t->callee_saved && t->callee_saved(reg, fp);
 }
 
+// Whether the program has vectors of its own. Loops of the vectorizer alone do
+// without callee-saved registers and coalesced copies for V128 values.
+static bool own_vectors;
+
 // May c be given reg? A value that crosses a call needs a callee-saved
-// register; a V128 never gets one (its upper 64 bits are not preserved).
+// register; a V128 that does has none (its upper 64 bits are not preserved).
 static bool may_hold(const IrTarget *t, int reg, const Iv *c) {
   bool cs = is_callee_saved(t, reg, c->fp);
   if (c->avoid >> reg & 1)
     return false;
-  if (cs && c->vec)
+  if (cs && c->vec && (c->crosses || !own_vectors))
     return false;
   return c->crosses ? cs : true;
 }
@@ -329,6 +333,10 @@ static void hint_inst(Iv *iv, IrInst *in) {
   case IR_VBIN:  // two-address: dst = a <vop> b (b may be a V128 or a count)
     if (a_vreg)
       set_hint(iv, d, in->a.vreg);
+    break;
+  case IR_INSN:
+    if (in->insn->tied && in->nargs && in->args[0].kind == IRO_VREG)
+      set_hint(iv, d, in->args[0].vreg);
     break;
   default:
     break;
@@ -1508,6 +1516,8 @@ static int64_t asm_def_pos(IrBlock *b, int k, int64_t pos) {
   while (b->insts[j].op == IR_ASMOUT)
     j--;
   pos -= 2 * (int64_t)(k - j);
+  if (b->insts[j].op == IR_INSN)
+    return pos + 1;
   AsmStmt *s = b->insts[j].as->s;
   int64_t op = b->insts[k].imm;
   bool early = j > 0 && op < s->nops && s->ops[op].early && ir_asm_tied(&b->insts[j], (int)op) < 0;
@@ -1749,6 +1759,7 @@ void ir_regalloc(IrFunc *f, const IrTarget *t) {
   // (-1 when not live there). Every open vreg at a block's start is live-in,
   // so closing the live-in set closes them all.
   int64_t *open_end = malloc(sizeof(int64_t) * (nv + 1));
+  own_vectors = false;
   for (int v = 0; v < nv + 1; v++)
     open_end[v] = -1;
 
@@ -1786,6 +1797,23 @@ void ir_regalloc(IrFunc *f, const IrTarget *t) {
       if (in->op == IR_CALL && in->aggr && in->b.kind == IRO_VREG &&
           open_end[in->b.vreg] < 0)
         open_end[in->b.vreg] = pos + 2;
+      if (in->op == IR_INSN) {
+        own_vectors = true;
+        // The other operands of an instruction that writes its result early do
+        // not have the register of that, unless they are the value it starts with.
+        int tie = in->insn->tied && in->nargs && in->args[0].kind == IRO_VREG ? in->args[0].vreg : -1;
+        for (int i = 0; in->insn->early && i < in->nargs; i++)
+          if (in->args[i].kind == IRO_VREG && in->args[i].vreg != tie && open_end[in->args[i].vreg] < 0)
+            open_end[in->args[i].vreg] = pos + 1;
+        if (in->insn->early && in->insn_mem) {
+          if (in->addr.kind == IRA_VREG && open_end[in->addr.vreg] < 0)
+            open_end[in->addr.vreg] = pos + 1;
+          if (in->addr.has_index && open_end[in->addr.index] < 0)
+            open_end[in->addr.index] = pos + 1;
+        }
+      } else if (irt_is_vec(in->type) && in->op < IR_VLOAD && in->op != IR_MOV) {
+        own_vectors = true;
+      }
       int **ps;
       int n = inst_uses(in, &ps);
       for (int i = 0; i < n; i++) {
@@ -1975,7 +2003,7 @@ void ir_regalloc(IrFunc *f, const IrTarget *t) {
           if (d == s2 || skip[d] || skip[s2])
             continue;
           Iv *x = &iv[d], *y = &iv[s2];
-          if (!x->ref || !y->ref || x->fp != y->fp || x->vec || y->vec || x->remat ||
+          if (!x->ref || !y->ref || x->fp != y->fp || x->vec != y->vec || (x->vec && !own_vectors) || x->remat ||
               y->remat || x->spilled || y->spilled)
             continue;
           // Disjoint?

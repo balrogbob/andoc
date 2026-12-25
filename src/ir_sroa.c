@@ -431,7 +431,9 @@ static void put_copy(Sroa *r, IrAddr d, IrAddr s, int n) {
 }
 
 static void put_zero(Sroa *r, Piece *p) {
-  put_def(r, IR_CONST, p->t, p->vreg);
+  IrInst *in = put_def(r, IR_CONST, p->t, p->vreg);
+  if (irt_is_vec(p->t))
+    ir_vec_zero(in);
 }
 
 // Copies n bytes from s (a slot that is split, at soff; or the address sa if s
@@ -680,7 +682,7 @@ bool ir_sroa(IrFunc *f) {
         if (!p->size || p->mem)
           continue;
         bool fp = p->fp > p->in;
-        p->t = p->size == 8 ? (fp ? IRT_F64 : IRT_I64) : p->size == 4 && fp ? IRT_F32 : IRT_I32;
+        p->t = p->size == 16 ? IRT_V128 : p->size == 8 ? (fp ? IRT_F64 : IRT_I64) : p->size == 4 && fp ? IRT_F32 : IRT_I32;
         p->vreg = ir_new_vreg(f, p->t, NULL);
       }
     }

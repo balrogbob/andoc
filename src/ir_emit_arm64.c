@@ -62,7 +62,7 @@
 // (the unit test assigns registers and spill slots by hand). The caller must
 // then create every spill slot itself with ir_new_slot.
 
-#include "asm_stmt.h"
+#include "insn.h"
 #include "ir.h"
 #include <string.h>
 
@@ -779,7 +779,9 @@ static void fp_done(int v, int reg) {
 static void load_reg(int v, bool fp, int dst) {
   IrLoc *l = loc_of(v);
   if (l->kind == IRL_REG) {
-    if (fp)
+    if (irt_is_vec(F->vregs[v].type))
+      mov_vec(dst, l->reg);
+    else if (fp)
       mov_fp(dst, l->reg);
     else
       mov_gp(true, dst, l->reg);
@@ -930,9 +932,10 @@ static int64_t classify_args(int n, const IrType *types, Type **aggr, bool sret,
       } else if (!fp && ngrn < 8) {
         L->reg = ngrn++;
       } else {
+        int64_t size = irt_is_vec(types[i]) ? 16 : 8;
         L->stack = true;
-        L->off = nsaa;
-        nsaa += 8;
+        L->off = nsaa = align_to(nsaa, size);
+        nsaa += size;
       }
       continue;
     }
@@ -1877,7 +1880,7 @@ static void emit_call(IrInst *in) {
       st_gp(8, X16, SP, a->off);
     } else if (irt_is_fp(o->type)) {
       int fv = fp_src(o->vreg, V0);
-      st_fp(8, fv, SP, a->off);
+      st_fp(fp_spill_size(o->vreg), fv, SP, a->off);
     } else {
       int rv = is_zero_vreg(o->vreg) ? XZR : gp_src(o->vreg, X16);
       st_gp(8, rv, SP, a->off);
@@ -1925,7 +1928,10 @@ static void emit_call(IrInst *in) {
   if (in->has_dst) {
     if (irt_is_fp(in->type)) {
       int fd = fp_dst(in->dst);
-      mov_fp(fd, V0);
+      if (irt_is_vec(in->type))
+        mov_vec(fd, V0);
+      else
+        mov_fp(fd, V0);
       fp_done(in->dst, fd);
     } else {
       int rd = gp_dst(in->dst);
@@ -1986,14 +1992,17 @@ static void emit_param(IrInst *in) {
   }
   IrLoc *dl = loc_of(in->dst);
   bool fp = L->fp;
+  int size = fp ? fp_spill_size(in->dst) : 8;
   if (!L->stack) {
     if (dl->kind == IRL_REG) {
-      if (fp)
+      if (size == 16)
+        mov_vec(dl->reg, L->reg);
+      else if (fp)
         mov_fp(dl->reg, L->reg);
       else
         mov_gp(true, dl->reg, L->reg);
     } else if (fp) {
-      st_fp(8, L->reg, BASE, slot_off(dl->slot));
+      st_fp(size, L->reg, BASE, slot_off(dl->slot));
     } else {
       st_gp(8, L->reg, BASE, slot_off(dl->slot));
     }
@@ -2003,12 +2012,12 @@ static void emit_param(IrInst *in) {
   int64_t off = PARAM_OFF + L->off;
   if (dl->kind == IRL_REG) {
     if (fp)
-      ld_fp(8, dl->reg, BASE, off);
+      ld_fp(size, dl->reg, BASE, off);
     else
       ld_gp(8, false, dl->reg, BASE, off);
   } else if (fp) {
-    ld_fp(8, V0, BASE, off);
-    st_fp(8, V0, BASE, slot_off(dl->slot));
+    ld_fp(size, V0, BASE, off);
+    st_fp(size, V0, BASE, slot_off(dl->slot));
   } else {
     ld_gp(8, false, X16, BASE, off);
     st_gp(8, X16, BASE, slot_off(dl->slot));
@@ -2064,6 +2073,173 @@ static void emit_cxmul_thunk(IrType t, Obj *callee) {
   ObjSymbol *sym = obj_symbol(OUT, cxmul_thunk(t));
   obj_define(sym, SEC, start, here() - start, ST_FUNC);
   sym->bind = SB_LOCAL;
+}
+
+// Instructions with a text (IR_INSN; insn.h). An operand that has no register, or
+// one that the instruction cannot name, goes to one of v0-v7, as do the vectors of
+// a structure that are not in consecutive registers.
+
+typedef struct {
+  int reg[INSN_MAXOPS];
+  uint32_t staged;             // operands that are moved to (or, the result, from) reg
+  int out[4];                  // vregs of the result, -1: not needed
+} InsnRegs;
+
+static bool vreg_reg(int v, int *reg) {
+  *reg = v >= 0 && F->vregs[v].loc.kind == IRL_REG ? F->vregs[v].loc.reg : -1;
+  return *reg >= 0;
+}
+
+// The first register if the n operands (or vregs) are in consecutive ones, or -1.
+static int consecutive(const IrOperand *o, int n) {
+  int first = -1, r;
+  for (int i = 0; i < n; i++) {
+    if (o[i].kind != IRO_VREG || !vreg_reg(o[i].vreg, &r) || (i && r != first + i))
+      return -1;
+    if (!i)
+      first = r;
+  }
+  return first;
+}
+
+// The highest n free registers in a row, or -1.
+static int take(uint32_t *free, int n) {
+  for (int r = 8 - n; r >= 0; r--) {
+    uint32_t m = ((1u << n) - 1) << r;
+    if ((*free & m) == m) {
+      *free &= ~m;
+      return r;
+    }
+  }
+  return -1;
+}
+
+// Chooses the registers of the instruction k of b. False if there are too few.
+static bool insn_regs(IrBlock *b, int k, InsnRegs *p) {
+  IrInst *in = &b->insts[k];
+  Insn *s = in->insn;
+  uint32_t free = 0xff;
+  memset(p, 0, sizeof *p);
+  bool result = s->kind != INSN_STORE, fp = result && s->s.ops[0].cls == AC_FP;
+  int nout = result ? s->nregs[0] : 0;
+  IrOperand out[4] = {0};
+  for (int i = 0; i < 4; i++)
+    p->out[i] = -1;
+  if (in->has_dst)
+    p->out[0] = in->dst;
+  for (int i = k + 1; nout > 1 && i < b->ninsts && b->insts[i].op == IR_ASMOUT; i++)
+    p->out[b->insts[i].imm] = b->insts[i].dst;
+  for (int i = 0; i < nout; i++)
+    if (p->out[i] >= 0 && F->vregs[p->out[i]].loc.kind == IRL_NONE)
+      p->out[i] = -1;
+    else if (p->out[i] >= 0)
+      out[i] = ir_vreg_op(F, p->out[i]);
+  if (result) {
+    int r = consecutive(out, nout);
+    // Operands that are read after the result, or a part of it, is written.
+    for (int j = 0; r >= 0 && s->early && j < in->nargs; j++) {
+      IrOperand *o = &in->args[j];
+      int x;
+      if (o->kind != IRO_VREG || irt_is_fp(o->type) != fp || !vreg_reg(o->vreg, &x) || x < r || x >= r + nout)
+        continue;
+      if (s->tied && j < nout ? x == r + j || nout == 1 : s->tied && nout == 1 && in->args[0].kind == IRO_VREG && in->args[0].vreg == o->vreg)
+        continue;
+      r = -1;
+    }
+    int a;
+    if (r >= 0 && s->early && !fp && in->insn_mem && vreg_reg(in->addr.vreg, &a) && a == r)
+      r = -1;
+    if (r < 0) {
+      p->staged |= 1;
+      r = !fp ? X0 : nout == 1 ? V31 : take(&free, nout);
+    }
+    p->reg[0] = r;
+  }
+  int j = 0, ng = X1;
+  for (int pass = 0; pass < 2; pass++, j = 0)      // structures first
+    for (int i = 0; i < s->nargs; i++) {
+      int n = s->arg[i], cnt = s->nregs[n], r;
+      AsmOperand *op = &s->s.ops[n];
+      if (op->kind == AO_MEM) {
+        if (pass && !vreg_reg(in->addr.vreg, &r)) {
+          r = ng++;
+          p->staged |= 1u << n;
+        }
+        if (pass)
+          p->reg[n] = r;
+        continue;
+      }
+      IrOperand *o = &in->args[j];
+      bool tied = s->tied && !j;
+      j += cnt;
+      if (pass != (cnt == 1))
+        continue;
+      r = consecutive(o, cnt);
+      if (tied) {
+        if (r != p->reg[0])
+          p->staged |= 1u << n;
+        r = p->reg[0];
+      } else if (r < 0 || (s->low >> n & 1 && r > 15)) {
+        p->staged |= 1u << n;
+        r = op->cls == AC_INT ? ng++ : take(&free, cnt);
+        if (r < 0)
+          return false;
+      }
+      p->reg[n] = r;
+    }
+  return true;
+}
+
+static void emit_insn(IrBlock *b, int k) {
+  IrInst *in = &b->insts[k];
+  Insn *s = in->insn;
+  InsnRegs p;
+  insn_regs(b, k, &p);      // (it has been checked: insns_ok)
+  if (s->kind != INSN_STORE && p.out[0] < 0 && p.out[1] < 0 && p.out[2] < 0 && p.out[3] < 0)
+    return;
+  int j = 0;
+  for (int i = 0; i < s->nargs; i++) {
+    int n = s->arg[i];
+    if (s->s.ops[n].kind == AO_MEM) {
+      if (p.staged >> n & 1)
+        load_reg(in->addr.vreg, false, p.reg[n]);
+      continue;
+    }
+    for (int q = 0; q < s->nregs[n]; q++, j++) {
+      IrOperand *o = &in->args[j];
+      if (!(p.staged >> n & 1))
+        continue;
+      if (o->kind == IRO_IMM)
+        mov_imm(p.reg[n], o->imm);
+      else
+        load_reg(o->vreg, irt_is_fp(o->type), p.reg[n] + q);
+    }
+  }
+  insn_emit(OUT, SEC, s, p.reg, in->tok);
+  for (int i = 0; i < 4; i++) {
+    int r = p.reg[0] + i, v = p.out[i], d;
+    if (v < 0 || !(p.staged & 1) || s->kind == INSN_STORE)
+      continue;
+    if (s->s.ops[0].cls == AC_INT) {
+      d = gp_dst(v);
+      mov_gp(true, d, r);
+      gp_done(v, d);
+    } else if (vreg_reg(v, &d)) {
+      irt_is_vec(F->vregs[v].type) ? mov_vec(d, r) : mov_fp(d, r);
+    } else {
+      fp_done(v, r);
+    }
+  }
+}
+
+// Whether the scratch registers suffice for every instruction.
+static bool insns_ok(void) {
+  InsnRegs p;
+  for (int i = 0; have_vectors && i < F->nblocks; i++)
+    for (int k = 0; k < F->blocks[i]->ninsts; k++)
+      if (F->blocks[i]->insts[k].op == IR_INSN && !insn_regs(F->blocks[i], k, &p))
+        return false;
+  return true;
 }
 
 static void emit_inst(IrInst *in) {
@@ -2396,7 +2572,9 @@ static bool emit_body(void) {
         ZSTAMP[d] = 0;
       if (in->op == IR_ASM)
         ir_asm_emit(&env, blk, k);
-      if (in->op == IR_ASM || in->op == IR_ASMOUT)
+      if (in->op == IR_INSN)
+        emit_insn(blk, k);
+      if (in->op == IR_ASM || in->op == IR_ASMOUT || in->op == IR_INSN)
         continue;
       if (ir_is_terminator(in->op))
         emit_terminator(in, b + 1);
@@ -2439,40 +2617,15 @@ static void set_binding(ObjSymbol *sym, Obj *var) {
   }
 }
 
-// V128 values reach this emitter only in vector instructions and IR_MOV.
-// Parameters, results and call operands of V128 type are not implemented (the
-// vectorizer does not produce them), so such a function is declined.
-static bool vec_unsupported(IrFunc *f) {
-  for (int i = 0; i < f->nparams; i++)
-    if (irt_is_vec(f->param_types[i]))
-      return true;
-  if (f->has_ret && irt_is_vec(f->ret_type))
-    return true;
-  for (int b = 0; b < f->nblocks; b++)
-    for (int i = 0; i < f->blocks[b]->ninsts; i++) {
-      IrInst *in = &f->blocks[b]->insts[i];
-      if (in->op == IR_RET && in->has_a && irt_is_vec(f->vregs[in->a.vreg].type))
-        return true;
-      if (in->op == IR_CALL) {
-        if (in->has_dst && irt_is_vec(f->vregs[in->dst].type))
-          return true;
-        for (int k = 0; k < in->nargs; k++)
-          if (in->args[k].kind == IRO_VREG && irt_is_vec(f->vregs[in->args[k].vreg].type))
-            return true;
-      }
-    }
-  return false;
-}
-
 bool ir_emit_arm64(IrFunc *f, ObjFile *out) {
-  if (vec_unsupported(f))
-    return false;
   F = f;   // before the allocator: arm64_remat_def reads the slots
   if (!getenv(ANDOC_IR_NO_RA_ENV))
     ir_regalloc(f, &ARM64_IR_TARGET);
   OUT = out;
   for (int b = 0; b < f->nblocks; b++)
     f->blocks[b]->id = b;
+  if (!insns_ok())
+    return false;
 
   Obj *fn = f->fn;
   ObjSection *text = obj_section(out, ".text", SEC_PROGBITS, SECF_ALLOC | SECF_EXEC, 16);
