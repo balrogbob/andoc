@@ -18,14 +18,35 @@ COUNTS = {8: 'b', 16: 'w', 32: 'l', 64: 'q'}
 MOVES = re.compile(r'v(ld|st|get|set|dup|mov|copy|create|combine|reinterpret|ext|zip|uzp|trn|rev|bsl|neg|abs)\w*')
 
 
+# The pure functions of <arm_acle.h>: result, names, operands.
+W, D, L = 'uint32_t', 'uint64_t', 'unsigned long'
+ACLE = [
+    (W, '__crc32b __crc32cb', W, 'uint8_t'), (W, '__crc32h __crc32ch', W, 'uint16_t'),
+    (W, '__crc32w __crc32cw', W, W), (W, '__crc32d __crc32cd', W, D),
+    ('unsigned', '__clz __cls', W), ('unsigned', '__clzl __clsl', L), ('unsigned', '__clzll __clsll', D),
+    (W, '__rbit __rev __rev16', W), (L, '__rbitl __revl __rev16l', L), (D, '__rbitll __revll __rev16ll', D),
+    ('int16_t', '__revsh', 'int16_t'), (W, '__ror', W, W), (L, '__rorl', L, W), (D, '__rorll', D, W),
+    ('double', '__rintn __rint32z __rint32x __rint64z __rint64x', 'double'),
+    ('float', '__rintnf __rint32zf __rint32xf __rint64zf __rint64xf', 'float'), ('int32_t', '__jcvt', 'double'),
+]
+
+
+TRANSACTIONS = ('__tstart', '__tcommit', '__tcancel', '__ttest')
+TME = 'transactional memory was withdrawn by Arm; no processor has it'
+
+
 class Internal(dict):
     """The names that gcc's header has for itself."""
 
     def __missing__(self, name):
-        return 'not a name of ACLE'
+        if name in neon.fns:
+            return 'takes or returns a half-precision number, for which andoc has no type yet'
+        return TME if name in TRANSACTIONS else 'not a name of ACLE'
 
     def __contains__(self, name):
-        return name.startswith('_')
+        if name in neon.fns and name not in neon.wanted():
+            return True
+        return name in TRANSACTIONS or name.startswith(('_A', '__a', '__A', '__D', '__I', '_TM', '_G'))
 
 
 def values(imm):
@@ -40,9 +61,9 @@ class Arm64(common.Arch):
     cc_flags = ['--target=aarch64-linux-gnu']
     link = ['aarch64-linux-gnu-gcc', '-static']
     run = ['qemu-aarch64']
-    include = '#include <arm_neon.h>\n#include "arm64_ref.h"'
-    own = ['arm_neon.h']
-    ref_headers = r'arm_neon\.h|arm_fp16\.h'
+    include = '#include <arm_neon.h>\n#include <arm_acle.h>\n#include "arm64_ref.h"'
+    own = ['arm_neon.h', 'arm_acle.h']
+    ref_headers = r'arm_(neon|fp16|acle)\.h'
     missing_ok = Internal()
 
     def functions(self):
@@ -51,6 +72,12 @@ class Arm64(common.Arch):
     def extra(self):
         rng = random.Random(1)
         out = []
+        for ret, names, *types in ACLE if 'arm_acle.h' in self.own else ():
+            load = ''.join('%s v%d; memcpy(&v%d, in + %d, sizeof v%d); ' % (t, i, i, 32 * i, i) for i, t in enumerate(types))
+            for n in names.split():
+                call = '%s r = %s(%s);' % (ret, n, ', '.join('v%d' % i for i in range(len(types))))
+                out.append(Case(n, load + call + ' memcpy(out, &r, sizeof r);', ''.join(t[0] if t in ('float', 'double') else 'i' for t in types),
+                                300, {'float': 4, 'double': 8}.get(ret, 0)))
         for f in self.functions():
             out += self.cases(f, rng)
         return out
@@ -143,6 +170,12 @@ class Arm64(common.Arch):
             return f.read()
 
 
+def acle_names():
+    with open(os.path.join(common.ROOT, 'include/arm_acle.h')) as f:
+        text = f.read()
+    return set(re.findall(r'^(?:#define|__ARM_ACLE_FN .*?) ?\b(__[a-z]\w*)\(', text, re.M))
+
+
 def main():
     arch = Arm64()
     arch.rows = 120
@@ -153,9 +186,12 @@ def main():
         arch.ref_flags = arch.ref_flags + ['-DREF=%d' % zlib.crc32(f.read().encode())]
     if everything:
         arch.cc_flags = []
+        arch.own = ['arm_neon.h']
+        arch.ref_headers = r'arm_(neon|fp16)\.h'
+        arch.include = arch.include.replace('#include <arm_acle.h>\n', '#define __ARM_ACLE_FN\n')
         sys.argv.append('--lang=c')
     arch.names = set(neon.fns if everything else neon.wanted())
-    common.own_names = lambda arch, incdir: arch.names
+    common.own_names = lambda arch, incdir: arch.names | acle_names() if 'arm_acle.h' in arch.own else arch.names
     if subprocess.run([sys.executable, os.path.join(common.ROOT, 'tools/gen_arm_neon.py'), '--check']).returncode:
         return 1
     return common.main(arch, 'aarch64')
