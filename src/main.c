@@ -1511,7 +1511,7 @@ static bool strict_options;  // -Werror=unknown-warning-option
 // The processor's features, once the target is known. -march=... counts first,
 // wherever it stands.
 static void setup_isa(void) {
-  static char *m_options[] = {"64", "sse", "sse2", "mmx", "fxsr", "fpmath=sse", "cmodel=small", "tune=generic", NULL};
+  static char *m_options[] = {"64", "sse", "sse2", "mmx", "fxsr", "fpmath=sse", "cmodel=small", "tune=generic", "cx16", NULL};
   isa_default();
   for (int first = 1; first >= 0; first--)
     for (int i = 0; i < m_opts.len; i++) {

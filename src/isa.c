@@ -49,6 +49,7 @@ static const Feature x86_features[] = {
   {"rdseed", ISA_RDSEED, 0, "__RDSEED__"},
   {"prfchw", ISA_PRFCHW, 0, "__PRFCHW__"},
   {"sahf", ISA_LAHF, 0, "__LAHF_SAHF__"},
+  {"lahf-lm", ISA_LAHF, 0, "__LAHF_SAHF__"},
   {"avx", 0, X_V2, NULL},
   {"avx2", 0, X_V2, NULL},
   {"fma", 0, X_V2, NULL},
@@ -232,7 +233,7 @@ void isa_macros(void (*define)(char *name, char *value)) {
   } else {
     static char *base[][2] = {
       {"__ARM_NEON", "1"}, {"__ARM_FEATURE_FMA", "1"}, {"__ARM_FEATURE_NUMERIC_MAXMIN", "1"},
-      {"__ARM_FEATURE_DIRECTED_ROUNDING", "1"}, {"__ARM_FEATURE_CLZ", "1"}, {"__ARM_FEATURE_IDIV", "1"},
+      {"__AARCH64_CMODEL_SMALL__", "1"}, {"__ARM_FEATURE_CLZ", "1"}, {"__ARM_FEATURE_IDIV", "1"},
       {"__ARM_FEATURE_UNALIGNED", "1"}, {"__ARM_ARCH_ISA_A64", "1"}, {"__ARM_ALIGN_MAX_PWR", "28"},
       {"__ARM_ALIGN_MAX_STACK_PWR", "16"}, {"__ARM_SIZEOF_MINIMAL_ENUM", "4"}, {"__ARM_SIZEOF_WCHAR_T", "4"}};
     for (size_t i = 0; i < sizeof(base) / sizeof(*base); i++)

@@ -7,6 +7,7 @@
 #include <__ac/refwrap.h>
 #include <__ac/throw.h>
 #include <errno.h>
+#include <limits>        // as in <cmath>
 #include <pthread.h>
 #include <tuple>
 

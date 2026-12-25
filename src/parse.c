@@ -640,6 +640,10 @@ static void apply_attr(Attr *attr, Token *name, Token *open) {
     attr->is_used = true;
   } else if (attr_is(name, "noinline") || attr_is(name, "noipa")) {
     attr->is_noinline = true;
+  } else if (attr_is(name, "optnone") ||
+             (attr_is(name, "optimize") && arg && arg->kind == TK_STR && arg->str && arg->str[strspn(arg->str, "-")] == 'O' &&
+              !strcmp(arg->str + strspn(arg->str, "-") + 1, "0"))) {
+    attr->no_optimization = true;
   } else if (attr_is(name, "always_inline")) {
     attr->is_always_inline = true;
   } else if (attr_is(name, "noreturn")) {
@@ -4754,6 +4758,8 @@ static Obj *declare_global(Token *name_tok, Type *ty, Attr *attr, bool is_def) {
       o->is_used_attr = true;
     if (attr->is_noinline)
       o->is_noinline = true;
+    if (attr->no_optimization)
+      o->fenv_access = true;
     if (attr->is_always_inline)
       o->is_always_inline = true;
     if (attr->is_gnu_inline)
@@ -6627,7 +6633,9 @@ Node *builtin_expr(Token **rest, Token *tok) {
 
   Node *a[8] = {0};
   int n = parse_args(rest, open, a, 8);
-  Node *r = NULL;
+  Node *r = cpu_builtin(nm, a, n, tok);
+  if (r)
+    return r;
   add_type(a[0]);
 
   if (!strcmp(nm, "__builtin_expect") || !strcmp(nm, "__builtin_expect_with_probability")) {
@@ -8246,7 +8254,7 @@ static void function_definition(Token **rest, Token *tok, Type *fty, Token *name
   fn->locals = params;
 
   cur_fn = fn;
-  fn->fenv_access = fenv_access;
+  fn->fenv_access |= fenv_access;
   cur_ref_owner = fn;
   cur_func_str = NULL;
   memset(&cur_labels, 0, sizeof(cur_labels));

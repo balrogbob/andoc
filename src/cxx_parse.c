@@ -1497,6 +1497,7 @@ void symbol_attributes(Obj *o, Attr *a) {
   o->is_weak |= a->is_weak;
   o->is_used_attr |= a->is_used;
   o->is_noinline |= a->is_noinline;
+  o->fenv_access |= a->no_optimization;
   o->is_always_inline |= a->is_always_inline;
   o->is_noreturn |= a->is_noreturn;
   o->constructor_prio = MAX(o->constructor_prio, a->ctor_prio);
@@ -2065,6 +2066,7 @@ void merge_attributes(Attr *to, Attr *a) {
   to->is_weak |= a->is_weak;
   to->is_used |= a->is_used;
   to->is_noinline |= a->is_noinline;
+  to->no_optimization |= a->no_optimization;
   to->is_always_inline |= a->is_always_inline;
   to->is_noreturn |= a->is_noreturn;
   to->is_dllexport |= a->is_dllexport;

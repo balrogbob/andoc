@@ -11,12 +11,15 @@
 
 static bool x86(void) { return target.arch == ARCH_X86_64; }
 
+extern Type *ty_int128, *ty_uint128;
+
 // The integer type of this size.
 static Type *int_of(int size, bool is_unsigned) {
   switch (size) {
   case 1: return is_unsigned ? ty_uchar : ty_schar;
   case 2: return is_unsigned ? ty_ushort : ty_short;
   case 4: return is_unsigned ? ty_uint : ty_int;
+  case 16: return is_unsigned ? ty_uint128 : ty_int128;
   default:
     if (target.long_size == 8)
       return is_unsigned ? ty_ulong : ty_long;
@@ -358,6 +361,9 @@ static Node *insn_builtin(Token **rest, Token *tok, InsnKind kind) {
       add_type(e);
       mem = false;
     } else if (is_integer(e->ty)) {
+      Node *v;
+      if (opt_cxx_version && !is_const_node(e) && const_value(e, &v) && v->kind == ND_NUM)
+        e = v;                         // a constant variable, say
       e = new_cast(e, int_promote(e->ty));
     } else if (e->ty->kind == TY_STRUCT || is_vector(e->ty) || is_flonum(e->ty)) {
       e = dup_node(e);
@@ -451,13 +457,16 @@ static bool is_held(Node *e) {
          (e->kind == ND_INSN && !e->args && e->insn->kind == INSN_PURE);
 }
 
-static Node *hold(Node *e) {
-  if (is_held(e))
-    return e;
+// e as an object in memory.
+static Node *in_temp(Node *e) {
   Obj *t = new_local_in(fn, unqualified(e->ty), e->tok);
   t->name = temp_name;
   pre = seq(pre, assign(var(t, e->tok), e));
   return var(t, e->tok);
+}
+
+static Node *hold(Node *e) {
+  return is_held(e) ? e : in_temp(e);
 }
 
 // A number for the text of an instruction. Other constants go to registers.
@@ -638,6 +647,8 @@ static Node *in_memory(Node *lv, Type *ty, Node *idx) {
 static Node *element(Node *a, int i) {
   Type *base = a->ty->base;
   int size = base->size;
+  if (size == 16)          // long double, __int128
+    return in_memory(in_temp(a), base, num(0, ty_int, a->tok));
   if (is_flonum(base)) {
     if (i == 0)
       return insn1(base, "", a);
@@ -671,6 +682,8 @@ static Node *element(Node *a, int i) {
 // The number e in element 0 of a vector of 16 bytes; the others have any value, or are 0.
 static Node *in_lane0(Node *e, bool zero) {
   Type *base = unqualified(e->ty), *ty = wide(base);
+  if (base->size == 16)
+    return in_memory(in_temp(e), ty, num(0, ty_int, e->tok));
   if (base->kind == TY_FLOAT) {
     if (!zero)
       return insn1(ty, "", e);
@@ -731,6 +744,8 @@ static Node *build(Type *ty, Node **e, Token *tok) {
   int n = ty->array_len, nvar = 0, last = 0;
   bool same = true;
   char bytes[16] = {0};
+  if (base->size == 16)
+    return in_lane0(cast(lower(e[0]), base), false);
   for (int i = 0; i < n; i++) {
     if (is_const_node(e[i]) && quiet_constant(e[i]))
       scalar_constant(e[i], base, bytes + i * base->size);
@@ -1230,6 +1245,8 @@ static Node *compare(Node *n, Node *a, Node *b) {
   Type *ty = a->ty, *base = ty->base;
   NodeKind k = n->kind;
   bool fp = is_flonum(base);
+  if (base->size == 16)
+    return by_lanes(n, a, b);
   if (!x86()) {
     if (k == ND_LT || k == ND_LE) {   // cmgt, cmge with the operands swapped
       char *op = fp ? (k == ND_LT ? "fcmgt" : "fcmge") : base->is_unsigned ? (k == ND_LT ? "cmhi" : "cmhs")
@@ -1302,6 +1319,8 @@ static Node *shift_operator(Node *n, Node *a) {
   Type *ty = n->ty, *base = ty->base;
   Token *tok = n->tok;
   int size = base->size, bits = 8 * size;
+  if (size == 16)
+    return by_lanes(n, a, lower(n->rhs));
   bool left = n->kind == ND_SHL, arith = !left && !base->is_unsigned;
   Node *count = shift_count(n->rhs);
   bool known = count && is_const_node(count) && quiet_constant(count);
@@ -1343,6 +1362,8 @@ static Node *shift_operator(Node *n, Node *a) {
 static Node *arithmetic(Node *n, Node *a, Node *b) {
   Type *ty = n->ty, *base = ty->base;
   bool fp = is_flonum(base);
+  if (base->size == 16)
+    return by_lanes(n, a, b);
   char *op = n->kind == ND_ADD ? "add" : n->kind == ND_SUB ? "sub" : n->kind == ND_MUL ? "mul" : "div";
   if (fp)
     return insn2(ty, x86() ? format("{m} %sp%c %%2, %%0", op, base->size == 4 ? 's' : 'd')
@@ -1358,6 +1379,8 @@ static Node *arithmetic(Node *n, Node *a, Node *b) {
 
 static Node *negate(Node *n, Node *a) {
   Type *ty = n->ty, *base = ty->base;
+  if (base->size == 16)
+    return by_lanes(n, a, NULL);
   if (!x86())
     return insn1(ty, arm_text(is_flonum(base) ? "fneg %0$, %1$" : "neg %0$, %1$", ty), a);
   if (is_flonum(base))
@@ -1370,6 +1393,8 @@ static Node *convert(Node *n, Node *a) {
   bool tf = is_flonum(t), ff = is_flonum(f);
   if (to->size == from->size && tf == ff)
     return cast(a, to);
+  if (t->size == 16 || f->size == 16)
+    return by_lanes(n, a, NULL);
   if (x86()) {
     if (f->size == 4 && t->size == 4 && tf && !f->is_unsigned)
       return insn1(to, "{m} cvtdq2ps %1, %0", a);
@@ -1519,7 +1544,7 @@ static Node *lower_value(Node *n) {
   if (ty && is_vector(ty)) {
     check_size(ty, tok);
     bool operation = n->kind != ND_VAR && n->kind != ND_MEMBER && n->kind != ND_DEREF && n->kind != ND_INSN;
-    if (operation && is_const_node(n) && quiet_constant(n)) {
+    if (operation && ty->base->size < 16 && is_const_node(n) && quiet_constant(n)) {
       char bytes[16] = {0};
       vector_constant(n, bytes);
       return constant(unqualified(ty), bytes, tok);
@@ -1600,10 +1625,7 @@ static Node *lower_value(Node *n) {
     if (is_vector(ty)) {
       if (ty->size == 8)
         return insn1(ty, x86() ? "movq %q1, %0" : "fmov %d0, %x1", a);
-      Obj *t = new_local_in(fn, unqualified(a->ty), tok);
-      t->name = temp_name;
-      pre = seq(pre, assign(var(t, tok), a));
-      return in_memory(var(t, tok), ty, num(0, ty_int, tok));
+      return in_memory(in_temp(a), ty, num(0, ty_int, tok));
     }
     if (ty->size == 8)
       return insn1(ty, x86() ? "movq %1, %q0" : "fmov %x0, %d1", a);

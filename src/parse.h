@@ -26,6 +26,7 @@ typedef struct {
   bool is_weak;
   bool is_used;
   bool is_noinline;     // noinline / noipa
+  bool no_optimization; // optnone, optimize("O0")
   bool is_always_inline;
   bool is_gnu_inline;
   bool is_overloadable; // Clang's overloadable (see check_redeclaration)
@@ -125,6 +126,8 @@ Node *builtin_expr(Token **rest, Token *tok);
 Node *vector_builtin(Token **rest, Token *tok, char *nm);   // vector.c; NULL if nm is none
 Node *builtin_arg(Token **rest, Token *tok);
 Type *builtin_type_arg(Token **rest, Token *tok);
+bool const_value(Node *n, Node **out);   // cxx_const.c
+Node *cpu_builtin(char *nm, Node **a, int n, Token *tok);   // cpu_builtin.c
 Node *member_node(Node *base, Member *m, Token *tok);
 bool is_const_node(Node *n);
 int64_t eval(Node *node);

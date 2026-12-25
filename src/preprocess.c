@@ -72,7 +72,8 @@ const char *andoc_builtin_names[] = {
   "__builtin_strchr", "__builtin_abort", "__builtin_exit", "__builtin_malloc",
   "__builtin_free", "__builtin_abs", "__builtin_labs", "__builtin_llabs",
   "__builtin_object_size", "__builtin_dynamic_object_size", "__builtin_frame_address",
-  "__builtin_return_address", "__builtin_prefetch", "__builtin_classify_type",
+  "__builtin_return_address", "__builtin___clear_cache", "__builtin_cpu_init", "__builtin_cpu_supports",
+  "__builtin_cpu_is", "__builtin_prefetch", "__builtin_classify_type",
   "__atomic_load_n", "__atomic_load", "__atomic_store_n", "__atomic_store",
   "__atomic_exchange_n", "__atomic_exchange", "__atomic_compare_exchange_n",
   "__atomic_compare_exchange", "__atomic_fetch_add", "__atomic_fetch_sub",
@@ -122,7 +123,7 @@ static char *known_attributes[] = {
   "sentinel", "may_alias", "mode", "cleanup", "transparent_union", "fallthrough",
   "no_sanitize", "no_sanitize_address", "no_stack_protector", "noclone", "weakref",
   "externally_visible", "gnu_inline", "artificial", "alloc_size", "alloc_align",
-  "assume_aligned", "error", "warning", "leaf", "noipa", "optimize", "target", NULL,
+  "assume_aligned", "error", "warning", "leaf", "noipa", "optimize", "optnone", "target", NULL,
 };
 
 // Features reported by __has_feature / __has_extension.

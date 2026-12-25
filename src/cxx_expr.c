@@ -922,6 +922,10 @@ static Node *name_expr(Token **rest, Token *tok) {
   }
   *rest = tok;
   Decl *d = sc ? lookup_in(sc, name, LK_ALL) : lookup(name, LK_ALL);
+  if (d && conv && d->kind == D_FUNC && d->fn->cls) {     // the one to that type
+    Decl *to = find_conversion(d->fn->cls, conv);
+    d = to ? to : d;
+  }
   if (d && is(tok, T_LT) && names_template(d) && skip_angles(tok))
     return template_id(rest, at, tok, d, sc);
   if (d)

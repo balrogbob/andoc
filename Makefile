@@ -40,7 +40,7 @@ C23_SRCS := $(sort $(wildcard runtime/c23/*.c))
 # plus runtime/windows/*.c (the C library pieces) archived into libandoc_rt.a,
 # (startup functions included, one member each), and the import lists (.def) of the system DLLs.
 # While runtime/windows/crt0.c does not exist only the .def files are copied.
-WIN_RT_COMMON := runtime/int128.c runtime/bitint.c runtime/bitint_fp.c runtime/complex.c runtime/emutls.c
+WIN_RT_COMMON := runtime/int128.c runtime/bitint.c runtime/bitint_fp.c runtime/complex.c runtime/cpu.c runtime/emutls.c
 WIN_C23_SRCS := $(filter-out %/fenv.c %/bionic.c %/complex_x87.c,$(C23_SRCS))
 WIN_RT_SRCS := $(wildcard runtime/windows/*.c)
 WIN_RT_DIR := lib/x86_64-windows
@@ -69,7 +69,7 @@ rt-windows: andoc
 # driver searches include/ then include/posix for this target). The
 # .def import lists are found in lib/x86_64-windows by the driver.
 # POSIX_RT_FLAGS adds compiler options (e.g. extra -idirafter for testing).
-POSIX_RT_COMMON := runtime/int128.c runtime/bitint.c runtime/bitint_fp.c runtime/complex.c runtime/emutls.c \
+POSIX_RT_COMMON := runtime/int128.c runtime/bitint.c runtime/bitint_fp.c runtime/complex.c runtime/cpu.c runtime/emutls.c \
   runtime/windows/setjmp.c runtime/windows/fenv.c
 POSIX_C23_SRCS := $(filter-out %/bionic.c %/fenv.c %/fmt.c %/wfmt.c %/strndup.c \
   %/memccpy.c %/call_once.c %/complex_x87.c,$(C23_SRCS))
