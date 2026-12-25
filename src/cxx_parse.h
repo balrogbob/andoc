@@ -8,7 +8,7 @@ typedef struct {
   Token *start;
   Type *ty;              // NULL: none (constructor, destructor, conversion function)
   Attr attr;
-  bool is_typedef, is_static, is_extern, is_inline, is_constexpr, is_constinit, is_virtual, is_explicit;
+  bool is_typedef, is_static, is_extern, is_inline, is_constexpr, is_consteval, is_constinit, is_virtual, is_explicit;
   bool is_friend, is_mutable, is_tls, is_register;
   bool has_auto;
   bool defines_type;     // a class or enumeration is declared in it
@@ -22,6 +22,7 @@ typedef struct {
   bool typed;            // there was a type specifier
   bool is_ctor, is_dtor;
   Type *conversion;      // conversion function: its type
+  Decl **bindings;       // the names of a structured binding, then NULL
   Param *params;         // of the function that the name is
   int nparams;
   bool has_noexcept;
@@ -37,7 +38,12 @@ extern Type *ty_decltype_auto;
 void parse_specifiers(Token **rest, Token *tok, Spec *s, int where);
 void parse_declarator(Token **rest, Token *tok, Declarator *d, Type *base, int mode);
 Token *skip_attributes(Token *tok);
+void any_attributes(Token **rest, Token *tok, Attr *attr);
+Param *parse_params(Token **rest, Token *tok, int *n, bool *variadic);
+bool is_noexcept_spec(Token **rest, Token *tok);
 bool is_plain_auto(Type *ty);
+extern Type *deduced_auto;
+void check_same_auto(Spec *s, Declarator *d, Type **same);
 Type *deduce_auto(Type *ty, Node *e, Token *tok);
 
 // A declaration that is no function definition and no block-scope variable.
@@ -47,6 +53,7 @@ CxxFunc *declare_function(Spec *s, Declarator *d);
 void declare_typedef(Spec *s, Declarator *d);
 Obj *var_obj(Decl *v);
 void symbol_attributes(Obj *o, Attr *a);
+void merge_attributes(Attr *to, Attr *a);
 Node *parse_initializer(Token **rest, Token *tok, Node *dst, Type **ty, bool *is_list); // cxx_stmt.c
 bool in_system_header(Token *tok);
 typedef struct {
@@ -55,6 +62,10 @@ typedef struct {
   Cleanup *cleanups;
   Node *block;
 } Block;
+
+void check_redeclared(Name *name, Token *tok);
+bool starts_binding(Token *tok);                                       // cxx_bind.c
+Decl **parse_binding(Token **rest, Token *tok, Spec *s, Declarator *d);
 
 void enter_block(Block *b, Token *tok);
 Node *leave_block(Block *b);

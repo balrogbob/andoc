@@ -1,0 +1,276 @@
+// <compare>
+#ifndef _AC_COMPARE
+#define _AC_COMPARE
+
+#include <__ac/compare_types.h>
+
+#if __AC_CXX20
+
+#include <__ac/move.h>
+#include <type_traits>
+
+__AC_BEGIN
+
+namespace __cmp {
+template<class T> inline constexpr int rank = 0;       // 0: no comparison category
+template<> inline constexpr int rank<partial_ordering> = 1;
+template<> inline constexpr int rank<weak_ordering> = 2;
+template<> inline constexpr int rank<strong_ordering> = 3;
+
+template<int> struct by_rank { using type = void; };
+template<> struct by_rank<1> { using type = partial_ordering; };
+template<> struct by_rank<2> { using type = weak_ordering; };
+template<> struct by_rank<3> { using type = strong_ordering; };
+
+template<class... T>
+constexpr int lowest() {
+  int r = 3;
+  ((r = rank<T> < r ? rank<T> : r), ...);
+  return r;
+}
+
+template<class T, class Cat>
+concept compares_as = rank<Cat> != 0 && rank<T> >= rank<Cat>;
+
+template<class T>
+concept to_bool = is_convertible_v<T, bool> && requires(T&& t) { static_cast<bool>(static_cast<T&&>(t)); };
+
+template<class T>
+concept boolean = to_bool<T> && requires(T&& t) { { !static_cast<T&&>(t) } -> to_bool; };
+
+template<class T, class U>
+concept equality = requires(const remove_reference_t<T>& t, const remove_reference_t<U>& u) {
+  { t == u } -> boolean;
+  { t != u } -> boolean;
+  { u == t } -> boolean;
+  { u != t } -> boolean;
+};
+
+template<class T, class U>
+concept ordered = requires(const remove_reference_t<T>& t, const remove_reference_t<U>& u) {
+  { t < u } -> boolean;
+  { t > u } -> boolean;
+  { t <= u } -> boolean;
+  { t >= u } -> boolean;
+  { u < t } -> boolean;
+  { u > t } -> boolean;
+  { u <= t } -> boolean;
+  { u >= t } -> boolean;
+};
+
+template<class T, class U, class Cat>
+concept three_way = requires(const remove_reference_t<T>& t, const remove_reference_t<U>& u) {
+  { t <=> u } -> compares_as<Cat>;
+};
+
+// Stands for common_reference_with, which the library does not have.
+template<class T, class U>
+concept have_common = requires { typename common_type<T, U>::type; };
+}
+
+template<class... T> struct common_comparison_category {
+  using type = typename __cmp::by_rank<__cmp::lowest<T...>()>::type;
+};
+template<class... T> using common_comparison_category_t = typename common_comparison_category<T...>::type;
+
+template<class T, class Cat = partial_ordering>
+concept three_way_comparable = __cmp::equality<T, T> && __cmp::ordered<T, T> && __cmp::three_way<T, T, Cat>;
+
+template<class T, class U, class Cat = partial_ordering>
+concept three_way_comparable_with =
+    three_way_comparable<T, Cat> && three_way_comparable<U, Cat> && __cmp::have_common<T, U> &&
+    __cmp::equality<T, U> && __cmp::ordered<T, U> && __cmp::three_way<T, U, Cat> && __cmp::three_way<U, T, Cat>;
+
+namespace __cmp {
+template<class T, class U> struct result {};
+template<class T, class U>
+  requires requires(const remove_reference_t<T>& t, const remove_reference_t<U>& u) { t <=> u; }
+struct result<T, U> {
+  using type = decltype(declval<const remove_reference_t<T>&>() <=> declval<const remove_reference_t<U>&>());
+};
+}
+template<class T, class U = T> struct compare_three_way_result : __cmp::result<T, U> {};
+template<class T, class U = T> using compare_three_way_result_t = typename compare_three_way_result<T, U>::type;
+
+struct compare_three_way {
+  using is_transparent = void;
+  template<class T, class U>
+    requires three_way_comparable_with<T, U>
+  constexpr auto operator()(T&& t, U&& u) const noexcept(noexcept(static_cast<T&&>(t) <=> static_cast<U&&>(u))) {
+    return static_cast<T&&>(t) <=> static_cast<U&&>(u);
+  }
+};
+
+// strong_order and its like: a function for the type that argument-dependent
+// lookup finds, else what the built-in comparisons give.
+namespace __cmp {
+void strong_order() = delete;
+void weak_order() = delete;
+void partial_order() = delete;
+
+template<class T, class U> concept same_decayed = is_same_v<decay_t<T>, decay_t<U>>;
+template<class T, class U> concept adl_strong = requires(T&& t, U&& u) {
+  strong_ordering(strong_order(static_cast<T&&>(t), static_cast<U&&>(u)));
+};
+template<class T, class U> concept adl_weak = requires(T&& t, U&& u) {
+  weak_ordering(weak_order(static_cast<T&&>(t), static_cast<U&&>(u)));
+};
+template<class T, class U> concept adl_partial = requires(T&& t, U&& u) {
+  partial_ordering(partial_order(static_cast<T&&>(t), static_cast<U&&>(u)));
+};
+template<class T, class U, class Cat> concept built_in = requires(T&& t, U&& u) {
+  Cat(compare_three_way()(static_cast<T&&>(t), static_cast<U&&>(u)));
+};
+
+template<class T> struct bits_of;
+template<> struct bits_of<float> { using type = int; };
+template<> struct bits_of<double> { using type = long long; };
+template<class T> concept has_bits = requires { typename bits_of<T>::type; } && sizeof(T) == sizeof(typename bits_of<T>::type);
+
+// The total order of IEEE 754: that of the bits as sign and magnitude.
+template<class T>
+constexpr strong_ordering total_order(T a, T b) {
+  if constexpr (has_bits<T>) {
+    using I = typename bits_of<T>::type;
+    I x = __builtin_bit_cast(I, a), y = __builtin_bit_cast(I, b);
+    constexpr I low = static_cast<I>(~(I(1) << (sizeof(I) * 8 - 1)));
+    x = x < 0 ? x ^ low : x;
+    y = y < 0 ? y ^ low : y;
+    return x <=> y;
+  } else {
+    // Without the bits all NaNs of a sign are equal.
+    if (a < b)
+      return strong_ordering::less;
+    if (a > b)
+      return strong_ordering::greater;
+    bool na = __builtin_signbit(a), nb = __builtin_signbit(b);
+    if (a == b)
+      return a == 0 ? nb <=> na : strong_ordering::equal;
+    int x = a != a ? (na ? -1 : 1) : 0, y = b != b ? (nb ? -1 : 1) : 0;
+    return x <=> y;
+  }
+}
+
+template<class T>
+constexpr weak_ordering weak_float_order(T a, T b) {
+  if (a < b)
+    return weak_ordering::less;
+  if (a > b)
+    return weak_ordering::greater;
+  if (a == b)
+    return weak_ordering::equivalent;
+  int x = a != a ? (__builtin_signbit(a) ? -1 : 1) : 0, y = b != b ? (__builtin_signbit(b) ? -1 : 1) : 0;
+  return x <=> y;
+}
+
+struct strong_fn {
+  template<class T, class U>
+    requires same_decayed<T, U> &&
+             (adl_strong<T, U> || is_floating_point_v<decay_t<T>> || built_in<T, U, strong_ordering>)
+  constexpr strong_ordering operator()(T&& t, U&& u) const {
+    if constexpr (adl_strong<T, U>)
+      return strong_ordering(strong_order(static_cast<T&&>(t), static_cast<U&&>(u)));
+    else if constexpr (is_floating_point_v<decay_t<T>>)
+      return total_order<decay_t<T>>(t, u);
+    else
+      return strong_ordering(compare_three_way()(static_cast<T&&>(t), static_cast<U&&>(u)));
+  }
+};
+
+struct weak_fn {
+  template<class T, class U>
+    requires same_decayed<T, U> && (adl_weak<T, U> || is_floating_point_v<decay_t<T>> || built_in<T, U, weak_ordering> ||
+                                    adl_strong<T, U>)
+  constexpr weak_ordering operator()(T&& t, U&& u) const {
+    if constexpr (adl_weak<T, U>)
+      return weak_ordering(weak_order(static_cast<T&&>(t), static_cast<U&&>(u)));
+    else if constexpr (is_floating_point_v<decay_t<T>>)
+      return weak_float_order<decay_t<T>>(t, u);
+    else if constexpr (built_in<T, U, weak_ordering>)
+      return weak_ordering(compare_three_way()(static_cast<T&&>(t), static_cast<U&&>(u)));
+    else
+      return strong_ordering(strong_order(static_cast<T&&>(t), static_cast<U&&>(u)));
+  }
+};
+
+struct partial_fn {
+  template<class T, class U>
+    requires same_decayed<T, U> && (adl_partial<T, U> || built_in<T, U, partial_ordering> || adl_weak<T, U> ||
+                                    adl_strong<T, U>)
+  constexpr partial_ordering operator()(T&& t, U&& u) const {
+    if constexpr (adl_partial<T, U>)
+      return partial_ordering(partial_order(static_cast<T&&>(t), static_cast<U&&>(u)));
+    else if constexpr (built_in<T, U, partial_ordering>)
+      return partial_ordering(compare_three_way()(static_cast<T&&>(t), static_cast<U&&>(u)));
+    else
+      return weak_fn()(static_cast<T&&>(t), static_cast<U&&>(u));
+  }
+};
+}
+
+// The objects are in a namespace of their own, so that functions of these names
+// can be friends of the library's classes.
+inline namespace __cpo {
+inline constexpr __cmp::strong_fn strong_order{};
+inline constexpr __cmp::weak_fn weak_order{};
+inline constexpr __cmp::partial_fn partial_order{};
+}
+
+namespace __cmp {
+template<class T, class U> concept equal_and_less = requires(T&& t, U&& u) {
+  { static_cast<T&&>(t) == static_cast<U&&>(u) } -> to_bool;
+  { static_cast<T&&>(t) < static_cast<U&&>(u) } -> to_bool;
+};
+template<class T, class U> concept equal_and_both_less = equal_and_less<T, U> && requires(T&& t, U&& u) {
+  { static_cast<U&&>(u) < static_cast<T&&>(t) } -> to_bool;
+};
+template<class T, class U, class F> concept accepts = requires(T&& t, U&& u) { F()(static_cast<T&&>(t), static_cast<U&&>(u)); };
+
+struct strong_fallback_fn {
+  template<class T, class U>
+    requires same_decayed<T, U> && (accepts<T, U, strong_fn> || equal_and_less<T, U>)
+  constexpr strong_ordering operator()(T&& t, U&& u) const {
+    if constexpr (accepts<T, U, strong_fn>)
+      return strong_fn()(static_cast<T&&>(t), static_cast<U&&>(u));
+    else
+      return static_cast<T&&>(t) == static_cast<U&&>(u) ? strong_ordering::equal
+             : static_cast<T&&>(t) < static_cast<U&&>(u) ? strong_ordering::less : strong_ordering::greater;
+  }
+};
+
+struct weak_fallback_fn {
+  template<class T, class U>
+    requires same_decayed<T, U> && (accepts<T, U, weak_fn> || equal_and_less<T, U>)
+  constexpr weak_ordering operator()(T&& t, U&& u) const {
+    if constexpr (accepts<T, U, weak_fn>)
+      return weak_fn()(static_cast<T&&>(t), static_cast<U&&>(u));
+    else
+      return static_cast<T&&>(t) == static_cast<U&&>(u) ? weak_ordering::equivalent
+             : static_cast<T&&>(t) < static_cast<U&&>(u) ? weak_ordering::less : weak_ordering::greater;
+  }
+};
+
+struct partial_fallback_fn {
+  template<class T, class U>
+    requires same_decayed<T, U> && (accepts<T, U, partial_fn> || equal_and_both_less<T, U>)
+  constexpr partial_ordering operator()(T&& t, U&& u) const {
+    if constexpr (accepts<T, U, partial_fn>)
+      return partial_fn()(static_cast<T&&>(t), static_cast<U&&>(u));
+    else
+      return static_cast<T&&>(t) == static_cast<U&&>(u) ? partial_ordering::equivalent
+             : static_cast<T&&>(t) < static_cast<U&&>(u) ? partial_ordering::less
+             : static_cast<U&&>(u) < static_cast<T&&>(t) ? partial_ordering::greater : partial_ordering::unordered;
+  }
+};
+}
+
+inline namespace __cpo {
+inline constexpr __cmp::strong_fallback_fn compare_strong_order_fallback{};
+inline constexpr __cmp::weak_fallback_fn compare_weak_order_fallback{};
+inline constexpr __cmp::partial_fallback_fn compare_partial_order_fallback{};
+}
+
+__AC_END
+
+#endif
+#endif

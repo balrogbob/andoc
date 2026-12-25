@@ -38,7 +38,7 @@ CxxClass *new_class(Name *name, Token *tok, Scope *parent, TypeKind kind) {
   if (!name)
     number_unnamed(d, parent);
   else if (c->fn)
-    d->discriminator = local_discriminator(c->fn, name);
+    d->discriminator = local_discriminator(&c->fn->local_names, name);
   bind_decl(parent, name, d);
   if (name) {
     Decl *i = new_decl(D_TYPE, name, tok, c->scope);
@@ -130,15 +130,6 @@ static bool is_assignment(CxxFunc *fn, bool move) {
   if (is_class(p) && p->cls == fn->cls)
     return !move;
   return is_ref(p) && is_class(p->base) && p->base->cls == fn->cls && p->ref == (move ? 2 : 1);
-}
-
-// The class that a defaulted operator== or != (C++20) compares, or NULL.
-static CxxClass *compared_class(CxxFunc *fn) {
-  int op = fn->name->op, n = fn->nparams + (fn->cls && !fn->is_static);
-  if (opt_cxx_version < 202002 || (op != T_EQ && op != T_NE) || n != 2)
-    return NULL;
-  Type *a = nonref(fn->params[0].ty), *b = nonref(fn->params[fn->nparams - 1].ty);
-  return is_class(a) && same_type_nocv(a, b) && (!fn->cls || fn->is_static || fn->cls == a->cls) ? a->cls : NULL;
 }
 
 bool is_defaultable(CxxFunc *fn) {
@@ -806,6 +797,14 @@ static void complete_type(CxxClass *c, Layout *l) {
   complete_copies(ty);
 }
 
+// int a[0], an extension: a class with nothing else has the size 0.
+static bool has_zero_array(CxxClass *c) {
+  for (int i = 0; i < c->nfields; i++)
+    if (c->fields[i].member->ty->kind == TY_ARRAY && !c->fields[i].member->ty->size)
+      return true;
+  return false;
+}
+
 void layout_class(CxxClass *c) {
   Token *tok = c->tok;
   c->ty->is_packed = c->packed;
@@ -910,8 +909,8 @@ void layout_class(CxxClass *c) {
   }
   while (claim_primaries(c, c, 0))
     ;
-  l.size = MAX(align_to(MAX(l.size, l.dsize), l.align), 1);
-  if (c->is_empty && l.size < 1)
+  l.size = align_to(MAX(l.size, l.dsize), l.align);
+  if (l.size < 1 && !has_zero_array(c))
     l.size = 1;
   c->ty->size = l.size;
   c->dsize = l.dsize;
@@ -1029,6 +1028,8 @@ static MemInit *parse_mem_inits(Token **rest, Token *tok, CxxClass *c) {
     if (is(tok, T_ELLIPSIS))
       error_tok(tok, "templates are not supported yet");
   } while (is(tok, T_COMMA));
+  for (MemInit *m = head.next; m; m = m->next)
+    number_closures(m->args, skip_balanced(m->args));
   *rest = tok;
   return head.next;
 }
@@ -1182,14 +1183,8 @@ void ctor_prologue(CxxFunc *fn, Token **rest, Token *tok, bool complete) {
     return;
   }
   Node **inherited = NULL;
-  if (fn->inherited_from) {
-    inherited = xcalloc(fn->nparams + 1, sizeof(Node *));
-    for (int i = 0; i < fn->nparams; i++) {
-      Node *p = decl_expr(fn->param_decls[i], at);
-      // The base's constructor gets the very objects that were passed.
-      inherited[i] = is_ref(fn->params[i].ty) || is_class(p->ty) ? p : load(p);
-    }
-  }
+  if (fn->inherited_from)
+    inherited = pass_params(fn, at);
   if (complete)
     for (int i = 0; i < c->nvbases; i++) {
       VBase *v = &c->vbases[c->vorder[i]];
@@ -1288,7 +1283,6 @@ Node *subobject(Node *obj, int64_t off, Type *ty, Token *tok) {
 typedef struct {
   Obj *from;               // the address of the next element of the source
   bool assign, move;
-  Obj *same;               // for a comparison: whether all have been equal
   Token *tok;
 } CopyArg;
 
@@ -1312,78 +1306,44 @@ static Node *copy_element(Node *elem, void *arg) {
   return comma(finish_expr(n), unary_op(T_INC, var_node(a->from, a->tok), false, a->tok));
 }
 
+// Copies or moves each element of the array src.
+Node *copy_array(Node *dst, Node *src, Type *ty, bool assign, bool move, Token *tok) {
+  Type *e = elem_type(ty);
+  if (!is_class(e) || (assign ? move ? e->cls->trivial_move_assign : e->cls->trivial_assign
+                              : move ? e->cls->trivial_move : e->cls->trivial_copy)) {
+    // As one object of the array's size.
+    Type *t = struct_type();
+    Member *m = xcalloc(1, sizeof(Member));
+    m->ty = uncv(ty);
+    m->align = ty->align;
+    t->members = m;
+    t->size = ty->size;
+    t->align = ty->align;
+    return assign_node(subobject(dst, 0, t, tok), subobject(src, 0, t, tok));
+  }
+  CopyArg a = {.assign = assign, .move = move, .tok = tok};
+  a.from = plain_temp(pointer_to(e->is_const || !elem_type(src->ty)->is_const ? e : cv_type(e, true, false)), tok);
+  Node *start = assign_node(var_node(a.from, tok), retype(addr_of(src), a.from->ty));
+  Temp *temps = cx.temps;              // those of an element end with it
+  cx.temps = NULL;
+  Node *loop = array_loop(dst, num(ty->size / e->size, ty_intptr, tok), uncv(e), assign ? FORWARDS : CONSTRUCTS,
+                          copy_element, &a, tok);
+  cx.temps = temps;
+  return comma(start, loop);
+}
+
 static void copy_member(Node *dst, Node *src, Type *ty, bool assign, bool move, Token *tok) {
   if (is_ref(ty)) {
     push(expr_stmt(assign_node(dst, set_cat(src, CAT_PRVALUE)), tok));
     return;
   }
-  Type *e = elem_type(ty);
   if (ty->kind == TY_ARRAY) {
-    if (!is_class(e) || (assign ? move ? e->cls->trivial_move_assign : e->cls->trivial_assign
-                                : move ? e->cls->trivial_move : e->cls->trivial_copy)) {
-      // As one object of the array's size.
-      Type *t = struct_type();
-      Member *m = xcalloc(1, sizeof(Member));
-      m->ty = uncv(ty);
-      m->align = ty->align;
-      t->members = m;
-      t->size = ty->size;
-      t->align = ty->align;
-      push(expr_stmt(assign_node(subobject(dst, 0, t, tok), subobject(src, 0, t, tok)), tok));
-      return;
-    }
-    CopyArg a = {.assign = assign, .move = move, .tok = tok};
-    a.from = plain_temp(pointer_to(e->is_const || !src->ty->base->is_const ? e : cv_type(e, true, false)), tok);
-    push(expr_stmt(assign_node(var_node(a.from, tok), retype(addr_of(src), a.from->ty)), tok));
-    push(expr_stmt(array_loop(dst, num(ty->size / e->size, ty_intptr, tok), uncv(e), assign ? FORWARDS : CONSTRUCTS, copy_element, &a, tok), tok));
+    push(expr_stmt(copy_array(dst, src, ty, assign, move, tok), tok));
     return;
   }
   set_cat(src, move ? CAT_XVALUE : CAT_LVALUE);
   dst->ty = uncv(dst->ty);
   emit_expr(copy_part(dst, src, ty, assign, tok), tok);
-}
-
-static Node *equal_element(Node *elem, void *arg) {
-  CopyArg *a = arg;
-  Obj *same = a->same;
-  Node *b = deref(set_cat(var_node(a->from, a->tok), CAT_PRVALUE), a->tok);
-  Node *eq = arith(T_ANDAND, var_node(same, a->tok), binary_op(T_EQ, elem, set_cat(b, CAT_LVALUE), a->tok), a->tok);
-  return comma(finish_expr(assign_node(var_node(same, a->tok), eq)), unary_op(T_INC, var_node(a->from, a->tok), false, a->tok));
-}
-
-// a == b for a part of the objects being compared.
-static Node *equal_part(Node *a, Node *b, Token *tok) {
-  if (a->ty->kind != TY_ARRAY)
-    return contextual_bool(binary_op(T_EQ, a, b, tok));
-  CopyArg c = {.tok = tok, .same = plain_temp(ty_bool, tok)};
-  Type *e = elem_type(a->ty);
-  c.from = plain_temp(pointer_to(e), tok);
-  Node *n = assign_node(var_node(c.same, tok), num(1, ty_bool, tok));
-  n = comma(n, assign_node(var_node(c.from, tok), retype(addr_of(b), c.from->ty)));
-  n = comma(n, array_loop(a, num(a->ty->size / e->size, ty_intptr, tok), e, FORWARDS, equal_element, &c, tok));
-  return comma(n, set_cat(var_node(c.same, tok), CAT_PRVALUE));
-}
-
-static void defaulted_comparison(CxxFunc *fn, CxxClass *c) {
-  Token *tok = fn->tok;
-  Decl *b = fn->param_decls[fn->nparams - 1];
-#define LEFT (fn->nparams == 2 ? decl_expr(fn->param_decls[0], tok) : self(tok))
-  Node *same = num(1, ty_bool, tok);
-  if (fn->name->op == T_NE) {
-    same = binary_op(T_EQ, LEFT, decl_expr(b, tok), tok);
-  } else {
-    for (int i = 0; i < c->nbases; i++)
-      same = arith(T_ANDAND, same, equal_part(direct_base(LEFT, &c->bases[i], tok), direct_base(decl_expr(b, tok), &c->bases[i], tok), tok), tok);
-    for (int i = 0; i < c->nfields; i++)
-      if (c->fields[i].decl) {
-        Member *m = c->fields[i].member;
-        same = arith(T_ANDAND, same, equal_part(member_object(LEFT, m, tok), member_object(decl_expr(b, tok), m, tok), tok), tok);
-      }
-  }
-#undef LEFT
-  Node *r = new_node(ND_RETURN, tok);
-  r->lhs = full_expr_value(fn->name->op == T_NE ? arith(T_EQ, contextual_bool(same), num(0, ty_bool, tok), tok) : same);
-  push(r);
 }
 
 // The body of a defaulted function; the parameters and `this` are there.
@@ -1392,9 +1352,12 @@ void defaulted_body(CxxFunc *fn, bool complete) {
   Token *tok = fn->tok;
   if (fn->is_dtor)
     return;
-  CxxClass *compared = compared_class(fn);
-  if (compared) {
-    defaulted_comparison(fn, compared);
+  if (c && c->lambda && !fn->is_implicit) {
+    lambda_body(fn);
+    return;
+  }
+  if (compared_class(fn)) {
+    defaulted_comparison(fn);
     return;
   }
   if (fn->is_ctor && !fn->nparams) {

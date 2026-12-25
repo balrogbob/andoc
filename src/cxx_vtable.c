@@ -508,13 +508,15 @@ static Data begin_data(Obj *o) {
   return d;
 }
 
-static Obj *data_obj(char *name, Token *tok) {
+// A table or name of the class c, or of a type that is none.
+static Obj *data_obj(char *name, CxxClass *c, Token *tok) {
   Obj *o = find_global_obj(name);
   if (o)
     return o;
   o = new_obj(name, ty_uintptr, tok);
   o->is_extern = true;
-  if (opt_visibility_hidden)
+  int vis = c ? c->visibility : 0;
+  if (vis == 2 || (!vis && opt_visibility_hidden))
     o->is_hidden = true;
   add_global(o);
   return o;
@@ -550,8 +552,50 @@ static Node *adjust_pointer(Obj *p, int64_t adj, int64_t slot, bool slot_first, 
   return v;
 }
 
+typedef struct {
+  Obj *o, *target;
+  Adjust adj;
+} VariadicThunk;
+
+static VariadicThunk *variadic;
+static int nvariadic, cap_variadic;
+
 static bool needs_thunk(Adjust *a) {
   return a->this_adj || a->this_vcall || a->ret_adj || a->ret_vbase;
+}
+
+// The arguments of a variadic function cannot be passed on by a call: its thunk
+// changes the register with `this` and jumps.
+static void variadic_thunk(Obj *o, Obj *to, Adjust *a) {
+  bool arm = target.arch == ARCH_ARM64;
+  char *self = to->ty->is_sret && !arm ? "%rsi" : "%rdi";
+  char *s = o->is_static ? "" : format("%s %s\n", o->is_weak ? ".weak" : ".globl", o->name);
+  if (o->is_hidden)
+    s = format("%s.hidden %s\n", s, o->name);
+  s = format(".pushsection .text\n.p2align 2\n%s.type %s, %%function\n%s:\n", s, o->name, o->name);
+  int64_t adj = a->this_adj, slot = a->this_vcall;
+  if (arm) {
+    if (adj)
+      s = format("%sldr x16, =%lld\nadd x0, x0, x16\n", s, (long long)adj);
+    if (slot)
+      s = format("%sldr x16, [x0]\nldr x17, =%lld\nldr x16, [x16, x17]\nadd x0, x0, x16\n", s, (long long)slot);
+    s = format("%sb %s\n.ltorg\n", s, to->name);
+  } else {
+    if (adj)
+      s = format("%saddq $%lld, %s\n", s, (long long)adj, self);
+    if (slot)
+      s = format("%smovq (%s), %%r10\naddq %lld(%%r10), %s\n", s, self, (long long)slot, self);
+    s = format("%sjmp %s%s\n", s, to->name, to->is_static ? "" : "@PLT");
+  }
+  s = format("%s.size %s, .-%s\n.popsection\n", s, o->name, o->name);
+  add_top_level_asm(s, o->tok);
+  to->is_used_attr = true;
+}
+
+// When it is known which of them other files need.
+void finish_thunks(void) {
+  for (int i = 0; i < nvariadic; i++)
+    variadic_thunk(variadic[i].o, variadic[i].target, &variadic[i].adj);
 }
 
 // The function that adjusts and calls fn.
@@ -561,9 +605,12 @@ static Obj *thunk(CxxFunc *fn, Obj *target, Adjust *a) {
   Obj *o = find_global_obj(name);
   if (o && o->is_definition)
     return o;
+  for (int i = 0; i < nvariadic; i++)
+    if (variadic[i].o == o)
+      return o;
   Token *tok = fn->tok;
-  if (fn->ty->is_variadic)
-    error_tok(tok, "a variadic virtual function that needs an adjustment of 'this' is not supported yet");
+  if (fn->ty->is_variadic && (a->ret_adj || a->ret_vbase))
+    error_tok(tok, "a variadic virtual function cannot have a covariant result that needs an adjustment");
   if (!o) {
     o = new_obj(name, target->ty, tok);
     add_global(o);
@@ -572,6 +619,12 @@ static Obj *thunk(CxxFunc *fn, Obj *target, Adjust *a) {
   o->is_static = fn->is_internal;
   o->is_weak = o->is_inline = !fn->is_internal;
   o->is_hidden = target->is_hidden;
+  if (fn->ty->is_variadic) {
+    o->is_definition = false;
+    o->is_extern = true;
+    PUSH(variadic, nvariadic, cap_variadic, ((VariadicThunk){o, target, *a}));
+    return o;
+  }
   SavedState saved;
   save_state(&saved);
   cx.temps = NULL;
@@ -676,12 +729,85 @@ static bool vtable_is_elsewhere(CxxClass *c) {
 
 Obj *vtable_of(CxxClass *c) {
   if (!c->vtable) {
-    c->vtable = data_obj(mangle_special("_ZTV", c->ty), c->tok);
+    c->vtable = data_obj(mangle_special("_ZTV", c->ty), c, c->tok);
     c->vtable->is_static = c->is_internal;
     layout_of(c)->obj = c->vtable;
     PUSH(classes, nclasses, cap_classes, c);
   }
   return c->vtable;
+}
+
+CxxClass *vtable_class(Obj *o) {
+  if (!startswith(o->name, "_ZTV"))
+    return NULL;
+  for (int i = 0; i < nclasses; i++)
+    if (classes[i]->vtable == o)
+      return classes[i];
+  return NULL;
+}
+
+// What the vtable of c has at byte `at`: an address or a number.
+bool vtable_entry(CxxClass *c, int64_t at, Obj **to, int64_t *val) {
+  VTableLayout *v = layout_of(c);
+  int64_t i = at / ty_uintptr->size;
+  *to = NULL;
+  if (at < 0 || i >= v->n)
+    return false;
+  Entry *e = &v->e[i];
+  if (e->kind == VE_TYPEINFO) {
+    *to = typeinfo_of(c->ty, c->tok);
+  } else if (e->kind != VE_FUNC) {
+    *val = e->val;
+  } else if (e->fn->is_pure && !e->fn->is_dtor) {
+    *to = runtime_fn("__cxa_pure_virtual", ty_void, 0);
+  } else {
+    *to = e->fn->is_dtor ? dtor_obj(e->fn, e->dtor) : func_obj(e->fn);
+    if (needs_thunk(&e->adj) && !e->forced) {
+      ensure_body(e->fn);
+      *to = thunk(e->fn, *to, &e->adj);
+    }
+  }
+  return true;
+}
+
+typedef struct {
+  Obj *from, *to;                 // type_info objects
+  int64_t at;                     // where the operand is in the whole object
+  int64_t found[2];               // the objects of the type `to`
+  int nfound;
+  int64_t down;                   // the one that the operand is a base of
+  int ndown;
+  bool is_public;                 // the operand is a public base of the whole object
+} CastSearch;
+
+static void search_cast(CastSearch *s, CxxClass *c, int64_t off, bool is_public, int64_t in) {
+  Obj *ti = typeinfo_of(c->ty, c->tok);
+  if (ti == s->to) {
+    if (is_public && s->nfound < 2)
+      s->found[s->nfound++] = off;
+    in = off;
+  }
+  if (ti == s->from && off == s->at) {
+    s->is_public |= is_public;
+    if (in >= 0) {
+      s->down = in;
+      s->ndown++;
+    }
+  }
+  for (int i = 0; i < c->nbases; i++) {
+    bool open = c->bases[i].access == AC_PUBLIC;
+    search_cast(s, c->bases[i].cls, off + c->bases[i].offset, is_public && open, open ? in : -1);
+  }
+}
+
+// dynamic_cast without virtual bases, as __dynamic_cast does it.
+bool find_dynamic_cast(CxxClass *whole, int64_t at, Obj *from, Obj *to, int64_t *out) {
+  CastSearch s = {.from = from, .to = to, .at = at};
+  search_cast(&s, whole, 0, true, -1);
+  if (s.ndown != 1 && !(s.nfound == 1 && s.is_public))
+    return false;
+  *out = s.ndown == 1 ? s.down : s.found[0];
+  return true;
 }
 
 // A virtual function's body was defined in this file.
@@ -787,7 +913,8 @@ static void vtt_layout(Vtt *t, CxxClass *c, int64_t off) {
       v = layout_of(c);
     } else {
       v = make_vtable(c, off, t->top);
-      v->obj = data_obj(mangle_ctor_vtable(t->top, off, c), c->tok);
+      v->obj = data_obj(mangle_ctor_vtable(t->top, off, c), t->top, c->tok);
+      v->obj->is_hidden = true;        // only the table that is made here refers to it
       PUSH(pending, npending, cap_pending, v);
     }
   }
@@ -832,7 +959,7 @@ static void emit_vtt(CxxClass *c, bool internal, bool weak) {
 Obj *vtt_of(CxxClass *c) {
   if (!c->vtt) {
     vtable_of(c);
-    c->vtt = data_obj(mangle_special("_ZTT", c->ty), c->tok);
+    c->vtt = data_obj(mangle_special("_ZTT", c->ty), c, c->tok);
     c->vtt->is_static = c->is_internal;
   }
   return c->vtt;
@@ -1023,7 +1150,7 @@ static bool is_fundamental(Type *ty) {
 }
 
 static Obj *abi_vtable(char *name) {
-  return data_obj(format("_ZTVN10__cxxabiv1%d%sE", (int)strlen(name), name), NULL);
+  return data_obj(format("_ZTVN10__cxxabiv1%d%sE", (int)strlen(name), name), NULL, NULL);
 }
 
 static void vmi_flags(CxxClass *c, Seen *plain, Seen *virt, int *flags) {
@@ -1077,11 +1204,11 @@ Obj *typeinfo_of(Type *ty, Token *tok) {
   Obj *o = find_global_obj(name);
   if (o)
     return o;
-  o = data_obj(name, tok);
+  CxxClass *c = is_class(ty) ? ty->cls : NULL;
+  o = data_obj(name, c, tok);
   bool pointer = ty->kind == TY_PTR && !ty->mclass && !ty->is_nullptr;
   if (is_fundamental(ty) || (pointer && is_fundamental(ty->base) && !ty->base->is_volatile))
     return o;
-  CxxClass *c = is_class(ty) ? ty->cls : NULL;
   bool internal = type_is_internal(ty);
   bool weak = true;
   if (c && !c->is_complete)
@@ -1103,7 +1230,7 @@ Obj *typeinfo_of(Type *ty, Token *tok) {
                : ty->kind == TY_FUNC ? "__function_type_info"
                : ty->kind == TY_ARRAY ? "__array_type_info"
                : ty->kind == TY_ENUM ? "__enum_type_info" : "__fundamental_type_info";
-  Obj *str = data_obj(mangle_special("_ZTS", ty), tok);
+  Obj *str = data_obj(mangle_special("_ZTS", ty), c, tok);
   char *s = format("%s%s", internal ? "*" : "", str->name + 4);
   str->init_data = s;
   str->ty = array_of(cv_type(ty_char, true, false), strlen(s) + 1);

@@ -64,6 +64,19 @@ static Node *substatement(Token **rest, Token *tok) {
   return leave_block(&b);
 }
 
+// The statement of an if, switch, for or while, which cannot declare the names
+// of the condition again.
+static Node *controlled(Token **rest, Token *tok) {
+  Block b;
+  enter_block(&b, tok);
+  cx.scope->is_joined = true;
+  if (is(skip_attributes(tok), T_LBRACE))
+    compound(rest, skip_attributes(tok));
+  else
+    statement(rest, tok);
+  return leave_block(&b);
+}
+
 static void push_expr(Node *e, Token *tok) {
   e = finish_expr(e);
   if (e)
@@ -97,6 +110,9 @@ static Node *init_with(Node *dst, Type **ty, Node *e, Token *tok) {
   if (uses_auto(*ty)) {
     if (e->kind == ND_CXX_LIST)
       error_tok(tok, "'auto' with a braced list needs std::initializer_list, which is not supported yet");
+    Node *copy = copy_bound_array(dst, ty, e, tok);
+    if (copy)
+      return copy;
     *ty = deduce_auto(*ty, e, tok);
     set_dst(dst, *ty);
   }
@@ -148,8 +164,13 @@ Node *parse_initializer(Token **rest, Token *tok, Node *dst, Type **ty, bool *is
       return init_with(dst, ty, args[0], args[0]->tok);
     }
     if (is_unsized(*ty)) {
-      if (!list && !(n == 1 && args[0]->tok->kind == TK_STR))
-        error_tok(tok, "an array needs a braced list as its initializer");
+      if (!list && !(n == 1 && args[0]->tok->kind == TK_STR)) {
+        if (opt_cxx_version < 202002 || !n)
+          error_tok(tok, "an array needs a braced list as its initializer");
+        *ty = array_of((*ty)->base, n);
+        set_dst(dst, *ty);
+        return init_direct(dst, *ty, args, n, tok);
+      }
       return init_with(dst, ty, list ? list : args[0], tok);
     }
     if (!list && !n)
@@ -182,14 +203,14 @@ Node *parse_initializer(Token **rest, Token *tok, Node *dst, Type **ty, bool *is
 // Local variables
 //
 
-int local_discriminator(CxxFunc *fn, Name *name) {
-  for (LocalName *l = fn->local_names; l; l = l->next)
-    if (l->name == name)
+int local_discriminator(LocalName **names, Name *name) {
+  for (LocalName *l = *names; l; l = l->next)
+    if (l->name == name && !l->is_closure)
       return ++l->n;
   LocalName *l = xcalloc(1, sizeof(LocalName));
   l->name = name;
-  l->next = fn->local_names;
-  fn->local_names = l;
+  l->next = *names;
+  *names = l;
   return 0;
 }
 
@@ -211,11 +232,15 @@ static void initialized(Decl *v, Node *init, bool constant) {
   bool scalar = !is_class(ty) && ty->kind != TY_ARRAY;
   if (init && !v->by_ptr && !cx.uneval &&
       (constant || (scalar && ty->is_const && !ty->is_volatile && is_integer(ty)))) {
-    bool ok = !has_destroyed_temps() && const_object(o, ty, init);
+    Temp *temps = cx.temps;
+    bool ok = const_object(o, ty, has_destroyed_temps() ? finish_expr(init) : init);
+    cx.temps = temps;
     if (constant && !ok && !is_ref(ty))
-      error_tok(v->tok, "the initializer of '%s' is not a constant expression", v->name->s);
+      error_tok(v->tok, "the initializer of '%s' is not a constant expression%s", v->name->s, const_failure(v->tok));
   }
-  push_expr(comma(pre, init), v->tok);
+  init = finish_init(comma(pre, init), variable_node(v), ty);
+  if (init)
+    push(expr_stmt(init, v->tok));
   if (init || needs_destroy(ty))
     push_cleanup(CL_OBJECT, variable_node(v), ty, NULL, v->tok)->is_result = v->by_ptr;
 }
@@ -251,6 +276,13 @@ static Name *result_variable(Token *tok) {
       if (t->kind != TK_IDENT || !is(t->next, T_SEMI) || (name && name != name_of(t)))
         return NULL;
       name = name_of(t);
+    } else if (is(tok->next, T_LBRACKET)) {
+      Token *body = find_lambda_body(tok);
+      if (body) {                        // up to its last token
+        Token *end = skip_balanced(body);
+        for (tok = body; tok->next != end;)
+          tok = tok->next;
+      }
     }
   }
 }
@@ -269,24 +301,29 @@ static bool is_result(Decl *v) {
 }
 
 static void local_static_variable(Token **rest, Token *tok, Decl *v, Attr *attr, bool constant) {
-  v->discriminator = local_discriminator(cx.fn, v->name);
+  v->discriminator = local_discriminator(&cx.fn->local_names, v->name);
   CxxFunc *fn = cx.fn;
   while (fn->cls && fn->cls->fn)
     fn = fn->cls->fn;
   v->is_internal = cx.fn->is_internal || fn->is_internal || !(cx.fn->is_inline || fn->is_inline);
   Obj *o = var_obj(v);
   o->is_static = v->is_internal;
+  o->is_hidden |= cur_fn->is_hidden;
   o->is_weak = !v->is_internal;
   o->is_tls = v->is_tls;
   o->align = MAX(o->align, attr->align);
   symbol_attributes(o, attr);
+  if (attr->asm_name)
+    o->asm_name = attr->asm_name;
   Node *n = local_static(v, rest, tok, constant);
   if (n)
     push(n);
 }
 
-static void check_redeclared(Name *name, Token *tok) {
+void check_redeclared(Name *name, Token *tok) {
   Decl *old = declared_here(cx.scope, name);
+  for (Scope *sc = cx.scope; !old && sc->is_joined; sc = sc->parent)
+    old = declared_here(sc->parent, name);
   if (!old && cx.scope == cx.body_scope)
     old = declared_here(cx.scope->parent, name);     // a parameter
   if (old && !old->is_tag)
@@ -305,6 +342,7 @@ static Decl *local_variable(Token **rest, Token *tok, Spec *s, Declarator *d) {
     ty = cv_type(ty, true, false);
   Decl *v = new_decl(D_VAR, d->name, d->tok, cx.scope);
   v->ty = ty;
+  v->bindings = d->bindings;
   v->is_constexpr = s->is_constexpr;
   v->is_tls = s->is_tls;
   bool sized = !uses_auto(ty) && !is_unsized(ty);
@@ -312,7 +350,10 @@ static Decl *local_variable(Token **rest, Token *tok, Spec *s, Declarator *d) {
     require_complete(ty, d->tok);
   bind_decl(cx.scope, d->name, v);
   Attr attr = s->attr;
-  attr.align = MAX(attr.align, d->attr.align);
+  merge_attributes(&attr, &d->attr);
+  if (attr.init_priority)
+    error_tok(d->tok, "init_priority is for an object of a class at namespace scope");
+  v->abi_tags = attr.abi_tags;
   if (s->is_static || s->is_tls) {
     local_static_variable(rest, tok, v, &attr, s->is_constexpr || s->is_constinit);
     return v;
@@ -326,6 +367,9 @@ static Decl *local_variable(Token **rest, Token *tok, Spec *s, Declarator *d) {
     v->var = new_lvar(d->name->s, ty, d->tok);
     v->var->align = MAX(v->var->align, attr.align);
     v->var->is_register = false;
+    attr.is_register = s->is_register;
+    if (attr.asm_name)
+      set_register(v->var, &attr, d->tok);
   }
   Node *dst = variable_node(v);
   v->is_tentative_auto = uses_auto(ty);
@@ -355,9 +399,16 @@ static void block_extern(Spec *s, Declarator *d) {
     v = new_decl(D_VAR, d->name, d->tok, ns);
     v->ty = d->ty;
     v->is_tls = s->is_tls;
+    v->is_gnu_tls = s->attr.is_tls;
     v->is_hidden = true;
     bind_decl(ns, d->name, v);
+    Attr attr = s->attr;
+    merge_attributes(&attr, &d->attr);
+    v->abi_tags = attr.abi_tags;
     Obj *o = var_obj(v);
+    symbol_attributes(o, &attr);
+    if (attr.asm_name)
+      o->asm_name = attr.asm_name;
     o->is_extern = true;
     o->is_tls = s->is_tls;
   }
@@ -392,10 +443,18 @@ static void local_declaration(Token **rest, Token *tok) {
     *rest = tok->next;
     return;
   }
-  if (is(tok, T_LBRACKET) || (is(tok, T_AND) && is(tok->next, T_LBRACKET)) || (is(tok, T_ANDAND) && is(tok->next, T_LBRACKET)))
-    error_tok(tok, "structured bindings are not supported yet");
+  if (starts_binding(tok)) {
+    Declarator d;
+    Decl **names = parse_binding(&tok, tok, &s, &d);
+    Decl *v = local_variable(&tok, tok, &s, &d);
+    bind_names(names, v);
+    *rest = skip_tok(tok, T_SEMI);
+    return;
+  }
+  Type *same = NULL;
   for (;;) {
     Declarator d;
+    deduced_auto = NULL;
     parse_declarator(&tok, tok, &d, s.ty, NAMED | MAY_INIT);
     tok = declarator_end(tok, &d);
     if (!s.ty)
@@ -410,6 +469,7 @@ static void local_declaration(Token **rest, Token *tok) {
       block_extern(&s, &d);
     } else {
       local_variable(&tok, tok, &s, &d);
+      check_same_auto(&s, &d, &same);
     }
     if (!is(tok, T_COMMA))
       break;
@@ -467,6 +527,8 @@ static bool has_init_statement(Token *tok) {
 static void init_statement(Token **rest, Token *tok) {
   if (is(tok, T_SEMI)) {
     *rest = tok->next;
+  } else if (is(tok, T_USING) && !is(tok->next, T_NAMESPACE)) {
+    *rest = common_declaration(tok);
   } else if (starts_declaration(tok)) {
     local_declaration(rest, tok);
   } else {
@@ -475,12 +537,38 @@ static void init_statement(Token **rest, Token *tok) {
   }
 }
 
+// if consteval { } else { }, and if !consteval
+static void if_consteval(Token **rest, Token *tok, Token *start) {
+  bool negated = is(tok, T_NOT);
+  tok = negated ? tok->next->next : tok->next;
+  Node *branch[2] = {NULL, NULL};
+  for (int i = 0; i < 2; i++) {
+    if (!is(tok, T_LBRACE) && (i == 0 || !is(tok, T_IF)))
+      error_tok(tok, "expected '{' after 'if consteval'");
+    cx.immediate += i == negated;
+    branch[i] = substatement(&tok, tok);
+    cx.immediate -= i == negated;
+    if (i || !is(tok, T_ELSE))
+      break;
+    tok = tok->next;
+  }
+  // Only constant evaluation sees `init`: consteval functions have no code.
+  Node *n = new_if(num(1, ty_bool, start), branch[!negated] ? branch[!negated] : new_block(NULL, start), NULL, start);
+  n->init = branch[negated] ? branch[negated] : new_block(NULL, start);
+  push(n);
+  *rest = tok;
+}
+
 static void if_statement(Token **rest, Token *tok) {
   Token *start = tok;
   tok = tok->next;
   bool is_constexpr = is(tok, T_CONSTEXPR);
   if (is_constexpr)
     tok = tok->next;
+  if (is(tok, T_CONSTEVAL) || (is(tok, T_NOT) && is(tok->next, T_CONSTEVAL))) {
+    if_consteval(rest, tok, start);
+    return;
+  }
   tok = skip_tok(tok, T_LPAREN);
   Block b;
   enter_block(&b, start);
@@ -492,11 +580,11 @@ static void if_statement(Token **rest, Token *tok) {
   int64_t v = known ? const_int(c, "the condition of 'if constexpr'") : 0;
   Node *then, *els = NULL;
   cx.uneval += known && !v;
-  then = substatement(&tok, tok);
+  then = controlled(&tok, tok);
   cx.uneval -= known && !v;
   if (is(tok, T_ELSE)) {
     cx.uneval += known && v;
-    els = substatement(&tok, tok->next);
+    els = controlled(&tok, tok->next);
     cx.uneval -= known && v;
   }
   if (!known)
@@ -535,6 +623,7 @@ static void leave_loop(LoopState *s) {
 static void loop_with_declaration(Token **rest, Token *tok, Node *loop, Token *inc) {
   Block b;
   enter_block(&b, tok);
+  cx.scope->is_joined = inc != NULL;
   Node *c = condition(&tok, tok, false);
   Node *stop = new_node(ND_NOT, tok);
   stop->lhs = c;
@@ -554,7 +643,7 @@ static void loop_with_declaration(Token **rest, Token *tok, Node *loop, Token *i
       depth += is(tok, T_LPAREN) - is(tok, T_RPAREN);
   }
   tok = skip_tok(tok, T_RPAREN);
-  push(substatement(&tok, tok));
+  push(controlled(&tok, tok));
   Node *l = new_node(ND_LABEL, tok);
   l->unique_label = cx.cont_label;
   l->lhs = new_block(NULL, tok);
@@ -668,10 +757,12 @@ static void range_for(Token **rest, Token *tok, Token *colon, Token *start) {
   enter_block(&b, start);
   Spec sp;
   parse_specifiers(&tok, tok, &sp, IN_BLOCK);
-  if (is(tok, T_LBRACKET) || is(tok->next, T_LBRACKET))
-    error_tok(tok, "structured bindings are not supported yet");
   Declarator d;
-  parse_declarator(&tok, tok, &d, sp.ty, NAMED);
+  Decl **names = NULL;
+  if (starts_binding(tok))
+    names = parse_binding(&tok, tok, &sp, &d);
+  else
+    parse_declarator(&tok, tok, &d, sp.ty, NAMED);
   if (tok != colon || !sp.ty)
     error_tok(tok, "expected ':'");
   Decl *v = new_decl(D_VAR, d.name, d.tok, cx.scope);
@@ -682,7 +773,9 @@ static void range_for(Token **rest, Token *tok, Token *colon, Token *start) {
   v->var->align = v->ty->align;
   initialized(v, init, false);
   bind_decl(cx.scope, d.name, v);
-  push(substatement(rest, t));
+  if (names)
+    bind_names(names, v);
+  push(controlled(rest, t));
   n->then = leave_block(&b);
   leave_loop(&s);
   push(n);
@@ -714,7 +807,7 @@ static void for_statement(Token **rest, Token *tok) {
     tok = skip_tok(tok, T_SEMI);
     if (!is(tok, T_RPAREN))
       n->inc = finish_expr(discard(parse_expr(&tok, tok)));
-    n->then = substatement(rest, skip_tok(tok, T_RPAREN));
+    n->then = controlled(rest, skip_tok(tok, T_RPAREN));
   }
   leave_loop(&s);
   push(n);
@@ -736,7 +829,7 @@ static void switch_statement(Token **rest, Token *tok) {
   cx.switch_node = n;
   cx.switch_cleanups = cx.brk_cleanups = cx.cleanups;
   cx.brk_label = n->brk_label = new_label();
-  n->then = substatement(rest, tok);
+  n->then = controlled(rest, tok);
   cx.switch_node = saved;
   cx.switch_cleanups = saved_cleanups;
   cx.brk_cleanups = saved_brk;
@@ -826,6 +919,7 @@ static void resolve_jumps(void) {
     g->label = l->label;
     g->unique_label = l->unique_label;
     Node **tail = &j->block->body;
+    j->block->nothrow = false;           // may_throw() has seen it empty
     push_stmt(&tail, run_cleanups(j->from, to, false));
     push_stmt(&tail, g);
   }
@@ -862,6 +956,29 @@ void set_return_type(Type *ty) {
 bool is_movable(Node *e) {
   Obj *o = e->kind == ND_VAR ? e->var : e->kind == ND_DEREF && e->lhs->kind == ND_VAR && (e->lhs->var->is_by_ptr || e->lhs->var == cx.sret) ? e->lhs->var : NULL;
   return o && o->is_local && is_class(e->ty) && !e->ty->is_volatile && e->cat != CAT_XVALUE;
+}
+
+// Returns v, a value of the return type, where nothing is left to undo.
+void return_value(Node *v, Token *tok) {
+  Type *ret = cx.fn->ty->return_ty;
+  Node *n = new_node(ND_RETURN, tok);
+  if (ret->kind == TY_VOID) {
+    push_expr(v, tok);
+  } else if (returns_by_address(ret)) {
+    push_expr(init_from_prvalue(deref(set_cat(var_node(cx.sret, tok), CAT_PRVALUE), tok), as_prvalue(v)), tok);
+    n->lhs = set_cat(var_node(cx.sret, tok), CAT_PRVALUE);
+  } else if (is_ref(ret)) {
+    n->lhs = retype(addr_of(v), ret);
+  } else {
+    if (is_class(ret))
+      v = class_value(v);
+    cx.temps = NULL;
+    if (cur_fn->ty->return_ty->kind == TY_VOID)
+      push(expr_stmt(v, tok));
+    else
+      n->lhs = v;
+  }
+  push(n);
 }
 
 static void return_statement(Token **rest, Token *tok) {
@@ -942,8 +1059,15 @@ static void return_statement(Token **rest, Token *tok) {
       }
       Obj *t = by_address && !cx.sret_used ? NULL : plain_temp(ret, start);
       Node *dst = t ? var_node(t, start) : deref(set_cat(var_node(cx.sret, start), CAT_PRVALUE), start);
-      push_expr(init_copy(dst, ret, e, start), start);
-      push(run_cleanups(cx.cleanups, NULL, !by_address || !t));
+      Node *undo = needs_destroy(ret) ? copy_glvalue(dst) : NULL;
+      e = finish_init(init_copy(dst, ret, e, start), dst, ret);
+      if (e)
+        push(expr_stmt(e, start));
+      Node *leave = run_cleanups(cx.cleanups, NULL, !by_address || !t);
+      Node *all = new_block(leave, start);
+      if (undo && unwinding() && may_throw(all))       // destroys the result too
+        leave = cleanup_try(all, expr_stmt(destroy(undo, ret, start), start), start);
+      push(leave);
       if (!by_address) {
         if (cur_fn->ty->return_ty->kind != TY_VOID)
           n->lhs = set_cat(var_node(t, start), CAT_PRVALUE);
@@ -1006,6 +1130,7 @@ void compound(Token **rest, Token *tok) {
 }
 
 static void statement(Token **rest, Token *tok) {
+  Token *attributes = tok;     // a declaration needs them
   tok = skip_attributes(tok);
   if (tok->kind == TK_IDENT && is(tok->next, T_COLON)) {
     label(&tok, tok);
@@ -1081,7 +1206,7 @@ static void statement(Token **rest, Token *tok) {
     return;
   }
   if (starts_declaration(tok)) {
-    local_declaration(rest, tok);
+    local_declaration(rest, attributes);
     return;
   }
   Node *e = discard(parse_expr(&tok, tok));
@@ -1153,7 +1278,7 @@ void begin_function(CxxFunc *fn, Obj *obj) {
   cur_fn = cur_ref_owner = obj;
   memset(&cur_labels, 0, sizeof(cur_labels));
   pending_gotos = NULL;
-  fn->local_names = NULL;
+  forget_local_names(fn);
 
   // The first parameter is the last to be made.
   fn->param_decls = xcalloc(fn->nparams + 1, sizeof(Decl *));
@@ -1181,6 +1306,15 @@ void begin_function(CxxFunc *fn, Obj *obj) {
     cx.this_obj = new_param("this", pointer_to(c->ty), fn->tok);
     cx.this_cls = c;
     cx.this_cv = fn->ty->is_const | fn->ty->is_volatile << 1;
+    if (c->lambda && c->lambda->op == fn) {
+      cx.closure = cx.this_obj;
+      cx.this_obj = NULL;
+      cx.this_cls = c->lambda->this_cls;
+      cx.this_cv = c->lambda->this_cv;
+      for (Capture *x = c->lambda->captures; x; x = x->next)
+        if (x->is_this && x->is_copy && fn->ty->is_const)
+          cx.this_cv |= 1;
+    }
   }
   if (returns_by_address(fn->ty->return_ty))
     cx.sret = new_param("", pointer_to(uncv(fn->ty->return_ty)), fn->tok);
@@ -1200,8 +1334,6 @@ void begin_function(CxxFunc *fn, Obj *obj) {
   obj->is_extern = false;
   obj->is_variadic_def = fn->ty->is_variadic;
   obj->tok = fn->tok;
-  if (vis_cur == 2 || opt_visibility_hidden)
-    obj->is_hidden = true;
 }
 
 // Parses the body into obj. A constructor or destructor has one body for

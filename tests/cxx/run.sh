@@ -5,11 +5,12 @@
 #   interop/*.cpp   the file is compiled twice, with -DPART=1 and -DPART=2,
 #                   one of them by g++ (clang++ for aarch64); the output must be
 #                   that of the other compiler alone
-#   mangle/*.cpp    the symbols must be those of g++
+#   mangle/*.cpp    the symbols and their visibility must be those of g++
 #   errors/*.cpp    each snippet after a line "//# text" must be refused with
 #                   an error that contains the text
 #
-# A line "// flags: ..." gives options for both compilers. For aarch64 there
+# A line "// flags: ..." gives options for both compilers; @root@ in it is the
+# source directory. For aarch64 there
 # is no g++ to compare with: the output must be that of g++ on x86_64.
 # These are tests of the compiler alone: headers are the C library's.
 # Environment: ANDOC, ANDOC_RESOURCE_DIR, CXX.
@@ -33,7 +34,7 @@ fail=0
 ok() { pass=$((pass + 1)); }
 bad() { fail=$((fail + 1)); echo "FAIL: $*"; }
 wanted() { [ "$names" = "  " ] || [[ "$names" == *" $1 "* ]]; }
-flags_of() { sed -n 's,^// flags: ,,p' "$1"; }
+flags_of() { sed -n "s,^// flags: ,,p" "$1" | sed "s,@root@,$ROOT,g"; }
 execute() { timeout 20 "$@" > "$tmp/out" 2>&1; echo "status $?" >> "$tmp/out"; }
 
 for arch in $arches; do
@@ -119,7 +120,8 @@ for f in "$DIR"/mangle/*.cpp; do
   # D1) for weak constructors and destructors.
   for c in g a; do
     nm "$tmp/$c.o" | sed 's/^[0-9a-f ]\{17\}//' | awk '/[CD]5E/ { next } $1 == "W" { gsub(/C1E/, "C2E"); gsub(/D1E/, "D2E") } { gsub(/_GLOBAL__N_1L/, "_GLOBAL__N_1") } { print ($1 == "U" ? "U" : "D"), $2 }' |
-      grep ' _Z' | grep -v __static_initialization | sort -u > "$tmp/$c.sym"
+      grep ' _Z' | grep -v -e __static_initialization -e _ZSt9terminatev | sort -u > "$tmp/$c.sym"
+    readelf -sW "$tmp/$c.o" | awk '/[CD]5E/ { next } { gsub(/_GLOBAL__N_1L/, "_GLOBAL__N_1") } $8 ~ /^_Z/ && $6 != "DEFAULT" && $7 != "UND" { gsub(/C1E/, "C2E"); gsub(/D1E/, "D2E"); print $6, $8 }' | sort -u >> "$tmp/$c.sym"
   done
   if cmp -s "$tmp/g.sym" "$tmp/a.sym"; then ok; else
     bad "mangle $name"

@@ -14,6 +14,9 @@ extern Type *ty_uint128;
 
 // What the specifiers and attributes of a declaration say.
 typedef struct {
+  char **abi_tags;       // C++: ends with NULL
+  bool has_abi_tag;
+  int init_priority;
   bool is_typedef;
   bool is_static;
   bool is_extern;
@@ -61,6 +64,9 @@ extern char *gbuf;
 extern Relocation *grel_head;
 extern Relocation **grel_tail;
 extern int pack_cur;               // 0 = default alignment
+void set_register(Obj *o, Attr *a, Token *name);
+Node *complex_part(Node *n, int k);
+Node *new_complex_node(Node *re, Node *im, Token *tok);
 extern int vis_cur;                // 0 default, 2 hidden (from #pragma GCC visibility)
 extern int unique_counter;
 extern int string_counter;
@@ -112,6 +118,7 @@ void put_bits(char *buf, int64_t pos, int64_t width, uint64_t val);
 Node *expr_stmt(Node *e, Token *tok);
 Node *asm_node(Token **rest, Token *tok);
 Token *top_level_asm(Token *tok);
+void add_top_level_asm(char *text, Token *tok);
 Node *assign_to(Node *lhs, Node *rhs, Token *tok);
 int bitfield_unit(Member *m, int size);
 Node *var_ref(Obj *var, Token *tok);
@@ -127,6 +134,7 @@ Obj *parse_end(void);
 
 // cxx_expr.c: operands in C++ mode
 Node *cxx_operand(Token **rest, Token *tok);
+Node *cxx_constant(Node *n);
 Node *cxx_const_operand(Token **rest, Token *tok);
 Type *cxx_type_name(Token **rest, Token *tok);
 Node *cxx_library_call(Token **rest, Token *open, Obj *fn);

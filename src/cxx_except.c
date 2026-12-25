@@ -58,6 +58,8 @@ bool may_throw(Node *n) {
   return false;
 }
 
+static Node *terminate_try(Node *body, Token *tok);
+
 Node *new_try(Node *body, Node *handler, Token *tok) {
   Node *n = new_node(ND_TRY, tok);
   n->then = body;
@@ -69,6 +71,9 @@ Node *new_try(Node *body, Node *handler, Token *tok) {
 
 // Runs body; an exception that leaves it runs the statements `undo` and goes on.
 Node *cleanup_try(Node *body, Node *undo, Token *tok) {
+  Node *all = new_block(undo, tok);
+  if (may_throw(all))                  // a second exception ends the program
+    undo = terminate_try(all, tok);
   Node **tail = &undo;
   while (*tail)
     tail = &(*tail)->next;
@@ -90,7 +95,7 @@ Node *try_expr(Node *e, Node *undo, Token *tok) {
 Node *call_runtime(char *name, Type *ret, Node *arg, Token *tok) {
   Obj *f = arg ? runtime_fn(name, ret, 1, pointer_to(ty_void)) : runtime_fn(name, ret, 0);
   Node *n = raw_call(fn_ref(f, tok), ret, &arg, arg != NULL, tok);
-  n->nothrow = strcmp(name, "__cxa_rethrow") != 0;
+  n->nothrow = strcmp(name, "__cxa_rethrow") != 0;     // see also undo_cleanup()
   return n;
 }
 
@@ -207,6 +212,7 @@ Node *throw_expr(Token **rest, Token *tok) {
 // exception's object, whose address (or, if it is a pointer, value) is in obj.
 static void handler_parameter(Type *ty, Name *name, Obj *obj, Token *tok) {
   Type *t = nonref(ty);
+  check_redeclared(name, tok);
   Decl *v = new_decl(D_VAR, name, tok, cx.scope);
   v->ty = ty;
   v->var = new_lvar(name->s, ty, tok);
@@ -248,10 +254,11 @@ void handlers(Token **rest, Token *tok, Node *n, bool again) {
     tok = skip_tok(tok->next, T_LPAREN);
     Block b;
     enter_block(&b, start);
+    cx.scope->is_joined = cx.scope->parent->kind == SC_PARAMS;     // of a function's try block
     Type *vp = pointer_to(ty_void), *ty = NULL;
     Obj *ti = NULL, *obj = plain_temp(vp, start);
-    push(expr_stmt(assign_node(var_node(obj, start), call_runtime("__cxa_begin_catch", vp, value_of(n->eh_ptr, start), start)), start));
-    push_cleanup(CL_CATCH, NULL, NULL, NULL, start);
+    Name *name = NULL;
+    Token *at_name = NULL;
     if (is(tok, T_ELLIPSIS)) {
       tok = tok->next;
     } else {
@@ -277,10 +284,14 @@ void handlers(Token **rest, Token *tok, Node *n, bool again) {
       for (int i = 0; i < n->eh_ntypes; i++)
         if (n->eh_types[i] == ti)
           diag_tok(at, DG_WARN, "exceptions", "an earlier handler catches '%s'", cxx_type_str(ty));
-      if (d.name)
-        handler_parameter(ty, d.name, obj, d.tok);
+      name = d.name;
+      at_name = d.tok;
     }
     tok = skip_tok(tok, T_RPAREN);
+    push(expr_stmt(assign_node(var_node(obj, start), call_runtime("__cxa_begin_catch", vp, value_of(n->eh_ptr, start), start)), start));
+    push_cleanup(CL_CATCH, NULL, ty, NULL, start);
+    if (name)
+      handler_parameter(ty, name, obj, at_name);
     if (!is(tok, T_LBRACE))
       error_tok(tok, "expected '{'");
     compound(&tok, tok);

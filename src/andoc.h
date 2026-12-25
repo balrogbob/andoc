@@ -376,6 +376,7 @@ struct Obj {
   bool is_no_destroy;  // C++: [[clang::no_destroy]]
   bool is_by_ptr;      // C++: parameter that is the address of its object
   struct CxxFunc *fn;  // C++: the function this is a symbol of
+  void *eval;          // C++: the object in the constant evaluation that is running
 
   // Global variable
   bool is_tentative;
