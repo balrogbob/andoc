@@ -234,7 +234,7 @@ template<class T> inline constexpr bool is_trivially_destructible_v =
     __is_trivially_destructible(T);
 #else
 namespace __detail {
-template<class T> T&& __xval();
+template<class T> T&& __xval() noexcept;
 template<class T, class = decltype(__xval<T&>().~T())> true_type __dtor(int);
 template<class T> false_type __dtor(...);
 template<class T> constexpr bool __destructible() {

@@ -1433,7 +1433,9 @@ Node *convert_known(Node *e, Type *ty, char *what, Token *tok) {
     if (e->kind != ND_CXX_SET && is_class(e->ty) && derived_from(e->ty->cls, u->cls)) {
       Node *dest;
       Node *p = new_prvalue(u, tok, &dest);
-      p->cxx->init = init_direct(dest, u, &e, 1, tok);
+      require_complete(u, tok);
+      check_abstract(u, tok);
+      p->cxx->init = construct(dest, overload(u->cls->ctors, NULL, NULL, &e, 1, true, tok, false), &e, 1, false, tok);
       return p;
     }
     bool ambiguous;

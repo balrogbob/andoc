@@ -969,6 +969,8 @@ void close_scope(Cleanup *to);
 typedef enum { FORWARDS, BACKWARDS, CONSTRUCTS, DESTROYS } LoopKind;   // DESTROYS: BACKWARDS, all of them even if one throws
 Node *array_loop(Node *arr, Node *n, Type *elem, LoopKind kind, Node *(*f)(Node *elem, void *arg), void *arg, Token *tok);
 
+bool const_default_ok(Type *ty);
+void check_abstract(Type *ty, Token *tok);
 Node *new_expr(Token **rest, Token *tok, bool global);
 Node *delete_expr(Token **rest, Token *tok, bool global);
 Node *delete_object(Type *ty, Node *p, Token *tok);

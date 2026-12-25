@@ -49,7 +49,8 @@ Accept and implement:
 * `-O*`, `-g*`, `-W*` (ignored; except `-Werror=implicit-function-declaration`
   is noted but not enforced), `-w` (`opt_quiet_warnings`), `-f*`:
   `-fcommon`/`-fno-common` (`opt_fcommon`), `-fvisibility=hidden|default`
-  (`opt_visibility_hidden`), `-fPIC -fpic -fPIE -fpie -fno-*` ...
+  (`opt_visibility_hidden`, C and C++), `-fvisibility-inlines-hidden` (C++),
+  `-fPIC -fpic -fPIE -fpie -fno-*` ...
   everything else accepted and ignored. `-m*` ignored (except
   `-m32`: error). `-march=*`, `-mtune=*` ignored. `-pthread` (defines
   `_REENTRANT`; on Linux links `-lpthread`, nothing on Android).
@@ -57,6 +58,13 @@ Accept and implement:
   files using `included_files` (`-MM`/`-MMD` exclude system headers, i.e.
   files found via system include dirs). `-M`/`-MM` with `-o FILE` write the
   rule to FILE (no object is produced).
+* C++: `.cc .cpp .cxx .c++ .C .ii` and `-x c++`; as `andoc++` also `.c`, and
+  links add andoc's C++ library as g++'s do. `-std=c++11` to `c++20` (the
+  library works from C++11 on), `c++23` counts as C++20. `-lstdc++`, `-lc++`,
+  `-lsupc++`, `-lgcc_s` and `-lgcc_eh` stand for andoc's own archives, which
+  are static and whose symbols stay out of a shared object's dynamic table;
+  `-stdlib=*`, `-static-libstdc++` and `-static-libgcc` therefore change
+  nothing.
 * With `-Werror=unknown-warning-option`, which meson passes when it asks
   whether an option exists, `-f`, `-m` and `-W` options that andoc does not
   act on are errors (`known_option`). Otherwise a project would take the
@@ -159,7 +167,8 @@ the NDK at app build time), libraries `/system/lib64` as a fallback.
 
 `-o`, `-shared`, `-pie`, `-L`, `-l`, `-soname`/`-h`, `-rpath`, `-e`,
 `-z defs`/`--no-undefined`, `-z now|relro|noexecstack|...` (ignore the
-rest), `-Bsymbolic`, `--as-needed`/`--no-as-needed`, `-E`/`--export-dynamic`,
+rest), `-Bsymbolic`, `--exclude-libs LIST` (the archives' symbols are not
+exported; andoc's own archives are always treated so), `--as-needed`/`--no-as-needed`, `-E`/`--export-dynamic`,
 `-s`, `--version-script=F` / `--version-script F`, `-dynamic-linker F`,
 `--build-id*`, `--hash-style=*`, `--eh-frame-hdr`, `-m elf_x86_64 /
 aarch64linux` (ignore), `--sysroot=`, `-O1`, `--gc-sections` (ignore),
@@ -169,7 +178,7 @@ aarch64linux` (ignore), `--sysroot=`, `-O1`, `--gc-sections` (ignore),
 
 Also accepted (no effect, a separate value is consumed): `-soname=X` and
 `-rpath=X` (the `=` forms, as well as `-soname X`), `-Map FILE` / `-Map=FILE`
-(no map file is written), `--exclude-libs LIST`, `-rpath-link DIR`,
+(no map file is written), `-rpath-link DIR`,
 `-export-dynamic-symbol SYM`, `-Bsymbolic-functions`,
 `--enable-new-dtags` / `--disable-new-dtags`, `--no-undefined-version`,
 `--undefined-version`, `--hash-style=*`, `--build-id*`, `--warn-*`,

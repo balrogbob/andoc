@@ -630,7 +630,7 @@ Node *construct(Node *dst, CxxFunc *ctor, Node **args, int n, bool base, Token *
   return constant_call(ctor, p, dst, tok);
 }
 
-static void check_abstract(Type *ty, Token *tok) {
+void check_abstract(Type *ty, Token *tok) {
   if (ty->cls->is_abstract)
     error_tok(tok, "an object of the abstract type '%s'", cxx_type_str(ty));
 }
@@ -1422,6 +1422,20 @@ static void try_new_type(void *arg) {
   skip_tok(tok, T_RPAREN);
 }
 
+// Whether a const object of type ty may do without an initializer.
+bool const_default_ok(Type *ty) {
+  Type *e = elem_type(ty);
+  if (!is_class(e))
+    return false;
+  CxxFunc *f = e->cls->has_user_ctor && default_ctor(e->cls) ? default_ctor(e->cls)->fn : NULL;
+  if (f && f->is_user_provided)
+    return true;
+  for (int i = 0; i < e->cls->nfields; i++)
+    if (!e->cls->fields[i].init && !is_class(elem_type(e->cls->fields[i].member->ty)))
+      return false;
+  return true;
+}
+
 Node *new_expr(Token **rest, Token *tok, bool global) {
   Token *start = tok;
   tok = tok->next;
@@ -1460,6 +1474,8 @@ Node *new_expr(Token **rest, Token *tok, bool global) {
   require_complete(elem, start);
   if (is_class(elem) && elem->cls->is_abstract)
     error_tok(start, "an object of the abstract type '%s'", cxx_type_str(elem));
+  if (n < 0 && !list && is_const_type(ty) && !const_default_ok(ty))
+    error_tok(start, "a const object needs an initializer");
 
   // The number of elements that have initializers.
   int64_t listed = list ? list->cxx->n : 0;

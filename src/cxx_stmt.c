@@ -194,18 +194,8 @@ Node *parse_initializer(Token **rest, Token *tok, Node *dst, Type **ty, bool *is
     error_tok(tok, "the size of the array is not known");
   if (is_ref(*ty))
     error_tok(tok, "a reference needs an initializer");
-  if (is_const_type(*ty)) {
-    Type *e = elem_type(*ty);
-    CxxFunc *f = is_class(e) && e->cls->has_user_ctor && default_ctor(e->cls) ? default_ctor(e->cls)->fn : NULL;
-    bool ok = f && f->is_user_provided;
-    if (is_class(e) && !ok) {
-      ok = true;
-      for (int i = 0; i < e->cls->nfields; i++)
-        ok &= e->cls->fields[i].init || is_class(elem_type(e->cls->fields[i].member->ty));
-    }
-    if (!ok)
-      error_tok(tok, "a const object needs an initializer");
-  }
+  if (is_const_type(*ty) && !const_default_ok(*ty))
+    error_tok(tok, "a const object needs an initializer");
   return init_default(dst, *ty, tok);
 }
 

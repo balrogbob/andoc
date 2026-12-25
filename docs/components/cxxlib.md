@@ -102,8 +102,11 @@ call into libgcc; the headers count bits themselves there.
 
 * Headers: `<codecvt>`, `<cuchar>`, `<execution>`, `<memory_resource>`,
   `<scoped_allocator>`, `<strstream>`, `<tgmath>`, and the C++20 ones
-  (`<concepts>`, `<coroutine>`, `<format>`, `<ranges>`, ...)
-  except `<bit>`, `<compare>`, `<span>` and `<version>`.
+  (`<coroutine>`, `<format>`, `<numbers>`, `<source_location>`, ...)
+  except `<bit>`, `<compare>`, `<concepts>`, `<span>` and `<version>`.
+* `<ranges>` has the concepts, `begin` to `data`, `view_interface` and
+  `subrange`; no views or adaptors, nor the algorithms of `std::ranges`, so
+  `__cpp_lib_ranges` is not defined.
 * Iterators of `vector` and `string` are a class over a pointer
   (`__ac/wrap_iter.h`); those of `string_view`, `array`, `span` and
   `initializer_list` are plain pointers, so an unqualified call such as
