@@ -3376,6 +3376,28 @@ static bool iv_step(IrFunc *f) {
 // executes one conditional branch and no unconditional jump. Copying is valid
 // for any header that is pure, because the copy runs at the same point of the
 // execution as the jump would have led to the header. Loads are not copied.
+//
+// One of the header's successors must be outside the loop: a loop whose header
+// chooses between two paths of its body would get a second entry.
+static bool leaves_loop(IrFunc *f, const Dom *dom, IrBlock *h, int *mark, int *work) {
+  int n = 0;
+  for (int q = 0; q < h->npreds; q++)
+    if (h->preds[q] != h && dominates(dom, h->id, h->preds[q]->id) && mark[h->preds[q]->id] != h->id) {
+      mark[h->preds[q]->id] = h->id;
+      work[n++] = h->preds[q]->id;
+    }
+  mark[h->id] = h->id;
+  while (n) {
+    IrBlock *b = f->blocks[work[--n]];
+    for (int q = 0; q < b->npreds; q++)
+      if (mark[b->preds[q]->id] != h->id) {
+        mark[b->preds[q]->id] = h->id;
+        work[n++] = b->preds[q]->id;
+      }
+  }
+  return mark[h->succs[0]->id] != h->id || (h->nsuccs > 1 && mark[h->succs[1]->id] != h->id);
+}
+
 static bool loop_rotate(IrFunc *f) {
   ir_remove_unreachable(f);
   int nb = f->nblocks;
@@ -3383,6 +3405,7 @@ static bool loop_rotate(IrFunc *f) {
     return false;
   Dom dom = compute_dominators(f);
   bool changed = false;
+  int *mark = calloc(nb, sizeof(int)), *work = malloc(sizeof(int) * nb);
   for (int h = 1; h < nb; h++) {
     IrBlock *hb = f->blocks[h];
     if (hb->ninsts < 1 || hb->ninsts > 5)
@@ -3394,7 +3417,7 @@ static bool loop_rotate(IrFunc *f) {
     for (int k = 0; k + 1 < hb->ninsts && pure; k++)
       if (!licm_pure(hb->insts[k].op))
         pure = false;
-    if (!pure || ht->target[0] == hb || ht->target[1] == hb)
+    if (!pure || ht->target[0] == hb || ht->target[1] == hb || !leaves_loop(f, &dom, hb, mark, work))
       continue;
     for (int q = 0; q < hb->npreds; q++) {
       IrBlock *pb = hb->preds[q];
@@ -3414,6 +3437,8 @@ static bool loop_rotate(IrFunc *f) {
     }
   }
   dom_free(&dom);
+  free(mark);
+  free(work);
   if (changed)
     ir_compute_cfg(f);
   return changed;

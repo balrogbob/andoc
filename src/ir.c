@@ -190,30 +190,34 @@ void ir_compute_cfg(IrFunc *f) {
           first = false;
       if (!first)
         continue;
-      int nw = 0;
+      int nw = 0, n = 0;
       mark[h] = h + 1;
-      f->blocks[h]->loop_depth++;
       for (int j = i; j < nbe; j++) {
         if (be[2 * j + 1] != h)
           continue;
         int u = be[2 * j];
         if (mark[u] != h + 1) {
           mark[u] = h + 1;
-          f->blocks[u]->loop_depth++;
           work[nw++] = u;
         }
       }
-      while (nw) {
-        IrBlock *x = f->blocks[work[--nw]];
+      for (; n < nw; n++) {
+        IrBlock *x = f->blocks[work[n]];
         for (int k = 0; k < x->npreds; k++) {
           int p = x->preds[k]->id;
           if (mark[p] != h + 1 && state[p] != 0) {   // reachable blocks only
             mark[p] = h + 1;
-            f->blocks[p]->loop_depth++;
             work[nw++] = p;
           }
         }
       }
+      // A loop that can be entered past its header reaches back to the entry:
+      // it is not a natural loop.
+      if (h && mark[0] == h + 1)
+        continue;
+      f->blocks[h]->loop_depth++;
+      for (n = 0; n < nw; n++)
+        f->blocks[work[n]]->loop_depth++;
     }
     free(mark);
     free(work);

@@ -809,9 +809,15 @@ static void split_loops(IrFunc *f, const bool *remat) {
         }
       }
     }
+    // A loop that can be entered past its header reaches back to the entry. It
+    // has no single place for the copies.
+    if (h && bod[q][0]) {
+      free(bod[q]);
+      hdrs[q--] = hdrs[--nh];
+    }
   }
   free(body);
-  bool *outer = malloc(nh ? nh : 1);
+  bool *outer = malloc(nh > 0 ? nh : 1);
   for (int q = 0; q < nh; q++) {
     outer[q] = true;
     for (int r = 0; r < nh; r++)
