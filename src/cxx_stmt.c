@@ -1339,7 +1339,7 @@ void begin_function(CxxFunc *fn, Obj *obj) {
   cx.scope->fn = fn;
   cx.scope->has_packs = fn->body_scope->has_packs;
   cx.seq_limit = fn->seq ? fn->seq : INT32_MAX;
-  cx.adl_limit = fn->in_template ? INT32_MAX : cx.seq_limit;
+  cx.adl_limit = fn->in_template ? INT32_MAX : MAX(fn->adl_seq, cx.seq_limit);
   cx.fn = fn;
   cx.declared_ret = fn->ty->return_ty;
   cur_fn = cur_ref_owner = obj;

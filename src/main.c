@@ -1050,8 +1050,11 @@ static void cxx_macros(void) {
     {"__cpp_concepts", "202002L", 202002}, {"__cpp_impl_three_way_comparison", "201907L", 202002},
     {"__cpp_conditional_explicit", "201806L", 202002}, {"__cpp_designated_initializers", "201707L", 202002},
     {"__cpp_constinit", "201907L", 202002}, {"__cpp_generic_lambdas", "201707L", 202002},
-    // pybind11 asks which standard library an extension is built with.
+    // pybind11 and nanobind ask which standard library an extension is built
+    // with, to share types only with others of the same. nanobind knows no name
+    // but libc++'s; its tag becomes "_libcpp_abi_andocxx".
     {"PYBIND11_BUILD_ABI", "\"_andocxx\"", 0},
+    {"_LIBCPP_ABI_VERSION", "_andocxx", 0},
   };
   undef_macro("__STDC_VERSION__");
   undef_macro("__GNUC_STDC_INLINE__");

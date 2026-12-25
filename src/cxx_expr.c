@@ -699,6 +699,14 @@ static Node *named(Decl *d, Scope *naming, bool qualified, Token *tok) {
   return decl_expr(d, tok);
 }
 
+// T{...} for an array type, whose length the list may give: a temporary.
+static Node *array_temp(Type *ty, Node *list, Token *tok) {
+  Obj *o = new_lvar("", uncv(ty), tok);
+  Node *init = init_array_list(var_node(o, tok), &ty, list, tok);
+  o->ty = uncv(ty);
+  return set_cat(new_temp(o, ty, init, tok), CAT_XVALUE);
+}
+
 // T(...) or T{...} for a simple type.
 static Node *functional_cast(Token **rest, Token *tok, Type *ty) {
   Token *start = tok;
@@ -714,6 +722,8 @@ static Node *functional_cast(Token **rest, Token *tok, Type *ty) {
       Obj *t = plain_temp(uncv(ty), start);
       return comma(init_list(var_node(t, start), ty, list, false, start), load(var_node(t, start)));
     }
+    if (ty->kind == TY_ARRAY)
+      return array_temp(ty, list, start);
     if (is_ref(ty) || !is_class(ty))
       return is_ref(ty) ? convert(list, ty, NULL, start) : ty->kind == TY_VOID ? num_void(start) : convert(list, ty, NULL, start);
     require_complete(ty, start);
@@ -1637,6 +1647,7 @@ Node *make_call(Node *callee, Type *fty, CxxFunc *fn, Node *this_ptr, Node *vtt,
       prv->cxx->init = comma(pre, c);
     else
       prv->cxx->init = comma(pre, assign_node(dest, c));
+    prv->ty = ret;                      // with const: only `auto &` and overloads tell
     return prv;
   }
   Node *r = comma(pre, c);
@@ -2886,12 +2897,7 @@ static Node *parse_cast(Token **rest, Token *tok) {
     if (ty && is(t, T_LBRACE)) {               // a compound literal
       if (ty->kind == TY_ARRAY) {
         Node *list = braced_list(rest, t);
-        Obj *o = plain_temp(ty, tok);
-        Type *full = ty;
-        Node *init = init_array_list(var_node(o, tok), &full, list, tok);
-        o->ty = full;
-        Node *v = var_node(o, tok);
-        return comma(init, set_cat(v, CAT_LVALUE));
+        return set_cat(array_temp(ty, list, tok), CAT_LVALUE);
       }
       return functional_cast(rest, t, ty);
     }

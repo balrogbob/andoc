@@ -26,6 +26,13 @@ namespace filesystem {
 
 using file_time_type = __file_clock::time_point;
 
+namespace __path {
+template<class T, class = void> inline constexpr bool __is_char_iterator = false;
+template<class T>
+inline constexpr bool __is_char_iterator<T, void_t<typename iterator_traits<T>::value_type>> =
+    is_same_v<typename iterator_traits<T>::value_type, char> && !is_convertible_v<const T&, string_view>;
+}
+
 class path {
 public:
   using value_type = char;
@@ -44,6 +51,12 @@ public:
   path(const char* s, format = auto_format) : __s(s) {}
   template<class It>
   path(It first, It last, format = auto_format) : __s(first, last) {}
+  // An iterator over a string that ends with a zero.
+  template<class It, enable_if_t<__path::__is_char_iterator<It>, int> = 0>
+  path(const It& first, format = auto_format) {
+    for (It i = first; *i; ++i)
+      __s.push_back(*i);
+  }
 
   path& operator=(const path&) = default;
   path& operator=(path&&) noexcept = default;
@@ -51,10 +64,11 @@ public:
     __s = __ac::move(s);
     return *this;
   }
-  path& assign(string_view s) {
-    __s.assign(s.data(), s.size());
-    return *this;
-  }
+  template<class S, enable_if_t<is_convertible_v<const S&, string_view> || __path::__is_char_iterator<S>, int> = 0>
+  path& operator=(const S& s) { return *this = path(s); }
+  path& assign(string_type&& s) noexcept { return *this = __ac::move(s); }
+  template<class S> path& assign(const S& s) { return *this = path(s); }
+  template<class It> path& assign(It first, It last) { return *this = path(first, last); }
 
   path& operator/=(const path& p);
   template<class S> path& append(const S& s) { return *this /= path(s); }

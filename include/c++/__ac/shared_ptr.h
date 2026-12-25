@@ -157,7 +157,8 @@ private:
     __enable_weak_this(p, p);
   }
   template<class Y, class U>
-  void __enable_weak_this(const enable_shared_from_this<U>* base, Y* p) noexcept {
+  enable_if_t<is_convertible_v<Y*, const enable_shared_from_this<U>*>>   // not a private base
+  __enable_weak_this(const enable_shared_from_this<U>* base, Y* p) noexcept {
     if (base && base->__weak_this.expired())
       base->__weak_this =
           shared_ptr<U>(*this, const_cast<U*>(static_cast<const U*>(p)));

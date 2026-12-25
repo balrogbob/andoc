@@ -80,7 +80,8 @@ Predefined macros: `__SIZE_TYPE__`, `__PTRDIFF_TYPE__`, `__WINT_TYPE__`,
 `__BYTE_ORDER__`, `__SIZEOF_INT128__`, `__STDCPP_DEFAULT_NEW_ALIGNMENT__`,
 `__cpp_exceptions`, `__cpp_rtti`, `__cpp_aligned_new`, `__cpp_char8_t`.
 
-The driver predefines `PYBIND11_BUILD_ABI` as `"_andocxx"`: pybind11 refuses to
+The driver predefines `PYBIND11_BUILD_ABI` as `"_andocxx"` and, for nanobind,
+`_LIBCPP_ABI_VERSION` as `_andocxx`: pybind11 and nanobind refuse to
 compile with a standard library it does not know.
 
 `bits/floatn.h` and `bits/math-vector.h` stand before glibc's files of the same

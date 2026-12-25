@@ -118,7 +118,7 @@ static Node *flag_value(Obj *flag, int v, Token *tok) {
 }
 
 // The new temporary t, which init initializes.
-static Node *new_temp(Obj *t, Type *ty, Node *init, Token *tok) {
+Node *new_temp(Obj *t, Type *ty, Node *init, Token *tok) {
   if (!cx.uneval) {
     Temp *e = xcalloc(1, sizeof(Temp));
     e->up = cx.temps;

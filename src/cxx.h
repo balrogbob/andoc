@@ -257,6 +257,7 @@ struct CxxFunc {
   Token *body;             // first token of the unparsed body: '{', ':' or 'try'
   Scope *body_scope;       // scope the body is parsed in
   int seq;                 // names declared after this are not visible in the body
+  int adl_seq;             // of a closure in a template: what lookup through arguments sees
   bool is_defined;
   bool is_used;            // a body is wanted: on the work list
   bool is_parsing;
@@ -933,7 +934,8 @@ Node *init_members(Node **inits, Node **objs, Type **ty, int n, Token *tok); // 
 void check_narrowing(Node *e, Type *ty, Token *tok);
 
 bool is_hole(Node *n);
-Node *new_prvalue(Type *ty, Token *tok, Node **dest); // init to be set by the caller
+Node *new_prvalue(Type *ty, Token *tok, Node **dest);
+Node *new_temp(Obj *t, Type *ty, Node *init, Token *tok); // init to be set by the caller
 Node *as_prvalue(Node *n);
 Node *materialize(Node *n);                     // a glvalue for any expression
 Obj *plain_temp(Type *ty, Token *tok);          // for a scalar or an address

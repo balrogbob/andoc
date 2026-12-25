@@ -792,6 +792,7 @@ Node *lambda_expr(Token **rest, Token *tok) {
   op->body = tok;
   op->body_scope = names;
   op->seq = cx.seq_limit;
+  op->adl_seq = cx.adl_limit;
   op->is_local = c->fn != NULL;
   names->fn = op;
   l->number = closure_number(counts, start, op->ty);
