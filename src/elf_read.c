@@ -933,7 +933,7 @@ SharedLib *elf_read_shared(char *path, uint8_t *d, size_t len) {
     const uint8_t *p = d + symoff + i * R_SYM_SIZE;
     int bind = p[4] >> 4, type = p[4] & 0xf;
     uint16_t shndx = rd16(p + 6);
-    if (shndx == R_SHN_UNDEF || bind == R_STB_LOCAL)
+    if (bind == R_STB_LOCAL)
       continue;
     if (type == R_STT_SECTION || type == R_STT_FILE)
       continue;
@@ -949,7 +949,7 @@ SharedLib *elf_read_shared(char *path, uint8_t *d, size_t len) {
     if (hashmap_get(&seen, name))
       continue;
     hashmap_put(&seen, name, name);
-    strarray_push(&lib->defined, name);
+    strarray_push(shndx == R_SHN_UNDEF ? &lib->undefined : &lib->defined, name);
   }
   return lib;
 }

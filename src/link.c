@@ -1000,6 +1000,12 @@ static void set_linker_syms(void) {
 // ---------------------------------------------------------------------------
 
 static void compute_preempt(void) {
+  for (int i = 0; i < nfiles; i++)
+    for (int k = 0; files[i]->so && k < files[i]->so->undefined.len; k++) {
+      Sym *y = hashmap_get(&symtab, files[i]->so->undefined.data[k]);
+      if (y)
+        y->so_undef = true;
+    }
   for (int i = 0; i < nallsyms; i++) {
     Sym *y = allsyms[i];
     if (y->local)
@@ -1009,7 +1015,7 @@ static void compute_preempt(void) {
       bool abs = y->def && y->def->is_abs;
       bool hidden = version_hidden(y->name);
       y->exported = !abs && !hidden && (y->vis == SV_DEFAULT || y->vis == SV_PROTECTED) &&
-                    (is_shared || opts->export_dynamic);
+                    (is_shared || opts->export_dynamic || y->so_def || y->so_undef);
       y->preempt = is_shared && y->vis == SV_DEFAULT && !opts->bsymbolic && y->exported;
     } else if (y->lkind) {
       y->preempt = false;
