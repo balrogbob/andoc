@@ -59,6 +59,7 @@ backends are in `src/andoc.h`. The optimizing backend has its own interface in
 | `ir.h`, `ir.c` | IR definition; IR helpers, CFG, verifier, printer; per-module driver |
 | `ir_build.c` | AST to IR; decides which functions the IR takes |
 | `ir_inline.c` | tail-recursion elimination and inlining |
+| `ir_sroa.c` | splits frame slots of structures into vregs |
 | `ir_opt.c` | scalar optimizer, LICM, IV strength reduction, division lowering, loop rotation |
 | `ir_vec.c` | inner-loop and outer-loop vectorizers |
 | `asm_stmt.c` | `asm` statements: constraints, registers, templates, code of the direct back ends |
@@ -95,6 +96,9 @@ emitters follow the same rules):
 * Address of a symbol that is `static` or hidden, or a string literal:
   `lea foo(%rip)` (`R_X86_64_PC32`) / `adrp`+`add`
   (`R_AARCH64_ADR_PREL_PG_HI21` + `R_AARCH64_ADD_ABS_LO12_NC`).
+  The same for a variable that this unit defines, unless `-fPIC` or `-shared`
+  is given (`exe_variable`): in a program no other definition can take its
+  place. The linker exports those that a shared library refers to.
 * Address of any other (preemptible) symbol: load from the GOT,
   `mov foo@GOTPCREL(%rip)` (`R_X86_64_REX_GOTPCRELX`) / `adrp`+`ldr`
   (`R_AARCH64_ADR_GOT_PAGE` + `R_AARCH64_LD64_GOT_LO12_NC`).
@@ -178,7 +182,9 @@ which the unwinder restores, or in the frame. Pads are cold in the layout.
    something still references them. References come from the calls and symbol
    addresses in the optimized IR, from the recorded references of functions
    the direct backend compiles, from data initializers and from aliases.
-   Non-static functions, functions marked `used`, and constructors and
+   Inline functions and other linkonce definitions of C++, and their data, are
+   dropped in the same way: each unit that needs one has its own copy.
+   Other non-static functions, functions marked `used`, and constructors and
    destructors are always kept. Each kept function is emitted by the IR
    emitter. When an emitter declines (`ir_emit_*` returns false), the direct
    backend compiles that function from its AST, so its AST references count
@@ -209,6 +215,16 @@ Driver-level switches: `ANDOC_OPT_LEVEL` (see Debugging), `-fdump-ir`.
 * **Promotion.** A local that is a scalar, not `volatile`, and whose address is
   never taken becomes a vreg. Everything else gets a frame slot (`IrSlot`).
   Aggregate parameters are stored from their `IR_PARAM` into a slot.
+* A structure with a member that the IR does not model (`long double`,
+  `__int128`, `_Atomic`) is fine as long as the member itself is not used
+  (`members_in_ir`). For C only with `ANDOC_IR_MEMBERS=1`: `Token` has such a
+  member, so that most of andoc's own parser is built by the direct backend.
+  In the IR `src/parse.c` is 30% smaller, but takes 2.6 times as long.
+* Each scalar load and store gets an alias class (`IrInst.alias`, from
+  `alias_class`): one per size of integer above one byte, `float`, `double` and
+  pointers. Zero, which means any object, is for character types, for accesses
+  through a union member, and for everything with `-fno-strict-aliasing` or
+  once the file has an `__attribute__((may_alias))`.
 * Blocks are numbered in the order they are placed.
 * **Branch hints.** `__builtin_expect(e, c)` with a constant `c` marks `e`
   (`Node.expect`). `gen_cond_br_h` carries the hint through `&&`, `||` and `!`
@@ -241,8 +257,9 @@ Both run on the clone made by the driver.
   * Growth budget: a caller may grow by 4x its size plus 200 instructions.
   * Nesting depth at most 3. A self call inside an inlined copy is not
     inlined. Self-recursion is unrolled once only at `-O2` and above.
-  * Not inlined: callees or callers with aggregate arguments or results,
-    callees whose entry block is a jump target, `noinline` functions, and calls
+  * An aggregate argument is copied to a new slot of the caller, an aggregate
+    result is written there; `ir_sroa` then splits them.
+  * Not inlined: callees whose entry block is a jump target, `noinline` functions, and calls
     whose argument types do not match the parameters (variadic calls included).
 
 ### Scalar optimizer (`src/ir_opt.c`)
@@ -272,13 +289,17 @@ one per round that made IV steps, see below):
 5b. At level 2 and up: dominator-scoped value numbering and redundant-branch
    folding (`gvn_run`, below), before LICM.
 6. Loop-invariant code motion, repeated until nothing moves (level 1 and up).
-7. At level 2 and up: redundant-load elimination (see below) and one induction
-   variable step.
+7. At level 2 and up: redundant-load elimination (see below), splitting of
+   slots (`ir_sroa.c`: a slot of up to 128 bytes whose address does not get away
+   becomes one vreg per piece that is accessed) and one induction variable step.
 
 `ir_optimize` lowers constant divisions before the first rounds, and again after
 them if propagation has exposed new constant divisors. At level 2 and up the
 outer-loop vectorizer runs before the rounds (on the source-form IR, see below),
-and the inner-loop vectorizer runs last, after loop rotation.
+and the inner-loop vectorizer runs after loop rotation. When a loop was
+rotated, LICM and the rounds run again before that: the first block of its body
+is now its header, and more loads are sure to be executed. Last, `symbol_bases`
+takes the address of a symbol that a loop indexes out of the loop.
 
 #### Facts and propagation
 
@@ -294,9 +315,9 @@ fact is available.
 Invariants: memory is not reordered; a rewrite never changes the value of the
 instruction's own result; volatile accesses are never removed or merged.
 
-Limitations: value numbering (below) covers single-definition vregs only;
-loads are not numbered (`mem_opt` handles them), and multiply-defined promoted
-locals are never merged.
+Limitations: value numbering (below) covers a vreg with several definitions
+only within a block, between two of them; loads are not numbered (`mem_opt`
+handles them).
 
 #### Value numbering and redundant branches (`gvn_run`, level 2 and up)
 
@@ -411,8 +432,8 @@ or store makes the fact "memory at this address holds the value of vreg `v`".
 A later load with the same address and compatible size becomes a copy (or an
 extension or truncation of the stored value).
 
-Aliasing is decided by the base alone, conservatively, with no type-based
-aliasing:
+Two accesses with different alias classes (see AST to IR) are to different
+objects. Otherwise the base decides:
 
 * A frame slot whose address is never taken is reached only through its own
   slot addresses (and an aggregate `IR_PARAM` that fills it).
@@ -433,8 +454,11 @@ instruction moves only if it is pure and cannot trap (integer arithmetic except
 division and remainder, conversions except float-to-integer, floating-point
 arithmetic, compares, constants, address computations), its dst has no other
 definition, every use of its dst is dominated by it, and every vreg it reads is
-either not defined in the loop or was itself hoisted. Loads, stores, calls and
-division never move.
+either not defined in the loop or was itself hoisted. Stores, calls and
+division never move. A load moves (level 2 and up) when nothing in the loop may
+write its memory (`may_write`: alias class, base and offset) and its block is
+executed in each iteration, before anything that could leave the loop
+(`load_can_move`): so it runs only where it did before.
 
 At level 2 and up, `licm_step` also takes the wide immediates of the loop: an
 I64 integer operand outside the signed 32-bit range (an instruction the
@@ -454,6 +478,8 @@ per loop.
   coefficient of the IV is a constant (`iv_coef`), the step is an immediate;
   otherwise (a multiplication by a run-time value) it is computed once in the
   preheader as the chain evaluated at `i + step` minus the chain at `i`.
+  `i + constant` is no candidate: it costs one instruction, or none in an
+  address.
 * **Shared counter** (`iv_widen`): a signed `I32` counter used through `SEXT`
   as an index gets one `I64` counter shared by all those uses, and signed
   compares against an invariant bound are rewritten to use it (linear function
@@ -465,16 +491,20 @@ per loop.
 `x / d` and `x % d` for a constant `d` become a high multiply (`IR_SMULH`/
 `IR_UMULH`) with shifts, using the Granlund-Montgomery magic numbers. Signed
 for `|d| >= 2`; unsigned for non-powers of two `>= 3`. Powers of two are shifts
-already. The lowering is always on (`lower_const_div`). Checked on the host
+already. A division that is known to be exact (`IrInst.exact`, from the
+difference of two pointers) is a shift and a multiplication by the inverse of the
+odd factor. The lowering is always on (`lower_const_div`). Checked on the host
 against C division for the divisors in `tests/ir/opt_check.sh`.
 
 #### Loop rotation (`loop_rotate`, all levels)
 
-A loop header with at most five instructions (the others pure, the last a
-conditional terminator) is copied into each of its back edges, so each iteration
-runs one conditional branch and no jump. The original header stays for the first test. Loads are not
-copied. Runs last in `ir_optimize`: nothing after it depends on the natural
-loops, except the vectorizer (below), which needs the rotated shape.
+A loop header with at most nine instructions (`ROTATE_MAX`; the others pure or
+loads, the last a conditional terminator) is copied into each of its back edges, so each iteration
+runs one conditional branch and no jump. The original header stays for the first test. A header that chooses between two
+blocks of the loop is not copied: the loop would get two entries.
+(`ir_compute_cfg` and `split_loops` do not take a cycle with two entries, from
+`goto`, for a loop.) Vregs that the header defines only for itself get new names
+in the copies.
 
 #### Levels
 
@@ -601,6 +631,18 @@ Called by each emitter. Steps:
    Spill slots (never given to a rematerialized vreg) are first-fit and shared by vregs with disjoint ranges; V128 gets
    a 16-byte slot.
 
+Three wishes of the target (`IrTarget`): `remat_free` names uses for which
+recomputing costs nothing (a constant that is stored or passed, the slot address
+of a load): a value with only such uses gets no register. `wants` names the
+register that a parameter arrives in or that a call takes a value in
+(`ANDOC_RA_WANTS=0` turns it off). `call_fp` are registers that a value that is
+live at a call may not have, because call setup writes them.
+
+Last, `thread_jumps` removes the blocks that only jump, now that copies within
+one register are known. A vreg that such a copy read is marked `also_read`: it has
+more uses than the instructions show, which matters to emitters that fold a
+definition into its only use.
+
 Invariant: the allocator never assigns a register outside the target's lists,
 so the emitters can use the rest as scratch.
 
@@ -609,8 +651,8 @@ Before step 3, at level 2 and up:
 * **Layout** (`ir_layout`, `src/ir_layout.c`). A block is cold when it cannot
   be reached from the entry over likely-or-unhinted edges. An edge is unlikely
   when it is the hinted-against side of a `CBR`, or when it leads into a
-  doomed block (one that can only end in `UNREACHABLE` or a trap; a least
-  fixpoint). Hot blocks keep their order and cold blocks move to the end of
+  doomed block (one that can only end in `UNREACHABLE`, a trap or a resumed
+  exception; a least fixpoint). Hot blocks keep their order and cold blocks move to the end of
   the function, so the hot path falls through. A cold block weighs 1 in the
   spill weights whatever its loop depth.
 * **Unused parameters** (`drop_unused_params`). An `IR_PARAM` whose result is
@@ -629,10 +671,11 @@ only before writing any bytes, which sends the function to the direct backend.
 
 **x86_64** (SysV, SSE2 only: no SSE3 or later).
 
-* Integer pool (every function): `r10 r8 r9 rdi rsi` (caller-saved, listed
-  first so that a function which fits in them pushes nothing) and
-  `rbx rbp r12 r13 r14 r15` (callee-saved). `xmm8`-`xmm14` for fp; a leaf (no
-  `IR_CALL`) also gets `xmm2`-`xmm7`.
+* Integer pool (every function): `rsi rdi r10 r9 r8` (caller-saved, listed
+  first so that a function which fits in them pushes nothing; the ones without a
+  REX prefix before the others) and `rbx rbp r12 r13 r14 r15` (callee-saved).
+  `xmm2`-`xmm14` for fp; a value that is live at a call gets none of
+  `xmm2`-`xmm7`, the argument registers.
 * Frame: the callee-saved registers used are pushed right after entry, then
   `frame_sub` bytes are subtracted from `rsp`. A function that calls, or has a
   16-byte slot, keeps `rsp` 16-aligned at its body: the outgoing argument area
@@ -671,6 +714,15 @@ only before writing any bytes, which sends the function to the direct backend.
   `dst = a + b` or `a - imm` into a different register is one `lea`; a multiply
   by 3, 5, 7, 9 or 15 is `lea` forms (7 is `lea` then `sub`, 15 two `lea`s);
   indexed addresses use SIB.
+* A load whose value only the next instruction reads becomes that one's memory
+  operand (`fold_load`): ALU operations, compares, `and` with a branch, SSE
+  arithmetic, and the target of an indirect call. Never where it would read more
+  bytes than the load did.
+* Block copies of more than 32 bytes and zeroing go 16 bytes at a time, unrolled
+  up to 64 bytes (128 in a loop).
+* `shorten_jumps`: when the function is complete, jumps to near targets are
+  rewritten in their two-byte form, and the code, relocations, call sites and
+  landing pads move up. Not for a function with an `asm` statement.
 * Vectors: `pmuludq` emulates the I32 lane multiply; the packed operations
   use `movups`, since a spilled vector may be unaligned in a leaf.
 
@@ -960,7 +1012,9 @@ unchanged.
 * **Switch off one pass.** `ANDOC_IR_VEC=0` disables both vectorizers;
   `ANDOC_IR_MEMFWD=0` disables redundant-load elimination and store forwarding;
   `ANDOC_IR_GVN=0` disables value numbering and redundant-branch folding;
-  `ANDOC_IR_AGGR=0` keeps structs and unions by value on the direct backend.
+  `ANDOC_IR_AGGR=0` keeps structs and unions by value on the direct backend;
+  `ANDOC_IR_SROA=0` disables the splitting of slots; `-fno-strict-aliasing`
+  disables type-based aliasing.
   In the register allocator, `ANDOC_RA_SINK=0`, `ANDOC_RA_ROT=0` and
   `ANDOC_RA_COAL=0` disable copy sinking, rotation sinking and copy
   coalescing.
@@ -1022,6 +1076,8 @@ unchanged.
   `tests/ir/vec/`; `argregs_check.sh` checks call setup with arguments in
   argument registers (cycles, struct returns, indirect calls, variadic calls)
   against gcc. All run on x86_64 and, under `qemu-aarch64`, on aarch64.
+* `tests/bench/cxx/` - small C++ programs, and `run.py`, which compares their run
+  time, size and compile time with g++ (and with clang for `--arch aarch64`).
 * `tests/cxx/eh/` - exceptions (`run.sh`), see docs/CXX.md.
 * `tests/fuzz/` - `run.sh` generates random programs, compiles them with
   andoc (x86_64 `-O0/-O1/-O2`, aarch64 `-O1/-O2` under `qemu-aarch64`) and a
