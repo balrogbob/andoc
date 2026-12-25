@@ -595,13 +595,15 @@ int g(void);
 #define UNUSED t_bad()
 #undef t_twice_inc
 #define t_twice_inc(a) ((a) + 100)
+#define tab_t no_such_type
+#define static
 struct S { int t_inc; };
 int main(void) {
   struct S s = {5};
   int t_inc2 = CAT(t_, inc)(s.t_inc);
   if (t_inc2 != 6 || t_twice(4) != 8 || CAT(t_tw, ice)(4) != 8 || t_twice_inc(1) != 101)
     return 1;
-  if (__LINE__ != 26)
+  if (__LINE__ != 28)
     return 2;
   goto t_line;
 t_line:

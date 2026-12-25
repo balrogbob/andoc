@@ -361,6 +361,7 @@ struct Macro {
   Token **body;
   int nbody;
   DynKind dyn;        // not DYN_NONE for __FILE__, __LINE__, ...
+  bool in_table;      // from a table of definitions
 };
 
 typedef struct PushedMacro {
@@ -405,6 +406,7 @@ typedef struct Table {
 } Table;
 
 static Table *tables;
+static bool in_table;         // now preprocessing a function from a table
 
 // The table lies beside the header that names it.
 static void read_table(Token *hash, char *name, Token *place) {
@@ -476,7 +478,10 @@ static void use_table_function(Token *tok) {
   Token *list = table_tokens(line, strchr(line, ' ') + 1, &tab);
   if (list->kind == TK_EOF)
     error_tok(tab->origin, "%s: no definition of %s", tab->path, line);
+  bool outer = in_table;
+  in_table = true;
   list = pp_run_mode(list, false);
+  in_table = outer;
   tab->tail->next = list;
   while (tab->tail->next->kind != TK_EOF)
     tab->tail = tab->tail->next;
@@ -501,7 +506,9 @@ static Macro *find_macro(Token *tok) {
     return NULL;
   hashmap_delete2(&table_lines, tok->loc, tok->len);
   Table *tab;
-  return define_from_tokens(table_tokens(line, line + 1, &tab));
+  m = define_from_tokens(table_tokens(line, line + 1, &tab));
+  m->in_table = true;
+  return m;
 }
 
 static bool is_special_name(Token *tok) {
@@ -1242,6 +1249,10 @@ static bool expand_macro(Token **rest, Token *tok) {
   if (!m)
     return false;
   if (hs_contains(tok->hideset, m->name))
+    return false;
+  // The program may have defined macros between the header and the first use of
+  // a function. They are not meant for the header, whose own begin with '_'.
+  if (in_table && !m->in_table && *m->name != '_')
     return false;
   if (m->dyn != DYN_NONE) {
     *rest = expand_dynamic(m, tok);

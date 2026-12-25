@@ -196,7 +196,9 @@ Pragmas:
   preprocessor is inserted where the pragma was, after the functions it uses, so
   the parser sees an ordinary header with just what is used. If the name is
   a member or a local variable of the program, the function is there in vain and
-  does no harm. A line may use names of any other line, and of tables read before.
+  does no harm. In a function from a table, macros of the program are not expanded
+  unless their name begins with `_`: they were defined after the header, or at least are not
+  meant for it. A line may use names of any other line, and of tables read before.
   A declaration must come before the pragma, and the types that the functions
   use. Every table is a dependency (`-M`), and a message about a function
   names the table and its line.
