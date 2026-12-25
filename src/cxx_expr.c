@@ -2421,7 +2421,7 @@ Node *unary_op(int op, Node *a, bool postfix, Token *tok) {
   case T_TILDE: {
     Type *v = a->kind == ND_MEMBER ? value_type(a) : NULL;
     a = load(a);
-    if (v)
+    if (v && is_arith(a->ty))
       a = cast(a, v);
     if (op == T_PLUS && is_object_ptr(a->ty))
       return a;

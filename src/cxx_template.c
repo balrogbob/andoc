@@ -2222,7 +2222,11 @@ static Scope *qualifier_scope(DeclName *n) {
   if (n->start == n->name)
     return NULL;
   Token *t;
+  bool delay = cx.delay_access;
+  cx.delay_access = true;              // a member may be named by private names
   Scope *sc = nested_name(&t, n->start);
+  if (!delay)
+    check_delayed_access(sc == dependent_scope ? NULL : sc);
   if (t != n->name && !(is(t, T_TEMPLATE) && t->next == n->name))
     error_tok(n->name, "expected a name");
   if (sc != dependent_scope && !is(n->name, T_OPERATOR))
@@ -2347,7 +2351,7 @@ static Token *class_template(Token *key, TParams *ps, DeclName *n, Token *start)
     t = partial_specialization(t, n->name->next, ps);
   else
     merge_defaults(t, ps, n->name);
-  TDecl decl = {ps, key, cx.scope, decl_seq};
+  TDecl decl = {ps, key, qual ? rewrap(cx.scope, qual) : cx.scope, decl_seq};
   if (!t->first.tok)
     t->first = decl;
   if (!defines)

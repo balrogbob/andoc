@@ -3445,7 +3445,7 @@ void define_class(Token **rest, Token *tok, CxxClass *c, Token *key) {
     tok = tok->next;
   if (is(tok, T_COLON)) {
     Scope *saved = cx.scope;
-    if (c->scope->parent->kind == SC_TEMPLATE)
+    if (c->scope->parent->kind == SC_TEMPLATE || c->scope->parent->kind == SC_CLASS)
       cx.scope = c->scope->parent;
     base_clause(&tok, tok, c);
     cx.scope = saved;

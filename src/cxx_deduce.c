@@ -588,8 +588,8 @@ static bool match(Deduction *d, Type *p, Type *a) {
       return true;
     }
   }
-  if (!is_dependent(p))
-    return same_type(p, a);
+  if (!is_dependent(p))                // qualifiers may be added to an argument
+    return same_type(p, a) || (d->relaxed && same_type(uncv(p), uncv(a)));
   if (!p->mclass != !a->mclass || (!p->mclass && p->kind != a->kind))
     return false;
   if (!d->relaxed && p->kind != TY_FUNC && (p->is_const != a->is_const || p->is_volatile != a->is_volatile))
