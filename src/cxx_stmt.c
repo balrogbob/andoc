@@ -502,12 +502,38 @@ static void init_statement(Token **rest, Token *tok) {
   }
 }
 
+// if consteval { } else { }, and if !consteval
+static void if_consteval(Token **rest, Token *tok, Token *start) {
+  bool negated = is(tok, T_NOT);
+  tok = negated ? tok->next->next : tok->next;
+  Node *branch[2] = {NULL, NULL};
+  for (int i = 0; i < 2; i++) {
+    if (!is(tok, T_LBRACE) && (i == 0 || !is(tok, T_IF)))
+      error_tok(tok, "expected '{' after 'if consteval'");
+    cx.immediate += i == negated;
+    branch[i] = substatement(&tok, tok);
+    cx.immediate -= i == negated;
+    if (i || !is(tok, T_ELSE))
+      break;
+    tok = tok->next;
+  }
+  // Only constant evaluation sees `init`: consteval functions have no code.
+  Node *n = new_if(num(1, ty_bool, start), branch[!negated] ? branch[!negated] : new_block(NULL, start), NULL, start);
+  n->init = branch[negated] ? branch[negated] : new_block(NULL, start);
+  push(n);
+  *rest = tok;
+}
+
 static void if_statement(Token **rest, Token *tok) {
   Token *start = tok;
   tok = tok->next;
   bool is_constexpr = is(tok, T_CONSTEXPR);
   if (is_constexpr)
     tok = tok->next;
+  if (is(tok, T_CONSTEVAL) || (is(tok, T_NOT) && is(tok->next, T_CONSTEVAL))) {
+    if_consteval(rest, tok, start);
+    return;
+  }
   tok = skip_tok(tok, T_LPAREN);
   Block b;
   enter_block(&b, start);

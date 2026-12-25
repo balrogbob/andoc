@@ -70,6 +70,8 @@ Node *var_node(Obj *var, Token *tok) {
 
 // The function itself, by its lowered type.
 Node *fn_ref(Obj *fn, Token *tok) {
+  if (fn->fn && fn->fn->is_consteval)    // never emitted
+    return new_var_node(fn, tok);
   return var_node(fn, tok);
 }
 
@@ -78,6 +80,8 @@ Node *fn_expr(CxxFunc *fn, Token *tok) {
   need_type(fn, tok);
   if (fn->is_deleted)
     error_tok(tok, "use of the deleted function '%s'", func_str(fn));
+  if (needs_constant_call(fn))
+    error_tok(tok, "the address of the consteval function '%s' is not a constant that can be used here", func_str(fn));
   use_function(fn);
   Node *n = fn_ref(func_obj(fn), tok);
   n->ty = fn->ty;
@@ -728,6 +732,41 @@ static Node *trait(Token **rest, Token *tok) {
   return num(v, ty_bool, tok);
 }
 
+static bool is_trivially_copyable(Type *ty) {
+  bool known;
+  return type_trait("__is_trivially_copyable", &ty, 1, NULL, &known);
+}
+
+// __builtin_bit_cast(T, e): the bytes of e as a T.
+static Node *bit_cast(Token **rest, Token *open) {
+  Token *tok;
+  Type *ty = parse_type_id(&tok, open->next);
+  Node *e = parse_assign(&tok, skip_tok(tok, T_COMMA));
+  *rest = skip_tok(tok, T_RPAREN);
+  require_complete(ty, open);
+  Node *from = materialize(is_class(e->ty) ? e : load(e));
+  if (is_ref(ty) || ty->size != from->ty->size)
+    error_tok(open, "__builtin_bit_cast from '%s' to '%s', which has another size", cxx_type_str(e->ty), cxx_type_str(ty));
+  if (!is_trivially_copyable(ty) || !is_trivially_copyable(from->ty))
+    error_tok(open, "__builtin_bit_cast needs types that are trivially copyable");
+  ty = uncv(ty);
+  Type *vp = pointer_to(ty_void);
+  Node *dest = NULL, *p = NULL;
+  Obj *t = NULL;
+  if (is_class(ty))
+    p = new_prvalue(ty, open, &dest);
+  else
+    dest = var_node(t = plain_temp(ty, open), open);
+  Node *args[] = {retype(addr_of(dest), vp), retype(addr_of(from), vp), num(ty->size, ty_uintptr, open)};
+  Node *copy = raw_call(fn_ref(runtime_fn("memcpy", vp, 3, vp, vp, ty_uintptr), open), vp, args, 3, open);
+  copy->nothrow = true;
+  if (p) {
+    p->cxx->init = copy;
+    return p;
+  }
+  return comma(copy, set_cat(var_node(t, open), CAT_PRVALUE));
+}
+
 static Node *offset_of(Token **rest, Token *tok) {
   Token *t = skip_tok(tok->next, T_LPAREN);
   Type *ty = parse_type_id(&t, t);
@@ -803,6 +842,17 @@ static Node *name_expr(Token **rest, Token *tok) {
           error_tok(at, "__builtin_addressof needs an lvalue");
         return addr_of(args[0]);
       }
+      if (!strcmp(name->s, "__builtin_is_constant_evaluated")) {
+        *rest = skip_tok(tok->next, T_RPAREN);
+        return is_constant_evaluated(at);
+      }
+      if (!strcmp(name->s, "__builtin_launder")) {
+        Node *p = load(parse_assign(&tok, tok->next));
+        *rest = skip_tok(tok, T_RPAREN);
+        return p;
+      }
+      if (!strcmp(name->s, "__builtin_bit_cast"))
+        return bit_cast(rest, tok);
       if (!strcmp(name->s, "__builtin_constant_p")) {
         cx.uneval++;
         Node *v, *e = load(parse_expr(&tok, tok->next));
@@ -822,6 +872,10 @@ static Node *name_expr(Token **rest, Token *tok) {
           n->cat = CAT_PRVALUE;
         return n;
       }
+      // Another function of the C library, if the program has declared it.
+      Decl *f = startswith(name->s, "__builtin_") ? declared_here(global_ns, intern_name(name->s + 10, strlen(name->s) - 10)) : NULL;
+      if (f && real_decl(f)->kind == D_FUNC && real_decl(f)->fn->is_extern_c)
+        return named(f, NULL, false, at);
     }
   }
   if (is(tok, T_LPAREN) && !conv) {        // may be found through the arguments
@@ -1438,7 +1492,55 @@ Node **convert_args(CxxFunc *fn, Node **args, int *n, Token *tok) {
   return a;
 }
 
+// Whether a call of the function has to be a constant expression here.
+bool needs_constant_call(CxxFunc *fn) {
+  return fn->is_consteval && !cx.uneval && !cx.immediate && !(cx.fn && cx.fn->is_consteval);
+}
+
+static Obj *constant_object(Type *ty, Token *tok) {
+  Obj *o = new_anon_gvar(cv_type(ty, true, false), tok);
+  o->is_definition = false;
+  o->emit_on_use = true;
+  return o;
+}
+
+// Runs the call of a consteval function and leaves its value. For a
+// constructor's, dst is the object.
+Node *constant_call(CxxFunc *fn, Node *call, Node *dst, Token *tok) {
+  Obj *o = NULL;
+  Node *v = NULL, *run = call, *dest = NULL, *p = NULL;
+  bool ref = !dst && is_glvalue(call);
+  if (dst) {
+    o = constant_object(uncv(dst->ty), tok);
+    run = init_from_prvalue(var_node(o, tok), call);
+  } else if (is_class(call->ty) && !ref) {
+    o = constant_object(uncv(call->ty), tok);
+    run = init_from_prvalue(var_node(o, tok), as_prvalue(call));
+    p = new_prvalue(uncv(call->ty), tok, &dest);
+  } else if (ref) {
+    run = addr_of(call);
+  }
+  if (run && !const_call(run, o, &v))
+    error_tok(tok, "the call of the consteval function '%s' is not a constant expression%s", func_str(fn), const_failure(tok));
+  if (dst)
+    return copy_trivially(dst, var_node(o, tok), tok);
+  if (p) {
+    p->cxx->init = copy_trivially(dest, var_node(o, tok), tok);
+    return p;
+  }
+  if (ref)
+    return set_cat(deref(v, tok), cat_of(call));
+  return v ? v : num_void(tok);
+}
+
+static Node *plain_call(CxxFunc *fn, Node *obj, Node **args, int n, bool direct, Token *tok);
+
 Node *call_function(CxxFunc *fn, Node *obj, Node **args, int n, bool direct, Token *tok) {
+  Node *c = plain_call(fn, obj, args, n, direct, tok);
+  return needs_constant_call(fn) ? constant_call(fn, c, NULL, tok) : c;
+}
+
+static Node *plain_call(CxxFunc *fn, Node *obj, Node **args, int n, bool direct, Token *tok) {
   if (fn->is_deleted)
     error_tok(tok, "use of the deleted function '%s'", func_str(fn));
   if (fn->decl->deprecated && !fn->decl->is_builtin)

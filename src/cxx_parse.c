@@ -398,7 +398,8 @@ void parse_specifiers(Token **rest, Token *tok, Spec *s, int where) {
         s->is_extern = true;
         continue;
       case T_INLINE: s->is_inline = true; continue;
-      case T_CONSTEXPR: case T_CONSTEVAL: s->is_constexpr = true; continue;
+      case T_CONSTEVAL: s->is_consteval = true; /* fallthrough */
+      case T_CONSTEXPR: s->is_constexpr = true; continue;
       case T_CONSTINIT: s->is_constinit = true; continue;
       case T_VIRTUAL: s->is_virtual = true; continue;
       case T_EXPLICIT:
@@ -1459,6 +1460,7 @@ CxxFunc *declare_function(Spec *s, Declarator *d) {
 
   fn->is_inline |= s->is_inline || s->is_constexpr;
   fn->is_constexpr |= s->is_constexpr;
+  fn->is_consteval |= s->is_consteval;
   fn->is_explicit |= s->is_explicit;
   fn->is_virtual |= s->is_virtual;
   if (fn->is_virtual && fn->is_static)

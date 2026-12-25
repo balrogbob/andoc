@@ -267,9 +267,9 @@ static void check_range(Block *b, int64_t at, int64_t size, Token *tok) {
 }
 
 static void check_write(Block *b, int64_t at, int64_t size, Token *tok) {
-  check_range(b, at, size, tok);
-  if (b->is_const)
+  if (b && b->is_const)
     fail(tok, "it changes an object that is not its own");
+  check_range(b, at, size, tok);
   b->is_changed = true;
 }
 
@@ -819,7 +819,7 @@ static __attribute__((noinline)) Value builtin(Node *n) {
 //
 
 typedef enum {
-  F_OTHER, F_MEMSET, F_MEMCPY, F_MEMCMP, F_STRLEN, F_STRCMP, F_STRNCMP, F_MEMCHR, F_STRCHR, F_FABS, F_COPYSIGN, F_EMUTLS,
+  F_OTHER, F_MEMSET, F_MEMCPY, F_MEMCMP, F_STRLEN, F_STRCMP, F_STRNCMP, F_MEMCHR, F_STRCHR, F_FABS, F_COPYSIGN, F_ABS, F_SQRT, F_EMUTLS,
   F_DYNAMIC_CAST, F_THROW,
 } LibFn;
 
@@ -828,7 +828,7 @@ static LibFn library_function(char *s) {
     {"memset", F_MEMSET}, {"memcpy", F_MEMCPY}, {"memmove", F_MEMCPY}, {"memcmp", F_MEMCMP}, {"__builtin_memcmp", F_MEMCMP},
     {"strlen", F_STRLEN}, {"strcmp", F_STRCMP}, {"strncmp", F_STRNCMP}, {"memchr", F_MEMCHR}, {"strchr", F_STRCHR},
     {"fabs", F_FABS}, {"fabsf", F_FABS}, {"fabsl", F_FABS}, {"copysign", F_COPYSIGN}, {"copysignf", F_COPYSIGN},
-    {"copysignl", F_COPYSIGN}, {"__emutls_get_address", F_EMUTLS}, {"__dynamic_cast", F_DYNAMIC_CAST},
+    {"copysignl", F_COPYSIGN}, {"abs", F_ABS}, {"labs", F_ABS}, {"llabs", F_ABS}, {"sqrt", F_SQRT}, {"sqrtf", F_SQRT}, {"__emutls_get_address", F_EMUTLS}, {"__dynamic_cast", F_DYNAMIC_CAST},
     {"__cxa_allocate_exception", F_THROW}, {"__cxa_rethrow", F_THROW}, {"__cxa_bad_cast", F_THROW},
     {"__cxa_throw_bad_array_new_length", F_THROW},
   };
@@ -848,7 +848,7 @@ static int byte_at(Value p, int64_t i, Token *tok) {
 static Value library_call(LibFn id, Value *a, int k, Node *n) {
   Token *tok = n->tok;
   int count = id == F_MEMSET || id == F_MEMCPY || id == F_MEMCMP || id == F_STRNCMP || id == F_MEMCHR ? 3
-              : id == F_STRLEN || id == F_FABS || id == F_EMUTLS ? 1 : id == F_DYNAMIC_CAST ? 4 : 2;
+              : id == F_STRLEN || id == F_FABS || id == F_ABS || id == F_SQRT || id == F_EMUTLS ? 1 : id == F_DYNAMIC_CAST ? 4 : 2;
   if (id == F_THROW)
     fail(tok, "it throws an exception");
   if (k != count)
@@ -897,6 +897,14 @@ static Value library_call(LibFn id, Value *a, int k, Node *n) {
     return place(V_PTR, NULL, 0);
   case F_FABS:
     return fp_value(fabsl(a[0].f));
+  case F_ABS:
+    if (a[0].i < 0 && cut_int(-(uint64_t)a[0].i, n->ty) < 0)
+      fail(tok, "a signed integer overflows");
+    return int_value(a[0].i < 0 ? -a[0].i : a[0].i);
+  case F_SQRT:
+    if (a[0].f < 0)
+      fail(tok, "it calculates the square root of a negative number");
+    return fp_value(round_fp(sqrtl(a[0].f), n->ty));
   case F_COPYSIGN:
     return fp_value(copysignl(a[0].f, a[1].f));
   case F_EMUTLS:
@@ -1242,7 +1250,9 @@ static void exec(Node *n) {
       eval_node(n->lhs);
     return;
   case ND_IF:
-    if (frame->seek) {
+    if (n->init && run->is_manifest) {      // if consteval
+      exec(n->init);
+    } else if (frame->seek) {
       exec(n->then);
       if (n->els && frame->seek)
         exec(n->els);

@@ -451,6 +451,7 @@ typedef struct Cx {
   Type *declared_ret;      // with `auto`
   char *end_label;         // destructor: where `return` goes
   int in_ctor_init;
+  int immediate;           // in `if consteval`: consteval functions are called like others
   Obj *func_str, *pretty_str;
   CxxFunc *access_fn;      // default argument: the function it belongs to
   struct LambdaContext *context;   // what closures are named after, if not cx.fn
@@ -852,6 +853,8 @@ Node *dynamic_cast_expr(Node *e, Type *ty, Token *tok);
 //
 
 bool const_value(Node *n, Node **out);           // out: an ND_NUM, or an address; n is left as it is
+bool needs_constant_call(CxxFunc *fn);
+Node *constant_call(CxxFunc *fn, Node *call, Node *dst, Token *tok);
 bool const_call(Node *call, Obj *var, Node **out);
 char *const_failure(Token *at);                 // ": reason", why the last one was not constant
 Node *is_constant_evaluated(Token *tok);

@@ -5773,7 +5773,7 @@ static Type *mk_fn(Type *ret, Type **ps, int n, bool variadic) {
 static char *lib_builtin_name(char *nm) {
   static char *names[] = {"fabs", "fabsf", "fabsl", "copysign", "copysignf", "copysignl",
                           "sqrt", "sqrtf", "memcpy", "memmove", "memset", "memcmp", "strlen",
-                          "strcmp", "strncmp", "strcpy", "strchr", "abort", "exit", "malloc",
+                          "strcmp", "strncmp", "strcpy", "strchr", "memchr", "abort", "exit", "malloc",
                           "free", "abs", "labs", "llabs", NULL};
   if (!startswith(nm, "__builtin_"))
     return NULL;
@@ -5819,6 +5819,8 @@ static Type *lib_type(char *name) {
     { ps[0] = pointer_to(ty_char); ps[1] = cp; return mk_fn(pointer_to(ty_char), ps, 2, false); }
   if (!strcmp(name, "strchr"))
     { ps[0] = cp; ps[1] = ty_int; return mk_fn(pointer_to(ty_char), ps, 2, false); }
+  if (!strcmp(name, "memchr"))
+    { ps[0] = cvp; ps[1] = ty_int; ps[2] = sz; return mk_fn(vp, ps, 3, false); }
   if (!strcmp(name, "abort"))
     return mk_fn(ty_void, ps, 0, false);
   if (!strcmp(name, "exit"))
