@@ -24,7 +24,6 @@ static int ninline, cap_inline;
 static Type *class_specifier(Token **rest, Token *tok, Spec *s);
 static void class_attributes(CxxClass *c, Attr *attr);
 static Type *enum_specifier(Token **rest, Token *tok, Spec *s);
-static Param *parse_params(Token **rest, Token *tok, int *n, bool *variadic, FnPack **packs);
 
 static bool is_type_keyword(Token *tok);
 static void add_alias(Scope *sc, Decl *e, Decl *set);
@@ -169,6 +168,15 @@ Type *try_type_specifier(Token **rest, Token *tok) {
     if (is(t, T_AUTO)) {
       *rest = skip_tok(t->next, T_RPAREN);
       return ty_decltype_auto;
+    }
+    if (t->kind == TK_IDENT && is(t->next, T_RPAREN)) {
+      Decl *d = lookup(name_of(t), LK_ALL);
+      // What a capture or structured binding stands for has another type.
+      if (d && !lookup_ambiguous && real_decl(d)->kind == D_VAR && (cx.closure || real_decl(d)->binding) &&
+          !uses_auto(real_decl(d)->ty)) {
+        *rest = t->next->next;
+        return real_decl(d)->ty;
+      }
     }
     Token *end = skip_balanced(tok->next);
     if (cx.pattern && range_depends(t, end)) {
@@ -398,7 +406,7 @@ static void parse_alignas(Token **rest, Token *tok, Attr *attr) {
   *rest = skip_tok(tok, T_RPAREN);
 }
 
-static void any_attributes(Token **rest, Token *tok, Attr *attr) {
+void any_attributes(Token **rest, Token *tok, Attr *attr) {
   for (;; ) {
     if (is_attr_list(tok) || is(tok, T_ATTRIBUTE))
       parse_attributes(&tok, tok, attr);
@@ -488,7 +496,10 @@ void parse_specifiers(Token **rest, Token *tok, Spec *s, int where) {
         continue;
       case T_FRIEND: s->is_friend = true; continue;
       case T_MUTABLE: s->is_mutable = true; continue;
-      case T_THREAD_LOCAL: s->is_tls = true; continue;
+      case T_THREAD_LOCAL:
+        s->is_tls = true;
+        s->attr.is_tls = tok->len == 8;        // __thread
+        continue;
       case T_REGISTER: s->is_register = true; continue;
       case T_EXTENSION: case T_RESTRICT: continue;
       case T_CONST: c = true; continue;
@@ -724,7 +735,7 @@ static bool is_param_list(Token *tok) {
   return cxx_try(try_params, &p);
 }
 
-static bool is_noexcept_spec(Token **rest, Token *tok) {
+bool is_noexcept_spec(Token **rest, Token *tok) {
   if (is(tok, T_THROW)) {
     tok = tok->next;
     bool none = is(tok, T_LPAREN) && is(tok->next, T_RPAREN);
@@ -1143,7 +1154,7 @@ static Decl *param_decl(Param *p, Scope *sc) {
   return v;
 }
 
-static Param *parse_params(Token **rest, Token *tok, int *n, bool *variadic, FnPack **packs) {
+Param *parse_params(Token **rest, Token *tok, int *n, bool *variadic, FnPack **packs) {
   tok = skip_tok(tok, T_LPAREN);
   Param *params = NULL;
   int cap = 0;
@@ -1817,6 +1828,7 @@ static void function_body(Token **rest, Token *tok, CxxFunc *fn, Declarator *d) 
       error_tok(tok, "'%s' cannot be defaulted", func_str(fn));
     fn->is_defaulted = true;
     fn->is_defined = true;
+    fn->is_constexpr |= compared_class(fn) != NULL;
     if (cx.scope->kind == SC_CLASS) {
       fn->is_inline = true;
       fn->is_user_provided = false;
@@ -1963,6 +1975,7 @@ Obj *var_obj(Decl *v) {
   }
   v->var = o;
   o->cxx_decl = v;
+  o->is_tls |= v->is_tls;
   set_linkage(o, v->is_internal, false);
   return o;
 }
@@ -1987,7 +2000,11 @@ static Node *static_init(Decl *v, Token **rest, Token *tok, bool constant, Node 
   v->is_tentative_auto = uses_auto(ty);
   bool is_list;
   Token *start = tok;
+  LambdaContext *context = cx.context;
+  if (!v->scope->fn)
+    cx.context = lambda_context(v, NULL, 0);
   Node *init = parse_initializer(&tok, tok, dst, &ty, &is_list);
+  cx.context = context;
   *rest = tok;
   v->is_tentative_auto = false;
   v->ty = ty;
@@ -1996,10 +2013,13 @@ static Node *static_init(Decl *v, Token **rest, Token *tok, bool constant, Node 
   Node *pre = NULL;
   extend_temps(true, v, &pre);
   init = comma(pre, init);
-  bool is_const = !has_destroyed_temps() && const_object(o, ty, init);
+  if (init && has_destroyed_temps())
+    init = finish_expr(init);
+  bool is_const = const_object(o, ty, init);
+  char *reason = is_const ? "" : const_failure(is(start, T_SEMI) || is(start, T_COMMA) ? v->tok : start);
   if (!is_const && constant)
     error_tok(is(start, T_SEMI) || is(start, T_COMMA) ? v->tok : start,
-              "the initializer of '%s' is not a constant expression", v->name->s);
+              "the initializer of '%s' is not a constant expression%s", v->name->s, reason);
   if (is_const && !is_const_object(ty) && !is_ref(ty)) {
     o->cval = NULL;
     o->is_constant = false;
@@ -2013,22 +2033,22 @@ static Node *static_init(Decl *v, Token **rest, Token *tok, bool constant, Node 
   cx.temps = temps;
   cur_ref_owner = saved_owner;
   *undo = NULL;
-  if (needs_destroy(ty) && !o->is_no_destroy)
+  if (needs_destroy(ty) && !o->is_no_destroy && !(v->is_constexpr && is_const))
     *undo = register_destructor(o, ty, v->tok);
   return code;
 }
 
 static void define_static(Decl *v, Token **rest, Token *tok, bool constant) {
   Obj *saved_fn = cur_fn, *saved_owner = cur_ref_owner;
-  cur_fn = cur_ref_owner = init_function();
+  cur_fn = cur_ref_owner = v->is_tls ? tls_init_function() : init_function();
   Obj *o = var_obj(v);
   Node *undo;
   Node *code = static_init(v, rest, tok, constant, &undo);
   v->is_init = true;
   if (code || undo) {
     add_ref(o);
-    if (v->is_tls)
-      error_tok(v->tok, "dynamic initialization of thread_local variables is not supported yet");
+    if (v->is_gnu_tls)
+      error_tok(v->tok, "the initialization or destruction of the __thread variable '%s' needs code", v->name->s);
     Node *b = new_block(NULL, v->tok);
     Node **tail = &b->body;
     if (code)
@@ -2040,6 +2060,7 @@ static void define_static(Decl *v, Token **rest, Token *tok, bool constant) {
       Obj *g = new_obj(mangle_guard(v), ty_llong, v->tok);
       g->is_definition = true;
       g->is_weak = true;
+      g->is_tls = v->is_tls;
       add_global(g);
       Node *flag = cast(var_node(g, v->tok), ty_char);
       Node *set = assign_node(deref(cast(addr_of(var_node(g, v->tok)), pointer_to(ty_char)), v->tok),
@@ -2048,7 +2069,10 @@ static void define_static(Decl *v, Token **rest, Token *tok, bool constant) {
       then->next = b;
       b = new_if(arith(T_EQ, flag, num(0, ty_char, v->tok), v->tok), new_block(then, v->tok), NULL, v->tok);
     }
-    run_at_start(b);
+    if (v->is_tls)
+      run_at_thread_start(v, b);
+    else
+      run_at_start(b);
     cx.temps = NULL;
   }
   cur_fn = saved_fn;
@@ -2198,16 +2222,19 @@ static void variable(Token **rest, Token *tok, Spec *s, Declarator *d) {
   } else {
     v = new_decl(D_VAR, d->name, d->tok, sc);
     v->ty = ty;
-    v->is_extern_c = cx.linkage_c;
+    v->bindings = d->bindings;
+    v->is_extern_c = cx.linkage_c && !d->bindings;
     v->is_internal = is_internal_scope(sc) || s->is_static ||
                      (is_const_object(ty) && !s->is_extern && !s->is_inline && !cx.linkage_c);
     if (cx.linkage_c && !s->is_static)
       v->is_internal = false;
     v->is_tls = s->is_tls || s->attr.is_tls;
+    v->is_gnu_tls = s->attr.is_tls;
     bind_decl(sc, d->name, v);
   }
   v->is_inline |= s->is_inline;
   v->is_constexpr |= s->is_constexpr;
+  v->is_constinit |= s->is_constinit;
   if (s->attr.deprecated || d->attr.deprecated)
     v->deprecated = s->attr.deprecated ? s->attr.deprecated : d->attr.deprecated;
   Attr attr = s->attr;
@@ -2606,6 +2633,8 @@ static void static_member(Token **rest, Token *tok, CxxClass *c, Spec *s, Declar
   v->is_constexpr = s->is_constexpr;
   v->is_internal = c->is_internal || is_internal_scope(c->scope);
   v->is_tls = s->is_tls;
+  v->is_gnu_tls = s->attr.is_tls;
+  v->is_constinit = s->is_constinit;
   v->deprecated = s->attr.deprecated;
   bind_decl(c->scope, d->name, v);
   if (c->in_template) {          // initialized when it is used
@@ -3053,6 +3082,7 @@ static void class_body(Token **rest, Token *tok, CxxClass *c) {
     }
     tok = member_declaration(tok, c);
   }
+  implicit_equality(c);
   c->is_defined = true;
   c->end_seq = limit ? limit : decl_seq;
   Attr attr;
@@ -3414,6 +3444,14 @@ static Token *top_declaration(Token *tok) {
     s.is_extern = true;
   if (s.is_friend || s.is_virtual || s.is_mutable || s.is_explicit || s.is_register)
     error_tok(s.start, "invalid specifier at namespace scope");
+  if (starts_binding(tok)) {
+    Declarator d;
+    Decl **names = parse_binding(&tok, tok, &s, &d);
+    variable(&tok, tok, &s, &d);
+    Decl *v = declared_here(cx.scope, d.name);
+    bind_names(names, v);
+    return skip_tok(tok, T_SEMI);
+  }
   for (bool first = true;; first = false) {
     Declarator d;
     parse_declarator(&tok, tok, &d, s.ty, NAMED | MAY_INIT);
@@ -3533,5 +3571,7 @@ Obj *cxx_parse(Token *tok) {
     else if (checked < ninline)
       ensure_body(inline_fns[checked++]);
   }
+  finish_tls();
+  finish_thunks();
   return parse_end();
 }

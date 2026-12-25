@@ -23,6 +23,7 @@ typedef struct {
   bool is_ctor, is_dtor;
   bool defines;          // function: its body follows
   Type *conversion;      // conversion function: its type
+  Decl **bindings;       // the names of a structured binding, then NULL
   Param *params;         // of the function that the name is
   int nparams;
   FnPack *packs;
@@ -43,6 +44,9 @@ extern Type *ty_decltype_auto;
 void parse_specifiers(Token **rest, Token *tok, Spec *s, int where);
 void parse_declarator(Token **rest, Token *tok, Declarator *d, Type *base, int mode);
 Token *skip_attributes(Token *tok);
+void any_attributes(Token **rest, Token *tok, Attr *attr);
+Param *parse_params(Token **rest, Token *tok, int *n, bool *variadic, FnPack **packs);
+bool is_noexcept_spec(Token **rest, Token *tok);
 bool is_plain_auto(Type *ty);
 Type *deduce_auto(Type *ty, Node *e, Token *tok);
 
@@ -61,6 +65,10 @@ typedef struct {
   Cleanup *cleanups;
   Node *block;
 } Block;
+
+void check_redeclared(Name *name, Token *tok);
+bool starts_binding(Token *tok);                                       // cxx_bind.c
+Decl **parse_binding(Token **rest, Token *tok, Spec *s, Declarator *d);
 
 void enter_block(Block *b, Token *tok);
 Node *leave_block(Block *b);

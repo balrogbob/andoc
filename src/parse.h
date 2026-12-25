@@ -112,6 +112,7 @@ void put_bits(char *buf, int64_t pos, int64_t width, uint64_t val);
 Node *expr_stmt(Node *e, Token *tok);
 Node *asm_node(Token **rest, Token *tok);
 Token *top_level_asm(Token *tok);
+void add_top_level_asm(char *text, Token *tok);
 Node *assign_to(Node *lhs, Node *rhs, Token *tok);
 int bitfield_unit(Member *m, int size);
 Node *var_ref(Obj *var, Token *tok);

@@ -12,6 +12,10 @@
 //   cxx_mangle.c  Itanium C++ ABI names
 //   cxx_template.c  templates: parameters, specializations, instantiation, packs
 //   cxx_deduce.c  patterns of template declarations, deduction, partial ordering
+//   cxx_lambda.c  lambda-expressions
+//   cxx_bind.c    structured bindings
+//   cxx_compare.c operator<=> and defaulted comparisons
+//   cxx_tls.c     dynamic initialization of thread_local variables
 //
 // The front end works on C++ types and lowers calls when it makes them: a
 // reference is a pointer (Type.ref), `this` and the address of a class result
@@ -33,6 +37,9 @@ typedef struct Template Template;
 typedef struct TArgs TArgs;
 typedef struct TArg TArg;
 typedef struct Dep Dep;
+typedef struct Lambda Lambda;
+typedef struct Capture Capture;
+typedef struct Binding Binding;
 
 #define PUSH(arr, n, cap, x) \
   do { \
@@ -183,6 +190,9 @@ struct Decl {
   bool is_defined;     // variable, enumeration
   bool is_internal;    // no linkage outside the file
   bool is_tls;
+  bool is_gnu_tls;     // __thread: only constant initializers
+  bool is_tls_dynamic; // initialized by __tls_init
+  bool is_constinit;
   bool attr_used;
   bool is_mutable;     // field
   bool by_ptr;         // parameter or result object: var is its address
@@ -207,6 +217,9 @@ struct Decl {
   int nelems;
   bool is_type_pack;   // D_PACK: of types or templates
   Decl *pack;          // element of a pack in its expansion: the pack
+  Capture *capture;    // D_VAR: an init-capture
+  Binding *binding;    // D_VAR: a name of a structured binding
+  Decl **bindings;     // D_VAR: the variable of one: its names, then NULL
 };
 
 static inline Decl *real_decl(Decl *d) {
@@ -228,7 +241,9 @@ typedef struct {
 typedef struct LocalName {
   struct LocalName *next;
   Name *name;
+  Token *tok;          // NULL: counts the entities; else the closure at tok, whose number is n
   int n;               // entities of this name in the function, less one
+  bool is_closure;     // the name stands for the parameters
 } LocalName;
 
 struct CxxFunc {
@@ -242,10 +257,11 @@ struct CxxFunc {
   Decl **param_decls;      // while the body is parsed
   Decl *decl;
 
-  bool is_static, is_virtual, is_pure, is_final, is_override, is_explicit, is_inline, is_constexpr;
+  bool is_static, is_virtual, is_pure, is_final, is_override, is_explicit, is_inline, is_constexpr, is_consteval;
   bool is_ctor, is_dtor, is_conversion;
   bool is_deleted;
   bool is_defaulted;       // explicitly or implicitly
+  bool is_judged;          // defaulted comparison: is_deleted and the return type are known
   bool is_implicit;        // declared by the compiler
   bool is_trivial;         // special member that does nothing but copy or nothing
   bool is_user_provided;
@@ -375,6 +391,8 @@ struct CxxClass {
   int end_seq;             // position of its '}'
   bool trivial_dtor, trivial_copy, trivial_move, trivial_assign, trivial_move_assign, trivial_default;
   bool by_address;         // passed and returned by address (non-trivial for the purposes of calls)
+
+  Lambda *lambda;          // closure type
 
   // vtable
   CxxFunc **vfuncs;        // of the primary vtable: a slot each; a destructor has two
@@ -556,10 +574,15 @@ typedef struct CxxInfo {
   Node *dests;             // nodes in init, linked by `next`, that stand for the object
   // ND_CXX_LIST
   Node **elems;
-  Name **names;            // of designated initializers, or NULL
+  Name **names;            // of designated initializers, or NULL; each may be NULL
+  int64_t *at;             // with names: array designators, or -1
+  bool is_nested;          // from a designator with more than one part
   int n;
   // ND_LABEL
   Cleanup *cleanups;       // what is alive there
+  // a captured variable: ND_MEMBER of the closure, or ND_DEREF of that
+  Capture *capture;
+  bool is_this;            // stands for *this
 } CxxInfo;
 
 //
@@ -595,6 +618,7 @@ struct Temp {
   Temp *up;
   Obj *var;
   Type *ty;
+  Node *source;            // the prvalue it was made for
   Obj *flag;               // set while it exists, or NULL
   Node *mark;              // where to set a flag if it needs one for exceptions, or NULL
   bool is_bound;           // a reference is bound to it
@@ -625,6 +649,7 @@ typedef struct Cx {
   int seq_limit;           // names declared later are not visible
   CxxFunc *fn;             // whose body is being parsed
   Obj *this_obj;
+  Obj *closure;            // body of a lambda: its `this`; this_cls is the enclosing function's
   CxxClass *this_cls;
   int this_cv;
   Obj *sret;               // address of the class result
@@ -662,6 +687,7 @@ typedef struct Cx {
   Decl *held;              // the first name in them that is not accessible, judged later
   CxxClass *held_naming;
   Token *held_tok;
+  struct LambdaContext *context;   // what closures are named after, if not cx.fn
 } Cx;
 
 extern Cx cx;
@@ -728,7 +754,7 @@ Obj *runtime_fn(char *name, Type *ret, int nparams, ...);
 Obj *variant_obj(CxxFunc *fn, char *variant);
 void begin_function(CxxFunc *fn, Obj *obj);
 void set_return_type(Type *ty);
-int local_discriminator(CxxFunc *fn, Name *name);
+int local_discriminator(LocalName **names, Name *name);
 Node *register_destructor(Obj *o, Type *ty, Token *tok);
 bool uses_auto(Type *ty);
 bool is_decltype_auto(Type *ty);
@@ -737,6 +763,8 @@ void push(Node *n);
 Node *new_block(Node *stmts, Token *tok);
 Node *new_if(Node *cond, Node *then, Node *els, Token *tok);
 void push_stmt(Node ***tail, Node *n);
+void return_value(Node *v, Token *tok);          // of a function that the compiler writes
+Node **pass_params(CxxFunc *fn, Token *tok);
 void later(CxxFunc *fn);
 void instantiate_variable(Decl *v);
 void set_linkage(Obj *o, bool internal, bool is_weak_def);
@@ -780,6 +808,7 @@ Node *addr_of(Node *n);
 Node *deref(Node *p, Token *tok);               // an lvalue
 Node *var_node(Obj *var, Token *tok);
 Node *decl_expr(Decl *d, Token *tok);           // of a variable, by its C++ type
+Node *this_expr(Token *tok);
 Node *cast(Node *n, Type *ty);                  // no checks
 Node *comma(Node *a, Node *b);
 Node *assign_node(Node *dst, Node *val);
@@ -830,7 +859,9 @@ Type *promote(Type *ty);
 CxxFunc *single_function(Node *set);
 Type *initializer_list_elem(Type *ty);
 CxxFunc *list_ctor(CxxClass *c, Node *list, bool no_explicit, Token *tok, bool quiet);
-Node *pick_operator(Decl *members, Decl *others, Node *obj, Node **all, int total, int op, Token *tok);
+Node *pick_operator(Decl *members, Decl *others, Node **all, int total, int op, Token *tok);
+void operator_functions(int op, Node **all, int n, Decl **members, Decl **others);
+bool has_operator(int op, Node **args, Token *tok);    // a function for the operands of the binary operator
 Decl *find_conversion(CxxClass *c, Type *ty);
 Node *convert_known(Node *e, Type *ty, char *what, Token *tok);
 CxxFunc *explicit_conversion(Node *e, Type *ty, Token *tok);
@@ -842,12 +873,14 @@ int64_t base_offset(CxxClass *c, CxxClass *base, Token *tok);
 Node *retype(Node *n, Type *ty);
 Node *view_as(Node *n, Type *ty);
 Node *raw_member(Node *obj, Member *m);
+Node *field_node(Node *obj, Member *m, bool is_mutable, Token *tok);
 Node *member_function_ptr(CxxFunc *fn, Type *ty, Token *tok);
 Node *member_ptr_truth(Node *e, Token *tok);
 bool has_effects(Node *n);
 bool calls_function(Node *n);
 Node *zero_value(Type *ty, Token *tok);
 Node *num_void(Token *tok);
+Type *composite_pointer(Node *a, Node *b);
 Node *as_void(Node *n, Token *tok);
 Node *class_value(Node *e);
 bool passes_nothing(Type *ty);
@@ -886,6 +919,7 @@ Node *list_object(Type *ty, Node *list, Token *tok);  // std::initializer_list f
 Node *init_array_list(Node *dst, Type **ty, Node *list, Token *tok);
 Node *default_member_init(CxxClass *c, Field *f, Node *dst, Node *self);
 Node *member_object(Node *obj, Member *m, Token *tok);
+Node *init_members(Node **inits, Node **objs, Type **ty, int n, Token *tok); // one after the other
 void check_narrowing(Node *e, Type *ty, Token *tok);
 
 bool is_hole(Node *n);
@@ -923,6 +957,87 @@ Node *delete_object(Type *ty, Node *p, Token *tok);
 extern Decl *align_val_decl;                    // std::align_val_t
 
 //
+// cxx_lambda.c
+//
+
+// A variable, or `this`, that a closure holds.
+struct Capture {
+  Capture *next;
+  Decl *entity;            // the variable; NULL for `this` and an init-capture
+  Decl *var;               // init-capture: its name in the body
+  Token *tok;
+  Member *member;
+  Node *init;              // init-capture: void, constructs the member
+  bool is_this;            // `this`, or the object it points to
+  bool is_copy;
+  bool is_implicit;
+  int uses;                // implicit: how often more than its constant value is used
+};
+
+struct Lambda {
+  CxxClass *cls;
+  CxxFunc *op, *invoker, *conversion;
+  Token *tok;
+  int mode;                // T_ASSIGN, T_AND: the capture-default; else 0
+  Capture *captures, **tail;
+  CxxClass *this_cls;      // of the enclosing member function
+  int this_cv;
+  struct LambdaContext *context;
+  int number;              // among the closures of its context with the same parameters
+};
+
+// Where closures outside of function bodies are: they are numbered and named
+// by it. It is made anew each time its tokens are parsed.
+typedef struct LambdaContext {
+  Decl *var;               // initializer of a variable or data member
+  CxxFunc *fn;             // default argument `arg` of a function
+  int arg;
+  LocalName *names;
+} LambdaContext;
+
+Node *lambda_expr(Token **rest, Token *tok);
+Token *find_lambda_body(Token *tok);             // of a lambda-expression behind tok, or NULL
+void number_closures(Token *tok, Token *end);    // in cx.fn, before they are parsed
+void forget_local_names(CxxFunc *fn);
+LambdaContext *closure_context(Scope *sc);       // what a closure outside of a function body is named after
+LambdaContext *lambda_context(Decl *var, CxxFunc *fn, int arg);
+Node *captured(Decl *d, Token *tok);             // NULL if d is no variable of an enclosing function
+Node *captured_this(Token *tok);
+Node *captured_constant(Node *n);                // n, or the value of the constant that it is
+void lambda_body(CxxFunc *fn);                   // of the functions besides operator()
+
+//
+// cxx_bind.c
+//
+
+Node *binding_expr(Decl *d, Token *tok);
+bool is_automatic_binding(Decl *d);
+Node *copy_bound_array(Node *dst, Type **ty, Node *e, Token *tok);
+void bind_names(Decl **names, Decl *v);
+
+//
+// cxx_tls.c
+//
+
+Node *tls_variable(Decl *v, Token *tok);
+Obj *tls_init_function(void);
+void run_at_thread_start(Decl *v, Node *stmt);
+void finish_tls(void);
+
+//
+// cxx_compare.c
+//
+
+Node *three_way(Node *a, Node *b, Token *tok);
+bool is_rewritable(int op);
+bool is_rewrite_target(CxxFunc *fn);
+Node *rewritten(int op, Node *r, bool reversed, Token *tok);
+CxxClass *compared_class(CxxFunc *fn);
+bool comparison_exists(CxxFunc *fn);
+void defaulted_comparison(CxxFunc *fn);
+void implicit_equality(CxxClass *c);
+
+//
 // cxx_class.c
 //
 
@@ -949,6 +1064,7 @@ Node *destroy_base(Node *obj, CxxClass *b, Token *tok);
 void defaulted_body(CxxFunc *fn, bool complete);
 Node *direct_base(Node *obj, Base *b, Token *tok);
 Node *subobject(Node *obj, int64_t off, Type *ty, Token *tok);
+Node *copy_array(Node *dst, Node *src, Type *ty, bool assign, bool move, Token *tok); // a void expression
 bool is_polymorphic(CxxClass *c);
 void init_traits(void);
 int64_t type_trait(TraitId id, Type **ty, int n, Token *tok);
@@ -964,6 +1080,10 @@ Obj *vtable_of(CxxClass *c);
 Obj *vtt_of(CxxClass *c);
 Obj *typeinfo_of(Type *ty, Token *tok);
 bool emit_pending_vtables(void);
+void finish_thunks(void);
+CxxClass *vtable_class(Obj *o);                 // whose vtable o is, or NULL
+bool vtable_entry(CxxClass *c, int64_t at, Obj **to, int64_t *val);
+bool find_dynamic_cast(CxxClass *whole, int64_t at, Obj *from, Obj *to, int64_t *out);
 void virtual_defined(CxxFunc *fn);
 void set_vptrs(CxxClass *c, bool complete, Token *tok);
 Node *vbase_glvalue(Node *obj, CxxClass *vb, Token *tok);
@@ -978,6 +1098,9 @@ Node *dynamic_cast_expr(Node *e, Type *ty, Token *tok);
 //
 
 bool const_value(Node *n, Node **out);           // out: an ND_NUM, or an address; n is left as it is
+bool const_call(Node *call, Obj *var, Node **out);
+char *const_failure(Token *at);                 // ": reason", why the last one was not constant
+Node *is_constant_evaluated(Token *tok);
 bool const_object(Obj *var, Type *ty, Node *init); // runs init and stores the bytes in var; false if not constant
 int64_t const_int(Node *n, char *what);
 
@@ -1097,6 +1220,9 @@ char *mangle_type(Type *ty);
 char *mangle_ctor_vtable(CxxClass *c, int64_t offset, CxxClass *base);
 char *mangle_thunk(char *target, int64_t this_adj, int64_t vcall, bool covariant, int64_t ret_adj, int64_t ret_vbase);
 char *mangle_guard(Decl *d);
+char *mangle_tls(char *prefix, Decl *d);
+CxxFunc *function_around(Scope *sc);   // whose local scope this is in, or NULL
 char *mangle_ref_temp(Decl *d, int n);
+char *mangle_params(Type *fty);
 
 #endif

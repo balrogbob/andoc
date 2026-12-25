@@ -105,7 +105,7 @@ struct A { A() try { } catch (...) { return; } };
 //# abstract
 struct A { virtual void f() = 0; }; void f(A &a) { throw a; }
 //# not supported yet
-void f() { auto l = [] { return 1; }; }
+void f() { auto l = [](auto x) { return x; }; }
 //# operands
 struct A {}; void f(A a, A b) { a + b; }
 //# this
@@ -141,3 +141,7 @@ struct A { double d : 3; };
 struct A { ~A() = delete; }; void f() { A a; }
 //# member function
 struct A { int f(); }; void g(A a) { a.f; int x = a.f; }
+//# needs code
+int f(); __thread int x = f();
+//# needs code
+struct A { ~A(); }; __thread A a;

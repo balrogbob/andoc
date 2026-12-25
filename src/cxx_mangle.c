@@ -10,6 +10,7 @@ typedef struct {
   int parent;                // member: the number of what it is in
   Name *name;                // member
   char *args;                // member with template arguments
+  Decl *var;                 // the prefix of the closures in its initializer
 } Sub;
 
 typedef struct {
@@ -87,6 +88,7 @@ static void add_sub(Mangler *m, void *entity) {
 }
 
 static void type(Mangler *m, Type *ty);
+static void prefix(Mangler *m, Scope *sc);
 static void encoding(Mangler *m, CxxFunc *fn, char *special);
 static void variable(Mangler *m, Decl *d);
 static void template_name_(Mangler *m, Template *t);
@@ -167,11 +169,27 @@ static bool is_std(Scope *sc) {
   return sc == std_ns;
 }
 
-// The function whose body a scope is in, directly or through classes.
-static CxxFunc *function_around(Scope *sc) {
-  for (; sc; sc = sc->parent)
+// What a closure outside of a function body is named after: NULL for one that
+// is named as any class.
+LambdaContext *closure_context(Scope *sc) {
+  Lambda *l = sc->kind == SC_CLASS ? sc->cls->lambda : NULL;
+  LambdaContext *x = l ? l->context : NULL;
+  if (!x || (x->fn && !x->fn->cls) || (x->var && x->var->kind == D_VAR && x->var->scope->kind == SC_CLASS))
+    return NULL;
+  return x;
+}
+
+// The function whose body or default argument a scope is in, directly or
+// through classes.
+CxxFunc *function_around(Scope *sc) {
+  while (sc) {
     if (sc->kind == SC_BLOCK || sc->kind == SC_PARAMS)
       return sc->fn;
+    LambdaContext *x = closure_context(sc);
+    if (x && x->fn)
+      return x->fn;
+    sc = x ? x->var->scope : sc->parent;
+  }
   return NULL;
 }
 
@@ -179,7 +197,17 @@ static bool is_root(Scope *sc) {
   return !sc || sc == global_ns || sc->kind == SC_BLOCK || sc->kind == SC_PARAMS;
 }
 
+static void params(Mangler *m, Type *fty);
+
 static void unqualified_type(Mangler *m, Decl *d) {
+  if (d->ty && is_class(d->ty) && d->ty->cls->lambda) {
+    Lambda *l = d->ty->cls->lambda;
+    puts_(m, "Ul");
+    params(m, l->op->ty);
+    puts_(m, "E");
+    put_seq(m, l->number, 10);
+    return;
+  }
   if (!d->name) {
     puts_(m, "Ut");
     put_seq(m, d->discriminator, 10);
@@ -251,6 +279,25 @@ static void template_name_(Mangler *m, Template *t) {
     puts_(m, "E");
 }
 
+static bool internal_mark(bool is_internal, Scope *sc);
+
+// The variable or member whose initializer closures are in, as a prefix.
+static void variable_prefix(Mangler *m, Decl *d) {
+  for (int i = 0; i < m->nsubs; i++)
+    if (m->subs[i].var == d) {
+      puts_(m, "S");
+      put_seq(m, i, 36);
+      return;
+    }
+  prefix(m, d->scope);
+  if (internal_mark(d->is_internal, d->scope))
+    puts_(m, "L");
+  source_name(m, d->name);
+  puts_(m, "M");
+  Sub s = {.var = d};
+  PUSH(m->subs, m->nsubs, m->cap_subs, s);
+}
+
 // <prefix> for the scope sc.
 static void prefix(Mangler *m, Scope *sc) {
   while (sc && sc->kind == SC_TEMPLATE)
@@ -268,11 +315,15 @@ static void prefix(Mangler *m, Scope *sc) {
   }
   if (write_sub(m, sc))
     return;
+  LambdaContext *context = closure_context(sc);
   if (sc->kind == SC_CLASS && sc->cls->targs) {
     template_prefix(m, sc->cls->tmpl);
     template_args(m, sc->cls->targs);
   } else {
-    prefix(m, sc->parent);
+    if (context && context->var)
+      variable_prefix(m, context->var);
+    else if (!context)                   // the names in functions start there
+      prefix(m, sc->parent);
     if (sc->kind == SC_NAMESPACE && !sc->name) {
       puts_(m, "12_GLOBAL__N_1");
     } else if (sc->kind == SC_CLASS) {
@@ -307,9 +358,17 @@ static int local_prefix(Mangler *m, Scope *sc, Decl *entity) {
   encoding(m, fn, fn->is_ctor ? "C4" : fn->is_dtor ? "D4" : NULL);
   puts_(m, "E");
   Decl *d = entity;
-  for (; !is_root(sc); sc = sc->parent)
+  while (!is_root(sc)) {
     if (sc->kind == SC_CLASS)
       d = sc->cls->decl;
+    LambdaContext *x = closure_context(sc);
+    if (x && x->fn) {
+      puts_(m, "d");
+      put_seq(m, fn->nparams - 1 - x->arg, 10);
+      break;
+    }
+    sc = x ? x->var->scope : sc->parent;
+  }
   return d && d->name ? d->discriminator : 0;
 }
 
@@ -323,6 +382,17 @@ static Scope *skip_enums(Scope *sc) {
 static void type_name(Mangler *m, Decl *d, Scope *own) {
   if (write_sub(m, own))
     return;
+  LambdaContext *context = closure_context(own);
+  if (context) {
+    int disc = function_around(own) ? local_prefix(m, own, d) : 0;
+    if (context->var)
+      puts_(m, "N");
+    prefix(m, own);
+    if (context->var)
+      puts_(m, "E");
+    discriminator(m, disc);
+    return;
+  }
   Scope *up = skip_enums(d->scope);
   int disc = 0;
   bool local = function_around(up);
@@ -614,8 +684,15 @@ static void variable(Mangler *m, Decl *d) {
     template_args(m, d->targs);
   } else {
     prefix(m, sc);
-    if (internal_mark(d->is_internal, sc))
+    if (internal_mark(d->is_internal, sc) && !d->bindings)
       puts_(m, "L");
+  }
+  if (d->bindings) {
+    puts_(m, "DC");
+    for (Decl **b = d->bindings; *b; b++)
+      source_name(m, (*b)->name);
+    puts_(m, "E");
+  } else if (!d->tmpl) {
     source_name(m, d->name);
   }
   if (nested)
@@ -1191,11 +1268,17 @@ char *mangle_function(CxxFunc *fn, char *special) {
 }
 
 char *mangle_variable(Decl *d) {
-  if (d->is_extern_c || (d->scope == global_ns && !d->is_internal && !d->tmpl))
+  if (d->is_extern_c || (d->scope == global_ns && !d->is_internal && !d->tmpl && !d->bindings))
     return d->name->s;
   Mangler m = {0};
   puts_(&m, "_Z");
   variable(&m, d);
+  return finish(&m);
+}
+
+char *mangle_params(Type *fty) {
+  Mangler m = {0};
+  params(&m, fty);
   return finish(&m);
 }
 
@@ -1240,6 +1323,13 @@ char *mangle_thunk(char *target, int64_t this_adj, int64_t vcall, bool covariant
   if (covariant)
     call_offset(&m, ret_adj, ret_vbase);
   puts_(&m, target + 2);
+  return finish(&m);
+}
+
+char *mangle_tls(char *prefix, Decl *d) {
+  Mangler m = {0};
+  puts_(&m, prefix);
+  variable(&m, d);
   return finish(&m);
 }
 

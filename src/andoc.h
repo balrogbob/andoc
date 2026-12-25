@@ -379,6 +379,7 @@ struct Obj {
   bool is_by_ptr;      // C++: parameter that is the address of its object
   struct CxxFunc *fn;  // C++: the function this is a symbol of
   struct Decl *cxx_decl;  // C++: the variable with linkage
+  void *eval;          // C++: the object in the constant evaluation that is running
 
   // Global variable
   bool is_tentative;
@@ -629,6 +630,7 @@ extern TopAsm *top_asms;
 
 Obj *parse(Token *tok);   // returns the list of globals and functions
 Obj *cxx_parse(Token *tok);   // the same for C++
+bool is_trait_name(char *s);    // C++: a builtin like __is_class
 // Look up a global by C name after parse() (used by codegen for refs).
 Obj *find_global(char *name);
 extern bool opt_fcommon;          // -fcommon
