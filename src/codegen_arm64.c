@@ -874,13 +874,23 @@ static bool hfa_scan(Type *ty, int *kind, int *count) {
         return false;
     return true;
   case TY_STRUCT:
-  case TY_UNION:
     if (!ty->members)
       return false;
     for (Member *m = ty->members; m; m = m->next)
       if (!hfa_scan(m->ty, kind, count))
         return false;
     return true;
+  case TY_UNION: {   // as many as its largest member has
+    int start = *count, most = 0;
+    for (Member *m = ty->members; m; m = m->next) {
+      *count = start;
+      if (!hfa_scan(m->ty, kind, count))
+        return false;
+      most = MAX(most, *count);
+    }
+    *count = most;
+    return most > start;
+  }
   }
   return false;
 }
@@ -2120,6 +2130,14 @@ static void leaves_of(Type *ty, int64_t off, Leaf *out, int *n) {
   if (ty->kind == TY_ARRAY) {
     for (int i = 0; i < ty->array_len; i++)
       leaves_of(ty->base, off + (int64_t)i * ty->base->size, out, n);
+    return;
+  }
+  if (ty->kind == TY_UNION) {   // of its largest member
+    Member *most = ty->members;
+    for (Member *m = ty->members; m; m = m->next)
+      if (m->ty->size > most->ty->size)
+        most = m;
+    leaves_of(most->ty, off + most->offset, out, n);
     return;
   }
   for (Member *m = ty->members; m; m = m->next)
