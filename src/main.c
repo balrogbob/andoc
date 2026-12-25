@@ -788,12 +788,16 @@ static int link_cc(StringArray *resolved) {
         strarray_push(&lo.hidden_libs, cxxlibs[i]);
       }
     char *rt = path_join(rt_dir, "libandoc_rt.a");
-    if (file_exists(rt))
+    if (file_exists(rt)) {
       strarray_push(&inputs, rt);
+      strarray_push(&lo.hidden_libs, rt);
+    }
     // C23 functions: a member is used only when the C library lacks its names
     char *c23 = path_join(rt_dir, android ? "libandoc_c23.a" : "libandoc_c23_gnu.a");
-    if (file_exists(c23))
+    if (file_exists(c23)) {
       strarray_push(&inputs, c23);
+      strarray_push(&lo.hidden_libs, c23);
+    }
   }
 
   if (std_libs && !opt_nodefaultlibs) {

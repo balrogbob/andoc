@@ -867,6 +867,7 @@ void define_dso_handle(void) {
   cs->vis = SV_HIDDEN;
   y->def = cs;
   y->def_file = NULL;
+  y->in_vis = SV_HIDDEN;
 }
 
 // ---------------------------------------------------------------------------
