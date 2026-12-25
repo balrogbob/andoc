@@ -478,6 +478,7 @@ static void evaluate(TArg *a, Node *e, Token *tok) {
 //
 
 static void parse_arg(Token **rest, Token *tok, TArg *a);
+static void parse_value_arg(Token **rest, Token *tok, TArg *a);
 
 static char *stack_base;
 
@@ -914,6 +915,8 @@ TArgs *complete_args(Template *t, TArgs *given, Scope **scope, Token *tok) {
       cx.no_gt = true;
       if (p->kind == TP_TYPE) {
         d.ty = parse_type_id(&end, p->def);
+      } else if (p->kind == TP_VALUE) {  // `int()` is no function type here
+        parse_value_arg(&end, p->def, &d);
       } else {
         parse_arg(&end, p->def, &d);
       }
@@ -1163,7 +1166,11 @@ static void parse_arg(Token **rest, Token *tok, TArg *a) {
       return;
     }
   }
-  a->is_value = true;
+  parse_value_arg(rest, tok, a);
+}
+
+static void parse_value_arg(Token **rest, Token *tok, TArg *a) {
+  *a = (TArg){.is_value = true};
   if (cx.pattern) {
     Token *end, *dots = NULL;
     end = element_end(tok, &dots);

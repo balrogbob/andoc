@@ -285,7 +285,10 @@ static bool matches(Decl *d, int what) {
 
 // Whether d, which is bound in sc, was declared before the place looked from.
 static bool visible(Decl *d, Scope *sc) {
-  return (d->seq <= cx.seq_limit || sc->kind != SC_NAMESPACE) && !d->is_hidden;
+  if (d->is_hidden || (d->seq > cx.seq_limit && sc->kind == SC_NAMESPACE))
+    return false;
+  // An alias template is not declared yet in the type that it stands for.
+  return !(d->kind == D_TEMPLATE && cx.inst && d->tmpl == cx.inst->tmpl && d->tmpl->kind == TM_ALIAS);
 }
 
 // The functions of the set d that are not declared too late.
