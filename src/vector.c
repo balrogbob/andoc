@@ -1639,15 +1639,26 @@ static bool has_label(Node *n) {
   return false;
 }
 
+// 1 or 0 if the condition n is always true or false, else -1.
+static int truth(Node *n) {
+  if (n->kind == ND_LOGAND || n->kind == ND_LOGOR) {
+    int over = n->kind == ND_LOGOR, a = truth(n->lhs), b = a == !over ? truth(n->rhs) : -1;
+    return a == over ? over : b;
+  }
+  if (n->kind == ND_NOT && truth(n->lhs) >= 0)
+    return !truth(n->lhs);
+  return n->ty && is_integer(n->ty) && is_const_node(n) && quiet_constant(n) ? eval_int(n) != 0 : -1;
+}
+
 // Drops what a constant condition keeps from running, so that an operand which
 // an instruction cannot have is no error there: macros choose between
 // instructions by a constant in this way. Returns what is left of n.
 static Node *without_dead(Node *n) {
   bool logical = n->kind == ND_LOGAND || n->kind == ND_LOGOR;
   Node *c = logical ? n->lhs : n->kind == ND_COND || n->kind == ND_IF ? n->cond : NULL;
-  if (!c || !c->ty || !is_integer(c->ty) || !is_const_node(c) || !quiet_constant(c))
+  int on = c ? truth(c) : -1;
+  if (on < 0)
     return n;
-  bool on = eval_int(c) != 0;
   if (logical)
     return on != (n->kind == ND_LOGOR) || has_label(n->rhs) ? n : num(on, ty_int, n->tok);
   Node *dead = on ? n->els : n->then;
