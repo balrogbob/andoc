@@ -712,6 +712,8 @@ static void emit_group(VTableLayout *v, bool internal, bool weak) {
 // The first virtual function that is neither pure nor inline: the file that
 // defines it has the vtable.
 static CxxFunc *key_function(CxxClass *c) {
+  if (c->in_template)
+    return NULL;
   for (int i = 0; i < c->nfuncs; i++) {
     CxxFunc *f = c->funcs[i];
     if (f->is_virtual && !f->is_pure && !f->is_inline && !f->is_implicit && !f->is_deleted)
@@ -721,6 +723,8 @@ static CxxFunc *key_function(CxxClass *c) {
 }
 
 static bool vtable_is_elsewhere(CxxClass *c) {
+  if (c->is_extern_inst)
+    return true;
   CxxFunc *key = key_function(c);
   return key && !key->is_defined && !c->is_internal;
 }
@@ -1199,9 +1203,12 @@ Obj *typeinfo_of(Type *ty, Token *tok) {
   ty = uncv(ty);
   char *name = mangle_special("_ZTI", ty);
   Obj *o = find_global_obj(name);
-  if (o)
+  bool dynamic = is_class(ty) && ty->cls->is_dynamic && ty->cls->is_complete;
+  // The key function may have been defined since.
+  if (o && (o->is_definition || !dynamic || vtable_is_elsewhere(ty->cls)))
     return o;
-  o = data_obj(name, tok);
+  if (!o)
+    o = data_obj(name, tok);
   bool pointer = ty->kind == TY_PTR && !ty->mclass && !ty->is_nullptr;
   if (is_fundamental(ty) || (pointer && is_fundamental(ty->base) && !ty->base->is_volatile))
     return o;
@@ -1210,7 +1217,7 @@ Obj *typeinfo_of(Type *ty, Token *tok) {
   bool weak = true;
   if (c && !c->is_complete)
     internal = true;           // only its name counts, and only here
-  if (c && c->is_dynamic && c->is_complete) {
+  if (dynamic) {
     vtable_of(c);
     if (vtable_is_elsewhere(c))
       return o;

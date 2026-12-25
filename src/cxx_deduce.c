@@ -286,12 +286,12 @@ static bool found(Deduction *d, Dep *p, TArg *v) {
   TArg *a = &d->args->args[p->index];
   if (!p->is_pack) {
     if (d->fixed[p->index])
-      return true;
+      return d->relaxed || same_found(a, v);
   } else {
     if (d->pos < 0)
       return false;
     if (d->pos < d->fixed[p->index])
-      return true;
+      return d->relaxed || same_found(&a->pack->args[d->pos], v);
     TArgs *pk = a->pack;
     if (d->pos >= pk->n) {
       TArgs *n = new_args(d->pos + 1);
@@ -465,7 +465,11 @@ static bool match_id(Deduction *d, Dep *p, Type *a) {
   } else if (p->tmpl != t) {
     return false;
   }
-  return match_args(d, p->args, args);
+  bool relaxed = d->relaxed;
+  d->relaxed = false;
+  bool ok = match_args(d, p->args, args);
+  d->relaxed = relaxed;
+  return ok;
 }
 
 static Deduction copy_deduction(Deduction *d) {
@@ -532,7 +536,7 @@ static bool match(Deduction *d, Type *p, Type *a) {
     return false;
   if (p->kind == TY_DEPENDENT) {
     bool relaxed = d->relaxed;
-    if (!relaxed && ((p->is_const && !is_const_type(a)) || (p->is_volatile && !elem_type(a)->is_volatile)))
+    if (!relaxed && ((p->is_const && (!is_const_type(a) || a->kind == TY_FUNC)) || (p->is_volatile && !elem_type(a)->is_volatile)))
       return false;
     switch (p->dep->kind) {
     case DEP_PARAM: {
@@ -584,7 +588,7 @@ static bool match(Deduction *d, Type *p, Type *a) {
   }
   switch (p->kind) {
   case TY_PTR: {
-    if (p->ref != a->ref)
+    if (p->ref != a->ref || a->is_nullptr)
       return false;
     // Only a class pointed to directly converts to a base.
     bool relaxed = d->relaxed;

@@ -248,7 +248,7 @@ static void initialized(Decl *v, Node *init, bool constant, int nrefs) {
 
 // A variable without a name, for the compiler's own use, with the type and
 // value of e.
-static Decl *hidden_variable(Type *ty, Node *e, Token *tok) {
+Decl *hidden_variable(Type *ty, Node *e, Token *tok) {
   Decl *v = new_decl(D_VAR, NULL, tok, cx.scope);
   v->var = new_lvar("", ty, tok);
   v->ty = ty;
@@ -704,12 +704,11 @@ static Token *range_colon(Token *tok) {
   return NULL;
 }
 
-static Node *range_end(Node *range, char *what, Token *tok) {
-  Name *name = intern_name(what, strlen(what));
+static Node *range_end(Node *range, Name *name, Token *tok) {
   Node *arg = copy_glvalue(range);
   Decl *set = adl_lookup(name, &arg, 1, NULL);
   if (!set)
-    error_tok(tok, "'%s' is no range: it has no '%s'", cxx_type_str(range->ty), what);
+    error_tok(tok, "'%s' is no range: it has no '%s'", cxx_type_str(range->ty), name->s);
   return call_function(overload(set, NULL, NULL, &arg, 1, false, tok, false), NULL, &arg, 1, true, tok);
 }
 
@@ -723,28 +722,25 @@ static void range_for(Token **rest, Token *tok, Token *colon, Token *start) {
     e = load(e);
   Decl *rv = hidden_variable(e->kind == ND_CXX_LIST ? ty_auto : ref_to(e->ty, cat_of(e) == CAT_LVALUE ? 1 : 2), e, at);
   Node *range = decl_expr(rv, at);
-  Node *first, *last;
   Type *ty = range->ty;
+  Name *b_name = intern_name("begin", 5), *e_name = intern_name("end", 3);
+  bool members = false;
   if (ty->kind == TY_ARRAY) {
     if (ty->array_len < 0)
       error_tok(at, "the size of the array is not known");
-    first = load(copy_glvalue(range));
-    last = arith(T_PLUS, load(range), num(ty->array_len, ty_intptr, at), at);
   } else {
     if (!is_class(ty))
       error_tok(at, "'%s' is no range", cxx_type_str(ty));
     require_complete(ty, at);
-    Name *b = intern_name("begin", 5), *f = intern_name("end", 3);
-    if (lookup_class(ty->cls, b, LK_ALL) && lookup_class(ty->cls, f, LK_ALL)) {
-      first = call_member(copy_glvalue(range), b, NULL, 0, at);
-      last = call_member(range, f, NULL, 0, at);
-    } else {
-      first = range_end(range, "begin", at);
-      last = range_end(range, "end", at);
-    }
+    members = lookup_class(ty->cls, b_name, LK_ALL) && lookup_class(ty->cls, e_name, LK_ALL);
   }
-  Decl *i = hidden_variable(ty_auto, first, at);
-  Decl *stop = hidden_variable(ty_auto, last, at);
+  // Each is a full expression, with temporaries of its own.
+  Node *e1 = ty->kind == TY_ARRAY ? load(copy_glvalue(range))
+             : members ? call_member(copy_glvalue(range), b_name, NULL, 0, at) : range_end(range, b_name, at);
+  Decl *i = hidden_variable(ty_auto, e1, at);
+  Node *e2 = ty->kind == TY_ARRAY ? arith(T_PLUS, load(range), num(ty->array_len, ty_intptr, at), at)
+             : members ? call_member(range, e_name, NULL, 0, at) : range_end(range, e_name, at);
+  Decl *stop = hidden_variable(ty_auto, e2, at);
 
   Node *n = new_node(ND_FOR, start);
   LoopState s;

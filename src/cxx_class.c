@@ -156,9 +156,21 @@ CxxFunc *find_dtor(CxxClass *c) {
 
 Decl *default_ctor(CxxClass *c) {
   for (Decl *d = c->ctors; d; d = d->next)
-    if (!d->fn->nparams || d->fn->params[0].def)
+    if (!d->fn->is_pattern && (!d->fn->nparams || d->fn->params[0].def))
       return d;
   return NULL;
+}
+
+static bool has_ctor_template(CxxClass *c) {
+  for (Decl *d = c->ctors; d; d = d->next)
+    if (d->fn->is_pattern)
+      return true;
+  return false;
+}
+
+// Whether a constructor, perhaps of a template, can be called without arguments.
+bool constructs_empty(CxxClass *c, Token *tok) {
+  return default_ctor(c) || (has_ctor_template(c) && overload(c->ctors, NULL, NULL, NULL, 0, false, tok, true));
 }
 
 // A value of the class for asking overload resolution what copies it.
@@ -776,7 +788,7 @@ static void place_field(Layout *l, Field *f, int64_t *bits) {
 
 // The ABI's "POD for the purposes of layout": what C++03 calls a POD.
 static bool layout_pod(CxxClass *c) {
-  if (c->nbases || c->is_dynamic)
+  if (c->nbases || c->is_dynamic || has_ctor_template(c))
     return false;
   for (int i = 0; i < c->nfuncs; i++) {
     CxxFunc *f = c->funcs[i];
@@ -941,12 +953,13 @@ void layout_class(CxxClass *c) {
     }
   }
 
-  c->is_aggregate = !c->has_user_ctor && !c->is_dynamic && !c->nvbases;
+  bool templates = has_ctor_template(c);
+  c->is_aggregate = !templates && !c->has_user_ctor && !c->is_dynamic && !c->nvbases;
   for (int i = 0; i < c->nfuncs; i++)
     if (c->funcs[i]->inherited_from || (c->funcs[i]->is_ctor && !c->funcs[i]->is_implicit && opt_cxx_version >= 202002))
       c->is_aggregate = false;
   if (c->has_direct_ctor && opt_cxx_version < 202002) {
-    bool provided = false;
+    bool provided = templates;
     for (int i = 0; i < c->nfuncs; i++)
       provided |= c->funcs[i]->is_ctor && !c->funcs[i]->is_implicit && (c->funcs[i]->is_user_provided || c->funcs[i]->is_explicit);
     c->is_aggregate = !provided && !c->is_dynamic;
@@ -994,12 +1007,37 @@ static void emit_expr(Node *e, Token *tok) {
 typedef struct MemInit MemInit;
 struct MemInit {
   MemInit *next;
+  Scope *scope;            // element of an expansion: with its packs
   Token *tok;            // the name
   Token *args;           // '(' or '{'
   CxxClass *base;
   Decl *field;
   bool used;
 };
+
+static MemInit *parse_mem_init(Token **rest, Token *tok, CxxClass *c, MemInit *before) {
+  MemInit *m = xcalloc(1, sizeof(MemInit));
+  m->tok = tok;
+  Decl *d = tok->kind == TK_IDENT && !is(tok->next, T_SCOPE) && !is(tok->next, T_LT) ?
+            lookup_here(c->scope, name_of(tok), LK_ALL) : NULL;
+  if (d && real_decl(d)->kind == D_FIELD) {
+    m->field = d;
+    tok = tok->next;
+  } else {
+    Type *ty = try_type_specifier(&tok, tok);
+    if (!ty || !is_class(ty))
+      error_tok(m->tok, "'%.*s' is not a member or base", m->tok->len, m->tok->loc);
+    m->base = ty->cls;
+  }
+  if (!is(tok, T_LPAREN) && !is(tok, T_LBRACE))
+    error_tok(tok, "expected '(' or '{'");
+  m->args = tok;
+  for (MemInit *o = before; o; o = o->next)
+    if ((m->base && o->base == m->base) || (m->field && o->field == m->field))
+      error_tok(m->tok, "more than one initializer for '%.*s'", m->tok->len, m->tok->loc);
+  *rest = skip_balanced(tok);
+  return m;
+}
 
 static MemInit *parse_mem_inits(Token **rest, Token *tok, CxxClass *c) {
   MemInit head = {0}, *cur = &head;
@@ -1009,27 +1047,23 @@ static MemInit *parse_mem_inits(Token **rest, Token *tok, CxxClass *c) {
   }
   do {
     tok = tok->next;
-    MemInit *m = cur = cur->next = xcalloc(1, sizeof(MemInit));
-    m->tok = tok;
-    Decl *d = tok->kind == TK_IDENT && !is(tok->next, T_SCOPE) ? lookup_here(c->scope, name_of(tok), LK_ALL) : NULL;
-    if (d && real_decl(d)->kind == D_FIELD) {
-      m->field = d;
-      tok = tok->next;
-    } else {
-      Type *ty = try_type_specifier(&tok, tok);
-      if (!ty || !is_class(ty))
-        error_tok(m->tok, "'%.*s' is not a member or base", m->tok->len, m->tok->loc);
-      m->base = ty->cls;
+    Token *end = NULL;                 // of an expansion
+    if (cx.scope->has_packs) {
+      end = after_name(tok);
+      end = is(end, T_LPAREN) || is(end, T_LBRACE) ? skip_balanced(end) : NULL;
     }
-    if (!is(tok, T_LPAREN) && !is(tok, T_LBRACE))
-      error_tok(tok, "expected '(' or '{'");
-    m->args = tok;
-    for (MemInit *o = head.next; o != m; o = o->next)
-      if ((m->base && o->base == m->base) || (m->field && o->field == m->field))
-        error_tok(m->tok, "more than one initializer for '%.*s'", m->tok->len, m->tok->loc);
-    tok = skip_balanced(tok);
-    if (is(tok, T_ELLIPSIS))
-      error_tok(tok, "templates are not supported yet");
+    if (end && is(end, T_ELLIPSIS)) {
+      Expansion x;
+      expand_range(&x, tok, end);
+      x.end = end->next;
+      while (next_element(&x)) {
+        cur = cur->next = parse_mem_init(&end, tok, c, head.next);
+        cur->scope = cx.scope;
+      }
+      tok = x.end;
+    } else {
+      cur = cur->next = parse_mem_init(&tok, tok, c, head.next);
+    }
   } while (is(tok, T_COMMA));
   for (MemInit *m = head.next; m; m = m->next)
     number_closures(m->args, skip_balanced(m->args));
@@ -1076,7 +1110,11 @@ static Node *init_base(CxxClass *b, Node *dst, MemInit *list, Token *tok) {
   m->used = true;
   Node **args;
   Token *end;
+  Scope *saved = cx.scope;
+  if (m->scope)
+    cx.scope = m->scope;
   int n = parse_args(&end, m->args, &args);
+  cx.scope = saved;
   if (n == 0 && b->trivial_default)
     return zero_object(dst, m->tok);
   return construct_base(b, dst, args, n, is(m->args, T_LBRACE), m->tok);
@@ -1438,7 +1476,7 @@ static bool destructible(Type *ty, bool nothrow) {
   Type *e = elem_type(ty);
   if (is_ref(ty))
     return true;
-  if (ty->kind == TY_VOID || ty->kind == TY_FUNC || (ty->kind == TY_ARRAY && ty->size < 0))
+  if (ty->kind == TY_VOID || ty->kind == TY_FUNC || (ty->kind == TY_ARRAY && ty->array_len < 0))
     return false;
   if (!is_class(e))
     return true;
@@ -1626,11 +1664,15 @@ static void run_trait(void *arg) {
   }
   Type *ty = t->ty[0];
   if (t->kind == 0) {
-    if (ty->kind == TY_VOID || ty->kind == TY_FUNC)
+    if (ty->kind == TY_VOID || ty->kind == TY_FUNC || (ty->kind == TY_ARRAY && ty->array_len < 0))
       error_tok(tok, "not constructible");
     Obj *o = plain_temp(ty, tok);
     t->result = t->n == 1 ? init_value(var_node(o, tok), ty, tok) : init_direct(var_node(o, tok), ty, args, t->n - 1, tok);
-    check_dtor(ty, tok);
+    CxxFunc *d = is_class(elem_type(ty)) ? find_dtor(elem_type(ty)->cls) : NULL;
+    if (d && d->is_deleted)
+      error_tok(tok, "not destructible");
+    if (d)
+      check_access(d->decl, NULL, tok);
   } else if (t->kind == 1) {
     Type *v = nonref(ty);
     Node *dst = set_cat(deref(num(0, pointer_to(v), tok), tok), is_ref(ty) && ty->ref == 1 ? CAT_LVALUE : CAT_XVALUE);

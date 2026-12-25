@@ -211,6 +211,7 @@ struct Decl {
   int init_seq;
   Attr attr;           // while init_tok waits
   bool in_template;    // D_VAR: specialization, or static member of one
+  int init_prio;       // D_VAR: __attribute__((init_priority(n))), or 0
   bool is_extern_inst; // D_VAR: an explicit instantiation elsewhere has it
   bool wanted;         // D_VAR: its definition is looked for at the end of the file
   Decl **elems;        // D_PACK: a declaration for each element
@@ -816,6 +817,7 @@ Node *arith(int op, Node *a, Node *b, Token *tok);  // built-in operator
 Node *binary_op(int op, Node *a, Node *b, Token *tok);  // overloaded or built in
 Node *unary_op(int op, Node *a, bool postfix, Token *tok);
 Node *call_expr(Node *fn, Node **args, int n, Token *tok);
+Decl *hidden_variable(Type *ty, Node *e, Token *tok);
 Node *call_member(Node *obj, Name *name, Node **args, int n, Token *tok); // NULL: no such member
 Node *call_function(CxxFunc *fn, Node *obj, Node **args, int n, bool direct, Token *tok);
 Node *raw_call(Node *callee, Type *ret, Node **args, int n, Token *tok); // lowered arguments
@@ -1057,6 +1059,7 @@ void require_complete(Type *ty, Token *tok);
 bool derived_from(CxxClass *c, CxxClass *base);  // c == base too
 int base_path(CxxClass *c, CxxClass *base, Base **path, int max, bool *ambiguous); // -1: not a base
 Decl *default_ctor(CxxClass *c);
+bool constructs_empty(CxxClass *c, Token *tok);
 CxxFunc *find_dtor(CxxClass *c);
 bool is_copy_ctor(CxxFunc *fn, bool move);
 bool is_defaultable(CxxFunc *fn);

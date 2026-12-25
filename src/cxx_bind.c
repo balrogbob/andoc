@@ -7,6 +7,8 @@ struct Binding {
   Decl *object;            // the variable; NULL until its type is known
   Decl *field;             // the member; NULL for an element of an array
   int index;
+  Decl *ref;               // for a type with std::tuple_size: refers to what get<index>() returned
+  bool is_got;             // so, but a variable that is not automatic: calls get at each use
 };
 
 // The `auto` of a variable that may be a copy of an array.
@@ -95,12 +97,87 @@ static CxxClass *class_of_members(CxxClass *c, Token *tok) {
   return found;
 }
 
-// The type is one with std::tuple_size, for which the names stand for what
-// get<i>() returns. That is a class template: until there are templates no type
-// has one.
-static bool is_tuple_like(Type *ty) {
-  (void)ty;
-  return false;
+static Type *std_specialization(char *name, TArgs *args, Token *tok) {
+  Decl *d = std_ns ? lookup_in(std_ns, intern_name(name, strlen(name)), LK_ALL) : NULL;
+  if (!d || d->kind != D_TEMPLATE || d->tmpl->kind != TM_CLASS)
+    return NULL;
+  Type *ty = class_specialization(d->tmpl, args, tok);
+  return complete_class(ty->cls, tok) ? ty : NULL;
+}
+
+// Whether std::tuple_size<ty> is complete: the names stand for what get<i>()
+// returns then. *n is its value.
+static bool is_tuple_like(Type *ty, int *n, Token *tok) {
+  if (!is_class(ty))
+    return false;
+  TArgs *args = new_args(1);
+  args->args[0].ty = ty;
+  Type *size = std_specialization("tuple_size", args, tok);
+  if (!size)
+    return false;
+  Decl *d = lookup_class(size->cls, intern_name("value", 5), LK_ALL);
+  Node *v;
+  if (!d || real_decl(d)->kind != D_VAR || !const_value(load(decl_expr(d, tok)), &v) || v->kind != ND_NUM)
+    error_tok(tok, "'%s::value' is not a constant", cxx_type_str(size));
+  *n = v->val;
+  return true;
+}
+
+static Type *tuple_element(Type *ty, int i, Token *tok) {
+  TArgs *args = new_args(2);
+  args->args[0] = (TArg){.is_value = true, .val = i, .ty = ty_uintptr};
+  args->args[1].ty = ty;
+  Type *e = std_specialization("tuple_element", args, tok);
+  Decl *d = e ? lookup_class(e->cls, intern_name("type", 4), LK_ALL) : NULL;
+  if (!d || real_decl(d)->kind != D_TYPE)
+    error_tok(tok, "std::tuple_element has no type for part %d of '%s'", i, cxx_type_str(ty));
+  return real_decl(d)->ty;
+}
+
+// v.get<i>(), or get<i>(v).
+static Node *get_part(Decl *v, int i, Token *tok) {
+  Name *name = intern_name("get", 3);
+  Node *e = decl_expr(v, tok);
+  if (!is_ref(v->ty) || v->ty->ref == 2)
+    e = set_cat(e, CAT_XVALUE);
+  TArgs *args = new_args(1);
+  args->args[0] = (TArg){.is_value = true, .val = i, .ty = ty_uintptr};
+  Decl *member = lookup_class(e->ty->cls, name, LK_ALL);
+  for (Decl *d = member; d; d = d->next) {
+    CxxFunc *fn = d->kind == D_FUNC ? d->fn : NULL;
+    if (fn && fn->is_pattern && fn->tmpl->params->n && fn->tmpl->params->p[0].kind == TP_VALUE) {
+      Decl *set = with_explicit_args(member, args);
+      return call_function(overload(set, NULL, e, NULL, 0, false, tok, false), e, NULL, 0, false, tok);
+    }
+  }
+  Decl *set = with_explicit_args(adl_lookup(name, &e, 1, NULL), args);
+  if (!set)
+    error_tok(tok, "'%s' has no 'get'", cxx_type_str(e->ty));
+  return call_function(overload(set, NULL, NULL, &e, 1, false, tok, false), NULL, &e, 1, false, tok);
+}
+
+// Makes the names stand for the n parts of v, a variable with std::tuple_size.
+static void bind_parts(Decl **names, int n, Decl *v) {
+  Type *ty = nonref(v->ty);
+  Binding *b = xcalloc(n, sizeof(Binding));
+  for (int i = 0; i < n; i++) {
+    b[i].object = v;
+    b[i].index = i;
+    Type *t = tuple_element(ty, i, names[i]->tok);
+    if (v->var->is_local) {
+      Node *e = get_part(v, i, names[i]->tok);
+      b[i].ref = hidden_variable(ref_to(t, cat_of(e) == CAT_LVALUE ? 1 : 2), e, names[i]->tok);
+    } else {
+      b[i].is_got = true;
+    }
+    names[i]->ty = t;
+    names[i]->binding = &b[i];
+    names[i]->is_tentative_auto = false;
+  }
+}
+
+static noreturn void wrong_count(int n, int want, Type *ty, Token *tok) {
+  error_tok(tok, "%d name%s for the %d part%s of '%s'", n, n == 1 ? "" : "s", want, want == 1 ? "" : "s", cxx_type_str(ty));
 }
 
 // Makes the names stand for the parts of v, whose type is known now.
@@ -110,8 +187,12 @@ void bind_names(Decl **names, Decl *v) {
     n++;
   Type *ty = nonref(v->ty);
   Token *tok = v->tok;
-  if (is_tuple_like(ty))
-    error_tok(tok, "templates are not supported yet");
+  if (is_tuple_like(ty, &want, tok)) {
+    if (n != want)
+      wrong_count(n, want, ty, tok);
+    bind_parts(names, n, v);
+    return;
+  }
   Binding *b = xcalloc(n, sizeof(Binding));
   if (ty->kind == TY_ARRAY) {
     want = ty->array_len;
@@ -144,7 +225,7 @@ void bind_names(Decl **names, Decl *v) {
     error_tok(tok, "a value of type '%s' cannot be decomposed", cxx_type_str(ty));
   }
   if (n != want)
-    error_tok(tok, "%d name%s for the %d part%s of '%s'", n, n == 1 ? "" : "s", want, want == 1 ? "" : "s", cxx_type_str(ty));
+    wrong_count(n, want, ty, tok);
   for (int i = 0; i < n; i++) {
     b[i].object = v;
     names[i]->binding = &b[i];
@@ -155,6 +236,10 @@ void bind_names(Decl **names, Decl *v) {
 // What the name d stands for.
 Node *binding_expr(Decl *d, Token *tok) {
   Binding *b = d->binding;
+  if (b->ref)
+    return decl_expr(b->ref, tok);
+  if (b->is_got)
+    return get_part(b->object, b->index, tok);
   Node *obj = decl_expr(b->object, tok);
   if (!b->field)
     return deref(arith(T_PLUS, load(obj), num(b->index, ty_intptr, tok), tok), tok);

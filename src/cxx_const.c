@@ -40,9 +40,9 @@ typedef struct {
   Block *b;                // V_PTR and V_OBJECT: where, at offset i
   union {
     int64_t i;
-    long double f;
     __int128 w;            // V_WIDE: of a type with 128 bits
   };
+  long double f;           // not in the union: a copy of it as an 80-bit number loses bits of w
 } Value;
 
 struct Frame {
@@ -259,11 +259,14 @@ static void check_range(Block *b, int64_t at, int64_t size, Token *tok) {
     fail(tok, "it uses memory outside of an object");
 }
 
-static void check_write(Block *b, int64_t at, int64_t size, Token *tok) {
+// Returns false for a constant of a function, which has its value already.
+static bool check_write(Block *b, int64_t at, int64_t size, Token *tok) {
   check_range(b, at, size, tok);
+  if (b->is_const && b->var && b->var->is_local)
+    return false;
   if (b->is_const)
     fail(tok, "it changes an object that is not its own");
-  b->is_changed = true;
+  return b->is_changed = true;
 }
 
 static bool is_known(Block *b, int64_t at, int64_t size) {
@@ -379,7 +382,8 @@ static Value read_at(Block *b, int64_t at, Type *ty, Token *tok) {
 static void copy_bytes(Block *to, int64_t at, Block *from, int64_t off, int64_t size, Token *tok) {
   if (!size)
     return;
-  check_write(to, at, size, tok);
+  if (!check_write(to, at, size, tok))
+    return;
   check_range(from, off, size, tok);
   Slot *moved = NULL;
   int64_t n = (size + 7) / 8;
@@ -410,7 +414,8 @@ static void write_at(Block *b, int64_t at, Type *ty, Value v, Token *tok) {
     copy_bytes(b, at, v.b, v.i, size, tok);
     return;
   }
-  check_write(b, at, size, tok);
+  if (!check_write(b, at, size, tok))
+    return;
   if (b->slots)
     forget_ptrs(b, at, size);
   memset(b->known + at, 1, size);
@@ -819,7 +824,8 @@ static Value library_call(LibFn id, Value *a, int k, Node *n) {
   case F_MEMSET:
     if (!a[2].i)
       return a[0];
-    check_write(a[0].b, a[0].i, a[2].i, tok);
+    if (!check_write(a[0].b, a[0].i, a[2].i, tok))
+      return a[0];
     forget_ptrs(a[0].b, a[0].i, a[2].i);
     memset(a[0].b->data + a[0].i, a[1].i, a[2].i);
     memset(a[0].b->known + a[0].i, 1, a[2].i);
@@ -1048,7 +1054,8 @@ static Value eval_node(Node *n) {
       if (v.kind != V_INT)
         fail(n->tok, "it uses a type that is not supported");
       int64_t first = to.i * 8 + m->bit_offset;
-      check_write(to.b, first / 8, (first + m->bit_width - 1) / 8 - first / 8 + 1, n->tok);
+      if (!check_write(to.b, first / 8, (first + m->bit_width - 1) / 8 - first / 8 + 1, n->tok))
+        return v;
       put_bits(to.b->data, first, m->bit_width, v.i);
       for (int i = 0; i < m->bit_width; i++)
         to.b->known[(first + i) / 8] = 1;
@@ -1090,7 +1097,8 @@ static Value eval_node(Node *n) {
     return binary(n);
   case ND_MEMZERO: {
     Block *b = block_of(n->var);
-    check_write(b, 0, b->size, n->tok);
+    if (!check_write(b, 0, b->size, n->tok))
+      return place(V_VOID, NULL, 0);
     forget_ptrs(b, 0, b->size);
     memset(b->data, 0, b->size);
     memset(b->known, 1, b->size);

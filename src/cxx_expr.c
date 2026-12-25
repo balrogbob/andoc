@@ -688,6 +688,11 @@ static Node *functional_cast(Token **rest, Token *tok, Type *ty) {
       ty = deduce_class(ty, &list, 1, false, start);
     if (uses_auto(ty))
       error_tok(start, "'auto' is not allowed here");
+    CxxInfo *x = list->cxx;
+    if (ty->kind == TY_ENUM && ty->is_enum_fixed && x->n == 1 && x->elems[0]->kind != ND_CXX_LIST) {
+      Obj *t = plain_temp(uncv(ty), start);
+      return comma(init_list(var_node(t, start), ty, list, false, start), load(var_node(t, start)));
+    }
     if (is_ref(ty) || !is_class(ty))
       return is_ref(ty) ? convert(list, ty, NULL, start) : ty->kind == TY_VOID ? num_void(start) : convert(list, ty, NULL, start);
     require_complete(ty, start);
@@ -815,6 +820,25 @@ static void explicit_args(Node *n, Token **rest, Token *lt) {
   n->cxx->set = with_explicit_args(n->cxx->set, n->cxx->targs);
 }
 
+// __builtin_bit_cast(type, e): the bytes of e as an object of another type.
+static Node *bit_cast(Token **rest, Token *tok) {
+  Token *t = skip_tok(tok->next, T_LPAREN);
+  Type *ty = parse_type_id(&t, t);
+  Node *e = parse_assign(&t, skip_tok(t, T_COMMA));
+  *rest = skip_tok(t, T_RPAREN);
+  require_complete(ty, tok);
+  if (is_ref(ty) || ty->size != e->ty->size || !type_trait(TR_TRIVIALLY_COPYABLE, &ty, 1, tok) ||
+      !type_trait(TR_TRIVIALLY_COPYABLE, &e->ty, 1, tok))
+    error_tok(tok, "cannot cast the bytes of '%s' to '%s'", cxx_type_str(e->ty), cxx_type_str(ty));
+  Node *p = retype(addr_of(set_cat(materialize(e), CAT_LVALUE)), pointer_to(uncv(ty)));
+  Node *n = deref(p, tok);
+  if (!is_class(ty) && ty->kind != TY_ARRAY)
+    return load(n);
+  // A temporary of the type, so that the result is a prvalue.
+  Obj *o = plain_temp(uncv(ty), tok);
+  return set_cat(comma(assign_node(var_node(o, tok), n), var_node(o, tok)), CAT_XVALUE);
+}
+
 static Node *name_expr(Token **rest, Token *tok) {
   Token *start = tok;
   Scope *sc = NULL;
@@ -870,6 +894,8 @@ static Node *name_expr(Token **rest, Token *tok) {
           error_tok(at, "__builtin_launder needs one argument");
         return load(args[0]);
       }
+      if (!strcmp(name->s, "__builtin_bit_cast"))
+        return bit_cast(rest, at);
       if (!strcmp(name->s, "__builtin_constant_p")) {
         cx.uneval++;
         Node *v, *e = load(parse_expr(&tok, tok->next));
@@ -1086,11 +1112,10 @@ static Node *primary(Token **rest, Token *tok) {
   case T_LBRACKET:
     return lambda_expr(rest, tok);
   }
+  if (is(tok, T_DECLTYPE) && !starts_type(tok))
+    return name_expr(rest, tok);
   if (starts_type(tok)) {
-    Type *ty;
-    if (is(tok, T_DECLTYPE) && is(skip_balanced(tok->next), T_SCOPE))
-      return name_expr(rest, tok);
-    ty = parse_type_specifiers(&tok, tok);
+    Type *ty = parse_type_specifiers(&tok, tok);
     if (!ty || (!is(tok, T_LPAREN) && !is(tok, T_LBRACE)))
       error_tok(tok, "expected '(' after the type");
     return functional_cast(rest, tok, ty);
@@ -2333,11 +2358,13 @@ static Node *const_cast_to(Node *e, Type *ty, Token *tok) {
     return e;
   if (a->kind != b->kind || (a->kind != TY_PTR && !a->mclass) || a->is_nullptr != b->is_nullptr)
     return NULL;
+  if (a->base->kind == TY_FUNC)
+    return NULL;
   while (a->kind == TY_PTR && b->kind == TY_PTR && !a->mclass && !b->mclass) {
     a = a->base;
     b = b->base;
   }
-  if (!same_type_nocv(a, b) || a->kind == TY_FUNC)
+  if (!same_type_nocv(a, b))
     return NULL;
   (void)tok;
   return cast(e, uncv(ty));

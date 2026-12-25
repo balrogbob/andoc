@@ -2460,7 +2460,11 @@ void guide_declarator(Token **rest, Token *tok, Declarator *d) {
 
 static bool is_member_type(Token *tok, Name **name) {
   *name = NULL;
-  if (is(tok, T_USING)) {
+  if (is(tok, T_USING) && is(tok->next, T_TYPENAME)) {
+    Token *after, *last = walk_name(tok->next->next, &after);
+    if (last->kind == TK_IDENT && is(after, T_SEMI))
+      *name = name_of(last);
+  } else if (is(tok, T_USING)) {
     if (tok->next->kind == TK_IDENT && is(skip_attributes(tok->next->next), T_ASSIGN))
       *name = name_of(tok->next);
   } else if (is(tok, T_TYPEDEF)) {
@@ -2481,6 +2485,13 @@ typedef struct {
 
 static void parse_member_type(void *arg) {
   Token *tok = arg;
+  if (is(tok, T_USING) && is(tok->next, T_TYPENAME)) {
+    Token *t, *last = walk_name(tok->next->next, &t);
+    Decl *d = new_decl(D_TYPE, name_of(last), last, cx.scope);
+    d->ty = parse_type_id(&t, tok->next);
+    bind_decl(cx.scope, d->name, d);
+    return;
+  }
   if (is(tok, T_USING)) {
     Token *t = skip_attributes(tok->next->next)->next;
     Decl *d = new_decl(D_TYPE, name_of(tok->next), tok->next, cx.scope);
@@ -2830,6 +2841,8 @@ static void instantiate_class(CxxClass *c, bool is_extern, Token *tok) {
   if (!complete_class(c, tok))
     error_tok(tok, "'%s' is not defined", cxx_type_str(c->ty));
   c->is_extern_inst = is_extern;
+  if (!is_extern && c->is_dynamic)
+    vtable_of(c);
   for (int i = 0; i < c->nfuncs; i++)
     if (!c->funcs[i]->is_implicit)
       instantiate_function(c->funcs[i], is_extern);

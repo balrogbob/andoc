@@ -893,11 +893,17 @@ static int param_index(Template *t, Name *name) {
 static void argument_list(Mangler *m, Token **rest, Token *tok, int close) {
   tok = tok->next;
   while (!is(tok, close)) {
-    int at = m->len;
-    expression(m, &tok, tok);
-    if (is(tok, T_ELLIPSIS)) {
-      insert(m, at, "sp");
-      tok = tok->next;
+    Expansion x;
+    if (begin_expansion(&x, tok)) {
+      puts_(m, "sp");
+      Token *end = tok;
+      if (next_element(&x))
+        expression(m, &end, tok);
+      while (next_element(&x))
+        ;
+      tok = x.end;
+    } else {
+      expression(m, &tok, tok);
     }
     if (!is(tok, T_COMMA))
       break;
@@ -1016,18 +1022,30 @@ static void literal(Mangler *m, Token *tok) {
   puts_(m, "E");
 }
 
+static void fold_operands(Mangler *m, Token **rest, Token *start, Token *dots);
+
 static bool fold(Mangler *m, Token **rest, Token *tok) {
-  Token *start = tok->next, *dots = NULL;
-  element_end(start, &dots);
+  Token *dots = NULL;
+  element_end(tok->next, &dots);
   if (!dots)
     return false;
+  Expansion x;
+  expand_range(&x, tok->next, skip_balanced(tok));
+  bool any = next_element(&x);
+  fold_operands(m, rest, tok->next, dots);
+  while (any && next_element(&x))
+    ;
+  return true;
+}
+
+static void fold_operands(Mangler *m, Token **rest, Token *start, Token *dots) {
   Token *t;
   if (dots == start) {                 // (... op pack)
     puts_(m, "fl");
     puts_(m, operator_code(start->next->val, false));
     binary(m, &t, start->next->next, 100);
     *rest = skip_tok(t, T_RPAREN);
-    return true;
+    return;
   }
   int at = m->len;
   binary(m, &t, start, 100);
@@ -1036,13 +1054,12 @@ static bool fold(Mangler *m, Token **rest, Token *tok) {
   if (last) {
     insert(m, at, format("fr%s", op));
     *rest = dots->next->next;
-    return true;
+    return;
   }
   Expansion x;
   insert(m, at, format("%s%s", has_pack(&x, start, t) ? "fR" : "fL", op));
   binary(m, &t, dots->next->next, 100);
   *rest = skip_tok(t, T_RPAREN);
-  return true;
 }
 
 static void primary(Mangler *m, Token **rest, Token *tok) {
@@ -1096,12 +1113,16 @@ static void primary(Mangler *m, Token **rest, Token *tok) {
     source_name(m, name_of(tok));
     puts_(m, "I");
     for (tok = tok->next->next; !is(tok, T_RPAREN); tok = is(tok, T_COMMA) ? tok->next : tok) {
-      Type *ty = parse_type_id(&tok, tok);
-      if (is(tok, T_ELLIPSIS)) {
+      Expansion x;
+      bool expands = begin_expansion(&x, tok), any = expands && next_element(&x);
+      if (expands)
         puts_(m, "Dp");
-        tok = tok->next;
-      }
-      type(m, ty);
+      if (!expands || any)
+        type(m, parse_type_id(&tok, tok));
+      while (any && next_element(&x))
+        ;
+      if (expands)
+        tok = x.end;
     }
     puts_(m, "E");
     *rest = tok->next;
@@ -1225,14 +1246,17 @@ static void expression(Mangler *m, Token **rest, Token *tok) {
   *rest = tok;
 }
 
-static void dependent_tokens(Mangler *m, Dep *d, bool is_type) {
-  SavedState saved;
-  save_state(&saved);
-  Instantiation in = {.tmpl = m->tmpl};
-  enter_template(&in, d->scope, INT32_MAX, d->tok);
-  cx.pattern = true;
+typedef struct {
+  Mangler *m;
+  Dep *dep;
+  bool is_type;
+} Tokens;
+
+static void write_tokens(void *arg) {
+  Mangler *m = ((Tokens *)arg)->m;
+  Dep *d = ((Tokens *)arg)->dep;
   Token *end;
-  if (!is_type) {
+  if (!((Tokens *)arg)->is_type) {
     cx.no_gt = true;
     expression(m, &end, d->tok);
   } else if (is(d->tok, T_DECLTYPE) || is(d->tok, T_TYPEOF)) {
@@ -1251,6 +1275,25 @@ static void dependent_tokens(Mangler *m, Dep *d, bool is_type) {
     } else {
       expression(m, &end, d->tok);
     }
+  }
+}
+
+static void dependent_tokens(Mangler *m, Dep *d, bool is_type) {
+  SavedState saved;
+  save_state(&saved);
+  Instantiation in = {.tmpl = m->tmpl};
+  enter_template(&in, d->scope, INT32_MAX, d->tok);
+  cx.pattern = true;
+  int len = m->len, nsubs = m->nsubs;
+  Tokens t = {m, d, is_type};
+  if (!cxx_try(write_tokens, &t)) {    // something that write_tokens does not know: its own code
+    m->len = len;
+    m->nsubs = nsubs;
+    uint64_t h = 0;
+    for (Token *k = d->tok; k != d->end; k = k->next)
+      for (int i = 0; i < k->len; i++)
+        h = h * 31 + (unsigned char)k->loc[i];
+    puts_(m, format("u16%016llx", (unsigned long long)h));
   }
   restore_state(&saved);
 }

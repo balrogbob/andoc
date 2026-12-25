@@ -102,6 +102,8 @@ void _ZSt10unexpectedv(void) {
 
 static void print(const char *s) { write(2, s, strlen(s)); }
 
+char *__cxa_demangle(const char *, char *, size_t *, int *);
+
 static void default_terminate(void) {
   Exception *x = globals.caught;
   print("terminate called");
@@ -109,7 +111,9 @@ static void default_terminate(void) {
     print(" after throwing a foreign exception");
   } else if (x) {
     print(" after throwing an instance of '");
-    print(x->type->name + (*x->type->name == '*'));
+    const char *name = x->type->name + (*x->type->name == '*');
+    char *type = __cxa_demangle(name, NULL, NULL, NULL);
+    print(type ? type : name);
     print("'");
     void *obj = object_of(x);
     if (!andoc_is_pointer(x->type) && andoc_can_catch(&_ZTISt9exception, x->type, &obj)) {

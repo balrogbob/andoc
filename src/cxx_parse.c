@@ -12,8 +12,15 @@ Type *ty_auto;
 Decl *align_val_decl;
 Type *ty_decltype_auto;
 static HashMap c_functions;        // functions with C linkage, by name
-static Obj *init_fn;               // runs the dynamic initializers of the file
-static Node **init_tail;
+// Runs the dynamic initializers of the file that have a priority.
+typedef struct InitFn InitFn;
+struct InitFn {
+  InitFn *next;
+  Obj *fn;
+  Node **tail;
+  int prio;
+};
+static InitFn *init_fns;
 static CxxFunc **work;             // functions whose bodies are wanted
 static int nwork, cap_work;
 static Decl **wanted;              // static members of templates that were used before their definition
@@ -53,6 +60,8 @@ bool in_system_header(Token *tok) {
 // Names of types
 //
 
+static Type *decltype_specifier(Token **rest, Token *tok);
+
 // The namespace or class before a `::`, or NULL when tok does not start a
 // nested-name-specifier. *rest is the token after the last `::`.
 Scope *nested_name(Token **rest, Token *tok) {
@@ -64,7 +73,7 @@ Scope *nested_name(Token **rest, Token *tok) {
     Token *t = skip_balanced(tok->next);
     if (!is(t, T_SCOPE))
       return NULL;
-    Type *ty = try_type_specifier(&t, tok);
+    Type *ty = decltype_specifier(&t, tok);
     if (is_dep(ty)) {
       *rest = skip_qualifiers(t->next);
       return dependent_scope;
@@ -161,39 +170,42 @@ static bool is_type_builtin(Token *tok) {
   return tok->len > 2 && *tok->loc == '_' && (equal(tok, "__type_pack_element") || equal(tok, "__make_integer_seq"));
 }
 
+static Type *decltype_specifier(Token **rest, Token *tok) {
+  Token *t = skip_tok(tok->next, T_LPAREN);
+  if (is(t, T_AUTO)) {
+    *rest = skip_tok(t->next, T_RPAREN);
+    return ty_decltype_auto;
+  }
+  if (t->kind == TK_IDENT && is(t->next, T_RPAREN)) {
+    Decl *d = lookup(name_of(t), LK_ALL);
+    // What a capture or structured binding stands for has another type.
+    if (d && !lookup_ambiguous && real_decl(d)->kind == D_VAR && (cx.closure || real_decl(d)->binding) &&
+        !uses_auto(real_decl(d)->ty)) {
+      *rest = t->next->next;
+      return real_decl(d)->ty;
+    }
+  }
+  Token *end = skip_balanced(tok->next);
+  if (cx.pattern && range_depends(t, end)) {
+    *rest = end;
+    return dep_tokens(tok, end);
+  }
+  bool no_gt = cx.no_gt;
+  cx.no_gt = false;
+  cx.uneval++;
+  bool paren = is(t, T_LPAREN) && is(skip_balanced(t), T_RPAREN);
+  Node *e = parse_expr(&end, t);
+  Type *ty = decltype_of(e, paren);
+  cx.uneval--;
+  cx.no_gt = no_gt;
+  *rest = skip_tok(end, T_RPAREN);
+  return ty;
+}
+
 // A type named at tok (a qualified name, decltype or typeof), or NULL.
 Type *try_type_specifier(Token **rest, Token *tok) {
-  if (is(tok, T_DECLTYPE)) {
-    Token *t = skip_tok(tok->next, T_LPAREN);
-    if (is(t, T_AUTO)) {
-      *rest = skip_tok(t->next, T_RPAREN);
-      return ty_decltype_auto;
-    }
-    if (t->kind == TK_IDENT && is(t->next, T_RPAREN)) {
-      Decl *d = lookup(name_of(t), LK_ALL);
-      // What a capture or structured binding stands for has another type.
-      if (d && !lookup_ambiguous && real_decl(d)->kind == D_VAR && (cx.closure || real_decl(d)->binding) &&
-          !uses_auto(real_decl(d)->ty)) {
-        *rest = t->next->next;
-        return real_decl(d)->ty;
-      }
-    }
-    Token *end = skip_balanced(tok->next);
-    if (cx.pattern && range_depends(t, end)) {
-      *rest = end;
-      return dep_tokens(tok, end);
-    }
-    bool no_gt = cx.no_gt;
-    cx.no_gt = false;
-    cx.uneval++;
-    bool paren = is(t, T_LPAREN) && is(skip_balanced(t), T_RPAREN);
-    Node *e = parse_expr(&end, t);
-    Type *ty = decltype_of(e, paren);
-    cx.uneval--;
-    cx.no_gt = no_gt;
-    *rest = skip_tok(end, T_RPAREN);
-    return ty;
-  }
+  if (is(tok, T_DECLTYPE) && !is(skip_balanced(tok->next), T_SCOPE))
+    return decltype_specifier(rest, tok);
   if (is(tok, T_TYPEOF)) {
     Token *t = skip_tok(tok->next, T_LPAREN);
     if (cx.pattern && range_depends(t, skip_balanced(tok->next))) {
@@ -218,7 +230,7 @@ Type *try_type_specifier(Token **rest, Token *tok) {
   if (type_name)
     tok = tok->next;
   Decl *d;
-  if (is(tok, T_SCOPE) || is_qualified(tok) || (type_name && is(tok, T_DECLTYPE))) {
+  if (is(tok, T_SCOPE) || is_qualified(tok) || is(tok, T_DECLTYPE)) {
     Scope *sc = nested_name(&tok, tok);
     if (sc == dependent_scope) {
       *rest = tok->kind == TK_IDENT ? after_name(tok) : tok;
@@ -287,7 +299,7 @@ static bool is_type_decl(Decl *d) {
 }
 
 static bool names_type(Token *tok) {
-  if (tok->kind != TK_IDENT && !is(tok, T_SCOPE))
+  if (tok->kind != TK_IDENT && !is(tok, T_SCOPE) && !is(tok, T_DECLTYPE))
     return false;
   if (tok->kind == TK_IDENT && !is_qualified(tok))
     return is_type_decl(lookup(name_of(tok), LK_ALL)) || (is(tok->next, T_LPAREN) && equal(tok, "__underlying_type")) ||
@@ -306,6 +318,8 @@ static bool names_type(Token *tok) {
 
 // Whether a type starts at tok.
 bool starts_type(Token *tok) {
+  if (is(tok, T_DECLTYPE) && is(skip_balanced(tok->next), T_SCOPE))
+    return names_type(tok);
   return is_type_keyword(tok) || names_type(tok);
 }
 
@@ -358,7 +372,7 @@ bool starts_declaration(Token *tok) {
       is(t, T_AUTO))
     return !(is(t, T_AUTO) && (is(t->next, T_LPAREN) || is(t->next, T_LBRACE)));
   if (is(t, T_DECLTYPE) || is(t, T_TYPEOF)) {
-    t = skip_balanced(t->next);
+    t = skip_type(t);
   } else if (is_type_keyword(t) && !is(t, T_TYPENAME)) {
     while (is_type_keyword(t))
       t = t->next;
@@ -366,8 +380,6 @@ bool starts_declaration(Token *tok) {
     t = skip_type(t);
   }
   if (is(t, T_LBRACE))
-    return false;
-  if (is(t, T_SCOPE))        // decltype(x)::
     return false;
   if (!is(t, T_LPAREN))
     return true;
@@ -671,12 +683,18 @@ static bool ptr_operator(Token **rest, Token *tok, Dop *op) {
     Scope *sc = nested_name(&tok, tok);
     op->kind = OP_MPTR;
     if (sc == dependent_scope) {
-      op->cls = try_type_specifier(&tok, start);
-      if (!op->cls || tok->next != star) {
-        for (tok = start; tok->next != star;)
-          tok = tok->next;
-        op->cls = dep_tokens(start, tok);
+      // The name without its last `::`.
+      Token head, *last = &head;
+      for (tok = start; tok->next != star; tok = tok->next) {
+        Token *copy = xcalloc(1, sizeof(Token));
+        *copy = *tok;
+        last = last->next = copy;
       }
+      last->next = star;
+      Token *end;
+      op->cls = try_type_specifier(&end, head.next);
+      if (!op->cls || end != star)
+        op->cls = dep_tokens(start, tok);
       tok = star;
     } else {
       if (sc->kind != SC_CLASS)
@@ -1907,6 +1925,7 @@ void merge_attributes(Attr *to, Attr *a) {
   to->visibility = a->visibility ? a->visibility : to->visibility;
   to->ctor_prio = MAX(to->ctor_prio, a->ctor_prio);
   to->dtor_prio = MAX(to->dtor_prio, a->dtor_prio);
+  to->init_prio = a->init_prio ? a->init_prio : to->init_prio;
   to->section = a->section ? a->section : to->section;
   to->alias = a->alias ? a->alias : to->alias;
   to->asm_name = a->asm_name ? a->asm_name : to->asm_name;
@@ -1935,30 +1954,36 @@ Token *declarator_end(Token *tok, Declarator *d) {
 // Variables with static storage
 //
 
-// The function that initializes the file's variables at start-up.
-static Obj *init_function(void) {
-  if (!init_fn) {
-    Type *ty = func_type(ty_void);
-    init_fn = new_obj(".cxx_init", ty, NULL);
-    init_fn->is_function = true;
-    init_fn->is_static = true;
-    init_fn->body = new_node(ND_BLOCK, NULL);
-    init_tail = &init_fn->body->body;
+// The function that initializes the file's variables of a priority at start-up.
+static InitFn *init_function(int prio) {
+  InitFn *f = init_fns;
+  while (f && f->prio != prio)
+    f = f->next;
+  if (!f) {
+    f = xcalloc(1, sizeof(InitFn));
+    f->fn = new_obj(".cxx_init", func_type(ty_void), NULL);
+    f->fn->is_function = true;
+    f->fn->is_static = true;
+    f->fn->body = new_node(ND_BLOCK, NULL);
+    f->tail = &f->fn->body->body;
+    f->prio = prio;
+    f->next = init_fns;
+    init_fns = f;
   }
-  return init_fn;
+  return f;
 }
 
-static void run_at_start(Node *stmts) {
-  Obj *fn = init_function();
-  if (!fn->is_definition) {
-    fn->is_definition = true;
-    fn->constructor_prio = 65535;
-    fn->name = "_GLOBAL__sub_I_init";
-    add_global(fn);
+static void run_at_start(Node *stmts, int prio) {
+  InitFn *f = init_function(prio);
+  if (!f->fn->is_definition) {
+    f->fn->is_definition = true;
+    f->fn->constructor_prio = prio;
+    f->fn->name = prio == 65535 ? "_GLOBAL__sub_I_init" : format("_GLOBAL__sub_I.%05d_init", prio);
+    add_global(f->fn);
   }
-  *init_tail = stmts;
-  while (*init_tail)
-    init_tail = &(*init_tail)->next;
+  *f->tail = stmts;
+  while (*f->tail)
+    f->tail = &(*f->tail)->next;
 }
 
 // The object of a variable with linkage or static storage.
@@ -2040,7 +2065,8 @@ static Node *static_init(Decl *v, Token **rest, Token *tok, bool constant, Node 
 
 static void define_static(Decl *v, Token **rest, Token *tok, bool constant) {
   Obj *saved_fn = cur_fn, *saved_owner = cur_ref_owner;
-  cur_fn = cur_ref_owner = v->is_tls ? tls_init_function() : init_function();
+  int prio = v->init_prio ? v->init_prio : 65535;
+  cur_fn = cur_ref_owner = v->is_tls ? tls_init_function() : init_function(prio)->fn;
   Obj *o = var_obj(v);
   Node *undo;
   Node *code = static_init(v, rest, tok, constant, &undo);
@@ -2072,7 +2098,7 @@ static void define_static(Decl *v, Token **rest, Token *tok, bool constant) {
     if (v->is_tls)
       run_at_thread_start(v, b);
     else
-      run_at_start(b);
+      run_at_start(b, prio);
     cx.temps = NULL;
   }
   cur_fn = saved_fn;
@@ -2247,6 +2273,7 @@ static void variable(Token **rest, Token *tok, Spec *s, Declarator *d) {
   o->align = MAX(o->align, attr.align);
   o->is_tls |= v->is_tls;
   v->attr_used |= attr.is_used;
+  v->init_prio = attr.init_prio ? attr.init_prio : v->init_prio;
   if (v->is_inline && !v->is_internal)
     o->is_weak = true;
   if (s->is_extern && !has_init) {

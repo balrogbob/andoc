@@ -49,6 +49,7 @@ typedef struct {
   int visibility;     // 0 none, 1 default, 2 hidden, 3 protected
   int ctor_prio;      // 0: not a constructor
   int dtor_prio;      // 0: not a destructor
+  int init_prio;      // C++: init_priority
   char *section;
   char *alias;
   char *asm_name;

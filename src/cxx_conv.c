@@ -299,7 +299,7 @@ Type *promote(Type *ty) {
 bool is_null_constant(Node *e) {
   if (e->ty->is_nullptr)
     return true;
-  return e->kind == ND_NUM && e->val == 0 && is_integer(e->ty) && e->ty->kind != TY_ENUM && e->ty->kind != TY_BOOL &&
+  return e->kind == ND_NUM && e->val == 0 && is_integer(e->ty) && !e->ty->mclass && e->ty->kind != TY_ENUM && e->ty->kind != TY_BOOL &&
          cat_of(e) == CAT_PRVALUE && !e->wide;
 }
 
@@ -506,6 +506,7 @@ typedef struct {
   int n, cap;
   int nargs;      // with the object
   int npassed;    // without it
+  bool no_explicit;
   Token *tok;
 } Cands;
 
@@ -555,7 +556,7 @@ static void add_candidate(Cands *cs, Decl *d, Node *obj, CxxClass *via, Node **a
     if (!fn)
       return;
   }
-  if (!viable(fn, n))
+  if ((cs->no_explicit && fn->is_explicit) || !viable(fn, n))
     return;
   Ics small[8];
   Ics *ics = n + 1 <= 8 ? small : xcalloc(n + 1, sizeof(Ics));
@@ -735,11 +736,9 @@ static noreturn void report_overload(Decl *set, Cands *cs, bool ambiguous, Node 
 // The best function of the sets for the call, or NULL (with quiet) if there
 // is none or no single one.
 CxxFunc *overload(Decl *set, Decl *set2, Node *obj, Node **args, int n, bool no_explicit, Token *tok, bool quiet) {
-  Cands cs = {.tok = tok};
+  Cands cs = {.tok = tok, .no_explicit = no_explicit};
   for (int k = 0; k < 2; k++)
     for (Decl *d = k ? set2 : set; d; d = d->next) {
-      if (no_explicit && d->fn->is_explicit)
-        continue;
       if (d->target && d->scope->kind == SC_CLASS && hidden_by(d->fn, k ? set2 : set))
         continue;
       add_candidate(&cs, d, obj, d->target && d->scope->kind == SC_CLASS ? d->scope->cls : NULL, args, n, false);
@@ -935,14 +934,14 @@ static void try_conversion(CxxFunc *fn, void *arg) {
 // function. The second standard conversion goes to *second.
 static CxxFunc *user_conversion(Node *e, Type *to, bool allow_explicit, bool *ambiguous, Ics *second) {
   *ambiguous = false;
-  ConvSearch s = {.e = e, .to = to, .allow_explicit = allow_explicit, .cs.tok = e->tok};
+  ConvSearch s = {.e = e, .to = to, .allow_explicit = allow_explicit, .cs = {.tok = e->tok, .no_explicit = !allow_explicit}};
   Type *target = nonref(to);
   if (cx.conv_depth > 8)
     return NULL;
   cx.conv_depth++;
   if (is_class(target) && !is_ref(to) && is_complete(target, e->tok)) {
     for (Decl *d = target->cls->ctors; d; d = d->next)
-      if ((allow_explicit || !d->fn->is_explicit) && s.cs.n < 64) {
+      if (s.cs.n < 64) {
         int before = s.cs.n;
         add_candidate(&s.cs, d, NULL, NULL, &e, 1, true);
         if (s.cs.n > before) {
@@ -952,6 +951,7 @@ static CxxFunc *user_conversion(Node *e, Type *to, bool allow_explicit, bool *am
         }
       }
   }
+  s.cs.no_explicit = false;            // tried by try_conversion
   if (e->kind != ND_CXX_SET && e->kind != ND_CXX_LIST && is_class(e->ty) && is_complete(e->ty, e->tok)) {
     CxxFunc *seen[64];
     int nseen = 0;
@@ -982,6 +982,12 @@ static CxxFunc *user_conversion(Node *e, Type *to, bool allow_explicit, bool *am
 }
 
 // Binding a reference of type `to` directly to a glvalue or class prvalue.
+// Whether a reference is one that a tie is decided for: to an rvalue, but to a
+// function the other kind.
+static bool binds_better(Type *to) {
+  return (to->ref == 2) != (to->base->kind == TY_FUNC);
+}
+
 static Ics bind_reference(Type *from, int cat, bool is_bitfield, Type *to) {
   Type *t = to->base;
   Ics r = {.kind = ICS_STD, .rank = RANK_EXACT, .from = from, .to = to, .ref_bind = true,
@@ -992,7 +998,7 @@ static Ics bind_reference(Type *from, int cat, bool is_bitfield, Type *to) {
   if (!same(from, t, false) && !derived && !array_of_unknown && !drops_noexcept(from, t))
     return bad;
   if (from->kind == TY_FUNC) {
-    r.binds_rvalue = false;
+    r.binds_rvalue = binds_better(to);
     return r;
   }
   if (!cv_covers(t, from))
@@ -1004,7 +1010,7 @@ static Ics bind_reference(Type *from, int cat, bool is_bitfield, Type *to) {
     return bad;
   if (cat == CAT_PRVALUE && !is_class(from) && from->kind != TY_ARRAY)
     return bad;
-  r.binds_rvalue = to->ref == 2;
+  r.binds_rvalue = binds_better(to);
   if (derived) {
     r.rank = RANK_CONVERSION;
     r.depth = class_depth(from->cls, t->cls);
@@ -1022,7 +1028,8 @@ Ics implicit_conversion(Node *e, Type *to, bool no_user) {
     bool ambiguous;
     CxxFunc *fn = resolve_address(e, to, &ambiguous);
     if (fn && !ambiguous)
-      return (Ics){.kind = ICS_STD, .rank = RANK_EXACT, .from = to, .to = to, .ref_bind = is_ref(to)};
+      return (Ics){.kind = ICS_STD, .rank = RANK_EXACT, .from = to, .to = to, .ref_bind = is_ref(to),
+                   .binds_rvalue = is_ref(to) && binds_better(to)};
     if (!(fn = single_function(e)) || (fn->cls && !fn->is_static))
       return bad;
     need_type(fn, e->tok);
@@ -1067,7 +1074,7 @@ Ics implicit_conversion(Node *e, Type *to, bool no_user) {
     if (r.kind == ICS_BAD)
       return r;
     r.ref_bind = true;
-    r.binds_rvalue = to->ref == 2;
+    r.binds_rvalue = binds_better(to);
     r.ref_cv = t->is_const + 2 * t->is_volatile;
     if (r.kind == ICS_STD)
       r.to = to;
@@ -1178,7 +1185,7 @@ static Ics list_conversion(Node *list, Type *to, bool no_user) {
     }
     Ics r = list_conversion(list, uncv(t), no_user);
     r.ref_bind = true;
-    r.binds_rvalue = to->ref == 2;
+    r.binds_rvalue = binds_better(to);
     r.to = to;
     return r;
   }
@@ -1218,7 +1225,7 @@ static Ics list_conversion(Node *list, Type *to, bool no_user) {
     return bad;
   if (c->is_aggregate)
     return aggregate_fits(c, list) ? user : bad;
-  if (n == 0 && default_ctor(c))
+  if (n == 0 && constructs_empty(c, list->tok))
     return user;
   user.conv = list_ctor(c, list, false, list->tok, true);
   if (user.conv)

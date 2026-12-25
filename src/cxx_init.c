@@ -1190,7 +1190,7 @@ Node *init_list(Node *dst, Type *ty, Node *list, bool copy, Token *tok) {
   }
   if (x->names)
     error_tok(tok, "'%s' is no aggregate and cannot have designated initializers", cxx_type_str(ty));
-  if (x->n == 0 && default_ctor(c))
+  if (x->n == 0 && constructs_empty(c, tok))
     return init_value(dst, ty, tok);
   CxxFunc *f = list_ctor(c, list, false, tok, true);
   if (f) {
@@ -1208,10 +1208,11 @@ Node *init_list(Node *dst, Type *ty, Node *list, bool copy, Token *tok) {
 
 // In a braced list a conversion must not lose values.
 void check_narrowing(Node *e, Type *ty, Token *tok) {
-  if (e->kind == ND_CXX_LIST || e->kind == ND_CXX_SET || cx.uneval)
+  if (e->kind == ND_CXX_LIST || e->kind == ND_CXX_SET || (cx.uneval && !error_trap))
     return;
   Type *from = e->ty;
-  if (!is_real(ty) || !is_real(from) || ty->mclass || from->mclass || same_type_nocv(ty, from))
+  bool to_bool = ty->kind == TY_BOOL && (from->kind == TY_PTR || from->kind == TY_ARRAY || from->mclass) && !from->is_nullptr;
+  if (!to_bool && (!is_real(ty) || !is_real(from) || ty->mclass || from->mclass || same_type_nocv(ty, from)))
     return;
   if (e->kind == ND_MEMBER)
     from = value_type(e);
@@ -1220,7 +1221,9 @@ void check_narrowing(Node *e, Type *ty, Token *tok) {
   if (ty->kind == TY_ENUM)
     return;
   bool narrow;
-  if (is_flonum(from))
+  if (to_bool)
+    narrow = true;
+  else if (is_flonum(from))
     narrow = !is_flonum(ty) || ty->size < from->size;
   else if (is_flonum(ty))
     narrow = true;
@@ -1234,7 +1237,7 @@ void check_narrowing(Node *e, Type *ty, Token *tok) {
   if (!narrow)
     return;
   Node *v;
-  bool known = const_value(e, &v);
+  bool known = !to_bool && const_value(e, &v);
   if (known) {
     if (is_flonum(from) && is_flonum(ty))
       return;

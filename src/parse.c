@@ -619,6 +619,10 @@ static void apply_attr(Attr *attr, Token *name, Token *open) {
     attr->ctor_prio = (arg && arg->kind == TK_NUM) ? (int)arg->val : 65535;
   } else if (attr_is(name, "destructor")) {
     attr->dtor_prio = (arg && arg->kind == TK_NUM) ? (int)arg->val : 65535;
+  } else if (opt_cxx_version && attr_is(name, "init_priority") && arg && arg->kind == TK_NUM) {
+    if (arg->val < 101 || arg->val > 65535)
+      error_tok(arg, "the priority must be from 101 to 65535");
+    attr->init_prio = arg->val;
   } else if (attr_is(name, "mode") && arg) {
     if (attr_is(arg, "QI") || attr_is(arg, "byte"))
       attr->mode_size = 1;
@@ -6030,6 +6034,16 @@ static Node *atomic_builtin(Token **rest, Token *tok, char *nm, Node **a, int n)
     error_tok(tok, "too few arguments to %s", nm);
   Node *p = a[0];
   Type *pt = unqual_pointee(p, tok);
+  if ((pt->kind == TY_STRUCT || pt->kind == TY_UNION) &&
+      (!strcmp(b, "__atomic_load") || !strcmp(b, "__atomic_store") || !strcmp(b, "__atomic_exchange") ||
+       !strcmp(b, "__atomic_compare_exchange"))) {
+    // As an integer of the same size.
+    pt = pt->size == 1 ? ty_uchar : pt->size == 2 ? ty_ushort : pt->size == 4 ? ty_uint : ty_ullong;
+    int nptrs = !strcmp(b, "__atomic_exchange") || !strcmp(b, "__atomic_compare_exchange") ? 3 : 2;
+    for (int i = 0; i < nptrs && i < n; i++)
+      a[i] = new_cast(a[i], pointer_to(pt));
+    p = a[0];
+  }
   Node *pv = p;
 
   if (!strcmp(b, "__atomic_load_n") || !strcmp(b, "__c11_atomic_load")) {

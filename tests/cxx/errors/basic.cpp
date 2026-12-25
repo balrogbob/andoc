@@ -104,8 +104,6 @@ void f() { goto l; try { l:; } catch (...) { } }
 struct A { A() try { } catch (...) { return; } };
 //# abstract
 struct A { virtual void f() = 0; }; void f(A &a) { throw a; }
-//# not supported yet
-void f() { auto l = [](auto x) { return x; }; }
 //# operands
 struct A {}; void f(A a, A b) { a + b; }
 //# this
