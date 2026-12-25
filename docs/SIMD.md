@@ -130,5 +130,6 @@ the assembler takes for granted, that is nothing, and never stops inlining.
 * `tests/simd/run.sh`: every intrinsic with random and special operands,
   compared with gcc's (and Clang's) result, at -O0 and -O2; arm64 under qemu.
   It is made by a script from the headers, so that no function is forgotten.
-* `tests/bench/simd`: speed of a few real loops against gcc -O2.
+* `tests/bench/simd`: speed of a few real loops against gcc -O2; `count.py`
+  counts the instructions that they execute on arm64, where qemu's time says little.
 * PyPI: rapidfuzz, xxhash, numpy with its SIMD on, pandas.
