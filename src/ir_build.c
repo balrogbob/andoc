@@ -1079,7 +1079,9 @@ static int gen_binop(Ctx *c, Node *n) {
     case ND_DIV: op = IR_FDIV; break;
     default: bail(c, "invalid floating-point operator");
     }
-    return emit_bin(c, op, ft, a, vop(c, b));
+    int d = emit_bin(c, op, ft, a, vop(c, b));
+    c->cur->insts[c->cur->ninsts - 1].tok = n->tok;    // for ir_fma.c: the order in the source
+    return d;
   }
   IrType it = ir_type(c, t);
   a = conv(c, a, n->lhs->ty, t);

@@ -59,7 +59,7 @@ class Arm64(common.Arch):
     ref_cc = {'c': ['aarch64-linux-gnu-gcc'], 'c++': ['aarch64-linux-gnu-gcc', '-xc']}   # often without g++
     ref_flags = ['-march=armv8.6-a+crypto+sha3+sm4+fp16+fp16fml+bf16+i8mm', '-ffp-contract=off',
                  '-I' + common.HERE]
-    cc_flags = ['--target=aarch64-linux-gnu']
+    cc_flags = ['--target=aarch64-linux-gnu', '-ffp-contract=off']
     link = ['aarch64-linux-gnu-gcc', '-static']
     run = ['qemu-aarch64']
     include = '#include <arm_neon.h>\n#include <arm_acle.h>\n#include "arm64_ref.h"'
@@ -190,7 +190,7 @@ def main():
     with open(os.path.join(common.HERE, 'arm64_ref.h')) as f:
         arch.ref_flags = arch.ref_flags + ['-DREF=%d' % zlib.crc32(f.read().encode())]
     if everything:
-        arch.cc_flags = []
+        arch.cc_flags = ['-ffp-contract=off']
         arch.own = ['arm_neon.h']
         arch.ref_headers = r'arm_(neon|fp16)\.h'
         arch.include = arch.include.replace('#include <arm_acle.h>\n', '#define __ARM_ACLE_FN\n')

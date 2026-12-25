@@ -121,13 +121,22 @@ Lists of vectors (`%S1` to `%V1`) get consecutive registers together
 vectors do not need and chooses addresses that arm64 can express. All of this is
 done only in functions that have vectors: the code of others does not change.
 
+At `-O2`, `src/ir_fma.c` turns `a * b + c`, scalar or vector, into one fused instruction where
+the machine has it: always on arm64, with `-mfma` or the attribute on x86_64. As with gcc,
+that is `-ffp-contract=fast`, the default in the GNU modes and in C++; `-std=c11` and the like,
+`-ffp-contract=off` and `=on` turn it off. It follows gcc: a product is fused only if all its
+uses are additions and subtractions in the same block, so that it need not be computed
+as well, and of two products in a sum the first one is.
+
 `asm` statements take vectors too: `x`, `v` and `w` operands of 8 and 16 bytes,
 and on arm64 structures of two to four vectors, named `%S0` to `%V0`.
 
 ### Known differences to gcc
 
-* gcc contracts `a * b + c` to a fused multiply-add on arm64 (`-ffp-contract=fast`); andoc
-  does not. `vfmaq_f32` and the like are there.
+* A fused multiply-add rounds a sum of products differently, and which product is fused
+  depends on what the compiler has merged and moved before. So the last bits can differ from
+  gcc's with `-ffp-contract=fast`, though the rules are the same (see below). On x86_64
+  `-(a * b) + c` with vectors is not fused.
 * Without AVX a type of 32 bytes can be declared, but using a value of it is an error. gcc
   makes two halves of it.
 

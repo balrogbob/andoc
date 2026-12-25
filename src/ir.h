@@ -560,6 +560,8 @@ void ir_fold_insn_mem(IrFunc *f);   // loads into instructions; before the regis
 // Floating-point reductions, which reorder the additions, only with
 // opt_fast_math.
 void ir_vectorize(IrFunc *f, int level);
+void ir_count_regs(IrFunc *f, int **uses, int **defs);   // ir_insn.c
+void ir_fuse(IrFunc *f);        // ir_fma.c: a * b + c in one instruction
 void ir_vec_loops(IrFunc *f);   // ir_vecloop.c: counters and addresses in loops with vectors
 
 // ir_vec.c: outer-loop vectorizer (level >= 2), called by ir_optimize for

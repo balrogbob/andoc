@@ -31,7 +31,7 @@ one() {   # seed, architecture
     fi
     for O in 0 1 2; do
         local why=
-        if ! "$ANDOC" -target "${arch%-avx*}-linux-gnu" $opt -w -O$O -c "$n.c" -o "$n.o" 2> "$n.err"; then
+        if ! "$ANDOC" -target "${arch%-avx*}-linux-gnu" $opt -w -O$O -ffp-contract=off -c "$n.c" -o "$n.o" 2> "$n.err"; then
             why="does not compile: $(grep -m1 error "$n.err")"
         elif ! $cc -static "$n.o" -o "$n.exe" 2> "$n.err"; then
             why="does not link"

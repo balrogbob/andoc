@@ -2153,7 +2153,7 @@ static void do_pragma(Token *hash, Token *line, Token **cur) {
     else if (equal(t, "FENV_ROUND") && !equal(t->next, "FE_DYNAMIC") &&
              !equal(t->next, "FE_TONEAREST"))
       error_tok(t, "#pragma STDC FENV_ROUND supports only FE_DYNAMIC and FE_TONEAREST");
-    return;    // FP_CONTRACT: nothing is contracted
+    return;    // FP_CONTRACT: ignored, as by gcc (-ffp-contract)
   }
   if (equal(t, "message")) {      // ("text") or "text"
     Token *after;

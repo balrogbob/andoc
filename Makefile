@@ -115,11 +115,12 @@ rt: andoc rt-windows rt-posix
 	done
 
 # One C23 archive, for the target C23_TRIPLE. Only andoc's own headers are
-# used: a host may lack the C library's for the other architecture.
+# used: a host may lack the C library's for the other architecture. No fused
+# multiply-add: some functions depend on how each operation rounds.
 rt-c23: andoc
 	mkdir -p $(C23_OBJ)
 	for f in $(C23_SRCS); do \
-	  ANDOC_RESOURCE_DIR=$(CURDIR) ./andoc --target=$(C23_TRIPLE) -nostdinc -Iinclude -O2 -fPIC -c $$f \
+	  ANDOC_RESOURCE_DIR=$(CURDIR) ./andoc --target=$(C23_TRIPLE) -nostdinc -Iinclude -O2 -ffp-contract=off -fPIC -c $$f \
 	    -o $(C23_OBJ)/$$(basename $$f .c).o || exit 1; \
 	done
 	$(AR) rcs $(C23_LIB) $(patsubst runtime/c23/%.c,$(C23_OBJ)/%.o,$(C23_SRCS))

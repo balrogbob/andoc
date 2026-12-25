@@ -124,6 +124,22 @@ expect "vectors of 32 bytes with -mavx" $X86 -mavx -c v32.c -o probe.o
 expect_fail "and without" "need the target option -mavx" $X86 -c v32.c -o probe.o
 echo '#include <immintrin.h>
 int f(void) { return _mm512_reduce_add_epi32(_mm512_set1_epi32(1)); }' > avx512.c
+# -ffp-contract: fused multiply-add in the GNU modes, not in ISO C.
+echo 'double fused(double a, double b, double c) { return a * b + c; }' > fma.c
+fused() {   # DESCRIPTION yes|no COMPILER...: whether the code differs from that without
+  local what=$1 want=$2 got=yes; shift 2
+  "$@" -c fma.c -o fma.o && "$@" -ffp-contract=off -c fma.c -o fma0.o || got=error
+  cmp -s fma.o fma0.o && got=no
+  if [ $want = $got ]; then ok "$what"; else bad "$what"; fi
+}
+fused "a * b + c is fused with -mfma" yes $X86 -mfma -O2
+fused "... and on arm64" yes "$ANDOC" --target=aarch64-linux-gnu -O2
+fused "not with -mavx alone" no $X86 -mavx -O2
+fused "not at -O1" no $X86 -mfma -O1
+fused "not with -std=c11" no $X86 -mfma -O2 -std=c11
+fused "but with -std=c11 -ffp-contract=fast" yes $X86 -mfma -O2 -ffp-contract=fast -std=c11
+fused "with -std=c++17" yes $X86 -mfma -O2 -std=c++17 -xc++
+fused "not with -ffp-contract=off" no $X86 -mfma -O2 -ffp-contract=off
 expect_fail "no AVX-512" "_mm512_set1_epi32" $X86 -mavx512f -c avx512.c -o probe.o
 echo '__attribute__((target("avx512f"))) int f(void) { return 1; }' > avx512.c
 expect_fail "nor by the attribute" "processor feature that is not supported" $X86 -c avx512.c -o probe.o

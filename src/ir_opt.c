@@ -5149,6 +5149,8 @@ void ir_optimize(IrFunc *f, int level) {
   if (level >= 2)
     ir_vec_loops(f);
   if (level >= 2)
+    ir_fuse(f);
+  if (level >= 2)
     symbol_bases(f);
 }
 

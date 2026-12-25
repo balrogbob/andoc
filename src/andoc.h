@@ -990,6 +990,7 @@ void lower_bitints(Obj *prog);
 // types into structures of two members. Called by parse() when the file has
 // any, after lower_bitints().
 void lower_complex(Obj *prog);
+extern bool opt_fp_contract;        // -ffp-contract=fast: a * b + c is rounded once where the machine can
 extern bool opt_cx_limited_range;   // -fcx-limited-range, -ffast-math: textbook * and /
 extern bool opt_cx_fortran_rules;   // -fcx-fortran-rules: textbook *
 

@@ -72,6 +72,7 @@ static Type *new_char_type(Type *like, int chr) {
 }
 
 bool have_vectors;
+bool opt_fp_contract;
 static Type **vectors;     // all that vector_of() made
 static int nvectors;
 

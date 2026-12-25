@@ -113,17 +113,12 @@ void ir_vex(IrFunc *f) {
         f->blocks[i]->insts[k].insn = insn_vex(f->blocks[i]->insts[k].insn);
 }
 
-// Puts loads into the instructions that can read their last operand from
-// memory ({m} in the text): those that nothing else uses, in the same block.
-void ir_fold_insn_mem(IrFunc *f) {
-  if (!have_vectors)
-    return;
-  int *uses = calloc(f->nvregs + 1, sizeof(int)), *defs = calloc(f->nvregs + 1, sizeof(int));
-  bool any = false;
+// How often each register is read and written; the caller frees both.
+void ir_count_regs(IrFunc *f, int **uses_ptr, int **defs_ptr) {
+  int *uses = xcalloc(f->nvregs + 1, sizeof(int)), *defs = xcalloc(f->nvregs + 1, sizeof(int));
   for (int i = 0; i < f->nblocks; i++)
     for (int k = 0; k < f->blocks[i]->ninsts; k++) {
       IrInst *in = &f->blocks[i]->insts[k];
-      any |= in->op == IR_INSN && in->insn->mem_size;
       int *p[64], n = ir_inst_uses(in, p, 64);
       if (n > 64) {        // a call: its arguments count as used by others too
         for (int j = 0; j < in->nargs; j++)
@@ -136,7 +131,24 @@ void ir_fold_insn_mem(IrFunc *f) {
       if (in->has_dst)
         defs[in->dst]++;
     }
-  for (int i = 0; any && i < f->nblocks; i++) {
+  *uses_ptr = uses;
+  *defs_ptr = defs;
+}
+
+// Puts loads into the instructions that can read their last operand from
+// memory ({m} in the text): those that nothing else uses, in the same block.
+void ir_fold_insn_mem(IrFunc *f) {
+  if (!have_vectors)
+    return;
+  int *uses, *defs;
+  bool any = false;
+  for (int i = 0; i < f->nblocks && !any; i++)
+    for (int k = 0; k < f->blocks[i]->ninsts && !any; k++)
+      any = f->blocks[i]->insts[k].op == IR_INSN && f->blocks[i]->insts[k].insn->mem_size;
+  if (!any)
+    return;
+  ir_count_regs(f, &uses, &defs);
+  for (int i = 0; i < f->nblocks; i++) {
     IrBlock *b = f->blocks[i];
     bool gone = false;
     for (int k = 0; k < b->ninsts; k++) {

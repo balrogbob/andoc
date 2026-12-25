@@ -67,6 +67,7 @@ backends are in `src/andoc.h`. The optimizing backend has its own interface in
 | `ir_opt.c` | scalar optimizer, LICM, IV strength reduction, division lowering, loop rotation |
 | `ir_vec.c` | inner-loop and outer-loop vectorizers |
 | `ir_insn.c` | instructions of the program's own vectors: peepholes, loads as operands |
+| `ir_fma.c` | fused multiply-add (`-ffp-contract=fast`) |
 | `ir_vecloop.c` | counters and addresses of loops with such vectors |
 | `asm_stmt.c` | `asm` statements: constraints, registers, templates, code of the direct back ends |
 | `ir_asm.c` | `asm` statements in the IR |
