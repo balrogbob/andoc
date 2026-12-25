@@ -1648,7 +1648,8 @@ static Node *lower_value(Node *n) {
       if (is_memory(lv) || i < 0 || i >= lv->ty->array_len)
         return NULL;
       Node *e = hold(cast(lower(n->rhs), n->ty));
-      pre = seq(pre, assign(lv, insert(lv, (int)i, e)));
+      Node *v = insert(lv, (int)i, e);   // (may add to pre)
+      pre = seq(pre, assign(lv, v));
       return e;
     }
     return NULL;

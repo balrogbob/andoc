@@ -321,17 +321,18 @@ static bool logical_imm(uint64_t v, int bits) {
   // A repeated element of 2 to 64 bits that is a rotated run of ones.
   if (v == 0 || ~v == 0)
     return false;
-  for (int n = 2; n <= 64; n *= 2) {
-    uint64_t rot = n == 64 ? v : v >> n | v << (64 - n);
-    if (rot != v)
-      continue;
-    uint64_t mask = n == 64 ? ~(uint64_t)0 : ((uint64_t)1 << n) - 1, e = v & mask;
-    int edges = 0;
-    for (int i = 0; i < n; i++)
-      edges += (e >> i & 1) != (e >> (i + 1) % n & 1);
-    return edges == 2;
+  // (clang 18 -O2 computes a loop that tries n = 2, 4... with rotations wrongly.)
+  int n = 64;
+  for (int h = 32; h >= 2; h /= 2) {
+    uint64_t low = ((uint64_t)1 << h) - 1;
+    if ((v & low) != (v >> h & low))
+      break;
+    n = h;
   }
-  return false;
+  uint64_t mask = n == 64 ? ~(uint64_t)0 : ((uint64_t)1 << n) - 1, e = v & mask;
+  uint64_t edges = e ^ ((e >> 1 | e << (n - 1)) & mask);
+  edges &= edges - 1;
+  return edges && !(edges & (edges - 1));
 }
 
 static bool mov_imm(uint64_t v, int bits) {
