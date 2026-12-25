@@ -74,11 +74,12 @@ static bool commutes(Insn *s) {
 static IrInst *foldable_load(IrFunc *f, IrBlock *b, int k, int j, const int *uses, const int *defs) {
   IrInst *in = &b->insts[k];
   IrOperand *o = &in->args[j];
-  if (o->kind != IRO_VREG || !irt_is_fp(o->type) || uses[o->vreg] != 1 || defs[o->vreg] != 1 ||
+  bool gpr = o->kind == IRO_VREG && !irt_is_fp(o->type) && in->nargs == 1;   // movd, movq
+  if (o->kind != IRO_VREG || !(irt_is_fp(o->type) || gpr) || uses[o->vreg] != 1 || defs[o->vreg] != 1 ||
       (in->insn->tied && in->nargs == 1))
     return NULL;
   for (int i = 0; i < in->nargs; i++)
-    if (!irt_is_fp(in->args[i].type))
+    if (!irt_is_fp(in->args[i].type) && !gpr)
       return NULL;
   int at = k - 1;
   while (at >= 0 && !(b->insts[at].has_dst && b->insts[at].dst == o->vreg))

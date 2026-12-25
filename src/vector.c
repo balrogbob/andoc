@@ -687,6 +687,16 @@ static Node *in_lane0(Node *e, bool zero) {
   if (base->kind == TY_FLOAT) {
     if (!zero)
       return insn1(ty, "", e);
+    while (e->kind == ND_CAST && e->lhs->ty->kind == TY_FLOAT)
+      e = e->lhs;
+    if (e->kind == ND_DEREF && !e->ty->is_volatile) {   // a load leaves zeros in the rest
+      Node *n = mk(ND_INSN, ty, e->tok, NULL, NULL);
+      n->args = xcalloc(1, sizeof(Node));
+      *n->args = *e->lhs;
+      n->args->next = NULL;
+      n->insn = new_insn(INSN_LOAD, x86() ? "movss %1, %0" : "ldr %s0, %1", ty, &n->args, e->tok);
+      return n;
+    }
     Node *z = constant_splat(ty, 1, 0, e->tok);
     return insn2(ty, x86() ? "movss %2, %0" : "ins %0.s[0], %2.s[0]", z, e);
   }
@@ -697,7 +707,7 @@ static Node *in_lane0(Node *e, bool zero) {
   if (base->size < 4)
     e = cast(e, ty_int);
   if (x86())
-    return insn1(ty, base->size == 8 ? "movq %q1, %0" : "movd %k1, %0", e);
+    return insn1(ty, base->size == 8 ? "{m8} movq %q1, %0" : "{m4} movd %k1, %0", e);
   return insn1(ty, base->size == 8 ? "fmov %d0, %x1" : "fmov %s0, %w1", e);
 }
 
