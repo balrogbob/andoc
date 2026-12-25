@@ -76,6 +76,9 @@ jobs:
           python3 tools/gen_x86.py --check
           python3 tools/gen_arm_neon.py --check
           JOBS=4 tests/fuzz/vec.sh 40 1
+      - name: The same code from andoc built by gcc and by clang
+        if: ${{ !cancelled() }}
+        run: tests/host/same_code.sh
       - name: Runtime library tests
         run: if [ -x tests/rt/run.sh ]; then tests/rt/run.sh; fi
       - name: Real PyPI packages (x86_64)
