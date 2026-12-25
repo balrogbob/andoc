@@ -23,6 +23,7 @@ void codegen_x86_64(Obj *prog, ObjFile *out) {
 int opt_level;
 bool opt_dump_ir;
 bool opt_fast_math;
+bool opt_exe;
 bool ir_compile_function(Obj *fn, ObjFile *out) {
   (void)fn;
   (void)out;

@@ -295,6 +295,8 @@ typedef struct IrAsm {
   struct IrAsmPlan *plan;
 } IrAsm;
 
+#define IR_ALIAS_CLASSES 7
+
 typedef struct IrInst {
   IrOp op : 8;
   IrType type : 8;
@@ -309,6 +311,9 @@ typedef struct IrInst {
   uint8_t bits;      // IR_SEXT / IR_ZEXT
   uint8_t mem_size;
   bool mem_signed;
+  uint8_t alias;     // IR_LOAD / IR_STORE: what the object is accessed as; two
+                     // accesses with different classes are to different objects.
+                     // 0: it may be to any object (alias_class in ir_build.c)
   bool is_volatile;  // a volatile access: never removed, merged or reordered
   bool is_signed;    // IR_ADDO / IR_SUBO / IR_MULO
   IrType lane : 8;   // IR_V*: lane type
@@ -335,6 +340,7 @@ typedef struct IrInst {
   bool is_sret;      // IR_CALL: the first argument is the address of a C++ class
                      // result (Type.is_sret)
   bool nothrow;      // IR_CALL: no exception leaves it
+  bool exact;        // IR_SDIV: no remainder; IR_SAR: the bits shifted out are 0
   bool split_copy;   // IR_MOV: a copy that split_loops (ir_regalloc.c) put
                      // on a loop's entry or exit edge. The allocator's copy
                      // coalescing, copy sinking and rotation sinking leave
@@ -384,6 +390,8 @@ typedef struct {
 typedef struct {
   IrType type;
   IrLoc loc;
+  bool also_read;    // read by a move that needs no code and was removed with its
+                     // block (ir_regalloc): no count of the uses shows that
   char *name;        // C variable name for promoted locals (debug dumps)
 } IrVreg;
 
@@ -392,6 +400,7 @@ typedef struct {
   int align;         // at most 16
   int64_t offset;    // assigned by the emitter (frame layout)
   Obj *var;          // the C object, if the slot holds one (debug dumps)
+  bool whole;        // ir_sroa made it: an aggregate as the ABI passes it
 } IrSlot;
 
 typedef struct {
@@ -505,6 +514,10 @@ void ir_optimize(IrFunc *f, int level);
 // inlining, so its size is measured on cleaned-up IR (see ir_compile_module).
 void ir_optimize_early(IrFunc *f, int level);
 
+// ir_sroa.c: splits small aggregates into vregs. Called in the rounds of
+// ir_optimize and ir_optimize_early.
+bool ir_sroa(IrFunc *f);
+
 // ir_vec.c: loop vectorizer, called from ir_optimize (level >= 2). Turns
 // suitable loops into 128-bit vector loops (IR_V*) with a scalar remainder.
 // Floating-point reductions, which reorder the additions, only with
@@ -548,6 +561,12 @@ typedef struct {
   const int *fp_regs;   int n_fp_regs;
   // For each allocatable register: preserved across calls?
   bool (*callee_saved)(int reg, bool is_fp);
+  // Mask of allocatable fp registers that call setup writes one after another:
+  // not for a vreg that is live at a call, as one that it passes.
+  uint32_t call_fp;
+  // Sets want[v] to the register that the ABI passes v in, as a parameter or an
+  // argument of a call; a vreg with -1 there has no such wish. NULL: none.
+  void (*wants)(const IrFunc *f, int *want);
   // Rematerialization (both NULL: never). remat_def: may the value defined
   // by this IR_CONST / IR_ADDR be recomputed at its uses? remat_use: may the
   // vreg operand at `use` (a pointer into `in`, as ir_inst_uses gives it)
@@ -555,6 +574,9 @@ typedef struct {
   // has one definition that remat_def accepts and every use is accepted.
   bool (*remat_def)(const IrInst *def);
   bool (*remat_use)(const IrInst *in, const int *use);
+  // Is recomputing the value that def defines at this use as cheap as reading
+  // it from a register? A vreg with only such uses gets no register.
+  bool (*remat_free)(const IrInst *def, const IrInst *in, const int *use);
 } IrTarget;
 
 // ir_regalloc.c. Assigns IrVreg.loc for every vreg that is used. A vreg

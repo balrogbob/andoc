@@ -2147,7 +2147,11 @@ static Node *operate(int op, Node *a, Node *b, Token *tok) {
         bad_operands(op, oa, ob, tok);
       Node *d = typed(ND_SUB, cast(a, ty_intptr), cast(b, ty_intptr), ty_intptr, tok);
       int64_t size = MAX(x->base->size, 1);
-      return size == 1 ? d : typed(ND_DIV, d, num(size, ty_intptr, tok), ty_intptr, tok);
+      if (size > 1) {
+        d = typed(ND_DIV, d, num(size, ty_intptr, tok), ty_intptr, tok);
+        d->exact = true;
+      }
+      return d;
     }
     kind = ND_SUB;
     break;

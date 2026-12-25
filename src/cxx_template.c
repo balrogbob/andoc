@@ -275,7 +275,7 @@ bool template_name(Token *tok, Decl *d) {
 //
 
 TArgs *new_args(int n) {
-  TArgs *a = xcalloc(1, sizeof(TArgs));
+  TArgs *a = arena_alloc(sizeof(TArgs));
   a->n = n;
   a->args = xcalloc(n + 1, sizeof(TArg));
   return a;
@@ -591,7 +591,7 @@ static Token *value_param_name(Token *tok, bool *pack) {
 
 static Decl *arg_decl(Name *name, TArg *a, Scope *sc) {
   bool is_type = !a->is_value && a->ty && !(a->dep && !a->ty);
-  Decl *d = xcalloc(1, sizeof(Decl));
+  Decl *d = arena_alloc(sizeof(Decl));
   d->kind = a->is_value ? D_ENUMERATOR : is_type ? D_TYPE : D_TEMPLATE;
   d->name = name;
   d->scope = sc;
@@ -1071,7 +1071,7 @@ bool next_element(Expansion *x) {
   sc->has_packs = true;
   for (int i = 0; i < x->npacks; i++) {
     Decl *e = x->packs[i]->elems[x->i];
-    Decl *d = xcalloc(1, sizeof(Decl));
+    Decl *d = arena_alloc(sizeof(Decl));
     *d = *e;
     d->target = e;
     d->pack = x->packs[i];
@@ -1275,7 +1275,7 @@ static void add_known(Token *tok, Token *end, void *p) {
       }
     free(old);
   }
-  Known *k = xcalloc(1, sizeof(Known));
+  Known *k = arena_alloc(sizeof(Known));
   *k = (Known){NULL, tok, end, cx.scope, cx.pattern, p};
   Known **slot = known_slot(tok, cx.scope);
   k->next = *slot;

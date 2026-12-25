@@ -65,6 +65,7 @@ struct Sym {
   uint64_t csize, calign;
   // shared library that defines it (first one wins)
   LFile *so_def;
+  bool so_undef;       // a shared library refers to it, but does not define it
   // undefined references
   bool undef;
   bool strong_undef;

@@ -8,11 +8,13 @@
 #define INLINE_DEPTH_MAX 3     // nesting of inlined bodies inside inlined bodies
 #define INLINE_SIZE_O1 30      // callee size limit at -O1
 #define INLINE_SIZE_O2 60      // at -O2 and above
-#define INLINE_SIZE_INLINE 200 // for functions declared `inline`
+#define INLINE_SIZE_INLINE 80  // for functions declared `inline`, and for templates
+#define INLINE_SIZE_MOVED 200  // a static function with a single call site
+#define INLINE_SIZE_SELF 100   // for a recursive call, with what is inlined into the function
 #define INLINE_GROWTH_PCT 4    // a caller may grow to this many times its size...
 #define INLINE_GROWTH_ADD 200  // ...plus this many instructions
 #define INLINE_SIZE_TINY 12    // callees this small are inlined past the growth budget
-#define INLINE_SIZE_ONCE 2000  // a static function with a single call site, in a loop (-O2)
+#define INLINE_SIZE_ONCE 2000  // the same in a loop (-O2)
 #define INLINE_FRAME_MAX 1024  // callee frame (slot bytes) above which it is not inlined
 
 // --- Helpers -------------------------------------------------------------
@@ -79,9 +81,9 @@ static int64_t accumulate_identity(IrOp op) {
   }
 }
 
-// Does f take or return an aggregate by value? Such functions are neither
-// inlined nor turned into loops: their parameters are stored from memory and
-// their result goes through an address.
+// Does f take or return an aggregate by value? Such functions are not turned
+// into loops: their parameters are stored from memory and their result goes
+// through an address.
 static bool has_aggr_abi(IrFunc *f) {
   if (f->ret_aggr)
     return true;
@@ -505,13 +507,15 @@ static IrInst *second_result(IrBlock *b, int k) {
   return k + 1 < b->ninsts && b->insts[k + 1].op == IR_RES2 ? &b->insts[k + 1] : NULL;
 }
 
+// Whether both are scalars, or aggregates that can be copied to each other.
+static bool same_aggr(Type *a, Type *b) {
+  return a && b ? a->size == b->size : a == b;
+}
+
 static bool may_inline(IrFunc *f, IrFunc *cf, IrInst *call, bool ret_cx, int depth, int level) {
   if (!cf->fn || cf->nblocks == 0 || !call->callee)
     return false;
   if (cf->fn->is_noinline)
-    return false;
-  // The copy would read the aggregate's address as a scalar argument.
-  if (has_aggr_abi(cf) || call_has_aggr(call))
     return false;
   if (cf->nparams != call->nargs || call->nfixed != call->nargs || call->variadic)
     return false;
@@ -519,8 +523,11 @@ static bool may_inline(IrFunc *f, IrFunc *cf, IrInst *call, bool ret_cx, int dep
     return false;
   if (cf->ret_cx != ret_cx)
     return false;
+  if (!same_aggr(cf->ret_aggr, call->aggr))
+    return false;
   for (int i = 0; i < cf->nparams; i++)
     if (cf->param_types[i] != call->args[i].type ||
+        !same_aggr(cf->param_aggr ? cf->param_aggr[i] : NULL, call->args[i].aggr) ||
         (cf->param_cx && cf->param_cx[i]) != call->args[i].cx)
       return false;
   // Recursion is unrolled one level, from the function's own body only:
@@ -546,7 +553,7 @@ static bool may_inline(IrFunc *f, IrFunc *cf, IrInst *call, bool ret_cx, int dep
     return false;
   if (once_mode)
     return cf->called_once &&
-           count_insts(cf) <= (site_loop_depth > 0 ? INLINE_SIZE_ONCE : INLINE_SIZE_INLINE);
+           count_insts(cf) <= (site_loop_depth > 0 ? INLINE_SIZE_ONCE : INLINE_SIZE_MOVED);
   if (cf->fn->is_always_inline)
     return true;
   int limit = cf->fn->is_inline ? INLINE_SIZE_INLINE : level >= 2 ? INLINE_SIZE_O2 : INLINE_SIZE_O1;
@@ -590,6 +597,16 @@ static void copy_operand(IrBlock *b, IrType t, int dst, IrOperand a) {
   else
     mv.imm = a.imm;
   *ir_append(b, mv.op) = mv;
+}
+
+// Appends a copy of size bytes at the address in `from` to the one in vreg to.
+static void put_copy(IrFunc *f, IrBlock *b, int to, IrOperand from, int64_t size) {
+  IrInst c = mk_inst(IR_COPY, IRT_I64);
+  c.a = ir_vreg_op(f, to);
+  c.b = from;
+  c.b.aggr = NULL;
+  c.imm = size;
+  *ir_append(b, IR_COPY) = c;
 }
 
 // Replaces the call at b->insts[k] by a copy of cf's body. The copied
@@ -694,7 +711,22 @@ static void inline_call(IrFunc *f, int bi, int k, IrFunc *cf, int **depth) {
         ir_append(dst, IR_JMP)->target[0] = pad_rest;
         continue;
       }
-      if (d->op == IR_PARAM) {
+      if (d->op == IR_PARAM && d->aggr) {
+        // The slot gets a copy of the argument.
+        IrAddr to = d->addr;
+        int64_t size = d->aggr->size;
+        *d = mk_inst(IR_ADDR, IRT_I64);
+        d->has_dst = true;
+        d->addr = to;
+        d->addr.slot = smap[to.slot];
+        d->dst = ir_new_vreg(f, IRT_I64, NULL);
+        put_copy(f, dst, d->dst, call.args[s->imm], size);
+      } else if (d->op == IR_RET && call.aggr) {
+        IrOperand from = d->a;
+        dst->ninsts--;
+        put_copy(f, dst, call.b.vreg, from, call.aggr->size);
+        ir_append(dst, IR_JMP)->target[0] = cont;
+      } else if (d->op == IR_PARAM) {
         // The argument of the call, read at the entry of the copy.
         IrOperand arg = call.args[d->imm];
         if (arg.kind == IRO_VREG) {
@@ -744,11 +776,26 @@ static void inline_call(IrFunc *f, int bi, int k, IrFunc *cf, int **depth) {
   splice_blocks(f, bi, all, nall, ins_depth, depth);
 }
 
+// The size of a recursive function with the bodies that it will take in.
+static int full_size(IrFunc *f, IrLookup lookup) {
+  int n = count_insts(f);
+  for (int i = 0; i < f->nblocks; i++)
+    for (int k = 0; k < f->blocks[i]->ninsts; k++) {
+      IrInst *in = &f->blocks[i]->insts[k];
+      IrFunc *cf = in->op == IR_CALL && in->callee && in->callee != f->fn ? lookup(in->callee) : NULL;
+      if (cf && !cf->fn->is_noinline && count_insts(cf) <= INLINE_SIZE_INLINE)
+        n += count_insts(cf);
+    }
+  return n;
+}
+
 void ir_inline(IrFunc *f, IrLookup lookup, int level) {
   if (level < 1 || f->nblocks == 0)
     return;
+  for (int s = 0; s < f->nslots; s++)
+    f->slots[s].whole = false;     // for ir_sroa to look at again
   int budget = count_insts(f) * INLINE_GROWTH_PCT + INLINE_GROWTH_ADD;
-  int cur = count_insts(f);
+  int cur = count_insts(f), self_size = 0;
   int *depth = calloc(f->nblocks, sizeof(int));
   // Blocks are visited in layout order; copies are inserted after the
   // block being visited, so they and the continuation get visited too.
@@ -762,6 +809,12 @@ void ir_inline(IrFunc *f, IrLookup lookup, int level) {
       site_loop_depth = b->loop_depth;
       if (!cf || !may_inline(f, cf, in, second_result(b, k) != NULL, depth[bi], level))
         continue;
+      if (cf->fn == f->fn) {
+        if (!self_size)
+          self_size = full_size(cf, lookup);
+        if (self_size > INLINE_SIZE_SELF)
+          continue;
+      }
       int csize = count_insts(cf);
       // Tiny callees (CPython/Cython helper macros as functions) are always
       // worth inlining; larger ones must fit the caller's growth budget.

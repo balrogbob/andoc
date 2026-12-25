@@ -3362,7 +3362,7 @@ EOF_OPT
         else
             for fn in tagtest lowbit; do
                 body=$(objdump -d --no-show-raw-insn "$dir/andtest.o" | awk -v f="<$fn>:" '$2==f{g=1;next} /^$/{g=0} g')
-                if echo "$body" | grep -qw 'test' && ! echo "$body" | grep -qw 'and'; then
+                if echo "$body" | grep -qw 'testb\?' && ! echo "$body" | grep -qw 'and'; then
                     echo "ok   x86_64 and-test asm: $fn uses test, no and"
                 else
                     echo "FAIL x86_64 and-test asm: $fn"; echo "$body"; fail=1
@@ -3557,7 +3557,7 @@ if [ "$arch" = all ] || [ "$arch" = x86_64 ]; then
         # A compare against the address of an extern symbol reads its GOT
         # entry directly: cmp reg, sym@GOTPCREL(%rip), plain GOTPCREL (the
         # linker must not relax an ALU form).
-        "$ANDOC" -O2 -c -o "$dir/s50.dis.o" "$dir/s50.c"
+        "$ANDOC" -O2 -fPIC -c -o "$dir/s50.dis.o" "$dir/s50.c"
         objdump -dr --no-show-raw-insn "$dir/s50.dis.o" > "$dir/s50.dis"
         n=$(awk '/<match_many>:/{f=1;next} /^$/{f=0} f' "$dir/s50.dis" | grep -c 'R_X86_64_GOTPCREL[[:space:]]')
         c=$(awk '/<match_many>:/{f=1;next} /^$/{f=0} f' "$dir/s50.dis" | grep -B1 'R_X86_64_GOTPCREL[[:space:]]' | grep -c 'cmp ')
@@ -3596,7 +3596,7 @@ if [ "$arch" = all ] || [ "$arch" = x86_64 ]; then
             echo "FAIL x86_64 s73 asm: andoc -O2 failed"; cat "$dir/err"; fail=1
         else
             body=$(objdump -d --no-show-raw-insn "$dir/s73.dis.o" | awk '$2=="<t1>:"{f=1;next} /^$/{f=0} f')
-            if echo "$body" | grep -q 'test *\$0x1,%r[0-9a-z]*b' && ! echo "$body" | grep -qw 'and'; then
+            if echo "$body" | grep -q 'test *\$0x1,%[a-z0-9]*[bl]\b' && ! echo "$body" | grep -qw 'and'; then
                 echo "ok   x86_64 s73 asm: t1 is one test of the low byte"
             else
                 echo "FAIL x86_64 s73 asm: t1"; echo "$body"; fail=1
@@ -3643,8 +3643,9 @@ loop_movs() {
 if { [ "$arch" = all ] || [ "$arch" = x86_64 ]; } && command -v objdump >/dev/null; then
     for d in d90:1 d91:6; do
         p=${d%:*} want=${d#*:}
-        if "$ANDOC" -O2 -c -o "$dir/$p.on.o" "$dir/$p.c" 2> "$dir/err" &&
-           ANDOC_RA_ROT=0 "$ANDOC" -O2 -c -o "$dir/$p.off.o" "$dir/$p.c" 2>> "$dir/err"; then
+        # Without the preference for argument registers, which saves some of them too.
+        if ANDOC_RA_WANTS=0 "$ANDOC" -O2 -c -o "$dir/$p.on.o" "$dir/$p.c" 2> "$dir/err" &&
+           ANDOC_RA_WANTS=0 ANDOC_RA_ROT=0 "$ANDOC" -O2 -c -o "$dir/$p.off.o" "$dir/$p.c" 2>> "$dir/err"; then
             on=$(objdump -d --no-show-raw-insn "$dir/$p.on.o" | loop_movs)
             off=$(objdump -d --no-show-raw-insn "$dir/$p.off.o" | loop_movs)
             if [ "$on" -gt 0 ] && [ $((off - on)) -ge "$want" ]; then

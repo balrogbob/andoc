@@ -101,6 +101,8 @@ bool opt_visibility_hidden;
 int opt_level;
 bool opt_dump_ir;
 bool opt_eh_syntax;
+bool opt_strict_aliasing = true;
+bool opt_exe = true;
 bool opt_delete_null_checks = true;
 bool opt_fast_math;
 
@@ -267,7 +269,7 @@ static bool cx_limited_range;   // #pragma STDC CX_LIMITED_RANGE ON is in effect
 static unsigned long nodes_calling, nodes_storing;
 
 Node *new_node(NodeKind kind, Token *tok) {
-  Node *n = xcalloc(1, sizeof(Node));
+  Node *n = arena_alloc(sizeof(Node));
   n->kind = kind;
   n->tok = tok;
   if (kind == ND_FUNCALL || (kind >= ND_CAS && kind <= ND_VA_ARG) || kind == ND_ASM)
@@ -379,7 +381,7 @@ Node *new_var_node(Obj *var, Token *tok) {
 }
 
 Node *dup_node(Node *n) {
-  Node *c = xcalloc(1, sizeof(Node));
+  Node *c = arena_alloc(sizeof(Node));
   *c = *n;
   c->next = NULL;
   return c;
@@ -570,6 +572,8 @@ static void apply_attr(Attr *attr, Token *name, Token *open) {
     } else {
       attr->align = 16;
     }
+  } else if (attr_is(name, "may_alias")) {
+    opt_strict_aliasing = false;   // for the whole file: types do not record it
   } else if (attr_is(name, "packed")) {
     attr->is_packed = true;
   } else if (attr_is(name, "weak")) {
@@ -2906,7 +2910,7 @@ static char *string_prefix(Token *tok) {
 // all have the same prefix.
 Token *concat_strings(Token **rest, Token *tok) {
   if (tok->next->kind != TK_STR) {
-    Token *out = xcalloc(1, sizeof(Token));
+    Token *out = arena_alloc(sizeof(Token));
     *out = *tok;
     out->next = NULL;
     out->len = 0;
@@ -2933,7 +2937,7 @@ Token *concat_strings(Token **rest, Token *tok) {
   }
   int n = b.len / width;
   buf_zero(&b, width);
-  Token *out = xcalloc(1, sizeof(Token));
+  Token *out = arena_alloc(sizeof(Token));
   *out = *tok;
   out->next = NULL;
   out->str = (char *)b.data;
@@ -6159,7 +6163,7 @@ static Node *emutls_ref(Obj *var, Token *tok) {
   char *ln = "__emutls_get_address";
   Obj *fn = find_global_obj(ln);
   if (!fn) {
-    Token *t = xcalloc(1, sizeof(Token));
+    Token *t = arena_alloc(sizeof(Token));
     *t = *tok;
     t->loc = ln;
     t->len = strlen(ln);
@@ -6233,7 +6237,7 @@ static Node *bitint_overflow(NodeKind op, Node *x, Node *y, Node *p, Token *tok)
 static Obj *library_function(char *ln, Token *tok) {
   Obj *o = find_global_obj(ln);
   if (!o) {
-    Token *t = xcalloc(1, sizeof(Token));
+    Token *t = arena_alloc(sizeof(Token));
     *t = *tok;
     t->loc = ln;
     t->len = strlen(ln);
@@ -8265,7 +8269,7 @@ static void push_top_level_asm(Token *text) {
 
 // Text for the assembler that the compiler made itself; tok is for errors.
 void add_top_level_asm(char *text, Token *tok) {
-  Token *t = xcalloc(1, sizeof(Token));
+  Token *t = arena_alloc(sizeof(Token));
   *t = *tok;
   t->str = text;
   push_top_level_asm(t);

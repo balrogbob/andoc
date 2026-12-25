@@ -174,7 +174,7 @@ static void count_to(Lexer *lx, char *p) {
 }
 
 static Token *new_tok(File *f, TokenKind kind, char *loc, int len, int line) {
-  Token *t = xcalloc(1, sizeof(Token));
+  Token *t = arena_alloc(sizeof(Token));
   t->kind = kind;
   t->loc = loc;
   t->len = len;
@@ -1033,6 +1033,8 @@ static int cxx_punctuator_len(char *p) {
   if (!strncmp(p, "<::", 3) && p[3] != ':' && p[3] != '>')
     return 1;
   for (int i = 0; cxx_punctuators[i]; i++) {
+    if (*p != *cxx_punctuators[i])
+      continue;
     int n = strlen(cxx_punctuators[i]);
     if (!strncmp(p, cxx_punctuators[i], n) && !(p[2] == '>' && *p == '<' && p[1] == '=' && opt_cxx_version < 202002))
       return n;
@@ -1126,6 +1128,8 @@ Token *tokenize(File *file) {
       if (opt_cxx_version)
         len = cxx_punctuator_len(p);
       for (int i = 0; !len && punctuators[i]; i++) {
+        if (*p != *punctuators[i])
+          continue;
         int n = strlen(punctuators[i]);
         if (!strncmp(p, punctuators[i], n)) {
           len = n;
@@ -1213,7 +1217,7 @@ Token *tokenize_string_literal(Token *tok, Type *basety) {
   else
     read_literal_body(p + 1, '"', elemsize, &u);
   int nbytes;
-  Token *t = xcalloc(1, sizeof(Token));
+  Token *t = arena_alloc(sizeof(Token));
   *t = *tok;
   t->kind = TK_STR;
   t->str = encode_units(&u, elemsize, &nbytes);
@@ -1287,7 +1291,7 @@ static char *digraph_canonical(Token *tok) {
   return NULL;
 }
 
-bool equal(Token *tok, char *op) {
+bool same_text(Token *tok, char *op) {
   char *canon = digraph_canonical(tok);
   if (canon)
     return !strcmp(canon, op);
