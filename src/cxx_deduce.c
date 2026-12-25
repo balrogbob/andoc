@@ -91,6 +91,12 @@ static Decl *name_in(Token *tok, Scope *sc) {
   return d;
 }
 
+static char *mangled_dep(Dep *d) {
+  if (!d->mangled)
+    d->mangled = mangle_type(dep_type(d));
+  return d->mangled;
+}
+
 static bool same_tokens(Dep *a, Dep *b) {
   if (a->tok == b->tok && a->scope == b->scope)
     return true;
@@ -121,7 +127,10 @@ static bool same_tokens(Dep *a, Dep *b) {
   }
   cx.seq_limit = limit;
   lookup_ambiguous = ambiguous;
-  return same && x == a->end && y == b->end;
+  if (same && x == a->end && y == b->end)
+    return true;
+  // An alias and what it stands for are the same; mangled names have no aliases.
+  return !strcmp(mangled_dep(a), mangled_dep(b));
 }
 
 bool same_dep(Dep *a, Dep *b) {
@@ -536,6 +545,8 @@ static bool match_params(Deduction *d, Type *p, Type *a) {
 // Finds arguments that make p the type a.
 static bool match(Deduction *d, Type *p, Type *a) {
   if (p->kind == TY_DEPENDENT) {
+    if (p->dep->kind == DEP_TOKENS && p->dep->base)
+      return match(d, cv_type(p->dep->base, p->is_const, p->is_volatile), a);
     bool relaxed = d->relaxed;
     if (!relaxed && ((p->is_const && (!is_const_type(a) || a->kind == TY_FUNC)) || (p->is_volatile && !elem_type(a)->is_volatile)))
       return false;
@@ -583,7 +594,9 @@ static bool match(Deduction *d, Type *p, Type *a) {
   if (p->mclass) {
     bool relaxed = d->relaxed;
     d->relaxed = false;
-    bool ok = match(d, p->mclass, uncv(a->mclass)) && match(d, p->base, a->base);
+    bool ok = match(d, p->mclass, uncv(a->mclass));
+    d->relaxed = relaxed && !(p->base->kind == TY_DEPENDENT && p->base->dep->kind == DEP_ID);
+    ok = ok && match(d, p->base, a->base);
     d->relaxed = relaxed;
     return ok;
   }
@@ -718,8 +731,44 @@ static bool match_list(Deduction *d, Type *p, Node *e, Token *tok) {
   return true;
 }
 
+// Whether nothing is to be deduced from the type p, because its parameters were
+// given explicitly or stand where they cannot be deduced: any argument that
+// converts to it will do.
+static bool is_given_type(Deduction *d, Type *p);
+
+static bool is_given_dep(Deduction *d, Dep *p) {
+  if (p->kind == DEP_PARAM) {
+    int n = p->index < d->args->n ? d->fixed[p->index] : 0;
+    return p->is_pack ? d->pos >= 0 && d->pos < n : n;
+  }
+  if (p->kind == DEP_TOKENS)
+    return !p->base || is_given_type(d, p->base);
+  if (p->kind != DEP_ID || p->tmpl->kind == TM_PARAM)
+    return false;
+  for (int i = 0; i < p->args->n; i++) {
+    TArg *a = &p->args->args[i];
+    if (a->pack || a->is_expansion || (a->dep && !is_given_dep(d, a->dep)) || (a->ty && !a->is_value && !is_given_type(d, a->ty)))
+      return false;
+  }
+  return true;
+}
+
+static bool is_given_type(Deduction *d, Type *p) {
+  for (; p; p = p->base) {
+    if ((p->mclass && !is_given_type(d, p->mclass)) || (p->dep && !is_given_dep(d, p->dep)))
+      return false;
+    if (p->kind == TY_FUNC) {
+      for (Type *q = p->params; q; q = q->next)
+        if (q->is_pack || !is_given_type(d, q))
+          return false;
+      return is_given_type(d, p->return_ty);
+    }
+  }
+  return true;
+}
+
 static bool match_call_arg(Deduction *d, Type *p, Node *e, Token *tok) {
-  if (!is_dependent(p))
+  if (!is_dependent(p) || is_given_type(d, p))
     return true;
   if (e->kind == ND_CXX_LIST)
     return match_list(d, p, e, tok);

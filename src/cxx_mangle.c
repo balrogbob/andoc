@@ -667,6 +667,10 @@ static void type_in(Mangler *m, Type *ty, Type *mclass) {
     type(m, ty->base);
   } else if (ty->kind == TY_DEPENDENT) {
     Dep *d = ty->dep;
+    if (d->kind == DEP_TOKENS && d->base) {
+      type(m, d->base);
+      return;
+    }
     if (d->kind == DEP_PARAM) {
       param_ref(m, d->index);
     } else if (d->kind == DEP_EXPANSION) {

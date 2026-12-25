@@ -330,7 +330,7 @@ static bool qual_convertible(Type *from, Type *to) {
   }
 }
 
-static bool cv_covers(Type *to, Type *from) {
+bool cv_covers(Type *to, Type *from) {
   to = elem_type(to);
   from = elem_type(from);
   return (to->is_const || !from->is_const) && (to->is_volatile || !from->is_volatile);
@@ -525,8 +525,11 @@ static Ics object_ics(CxxFunc *fn, Node *obj, CxxClass *via) {
   Ics r = {.kind = ICS_STD, .rank = RANK_EXACT};
   if (!fn->cls || fn->is_static || fn->is_ctor || !obj || fn->is_pattern)
     return r;
-  Type *ty = cv_type(fn->cls->ty, fn->ty->is_const, fn->ty->is_volatile);
   Type *from = obj->ty;
+  // A function that a using-declaration brought in counts as a member of the
+  // class it is declared in.
+  CxxClass *cls = via == from->cls ? via : fn->cls;
+  Type *ty = cv_type(cls->ty, fn->ty->is_const, fn->ty->is_volatile);
   Ics bad = {0};
   if (!cv_covers(ty, from))
     return bad;
@@ -540,11 +543,9 @@ static Ics object_ics(CxxFunc *fn, Node *obj, CxxClass *via) {
   r.binds_rvalue = fn->ty->ref == 2;
   r.no_rvalue_pref = fn->ty->ref == 0;
   r.ref_cv = ty->is_const + 2 * ty->is_volatile;
-  // A function that a using-declaration brought in counts as a member of the
-  // class it is declared in.
-  if (from->cls != fn->cls && via != from->cls) {
+  if (from->cls != cls) {
     r.rank = RANK_CONVERSION;
-    r.depth = class_depth(from->cls, fn->cls);
+    r.depth = class_depth(from->cls, cls);
   }
   return r;
 }

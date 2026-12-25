@@ -263,7 +263,7 @@ struct CxxFunc {
 
   Attr attr;
   Obj *obj;                // the function; base object constructor or destructor (C2, D2)
-  Obj *complete;           // C1, D1
+  bool for_whole, for_base; // obj is used for whole objects, for bases
   int vindex;              // virtual: index in the vtable of cls, from the address point
   LocalName *local_names;
   char **abi_tags;
@@ -417,6 +417,7 @@ typedef struct {
   Token *def;              // default argument, or NULL
   TParams *def_names;      // the parameters whose names def uses
   Scope *def_scope;        // the scope around those
+  int def_seq;             // names declared up to here are seen
   TParams *inner;          // template: its parameters
   Type *ty;                // value: its type, if that depends on nothing
 } TParam;
@@ -463,7 +464,8 @@ struct Dep {
   TArgs *args;
   Token *tok, *end;
   Scope *scope;
-  Type *base;
+  char *mangled;           // DEP_TOKENS: once it was compared
+  Type *base;              // DEP_EXPANSION; DEP_TOKENS: what the alias stands for, or NULL
 };
 
 static inline bool is_dep(Type *ty) { return ty->kind == TY_DEPENDENT; }
@@ -834,6 +836,7 @@ int compare_ics(Ics *a, Ics *b);
 // initialization does. The result is a prvalue of ty, or a glvalue.
 Node *convert(Node *e, Type *ty, char *what, Token *tok);
 Node *contextual_bool(Node *e);
+bool cv_covers(Type *to, Type *from);
 bool converts(Node *e, Type *ty);
 CxxFunc *resolve_address(Node *set, Type *ty, bool *ambiguous);
 Node *std_convert(Node *e, Type *ty, Token *tok);

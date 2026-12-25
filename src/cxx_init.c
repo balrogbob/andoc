@@ -621,6 +621,7 @@ Node *construct(Node *dst, CxxFunc *ctor, Node **args, int n, bool base, Token *
     p = new_prvalue(uncv(c->ty), tok, &at);
   Node *self = retype(addr_of(at), pointer_to(c->ty));
   Obj *f = base ? func_obj(ctor) : ctor_obj(ctor);
+  ctor->for_base |= base;
   Node *vtt = base && c->nvbases ? ctor_vtt_arg(c, tok) : NULL;
   Node *call = make_call(fn_ref(f, tok), ctor->ty, ctor, self, vtt, a, n, tok);
   if (!p)

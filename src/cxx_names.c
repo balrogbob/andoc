@@ -283,8 +283,9 @@ static bool matches(Decl *d, int what) {
   return d->kind == D_TYPE || (what == LK_SCOPE && d->kind == D_NAMESPACE);
 }
 
-static bool visible(Decl *d) {
-  return (d->seq <= cx.seq_limit || d->scope->kind != SC_NAMESPACE) && !d->is_hidden;
+// Whether d, which is bound in sc, was declared before the place looked from.
+static bool visible(Decl *d, Scope *sc) {
+  return (d->seq <= cx.seq_limit || sc->kind != SC_NAMESPACE) && !d->is_hidden;
 }
 
 // The functions of the set d that are not declared too late.
@@ -304,9 +305,9 @@ Decl *lookup_here(Scope *sc, Name *name, int what) {
   if (!b)
     return NULL;
   for (Decl *d = b->decl; d; d = d->next)
-    if (visible(d) && matches(d, what))
+    if (visible(d, sc) && matches(d, what))
       return d->kind == D_FUNC && sc->kind == SC_NAMESPACE && b->last->seq > cx.seq_limit ? earlier_functions(d) : d;
-  return b->tag && visible(b->tag) ? b->tag : NULL;
+  return b->tag && visible(b->tag, sc) ? b->tag : NULL;
 }
 
 Decl *declared_here(Scope *sc, Name *name) {
@@ -576,10 +577,7 @@ bool accessible(Decl *d, CxxClass *naming) {
     for (Scope *sc = cx.scope; sc; sc = sc->parent)
       if (sc->kind == SC_CLASS && derived_from(sc->cls, c))
         return true;
-    for (int i = 0; i < naming->nfriends; i++)
-      if (is_friend(naming))
-        return true;
-    return false;
+    return is_friend(naming);
   }
   return base_accessible(naming, c);
 }

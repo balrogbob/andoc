@@ -636,7 +636,7 @@ static TParams *template_params(Token **rest, Token *tok) {
   while (!is(tok, T_GT) && !is(tok, T_SHR)) {
     if (ps->n)
       tok = skip_tok(tok, T_COMMA);
-    TParam p = {.tok = tok, .def_names = ps, .def_scope = outer};
+    TParam p = {.tok = tok, .def_names = ps, .def_scope = outer, .def_seq = decl_seq};
     bool type = is(tok, T_CLASS) || is(tok, T_TYPENAME);
     if (type) {
       Token *t = tok->next;
@@ -892,6 +892,7 @@ TArgs *complete_args(Template *t, TArgs *given, Scope **scope, Token *tok) {
         at = bind_params(p->def_names, so_far, p->def_scope);
       }
       cx.scope = at;
+      cx.seq_limit = p->def_seq;
       TArg d = {0};
       Token *end;
       cx.no_gt = true;
@@ -1288,9 +1289,10 @@ Type *template_type(Token **rest, Token *tok, Decl *d) {
   Type *ty;
   if (t->kind != TM_ALIAS)
     ty = class_specialization(t, a, tok);
-  else if (cx.pattern && !t->uses_all && args_depend(a))
+  else if (cx.pattern && !t->uses_all && args_depend(a)) {
     ty = dep_tokens(tok, end);          // what does not occur in the type can still make it invalid
-  else
+    ty->dep->base = alias_specialization(t, a, tok);
+  } else
     ty = alias_specialization(t, a, tok);
   add_known(tok, end, ty);
   *rest = end;
@@ -1311,7 +1313,8 @@ Type *pack_element(Token **rest, Token *tok) {
     seq->args[0] = a->args[1];
     for (int64_t i = 0; i < n; i++)
       seq->args[i + 1] = (TArg){.is_value = true, .val = i, .ty = uncv(a->args[1].ty)};
-    return class_specialization(a->args[0].tmpl, seq, tok);
+    Template *t = a->args[0].tmpl;
+    return t->kind == TM_ALIAS ? alias_specialization(t, seq, tok) : class_specialization(t, seq, tok);
   }
   if (!a->n || !a->args[0].is_value || a->args[0].obj || a->args[0].val < 0 || a->args[0].val + 1 >= a->n ||
       !a->args[a->args[0].val + 1].ty)
@@ -1950,6 +1953,7 @@ static void merge_defaults(Template *t, TParams *ps, Token *tok) {
     p->def = q->def;
     p->def_names = q->def_names;
     p->def_scope = q->def_scope;
+    p->def_seq = q->def_seq;
   }
 }
 
@@ -2910,10 +2914,13 @@ static Token *explicit_instantiation(Token *tok, bool is_extern) {
   if (is(tok, T_CLASS) || is(tok, T_STRUCT) || is(tok, T_UNION)) {
     Token *t = skip_attributes(tok->next), *after = after_name(t);
     if (is(after, T_SEMI)) {
+      cx.delay_access = true;
       Type *ty = try_type_specifier(&t, t);
-      if (!ty || !is_class(ty) || !ty->cls->in_template)
+      check_delayed_access(NULL);
+      if (!ty || !is_class(ty) || !(ty->cls->in_template || ty->cls->tmpl))
         error_tok(start, "expected a specialization of a class template");
-      instantiate_class(ty->cls, is_extern, start);
+      if (ty->cls->in_template)        // it has no effect on an explicit specialization
+        instantiate_class(ty->cls, is_extern, start);
       return after->next;
     }
   }

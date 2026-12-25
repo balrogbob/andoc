@@ -219,7 +219,7 @@ Type *try_type_specifier(Token **rest, Token *tok) {
     if (starts_type(t))
       ty = nonref(parse_type_id(&t, t));
     else
-      ty = parse_expr(&t, t)->ty;
+      ty = nonref(decltype_of(parse_expr(&t, t), false));
     cx.uneval--;
     cx.no_gt = no_gt;
     *rest = skip_tok(t, T_RPAREN);
@@ -1763,6 +1763,10 @@ CxxFunc *declare_function(Spec *s, Declarator *d) {
     if (!c && bind->kind != sc->kind)
       dl->scope = sc;
   }
+  if (cx.scope->kind == SC_BLOCK && !c && !s->is_friend && !lookup_here(cx.scope, d->name, LK_ALL)) {
+    Decl *dl = add_function(cx.scope, fn);   // the namespace's may come after the place looked from
+    dl->scope = sc;
+  }
   if (!s->is_friend && !d->is_ctor && !d->is_dtor)
     for (Decl *e = d->is_ctor || d->is_dtor ? NULL : declared_here(sc, d->name); e; e = e->next)
       if (e->fn == fn)
@@ -3283,6 +3287,9 @@ static Type *class_specifier(Token **rest, Token *tok, Spec *s) {
     c->in_template = false;
     c->is_explicit = true;
     c->def = c->def_key = NULL;
+    // The names of the template's parameters mean nothing in it.
+    while (special && c->scope->parent->kind == SC_TEMPLATE)
+      c->scope->parent = c->scope->parent->parent;
   }
   if (!defines) {
     class_attributes(c, &attr);
@@ -3675,5 +3682,12 @@ Obj *cxx_parse(Token *tok) {
       add_global(f->fn);
   finish_tls();
   finish_thunks();
+  // One symbol stands for the constructor of whole objects and that of bases.
+  // If another file has them, only the one that is meant may exist.
+  for (Obj *o = globals_head; o; o = o->next) {
+    CxxFunc *fn = o->fn;
+    if (o->is_function && !o->is_definition && fn && fn->obj == o && fn->for_whole && !fn->for_base && !o->asm_name)
+      o->asm_name = mangle_function(fn, fn->is_ctor ? "C1" : "D1");
+  }
   return parse_end();
 }

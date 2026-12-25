@@ -1873,13 +1873,16 @@ static char *string_list_arg(Token *open, Token **after) {
 }
 
 // Reads ( "string" ) and returns the unescaped string.
-static char *string_arg(Token *open, Token **after) {
-  Token *t = skip(open, "(");
+static char *string_literal(Token *t, Token **after) {
   if (t->kind != TK_STR)
     error_tok(t, "expected a string literal");
   char *s = destringize(t);
   *after = skip(t->next, ")");
   return s;
+}
+
+static char *string_arg(Token *open, Token **after) {
+  return string_literal(skip(open, "("), after);
 }
 
 // #pragma (and _Pragma) with the pragma's tokens, EOF-terminated. Pragmas the
@@ -2493,8 +2496,10 @@ static Token *directive(Token *hash, Token **cur) {
 
 // _Pragma ( "string" ): behaves like #pragma with the destringized text.
 static Token *pragma_operator(Token *tok, Token **cur) {
-  Token *after;
-  char *text = string_arg(tok->next, &after);
+  Token *after, *arg = skip(tok->next, "(");
+  while (arg->kind == TK_IDENT && expand_macro(&arg, arg))
+    ;
+  char *text = string_literal(arg, &after);
   Token *line = scratch_tokens(tok, text);
   do_pragma(tok, line, cur);
   return after;

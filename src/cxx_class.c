@@ -990,6 +990,7 @@ void layout_class(CxxClass *c) {
 // The function's object for a whole object: the one for bases does as well if
 // there are no virtual bases.
 Obj *ctor_obj(CxxFunc *fn) {
+  fn->for_whole = true;
   return fn->cls->nvbases ? variant_obj(fn, "C1") : func_obj(fn);
 }
 
@@ -997,6 +998,8 @@ Obj *ctor_obj(CxxFunc *fn) {
 Obj *dtor_obj(CxxFunc *fn, int kind) {
   if (!kind)
     return variant_obj(fn, "D0");
+  fn->for_whole |= kind == 1;
+  fn->for_base |= kind == 2;
   return kind == 1 && fn->cls->nvbases ? variant_obj(fn, "D1") : func_obj(fn);
 }
 
@@ -1250,6 +1253,7 @@ void ctor_prologue(CxxFunc *fn, Token **rest, Token *tok, bool complete) {
     if (inherited && fn->inherited_from->cls == b->cls) {
       CxxFunc *f = fn->inherited_from;
       use_function(f);
+      f->for_base = true;
       Node *obj = retype(addr_of(dst), pointer_to(b->cls->ty));
       Node *vtt = b->cls->nvbases ? ctor_vtt_arg(b->cls, at) : NULL;
       emit_expr(make_call(fn_ref(func_obj(f), at), f->ty, f, obj, vtt, inherited, fn->nparams, at), at);
@@ -1297,7 +1301,7 @@ Node *destroy_base(Node *obj, CxxClass *b, Token *tok) {
   int n = 1;
   if (b->nvbases)
     args[n++] = ctor_vtt_arg(b, tok);
-  Node *c = raw_call(fn_ref(func_obj(d), tok), ty_void, args, n, tok);
+  Node *c = raw_call(fn_ref(dtor_obj(d, 2), tok), ty_void, args, n, tok);
   c->nothrow = d->ty->is_noexcept;
   return c;
 }

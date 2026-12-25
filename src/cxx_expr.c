@@ -544,8 +544,14 @@ static Node *member_ptr_access(Node *obj, Node *p, Token *tok) {
   CxxClass *c = p->ty->mclass->cls;
   if (!is_class(obj->ty) || !derived_from(obj->ty->cls, c))
     error_tok(tok, "'%s' has no members of '%s'", cxx_type_str(obj->ty), cxx_type_str(c->ty));
+  bool is_lvalue = cat_of(obj) == CAT_LVALUE;
   obj = upcast(materialize(obj), c, tok, false);
   if (p->ty->kind == TY_STRUCT) {
+    Type *fn = p->ty->base;
+    if ((fn->ref == 1 && !is_lvalue && !(fn->is_const && !fn->is_volatile)) || (fn->ref == 2 && is_lvalue))
+      error_tok(tok, "a '%s' cannot be called on an %s", cxx_type_str(p->ty), is_lvalue ? "lvalue" : "rvalue");
+    if (!cv_covers(fn, obj->ty))
+      error_tok(tok, "a '%s' cannot be called on a '%s'", cxx_type_str(p->ty), cxx_type_str(obj->ty));
     Node *n = new_node(ND_CXX_SET, tok);
     n->ty = ty_void;
     n->cxx = xcalloc(1, sizeof(CxxInfo));
@@ -719,7 +725,7 @@ static Node *functional_cast(Token **rest, Token *tok, Type *ty) {
   int n = parse_args(rest, tok, &args);
   if (placeholder_template(ty))
     ty = deduce_class(ty, args, n, false, start);
-  if (n == 1)
+  if (n == 1 && !(args[0]->kind == ND_CXX_LIST && is_class(ty)))
     return static_cast_to(args[0], ty, start);
   if (n == 0 && ty->kind == TY_VOID)
     return num_void(start);
@@ -898,7 +904,7 @@ static Node *name_expr(Token **rest, Token *tok) {
     return template_id(rest, at, tok, d, sc);
   if (d)
     return named(d, sc, sc != NULL, at);
-  if (sc)
+  if (sc && !(sc == global_ns && startswith(name->s, "__builtin_")))
     error_tok(at, "'%s' is not a member of '%s'", name->s, sc->cls ? cxx_type_str(sc->cls->ty) : sc->name ? sc->name->s : "::");
   if (name->s[0] == '_' && name->s[1] == '_') {
     if (!strcmp(name->s, "__func__") || !strcmp(name->s, "__FUNCTION__") || !strcmp(name->s, "__PRETTY_FUNCTION__"))
@@ -2739,6 +2745,10 @@ bool calls_function(Node *n) {
          calls_function(n->els);
 }
 
+static bool is_postfix(Token *tok) {
+  return is(tok, T_LPAREN) || is(tok, T_LBRACKET) || is(tok, T_DOT) || is(tok, T_ARROW) || is(tok, T_INC) || is(tok, T_DEC);
+}
+
 static Node *address_of(Token **rest, Token *tok) {
   Token *start = tok;
   tok = tok->next;
@@ -2753,6 +2763,9 @@ static Node *address_of(Token **rest, Token *tok) {
       if (at == t)
         t = t->next;
       Decl *d = lookup_in(sc, name, LK_ALL);
+      Token *angle = d && is(t, T_LT) && names_template(d) ? skip_angles(t) : NULL;
+      if (is_postfix(angle ? angle->next : t))
+        d = NULL;                      // the address of what a call or access gives
       if (d && real_decl(d)->kind == D_FIELD) {
         *rest = t;
         check_access(d, sc->cls, at);
@@ -2769,7 +2782,7 @@ static Node *address_of(Token **rest, Token *tok) {
       if (d && d->kind == D_FUNC) {
         *rest = t;
         Node *n = function_set(d, NULL, sc, true, at);
-        if (is(t, T_LT) && names_template(d) && skip_angles(t))
+        if (angle)
           explicit_args(n, rest, t);
         n->cxx->is_address = true;
         CxxFunc *fn = single_function(n);
@@ -2972,6 +2985,10 @@ static Node *cond_node(Node *c, Node *a, Node *b, Type *ty, Token *tok) {
 
 // c ? a : b
 Node *conditional(Node *c, Node *a, Node *b, Token *tok) {
+  if (a->kind == ND_CXX_SET && b->kind != ND_CXX_SET && is_null_constant(b))
+    a = load(a);
+  else if (b->kind == ND_CXX_SET && a->kind != ND_CXX_SET && is_null_constant(a))
+    b = load(b);
   if (a->kind == ND_CXX_SET && b->kind != ND_CXX_SET)
     a = convert(a, uncv(b->ty), NULL, tok);
   else if (b->kind == ND_CXX_SET && a->kind != ND_CXX_SET)
