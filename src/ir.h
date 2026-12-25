@@ -545,6 +545,7 @@ bool ir_sroa(IrFunc *f);
 
 // ir_insn.c: vectors and IR_INSN.
 void ir_vec_zero(IrInst *in);       // in, which defines a V128, becomes one that sets it to 0
+bool ir_aligned16(IrFunc *f, IrInst *in);   // the address is a multiple of 16 for sure
 void ir_fold_insn_mem(IrFunc *f);   // loads into instructions; before the register allocation, for x86_64
 
 // ir_vec.c: loop vectorizer, called from ir_optimize (level >= 2). Turns
