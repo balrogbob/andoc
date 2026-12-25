@@ -130,22 +130,32 @@ static bool aggr_enabled(void) {
   return on;
 }
 
+// Whether a structure of this size is passed and returned in memory whatever
+// its members are.
+static bool agg_always_mem(Type *t) {
+  return target.arch == ARCH_X86_64 ? t->size > 16 : t->size > 64;
+}
+
 // Reason an aggregate passed or returned by value cannot be built, or NULL.
 // Flexible array members, zero-sized and over-aligned types keep the old
 // backend (its frame and ABI code treat them specially).
-static const char *agg_problem(Type *t, int depth) {
+static const char *agg_problem(Type *t, int depth, bool mem) {
   if (!t)
     return NULL;
   if (depth > 32)
     return "type nested too deeply";
   switch (t->kind) {
   case TY_ARRAY:
-    return agg_problem(t->base, depth + 1);
+    return agg_problem(t->base, depth + 1, mem);
+  case TY_LDOUBLE:
+    return target.long_double_is_double || mem ? NULL : "long double by value";
+  case TY_INT128:
+    return "__int128 by value";
   case TY_STRUCT: case TY_UNION:
     if (t->is_flexible)
       return "struct or union with a flexible array member by value";
     for (Member *m = t->members; m; m = m->next) {
-      const char *p = agg_problem(m->ty, depth + 1);
+      const char *p = agg_problem(m->ty, depth + 1, mem);
       if (p)
         return p;
     }
@@ -161,7 +171,7 @@ static const char *agg_value_problem(Type *t) {
     return "zero-sized struct or union by value";
   if (t->align > 16)
     return "over-aligned struct or union by value";
-  return agg_problem(t, 0);
+  return agg_problem(t, 0, agg_always_mem(t));
 }
 
 // Unsignedness of a comparison after the usual conversions.
@@ -170,8 +180,24 @@ static bool common_unsigned(Type *a, Type *b) {
   return (a->size == s && is_uns(a)) || (b->size == s && is_uns(b));
 }
 
-// Reason the function cannot be built when type t (or a part of it) is one
-// the IR does not model, or NULL.
+// Whether a function is built though a structure that it uses has a member of a
+// type that the IR does not model. That is always possible: only an access to
+// the member is not, and it is an expression of its own (by value:
+// agg_problem). But it is not free: src/parse.c, where half of the functions use
+// such a structure (Node), then takes 2.6 times as long to compile at -O2, for
+// code of half the size. So it is only done for C++, and in C with
+// ANDOC_IR_MEMBERS=1.
+static bool members_in_ir(void) {
+  static int on = -1;
+  if (on < 0) {
+    const char *e = getenv("ANDOC_IR_MEMBERS");
+    on = e ? strcmp(e, "0") != 0 : opt_cxx_version != 0;
+  }
+  return on;
+}
+
+// Reason the function cannot be built when it has an expression of type t, or
+// NULL.
 static const char *type_problem(Type *t, int depth) {
   if (!t)
     return NULL;
@@ -189,7 +215,8 @@ static const char *type_problem(Type *t, int depth) {
   case TY_ARRAY:
     return type_problem(t->base, depth + 1);
   case TY_STRUCT: case TY_UNION:
-    for (Member *m = t->members; m; m = m->next) {
+    // (_Complex long double is a structure here, but has rules of its own.)
+    for (Member *m = members_in_ir() && !t->is_complex ? NULL : t->members; m; m = m->next) {
       const char *p = type_problem(m->ty, depth + 1);
       if (p)
         return p;
@@ -1002,6 +1029,9 @@ static int gen_cond_expr(Ctx *c, Node *n) {
 }
 
 // Mirrors gen_int_binop / gen_fp_binop: rhs first, then lhs.
+static int load_lvalue(Ctx *c, IrAddr a, Node *n);
+static int alias_class(Node *n);
+
 static int gen_binop(Ctx *c, Node *n) {
   Type *t = n->ty;
   int b = gen_expr(c, n->rhs);
@@ -1039,7 +1069,9 @@ static int gen_binop(Ctx *c, Node *n) {
   case ND_SHR: op = uns ? IR_SHR : IR_SAR; break;
   default: bail(c, "invalid integer operator");
   }
-  return emit_bin(c, op, it, a, vop(c, b));
+  int d = emit_bin(c, op, it, a, vop(c, b));
+  c->cur->insts[c->cur->ninsts - 1].exact = n->exact;
+  return d;
 }
 
 // The variable of n when n is a complex variable held in two vregs.
@@ -1118,6 +1150,7 @@ static int gen_assign(Ctx *c, Node *n) {
   int v = gen_expr(c, n->rhs);
   v = conv(c, v, n->rhs->ty, l->ty);
   store_value(c, a, l->ty, v, vol_node(l));
+  c->cur->insts[c->cur->ninsts - 1].alias = alias_class(l);
   return v;
 }
 
@@ -1267,6 +1300,70 @@ static int gen_stmt_expr(Ctx *c, Node *n, Pair *pair) {
   if (res < 0 || !last)
     return zero_vreg(c, ir_type(c, n->ty));
   return conv(c, res, last, n->ty);
+}
+
+// Whether the lvalue n is, or lies in, a member of a union. Such an access may
+// read what another member has written.
+static bool in_union(Node *n) {
+  while (n) {
+    switch (n->kind) {
+    case ND_MEMBER:
+      if (n->lhs->ty->kind == TY_UNION)
+        return true;
+      n = n->lhs;
+      break;
+    case ND_ADD: case ND_SUB:
+      if (in_union(n->rhs))
+        return true;
+      n = n->lhs;
+      break;
+    case ND_COMMA:
+      n = n->rhs;
+      break;
+    case ND_COND:
+      if (in_union(n->then))
+        return true;
+      n = n->els;
+      break;
+    case ND_DEREF: case ND_ADDR: case ND_CAST:
+      n = n->lhs;
+      break;
+    default:
+      return false;
+    }
+  }
+  return false;
+}
+
+// The class of an access to the lvalue n (IrInst.alias). By the rules of C and
+// C++ an object is accessed as its own type or as characters, so a store to an
+// int does not change a pointer. The classes are coarser than the types:
+// integers of one size are one class, and so are all pointers.
+static int alias_class(Node *n) {
+  Type *t = n->ty;
+  if (!opt_strict_aliasing || in_union(n))
+    return 0;
+  switch (fpk(t)) {
+  case TY_SHORT: case TY_INT: case TY_LONG: case TY_LLONG:
+    return t->size == 2 ? 1 : t->size == 4 ? 2 : t->size == 8 ? 3 : 0;
+  case TY_FLOAT:
+    return 4;
+  case TY_DOUBLE:
+    return 5;
+  case TY_PTR:
+    return 6;
+  default:
+    return 0;
+  }
+}
+
+// The value of the lvalue n, which is at address a.
+static int load_lvalue(Ctx *c, IrAddr a, Node *n) {
+  int v = load_value(c, a, n->ty, vol_node(n));
+  IrInst *in = c->cur->ninsts ? &c->cur->insts[c->cur->ninsts - 1] : NULL;
+  if (in && in->op == IR_LOAD && in->dst == v)
+    in->alias = alias_class(n);
+  return v;
 }
 
 // The parts of the complex expression n, which has float or double parts.
@@ -1513,7 +1610,7 @@ static int gen_expr(Ctx *c, Node *n) {
       if (vi->promoted)
         return vi->vreg;
     }
-    return load_value(c, var_addr(c, n->var), n->ty, vol_node(n));
+    return load_lvalue(c, var_addr(c, n->var), n);
   case ND_MEMBER:
     if (n->member->is_bitfield)
       return gen_bitfield_load(c, n);
@@ -1521,9 +1618,9 @@ static int gen_expr(Ctx *c, Node *n) {
       Pair p = gen_pair(c, n->lhs);
       return n->member->offset ? p.im : p.re;
     }
-    return load_value(c, gen_addr(c, n), n->ty, vol_node(n));
+    return load_lvalue(c, gen_addr(c, n), n);
   case ND_DEREF:
-    return load_value(c, gen_addr(c, n), n->ty, vol_node(n));
+    return load_lvalue(c, gen_addr(c, n), n);
   case ND_ADDR:
     return addr_vreg(c, gen_addr(c, n->lhs));
   case ND_CAST: {
