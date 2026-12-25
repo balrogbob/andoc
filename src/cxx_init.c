@@ -1185,6 +1185,31 @@ Node *init_array_list(Node *dst, Type **ty, Node *list, Token *tok) {
   return n;
 }
 
+// Whether a braced list gives the elements of the vector type ty, not one value.
+bool lists_lanes(Type *ty, Node *list) {
+  CxxInfo *x = list->cxx;
+  if (!is_vector(ty) || x->n == 0 || x->elems[0]->kind == ND_CXX_LIST || x->elems[0]->kind == ND_CXX_SET)
+    return false;
+  Type *first = x->elems[0]->ty;
+  return x->n > 1 || (!is_vector(first) && !is_class(first));
+}
+
+Node *vector_list(Type *ty, Node *list, Token *tok) {
+  CxxInfo *x = list->cxx;
+  if (x->n > ty->array_len)
+    error_tok(tok, "too many initializers for '%s'", cxx_type_str(ty));
+  Node *v = new_node(ND_VLANES, tok), **end = &v->args;
+  v->ty = uncv(ty);
+  for (int i = 0; i < ty->array_len; i++, end = &(*end)->next) {
+    if (i < x->n)
+      check_narrowing(x->elems[i], ty->base, tok);
+    Node *e = i < x->n ? convert(x->elems[i], ty->base, "an initialization", tok) : zero_value(ty->base, tok);
+    *end = e->next ? dup_node(e) : e;
+    (*end)->next = NULL;
+  }
+  return v;
+}
+
 Node *init_list(Node *dst, Type *ty, Node *list, bool copy, Token *tok) {
   CxxInfo *x = list->cxx;
   if (is_ref(ty))
@@ -1203,6 +1228,8 @@ Node *init_list(Node *dst, Type *ty, Node *list, bool copy, Token *tok) {
       Node *im = convert(x->elems[1], ty->base, "an initialization", tok);
       return assign_node(dst, new_complex_node(re, im, tok));
     }
+    if (lists_lanes(ty, list))
+      return assign_node(dst, vector_list(ty, list, tok));
     if (x->n > 1 || x->elems[0]->kind == ND_CXX_LIST)
       error_tok(tok, "'%s' cannot be initialized with this list", cxx_type_str(ty));
     Node *e = x->elems[0];

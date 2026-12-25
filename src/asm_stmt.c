@@ -308,7 +308,9 @@ static bool read_alt(AsmStmt *s, AsmOperand *op, int k, Alt *a) {
   return true;
 }
 
-static bool is_fp_type(Type *t) { return t->kind == TY_FLOAT || t->kind == TY_DOUBLE || t->kind == TY_LDOUBLE; }
+static bool is_fp_type(Type *t) {
+  return t->kind == TY_FLOAT || t->kind == TY_DOUBLE || t->kind == TY_LDOUBLE || t->kind == TY_VECTOR;
+}
 
 static bool logical_imm(uint64_t v, int bits) {
   if (bits == 32) {
@@ -408,7 +410,7 @@ static bool take_reg(AsmOperand *op, Alt *a) {
       if (x87 || !(scalar || size == 16))
         continue;
     } else if (c == AC_X87) {
-      if (!fp || (size == 16 && !x87))   // a binary128 does not fit an x87 register
+      if (!fp || op->ty->kind == TY_VECTOR || (size == 16 && !x87))   // a binary128 does not fit an x87 register
         continue;
     } else if (size != 8) {
       continue;
@@ -645,7 +647,7 @@ static void put_x86(AsmStmt *s, ByteBuf *b, AsmOperand *op, AsmLoc *l, char m) {
 }
 
 static void put_arm64(AsmStmt *s, ByteBuf *b, AsmOperand *op, AsmLoc *l, char m) {
-  if (m && !strchr("wxbhsdqacZHnLA", m))
+  if (m && !strchr("wxbhsdqacZHnLASTUV", m))
     error_tok(s->tok, "invalid 'asm': invalid operand prefix '%%%c'", m);
   if (l->kind == AO_IMM) {
     if (m && strchr("wx", m) && !l->sym && !l->val) {
@@ -671,6 +673,10 @@ static void put_arm64(AsmStmt *s, ByteBuf *b, AsmOperand *op, AsmLoc *l, char m)
     return;
   }
   if (op->cls == AC_FP) {
+    if (m >= 'S' && m <= 'V') {   // one of consecutive registers
+      asm_outf(b, "v%d", l->reg + m - 'S');
+      return;
+    }
     if (m && !strchr("bhsdqZ", m))
       bad_modifier(s, m);
     asm_outf(b, "%c%d", m == 'Z' ? 'z' : m ? m : 'v', l->reg);

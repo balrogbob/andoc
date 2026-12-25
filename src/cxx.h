@@ -945,6 +945,8 @@ Node *default_member_init(CxxClass *c, Field *f, Node *dst, Node *self);
 Node *member_object(Node *obj, Member *m, Token *tok);
 Node *init_members(Node **inits, Node **objs, Type **ty, int n, Token *tok); // one after the other
 void check_narrowing(Node *e, Type *ty, Token *tok);
+bool lists_lanes(Type *ty, Node *list);
+Node *vector_list(Type *ty, Node *list, Token *tok);
 
 bool is_hole(Node *n);
 Node *new_prvalue(Type *ty, Token *tok, Node **dest);

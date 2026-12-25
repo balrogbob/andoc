@@ -495,7 +495,7 @@ void parse_specifiers(Token **rest, Token *tok, Spec *s, int where) {
   for (;; tok = tok->next) {
     if (tok->kind == TK_KEYWORD) {
       switch (tok->val) {
-      case T_TYPEDEF: s->is_typedef = in_typedef = true; continue;
+      case T_TYPEDEF: s->is_typedef = true; continue;
       case T_STATIC: s->is_static = true; continue;
       case T_EXTERN:
         if (tok->next->kind == TK_STR)
@@ -614,7 +614,7 @@ void parse_specifiers(Token **rest, Token *tok, Spec *s, int where) {
     ty = complex_type(ty ? ty : ty_double);
   }
   if (ty)
-    ty = cv_type(ty, c, v);
+    ty = vector_attribute(cv_type(ty, c, v), &s->attr);
   s->ty = ty;
   *rest = tok;
   return;
@@ -1089,7 +1089,7 @@ void parse_declarator(Token **rest, Token *tok, Declarator *d, Type *base, int m
   cx.scope = saved;
   if (!base)
     base = d->conversion ? d->conversion : ty_void;
-  d->ty = apply_ops(base, ops, d);
+  d->ty = vector_attribute(apply_ops(base, ops, d), &d->attr);
   if (!d->tok)
     d->tok = tok;
 }
@@ -1199,8 +1199,6 @@ static Token *parse_param(Token *tok, Param *p) {
   tok = skip_attributes(tok);
   *p = (Param){0};
   p->ty = d.ty;
-  no_vector();
-  check_not_vector(p->ty);
   if (p->ty->kind == TY_ARRAY)
     p->ty = pointer_to(p->ty->base);
   else if (p->ty->kind == TY_FUNC)
@@ -2095,6 +2093,8 @@ Token *declarator_end(Token *tok, Declarator *d) {
       tok = skip_tok(tok, T_RPAREN);
     } else if (is(tok, T_ATTRIBUTE) || is_attr_list(tok)) {
       any_attributes(&tok, tok, &d->attr);
+      if (d->ty)
+        d->ty = vector_attribute(d->ty, &d->attr);
     } else {
       return tok;
     }
@@ -2459,7 +2459,9 @@ static void variable(Token **rest, Token *tok, Spec *s, Declarator *d) {
 
 // next is the token after the declarator.
 void declare_typedef(Spec *s, Declarator *d, Token *next) {
-  d->ty = vector_type(d->ty, next);
+  Attr attr = s->attr;
+  merge_attributes(&attr, &d->attr);
+  d->ty = typedef_type(d->ty, &attr);
   if (d->qual)
     error_tok(d->tok, "a typedef name cannot be qualified");
   Decl *old = declared_here(cx.scope, d->name);
@@ -2739,7 +2741,6 @@ static void add_field(CxxClass *c, Spec *s, Declarator *d, Token *width, Token *
     error_tok(at, "invalid specifier for a member");
   if (s->is_mutable && (ty->is_const || is_ref(ty)))
     error_tok(at, "a const member or a reference cannot be mutable");
-  no_vector();
   Member *m = xcalloc(1, sizeof(Member));
   m->ty = ty;
   m->tok = at;

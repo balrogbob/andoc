@@ -668,6 +668,11 @@ static void type_in(Mangler *m, Type *ty, Type *mclass) {
     if (ty->ref)
       puts_(m, ty->ref == 1 ? "R" : "O");
     puts_(m, "E");
+  } else if (ty->kind == TY_VECTOR && ty->vec_name) {
+    puts_(m, format("%d%s", (int)strlen(ty->vec_name), ty->vec_name));
+  } else if (ty->kind == TY_VECTOR) {
+    puts_(m, format("Dv%d_", ty->array_len));
+    type(m, ty->base);
   } else if (ty->kind == TY_COMPLEX) {
     puts_(m, "C");
     type(m, ty->base);
