@@ -442,6 +442,24 @@ static bool arm64_remat_use(const IrInst *in, const int *use) {
   return true;
 }
 
+static bool arm64_remat_free(const IrInst *def, const IrInst *in, const int *use) {
+  bool konst = def->op == IR_CONST;
+  switch (in->op) {
+  case IR_MOV:
+    return true;
+  case IR_CALL:
+    return true;
+  case IR_RET:
+    return konst;
+  case IR_STORE:
+    return use == &in->a.vreg ? konst && def->imm == 0 : def->addr.kind == IRA_SLOT;
+  case IR_LOAD:
+    return def->op == IR_ADDR && def->addr.kind == IRA_SLOT;
+  default:
+    return false;
+  }
+}
+
 static const IrTarget ARM64_IR_TARGET = {
   .int_regs = INT_POOL,
   .n_int_regs = sizeof(INT_POOL) / sizeof(INT_POOL[0]),
@@ -449,6 +467,7 @@ static const IrTarget ARM64_IR_TARGET = {
   .n_fp_regs = sizeof(FP_POOL) / sizeof(FP_POOL[0]),
   .callee_saved = callee_saved_reg,
   .remat_def = arm64_remat_def, .remat_use = arm64_remat_use,
+  .remat_free = arm64_remat_free,
 };
 
 static void E(A64 w) { buf_u32(TXT, w); }
