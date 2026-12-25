@@ -282,7 +282,7 @@ HEAD = '''%s
 #ifdef __cplusplus
 extern "C" const Test TABLE[];
 #endif
-#define ALIGNED __attribute__((aligned(16)))
+#define ALIGNED __attribute__((aligned(32)))
 /* A constant operand. gcc folds some calls to other results than the
    instruction gives, so the reference does not get to see it. */
 #ifdef REFERENCE

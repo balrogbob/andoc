@@ -17,6 +17,9 @@ V, D, S, M = '__m128i', '__m128d', '__m128', '__m64'
 
 # Macros of gcc's headers that stand for functions.
 PROTOS = {
+    '_mm_broadcastsd_pd': (D, D), '_mm_broadcastsi128_si256': ('__m256i', V),
+    '_mm256_ceil_pd': ('__m256d',) * 2, '_mm256_floor_pd': ('__m256d',) * 2,
+    '_mm256_ceil_ps': ('__m256',) * 2, '_mm256_floor_ps': ('__m256',) * 2,
     '_mm_test_all_zeros': ('int', V, V), '_mm_test_all_ones': ('int', V), '_mm_test_mix_ones_zeros': ('int', V, V),
     '_mm_ceil_pd': (D, D), '_mm_ceil_sd': (D, D, D), '_mm_floor_pd': (D, D), '_mm_floor_sd': (D, D, D),
     '_mm_ceil_ps': (S, S), '_mm_ceil_ss': (S, S, S), '_mm_floor_ps': (S, S), '_mm_floor_ss': (S, S, S),
@@ -187,6 +190,37 @@ class X86(common.Arch):
             'in the case of another function, or without a result'))
         return out
 
+    def extra_avx(self):
+        out = []
+        # The upper half of the result is undefined.
+        for n, t, r in (('ps', '__m128', '__m256'), ('pd', '__m128d', '__m256d'), ('si', '__m128i', '__m256i')):
+            f = '_mm256_cast%s128_%s256' % (n, n)
+            out.append(Case(f, '%s v; memcpy(&v, in, 16); %s r = %s(v); memcpy(out, &r, 16);' % (t, r, f)))
+        for f in '_mm256_zeroupper', '_mm256_zeroall':
+            out.append(Case(f, '%s();' % f, '', 2))
+        # Indices that stay inside a table; the scale is a constant.
+        types = {'ps': ('__m128', '__m256', 'float'), 'pd': ('__m128d', '__m256d', 'double'),
+                 'epi32': ('__m128i', '__m256i', 'int'), 'epi64': ('__m128i', '__m256i', 'long long')}
+        for bits, (e, t), wide in itertools.product((32, 64), types.items(), (0, 1)):
+            small = e in ('ps', 'epi32')
+            r = t[wide and not (small and bits == 64)]
+            ix = ('__m128i', '__m256i')[wide and not (bits == 32 and not small)]
+            pre = '_mm256' if wide else '_mm'
+            it = 'int' if bits == 32 else 'long long'
+            head = ('%s x[8]; %s i; %s r, s, m; const %s *p = (const %s *)(in + 64); '
+                    'memcpy(&s, in, sizeof s); memcpy(&m, in + 32, sizeof m); ' % (it, ix, r, t[2], t[2]))
+            for name, args in ('i%dgather' % bits, 'p, i, %d'), ('mask_i%dgather' % bits, 's, p, i, m, %d'):
+                name = '%s_%s_%s' % (pre, name, e)
+                body = head
+                for k, scale in enumerate((1, 2, 4, 8)):
+                    body += ('for (int k = 0; k < 8; k++) x[k] = (int)(row * 7 + k * 5) %% %d - %d; memcpy(&i, x, sizeof i); '
+                             'r = %s(%sp%s); memcpy(out + %d, &r, sizeof r); '
+                             % (64 // scale - 8 // scale, 16 // scale, name, 's, ' if 'mask' in name else '',
+                                (args % scale).split('p', 1)[1], 32 * k))
+                out.append(Case(name, body, 'iiiii'))
+        self.skip.update(dict.fromkeys(['_mm256_undefined_ps', '_mm256_undefined_pd', '_mm256_undefined_si256'], 'no result'))
+        return out
+
     def shim(self, text):
         def insn(m):
             type, asm = m.group(1), re.sub(r'^\{m[u248]?\}', '', m.group(2))
@@ -262,7 +296,9 @@ def main():
         arch.ref_flags = arch.ref_flags + ['-mavx2', '-mfma', '-mf16c']
         arch.own = arch.own + AVX
         arch.ref_headers = '|'.join(AVX)
-        arch.include = '#include <immintrin.h>'
+        # Until <immintrin.h> includes them; gcc's own cannot be included alone.
+        arch.include = '#include <immintrin.h>\n' + ''.join('#include <%s>\n' % h for h in AVX)
+        arch.extra = arch.extra_avx
     return common.main(arch, 'x86_64')
 
 
