@@ -396,7 +396,26 @@ static void enc_bswap_r(ByteBuf *b, int sz, int reg) {
 
 // SSE "pfx [REX.W] 0F op /r". reg is an xmm register (or a GPR for the
 // conversions that name one); rm is an xmm/GPR register or memory.
+// In a function with AVX it is the VEX form, in which dst is also the first source.
+static bool vex;
+static bool *upper_in;             // see clean_upper
+static void clean_upper(void);
+
+// pfx VEX op /r. src: the register of the additional operand, 0 without one.
+static size_t enc_vex(ByteBuf *b, int pfx, int map, bool w, bool wide, uint8_t op, int src, int reg, Rm rm) {
+  if (rm.kind == RM_REMAT)
+    error("internal error: rematerialized vreg used as a memory operand");
+  vex_prefix(b, pfx, map, w, wide, src, reg, rm.kind == RM_MEM && rm.index >= 0 ? rm.index : 0,
+             rm.kind != RM_RIP && rm.reg >= 0 ? rm.reg : 0);
+  buf_u8(b, op);
+  return e_modrm(b, reg, rm);
+}
+
 static size_t enc_sse(ByteBuf *b, int pfx, bool w, uint8_t op, int reg, Rm rm) {
+  if (vex) {
+    int src = !vex_reads_dst(pfx, op, rm.kind != RM_REG) ? 0 : op >= 0x71 && op <= 0x73 ? rm.reg : reg;
+    return enc_vex(b, pfx, 1, w, false, op, src, reg, rm);
+  }
   uint8_t opc[2] = {0x0F, op};
   return e_insn(b, pfx, w, false, opc, 2, reg, rm);
 }
@@ -533,11 +552,11 @@ static const IrTarget *cur_target;
 
 // Where an argument or parameter is passed (SysV, see place_arg).
 enum { PK_EMPTY, PK_REGS, PK_STACK };
-enum { EC_NONE, EC_INT, EC_SSE, EC_SSEUP, EC_VEC };   // EC_VEC: both eightbytes, a vector
+enum { EC_NONE, EC_INT, EC_SSE, EC_SSEUP, EC_VEC, EC_YMM };   // EC_VEC: both eightbytes, a vector; EC_YMM: all four
 typedef struct {
   int kind;       // PK_*
   int ncl;        // PK_REGS: eightbytes in registers (1 for a scalar)
-  int cls[2];     // EC_INT / EC_SSE per eightbyte, or one EC_VEC
+  int cls[2];     // EC_INT / EC_SSE per eightbyte, or one EC_VEC or EC_YMM
   int reg[2];     // PK_REGS: GPR or xmm number per eightbyte
   int64_t off;    // PK_STACK: offset in the stack argument area
                   // (parameters: offset from the entry rsp, return address included)
@@ -564,8 +583,6 @@ static int64_t eight_size(int64_t size, int e) {
   int64_t r = size - 8 * (int64_t)e;
   return r > 8 ? 8 : r;
 }
-// The prefix of the move (0F 10, 0F 11) of n bytes of class cls.
-static int sse_part_pfx(int cls, int64_t n) { return cls == EC_VEC ? 0 : n == 8 ? PFX_F2 : PFX_F3; }
 typedef struct { size_t at; int lab; } Fixup;
 
 static IrFunc *F;               // function being emitted
@@ -585,7 +602,13 @@ static PLoc *ploc;              // one per scalar parameter (F->nparams)
 // puts its slots above it, and keeps rsp 16-byte aligned.
 static int frame_base;          // always RSP (kept as a name for the address helpers)
 static int64_t frame_sub;       // bytes subtracted from rsp after the pushes
+static int64_t frame_align;     // the alignment of rsp in the body: 16, or more for vectors of 32 bytes
+static int64_t old_rsp_off;     // frame_align > 16: where rsp after the pushes is kept
 static int64_t entry_adj;       // bytes between the entry rsp and rsp in the body
+
+// The address off bytes above the entry rsp. In a frame with a larger alignment r11
+// gets the entry rsp for it.
+static Rm entry_mem(int64_t off);
 
 // Labels: 0..nblocks-1 are the blocks (label id == block id); larger ids are
 // local labels for multi-instruction sequences. Positions are offsets in sec->data.
@@ -822,7 +845,20 @@ static void mov_xmm(Rm d, Rm s, int scratch) {
 }
 
 // Store a 64-bit GPR result into vreg v (no-op for dead vregs).
-static void mov_vec(Rm d, Rm s, int scratch);
+// movups or movaps (0F op) of a vector of type t.
+static size_t enc_move(IrType t, uint8_t op, int reg, Rm rm) {
+  return t == IRT_V256 ? enc_vex(code, 0, 1, false, true, op, 0, reg, rm) : enc_sse(code, 0, false, op, reg, rm);
+}
+
+// The move (0F op) of a part of an aggregate: n bytes of class cls.
+static void enc_part(int cls, int64_t n, uint8_t op, int reg, Rm rm) {
+  if (cls == EC_YMM)
+    enc_move(IRT_V256, op, reg, rm);
+  else
+    enc_sse(code, cls == EC_VEC ? 0 : n == 8 ? PFX_F2 : PFX_F3, false, op, reg, rm);
+}
+
+static void mov_vector(IrType t, Rm d, Rm s, int scratch);
 static void put_vec(int v, int x);
 
 static void put_gpr(int v, int r) {
@@ -1371,6 +1407,15 @@ static void emit_fbin(IrInst *in, uint8_t op) {
     return;
   bool dbl = in->type == IRT_F64;
   IrOperand a = in->a, b = in->b;
+  if (vex) {
+    int x = pick_xmm(v, NULL);
+    Rm m = vrm(a.vreg);
+    if (m.kind != RM_REG)
+      mov_xmm(rm_reg(XMM_SCRATCH), m, XMM_SCRATCH);
+    enc_vex(code, dbl ? PFX_F2 : PFX_F3, 1, false, false, op, m.kind == RM_REG ? m.reg : XMM_SCRATCH, x, vrm(b.vreg));
+    put_xmm(v, x);
+    return;
+  }
   // add / mul with b already in dst's register: done in place, swapped.
   if ((op == 0x58 || op == 0x59) && vrm(v).kind == RM_REG && vrm(b.vreg).kind == RM_REG &&
       vrm(b.vreg).reg == vrm(v).reg) {
@@ -1873,7 +1918,7 @@ static void emit_addr(IrInst *in) {
 // ===========================================================================
 
 // Classification of an aggregate: MEMORY, or one class per eightbyte.
-typedef struct { bool mem; int n; int cls[2]; } Cls;
+typedef struct { bool mem; int n; int cls[4]; } Cls;
 
 static void merge_cls(int *slot, int c) {
   if (c == EC_INT)
@@ -1906,18 +1951,18 @@ static void cls_walk(Type *t, int64_t base, Cls *c) {
   case TY_HALF:
   case TY_FLOAT:
   case TY_DOUBLE:
-    merge_cls(&c->cls[base / 8 % 2], EC_SSE);
+    merge_cls(&c->cls[base / 8 % 4], EC_SSE);
     return;
   case TY_VECTOR:
-    merge_cls(&c->cls[base / 8 % 2], EC_SSE);
-    if (t->size == 16)
-      merge_cls(&c->cls[1], EC_SSEUP);
+    merge_cls(&c->cls[base / 8 % 4], EC_SSE);
+    for (int i = 8; i < t->size; i += 8)
+      merge_cls(&c->cls[(base + i) / 8 % 4], EC_SSEUP);
     return;
   case TY_LDOUBLE:
     c->mem = true;     // X87 class: MEMORY for arguments and results
     return;
   default:
-    merge_cls(&c->cls[base / 8 % 2], EC_INT);
+    merge_cls(&c->cls[base / 8 % 4], EC_INT);
     return;
   }
 }
@@ -1926,12 +1971,18 @@ static Cls classify_agg(Type *t) {
   Cls c = {0};
   if (t->size <= 0)
     return c;          // empty: no registers, no stack
-  if (t->size > 16) {
+  bool wide = t->size == 32 && (opt_isa & ISA_AVX);
+  if (t->size > 16 && !wide) {
     c.mem = true;
     return c;
   }
   cls_walk(t, 0, &c);
-  if (c.mem)
+  if (wide) {        // one ymm register, or memory
+    c.mem |= c.cls[0] != EC_SSE || c.cls[1] != EC_SSEUP || c.cls[2] != EC_SSEUP || c.cls[3] != EC_SSEUP;
+    c.n = 1;
+    c.cls[0] = EC_YMM;
+  }
+  if (c.mem || wide)
     return c;
   c.n = (t->size + 7) / 8;
   if (c.cls[1] == EC_SSEUP) {
@@ -1957,7 +2008,9 @@ static bool agg_ok(Type *t) {
     return t->align <= 16;   // a by-pointer copy is at most 16-aligned
   Cls c = classify_agg(t);
   if (c.mem)
-    return t->align <= 16;
+    return t->align <= 16 || vex;
+  if (c.cls[0] == EC_YMM)
+    return true;
   for (int e = 0; e < c.n; e++)
     if (c.cls[e] == EC_SSE && eight_size(t->size, e) != 4 && eight_size(t->size, e) != 8)
       return false;
@@ -2008,8 +2061,9 @@ static void place_arg(PLoc *p, Type *aggr, IrType t, int *gi, int *xi, int64_t *
     return;
   }
   p->kind = PK_STACK;
-  p->off = align_up(*stk, irt_is_vec(t) ? 16 : 8);
-  *stk = p->off + (irt_is_vec(t) ? 16 : 8);
+  int size = irt_is_vec(t) ? irt_size(t) : 8;
+  p->off = align_up(*stk, size);
+  *stk = p->off + size;
 }
 
 // Places the arguments of a call, one PLoc each in pl. Returns the size of the
@@ -2197,13 +2251,13 @@ static void load_part(int dst, int base, int64_t off, int64_t n, int tmp) {
 // --- Parallel moves of the incoming scalar parameters -------------------------
 
 // One move: dst <- src, each a register number or (-1) a memory operand.
-typedef struct { int dst, src; Rm dm, sm; bool done, vec; } PMove;
+typedef struct { int dst, src; Rm dm, sm; bool done; IrType t; } PMove;
 
 static void pmove_do(PMove *m, bool fp) {
   Rm d = m->dst >= 0 ? rm_reg(m->dst) : m->dm;
   Rm s = m->src >= 0 ? rm_reg(m->src) : m->sm;
-  if (m->vec)
-    mov_vec(d, s, XMM_SCRATCH);
+  if (irt_is_vec(m->t))
+    mov_vector(m->t, d, s, XMM_SCRATCH);
   else if (fp)
     mov_xmm(d, s, XMM_SCRATCH);
   else
@@ -2240,13 +2294,20 @@ static void emit_pmoves(PMove *m, int n, bool fp) {
       i++;
     int r = m[i].dst;
     if (fp)
-      enc_sse(code, 0, false, 0x28, tmp, rm_reg(r));  // movaps tmp, r
+      enc_move(upper_in ? IRT_V256 : IRT_V128, 0x28, tmp, rm_reg(r));
     else
       enc_mov_rr(code, 8, tmp, r);
     for (int j = 0; j < n; j++)
       if (!m[j].done && m[j].src == r)
         m[j].src = tmp;
   }
+}
+
+static Rm entry_mem(int64_t off) {
+  if (frame_align <= 16)
+    return rm_mem(frame_base, off + entry_adj);
+  enc_load(code, 8, R11, rm_mem(RSP, old_rsp_off));
+  return rm_mem(R11, off + 8 * nsaved);
 }
 
 // Incoming arguments, at entry, before any other instruction. The stores of the
@@ -2261,7 +2322,7 @@ static void emit_entry(IrBlock *b) {
   for (int k = 0; k < b->ninsts; k++) {
     IrInst *in = &b->insts[k];
     if (in->op == IR_PARAM && in->aggr && ploc[in->imm].ref && ploc[in->imm].kind == PK_REGS)
-      enc_store(code, 8, rm_mem(frame_base, ploc[in->imm].off + entry_adj), ploc[in->imm].reg[0]);
+      enc_store(code, 8, entry_mem(ploc[in->imm].off), ploc[in->imm].reg[0]);
   }
   for (int k = 0; k < b->ninsts; k++) {
     IrInst *in = &b->insts[k];
@@ -2282,13 +2343,15 @@ static void emit_entry(IrBlock *b) {
         store_part(frame_base, so + 8 * e, src, ne);
       }
       else
-        enc_sse(code, sse_part_pfx(p->cls[e], ne), false, 0x11, p->reg[e], rm_mem(frame_base, so + 8 * e));
+        enc_part(p->cls[e], ne, 0x11, p->reg[e], rm_mem(frame_base, so + 8 * e));
     }
   }
 
   PMove *gm = calloc(F->nparams + 1, sizeof(PMove));
   PMove *fm = calloc(F->nparams + 1, sizeof(PMove));
   int ng = 0, nf = 0;
+  bool based = false;         // r11 is the base of the arguments on the stack
+  Rm base = rm_mem(frame_base, entry_adj);
   for (int k = 0; k < b->ninsts; k++) {
     IrInst *in = &b->insts[k];
     if (in->op != IR_PARAM || in->aggr || vdead(in->dst))
@@ -2300,9 +2363,13 @@ static void emit_entry(IrBlock *b) {
     m->dst = d.kind == RM_REG ? d.reg : -1;
     m->dm = d;
     m->src = p->kind == PK_REGS ? p->reg[0] : -1;
-    m->sm = rm_mem(frame_base, p->off + entry_adj);
+    if (p->kind == PK_STACK && !based) {
+      base = entry_mem(0);
+      based = true;
+    }
+    m->sm = rm_mem(base.reg, p->off + base.disp);
     m->done = false;
-    m->vec = irt_is_vec(F->vregs[in->dst].type);
+    m->t = F->vregs[in->dst].type;
   }
   emit_pmoves(gm, ng, false);
   emit_pmoves(fm, nf, true);
@@ -2316,10 +2383,11 @@ static void emit_entry(IrBlock *b) {
     PLoc *p = &ploc[in->imm];
     int64_t so = F->slots[in->addr.slot].offset + in->addr.offset;
     if (p->ref) {
-      enc_load(code, 8, R11, rm_mem(frame_base, p->off + entry_adj));
+      enc_load(code, 8, R11, entry_mem(p->off));
       block_move(false, frame_base, so, R11, 0, p->size);
     } else {
-      block_move(false, frame_base, so, frame_base, p->off + entry_adj, p->size);
+      Rm from = entry_mem(p->off);
+      block_move(false, frame_base, so, from.reg, from.disp, p->size);
     }
   }
 }
@@ -2346,7 +2414,7 @@ static void emit_ret_aggr(IrInst *in) {
     if (c.cls[e] == EC_INT)
       load_part(rg[gi++], base, 8 * e, ne, RCX);
     else
-      enc_sse(code, sse_part_pfx(c.cls[e], ne), false, 0x10, si++, rm_mem(base, 8 * e));
+      enc_part(c.cls[e], ne, 0x10, si++, rm_mem(base, 8 * e));
   }
 }
 
@@ -2411,6 +2479,7 @@ static void emit_cxmul(IrInst *in) {
     enc_sse(code, pfx, false, 0x11, x, rm_mem(frame_base, area + i * size));
   }
   enc_lea(code, R11, rm_mem(frame_base, area));
+  clean_upper();
   size_t at = enc_call(code);
   obj_reloc(sec, at, R_X86_64_PLT32, obj_symbol(O, cxmul_thunk(in->type)), -4);
   int x = pick_xmm(in->dst, NULL);
@@ -2505,7 +2574,7 @@ static void emit_stack_arg(IrOperand *o, PLoc *p) {
     int sb = gpr_of(o, R11);
     block_move(false, RSP, p->off, sb, 0, o->aggr->size);
   } else if (irt_is_vec(o->type)) {
-    mov_vec(rm_mem(RSP, p->off), vrm(o->vreg), XMM_SCRATCH);
+    mov_vector(o->type, rm_mem(RSP, p->off), vrm(o->vreg), XMM_SCRATCH);
   } else if (irt_is_fp(o->type)) {
     Rm s = vrm(o->vreg);
     if (s.kind == RM_REG) {
@@ -2614,10 +2683,10 @@ static void emit_setup_unit(IrInst *in, PLoc *pl, int u) {
       if (p->cls[e] == EC_INT)
         load_part(p->reg[e], base, 8 * e, ne, RAX);
       else
-        enc_sse(code, sse_part_pfx(p->cls[e], ne), false, 0x10, p->reg[e], rm_mem(base, 8 * e));
+        enc_part(p->cls[e], ne, 0x10, p->reg[e], rm_mem(base, 8 * e));
     }
   } else if (irt_is_vec(o->type)) {
-    mov_vec(rm_reg(p->reg[0]), vrm(o->vreg), XMM_SCRATCH);
+    mov_vector(o->type, rm_reg(p->reg[0]), vrm(o->vreg), XMM_SCRATCH);
   } else if (irt_is_fp(o->type)) {
     mov_xmm(rm_reg(p->reg[0]), vrm(o->vreg), XMM_SCRATCH);
   } else if (o->kind == IRO_IMM) {
@@ -2707,8 +2776,80 @@ static bool call_needs_stash(IrInst *in) {
 
 static EhFunc eh;
 
+// The upper halves of the ymm registers: while one may be in use, instructions
+// in the SSE encoding are slow on many processors. As the code that is called,
+// or returned to, may have such, vzeroupper comes before calls and returns,
+// unless a ymm register is an argument or the result.
+static bool upper;           // they may be in use here; upper_in: at the start of each block,
+                             // NULL if the function never uses them
+
+static void clean_upper(void) {
+  if (!upper)
+    return;
+  buf_u8(code, 0xC5);
+  buf_u8(code, 0xF8);
+  buf_u8(code, 0x77);
+  upper = false;
+}
+
+static bool is_v256(IrOperand *o) { return o->kind == IRO_VREG && F->vregs[o->vreg].type == IRT_V256; }
+static bool in_ymm(Type *aggr) { return aggr && classify_agg(aggr).cls[0] == EC_YMM && !classify_agg(aggr).mem; }
+
+// Whether they may be in use after in, if they are (or not) before it.
+static bool upper_after(IrInst *in, bool before) {
+  switch (in->op) {
+  case IR_CALL:
+    return (in->has_dst && F->vregs[in->dst].type == IRT_V256) || in_ymm(in->aggr);
+  case IR_CXMUL: case IR_RESUME:
+    return false;
+  case IR_ASM:
+    if (strstr(in->as->s->text, "vzero"))
+      return false;
+    for (int i = 0; i < in->nargs; i++)
+      before |= is_v256(&in->args[i]);
+    return before || strstr(in->as->s->text, "ymm");
+  case IR_INSN:
+    before |= in->insn->wide;
+    break;
+  case IR_PARAM:
+    before |= in_ymm(in->aggr);
+    break;
+  default:
+    break;
+  }
+  return before || (in->has_dst && F->vregs[in->dst].type == IRT_V256) || is_v256(&in->a) || is_v256(&in->b);
+}
+
+static void find_upper(void) {
+  free(upper_in);
+  upper_in = NULL;
+  upper = false;
+  bool any = false;
+  for (int i = 0; vex && i < F->nblocks && !any; i++)
+    for (int k = 0; k < F->blocks[i]->ninsts && !any; k++)
+      any = upper_after(&F->blocks[i]->insts[k], false);
+  if (!any)
+    return;
+  upper_in = calloc(F->nblocks + 1, sizeof(bool));
+  for (bool again = true; again;) {
+    again = false;
+    for (int i = 0; i < F->nblocks; i++) {
+      IrBlock *b = F->blocks[i];
+      bool u = upper_in[i];
+      for (int k = 0; k < b->ninsts; k++) {
+        IrInst *in = &b->insts[k];
+        u = upper_after(in, u);
+        for (int t = 0; u && t < 2; t++)     // of a call, the landing pad
+          if (in->target[t] && !upper_in[in->target[t]->id])
+            upper_in[in->target[t]->id] = again = true;
+      }
+    }
+  }
+}
+
 static void emit_resume(IrInst *in) {
   mov_int(8, rm_reg(RDI), vrm(in->a.vreg), RAX);
+  clean_upper();
   size_t begin = code->len;
   size_t at = enc_call(code);
   obj_reloc(sec, at, R_X86_64_PLT32, obj_symbol(O, "_Unwind_Resume"), -4);
@@ -2793,6 +2934,10 @@ static void emit_call(IrInst *in) {
         error("internal error: indirect call target in scratch r%d in %s", tgt.reg, F->fn->name);
     }
   }
+  for (int j = 0; j < nargs; j++)
+    if (pl[j].kind == PK_REGS && (in->args[j].aggr ? in_ymm(in->args[j].aggr) : in->args[j].type == IRT_V256))
+      upper = false;
+  clean_upper();
   size_t begin = code->len;
   if (in->callee) {
     size_t at = enc_call(code);
@@ -2835,7 +2980,7 @@ static void emit_call(IrInst *in) {
       if (c.cls[e] == EC_INT)
         store_part(base, 8 * e, rg[gi++], ne);
       else
-        enc_sse(code, sse_part_pfx(c.cls[e], ne), false, 0x11, si++, rm_mem(base, 8 * e));
+        enc_part(c.cls[e], ne, 0x11, si++, rm_mem(base, 8 * e));
     }
   }
   free(pl);
@@ -2846,7 +2991,9 @@ static void emit_call(IrInst *in) {
 static void emit_epilogue(void) {
   for (int i = 0; i < nsaved_xmm; i++)
     enc_sse(code, 0, false, 0x10, saved_xmm[i], rm_mem(RSP, xmm_save_off + 16 * i));   // movups
-  if (frame_sub)
+  if (frame_align > 16)
+    enc_load(code, 8, RSP, rm_mem(RSP, old_rsp_off));
+  else if (frame_sub)
     enc_alu_ri(code, ALU_ADD, 8, rm_reg(RSP), frame_sub);
   for (int i = nsaved - 1; i >= 0; i--)
     enc_pop(code, saved_regs[i]);
@@ -2874,35 +3021,35 @@ static void enc_sse_ib(ByteBuf *b, int pfx, uint8_t op, int reg, Rm rm, uint8_t 
 // Packed register-register op: pfx 0F op /r with reg = x, rm = y.
 static void vop_rr(int pfx, uint8_t op, int x, int y) { enc_sse(code, pfx, false, op, x, rm_reg(y)); }
 
-// Copies a 16-byte V128 location to another (movaps reg,reg; movups otherwise).
-static void mov_vec(Rm d, Rm s, int scratch) {
-  if (d.kind == RM_REG && s.kind == RM_REG) {
-    if (d.reg != s.reg)
-      enc_sse(code, 0, false, 0x28, d.reg, rm_reg(s.reg)); // movaps
-  } else if (d.kind == RM_REG) {
-    enc_sse(code, 0, false, 0x10, d.reg, s);               // movups load
-  } else if (s.kind == RM_REG) {
-    enc_sse(code, 0, false, 0x11, s.reg, d);               // movups store
+// Copies a vector of type t (movaps reg,reg; movups otherwise).
+static void mov_vector(IrType t, Rm d, Rm s, int scratch) {
+  if (d.kind == RM_REG && s.kind == RM_REG && d.reg == s.reg)
+    return;
+  if (d.kind == RM_REG) {
+    enc_move(t, s.kind == RM_REG ? 0x28 : 0x10, d.reg, s);
   } else {
-    enc_sse(code, 0, false, 0x10, scratch, s);
-    enc_sse(code, 0, false, 0x11, scratch, d);
+    if (s.kind != RM_REG)
+      enc_move(t, 0x10, scratch, s);
+    enc_move(t, 0x11, s.kind == RM_REG ? s.reg : scratch, d);
   }
 }
 
-// Register holding V128 vreg v: its own, or `scratch` after a 16-byte load.
+static void mov_vec(Rm d, Rm s, int scratch) { mov_vector(IRT_V128, d, s, scratch); }
+
+// Register holding vector vreg v: its own, or `scratch` after a load.
 static int vec_src(int v, int scratch) {
   Rm m = vrm(v);
   if (m.kind == RM_REG)
     return m.reg;
-  enc_sse(code, 0, false, 0x10, scratch, m); // movups
+  enc_move(F->vregs[v].type, 0x10, scratch, m);
   return scratch;
 }
 
-// Stores xmm register x into V128 vreg v (no-op for dead vregs).
+// Stores register x into vector vreg v (no-op for dead vregs).
 static void put_vec(int v, int x) {
   if (vdead(v))
     return;
-  mov_vec(vrm(v), rm_reg(x), XMM_SCRATCH);
+  mov_vector(F->vregs[v].type, vrm(v), rm_reg(x), XMM_SCRATCH);
 }
 
 // I32 lanes: a * b mod 2^32 without pmulld. pmuludq multiplies the low dwords
@@ -3001,8 +3148,11 @@ static void emit_vbin(IrInst *in) {
     a = b;
     b = t;
   }
-  int x = pick_xmm(v, &b);
-  mov_vec(rm_reg(x), vrm(a.vreg), XMM_SCRATCH);
+  int x = pick_xmm(v, vex ? NULL : &b), from = x;
+  if (vex)
+    from = vec_src(a.vreg, XMM_SCRATCH);
+  else
+    mov_vec(rm_reg(x), vrm(a.vreg), XMM_SCRATCH);
   int y = vec_src(b.vreg, VS1);
   uint8_t op;
   int pfx = 0x66;
@@ -3018,7 +3168,10 @@ static void emit_vbin(IrInst *in) {
   case IR_FDIV: op = 0x5E; pfx = L == IRT_F64 ? 0x66 : 0; break; // divps / divpd
   default: return; // rejected by ir_verify
   }
-  vop_rr(pfx, op, x, y);
+  if (vex)
+    enc_vex(code, pfx, 1, false, false, op, from, x, rm_reg(y));
+  else
+    vop_rr(pfx, op, x, y);
   put_vec(v, x);
 }
 
@@ -3094,7 +3247,7 @@ static void emit_vload(IrInst *in) {
   int v = in->dst;
   int x = pick_xmm(v, NULL);                             // scratch when dead
   Mem m = addr_mem(&in->addr);
-  size_t at = enc_sse(code, 0, false, 0x10, x, m.rm);   // movups x, [addr]
+  size_t at = enc_move(in->type, 0x10, x, m.rm);         // movups x, [addr]
   mem_fix(&m, at);
   put_vec(v, x);
 }
@@ -3102,7 +3255,7 @@ static void emit_vload(IrInst *in) {
 static void emit_vstore(IrInst *in) {
   int s = vec_src(in->a.vreg, XMM_SCRATCH);
   Mem m = addr_mem(&in->addr);
-  size_t at = enc_sse(code, 0, false, 0x11, s, m.rm);   // movups [addr], s
+  size_t at = enc_move(in->type, 0x11, s, m.rm);         // movups [addr], s
   mem_fix(&m, at);
 }
 
@@ -3149,6 +3302,9 @@ static bool insn_spilled_mem(IrInst *in) {
   return irt_is_vec(o->type) && vrm(o->vreg).kind == RM_MEM;
 }
 
+// Whether the scratch register of the result can be that of an argument, too.
+static bool insn_shares(Insn *s) { return vex && !s->tied && !s->early; }
+
 // Whether the scratch registers suffice.
 static bool insn_ok(IrInst *in) {
   if (in->has_dst && vdead(in->dst))
@@ -3157,7 +3313,7 @@ static bool insn_ok(IrInst *in) {
   if (in->has_dst) {
     int r = insn_result(in);
     if (in->insn->s.ops[0].cls == AC_FP)
-      nfp += r == INSN_XMM(0);
+      nfp += r == INSN_XMM(0) && !insn_shares(in->insn);
     else
       nint += r == insn_gpr[0];
   }
@@ -3185,18 +3341,35 @@ static void insn_emit_mem(Insn *s, int *reg, int n, Mem m, Token *tok) {
   memcpy(buf, code->data + start, len);
   buf[len] = 0;
   code->len = start;
+  bool is_vex = buf[0] == 0xC5 || buf[0] == 0xC4;
   while (buf[i] == 0x66 || buf[i] == 0xF2 || buf[i] == 0xF3)
     pfx = buf[i++];
   if ((buf[i] & 0xF0) == 0x40)
     rex = buf[i++];
+  uint8_t map = 1, last = 0;   // of VEX
+  if (is_vex) {
+    rex = ~buf[1] >> 5 & 4;    // R; and as in REX, X and B, which have to be 0
+    if (buf[0] == 0xC4) {
+      rex |= ~buf[1] >> 5 & 3;
+      map = buf[1] & 31;
+    }
+    last = buf[buf[0] == 0xC4 ? 2 : 1] & (buf[0] == 0xC4 ? 0xff : 0x7f);
+    i = buf[0] == 0xC4 ? 3 : 2;
+  }
   int opc = i;
-  if (buf[i] == 0x0F)
+  if (!is_vex && buf[i] == 0x0F)
     nopc = buf[i + 1] == 0x38 || buf[i + 1] == 0x3A ? 3 : 2;
   i += nopc;
   int modrm = buf[i++];
-  if (nopc == 1 || modrm >> 6 != 3 || modrm & 7 || rex & 3)
+  if ((nopc == 1 && !is_vex) || modrm >> 6 != 3 || modrm & 7 || rex & 3)
     error_tok(tok, "the last operand of '%s' cannot be in memory", s->s.text);
-  size_t at = e_insn(code, pfx, rex >> 3 & 1, false, &buf[opc], nopc, (modrm >> 3 & 7) | (rex << 1 & 8), m.rm);
+  int r = (modrm >> 3 & 7) | (rex << 1 & 8);
+  size_t at;
+  if (is_vex)
+    at = enc_vex(code, (int[]){0, PFX_66, PFX_F3, PFX_F2}[last & 3], map, last >> 7, last >> 2 & 1, buf[opc],
+                 ~last >> 3 & 15, r, m.rm);
+  else
+    at = e_insn(code, pfx, rex >> 3 & 1, false, &buf[opc], nopc, r, m.rm);
   m.addend -= len - i;
   mem_fix(&m, at);
   buf_write(code, &buf[i], len - i);
@@ -3211,7 +3384,7 @@ static void emit_insn(IrInst *in) {
   if (in->has_dst) {
     reg[0] = insn_result(in);
     if (s->s.ops[0].cls == AC_FP)
-      nx = reg[0] == INSN_XMM(0);
+      nx = reg[0] == INSN_XMM(0) && !insn_shares(s);
     else
       ng = reg[0] == insn_gpr[0];
   }
@@ -3256,7 +3429,7 @@ static void emit_insn(IrInst *in) {
     reg[n] = tied ? reg[0] : INSN_XMM(nx);
     nx += !tied;
     if (irt_is_vec(o->type))
-      mov_vec(rm_reg(reg[n]), m, XMM_SCRATCH);
+      mov_vector(o->type, rm_reg(reg[n]), m, XMM_SCRATCH);
     else
       mov_xmm(rm_reg(reg[n]), m, XMM_SCRATCH);
   }
@@ -3313,7 +3486,7 @@ static void emit_inst(IrInst *in) {
     if (vdead(in->dst))
       break;
     if (irt_is_vec(in->type))
-      mov_vec(vrm(in->dst), vrm(in->a.vreg), XMM_SCRATCH);
+      mov_vector(in->type, vrm(in->dst), vrm(in->a.vreg), XMM_SCRATCH);
     else if (irt_is_fp(in->type))
       mov_xmm(vrm(in->dst), vrm(in->a.vreg), XMM_SCRATCH);
     else
@@ -3387,12 +3560,14 @@ static void emit_inst(IrInst *in) {
       if (in->b.kind == IRO_VREG)
         mov_xmm(rm_reg(1), vrm(in->b.vreg), XMM_SCRATCH);
       if (irt_is_vec(F->vregs[in->a.vreg].type))
-        mov_vec(rm_reg(0), vrm(in->a.vreg), XMM_SCRATCH);
+        mov_vector(F->vregs[in->a.vreg].type, rm_reg(0), vrm(in->a.vreg), XMM_SCRATCH);
       else if (irt_is_fp(F->vregs[in->a.vreg].type))
         mov_xmm(rm_reg(0), vrm(in->a.vreg), XMM_SCRATCH);
       else
         mov_int(8, rm_reg(RAX), vrm(in->a.vreg), -1);
     }
+    if (!in_ymm(in->aggr) && !(in->has_a && !in->aggr && is_v256(&in->a)))
+      clean_upper();
     emit_epilogue();
     break;
   case IR_UNREACHABLE:
@@ -3474,6 +3649,10 @@ static bool precheck(void) {
         return false;
       if (in->op == IR_INSN && !insn_ok(in))
         return false;
+      if (in->op == IR_CXMUL && vex)     // its function keeps only 16 bytes of each register
+        for (int v = 0; v < F->nvregs; v++)
+          if (F->vregs[v].type == IRT_V256)
+            return false;
       // Symbol and slot addresses are disp32 operands. A vreg base with a big
       // offset is handled in addr_mem with an add.
       if (ir_has_addr(in) &&
@@ -3625,7 +3804,7 @@ static int64_t layout_frame(void) {
   // whose address is taken, and the slots the emitter added. The others get
   // no space.
   bool has_call = asm_calls;
-  int64_t maxout = 0;
+  int64_t maxout = 0, args_align = 16;
   for (int v = 0; v < F->nvregs; v++)
     if (F->vregs[v].loc.kind == IRL_SPILL)
       slot_used[F->vregs[v].loc.slot] = true;
@@ -3652,6 +3831,9 @@ static int64_t layout_frame(void) {
         PLoc *pl = calloc(in->nargs ? in->nargs : 1, sizeof(PLoc));
         int nvec;
         int64_t n = place_call(in, pl, &nvec);
+        for (int j = 0; j < in->nargs; j++)
+          if (pl[j].kind == PK_STACK && !target.ms_abi)
+            args_align = MAX(args_align, in->args[j].aggr ? in->args[j].aggr->align : irt_is_vec(in->args[j].type) ? irt_size(in->args[j].type) : 8);
         free(pl);
         if (n > maxout)
           maxout = n;
@@ -3678,6 +3860,13 @@ static int64_t layout_frame(void) {
     if (nsaved_xmm)
       ms_frame = true;
   }
+  // Only functions with AVX align their frame to more: for variables, and
+  // for arguments on the stack.
+  frame_align = 16;
+  for (int s = 0; vex && !target.ms_abi && s < F->nslots; s++)
+    if (slot_used[s] && F->slots[s].align > frame_align)
+      frame_align = F->slots[s].align;
+  frame_align = MAX(frame_align, args_align);
   if (has_call || need16 || ms_frame) {
     // Framed: the outgoing area at rsp+0, the slots above it.
     int64_t cur = maxout;
@@ -3685,7 +3874,7 @@ static int64_t layout_frame(void) {
       IrSlot *sl = &F->slots[s];
       if (!slot_used[s])
         continue;
-      int64_t a = sl->align > 16 ? 16 : sl->align;
+      int64_t a = MIN(sl->align, frame_align);
       cur = align_up(cur, a);
       sl->offset = cur;
       cur += sl->size;
@@ -3694,7 +3883,11 @@ static int64_t layout_frame(void) {
       xmm_save_off = align_up(cur, 16);
       cur = xmm_save_off + 16 * nsaved_xmm;
     }
-    frame_sub = align_up(cur, 16) + (nsaved % 2 == 0 ? 8 : 0);
+    if (frame_align > 16) {
+      old_rsp_off = align_up(cur, 8);
+      cur = old_rsp_off + 8;
+    }
+    frame_sub = align_up(cur, frame_align) + (nsaved % 2 == 0 && frame_align == 16 ? 8 : 0);
   } else {
     // Leaf: nothing is called, so the stack alignment is not needed. The
     // slot area is at most 128 bytes: it goes in the red zone below rsp, with
@@ -3750,7 +3943,13 @@ static void emit_prologue(void) {
     enc_alu_ri(code, ALU_SUB, 4, rm_reg(RAX), 1);
     emit_jcc_l(CC_NE, top);
   }
-  if (frame_sub) {
+  if (frame_align > 16) {
+    enc_mov_rr(code, 8, R11, RSP);
+    enc_alu_ri(code, ALU_SUB, 8, rm_reg(RSP), frame_sub);
+    enc_alu_ri(code, ALU_AND, 8, rm_reg(RSP), -frame_align);
+    enc_store(code, 8, rm_mem(RSP, old_rsp_off), R11);
+    eh_cfa_kept(&eh, code->len, RSP, old_rsp_off, 8 * nsaved + 8);
+  } else if (frame_sub) {
     enc_alu_ri(code, ALU_SUB, 8, rm_reg(RSP), frame_sub);
     win_unwind_op(&ms_unw, WU_ALLOC, pro_off(), 0, (uint32_t)frame_sub);
     eh_cfa(&eh, code->len, RSP, 8 * nsaved + frame_sub + 8);
@@ -3940,6 +4139,8 @@ static void shorten_jumps(int rel0) {
 
 bool ir_emit_x86_64(IrFunc *f, ObjFile *out) {
   F = f;
+  opt_isa = f->fn->isa;
+  vex = opt_isa & ISA_AVX;
   for (int i = 0; i < f->nblocks; i++)
     f->blocks[i]->id = i;
 
@@ -4013,6 +4214,7 @@ bool ir_emit_x86_64(IrFunc *f, ObjFile *out) {
     }
 
   compute_param_locs();
+  find_upper();
   int64_t frame = layout_frame();
 
   O = out;
@@ -4046,11 +4248,13 @@ bool ir_emit_x86_64(IrFunc *f, ObjFile *out) {
     // block laid out before it (a terminator may have left some).
     flags_v = -1;
     flags_cmp = false;
+    upper = upper_in && upper_in[i];
     for (int k = 0; k < b->ninsts; k++) {
       if (b->insts[k].op == IR_ASM) {
         flags_dead = false;
         ir_asm_emit(&asm_env, b, k);
         has_asm = true;
+        upper = upper_in && upper_after(&b->insts[k], upper);
         k += ir_asm_outs(b, k);
         flags_v = -1;
         flags_cmp = false;
@@ -4063,6 +4267,7 @@ bool ir_emit_x86_64(IrFunc *f, ObjFile *out) {
       else
         emit_inst(&b->insts[k]);
       fold_v = -1;
+      upper = upper_in && upper_after(&b->insts[k], upper);
     }
   }
 
@@ -4085,6 +4290,7 @@ bool ir_emit_x86_64(IrFunc *f, ObjFile *out) {
     win_unwind_emit(out, sec, start, code->len, &ms_unw);
   eh_emit(out, sec, &eh, code->len);
   f->fn->stack_size = (int)frame;
+  vex = false;     // the function serves all callers
   for (int k = 0; k < 2; k++)
     if (cxmul[k] && !obj_symbol(out, cxmul_thunk(k ? IRT_F64 : IRT_F32))->sec)
       emit_cxmul_thunk(k ? IRT_F64 : IRT_F32, cxmul[k]);

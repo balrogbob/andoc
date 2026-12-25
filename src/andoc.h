@@ -1229,7 +1229,7 @@ typedef struct {     // a landing pad: where the unwinder enters a function
   uint64_t pos;      // in the text section
 } EhPad;
 
-typedef struct { uint64_t at; int op, reg; int64_t off; } EhCfi;
+typedef struct { uint64_t at; int op, reg; int64_t off, slot; } EhCfi;
 typedef struct { uint64_t begin, end; EhPad *pad; } EhCall;
 
 typedef struct {     // the tables of one function
@@ -1250,6 +1250,8 @@ void eh_pad_add(EhPad *p, EhPad *outer);         // appends what the pad further
 void eh_start(EhFunc *f, uint64_t begin);        // keeps the arrays of the last function
 // From offset `at` on, the CFA (the stack pointer before the call) is reg + off.
 void eh_cfa(EhFunc *f, uint64_t at, int reg, int64_t off);
+// ... the CFA is off above the address at reg + slot.
+void eh_cfa_kept(EhFunc *f, uint64_t at, int reg, int64_t slot, int64_t off);
 // From offset `at` on, the caller's reg is at CFA + off.
 void eh_saved(EhFunc *f, uint64_t at, int reg, bool fp, int64_t off);
 void eh_call(EhFunc *f, uint64_t begin, uint64_t end, EhPad *pad);   // pad NULL: no handler here

@@ -402,8 +402,8 @@ static bool is_const(IrOperand *o, IrInst **def, int64_t *v) {
   return true;
 }
 
-static Insn *insn_of(char *text, Token *tok, bool operand) {
-  Type *ty = vector_of(ty_int, 4, NULL);
+static Insn *insn_of(char *text, Token *tok, IrType t, bool operand) {
+  Type *ty = vector_of(ty_int, irt_size(t) / 4, NULL);
   Node arg = {.kind = ND_NULL_EXPR, .ty = ty, .tok = tok}, *args = operand ? &arg : NULL;
   return new_insn(INSN_PURE, text, ty, &args, tok);
 }
@@ -411,32 +411,30 @@ static Insn *insn_of(char *text, Token *tok, bool operand) {
 // The forms with constants, for operands that became constants by inlining: a shift
 // count in a vector register (x86), a splat (arm64).
 static void constant_operand(IrInst *in, IrInst **def) {
-  char *s = in->insn->s.text, op[8];
+  char *s = in->insn->s.text;
   int64_t v;
-  int n = 0;
   if (target.arch == ARCH_ARM64) {
     if (in->nargs == 1 && !strncmp(s, "dup %0.", 7) && strstr(s, ", %w1") && !strstr(s, "%0.8") && !strstr(s, "%0.4h") &&
         !strstr(s, "%0.2") && in->type == IRT_V128 && is_const(&in->args[0], def, &v) && v >= 0 && v < 256) {
-      in->insn = insn_of(format("movi %.*s, #%d", (int)(strchr(s, ',') - s - 4), s + 4, (int)v), in->tok, false);
+      in->insn = insn_of(format("movi %.*s, #%d", (int)(strchr(s, ',') - s - 4), s + 4, (int)v), in->tok, in->type, false);
       in->nargs = 0;
     }
     return;
   }
-  if (in->nargs != 2 || in->type != IRT_V128 || in->args[1].kind != IRO_VREG)
+  if (in->nargs != 2 || !irt_is_vec(in->type) || in->args[1].kind != IRO_VREG)
     return;
+  bool vex = *s == 'v';
+  s += vex;
   if (strncmp(s, "psll", 4) && strncmp(s, "psrl", 4) && strncmp(s, "psra", 4))
     return;
-  n = 5;
-  if (strcmp(s + n, " %2, %0"))
+  if (strcmp(s + 5, vex ? " %2, %1, %0" : " %2, %0"))
     return;
   IrInst *d = def[in->args[1].vreg];
-  if (!d || d->op != IR_INSN || d->nargs != 1 || strcmp(d->insn->s.text, "movd %k1, %0") ||
+  if (!d || d->op != IR_INSN || d->nargs != 1 || strcmp(d->insn->s.text + (vex && *d->insn->s.text == 'v'), "movd %k1, %0") ||
       !is_const(&d->args[0], def, &v))
     return;
-  memcpy(op, s, n);
-  op[n] = 0;
   v = (uint32_t)v > 255 ? 255 : (uint32_t)v;
-  in->insn = insn_of(format("%s $%d, %%0", op, (int)v), in->tok, true);
+  in->insn = insn_of(format(vex ? "v%.5s $%d, %%1, %%0" : "%.5s $%d, %%0", s, (int)v), in->tok, in->type, true);
   in->nargs = 1;
 }
 

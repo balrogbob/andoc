@@ -408,7 +408,10 @@ static int pick_count(AsmPick *q) { return MAX(q->list, 1); }
 static uint32_t pick_regs(AsmPick *q) { return (((uint32_t)1 << pick_count(q)) - 1) << q->reg; }
 
 // The size of the value of vreg v in the frame.
-static int frame_size(IrFunc *f, int v) { return f->vregs[v].type == IRT_V128 ? 16 : 8; }
+static int frame_size(IrFunc *f, int v) { return MAX(irt_size(f->vregs[v].type), 8); }
+
+// The bytes of a register of class c that may have to be kept.
+static int kept_size(int c) { return !c ? 8 : !is_arm() && (opt_isa & ISA_AVX) ? 32 : 16; }
 
 // busy: registers of values that live across the statement; owned: callee-saved
 // registers that the function saves.
@@ -505,7 +508,7 @@ void ir_asm_assign(IrFunc *f, IrInst *in, int nout, const uint32_t busy[2], uint
     pl->save[c] = save[c] | (busy[c] & clobber[c]);
     for (int r = 0; r < 32; r++) {
       if (pl->save[c] >> r & 1)
-        pl->save_slot[32 * c + r] = ir_new_slot(f, c ? 16 : 8, c ? 16 : 8, NULL);
+        pl->save_slot[32 * c + r] = ir_new_slot(f, kept_size(c), c ? 16 : 8, NULL);
       if (pl->used[c] >> r & 1 && asm_callee_saved(c, r))
         owned[c] |= (uint32_t)1 << r;
     }
@@ -608,7 +611,7 @@ static void after(IrAsmEnv *e, ByteBuf *b, IrInst *in, int nout) {
   free(mv);
   for (int r = 0; r < 64; r++)
     if (pl->save[r / 32] >> r % 32 & 1)
-      asm_load(b, r / 32, r % 32, r < 32 ? 8 : 16, e->base, e->slot(pl->save_slot[r]));
+      asm_load(b, r / 32, r % 32, kept_size(r / 32), e->base, e->slot(pl->save_slot[r]));
   for (int i = 0; i < s->nout; i++) {
     IrInst *r = pl->op[i].tmp >= 0 ? result_of(in, nout, i, 0) : NULL;
     if (!r)
@@ -717,10 +720,11 @@ void ir_asm_emit(IrAsmEnv *e, IrBlock *blk, int k) {
       continue;
     IrLoc *l = in->args[a].kind == IRO_VREG ? &e->f->vregs[in->args[a].vreg].loc : NULL;
     bool reg = l && l->kind == IRL_REG;
-    if (l && frame_size(e->f, in->args[a].vreg) == 16) {
+    int size = l ? frame_size(e->f, in->args[a].vreg) : 8;
+    if (size > 8) {
       if (reg)
-        asm_store(&b, AC_FP, l->reg, 16, e->base, e->slot(t));
-      for (int c = 0; !reg && c < 16; c += 8) {
+        asm_store(&b, AC_FP, l->reg, size, e->base, e->slot(t));
+      for (int c = 0; !reg && c < size; c += 8) {
         asm_load(&b, AC_INT, scratch(), 8, e->base, e->slot(l->slot) + c);
         asm_store(&b, AC_INT, scratch(), 8, e->base, e->slot(t) + c);
       }
@@ -732,7 +736,7 @@ void ir_asm_emit(IrAsmEnv *e, IrBlock *blk, int k) {
   }
   for (int r = 0; r < 64; r++)
     if (pl->save[r / 32] >> r % 32 & 1)
-      asm_store(&b, r / 32, r % 32, r < 32 ? 8 : 16, e->base, e->slot(pl->save_slot[r]));
+      asm_store(&b, r / 32, r % 32, kept_size(r / 32), e->base, e->slot(pl->save_slot[r]));
 
   // Values into their registers.
   AsmMove *mv = calloc(4 * pl->npick + 1, sizeof(AsmMove));

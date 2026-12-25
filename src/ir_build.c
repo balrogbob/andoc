@@ -117,7 +117,7 @@ static bool is_scalar_ty(Type *t) {
 
 // Windows x64 passes vectors of 16 bytes by reference, as it does structures, and
 // those of 8 bytes in integer registers. (Results: xmm0 and rax.)
-static bool vector_by_ref(Type *t) { return target.ms_abi && t->kind == TY_VECTOR && t->size == 16; }
+static bool vector_by_ref(Type *t) { return target.ms_abi && t->kind == TY_VECTOR && t->size >= 16; }
 static bool vector_as_int(Type *t) { return target.ms_abi && t->kind == TY_VECTOR && t->size == 8; }
 
 // Aggregates (struct/union by value) in calls, parameters and results are
@@ -139,6 +139,12 @@ static bool aggr_enabled(void) {
 // its members are.
 static bool agg_always_mem(Type *t) {
   return target.arch == ARCH_X86_64 ? t->size > 16 : t->size > 64;
+}
+
+// The largest alignment of an object in the frame. Only functions with AVX align
+// theirs to more than 16.
+static int max_align(void) {
+  return target.arch == ARCH_X86_64 && !target.ms_abi && (opt_isa & ISA_AVX) ? 4096 : 16;
 }
 
 // Reason an aggregate passed or returned by value cannot be built, or NULL.
@@ -174,7 +180,7 @@ static const char *agg_problem(Type *t, int depth, bool mem) {
 static const char *agg_value_problem(Type *t) {
   if (t->size <= 0)
     return "zero-sized struct or union by value";
-  if (t->align > 16)
+  if (t->align > max_align())
     return "over-aligned struct or union by value";
   return agg_problem(t, 0, agg_always_mem(t));
 }
@@ -240,7 +246,7 @@ static IrType ir_type(Ctx *c, Type *t) {
   case TY_DOUBLE:
     return IRT_F64;
   case TY_VECTOR:
-    return t->size == 16 ? IRT_V128 : IRT_F64;
+    return t->size == 32 ? IRT_V256 : t->size == 16 ? IRT_V128 : IRT_F64;
   case TY_BOOL: case TY_CHAR: case TY_SHORT: case TY_INT: case TY_ENUM:
     return t->size > 4 ? IRT_I64 : IRT_I32;
   case TY_LONG: case TY_LLONG:
@@ -2194,7 +2200,7 @@ static void check_local(Ctx *c, Obj *v) {
   const char *p = type_problem(v->ty, 0);
   if (p)
     bail(c, p);
-  if (MAX(v->ty->align, v->align) > 16)
+  if (MAX(v->ty->align, v->align) > max_align())
     bail(c, "over-aligned local");
 }
 
@@ -2311,7 +2317,7 @@ static void build(Ctx *c) {
     if (vector_by_ref(v->ty)) {   // copied to a variable in a register below
       f->param_types[i] = IRT_I64;
       f->param_aggr[i] = v->ty;
-      ptmp[i] = ir_new_slot(f, 16, 16, NULL);
+      ptmp[i] = ir_new_slot(f, v->ty->size, 16, NULL);
       IrInst *in = emit(c, IR_PARAM, IRT_I64);
       in->aggr = v->ty;
       in->addr = (IrAddr){.kind = IRA_SLOT, .slot = ptmp[i]};
@@ -2369,8 +2375,9 @@ static void build(Ctx *c) {
       in->bits = v->ty->size * 8;
     }
     if (vector_by_ref(v->ty) || vector_as_int(v->ty)) {
+      IrType t = ir_type(c, v->ty);
       ptmp[i] = vector_by_ref(v->ty)
-                    ? emit_load(c, (IrAddr){.kind = IRA_SLOT, .slot = ptmp[i]}, IRT_V128, 16, false, false)
+                    ? emit_load(c, (IrAddr){.kind = IRA_SLOT, .slot = ptmp[i]}, t, v->ty->size, false, false)
                     : emit_cvt(c, IR_BITCAST, IRT_F64, ptmp[i], 0);
       vi->promoted = promotable(c, v);
       vi->vreg = ptmp[i];
@@ -2412,6 +2419,7 @@ static void build(Ctx *c) {
 }
 
 IrFunc *ir_build(Obj *fn, const char **why) {
+  opt_isa = fn->isa;
   Ctx *c = calloc(1, sizeof(Ctx));
   c->fn = fn;
   if (setjmp(c->jb)) {

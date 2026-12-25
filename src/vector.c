@@ -523,6 +523,22 @@ static char *arm_text(char *fmt, Type *ty) {
   return (char *)b.data;
 }
 
+// Vectors of 32 bytes. AVX has instructions for them with lanes of floats, AVX2
+// also with integers; most have the text of the one for 16 bytes, which new_insn
+// changes. What there is no instruction for is done with the halves.
+static bool avx2(void) { return opt_isa & ISA_AVX2; }
+static bool by_halves(Type *ty) { return ty->size == 32 && is_integer(ty->base) && !avx2(); }
+static Type *half_type(Type *ty) { return vector_of(ty->base, ty->array_len / 2, NULL); }
+
+static Node *half(Node *a, int i) {
+  Type *ty = half_type(a->ty);
+  return i == 0 ? insn1(ty, "", a) : insn1(ty, avx2() ? "vextracti128 $1, %1, %0" : "vextractf128 $1, %1, %0", a);
+}
+
+static Node *join(Type *ty, Node *lo, Node *hi) {
+  return insn2(ty, avx2() ? "{m} vinserti128 $1, %2, %t1, %0" : "{m} vinsertf128 $1, %2, %t1, %0", lo, hi);
+}
+
 static char lane_letter(int size) { return " bh s   d"[size]; }
 
 // The vector with these bytes.
@@ -533,8 +549,8 @@ static Node *constant(Type *ty, char *bytes, Token *tok) {
     same &= bytes[i] == bytes[0];
   if (x86()) {
     if (same && !bytes[0])
-      return insn(ty, "pxor %0, %0", NULL, NULL, NULL, tok);
-    if (same && bytes[0] == -1)
+      return insn(ty, n == 32 ? "vpxor %x0, %x0, %x0" : "pxor %0, %0", NULL, NULL, NULL, tok);
+    if (same && bytes[0] == -1 && (n < 32 || avx2()))
       return insn(ty, "pcmpeqd %0, %0", NULL, NULL, NULL, tok);
   } else {
     char *q = n == 16 ? "16b" : "8b";
@@ -561,8 +577,8 @@ static Node *constant(Type *ty, char *bytes, Token *tok) {
 
 // Lanes of `size` bytes with the value v.
 static Node *constant_splat(Type *ty, int size, uint64_t v, Token *tok) {
-  char bytes[16];
-  for (int i = 0; i < 16; i++)
+  char bytes[32];
+  for (int i = 0; i < 32; i++)
     bytes[i] = (char)(v >> (8 * (i % size)));
   return constant(ty, bytes, tok);
 }
@@ -570,7 +586,9 @@ static Node *constant_splat(Type *ty, int size, uint64_t v, Token *tok) {
 static bool is_zero(Node *n) {
   while (n->kind == ND_CAST && is_vector(n->ty))
     n = n->lhs;
-  return n->kind == ND_INSN && !n->args && (!strcmp(n->insn->s.text, "pxor %0, %0") || !strcmp(n->insn->s.text, "movi %0.2d, #0"));
+  return n->kind == ND_INSN && !n->args &&
+         (!strcmp(n->insn->s.text, "pxor %0, %0") || !strcmp(n->insn->s.text, "movi %0.2d, #0") ||
+          !strcmp(n->insn->s.text, "vpxor %x0, %x0, %x0"));
 }
 
 // Whether a and b, lowered or not, are the same value, which can be computed twice.
@@ -591,7 +609,9 @@ static Node *vand(Node *a, Node *b);
 static Node *bitwise(NodeKind kind, Node *a, Node *b) {
   Type *ty = a->ty;
   char *t;
-  if (x86())
+  if (by_halves(ty))
+    t = kind == ND_BITAND ? "{m} andps %2, %0" : kind == ND_BITOR ? "{m} orps %2, %0" : "{m} xorps %2, %0";
+  else if (x86())
     t = kind == ND_BITAND ? "{m} pand %2, %0" : kind == ND_BITOR ? "{m} por %2, %0" : "{m} pxor %2, %0";
   else
     t = format("%s %%0.%s, %%1.%s, %%2.%s", kind == ND_BITAND ? "and" : kind == ND_BITOR ? "orr" : "eor",
@@ -609,13 +629,18 @@ static Node *vnot(Node *a) {
   return insn1(a->ty, a->ty->size == 16 ? "mvn %0.16b, %1.16b" : "mvn %0.8b, %1.8b", a);
 }
 
+// x86: ~a & b.
+static Node *andnot(Node *a, Node *b) {
+  return insn2(a->ty, by_halves(a->ty) ? "{m} andnps %2, %0" : "{m} pandn %2, %0", a, b);
+}
+
 // The bits of a where mask has ones, else those of b.
 static Node *select_bits(Node *mask, Node *a, Node *b) {
   if (!x86())
     return insn(a->ty, a->ty->size == 16 ? "bsl %0.16b, %2.16b, %3.16b" : "bsl %0.8b, %2.8b, %3.8b",
                 cast(mask, a->ty), a, cast(b, a->ty), a->tok);
   mask = hold(cast(mask, a->ty));
-  return vor(vand(a, mask), insn2(a->ty, "{m} pandn %2, %0", mask, cast(b, a->ty)));
+  return vor(vand(a, mask), andnot(mask, cast(b, a->ty)));
 }
 
 // x86: a shift of whole lanes by a constant: shift(a, "psrlw", 8).
@@ -646,9 +671,11 @@ static Node *in_memory(Node *lv, Type *ty, Node *idx) {
 // Element i of the value a.
 static Node *element(Node *a, int i) {
   Type *base = a->ty->base;
-  int size = base->size;
+  int size = base->size, n = a->ty->array_len;
+  if (a->ty->size == 32 && size < 16)
+    return element(half(a, i >= n / 2), i % (n / 2));
   if (size == 16)          // long double, __int128
-    return in_memory(in_temp(a), base, num(0, ty_int, a->tok));
+    return in_memory(in_temp(a), base, num(i, ty_int, a->tok));
   if (is_flonum(base)) {
     if (i == 0)
       return insn1(base, "", a);
@@ -720,6 +747,14 @@ static Node *insert(Node *a, int i, Node *e) {
   Token *tok = a->tok;
   if (ty->array_len == 1)
     return resize(in_lane0(e, false), ty);
+  if (ty->size == 32) {
+    int n = ty->array_len / 2;
+    a = hold(a);
+    Node *h = n == 1 ? in_lane0(e, false) : insert(half(a, i >= n), i % n, e);
+    if (i >= n)
+      return join(ty, a, h);
+    return insn2(ty, avx2() ? "{m} vinserti128 $0, %2, %1, %0" : "{m} vinsertf128 $0, %2, %1, %0", a, h);
+  }
   if (!x86()) {
     char c = lane_letter(base->size);
     if (is_flonum(base))
@@ -753,7 +788,9 @@ static Node *build(Type *ty, Node **e, Token *tok) {
   Type *base = ty->base, *ty16 = wide(base);
   int n = ty->array_len, nvar = 0, last = 0;
   bool same = true;
-  char bytes[16] = {0};
+  char bytes[32] = {0};
+  if (base->size == 16 && n == 2)
+    return join(ty, in_lane0(cast(lower(e[0]), base), false), in_lane0(cast(lower(e[1]), base), false));
   if (base->size == 16)
     return in_lane0(cast(lower(e[0]), base), false);
   for (int i = 0; i < n; i++) {
@@ -770,8 +807,10 @@ static Node *build(Type *ty, Node **e, Token *tok) {
   if (same)
     return splat(ty, lower(e[0]));
   bool zeros = nvar == 1 && last == 0;
-  for (int i = 0; i < 16; i++)
+  for (int i = 0; i < 32; i++)
     zeros &= !bytes[i];
+  if (zeros && ty->size == 32)     // clears the upper half
+    return insn1(ty, "vmovaps %1, %x0", in_lane0(lower(e[0]), true));
   if (zeros)
     return resize(in_lane0(lower(e[0]), true), ty);
   if (nvar <= n / 4 || (nvar == 1 && base->size == 4)) {
@@ -780,6 +819,10 @@ static Node *build(Type *ty, Node **e, Token *tok) {
       if (!is_const_node(e[i]) || !quiet_constant(e[i]))
         r = insert(r, i, lower(e[i]));
     return r;
+  }
+  if (ty->size == 32) {
+    Node *lo = build(half_type(ty), e, tok);
+    return join(ty, lo, build(half_type(ty), e + n / 2, tok));
   }
   Node *v[16];
   for (int i = 0; i < n; i++)
@@ -824,8 +867,18 @@ static Node *splat(Type *ty, Node *e) {
       return insn1(ty, arm_text(base->size == 8 ? "dup %0$, %1.d[0]" : "dup %0$, %1.s[0]", ty), e);
     return insn1(ty, arm_text(base->size == 8 ? "dup %0$, %x1" : "dup %0$, %w1", ty), base->size < 4 ? cast(e, ty_int) : e);
   }
+  if (ty->size == 32 && (base->size == 16 || !avx2())) {
+    Node *lo = hold(base->size == 16 ? in_lane0(e, false) : splat(half_type(ty), e));
+    return join(ty, lo, lo);
+  }
+  if (avx2() && base->kind == TY_FLOAT)
+    return insn1(ty, "{m4} vbroadcastss %1, %0", e);
+  if (ty->size == 32 && is_flonum(base))
+    return insn1(ty, "{m8} vbroadcastsd %1, %0", e);
   Node *v = in_lane0(e, false);
   Token *tok = e->tok;
+  if (avx2() && !is_flonum(base))
+    return insn1(ty, format("vpbroadcast%c %%1, %%0", " bw d   q"[base->size]), v);
   if (base->size == 1)
     v = insn1(v->ty, "punpcklbw %0, %0", v);
   if (base->size <= 2)
@@ -884,12 +937,29 @@ static Node *shuffle_dwords(Node *a, Node *b, int *d, bool fp) {
     nb += d[i] >= 4;
   }
   if (!nb) {
+    if (ty->size == 32 && fp && like(d, 4, (int[]){0, 1, 0, 1}))
+      return insn2(ty, "{m} unpcklpd %2, %0", a, a);
     if (fp && like(d, 4, (int[]){0, 1, 0, 1}))
       return insn2(ty, "movlhps %2, %0", a, a);
     if (!fp && like(d, 4, (int[]){0, 1, 0, 1}))
       return insn2(ty, "punpcklqdq %2, %0", a, a);
     return fp ? insn2(ty, "shufps %2, %0, %0", a, imm(pick(d), tok))
               : insn2(ty, "{m} pshufd %2, %1, %0", a, imm(pick(d), tok));
+  }
+  if (ty->size == 32) {
+    if (fp && like(d, 4, (int[]){0, 1, 4, 5}))
+      return insn2(ty, "{m} unpcklpd %2, %0", a, b);
+    if (fp && like(d, 4, (int[]){4, 5, 0, 1}))
+      return insn2(ty, "{m} unpcklpd %2, %0", b, a);
+    bool in_place = true;
+    for (int i = 0; i < 4; i++)
+      in_place &= d[i] < 0 || d[i] % 4 == i;
+    if (in_place) {
+      int m = 0;
+      for (int i = 0; i < 4; i++)
+        m |= (d[i] >= 4) * (0x11 << i);
+      return insn(ty, fp ? "{m} vblendps %3, %2, %1, %0" : "{m} vpblendd %3, %2, %1, %0", a, b, imm(m, tok), tok);
+    }
   }
   static struct { int d[4]; char *i, *f; } two[] = {
       {{0, 4, 1, 5}, "{m} punpckldq %2, %0", "{m} unpcklps %2, %0"},
@@ -947,7 +1017,8 @@ static Node *shuffle_dwords(Node *a, Node *b, int *d, bool fp) {
   return insn(ty, shufps, t, a, imm(pick(v), tok), tok);
 }
 
-// 16 bytes from a and b, by the indices s. a and b are held and of one type.
+// 16 bytes from a and b, by the indices s. a and b are held and of one type. If they
+// have 32 bytes, both halves are shuffled in the same way.
 static Node *shuffle_x86(Node *a, Node *b, int8_t *s) {
   Type *ty = a->ty;
   Token *tok = a->tok;
@@ -967,11 +1038,15 @@ static Node *shuffle_x86(Node *a, Node *b, int8_t *s) {
         return insn2(ty, "{m} unpcklpd %2, %0", a, b);
       if (like(d, 2, (int[]){2, 0}))
         return insn2(ty, "{m} unpcklpd %2, %0", b, a);
+      if (ty->size == 32 && (like(d, 2, (int[]){2, 1}) || like(d, 2, (int[]){0, 3})))
+        return insn(ty, "{m} vblendpd %3, %2, %1, %0", a, b, imm(d[0] == 2 ? 5 : 10, tok), tok);
       if (like(d, 2, (int[]){2, 1}))
         return insn2(ty, "movsd %2, %0", a, b);
       if (like(d, 2, (int[]){0, 3}))
         return insn2(ty, "movsd %2, %0", b, a);
       int v = (d[0] < 0 ? 0 : d[0] & 1) | (d[1] < 0 ? 1 : d[1] & 1) << 1;
+      if (ty->size == 32)
+        v *= 5;
       return insn(ty, "{m} shufpd %3, %2, %0", d[0] >= 2 ? b : a, d[1] >= 2 ? b : a, imm(v, tok), tok);
     }
   }
@@ -1056,13 +1131,16 @@ static Node *shuffle_x86(Node *a, Node *b, int8_t *s) {
                                    : vor(shift(a, "psrldq", k), shift(b, "pslldq", 16 - k));
   }
   bool in_place = true;
-  char mask[16], ma[16], mb[16];
+  char mask[32], ma[32], mb[32];
   for (int i = 0; i < 16; i++) {
     in_place &= s[i] < 0 || s[i] % 16 == i;
     mask[i] = s[i] >= 16 ? 0 : -1;
     ma[i] = s[i] >= 0 && s[i] < 16 ? s[i] : -128;
     mb[i] = s[i] >= 16 ? s[i] - 16 : -128;
   }
+  memcpy(mask + 16, mask, 16);
+  memcpy(ma + 16, ma, 16);
+  memcpy(mb + 16, mb, 16);
   if (in_place)
     return select_bits(constant(ty, mask, tok), a, b);
   if (opt_isa & ISA_SSSE3) {
@@ -1078,6 +1156,127 @@ static Node *shuffle_x86(Node *a, Node *b, int8_t *s) {
   for (int i = 0; i < 16 / g; i++)
     e[i] = d[i] < 0 ? num(0, lanes->base, tok) : element(d[i] * g >= 16 ? b : a, d[i] % (16 / g));
   return cast(build(lanes, e, tok), ty);
+}
+
+// Bytes of a, which has 32, by the indices m[0..32); a negative one gives zero. AVX2.
+static Node *permute_bytes(Node *a, int *m) {
+  Type *ty = a->ty;
+  Token *tok = a->tok;
+  Node *r = NULL;
+  for (int cross = 0; cross < 2; cross++) {    // pshufb stays in its half
+    char mask[32];
+    bool any = false;
+    for (int i = 0; i < 32; i++) {
+      bool here = m[i] >= 0 && (m[i] / 16 != i / 16) == cross;
+      mask[i] = here ? m[i] % 16 : -128;
+      any |= here;
+    }
+    if (!any)
+      continue;
+    Node *v = insn2(ty, "{m} pshufb %2, %0", cross ? insn2(ty, "{m} vpermq %2, %1, %0", a, imm(0x4e, tok)) : a,
+                    constant(ty, mask, tok));
+    r = r ? vor(r, v) : v;
+  }
+  return r ? r : constant_splat(ty, 1, 0, tok);
+}
+
+static Node *shuffle_halves(Node *a, Node *b, int8_t *s);
+
+// 32 bytes of a and b, which have as many, are held and of one type, by the indices s.
+static Node *shuffle_wide(Node *a, Node *b, int8_t *s) {
+  Type *ty = a->ty;
+  Token *tok = a->tok;
+  bool one = true, in_half = true, alike = true;
+  int8_t in16[32];
+  int d[32];
+  for (int i = 0; i < 32; i++) {
+    one &= s[i] < 32;
+    in_half &= s[i] < 0 || s[i] / 16 % 2 == i / 16;
+    in16[i] = s[i] < 0 ? -1 : s[i] % 16 + s[i] / 32 * 16;
+  }
+  for (int i = 0; i < 16; i++) {
+    if (in16[i] < 0)
+      in16[i] = in16[i + 16];
+    alike &= in16[i + 16] < 0 || in16[i] == in16[i + 16];
+  }
+  bool dwords = as_lanes(s, 32, 4, d);
+  if (in_half && alike && (avx2() || dwords)) {
+    if (avx2() || is_flonum(ty->base))
+      return shuffle_x86(a, b, in16);
+    Type *fl = vector_of(ty_float, 8, NULL);
+    return cast(shuffle_x86(cast(a, fl), one ? cast(a, fl) : cast(b, fl), in16), ty);
+  }
+  if (as_lanes(s, 32, 16, d)) {
+    int v = (d[0] < 0 ? 8 : d[0]) | (d[1] < 0 ? 8 : d[1]) << 4;
+    if (like(d, 2, (int[]){0, 2}))
+      return join(ty, half(a, 0), half(b, 0));
+    return insn(ty, avx2() ? "{m} vperm2i128 %3, %2, %1, %0" : "{m} vperm2f128 %3, %2, %1, %0", a, b, imm(v, tok), tok);
+  }
+  if (dwords) {
+    bool in_place = true;
+    int m = 0;
+    for (int i = 0; i < 8; i++) {
+      in_place &= d[i] < 0 || d[i] % 8 == i;
+      m |= (d[i] >= 8) << i;
+    }
+    if (in_place)
+      return insn(ty, avx2() && !is_flonum(ty->base) ? "{m} vpblendd %3, %2, %1, %0" : "{m} vblendps %3, %2, %1, %0",
+                  a, b, imm(m, tok), tok);
+  }
+  if (avx2()) {
+    int q[4], m[32];
+    if (one && as_lanes(s, 32, 8, q))
+      return insn2(ty, is_flonum(ty->base) ? "{m} vpermpd %2, %1, %0" : "{m} vpermq %2, %1, %0", a, imm(pick(q), tok));
+    if (one && dwords) {
+      int32_t index[8];
+      for (int i = 0; i < 8; i++)
+        index[i] = d[i] < 0 ? 0 : d[i];
+      Type *ti = vector_of(ty_int, 8, NULL);
+      return insn2(ty, is_flonum(ty->base) ? "{m} vpermps %1, %2, %0" : "{m} vpermd %1, %2, %0",
+                   constant(ti, (char *)index, tok), a);
+    }
+    for (int i = 0; i < 32; i++)
+      m[i] = s[i] >= 32 ? -1 : s[i];
+    Node *r = permute_bytes(a, m);
+    if (one)
+      return r;
+    for (int i = 0; i < 32; i++)
+      m[i] = s[i] >= 32 ? s[i] - 32 : -1;
+    return vor(r, permute_bytes(b, m));
+  }
+  return join(ty, shuffle_halves(a, b, s), shuffle_halves(a, b, s + 16));
+}
+
+// 16 bytes of a and b, which have 32.
+static Node *shuffle_halves(Node *a, Node *b, int8_t *s) {
+  Node *v[2] = {NULL, NULL};
+  int8_t m[2][16], take[16];
+  memset(m, -1, 32);
+  for (int k = 0; k < 2; k++) {
+    bool lo = false, hi = false;
+    for (int i = 0; i < 16; i++)
+      if (s[i] >= 0 && s[i] / 32 == k) {
+        m[k][i] = s[i] % 32;
+        *(s[i] % 32 < 16 ? &lo : &hi) = true;
+      }
+    Node *x = k ? b : a;
+    if (lo && hi) {
+      v[k] = shuffle_x86(hold(half(x, 0)), hold(half(x, 1)), m[k]);
+    } else if (lo || hi) {
+      for (int i = 0; hi && i < 16; i++)
+        if (m[k][i] >= 0)
+          m[k][i] -= 16;
+      Node *h = hold(half(x, hi));
+      v[k] = shuffle_x86(h, h, m[k]);
+    }
+  }
+  if (!v[0] && !v[1])
+    return half(a, 0);
+  if (!v[0] || !v[1])
+    return v[0] ? v[0] : v[1];
+  for (int i = 0; i < 16; i++)
+    take[i] = s[i] < 0 ? -1 : s[i] >= 32 ? i + 16 : i;
+  return shuffle_x86(hold(v[0]), hold(v[1]), take);
 }
 
 // n bytes (8 or 16) of a and b, which have n bytes each.
@@ -1166,8 +1365,16 @@ static Node *shuffle_arm(Node *a, Node *b, int8_t *s, int n) {
 // The elements `lanes` of a and b, which have one type.
 static Node *shuffle(Type *ty, Node *a, Node *b, int8_t *lanes) {
   int size = ty->base->size, in = a->ty->size;
-  int8_t s[16];
-  memset(s, -1, 16);
+  if (ty->size == 32 && in < 32) {
+    int n = ty->array_len / 2;
+    bool one = same_value(a, b);
+    a = hold(a);
+    b = one ? a : hold(b);
+    Node *lo = shuffle(half_type(ty), a, b, lanes);
+    return join(ty, lo, shuffle(half_type(ty), a, b, lanes + n));
+  }
+  int8_t s[32];
+  memset(s, -1, 32);
   bool only_b = true, one = same_value(a, b);
   for (int i = 0; i < ty->array_len; i++)
     for (int k = 0; k < size && lanes[i] >= 0; k++) {
@@ -1177,7 +1384,7 @@ static Node *shuffle(Type *ty, Node *a, Node *b, int8_t *lanes) {
       only_b &= s[i * size + k] >= in;
     }
   bool use_a = false, use_b = false;
-  for (int i = 0; i < 16; i++) {
+  for (int i = 0; i < 32; i++) {
     use_a |= s[i] >= 0 && s[i] < in;
     use_b |= s[i] >= in;
   }
@@ -1188,7 +1395,7 @@ static Node *shuffle(Type *ty, Node *a, Node *b, int8_t *lanes) {
   } else if (use_b && !use_a) {
     pre = seq(pre, is_held(a) || a->kind == ND_VAR ? NULL : cast(a, ty_void));
     a = b = hold(b);
-    for (int i = 0; i < 16; i++)
+    for (int i = 0; i < 32; i++)
       if (s[i] >= 0)
         s[i] = (int8_t)(s[i] - in);
   } else {
@@ -1211,6 +1418,8 @@ static Node *shuffle(Type *ty, Node *a, Node *b, int8_t *lanes) {
           s[i] += 8;
     }
   }
+  if (in == 32)
+    return resize(ty->size == 32 ? shuffle_wide(a, b, s) : shuffle_halves(a, b, s), ty);
   Node *r = x86() ? shuffle_x86(a, b, s) : shuffle_arm(a, b, s, 16);
   return resize(r, ty);
 }
@@ -1221,7 +1430,7 @@ static Node *shuffle(Type *ty, Node *a, Node *b, int8_t *lanes) {
 
 // Every lane computed on its own, in general registers.
 static Node *by_lanes(Node *n, Node *a, Node *b) {
-  Node *e[16];
+  Node *e[32];
   a = hold(a);
   b = b ? hold(b) : NULL;
   Token *tok = n->tok;
@@ -1230,6 +1439,17 @@ static Node *by_lanes(Node *n, Node *a, Node *b) {
     e[i] = n->kind == ND_VCONV ? new_cast(x, n->ty->base) : lane_operator(n, x, y, tok);
   }
   return build(n->ty, e, tok);
+}
+
+// The operator n on the halves of vectors, by f.
+static Node *with_halves(Node *n, Node *a, Node *b, Node *(*f)(Node *, Node *, Node *)) {
+  Node h = *n;
+  h.vec = NULL;
+  h.ty = half_type(n->ty);
+  a = hold(a);
+  b = hold(b);
+  Node *lo = hold(f(&h, half(a, 0), half(b, 0)));
+  return join(n->ty, lo, f(&h, half(a, 1), half(b, 1)));
 }
 
 // a == b, a > b in lanes of integers on x86; NULL if there is no instruction.
@@ -1257,6 +1477,8 @@ static Node *compare(Node *n, Node *a, Node *b) {
   bool fp = is_flonum(base);
   if (base->size == 16)
     return by_lanes(n, a, b);
+  if (by_halves(ty))
+    return with_halves(n, a, b, compare);
   if (!x86()) {
     if (k == ND_LT || k == ND_LE) {   // cmgt, cmge with the operands swapped
       char *op = fp ? (k == ND_LT ? "fcmgt" : "fcmge") : base->is_unsigned ? (k == ND_LT ? "cmhi" : "cmhs")
@@ -1316,12 +1538,41 @@ static Node *shift_count(Node *b) {
   if (!is_const_node(b) || !quiet_constant(b))
     return NULL;
   Type *ty = b->ty;
-  char bytes[16];
+  char bytes[32];
   int size = ty->base->size;
   vector_constant(b, bytes);
   if (memcmp(bytes, bytes + size, ty->size - size))
     return NULL;
   return constant_at(ty->base, bytes, b->tok);
+}
+
+// x86: a shifted by a constant or by the low half of a register.
+static Node *shift_x86(Node *n, Node *a, Node *by) {
+  Type *ty = a->ty, *base = ty->base;
+  Token *tok = n->tok;
+  int size = base->size;
+  bool left = n->kind == ND_SHL, arith = !left && !base->is_unsigned;
+  if (by_halves(ty)) {
+    a = hold(a);
+    by = hold(by);
+    Node *lo = hold(shift_x86(n, half(a, 0), by));
+    return join(ty, lo, shift_x86(n, half(a, 1), by));
+  }
+  if (size == 1) {
+    int c = (int)by->val;
+    uint8_t mask = left ? (uint8_t)(0xff << c) : (uint8_t)(0xff >> c);
+    Node *r = vand(insn2(ty, left ? "psllw %2, %0" : "psrlw %2, %0", a, by), constant_splat(ty, 1, mask, tok));
+    if (!arith)
+      return r;
+    Node *sign = hold(constant_splat(ty, 1, 0x80 >> c, tok));
+    return insn2(ty, "{m} psubb %2, %0", vxor(r, sign), sign);
+  }
+  if (arith && size == 8) {
+    by = hold(by);
+    Node *sign = hold(insn2(ty, "psrlq %2, %0", constant_splat(ty, 8, 1ULL << 63, tok), by));
+    return insn2(ty, "{m} psubq %2, %0", vxor(insn2(ty, "psrlq %2, %0", a, by), sign), sign);
+  }
+  return insn2(ty, format("ps%s%c %%2, %%0", left ? "ll" : arith ? "ra" : "rl", " bw d   q"[size]), a, by);
 }
 
 // n->lhs is lowered as a, n->rhs is not lowered yet.
@@ -1350,23 +1601,13 @@ static Node *shift_operator(Node *n, Node *a) {
       by = insn1(ty, arm_text("neg %0$, %1$", ty), by);
     return insn2(ty, arm_text(base->is_unsigned || (left && size == 8) ? "ushl %0$, %1$, %2$" : "sshl %0$, %1$, %2$", ty), a, by);
   }
+  if (!count && avx2() && (size == 4 || (size == 8 && !arith)))
+    return insn2(ty, format("{m} vps%sv%c %%2, %%1, %%0", left ? "ll" : arith ? "ra" : "rl", size == 4 ? 'd' : 'q'), a,
+                 cast(lower(n->rhs), ty));
   if (!count || (size == 1 && !known))
     return by_lanes(n, a, lower(n->rhs));
   Node *by = known ? imm(c, tok) : insn1(wide(ty_int), "movd %k1, %0", cast(cast(lower(count), int_of(size, true)), ty_int));
-  if (size == 1) {
-    uint8_t mask = left ? (uint8_t)(0xff << c) : (uint8_t)(0xff >> c);
-    Node *r = vand(insn2(ty, left ? "psllw %2, %0" : "psrlw %2, %0", a, by), constant_splat(ty, 1, mask, tok));
-    if (!arith)
-      return r;
-    Node *sign = hold(constant_splat(ty, 1, 0x80 >> c, tok));
-    return insn2(ty, "{m} psubb %2, %0", vxor(r, sign), sign);
-  }
-  if (arith && size == 8) {
-    by = hold(by);
-    Node *sign = hold(insn2(ty, "psrlq %2, %0", constant_splat(ty, 8, 1ULL << 63, tok), by));
-    return insn2(ty, "{m} psubq %2, %0", vxor(insn2(ty, "psrlq %2, %0", a, by), sign), sign);
-  }
-  return insn2(ty, format("ps%s%c %%2, %%0", left ? "ll" : arith ? "ra" : "rl", " bw d   q"[size]), a, by);
+  return shift_x86(n, a, by);
 }
 
 static Node *arithmetic(Node *n, Node *a, Node *b) {
@@ -1382,6 +1623,8 @@ static Node *arithmetic(Node *n, Node *a, Node *b) {
     return by_lanes(n, a, b);
   if (!x86())
     return insn2(ty, arm_text(format("%s %%0$, %%1$, %%2$", op), ty), a, b);
+  if (by_halves(ty))
+    return with_halves(n, a, b, arithmetic);
   if (n->kind == ND_MUL)
     return multiply_x86(n, a, b);
   return insn2(ty, format("{m} p%s%c %%2, %%0", op, " bw d   q"[base->size]), a, b);
@@ -1395,7 +1638,13 @@ static Node *negate(Node *n, Node *a) {
     return insn1(ty, arm_text(is_flonum(base) ? "fneg %0$, %1$" : "neg %0$, %1$", ty), a);
   if (is_flonum(base))
     return vxor(a, constant_splat(ty, base->size, 1ULL << (8 * base->size - 1), n->tok));
-  return insn2(ty, format("{m} psub%c %%2, %%0", " bw d   q"[base->size]), constant_splat(ty, 1, 0, n->tok), a);
+  Node *zero = constant_splat(ty, 1, 0, n->tok);
+  if (by_halves(ty)) {
+    Node sub = *n;
+    sub.kind = ND_SUB;
+    return with_halves(&sub, zero, a, arithmetic);
+  }
+  return insn2(ty, format("{m} psub%c %%2, %%0", " bw d   q"[base->size]), zero, a);
 }
 
 static Node *convert(Node *n, Node *a) {
@@ -1410,14 +1659,18 @@ static Node *convert(Node *n, Node *a) {
       return insn1(to, "{m} cvtdq2ps %1, %0", a);
     if (f->size == 4 && t->size == 4 && ff && !t->is_unsigned)
       return insn1(to, "{m} cvttps2dq %1, %0", a);
-    if (from->array_len == 2) {
-      char *text = f->size == 4 && t->size == 8 && tf ? (ff ? "{m8} cvtps2pd %1, %0" : f->is_unsigned ? NULL : "{m8} cvtdq2pd %1, %0")
+    if (from->array_len == 2 || (from->array_len == 4 && (from->size == 32 || to->size == 32))) {
+      bool wide = to->size == 32;
+      char *text = f->size == 4 && t->size == 8 && tf ? (ff ? (wide ? "{m} cvtps2pd %1, %0" : "{m8} cvtps2pd %1, %0") : f->is_unsigned ? NULL : wide ? "{m} cvtdq2pd %1, %0" : "{m8} cvtdq2pd %1, %0")
                    : f->size == 8 && t->size == 4 && ff ? (tf ? "{m} cvtpd2ps %1, %0" : t->is_unsigned ? NULL : "{m} cvttpd2dq %1, %0")
                                                         : NULL;
       if (text)
         return insn1(to, text, a);
     }
-    if (!tf && !ff && t->size == 2 * f->size) {   // interleave with the high halves
+    if (!tf && !ff && to->size == 32 && avx2() && t->size > f->size)
+      return insn1(to, format("vpmov%cx%c%c %%x1, %%0", f->is_unsigned ? 'z' : 's', " bw d   q"[f->size], " bw d   q"[t->size]),
+                   a);
+    if (!tf && !ff && t->size == 2 * f->size && to->size < 32) {   // interleave with the high halves
       a = hold(a);
       Node *zero = constant_splat(from, 1, 0, n->tok);
       Node *high = f->is_unsigned ? zero : x86_compare(zero, a, true);
@@ -1434,7 +1687,7 @@ static Node *convert(Node *n, Node *a) {
     }
   }
   if (!tf && !ff && f->size > t->size && x86()) {   // the low part of every lane
-    int8_t lanes[16];
+    int8_t lanes[32];
     int r = f->size / t->size;
     for (int i = 0; i < to->array_len; i++)
       lanes[i] = (int8_t)(i * r);
@@ -1449,7 +1702,9 @@ static Node *shuffle_variable(Node *n, Node *a, Node *b, Node *m) {
   Type *ty = n->ty, *base = ty->base;
   Token *tok = n->tok;
   int len = ty->array_len;
-  if (base->size == 1 && !b && (!x86() || (opt_isa & ISA_SSSE3))) {
+  if (base->size == 4 && !b && ty->size == 32 && avx2())
+    return insn2(ty, is_flonum(base) ? "{m} vpermps %1, %2, %0" : "{m} vpermd %1, %2, %0", cast(m, int_vector(ty, false)), a);
+  if (base->size == 1 && !b && ty->size < 32 && (!x86() || (opt_isa & ISA_SSSE3))) {
     m = vand(cast(m, ty), constant_splat(ty, 1, len - 1, tok));
     return insn2(ty, x86() ? "{m} pshufb %2, %0" : len == 16 ? "tbl %0.16b, {%1.16b}, %2.16b" : "tbl %0.8b, {%1.16b}, %2.8b", a, m);
   }
@@ -1460,7 +1715,7 @@ static Node *shuffle_variable(Node *n, Node *a, Node *b, Node *m) {
   if (b)
     pre = seq(pre, assign(in_memory(t, ty, num(1, ty_int, tok)), b));
   m = hold(m);
-  Node *e[16];
+  Node *e[32];
   for (int i = 0; i < len; i++) {
     Node *idx = mk(ND_BITAND, ty_intptr, tok, cast(element(m, i), ty_intptr), num((b ? 2 : 1) * len - 1, ty_intptr, tok));
     e[i] = in_memory(var(tab, tok), base, idx);
@@ -1473,8 +1728,13 @@ static Node *shuffle_variable(Node *n, Node *a, Node *b, Node *m) {
 //
 
 static void check_size(Type *ty, Token *tok) {
+  if (ty->size == 32 && x86()) {
+    if (!(fn->isa & ISA_AVX) && !fn->avx_tok)
+      fn->avx_tok = tok;       // an error if the function is used
+    return;
+  }
   if (ty->size != 8 && ty->size != 16)
-    error_tok(tok, "values of '%s' are not supported: vectors have 8 or 16 bytes", type_str(ty));
+    error_tok(tok, "values of '%s' are not supported: vectors have 8 or 16 bytes%s", type_str(ty), x86() ? ", or 32 with AVX" : "");
 }
 
 // Whether the object lv is one that will not be in registers anyway.
@@ -1555,7 +1815,7 @@ static Node *lower_value(Node *n) {
     check_size(ty, tok);
     bool operation = n->kind != ND_VAR && n->kind != ND_MEMBER && n->kind != ND_DEREF && n->kind != ND_INSN;
     if (operation && ty->base->size < 16 && is_const_node(n) && quiet_constant(n)) {
-      char bytes[16] = {0};
+      char bytes[32] = {0};
       vector_constant(n, bytes);
       return constant(unqualified(ty), bytes, tok);
     }
@@ -1564,10 +1824,14 @@ static Node *lower_value(Node *n) {
     if (is_vector(n->lhs->ty))
       check_size(n->lhs->ty, tok);
   switch (n->kind) {
+  case ND_INSN:
+    if ((n->insn->wide || n->insn->s.text[0] == 'v') && x86() && !(fn->isa & ISA_AVX) && !fn->avx_tok)
+      fn->avx_tok = tok;
+    return NULL;
   case ND_VSPLAT:
     return splat(ty, lower(n->lhs));
   case ND_VLANES: {
-    Node *e[16], *a = n->args;
+    Node *e[32], *a = n->args;
     for (int i = 0; i < ty->array_len; i++, a = a->next)
       e[i] = a;
     return build(ty, e, tok);
@@ -1606,7 +1870,7 @@ static Node *lower_value(Node *n) {
   case ND_BITAND: case ND_BITOR: case ND_BITXOR: {
     if (n->kind == ND_BITAND && n->lhs->kind == ND_BITNOT) {
       Node *a = lower(n->lhs->lhs), *b = lower(n->rhs);
-      return x86() ? insn2(ty, "{m} pandn %2, %0", a, b)
+      return x86() ? andnot(a, b)
                    : insn2(ty, ty->size == 16 ? "bic %0.16b, %2.16b, %1.16b" : "bic %0.8b, %2.8b, %1.8b", a, b);
     }
     Node *a = lower(n->lhs);
@@ -1658,7 +1922,7 @@ static Node *lower_value(Node *n) {
 }
 
 static bool touches_vector(Node *n) {
-  return (n->ty && is_vector(n->ty)) || n->kind == ND_VELEM || (n->kind == ND_ASSIGN && n->lhs->kind == ND_VELEM) ||
+  return (n->ty && is_vector(n->ty)) || n->kind == ND_VELEM || n->kind == ND_INSN || (n->kind == ND_ASSIGN && n->lhs->kind == ND_VELEM) ||
          (n->kind == ND_CAST && n->lhs->ty && is_vector(n->lhs->ty));
 }
 
@@ -1754,13 +2018,16 @@ static bool scan(Node *n) {
 }
 
 void lower_vectors(Obj *prog) {
+  unsigned isa = opt_isa;
   for (Obj *o = prog; o; o = o->next)
     if (o->is_function && o->is_definition && o->body && scan(o->body)) {
       fn = o;
+      opt_isa = o->isa;
       pre = NULL;
       for (Obj *p = o->params; p; p = p->next)
         if (is_vector(p->ty))
           check_size(p->ty, p->tok);
       lower_children(o->body);
     }
+  opt_isa = isa;
 }

@@ -2,17 +2,20 @@
 #include "insn.h"
 #include "ir.h"
 
-// in, which defines a V128, becomes the instruction for zero.
+// in, which defines a vector, becomes the instruction for zero.
 void ir_vec_zero(IrInst *in) {
-  static Insn *zero;
+  static Insn *of[2];
+  bool wide = in->type == IRT_V256;
+  Insn *zero = of[wide];
   if (!zero) {
     Node *none = NULL;
     Token *tok = in->tok;
-    zero = new_insn(INSN_PURE, target.arch == ARCH_ARM64 ? "movi %0.2d, #0" : "pxor %0, %0",
-                    vector_of(ty_int, 4, NULL), &none, tok);
+    zero = new_insn(INSN_PURE, target.arch == ARCH_ARM64 ? "movi %0.2d, #0" : wide ? "pxor %x0, %x0" : "pxor %0, %0",
+                    vector_of(ty_int, wide ? 8 : 4, NULL), &none, tok);
+    of[wide] = zero;
   }
   in->op = IR_INSN;
-  in->insn = zero;
+  in->insn = irt_is_vec(in->type) && target.arch == ARCH_X86_64 && (opt_isa & ISA_AVX) ? insn_vex(zero) : zero;
 }
 
 // Whether the address is a multiple of 16 for sure.
@@ -60,8 +63,10 @@ static bool commutes(Insn *s) {
                         "pcmpeqw", "pcmpeqd", "addps", "addpd", "mulps", "mulpd", "andps", "andpd", "orps", "orpd",
                         "xorps", "xorpd"};
   char *t = s->s.text;
+  bool vex = *t == 'v';
+  t += vex;
   int n = strcspn(t, " ");
-  if (strcmp(t + n, " %2, %0"))
+  if (strcmp(t + n, vex ? " %2, %1, %0" : " %2, %0"))
     return false;
   for (size_t i = 0; i < sizeof ops / sizeof *ops; i++)
     if ((int)strlen(ops[i]) == n && !memcmp(ops[i], t, n))
@@ -95,6 +100,17 @@ static IrInst *foldable_load(IrFunc *f, IrBlock *b, int k, int j, const int *use
       return NULL;
   }
   return ld;
+}
+
+// Gives the instructions of a function with AVX the VEX encoding: its own, and
+// those that came from functions without AVX by inlining.
+void ir_vex(IrFunc *f) {
+  if (target.arch != ARCH_X86_64 || !(f->fn->isa & ISA_AVX))
+    return;
+  for (int i = 0; i < f->nblocks; i++)
+    for (int k = 0; k < f->blocks[i]->ninsts; k++)
+      if (f->blocks[i]->insts[k].op == IR_INSN)
+        f->blocks[i]->insts[k].insn = insn_vex(f->blocks[i]->insts[k].insn);
 }
 
 // Puts loads into the instructions that can read their last operand from

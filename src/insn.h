@@ -44,6 +44,10 @@ Insn *insn_vex(Insn *in);
 // of the memory operand, the register with its address.
 void insn_emit(ObjFile *o, ObjSection *sec, Insn *in, const int *reg, Token *tok);
 
+// VEX prefixes (vex.c).
+bool vex_reads_dst(int pfx, uint8_t op, bool mem);
+void vex_prefix(ByteBuf *b, int pfx, int map, bool w, bool wide, int src, int reg, int index, int base);
+
 // For the direct back ends: a register for each operand. All are free there.
 void insn_direct_regs(Insn *in, int *reg);
 

@@ -302,7 +302,7 @@ static const char *cond_names[] = {
   "feq", "fne", "flt", "fle", "fgt", "fge",
 };
 
-static const char *type_names[] = {"i32", "i64", "f32", "f64", "v128"};
+static const char *type_names[] = {"i32", "i64", "f32", "f64", "v128", "v256"};
 
 static void print_vreg(IrFunc *f, int v, FILE *out) {
   fprintf(out, "%%%d", v);
@@ -650,7 +650,7 @@ void ir_verify(IrFunc *f, const char *when) {
         vfail(b, k, "terminator in the middle of a block");
       if (in->op == IR_PARAM && (i != 0))
         vfail(b, k, "param outside the entry block");
-      if (in->type == IRT_V128 && !v128_ok(in->op))
+      if (irt_is_vec(in->type) && !v128_ok(in->op))
         vfail(b, k, "v128 type on a scalar instruction");
       if (in->aggr && in->has_dst)
         vfail(b, k, "aggregate call/param defines a vreg");
@@ -759,7 +759,7 @@ void ir_verify(IrFunc *f, const char *when) {
         if (in->op == IR_STORE)
           check_operand(b, k, &in->a, in->type, false);
         if ((in->op == IR_LOAD || in->op == IR_STORE) && in->mem_size != 1 && in->mem_size != 2 &&
-            in->mem_size != 4 && in->mem_size != 8 && (in->mem_size != 16 || in->type != IRT_V128))
+            in->mem_size != 4 && in->mem_size != 8 && (!irt_is_vec(in->type) || in->mem_size != irt_size(in->type)))
           vfail(b, k, "bad memory access size");
         if (in->op == IR_ADDR && in->type != IRT_I64)
           vfail(b, k, "addr must be i64");
@@ -1148,6 +1148,7 @@ static IrFunc *inlined_of(Obj *fn) {
   ir_verify(f, "after ir_tail_recursion");
   ir_inline(f, lookup_inlined, opt_level);
   ir_verify(f, "after ir_inline");
+  opt_isa = fn->isa;
   ir_optimize_early(f, opt_level);
   ir_verify(f, "after ir_optimize_early");
   hashmap_delete(&inlining, fn->name);
@@ -1325,6 +1326,8 @@ static void optimize_kept(Keep *k, IrFunc **inl, IrFunc **irs, bool later) {
       ir_inline_once(f, lookup_inlined, opt_level);
       ir_verify(f, "after ir_inline_once");
     }
+    opt_isa = f->fn->isa;
+    ir_vex(f);
     ir_optimize(f, opt_level);
     ir_verify(f, "after ir_optimize");
     ir_lower_complex_abi(f);
@@ -1432,6 +1435,7 @@ bool ir_compile_function(Obj *fn, ObjFile *out) {
     return false;
   }
   ir_verify(f, "after ir_build");
+  ir_vex(f);
   ir_optimize(f, opt_level);
   ir_verify(f, "after ir_optimize");
   ir_lower_complex_abi(f);
