@@ -6337,6 +6337,7 @@ Node *builtin_expr(Token **rest, Token *tok) {
     t = skip(t, ",");
     int64_t off = 0;
     Type *cur = ty;
+    Node *var = NULL;                  // GNU: the part of indices that are not constant
     while (!equal(t, ")")) {
       if (equal(t, ".") || t->kind == TK_IDENT) {
         // offsetof(type, member) or offsetof(type, .member)
@@ -6366,16 +6367,25 @@ Node *builtin_expr(Token **rest, Token *tok) {
         cur = found->ty;
       } else if (equal(t, "[")) {
         Token *e = t->next;
-        int64_t idx = const_expr(&e, e);
+        Node *i = expr(&e, e);
         t = skip(e, "]");
-        off += idx * cur->base->size;
+        add_type(i);
+        if (!is_integer(i->ty))
+          error_tok(e, "the index is not an integer");
         cur = cur->base;
+        if (is_const_node(i)) {
+          off += eval(i) * cur->size;
+        } else {
+          i = new_binary(ND_MUL, new_cast(i, ty_ulong), new_ulong_node(cur->size, tok), tok);
+          var = var ? new_binary(ND_ADD, var, i, tok) : i;
+        }
       } else {
         error_tok(t, "invalid offsetof designator");
       }
     }
     *rest = t->next;
-    return new_ulong_node(off, tok);
+    Node *fixed = new_ulong_node(off, tok);
+    return var ? new_binary(ND_ADD, var, fixed, tok) : fixed;
   }
   if (!strcmp(nm, "__builtin_choose_expr")) {
     Node *a[3] = {0};
