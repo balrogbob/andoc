@@ -488,7 +488,7 @@ void parse_specifiers(Token **rest, Token *tok, Spec *s, int where) {
   for (;; tok = tok->next) {
     if (tok->kind == TK_KEYWORD) {
       switch (tok->val) {
-      case T_TYPEDEF: s->is_typedef = true; continue;
+      case T_TYPEDEF: s->is_typedef = in_typedef = true; continue;
       case T_STATIC: s->is_static = true; continue;
       case T_EXTERN:
         if (tok->next->kind == TK_STR)
@@ -1182,6 +1182,8 @@ static Token *parse_param(Token *tok, Param *p) {
   tok = skip_attributes(tok);
   *p = (Param){0};
   p->ty = d.ty;
+  no_vector();
+  check_not_vector(p->ty);
   if (p->ty->kind == TY_ARRAY)
     p->ty = pointer_to(p->ty->base);
   else if (p->ty->kind == TY_FUNC)
@@ -2419,7 +2421,9 @@ static void variable(Token **rest, Token *tok, Spec *s, Declarator *d) {
   cx.scope = saved;
 }
 
-void declare_typedef(Spec *s, Declarator *d) {
+// next is the token after the declarator.
+void declare_typedef(Spec *s, Declarator *d, Token *next) {
+  d->ty = vector_type(d->ty, next);
   if (d->qual)
     error_tok(d->tok, "a typedef name cannot be qualified");
   Decl *old = declared_here(cx.scope, d->name);
@@ -2699,6 +2703,7 @@ static void add_field(CxxClass *c, Spec *s, Declarator *d, Token *width, Token *
     error_tok(at, "invalid specifier for a member");
   if (s->is_mutable && (ty->is_const || is_ref(ty)))
     error_tok(at, "a const member or a reference cannot be mutable");
+  no_vector();
   Member *m = xcalloc(1, sizeof(Member));
   m->ty = ty;
   m->tok = at;
@@ -3041,7 +3046,7 @@ static Token *using_declaration(Token *tok) {
     d.ty = parse_type_id(&tok, tok);
     d.name = name_of(name);
     d.tok = name;
-    declare_typedef(&s, &d);
+    declare_typedef(&s, &d, tok);
     return skip_tok(tok, T_SEMI);
   }
   for (;;) {
@@ -3153,7 +3158,7 @@ static Token *member_declaration(Token *tok, CxxClass *c) {
     }
     tok = declarator_end(tok, &d);
     if (s.is_typedef) {
-      declare_typedef(&s, &d);
+      declare_typedef(&s, &d, tok);
     } else if (d.ty->kind == TY_FUNC) {
       d.defines = is(tok, T_LBRACE) || is(tok, T_TRY);
       CxxFunc *fn = declare_function(&s, &d);
@@ -3659,7 +3664,7 @@ static Token *top_declaration(Token *tok) {
     if (s.is_typedef) {
       if (starts_initializer(tok))
         error_tok(tok, "a typedef cannot be initialized");
-      declare_typedef(&s, &d);
+      declare_typedef(&s, &d, tok);
     } else if (d.ty->kind == TY_FUNC) {
       CxxFunc *fn = declare_function(&s, &d);
       if (is(tok, T_LBRACE) || is(tok, T_COLON) || is(tok, T_TRY) || is(tok, T_ASSIGN)) {

@@ -18,5 +18,6 @@ int main(void) {
   ASSERT(1, OFF(struct Flex, in[1].v[n]) == OFF(struct Flex, in[1].v) - sizeof(int));
   static int fixed[OFF(struct Flex, in[1].v[2])];
   ASSERT(36, sizeof(fixed) / sizeof(int));
+  printf("OK\n");
   return 0;
 }

@@ -724,6 +724,7 @@ struct Type {
 
   // Array
   int array_len;
+  Token *vector_tok;   // __attribute__((vector_size)): only its size and alignment count
 
   // Variable-length array
   Node *vla_len;   // # of elements
@@ -847,6 +848,7 @@ bool is_struct_or_union(Type *ty);
 Type *copy_type(Type *ty);
 Type *pointer_to(Type *base);
 Type *func_type(Type *return_ty);
+void check_not_vector(Type *ty);
 Type *array_of(Type *base, int size);
 Type *vla_of(Type *base, Node *expr);
 Type *enum_type(void);

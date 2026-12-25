@@ -14,3 +14,13 @@ __attribute__((init_priority(300))) int a;
 int x = ({ 1; });
 //# needs a number
 struct A {} a; int x = __real__ a;
+//# vector types are not supported
+float x __attribute__((vector_size(16)));
+//# vector types are not supported
+struct S { float x __attribute__((vector_size(16))); };
+//# vector types are not supported
+typedef float A __attribute__((vector_size(16))), B;
+//# values of vector types
+typedef float V __attribute__((vector_size(16))); V a; void f() { a + a; }
+//# values of vector types
+typedef float V __attribute__((vector_size(16))); float f(V *a) { return a[0][1]; }

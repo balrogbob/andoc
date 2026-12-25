@@ -29,5 +29,6 @@ int main(void) {
 #if !__has_builtin(__builtin_addcll) || !__has_builtin(__builtin_subc)
   ASSERT(1, 0);
 #endif
+  printf("OK\n");
   return 0;
 }

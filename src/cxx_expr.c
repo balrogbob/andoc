@@ -323,6 +323,7 @@ Node *load(Node *n) {
   if (ty->kind == TY_FUNC)
     return addr_of(n);
   if (ty->kind == TY_ARRAY) {
+    check_not_vector(ty);
     Node *a = addr_of(n->kind == ND_CXX_PRV ? materialize(n) : n);
     return retype(a, pointer_to(ty->base));
   }
@@ -2746,7 +2747,7 @@ static Node *sizeof_expr(Token **rest, Token *tok) {
   require_complete(ty, start);
   if (is_align && e && e->kind == ND_VAR)
     return num(e->var->align, ty_uintptr, start);
-  return num(is_align ? elem_type(ty)->align : ty->size, ty_uintptr, start);
+  return num(is_align ? MAX(ty->align, elem_type(ty)->align) : ty->size, ty_uintptr, start);
 }
 
 // Whether evaluating n calls a function.

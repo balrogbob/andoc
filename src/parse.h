@@ -99,6 +99,11 @@ bool attr_is(Token *tok, char *s);
 void parse_attributes(Token **rest, Token *tok, Attr *attr);
 void init_attr(Attr *attr);
 bool is_attr_list(Token *tok);
+
+// __attribute__((vector_size(n))) counts for a typedef only (see vector_type).
+extern bool in_typedef;
+Type *vector_type(Type *ty, Token *next);
+void no_vector(void);
 Token *pragma_pack(Token *tok);
 Token *pragma_visibility(Token *tok);
 Token *pragma_weak(Token *tok);

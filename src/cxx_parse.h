@@ -58,7 +58,7 @@ Type *deduce_auto(Type *ty, Node *e, Token *tok);
 // Returns the token after it, or NULL if tok starts something else.
 Token *common_declaration(Token *tok);
 CxxFunc *declare_function(Spec *s, Declarator *d);
-void declare_typedef(Spec *s, Declarator *d);
+void declare_typedef(Spec *s, Declarator *d, Token *next);
 Obj *var_obj(Decl *v);
 void symbol_attributes(Obj *o, Attr *a);
 void merge_attributes(Attr *to, Attr *a);

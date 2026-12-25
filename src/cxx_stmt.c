@@ -482,7 +482,7 @@ static void local_declaration(Token **rest, Token *tok) {
     if (!s.ty)
       error_tok(start, "a declaration needs a type");
     if (s.is_typedef) {
-      declare_typedef(&s, &d);
+      declare_typedef(&s, &d, tok);
     } else if (d.ty->kind == TY_FUNC) {
       if (is(tok, T_LBRACE))
         error_tok(tok, "a function cannot be defined in another one");

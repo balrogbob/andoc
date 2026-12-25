@@ -556,6 +556,34 @@ static char *string_value(Token *tok) {
   return tok->str;
 }
 
+// Vector types are not supported, but headers have typedefs of them for the
+// members of structures that nobody touches (glibc's <link.h>). Such a type is
+// an array with the size and alignment of the vector; using its value is an
+// error, as is the attribute anywhere else.
+bool in_typedef;
+static Token *vector_tok;
+static int64_t vector_bytes;
+
+void no_vector(void) {
+  if (vector_tok)
+    error_tok(vector_tok, "vector types are not supported");
+}
+
+// The type that a typedef gives ty; next is the token after the declarator.
+Type *vector_type(Type *ty, Token *next) {
+  in_typedef = false;
+  if (!vector_tok)
+    return ty;
+  if (!is_numeric(ty) || is_complex(ty) || vector_bytes < ty->size || vector_bytes % ty->size ||
+      (vector_bytes & (vector_bytes - 1)) || vector_bytes > 1 << 20 || !equal(next, ";"))
+    no_vector();
+  Type *v = array_of(unqualified(ty), (int)(vector_bytes / ty->size));
+  v->align = (int)vector_bytes;
+  v->vector_tok = vector_tok;
+  vector_tok = NULL;
+  return v;
+}
+
 // Apply one __attribute__ item. `open` is the '(' of its argument list, or
 // NULL if the attribute has no arguments.
 static void apply_attr(Attr *attr, Token *name, Token *open) {
@@ -651,7 +679,11 @@ static void apply_attr(Attr *attr, Token *name, Token *open) {
   } else if (attr_is(name, "cleanup")) {
     error_tok(name, "attribute cleanup is not supported yet");
   } else if (attr_is(name, "vector_size")) {
-    error_tok(name, "vector types are not supported");
+    Token *t = arg;
+    vector_tok = name;
+    if (!in_typedef || !arg)
+      no_vector();
+    vector_bytes = const_expr(&t, arg);
   }
   // Everything else (unused, format, nonnull, deprecated, ...) is ignored.
 }
@@ -990,6 +1022,7 @@ static Type *declspec(Token **rest, Token *tok, Attr *attr) {
     }
     if (equal(tok, "typedef")) {
       once(&attr->is_typedef, tok);
+      in_typedef = true;
     } else if (equal(tok, "static")) {
       once(&attr->is_static, tok);
     } else if (equal(tok, "extern")) {
@@ -1590,6 +1623,7 @@ static Type *struct_decl(Token **rest, Token *tok, bool is_union) {
       m->tok = name ? name : decl_tok;
       m->idx = idx++;
       m->deprecated = ma.deprecated;
+      no_vector();
 
       if (width >= 0) {
         int64_t unit = (int64_t)mty->size * 8;
@@ -2047,6 +2081,7 @@ static Type *func_params(Token **rest, Token *tok, Type *ret, Attr *attr) {
       if (pa.noreturn_tok || pa.nodiscard_tok || pa.fallthrough_tok)
         error_tok(start, "this specifier or attribute does not apply to a parameter");
       if (pty->kind == TY_ARRAY || pty->kind == TY_VLA) {
+        check_not_vector(pty);
         pty = pointer_to(pty->base);
         pty->is_restrict = array_quals.is_restrict;
         pty->is_const = array_quals.is_const;
@@ -2056,6 +2091,7 @@ static Type *func_params(Token **rest, Token *tok, Type *ret, Attr *attr) {
       else if (pty->kind == TY_VOID)
         error_tok(name ? name : tok, "parameter has void type");
 
+      no_vector();
       Type *p = copy_type(pty);
       p->name = name;
       p->next = NULL;
@@ -6903,7 +6939,7 @@ static Node *declaration(Token **rest, Token *tok) {
     }
 
     if (va.is_typedef) {
-      push_typedef(name, ty, va.deprecated);
+      push_typedef(name, vector_type(ty, tok), va.deprecated);
       // A typedef of a VLA computes its size where the typedef is declared.
       Node *pre = flush_vla_pending(name);
       if (pre)
@@ -8130,7 +8166,7 @@ static void global_declaration(Token **rest, Token *tok) {
     if (va.is_typedef) {
       if (equal(tok, "="))
         error_tok(tok, "a typedef cannot be initialized");
-      push_typedef(name, ty, va.deprecated);
+      push_typedef(name, vector_type(ty, tok), va.deprecated);
     } else if (ty->kind == TY_FUNC &&
                (equal(tok, "{") || (ty->is_oldstyle && !equal(tok, ";") && !equal(tok, ",")))) {
       if (!first)
