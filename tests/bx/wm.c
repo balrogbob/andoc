@@ -147,6 +147,14 @@ static void settle(xc *c) {
     usleep(15000);
   }
 }
+/* A window manager takes its time on a busy machine: waits up to 3 s for cond. */
+#define SETTLE_UNTIL(cond)                   \
+  for (int tries = 0; tries < 30; tries++) { \
+    settle(c);                               \
+    geometry(c, k.id, g);                    \
+    if (cond)                                \
+      break;                                 \
+  }
 static void map(xc *c, win *k) {
   xc_simple(c, 8, k->id);
   settle(c);
@@ -274,8 +282,7 @@ static void t_states(xc *c) {
   prop(c, c->root, "_NET_WORKAREA", wa, 4);
   xc_drop_events(c);
   wmstate(c, k.id, 1, "MAXIMIZED_VERT", "MAXIMIZED_HORZ");
-  settle(c);
-  geometry(c, k.id, g);
+  SETTLE_UNTIL(IsZoomed(k.h) && state(c, k.id, "MAXIMIZED_HORZ") && g[2] + 40 > (int)wa[2]);
   CHECK("maximize", IsZoomed(k.h) && state(c, k.id, "MAXIMIZED_VERT") && state(c, k.id, "MAXIMIZED_HORZ") &&
                         g[2] + 40 > (int)wa[2] && g[3] + 80 > (int)wa[3], "zoomed %d, %dx%d", IsZoomed(k.h), g[2], g[3]);
   unsigned char ev[32];
@@ -284,38 +291,33 @@ static void t_states(xc *c) {
     cfg = x16(c, ev + 20);
   CHECK("maximize.configurenotify", cfg == g[2], "width %d", cfg);
   wmstate(c, k.id, 2, "MAXIMIZED_VERT", "MAXIMIZED_HORZ");
-  settle(c);
-  geometry(c, k.id, g);
+  SETTLE_UNTIL(!IsZoomed(k.h) && !state(c, k.id, "MAXIMIZED_VERT") && g[2] == 300 && g[3] == 200 && g[0] == cr.left);
   CHECK("restore", !IsZoomed(k.h) && !state(c, k.id, "MAXIMIZED_VERT") && g[2] == 300 && g[3] == 200 && g[0] == cr.left,
         "%d,%d %dx%d", g[0], g[1], g[2], g[3]);
   /* one direction */
   wmstate(c, k.id, 1, "MAXIMIZED_VERT", NULL);
-  settle(c);
-  geometry(c, k.id, g);
+  SETTLE_UNTIL(state(c, k.id, "MAXIMIZED_VERT") && g[3] == (int)(wa[3] - f[2] - f[3]));
   CHECK("maximize.vert", !IsZoomed(k.h) && state(c, k.id, "MAXIMIZED_VERT") && !state(c, k.id, "MAXIMIZED_HORZ") &&
                              g[2] == 300 && g[3] == (int)(wa[3] - f[2] - f[3]), "%dx%d", g[2], g[3]);
   wmstate(c, k.id, 0, "MAXIMIZED_VERT", NULL);
-  settle(c);
-  geometry(c, k.id, g);
+  SETTLE_UNTIL(g[2] == 300 && g[3] == 200 && g[1] == cr.top);
   CHECK("restore.vert", g[2] == 300 && g[3] == 200 && g[1] == cr.top, "%d,%d %dx%d", g[0], g[1], g[2], g[3]);
   /* the user maximizes (Win32) */
   ShowWindow(k.h, 3);
-  settle(c);
+  SETTLE_UNTIL(state(c, k.id, "MAXIMIZED_VERT") && g[2] + 40 > (int)wa[2]);
   CHECK("user.maximize", state(c, k.id, "MAXIMIZED_VERT"), "property not updated");
   /* fullscreen from maximized, and back to maximized */
   wmstate(c, k.id, 1, "FULLSCREEN", NULL);
-  settle(c);
-  geometry(c, k.id, g);
+  SETTLE_UNTIL(state(c, k.id, "FULLSCREEN") && g[2] == c->sw && g[3] == c->sh);
   prop(c, k.id, "_NET_FRAME_EXTENTS", v, 4);
   CHECK("fullscreen", state(c, k.id, "FULLSCREEN") && g[0] == 0 && g[1] == 0 && g[2] == c->sw && g[3] == c->sh && v[2] == 0,
         "%d,%d %dx%d, top frame %u", g[0], g[1], g[2], g[3], v[2]);
   wmstate(c, k.id, 0, "FULLSCREEN", NULL);
-  settle(c);
+  SETTLE_UNTIL(!state(c, k.id, "FULLSCREEN") && (!has_wm || (IsZoomed(k.h) && state(c, k.id, "MAXIMIZED_HORZ"))));
   CHECK("fullscreen.off", !state(c, k.id, "FULLSCREEN") &&
                               (!has_wm || (IsZoomed(k.h) && state(c, k.id, "MAXIMIZED_HORZ"))), "not maximized");
   wmstate(c, k.id, 0, "MAXIMIZED_VERT", "MAXIMIZED_HORZ");
-  settle(c);
-  geometry(c, k.id, g);
+  SETTLE_UNTIL(g[0] == cr.left && g[1] == cr.top && g[2] == 300 && g[3] == 200);
   CHECK("all.off", g[0] == cr.left && g[1] == cr.top && g[2] == 300 && g[3] == 200, "%d,%d %dx%d", g[0], g[1], g[2], g[3]);
   /* iconify, and back through MapWindow and _NET_ACTIVE_WINDOW */
   message(c, k.id, "WM_CHANGE_STATE", 3, 0, 0, 0, 0);
