@@ -33,6 +33,13 @@ FUNCTIONS(double, d)
 FUNCTIONS(vf, vf)
 FUNCTIONS(vd, vd)
 
+// Products that are subtracted from others and used again: arm64 negates each.
+NOINLINE vf many(vf a, vf b, vf c, vf d) {
+  vf q = a * b, q2 = b * b, q3 = a * a, p = c * d, p2 = c * c, p3 = d * d;
+  vf x = q - p, x2 = q2 - p2, x3 = q3 - p3;
+  return x + 100 * x2 + 10000 * x3 + (p + a) * (p2 + a) * (p3 + b);
+}
+
 // The first and the last lane; all are equal.
 #define LANE(T, x) ({ __auto_type x_ = (x); T l_[sizeof x_ / sizeof(T)]; memcpy(l_, &x_, sizeof x_); \
                       ASSERT_TRUE(l_[0] == l_[sizeof x_ / sizeof(T) - 1]); (double)l_[0]; })
@@ -66,6 +73,8 @@ int main(void) {
   // (V){0} + x for a scalar type too
 #define BOTH(T, n, h, e) CHECK(T, n, T, h, e) CHECK(v##n, v##n, T, h, e)
   TYPES(BOTH)
+  vf z = {0};
+  ASSERT_TRUE(LANE(float, many(z + 2, z + 3, z + 5, z + 7)) == (6 - 35) + 100 * (9 - 25) + 10000 * (4 - 49) + 37 * 27 * 52);
   printf("OK\n");
   return 0;
 }

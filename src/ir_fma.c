@@ -9,6 +9,8 @@
 #define MAX_USES 16
 #define MAX_DISTANCE 1000   // from the product to its last use
 
+static int counted;          // registers from here on are new: uses and defs lack them
+
 // An operation on floating-point numbers or vectors of them, with an IrOp of its own or
 // an IR_INSN with a text of vector.c or the headers.
 typedef struct {
@@ -198,7 +200,7 @@ static bool fuse_product(IrFunc *f, IrBlock *bl, int k, int *uses, const int *de
       return false;
     Fp s;
     if (reads_p && q < 0 && decode(w, &s) && s.op == IR_FNEG && w->type == in->type && !strcmp(s.shape, mul.shape) &&
-        uses[w->dst] == 1 && defs[w->dst] == 1) {
+        w->dst < counted && uses[w->dst] == 1 && defs[w->dst] == 1) {
       neg = j;
       q = w->dst;
     } else if (reads_p || reads_q) {
@@ -269,6 +271,7 @@ void ir_fuse(IrFunc *f) {
     return;
   int *uses, *defs;
   ir_count_regs(f, &uses, &defs);
+  counted = f->nvregs;
   Product *list = NULL;
   int cap = 0;
   for (int i = 0; i < f->nblocks; i++) {
