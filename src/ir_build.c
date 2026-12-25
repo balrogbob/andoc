@@ -1857,7 +1857,7 @@ static void gen_asm(Ctx *c, Node *n) {
   IrAsm *as = calloc(1, sizeof(IrAsm));
   as->s = s;
   as->arg = malloc(sizeof(int) * (s->nops + 1));
-  IrOperand *args = calloc(s->nops + 1, sizeof(IrOperand));
+  IrOperand *args = calloc(4 * s->nops + 1, sizeof(IrOperand));
   int nargs = 0;
   for (int i = 0; i < s->nops; i++) {
     AsmOperand *op = &s->ops[i];
@@ -1868,6 +1868,15 @@ static void gen_asm(Ctx *c, Node *n) {
     for (int j = 0; j < op->input; j++)
       e = e->next;
     int val = gen_expr(c, e);
+    if (op->kind == AO_REG && op->list) {
+      as->arg[i] = nargs;
+      int size = op->size / op->list;
+      for (int j = 0; j < op->list; j++) {
+        IrAddr at = {.kind = IRA_VREG, .vreg = val, .offset = j * size};
+        args[nargs++] = vop(c, emit_load(c, at, size == 16 ? IRT_V128 : IRT_F64, size, false, false));
+      }
+      continue;
+    }
     if (op->kind == AO_REG)
       val = asm_class(c, val, asm_type(c, op, vtype(c, val)));
     as->arg[i] = nargs;
@@ -1880,6 +1889,7 @@ static void gen_asm(Ctx *c, Node *n) {
   in->tok = s->tok;
 
   int *out = malloc(sizeof(int) * (s->nops + s->nlabels + 1));
+  int (*lists)[4] = calloc(s->nout + 1, sizeof *lists);
   Node *o = n->asm_outputs;
   for (int i = 0; i < s->nops + s->nlabels; i++) {
     out[i] = -1;
@@ -1887,6 +1897,19 @@ static void gen_asm(Ctx *c, Node *n) {
     if (i < s->nops) {
       if (i >= s->nout || s->ops[i].kind == AO_MEM || !s->ops[i].var)
         continue;
+      if (s->ops[i].list) {
+        t = s->ops[i].size / s->ops[i].list == 16 ? IRT_V128 : IRT_F64;
+        for (int j = 0; j < s->ops[i].list; j++) {
+          IrInst *r = emit(c, IR_ASMOUT, t);
+          r->has_dst = true;
+          r->dst = lists[i][j] = new_vreg(c, t);
+          r->imm = i;
+          r->nfixed = j;
+        }
+        out[i] = lists[i][0];
+        o = o->next;
+        continue;
+      }
       if (s->ops[i].kind == AO_REG)
         t = asm_type(c, &s->ops[i], ir_type(c, o->var->ty));
       VarInfo *vi = var_info(c, o->var);
@@ -1909,6 +1932,12 @@ static void gen_asm(Ctx *c, Node *n) {
     Obj *v = o->var;
     o = o->next;
     VarInfo *vi = var_info(c, v);
+    if (s->ops[i].list) {
+      int size = s->ops[i].size / s->ops[i].list;
+      for (int j = 0; j < s->ops[i].list; j++)
+        emit_store(c, (IrAddr){.kind = IRA_SLOT, .slot = vi->slot, .offset = j * size}, lists[i][j], size, false);
+      continue;
+    }
     if (vi->promoted && vi->vreg == out[i])
       continue;
     int r = asm_class(c, out[i], ir_type(c, v->ty));
@@ -1937,6 +1966,7 @@ static void gen_asm(Ctx *c, Node *n) {
     place(c, next);
   }
   free(out);
+  free(lists);
 }
 
 // --- Exceptions ------------------------------------------------------------

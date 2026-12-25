@@ -7418,7 +7418,8 @@ static void asm_register_var(AsmOperand *op, Node *e) {
 // Whether output e can go straight to the variable.
 static bool asm_plain_var(Node *e) {
   return e->kind == ND_VAR && e->var->is_local && !e->ty->is_volatile && !e->ty->is_atomic &&
-         (is_integer(e->ty) || is_flonum(e->ty) || e->ty->kind == TY_PTR) && MAX(e->var->align, e->ty->align) <= 16;
+         (is_integer(e->ty) || is_flonum(e->ty) || e->ty->kind == TY_PTR || e->ty->kind == TY_VECTOR) &&
+         MAX(e->var->align, e->ty->align) <= 16;
 }
 
 // e (a structure or union of 1, 2, 4, 8 or 16 bytes) as an integer.
@@ -7580,7 +7581,7 @@ Node *asm_node(Token **rest, Token *tok) {
         lv = lvalue_once(e, &lpre, t);
         if (lpre)
           append_node(&pre, expr_stmt(lpre, t));
-        if (is_struct_or_union(ty)) {
+        if (is_struct_or_union(ty) && !op->list) {
           lv = asm_as_int(lv, t);
           add_type(lv);
           ty = lv->ty;
@@ -7610,7 +7611,8 @@ Node *asm_node(Token **rest, Token *tok) {
           e = new_comma(assign_to(var_ref(tmp, t), e, t), var_ref(tmp, t), t);
           e->is_literal = true;
         }
-        e = asm_as_int(e, t);
+        if (!op->list)
+          e = asm_as_int(e, t);
       } else if (e->ty->kind == TY_ARRAY || e->ty->kind == TY_VLA || e->ty->kind == TY_FUNC) {
         e = new_cast(e, op->ty);
       }

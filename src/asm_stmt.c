@@ -10,6 +10,7 @@
 // The moves of values from and to the frame are assembler text too: there is
 // one implementation of them for each machine, whatever the register class.
 #include "asm_stmt.h"
+#include "insn.h"
 #include <ctype.h>
 
 static bool is_arm(void) { return target.arch == ARCH_ARM64; }
@@ -390,6 +391,18 @@ static bool take_reg(AsmOperand *op, Alt *a) {
   bool scalar = size == 1 || size == 2 || size == 4 || size == 8;
   bool fp = is_fp_type(op->ty);
   bool x87 = op->ty->kind == TY_LDOUBLE && !target.long_double_is_quad && !target.long_double_is_double;
+  int part = 0, nvec = is_arm() ? vector_regs(op->ty, &part) : 0;
+  if (nvec > 1 && a->regs[AC_FP]) {
+    // A list of registers, for the template's %S0 to %V0.
+    op->kind = AO_REG;
+    op->cls = AC_FP;
+    op->regs = a->regs[AC_FP];
+    for (int i = 1; i < nvec; i++)
+      op->regs &= a->regs[AC_FP] >> i;
+    op->pair = op->mem_ok = false;
+    op->list = nvec;
+    return op->regs != 0;
+  }
   static const int order[2][AC_NUM] = {{AC_INT, AC_FP, AC_MMX, AC_X87}, {AC_FP, AC_X87, AC_INT, AC_MMX}};
   for (int i = 0; i < AC_NUM; i++) {
     int c = order[fp][i];
@@ -452,6 +465,7 @@ static void settle(AsmStmt *s, AsmOperand *op, Alt *a) {
     op->cls = o->cls;
     op->regs = o->regs;
     op->pair = o->pair;
+    op->list = o->list;
     if (o->kind == AO_FLAG)
       error_tok(op->tok, "a flag output cannot be matched");
     return;
@@ -803,6 +817,8 @@ char *asm_text_of(AsmStmt *s, AsmLoc *loc, int id) {
 // The registers of p when it starts at reg.
 static uint32_t reg_mask(const AsmPick *p, int reg) {
   uint32_t m = B(reg);
+  for (int i = 1; i < p->list; i++)
+    m |= B(reg + i);
   if (p->pair)
     m |= is_arm() ? B(reg + 1) : B(RDX);
   return m;
@@ -888,7 +904,7 @@ void asm_check_fixed(AsmStmt *s) {
     if (op->kind != AO_REG || op->match >= 0 || op->mem_ok || op->imm || op->cls > AC_FP ||
         __builtin_popcount(op->regs) != 1 || (op->cls == AC_INT && op->regs == B(asm_sp())))
       continue;
-    AsmPick q = {.cls = op->cls, .allowed = op->regs, .pair = op->pair, .in = op->is_in, .out = op->is_out,
+    AsmPick q = {.cls = op->cls, .allowed = op->regs, .pair = op->pair, .list = op->list, .in = op->is_in, .out = op->is_out,
                  .early = op->early, .in_reg = -1, .out_reg = -1, .in_id = -1};
     for (int j = s->nout; j < s->nops; j++)
       q.in |= s->ops[j].match == i;
@@ -1184,7 +1200,7 @@ AsmPlan asm_direct_plan(AsmStmt *s, Node *inputs) {
       if (op->kind == AO_IMM)
         error_tok(op->tok, "impossible constraint in 'asm': the operand is not a constant");
       AsmPick k = {.cls = op->kind == AO_REG ? op->cls : AC_INT, .allowed = op->regs, .pair = op->pair,
-                   .in = op->is_in, .out = op->is_out, .early = op->early,
+                   .list = op->list, .in = op->is_in, .out = op->is_out, .early = op->early,
                    .in_reg = -1, .out_reg = -1, .in_id = -1};
       if (op->kind == AO_MEM) {
         if (op->match >= 0)
@@ -1308,6 +1324,12 @@ void asm_direct(ObjFile *o, ObjSection *sec, AsmStmt *s, AsmPlan *p, int64_t *in
       if (reg < 0 || op->input < 0 || l->kind == AO_IMM || (op->kind == AO_MEM && op->match >= 0) ||
           cls == AC_X87 || (cls == AC_INT) != pass)
         continue;
+      if (op->kind == AO_REG && op->list) {
+        int size = op->size / op->list;
+        for (int k = 0; k < op->list; k++)
+          asm_load(&b, cls, reg + k, size, fp, in[op->input] + k * size);
+        continue;
+      }
       asm_load(&b, cls, reg, cls == AC_FP && op->size < 8 ? 8 : op->size, fp, in[op->input]);
       if (op->pair && op->kind == AO_REG)
         asm_load(&b, cls, is_arm() ? reg + 1 : RDX, 8, fp, in[op->input] + 8);
@@ -1369,6 +1391,12 @@ void asm_direct_after(ObjFile *o, ObjSection *sec, AsmStmt *s, AsmPlan *p, int64
     int reg = q->reg;
     if (op->kind == AO_FLAG && !is_arm())
       asm_extend8(&b, reg);
+    if (op->list) {
+      int size = op->size / op->list;
+      for (int k = 0; k < op->list; k++)
+        store_tmp(&b, q->cls, reg + k, size, fp, op->var->offset + k * size, tmp);
+      continue;
+    }
     store_tmp(&b, q->cls, reg, op->pair ? 8 : op->size, fp, op->var->offset, tmp);
     if (op->pair)
       store_tmp(&b, q->cls, is_arm() ? reg + 1 : RDX, 8, fp, op->var->offset + 8, tmp);

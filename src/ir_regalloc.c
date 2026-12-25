@@ -1520,7 +1520,7 @@ static int64_t asm_def_pos(IrBlock *b, int k, int64_t pos) {
     return pos + 1;
   AsmStmt *s = b->insts[j].as->s;
   int64_t op = b->insts[k].imm;
-  bool early = j > 0 && op < s->nops && s->ops[op].early && ir_asm_tied(&b->insts[j], (int)op) < 0;
+  bool early = j > 0 && op < s->nops && s->ops[op].early && ir_asm_tied(&b->insts[j], &b->insts[k]) < 0;
   return pos + !early;
 }
 
@@ -1558,7 +1558,7 @@ static void asm_wishes(IrFunc *f, Iv *iv, int nv, const AsmAt *a, int na) {
     }
     for (int j = 1; j <= a[i].nout; j++) {
       IrInst *o = &a[i].in[j];
-      int w = ir_asm_wants(a[i].in, -1, (int)o->imm), tied = ir_asm_tied(a[i].in, (int)o->imm);
+      int w = ir_asm_wants(a[i].in, -1, (int)o->imm), tied = ir_asm_tied(a[i].in, o);
       if (w >= 0)
         iv[o->dst].want = w;
       if (tied >= 0 && a[i].in->args[tied].kind == IRO_VREG &&

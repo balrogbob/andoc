@@ -166,7 +166,9 @@ typedef enum {
   // these between: dst = operand Inst.imm of the statement. For
   // Inst.imm >= nops (asm goto) dst (I32) is whether the statement left by its
   // label Inst.imm - nops; an IR_BR on it follows. Inst.bits is 1 for a value
-  // that is 0 or 1 (this one, and a condition).
+  // that is 0 or 1 (this one, and a condition). Inst.nfixed is the number of the
+  // register for an operand in several ones (AsmOperand.list); its value is as
+  // many arguments of the statement.
   // It also follows an IR_INSN with several results: Inst.imm is then the number
   // of the register.
   IR_ASMOUT,
@@ -512,7 +514,7 @@ bool ir_asm_removable(IrInst *in);
 void ir_asm_prep(IrFunc *f);
 void ir_asm_avoid(IrInst *in, uint32_t avoid[2]);        // [0] integer, [1] floating registers
 int ir_asm_wants(IrInst *in, int arg, int out);
-int ir_asm_tied(IrInst *in, int out);
+int ir_asm_tied(IrInst *in, IrInst *out);
 int ir_asm_outs(IrBlock *b, int k);                      // IR_ASMOUTs after instruction k
 void ir_asm_assign(IrFunc *f, IrInst *in, int nout, const uint32_t busy[2], uint32_t owned[2]);
 bool ir_asm_frame(IrInst *in, uint32_t used[2], bool *slot_used);

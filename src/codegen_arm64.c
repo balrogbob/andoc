@@ -3388,6 +3388,14 @@ static void gen_asm(Node *node) {
     if (plan.loc[i].kind == AO_IMM)
       continue;
     gen_expr(e);
+    if (s->ops[i].list && s->ops[i].kind == AO_REG) {   // the structure's address
+      in[nin] = alloc_frame(e->ty->size, 16);
+      for (int k = 0; k < e->ty->size; k += 8) {
+        ld_gp(8, false, 1, 0, k);
+        st_gp(8, 1, FP, in[nin] + k);
+      }
+      continue;
+    }
     in[nin] = alloc_frame(16, 16);
     if (is_fp_ty(e->ty)) {
       st_fp(e->ty->size, 0, FP, in[nin]);

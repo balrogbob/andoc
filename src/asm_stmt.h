@@ -31,6 +31,7 @@ typedef struct {
   int cls;
   uint32_t regs;     // AO_REG: the registers that may be used
   bool pair;         // two registers, the second one is the next (x86: rdx:rax)
+  int list;          // aarch64: a structure of 2 to 4 vectors in this many consecutive registers, or 0
   bool mem_ok;       // AO_REG: a place in memory will do too
   bool base_only;    // AO_MEM: the address must be a register alone
   char *imm;         // AO_REG, AO_IMM: the letters for constants, or NULL
@@ -90,6 +91,7 @@ typedef struct {
   int cls;
   uint32_t allowed;
   bool in, out, early, pair;
+  int list;          // > 1: that many consecutive registers
   int in_reg;        // the register that holds the value now, or -1
   bool in_dies;      // and is free after the statement
   int in_id;         // equal ids are the same value; -1: unknown
