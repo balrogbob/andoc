@@ -2021,6 +2021,14 @@ static bool agg_ok(Type *t) {
 // numbers; stk: bytes of the stack argument area used so far. Aggregates in
 // MEMORY class, or those that do not fit the remaining registers, go on the
 // stack as a whole, and the later arguments may still use registers.
+// Whether an aggregate travels in a ymm register.
+static bool in_ymm(Type *aggr) {
+  if (!aggr || aggr->size != 32)
+    return false;
+  Cls c = classify_agg(aggr);
+  return !c.mem && c.n && c.cls[0] == EC_YMM;
+}
+
 static void place_arg(PLoc *p, Type *aggr, IrType t, int *gi, int *xi, int64_t *stk) {
   bool fp = irt_is_fp(t);
   memset(p, 0, sizeof *p);
@@ -2080,10 +2088,13 @@ static int64_t place_call(IrInst *in, PLoc *pl, int *nvec) {
   int64_t stk = 0;
   for (int j = 0; j < in->nargs; j++) {
     IrOperand *o = &in->args[j];
+    int full = 8, *x = &xi;      // variable arguments get no ymm registers
+    if (vex && in->variadic && j >= in->nfixed && (o->aggr ? in_ymm(o->aggr) : o->type == IRT_V256))
+      x = &full;
     if (o->aggr)
-      place_arg(&pl[j], o->aggr, IRT_I64, &gi, &xi, &stk);
+      place_arg(&pl[j], o->aggr, IRT_I64, &gi, x, &stk);
     else
-      place_arg(&pl[j], NULL, o->type, &gi, &xi, &stk);
+      place_arg(&pl[j], NULL, o->type, &gi, x, &stk);
   }
   *nvec = xi;
   return align_up(stk, 16);
@@ -2793,7 +2804,6 @@ static void clean_upper(void) {
 }
 
 static bool is_v256(IrOperand *o) { return o->kind == IRO_VREG && F->vregs[o->vreg].type == IRT_V256; }
-static bool in_ymm(Type *aggr) { return aggr && classify_agg(aggr).cls[0] == EC_YMM && !classify_agg(aggr).mem; }
 
 // Whether they may be in use after in, if they are (or not) before it.
 static bool upper_after(IrInst *in, bool before) {
@@ -3614,7 +3624,7 @@ static bool precheck(void) {
   if (F->ret_aggr && !agg_ok(F->ret_aggr))
     return false;
   for (int k = 0; F->param_aggr && k < F->nparams; k++)
-    if (F->param_aggr[k] && !agg_ok(F->param_aggr[k]))
+    if (F->param_aggr[k] && !agg_ok(F->param_aggr[k]) && !(target.ms_abi && F->param_aggr[k]->kind == TY_VECTOR))
       return false;
   for (int i = 0; i < F->nblocks; i++) {
     IrBlock *b = F->blocks[i];

@@ -2178,6 +2178,11 @@ static void validate(Ctx *c) {
 
 // Gives a local variable its storage: a vreg (zeroed at entry) when it is a
 // promotable scalar, otherwise a frame slot.
+static void check_align(Ctx *c, Obj *v) {
+  if (MAX(v->ty->align, v->align) > max_align())
+    bail(c, "over-aligned local");
+}
+
 static void define_local(Ctx *c, Obj *v) {
   if (ptr_get(&c->vars, v))
     return;
@@ -2192,6 +2197,7 @@ static void define_local(Ctx *c, Obj *v) {
       vi->im = ir_new_vreg(c->f, t, v->name);
     zero_var(c, v, vi);
   } else {
+    check_align(c, v);
     vi->slot = ir_new_slot(c->f, v->ty->size, MAX(v->ty->align, v->align), v);
   }
 }
@@ -2200,8 +2206,9 @@ static void check_local(Ctx *c, Obj *v) {
   const char *p = type_problem(v->ty, 0);
   if (p)
     bail(c, p);
-  if (MAX(v->ty->align, v->align) > max_align())
-    bail(c, "over-aligned local");
+  // A vector may get a register: then its alignment is not needed.
+  if (v->ty->kind != TY_VECTOR || !(opt_isa & ISA_AVX))
+    check_align(c, v);
 }
 
 static void build(Ctx *c) {
@@ -2384,6 +2391,7 @@ static void build(Ctx *c) {
     }
     if (vi->promoted || is_agg_ty(v->ty))
       continue;
+    check_align(c, v);
     vi->slot = ir_new_slot(f, v->ty->size, MAX(v->ty->align, v->align), v);
     store_value(c, (IrAddr){.kind = IRA_SLOT, .slot = vi->slot}, v->ty, ptmp[i],
                 v->ty->is_volatile);
