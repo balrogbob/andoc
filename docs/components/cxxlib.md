@@ -14,15 +14,16 @@ names of.
 with the sanitizers where installed, against this library and against the
 system's, and compares the output. `CXXS`, `OPTS`, `SAN=0` narrow it; `CXXS=$PWD/andoc` tests
 andoc++ itself. A test with `// needs: concepts` is skipped for a compiler without them. They
-link `libandocxx.a` (`make rt`, which needs `./andoc`) and nothing else but
+link the runtime `libandocxx.a` (`make rt`, which needs `./andoc`) and nothing else but
 the C library; only the sanitizers' builds add the sanitizers' runtimes.
 
 ## Building the compiled part
 
-`make rt` compiles the files of `runtime/cxx/*.cpp` (`CXX_LIB_SRCS` in the
-Makefile) with andoc++ and adds them to `libandocxx.a`
-(`runtime/cxx/build_lib.sh`). They are C++17; their object names start with
-`lib_`, so that they differ from the C files'.
+`runtime/cxx/build_lib.sh` compiles the files of `runtime/cxx/*.cpp` with
+andoc++, as C++17. The objects depend on the C library's headers, so there is
+one archive for each C library: `make rt` makes `lib/ARCH/libandocstd_gnu.a`
+for the architectures whose glibc headers the machine has, and
+`tools/android-resources.sh` makes `libandocstd.a` from the NDK's headers.
 
 ## What andoc++ must provide
 

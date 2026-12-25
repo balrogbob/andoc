@@ -51,6 +51,9 @@ jobs:
         run: tests/cxx/run.sh
       - name: C++ standard library (built by g++, with our runtime)
         run: CXXS=g++ tests/cxx/lib/run.sh
+      - name: C++ library built by andoc++
+        if: ${{ !cancelled() }}
+        run: SAN=0 RT=0 CXXS=$PWD/andoc tests/cxx/lib/run.sh
       - name: Exceptions (tables, unwinder, C++ ABI runtime)
         run: tests/cxx/eh/run.sh
       - name: _BitInt against Python integers

@@ -55,6 +55,26 @@ if [ -d "$OUT/eh" ]; then
   done
 fi
 
+# The C++ library's tests: the output is one of OUT/cxx/NAME.*.txt.
+if [ -d "$OUT/cxx" ]; then
+  adb push "$OUT/cxx" "$D/" >/dev/null && adb shell "chmod 755 $D/cxx/*"
+  for exe in "$OUT"/cxx/*; do
+    case $exe in *.txt) continue ;; esac
+    t=$(basename "$exe")
+    adb shell "cd $D/cxx && TMPDIR=$D/cxx timeout 60 ./$t 2>&1 </dev/null; echo __STATUS=\$?" | tr -d '\r' > "$OUT/cxx-$t.out"
+    ok=0
+    for exp in "$exe".*.txt; do
+      [ -f "$exp" ] && (cat "$exp"; echo __STATUS=0) | cmp -s - "$OUT/cxx-$t.out" && ok=1
+    done
+    if [ $ok = 1 ]; then
+      echo "PASS device/cxx-$t"; pass=$((pass+1))
+    else
+      echo "FAIL device/cxx-$t"; diff "$exe.g++.txt" "$OUT/cxx-$t.out" | head -20 | sed 's/^/    /'
+      fail=$((fail+1)); failed+=("cxx-$t")
+    fi
+  done
+fi
+
 if [ -n "$ANDOC_DEV" ]; then
   adb push "$ANDOC_DEV" "$D/andoc" >/dev/null && adb shell "chmod 755 $D/andoc"
   adb push "$OUT/res" "$D/" >/dev/null

@@ -110,6 +110,29 @@ done
 eh abi "$OUT/eh-abi.o"
 eh mix "$EH/mix.c" "$OUT/eh-mix.o"
 
+# The C++ library's tests (tests/cxx/lib) with andoc++ and our library. What
+# they print is g++'s or, as arguments may be evaluated in either order,
+# clang++'s output on this machine. OUT/cxx holds the programs.
+mkdir -p "$OUT/cxx"
+LT=$ROOT/tests/cxx/lib
+if [ "$(uname -m)" = "$ARCH" ]; then
+  for src in "$LT"/*.cpp; do
+    t=$(basename "$src" .cpp)
+    std=$(sed -n 's|^// std: ||p' "$src")
+    std=${std:-c++17}
+    if ! "$ANDOC" $TGT -std=$std ${ANDOC_TEST_OPT:--O0} -w -I"$LT/support" "$src" -o "$OUT/cxx/$t" > "$OUT/log/cxx-$t.log" 2>&1; then
+      note "FAIL $ARCH/cxx-$t"; grep -m8 -i "error\|undefined" "$OUT/log/cxx-$t.log" | sed 's/^/    /'
+      rm -f "$OUT/cxx/$t"
+      continue
+    fi
+    note "PASS $ARCH/cxx-$t"
+    for c in g++ clang++; do
+      "$c" -std=$std -w -pthread -I"$LT/support" "$src" -o "$OUT/ref" -lstdc++fs 2> /dev/null &&
+        (cd "$OUT/log" && "$OUT/ref") > "$OUT/cxx/$t.$c.txt" 2>&1 < /dev/null || rm -f "$OUT/cxx/$t.$c.txt"
+    done
+  done
+fi
+
 if [ -n "$CHAQ" ]; then
   case $ARCH in aarch64) ABI=arm64-v8a;; x86_64) ABI=x86_64;; esac
   PYINC=$CHAQ/include/python3.13 PYLIB=$CHAQ/jniLibs/$ABI

@@ -759,8 +759,12 @@ static int link_cc(StringArray *resolved) {
     strarray_push(&inputs, lo.inputs.data[i]);
 
   if (std_libs) {
-    // The C++ runtime, which C code may use too (_Unwind_Backtrace). It has
-    // no names of the C library.
+    // The C++ library, compiled for this C library, then the C++ runtime,
+    // which C code may use too (_Unwind_Backtrace). Neither has names of the
+    // C library.
+    char *cxxstd = path_join(rt_dir, android ? "libandocstd.a" : "libandocstd_gnu.a");
+    if (file_exists(cxxstd))
+      strarray_push(&inputs, cxxstd);
     char *cxx = path_join(rt_dir, "libandocxx.a");
     if (file_exists(cxx))
       strarray_push(&inputs, cxx);

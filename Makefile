@@ -29,8 +29,6 @@ libandoc.a: $(LIB_OBJS)
 RT_SRCS := $(sort $(wildcard runtime/*.c))
 # The C++ runtime (libandocxx.a), written in C.
 CXX_RT_SRCS := $(sort $(wildcard runtime/cxx/*.c))
-# The C++ library's compiled part, for the same archive.
-CXX_LIB_SRCS := $(sort $(wildcard runtime/cxx/*.cpp))
 CXX_RT_FLAGS := -O2 -fPIC -fvisibility=hidden -fandoc-eh
 # C23 library functions, for the C libraries without them (libandoc_c23.a for
 # Android, libandoc_c23_gnu.a for Linux with glibc; part of the runtime
@@ -126,8 +124,7 @@ rt-c23: andoc
 	$(AR) rcs $(C23_LIB) $(patsubst runtime/c23/%.c,$(C23_OBJ)/%.o,$(C23_SRCS))
 
 # The C++ runtime for the target CXX_TRIPLE, in the directory CXX_DIR. The
-# library's part needs the headers of the C library that it is for: glibc's or
-# Android's, whichever this machine has for the architecture.
+# library's compiled part is for glibc here; build_lib.sh tells about Android's.
 rt-cxx: andoc
 	mkdir -p $(CXX_DIR)/cxx-obj
 	for f in $(CXX_RT_SRCS); do \
@@ -135,7 +132,8 @@ rt-cxx: andoc
 	    -o $(CXX_DIR)/cxx-obj/$$(basename $$f .c).o || exit 1; \
 	done
 	$(AR) rcs $(CXX_DIR)/libandocxx.a $(patsubst runtime/cxx/%.c,$(CXX_DIR)/cxx-obj/%.o,$(CXX_RT_SRCS))
-	sh runtime/cxx/build_lib.sh $(CXX_TRIPLE) $(CXX_DIR) $(AR) "$(CXX_RT_FLAGS)" $(CXX_LIB_SRCS)
+	ANDOC_RESOURCE_DIR=$(CURDIR) sh runtime/cxx/build_lib.sh $(firstword $(subst -, ,$(CXX_TRIPLE)))-linux-gnu \
+	  $(CXX_DIR)/libandocstd_gnu.a $(CXX_DIR)/std-gnu-obj "$(AR)"
 
 test-rt: rt
 	./tests/rt/run.sh

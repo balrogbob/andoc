@@ -1,22 +1,25 @@
 #!/bin/sh
-# Adds the C++ library's compiled part to libandocxx.a (make rt).
-# Usage: build_lib.sh <android triple> <directory> <ar> "<flags>" <source>...
-android=$1 dir=$2 ar=$3 flags=$4
-shift 4
-export ANDOC_RESOURCE_DIR="$PWD"
-triple=
-for t in "${android%-android*}-gnu" "$android"; do
-  if echo '#include <pthread.h>' | ./andoc --target="$t" -fsyntax-only -x c - 2>/dev/null; then
-    triple=$t
-    break
-  fi
-done
-if [ -z "$triple" ]; then
-  echo "rt-cxx: no C library headers for $android: $dir/libandocxx.a has no C++ library"
+# Builds the C++ library's compiled part (runtime/cxx/*.cpp) with andoc++.
+# Usage: build_lib.sh <target> <archive> <object directory> [<ar>]
+#
+# The objects depend on the C library whose headers they are compiled with, so
+# there is an archive for each: `make rt` makes lib/ARCH/libandocstd_gnu.a when
+# this machine has glibc's headers for ARCH, and tools/android-resources.sh
+# makes libandocstd.a from the NDK's (ANDOC_RESOURCE_DIR says where they are).
+set -u
+target=$1 lib=$2 obj=$3 ar=${4:-ar}
+root=$(cd "$(dirname "$0")/../.." && pwd)
+export ANDOC_RESOURCE_DIR="${ANDOC_RESOURCE_DIR:-$root}"
+if ! printf '#include <pthread.h>\n#include <wchar.h>\n' |
+     "$root/andoc" --target="$target" -fsyntax-only -x c - 2> /dev/null; then
+  echo "$(basename "$lib"): not built, no C library headers for $target"
   exit 0
 fi
-for f in "$@"; do
-  o=$dir/cxx-obj/lib_$(basename "$f" .cpp).o
-  ./andoc --target="$triple" -std=c++17 $flags -c "$f" -o "$o" || exit 1
-  "$ar" rs "$dir/libandocxx.a" "$o" 2>/dev/null || exit 1
+mkdir -p "$obj" || exit 1
+objs=
+for f in "$root"/runtime/cxx/*.cpp; do
+  o=$obj/$(basename "$f" .cpp).o
+  "$root/andoc" --target="$target" -std=c++17 -O2 -fPIC -fvisibility=hidden -c "$f" -o "$o" || exit 1
+  objs="$objs $o"
 done
+(cd "$root" && $ar rcs "$lib" $objs)

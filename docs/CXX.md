@@ -40,7 +40,7 @@ templates; few need concepts, and coroutines are rare. The common headers are
 | `src/cxx_deduce.c` | function templates: patterns, deduction, partial ordering |
 | `src/cxx_concept.c` | concepts, requires-clauses and -expressions, functions with `auto` parameters |
 | `include/c++/` | the standard library's headers |
-| `runtime/cxx/` | `libandocxx.a`: the library's compiled part, the C++ ABI functions, the unwinder |
+| `runtime/cxx/` | `libandocxx.a`: the C++ ABI functions, the unwinder; `libandocstd*.a`: the library's compiled part |
 
 The C++ parser is separate from `parse.c`. C has its own rules for tags,
 compatible types and storage classes, and C compiles must not get slower. The
@@ -205,8 +205,9 @@ What the front end must see to:
 ### The runtime
 
 The C files of `runtime/cxx/` hold the ABI, its C++ files the library's compiled
-part; `make rt` builds both into `lib/<arch>/libandocxx.a`, the latter with andoc++
-(`runtime/cxx/build_lib.sh`). `__GNUC__` is 11 in C++, as headers of packages expect.
+part. `make rt` builds the former into `lib/<arch>/libandocxx.a`, which is the same
+for every C library, and the latter with andoc++ into `libandocstd_gnu.a` (glibc);
+`tools/android-resources.sh` builds `libandocstd.a` for Android. `__GNUC__` is 11 in C++, as headers of packages expect.
 The driver links it after the user's files and before `libandoc_rt.a`, which it
 needs for thread-local variables; a program that uses nothing of it gets nothing.
 
