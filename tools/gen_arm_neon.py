@@ -18,10 +18,6 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
-# Turns on what takes or returns a half-precision scalar. andoc has no type for
-# it yet: float16_t is a structure, so that pointers to it work.
-SCALAR_F16 = False
-
 
 class E:
     """An element type."""
@@ -153,8 +149,6 @@ def imm(text):
 class Fn:
     def __init__(self, name, ret, params, body, macro):
         self.name, self.ret, self.params, self.body, self.macro = name, ret, params, body, macro
-        types = [ret] + [t for t, _ in params]
-        self.scalar_f16 = any(isinstance(t, S) and t.e.half for t in types)
 
 
 GCC = sys.argv[1:2] == ['--gcc'] and __name__ == '__main__'     # the bodies are made as this file runs
@@ -1062,18 +1056,11 @@ typedef uint8_t poly8_t;
 typedef uint16_t poly16_t;
 typedef uint64_t poly64_t;
 __extension__ typedef unsigned __int128 poly128_t;
-%s
+typedef __fp16 float16_t;
+typedef __bf16 bfloat16_t;
 '''
 
 TYPE_NAMES = {'s': 'Int', 'u': 'Uint', 'p': 'Poly', 'f': 'Float', 'bf': 'Bfloat'}
-
-
-def half_types():
-    if GCC:
-        return 'typedef __fp16 float16_t;\ntypedef __bf16 bfloat16_t;'
-    return ('/* There is no arithmetic with these yet; pointers to them work. */\n'
-            'typedef struct { uint16_t __bits; } float16_t;\n'
-            'typedef struct { uint16_t __bits; } bfloat16_t;')
 
 
 def type_line(t):
@@ -1082,8 +1069,6 @@ def type_line(t):
     name = '__%s%dx%d_t' % (TYPE_NAMES[t.e.cls], t.e.bits, t.lanes)
     if GCC:
         return 'typedef %s %s;' % (name, t.c)
-    if t.e.half:
-        return 'typedef __attribute__((__vector_size__(%d), __andoc_vector_name__("%s"))) uint16_t %s;' % (t.bytes, name, t.c)
     kind = 'neon_polyvector_type' if t.e.cls == 'p' else 'neon_vector_type'
     return 'typedef __attribute__((__%s__(%d))) %s %s;' % (kind, t.lanes, t.e.ctype, t.c)
 
@@ -1097,15 +1082,15 @@ def memory_line(name, t):
 
 
 def wanted():
-    return {n: f for n, f in fns.items() if SCALAR_F16 or GCC or not (
-        f.scalar_f16 or any(isinstance(t, S) and t.e.half for t, _ in f.params + [(f.ret, '')]))}
+    """What tests/simd tests: everything."""
+    return fns
 
 
 def table_lines():
     out = [(n, type_line(t)) for n, t in types]
     out += [(n, memory_line(n, t)) for n, t in UNALIGNED.items()]
     out += [('__v_' + t, '__A64 %s __v_%s(%s __a) { return __a; }' % (t, t, t)) for t in sorted(values)]
-    for f in wanted().values():
+    for f in fns.values():
         if f.macro:
             out.append(('#' + f.name, '#%s(%s) (%s)' % (f.name, ', '.join(n for _, n in f.params), f.body)))
         else:
@@ -1117,7 +1102,7 @@ def table_lines():
 
 def files():
     lines = table_lines()
-    head = HEAD % half_types()
+    head = HEAD
     if GCC:
         body = ''.join('#define %s\n' % l[1:] if n[0] == '#' else l + '\n' for n, l in lines)
         return {'arm_neon.h': head + body + '#endif\n'}

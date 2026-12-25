@@ -86,11 +86,11 @@ poly64x2_t typedef __attribute__((__neon_polyvector_type__(2))) poly64_t poly64x
 poly64x2x2_t typedef struct poly64x2x2_t { poly64x2_t val[2]; } poly64x2x2_t;
 poly64x2x3_t typedef struct poly64x2x3_t { poly64x2_t val[3]; } poly64x2x3_t;
 poly64x2x4_t typedef struct poly64x2x4_t { poly64x2_t val[4]; } poly64x2x4_t;
-float16x4_t typedef __attribute__((__vector_size__(8), __andoc_vector_name__("__Float16x4_t"))) uint16_t float16x4_t;
+float16x4_t typedef __attribute__((__neon_vector_type__(4))) float16_t float16x4_t;
 float16x4x2_t typedef struct float16x4x2_t { float16x4_t val[2]; } float16x4x2_t;
 float16x4x3_t typedef struct float16x4x3_t { float16x4_t val[3]; } float16x4x3_t;
 float16x4x4_t typedef struct float16x4x4_t { float16x4_t val[4]; } float16x4x4_t;
-float16x8_t typedef __attribute__((__vector_size__(16), __andoc_vector_name__("__Float16x8_t"))) uint16_t float16x8_t;
+float16x8_t typedef __attribute__((__neon_vector_type__(8))) float16_t float16x8_t;
 float16x8x2_t typedef struct float16x8x2_t { float16x8_t val[2]; } float16x8x2_t;
 float16x8x3_t typedef struct float16x8x3_t { float16x8_t val[3]; } float16x8x3_t;
 float16x8x4_t typedef struct float16x8x4_t { float16x8_t val[4]; } float16x8x4_t;
@@ -110,11 +110,11 @@ float64x2_t typedef __attribute__((__neon_vector_type__(2))) float64_t float64x2
 float64x2x2_t typedef struct float64x2x2_t { float64x2_t val[2]; } float64x2x2_t;
 float64x2x3_t typedef struct float64x2x3_t { float64x2_t val[3]; } float64x2x3_t;
 float64x2x4_t typedef struct float64x2x4_t { float64x2_t val[4]; } float64x2x4_t;
-bfloat16x4_t typedef __attribute__((__vector_size__(8), __andoc_vector_name__("__Bfloat16x4_t"))) uint16_t bfloat16x4_t;
+bfloat16x4_t typedef __attribute__((__neon_vector_type__(4))) bfloat16_t bfloat16x4_t;
 bfloat16x4x2_t typedef struct bfloat16x4x2_t { bfloat16x4_t val[2]; } bfloat16x4x2_t;
 bfloat16x4x3_t typedef struct bfloat16x4x3_t { bfloat16x4_t val[3]; } bfloat16x4x3_t;
 bfloat16x4x4_t typedef struct bfloat16x4x4_t { bfloat16x4_t val[4]; } bfloat16x4x4_t;
-bfloat16x8_t typedef __attribute__((__vector_size__(16), __andoc_vector_name__("__Bfloat16x8_t"))) uint16_t bfloat16x8_t;
+bfloat16x8_t typedef __attribute__((__neon_vector_type__(8))) bfloat16_t bfloat16x8_t;
 bfloat16x8x2_t typedef struct bfloat16x8x2_t { bfloat16x8_t val[2]; } bfloat16x8x2_t;
 bfloat16x8x3_t typedef struct bfloat16x8x3_t { bfloat16x8_t val[3]; } bfloat16x8x3_t;
 bfloat16x8x4_t typedef struct bfloat16x8x4_t { bfloat16x8_t val[4]; } bfloat16x8x4_t;
@@ -425,12 +425,16 @@ vaddq_p16 __A64 poly16x8_t vaddq_p16(poly16x8_t __a, poly16x8_t __b) { return (p
 vaddq_p64 __A64 poly64x2_t vaddq_p64(poly64x2_t __a, poly64x2_t __b) { return (poly64x2_t)((uint64x2_t)__a ^ (uint64x2_t)__b); }
 vadd_f16 __A64 float16x4_t vadd_f16(float16x4_t __a, float16x4_t __b) { return __builtin_andoc_insn(float16x4_t, "fadd %0.4h, %1.4h, %2.4h", __a, __b); }
 vaddq_f16 __A64 float16x8_t vaddq_f16(float16x8_t __a, float16x8_t __b) { return __builtin_andoc_insn(float16x8_t, "fadd %0.8h, %1.8h, %2.8h", __a, __b); }
+vaddh_f16 __A64 float16_t vaddh_f16(float16_t __a, float16_t __b) { return __builtin_andoc_insn(float16_t, "fadd %h0, %h1, %h2", __a, __b); }
 vsub_f16 __A64 float16x4_t vsub_f16(float16x4_t __a, float16x4_t __b) { return __builtin_andoc_insn(float16x4_t, "fsub %0.4h, %1.4h, %2.4h", __a, __b); }
 vsubq_f16 __A64 float16x8_t vsubq_f16(float16x8_t __a, float16x8_t __b) { return __builtin_andoc_insn(float16x8_t, "fsub %0.8h, %1.8h, %2.8h", __a, __b); }
+vsubh_f16 __A64 float16_t vsubh_f16(float16_t __a, float16_t __b) { return __builtin_andoc_insn(float16_t, "fsub %h0, %h1, %h2", __a, __b); }
 vmul_f16 __A64 float16x4_t vmul_f16(float16x4_t __a, float16x4_t __b) { return __builtin_andoc_insn(float16x4_t, "fmul %0.4h, %1.4h, %2.4h", __a, __b); }
 vmulq_f16 __A64 float16x8_t vmulq_f16(float16x8_t __a, float16x8_t __b) { return __builtin_andoc_insn(float16x8_t, "fmul %0.8h, %1.8h, %2.8h", __a, __b); }
+vmulh_f16 __A64 float16_t vmulh_f16(float16_t __a, float16_t __b) { return __builtin_andoc_insn(float16_t, "fmul %h0, %h1, %h2", __a, __b); }
 vdiv_f16 __A64 float16x4_t vdiv_f16(float16x4_t __a, float16x4_t __b) { return __builtin_andoc_insn(float16x4_t, "fdiv %0.4h, %1.4h, %2.4h", __a, __b); }
 vdivq_f16 __A64 float16x8_t vdivq_f16(float16x8_t __a, float16x8_t __b) { return __builtin_andoc_insn(float16x8_t, "fdiv %0.8h, %1.8h, %2.8h", __a, __b); }
+vdivh_f16 __A64 float16_t vdivh_f16(float16_t __a, float16_t __b) { return __builtin_andoc_insn(float16_t, "fdiv %h0, %h1, %h2", __a, __b); }
 vaddq_p128 __A64 poly128_t vaddq_p128(poly128_t __a, poly128_t __b) { return __a ^ __b; }
 vaddd_s64 __A64 int64_t vaddd_s64(int64_t __a, int64_t __b) { return (int64_t)((uint64_t)__a + (uint64_t)__b); }
 vsubd_s64 __A64 int64_t vsubd_s64(int64_t __a, int64_t __b) { return (int64_t)((uint64_t)__a - (uint64_t)__b); }
@@ -498,6 +502,7 @@ vnegq_f32 __A64 float32x4_t vnegq_f32(float32x4_t __a) { return -__a; }
 vnegq_f64 __A64 float64x2_t vnegq_f64(float64x2_t __a) { return -__a; }
 vneg_f16 __A64 float16x4_t vneg_f16(float16x4_t __a) { return __builtin_andoc_insn(float16x4_t, "fneg %0.4h, %1.4h", __a); }
 vnegq_f16 __A64 float16x8_t vnegq_f16(float16x8_t __a) { return __builtin_andoc_insn(float16x8_t, "fneg %0.8h, %1.8h", __a); }
+vnegh_f16 __A64 float16_t vnegh_f16(float16_t __a) { return __builtin_andoc_insn(float16_t, "fneg %h0, %h1", __a); }
 vnegd_s64 __A64 int64_t vnegd_s64(int64_t __a) { return (int64_t)(0 - (uint64_t)__a); }
 vabs_s8 __A64 int8x8_t vabs_s8(int8x8_t __a) { return __builtin_andoc_insn(int8x8_t, "abs %0.8b, %1.8b", __a); }
 vabs_s16 __A64 int16x4_t vabs_s16(int16x4_t __a) { return __builtin_andoc_insn(int16x4_t, "abs %0.4h, %1.4h", __a); }
@@ -514,6 +519,7 @@ vabsq_f16 __A64 float16x8_t vabsq_f16(float16x8_t __a) { return __builtin_andoc_
 vabsq_f32 __A64 float32x4_t vabsq_f32(float32x4_t __a) { return __builtin_andoc_insn(float32x4_t, "fabs %0.4s, %1.4s", __a); }
 vabsq_f64 __A64 float64x2_t vabsq_f64(float64x2_t __a) { return __builtin_andoc_insn(float64x2_t, "fabs %0.2d, %1.2d", __a); }
 vabsd_s64 __A64 int64_t vabsd_s64(int64_t __a) { return __builtin_andoc_insn(int64x1_t, "abs %d0, %d1", __builtin_andoc_insn(int64x1_t, "fmov %d0, %x1", __a))[0]; }
+vabsh_f16 __A64 float16_t vabsh_f16(float16_t __a) { return __builtin_andoc_insn(float16_t, "fabs %h0, %h1", __a); }
 vhadd_s8 __A64 int8x8_t vhadd_s8(int8x8_t __a, int8x8_t __b) { return __builtin_andoc_insn(int8x8_t, "shadd %0.8b, %1.8b, %2.8b", __a, __b); }
 vhadd_s16 __A64 int16x4_t vhadd_s16(int16x4_t __a, int16x4_t __b) { return __builtin_andoc_insn(int16x4_t, "shadd %0.4h, %1.4h, %2.4h", __a, __b); }
 vhadd_s32 __A64 int32x2_t vhadd_s32(int32x2_t __a, int32x2_t __b) { return __builtin_andoc_insn(int32x2_t, "shadd %0.2s, %1.2s, %2.2s", __a, __b); }
@@ -664,6 +670,7 @@ vabdq_u32 __A64 uint32x4_t vabdq_u32(uint32x4_t __a, uint32x4_t __b) { return __
 vabdq_f16 __A64 float16x8_t vabdq_f16(float16x8_t __a, float16x8_t __b) { return __builtin_andoc_insn(float16x8_t, "fabd %0.8h, %1.8h, %2.8h", __a, __b); }
 vabdq_f32 __A64 float32x4_t vabdq_f32(float32x4_t __a, float32x4_t __b) { return __builtin_andoc_insn(float32x4_t, "fabd %0.4s, %1.4s, %2.4s", __a, __b); }
 vabdq_f64 __A64 float64x2_t vabdq_f64(float64x2_t __a, float64x2_t __b) { return __builtin_andoc_insn(float64x2_t, "fabd %0.2d, %1.2d, %2.2d", __a, __b); }
+vabdh_f16 __A64 float16_t vabdh_f16(float16_t __a, float16_t __b) { return __builtin_andoc_insn(float16_t, "fabd %h0, %h1, %h2", __a, __b); }
 vabds_f32 __A64 float32_t vabds_f32(float32_t __a, float32_t __b) { return __builtin_andoc_insn(float32_t, "fabd %s0, %s1, %s2", __a, __b); }
 vabdd_f64 __A64 float64_t vabdd_f64(float64_t __a, float64_t __b) { return __builtin_andoc_insn(float64_t, "fabd %d0, %d1, %d2", __a, __b); }
 vmax_s8 __A64 int8x8_t vmax_s8(int8x8_t __a, int8x8_t __b) { return __builtin_andoc_insn(int8x8_t, "smax %0.8b, %1.8b, %2.8b", __a, __b); }
@@ -684,6 +691,7 @@ vmaxq_u32 __A64 uint32x4_t vmaxq_u32(uint32x4_t __a, uint32x4_t __b) { return __
 vmaxq_f16 __A64 float16x8_t vmaxq_f16(float16x8_t __a, float16x8_t __b) { return __builtin_andoc_insn(float16x8_t, "fmax %0.8h, %1.8h, %2.8h", __a, __b); }
 vmaxq_f32 __A64 float32x4_t vmaxq_f32(float32x4_t __a, float32x4_t __b) { return __builtin_andoc_insn(float32x4_t, "fmax %0.4s, %1.4s, %2.4s", __a, __b); }
 vmaxq_f64 __A64 float64x2_t vmaxq_f64(float64x2_t __a, float64x2_t __b) { return __builtin_andoc_insn(float64x2_t, "fmax %0.2d, %1.2d, %2.2d", __a, __b); }
+vmaxh_f16 __A64 float16_t vmaxh_f16(float16_t __a, float16_t __b) { return __builtin_andoc_insn(float16_t, "fmax %h0, %h1, %h2", __a, __b); }
 vmin_s8 __A64 int8x8_t vmin_s8(int8x8_t __a, int8x8_t __b) { return __builtin_andoc_insn(int8x8_t, "smin %0.8b, %1.8b, %2.8b", __a, __b); }
 vmin_s16 __A64 int16x4_t vmin_s16(int16x4_t __a, int16x4_t __b) { return __builtin_andoc_insn(int16x4_t, "smin %0.4h, %1.4h, %2.4h", __a, __b); }
 vmin_s32 __A64 int32x2_t vmin_s32(int32x2_t __a, int32x2_t __b) { return __builtin_andoc_insn(int32x2_t, "smin %0.2s, %1.2s, %2.2s", __a, __b); }
@@ -702,24 +710,28 @@ vminq_u32 __A64 uint32x4_t vminq_u32(uint32x4_t __a, uint32x4_t __b) { return __
 vminq_f16 __A64 float16x8_t vminq_f16(float16x8_t __a, float16x8_t __b) { return __builtin_andoc_insn(float16x8_t, "fmin %0.8h, %1.8h, %2.8h", __a, __b); }
 vminq_f32 __A64 float32x4_t vminq_f32(float32x4_t __a, float32x4_t __b) { return __builtin_andoc_insn(float32x4_t, "fmin %0.4s, %1.4s, %2.4s", __a, __b); }
 vminq_f64 __A64 float64x2_t vminq_f64(float64x2_t __a, float64x2_t __b) { return __builtin_andoc_insn(float64x2_t, "fmin %0.2d, %1.2d, %2.2d", __a, __b); }
+vminh_f16 __A64 float16_t vminh_f16(float16_t __a, float16_t __b) { return __builtin_andoc_insn(float16_t, "fmin %h0, %h1, %h2", __a, __b); }
 vmaxnm_f16 __A64 float16x4_t vmaxnm_f16(float16x4_t __a, float16x4_t __b) { return __builtin_andoc_insn(float16x4_t, "fmaxnm %0.4h, %1.4h, %2.4h", __a, __b); }
 vmaxnm_f32 __A64 float32x2_t vmaxnm_f32(float32x2_t __a, float32x2_t __b) { return __builtin_andoc_insn(float32x2_t, "fmaxnm %0.2s, %1.2s, %2.2s", __a, __b); }
 vmaxnm_f64 __A64 float64x1_t vmaxnm_f64(float64x1_t __a, float64x1_t __b) { return __builtin_andoc_insn(float64x1_t, "fmaxnm %d0, %d1, %d2", __a, __b); }
 vmaxnmq_f16 __A64 float16x8_t vmaxnmq_f16(float16x8_t __a, float16x8_t __b) { return __builtin_andoc_insn(float16x8_t, "fmaxnm %0.8h, %1.8h, %2.8h", __a, __b); }
 vmaxnmq_f32 __A64 float32x4_t vmaxnmq_f32(float32x4_t __a, float32x4_t __b) { return __builtin_andoc_insn(float32x4_t, "fmaxnm %0.4s, %1.4s, %2.4s", __a, __b); }
 vmaxnmq_f64 __A64 float64x2_t vmaxnmq_f64(float64x2_t __a, float64x2_t __b) { return __builtin_andoc_insn(float64x2_t, "fmaxnm %0.2d, %1.2d, %2.2d", __a, __b); }
+vmaxnmh_f16 __A64 float16_t vmaxnmh_f16(float16_t __a, float16_t __b) { return __builtin_andoc_insn(float16_t, "fmaxnm %h0, %h1, %h2", __a, __b); }
 vminnm_f16 __A64 float16x4_t vminnm_f16(float16x4_t __a, float16x4_t __b) { return __builtin_andoc_insn(float16x4_t, "fminnm %0.4h, %1.4h, %2.4h", __a, __b); }
 vminnm_f32 __A64 float32x2_t vminnm_f32(float32x2_t __a, float32x2_t __b) { return __builtin_andoc_insn(float32x2_t, "fminnm %0.2s, %1.2s, %2.2s", __a, __b); }
 vminnm_f64 __A64 float64x1_t vminnm_f64(float64x1_t __a, float64x1_t __b) { return __builtin_andoc_insn(float64x1_t, "fminnm %d0, %d1, %d2", __a, __b); }
 vminnmq_f16 __A64 float16x8_t vminnmq_f16(float16x8_t __a, float16x8_t __b) { return __builtin_andoc_insn(float16x8_t, "fminnm %0.8h, %1.8h, %2.8h", __a, __b); }
 vminnmq_f32 __A64 float32x4_t vminnmq_f32(float32x4_t __a, float32x4_t __b) { return __builtin_andoc_insn(float32x4_t, "fminnm %0.4s, %1.4s, %2.4s", __a, __b); }
 vminnmq_f64 __A64 float64x2_t vminnmq_f64(float64x2_t __a, float64x2_t __b) { return __builtin_andoc_insn(float64x2_t, "fminnm %0.2d, %1.2d, %2.2d", __a, __b); }
+vminnmh_f16 __A64 float16_t vminnmh_f16(float16_t __a, float16_t __b) { return __builtin_andoc_insn(float16_t, "fminnm %h0, %h1, %h2", __a, __b); }
 vmulx_f16 __A64 float16x4_t vmulx_f16(float16x4_t __a, float16x4_t __b) { return __builtin_andoc_insn(float16x4_t, "fmulx %0.4h, %1.4h, %2.4h", __a, __b); }
 vmulx_f32 __A64 float32x2_t vmulx_f32(float32x2_t __a, float32x2_t __b) { return __builtin_andoc_insn(float32x2_t, "fmulx %0.2s, %1.2s, %2.2s", __a, __b); }
 vmulx_f64 __A64 float64x1_t vmulx_f64(float64x1_t __a, float64x1_t __b) { return __builtin_andoc_insn(float64x1_t, "fmulx %d0, %d1, %d2", __a, __b); }
 vmulxq_f16 __A64 float16x8_t vmulxq_f16(float16x8_t __a, float16x8_t __b) { return __builtin_andoc_insn(float16x8_t, "fmulx %0.8h, %1.8h, %2.8h", __a, __b); }
 vmulxq_f32 __A64 float32x4_t vmulxq_f32(float32x4_t __a, float32x4_t __b) { return __builtin_andoc_insn(float32x4_t, "fmulx %0.4s, %1.4s, %2.4s", __a, __b); }
 vmulxq_f64 __A64 float64x2_t vmulxq_f64(float64x2_t __a, float64x2_t __b) { return __builtin_andoc_insn(float64x2_t, "fmulx %0.2d, %1.2d, %2.2d", __a, __b); }
+vmulxh_f16 __A64 float16_t vmulxh_f16(float16_t __a, float16_t __b) { return __builtin_andoc_insn(float16_t, "fmulx %h0, %h1, %h2", __a, __b); }
 vmulxs_f32 __A64 float32_t vmulxs_f32(float32_t __a, float32_t __b) { return __builtin_andoc_insn(float32_t, "fmulx %s0, %s1, %s2", __a, __b); }
 vmulxd_f64 __A64 float64_t vmulxd_f64(float64_t __a, float64_t __b) { return __builtin_andoc_insn(float64_t, "fmulx %d0, %d1, %d2", __a, __b); }
 vrecps_f16 __A64 float16x4_t vrecps_f16(float16x4_t __a, float16x4_t __b) { return __builtin_andoc_insn(float16x4_t, "frecps %0.4h, %1.4h, %2.4h", __a, __b); }
@@ -728,6 +740,7 @@ vrecps_f64 __A64 float64x1_t vrecps_f64(float64x1_t __a, float64x1_t __b) { retu
 vrecpsq_f16 __A64 float16x8_t vrecpsq_f16(float16x8_t __a, float16x8_t __b) { return __builtin_andoc_insn(float16x8_t, "frecps %0.8h, %1.8h, %2.8h", __a, __b); }
 vrecpsq_f32 __A64 float32x4_t vrecpsq_f32(float32x4_t __a, float32x4_t __b) { return __builtin_andoc_insn(float32x4_t, "frecps %0.4s, %1.4s, %2.4s", __a, __b); }
 vrecpsq_f64 __A64 float64x2_t vrecpsq_f64(float64x2_t __a, float64x2_t __b) { return __builtin_andoc_insn(float64x2_t, "frecps %0.2d, %1.2d, %2.2d", __a, __b); }
+vrecpsh_f16 __A64 float16_t vrecpsh_f16(float16_t __a, float16_t __b) { return __builtin_andoc_insn(float16_t, "frecps %h0, %h1, %h2", __a, __b); }
 vrecpss_f32 __A64 float32_t vrecpss_f32(float32_t __a, float32_t __b) { return __builtin_andoc_insn(float32_t, "frecps %s0, %s1, %s2", __a, __b); }
 vrecpsd_f64 __A64 float64_t vrecpsd_f64(float64_t __a, float64_t __b) { return __builtin_andoc_insn(float64_t, "frecps %d0, %d1, %d2", __a, __b); }
 vrsqrts_f16 __A64 float16x4_t vrsqrts_f16(float16x4_t __a, float16x4_t __b) { return __builtin_andoc_insn(float16x4_t, "frsqrts %0.4h, %1.4h, %2.4h", __a, __b); }
@@ -736,6 +749,7 @@ vrsqrts_f64 __A64 float64x1_t vrsqrts_f64(float64x1_t __a, float64x1_t __b) { re
 vrsqrtsq_f16 __A64 float16x8_t vrsqrtsq_f16(float16x8_t __a, float16x8_t __b) { return __builtin_andoc_insn(float16x8_t, "frsqrts %0.8h, %1.8h, %2.8h", __a, __b); }
 vrsqrtsq_f32 __A64 float32x4_t vrsqrtsq_f32(float32x4_t __a, float32x4_t __b) { return __builtin_andoc_insn(float32x4_t, "frsqrts %0.4s, %1.4s, %2.4s", __a, __b); }
 vrsqrtsq_f64 __A64 float64x2_t vrsqrtsq_f64(float64x2_t __a, float64x2_t __b) { return __builtin_andoc_insn(float64x2_t, "frsqrts %0.2d, %1.2d, %2.2d", __a, __b); }
+vrsqrtsh_f16 __A64 float16_t vrsqrtsh_f16(float16_t __a, float16_t __b) { return __builtin_andoc_insn(float16_t, "frsqrts %h0, %h1, %h2", __a, __b); }
 vrsqrtss_f32 __A64 float32_t vrsqrtss_f32(float32_t __a, float32_t __b) { return __builtin_andoc_insn(float32_t, "frsqrts %s0, %s1, %s2", __a, __b); }
 vrsqrtsd_f64 __A64 float64_t vrsqrtsd_f64(float64_t __a, float64_t __b) { return __builtin_andoc_insn(float64_t, "frsqrts %d0, %d1, %d2", __a, __b); }
 vrecpe_u32 __A64 uint32x2_t vrecpe_u32(uint32x2_t __a) { return __builtin_andoc_insn(uint32x2_t, "urecpe %0.2s, %1.2s", __a); }
@@ -746,6 +760,7 @@ vrecpeq_u32 __A64 uint32x4_t vrecpeq_u32(uint32x4_t __a) { return __builtin_ando
 vrecpeq_f16 __A64 float16x8_t vrecpeq_f16(float16x8_t __a) { return __builtin_andoc_insn(float16x8_t, "frecpe %0.8h, %1.8h", __a); }
 vrecpeq_f32 __A64 float32x4_t vrecpeq_f32(float32x4_t __a) { return __builtin_andoc_insn(float32x4_t, "frecpe %0.4s, %1.4s", __a); }
 vrecpeq_f64 __A64 float64x2_t vrecpeq_f64(float64x2_t __a) { return __builtin_andoc_insn(float64x2_t, "frecpe %0.2d, %1.2d", __a); }
+vrecpeh_f16 __A64 float16_t vrecpeh_f16(float16_t __a) { return __builtin_andoc_insn(float16_t, "frecpe %h0, %h1", __a); }
 vrecpes_f32 __A64 float32_t vrecpes_f32(float32_t __a) { return __builtin_andoc_insn(float32_t, "frecpe %s0, %s1", __a); }
 vrecped_f64 __A64 float64_t vrecped_f64(float64_t __a) { return __builtin_andoc_insn(float64_t, "frecpe %d0, %d1", __a); }
 vrsqrte_u32 __A64 uint32x2_t vrsqrte_u32(uint32x2_t __a) { return __builtin_andoc_insn(uint32x2_t, "ursqrte %0.2s, %1.2s", __a); }
@@ -756,8 +771,10 @@ vrsqrteq_u32 __A64 uint32x4_t vrsqrteq_u32(uint32x4_t __a) { return __builtin_an
 vrsqrteq_f16 __A64 float16x8_t vrsqrteq_f16(float16x8_t __a) { return __builtin_andoc_insn(float16x8_t, "frsqrte %0.8h, %1.8h", __a); }
 vrsqrteq_f32 __A64 float32x4_t vrsqrteq_f32(float32x4_t __a) { return __builtin_andoc_insn(float32x4_t, "frsqrte %0.4s, %1.4s", __a); }
 vrsqrteq_f64 __A64 float64x2_t vrsqrteq_f64(float64x2_t __a) { return __builtin_andoc_insn(float64x2_t, "frsqrte %0.2d, %1.2d", __a); }
+vrsqrteh_f16 __A64 float16_t vrsqrteh_f16(float16_t __a) { return __builtin_andoc_insn(float16_t, "frsqrte %h0, %h1", __a); }
 vrsqrtes_f32 __A64 float32_t vrsqrtes_f32(float32_t __a) { return __builtin_andoc_insn(float32_t, "frsqrte %s0, %s1", __a); }
 vrsqrted_f64 __A64 float64_t vrsqrted_f64(float64_t __a) { return __builtin_andoc_insn(float64_t, "frsqrte %d0, %d1", __a); }
+vrecpxh_f16 __A64 float16_t vrecpxh_f16(float16_t __a) { return __builtin_andoc_insn(float16_t, "frecpx %h0, %h1", __a); }
 vrecpxs_f32 __A64 float32_t vrecpxs_f32(float32_t __a) { return __builtin_andoc_insn(float32_t, "frecpx %s0, %s1", __a); }
 vrecpxd_f64 __A64 float64_t vrecpxd_f64(float64_t __a) { return __builtin_andoc_insn(float64_t, "frecpx %d0, %d1", __a); }
 vsqrt_f16 __A64 float16x4_t vsqrt_f16(float16x4_t __a) { return __builtin_andoc_insn(float16x4_t, "fsqrt %0.4h, %1.4h", __a); }
@@ -766,6 +783,7 @@ vsqrt_f64 __A64 float64x1_t vsqrt_f64(float64x1_t __a) { return __builtin_andoc_
 vsqrtq_f16 __A64 float16x8_t vsqrtq_f16(float16x8_t __a) { return __builtin_andoc_insn(float16x8_t, "fsqrt %0.8h, %1.8h", __a); }
 vsqrtq_f32 __A64 float32x4_t vsqrtq_f32(float32x4_t __a) { return __builtin_andoc_insn(float32x4_t, "fsqrt %0.4s, %1.4s", __a); }
 vsqrtq_f64 __A64 float64x2_t vsqrtq_f64(float64x2_t __a) { return __builtin_andoc_insn(float64x2_t, "fsqrt %0.2d, %1.2d", __a); }
+vsqrth_f16 __A64 float16_t vsqrth_f16(float16_t __a) { return __builtin_andoc_insn(float16_t, "fsqrt %h0, %h1", __a); }
 vcls_s8 __A64 int8x8_t vcls_s8(int8x8_t __a) { return __builtin_andoc_insn(int8x8_t, "cls %0.8b, %1.8b", __a); }
 vcls_s16 __A64 int16x4_t vcls_s16(int16x4_t __a) { return __builtin_andoc_insn(int16x4_t, "cls %0.4h, %1.4h", __a); }
 vcls_s32 __A64 int32x2_t vcls_s32(int32x2_t __a) { return __builtin_andoc_insn(int32x2_t, "cls %0.2s, %1.2s", __a); }
@@ -820,12 +838,14 @@ vrnd_f64 __A64 float64x1_t vrnd_f64(float64x1_t __a) { return __builtin_andoc_in
 vrndq_f16 __A64 float16x8_t vrndq_f16(float16x8_t __a) { return __builtin_andoc_insn(float16x8_t, "frintz %0.8h, %1.8h", __a); }
 vrndq_f32 __A64 float32x4_t vrndq_f32(float32x4_t __a) { return __builtin_andoc_insn(float32x4_t, "frintz %0.4s, %1.4s", __a); }
 vrndq_f64 __A64 float64x2_t vrndq_f64(float64x2_t __a) { return __builtin_andoc_insn(float64x2_t, "frintz %0.2d, %1.2d", __a); }
+vrndh_f16 __A64 float16_t vrndh_f16(float16_t __a) { return __builtin_andoc_insn(float16_t, "frintz %h0, %h1", __a); }
 vrndn_f16 __A64 float16x4_t vrndn_f16(float16x4_t __a) { return __builtin_andoc_insn(float16x4_t, "frintn %0.4h, %1.4h", __a); }
 vrndn_f32 __A64 float32x2_t vrndn_f32(float32x2_t __a) { return __builtin_andoc_insn(float32x2_t, "frintn %0.2s, %1.2s", __a); }
 vrndn_f64 __A64 float64x1_t vrndn_f64(float64x1_t __a) { return __builtin_andoc_insn(float64x1_t, "frintn %d0, %d1", __a); }
 vrndnq_f16 __A64 float16x8_t vrndnq_f16(float16x8_t __a) { return __builtin_andoc_insn(float16x8_t, "frintn %0.8h, %1.8h", __a); }
 vrndnq_f32 __A64 float32x4_t vrndnq_f32(float32x4_t __a) { return __builtin_andoc_insn(float32x4_t, "frintn %0.4s, %1.4s", __a); }
 vrndnq_f64 __A64 float64x2_t vrndnq_f64(float64x2_t __a) { return __builtin_andoc_insn(float64x2_t, "frintn %0.2d, %1.2d", __a); }
+vrndnh_f16 __A64 float16_t vrndnh_f16(float16_t __a) { return __builtin_andoc_insn(float16_t, "frintn %h0, %h1", __a); }
 vrndns_f32 __A64 float32_t vrndns_f32(float32_t __a) { return __builtin_andoc_insn(float32_t, "frintn %s0, %s1", __a); }
 vrndm_f16 __A64 float16x4_t vrndm_f16(float16x4_t __a) { return __builtin_andoc_insn(float16x4_t, "frintm %0.4h, %1.4h", __a); }
 vrndm_f32 __A64 float32x2_t vrndm_f32(float32x2_t __a) { return __builtin_andoc_insn(float32x2_t, "frintm %0.2s, %1.2s", __a); }
@@ -833,30 +853,35 @@ vrndm_f64 __A64 float64x1_t vrndm_f64(float64x1_t __a) { return __builtin_andoc_
 vrndmq_f16 __A64 float16x8_t vrndmq_f16(float16x8_t __a) { return __builtin_andoc_insn(float16x8_t, "frintm %0.8h, %1.8h", __a); }
 vrndmq_f32 __A64 float32x4_t vrndmq_f32(float32x4_t __a) { return __builtin_andoc_insn(float32x4_t, "frintm %0.4s, %1.4s", __a); }
 vrndmq_f64 __A64 float64x2_t vrndmq_f64(float64x2_t __a) { return __builtin_andoc_insn(float64x2_t, "frintm %0.2d, %1.2d", __a); }
+vrndmh_f16 __A64 float16_t vrndmh_f16(float16_t __a) { return __builtin_andoc_insn(float16_t, "frintm %h0, %h1", __a); }
 vrndp_f16 __A64 float16x4_t vrndp_f16(float16x4_t __a) { return __builtin_andoc_insn(float16x4_t, "frintp %0.4h, %1.4h", __a); }
 vrndp_f32 __A64 float32x2_t vrndp_f32(float32x2_t __a) { return __builtin_andoc_insn(float32x2_t, "frintp %0.2s, %1.2s", __a); }
 vrndp_f64 __A64 float64x1_t vrndp_f64(float64x1_t __a) { return __builtin_andoc_insn(float64x1_t, "frintp %d0, %d1", __a); }
 vrndpq_f16 __A64 float16x8_t vrndpq_f16(float16x8_t __a) { return __builtin_andoc_insn(float16x8_t, "frintp %0.8h, %1.8h", __a); }
 vrndpq_f32 __A64 float32x4_t vrndpq_f32(float32x4_t __a) { return __builtin_andoc_insn(float32x4_t, "frintp %0.4s, %1.4s", __a); }
 vrndpq_f64 __A64 float64x2_t vrndpq_f64(float64x2_t __a) { return __builtin_andoc_insn(float64x2_t, "frintp %0.2d, %1.2d", __a); }
+vrndph_f16 __A64 float16_t vrndph_f16(float16_t __a) { return __builtin_andoc_insn(float16_t, "frintp %h0, %h1", __a); }
 vrnda_f16 __A64 float16x4_t vrnda_f16(float16x4_t __a) { return __builtin_andoc_insn(float16x4_t, "frinta %0.4h, %1.4h", __a); }
 vrnda_f32 __A64 float32x2_t vrnda_f32(float32x2_t __a) { return __builtin_andoc_insn(float32x2_t, "frinta %0.2s, %1.2s", __a); }
 vrnda_f64 __A64 float64x1_t vrnda_f64(float64x1_t __a) { return __builtin_andoc_insn(float64x1_t, "frinta %d0, %d1", __a); }
 vrndaq_f16 __A64 float16x8_t vrndaq_f16(float16x8_t __a) { return __builtin_andoc_insn(float16x8_t, "frinta %0.8h, %1.8h", __a); }
 vrndaq_f32 __A64 float32x4_t vrndaq_f32(float32x4_t __a) { return __builtin_andoc_insn(float32x4_t, "frinta %0.4s, %1.4s", __a); }
 vrndaq_f64 __A64 float64x2_t vrndaq_f64(float64x2_t __a) { return __builtin_andoc_insn(float64x2_t, "frinta %0.2d, %1.2d", __a); }
+vrndah_f16 __A64 float16_t vrndah_f16(float16_t __a) { return __builtin_andoc_insn(float16_t, "frinta %h0, %h1", __a); }
 vrndi_f16 __A64 float16x4_t vrndi_f16(float16x4_t __a) { return __builtin_andoc_insn(float16x4_t, "frinti %0.4h, %1.4h", __a); }
 vrndi_f32 __A64 float32x2_t vrndi_f32(float32x2_t __a) { return __builtin_andoc_insn(float32x2_t, "frinti %0.2s, %1.2s", __a); }
 vrndi_f64 __A64 float64x1_t vrndi_f64(float64x1_t __a) { return __builtin_andoc_insn(float64x1_t, "frinti %d0, %d1", __a); }
 vrndiq_f16 __A64 float16x8_t vrndiq_f16(float16x8_t __a) { return __builtin_andoc_insn(float16x8_t, "frinti %0.8h, %1.8h", __a); }
 vrndiq_f32 __A64 float32x4_t vrndiq_f32(float32x4_t __a) { return __builtin_andoc_insn(float32x4_t, "frinti %0.4s, %1.4s", __a); }
 vrndiq_f64 __A64 float64x2_t vrndiq_f64(float64x2_t __a) { return __builtin_andoc_insn(float64x2_t, "frinti %0.2d, %1.2d", __a); }
+vrndih_f16 __A64 float16_t vrndih_f16(float16_t __a) { return __builtin_andoc_insn(float16_t, "frinti %h0, %h1", __a); }
 vrndx_f16 __A64 float16x4_t vrndx_f16(float16x4_t __a) { return __builtin_andoc_insn(float16x4_t, "frintx %0.4h, %1.4h", __a); }
 vrndx_f32 __A64 float32x2_t vrndx_f32(float32x2_t __a) { return __builtin_andoc_insn(float32x2_t, "frintx %0.2s, %1.2s", __a); }
 vrndx_f64 __A64 float64x1_t vrndx_f64(float64x1_t __a) { return __builtin_andoc_insn(float64x1_t, "frintx %d0, %d1", __a); }
 vrndxq_f16 __A64 float16x8_t vrndxq_f16(float16x8_t __a) { return __builtin_andoc_insn(float16x8_t, "frintx %0.8h, %1.8h", __a); }
 vrndxq_f32 __A64 float32x4_t vrndxq_f32(float32x4_t __a) { return __builtin_andoc_insn(float32x4_t, "frintx %0.4s, %1.4s", __a); }
 vrndxq_f64 __A64 float64x2_t vrndxq_f64(float64x2_t __a) { return __builtin_andoc_insn(float64x2_t, "frintx %0.2d, %1.2d", __a); }
+vrndxh_f16 __A64 float16_t vrndxh_f16(float16_t __a) { return __builtin_andoc_insn(float16_t, "frintx %h0, %h1", __a); }
 vrnd32z_f32 __A64 float32x2_t vrnd32z_f32(float32x2_t __a) { return __builtin_andoc_insn(float32x2_t, "frint32z %0.2s, %1.2s", __a); }
 vrnd32z_f64 __A64 float64x1_t vrnd32z_f64(float64x1_t __a) { return __builtin_andoc_insn(float64x1_t, "frint32z %d0, %d1", __a); }
 vrnd32zq_f32 __A64 float32x4_t vrnd32zq_f32(float32x4_t __a) { return __builtin_andoc_insn(float32x4_t, "frint32z %0.4s, %1.4s", __a); }
@@ -1134,12 +1159,14 @@ vfma_f64 __A64 float64x1_t vfma_f64(float64x1_t __a, float64x1_t __b, float64x1_
 vfmaq_f16 __A64 float16x8_t vfmaq_f16(float16x8_t __a, float16x8_t __b, float16x8_t __c) { return __builtin_andoc_insn(float16x8_t, "fmla %0.8h, %2.8h, %3.8h", __a, __b, __c); }
 vfmaq_f32 __A64 float32x4_t vfmaq_f32(float32x4_t __a, float32x4_t __b, float32x4_t __c) { return __builtin_andoc_insn(float32x4_t, "fmla %0.4s, %2.4s, %3.4s", __a, __b, __c); }
 vfmaq_f64 __A64 float64x2_t vfmaq_f64(float64x2_t __a, float64x2_t __b, float64x2_t __c) { return __builtin_andoc_insn(float64x2_t, "fmla %0.2d, %2.2d, %3.2d", __a, __b, __c); }
+vfmah_f16 __A64 float16_t vfmah_f16(float16_t __a, float16_t __b, float16_t __c) { return __builtin_andoc_insn(float16_t, "fmadd %h0, %h1, %h2, %h3", __b, __c, __a); }
 vfms_f16 __A64 float16x4_t vfms_f16(float16x4_t __a, float16x4_t __b, float16x4_t __c) { return __builtin_andoc_insn(float16x4_t, "fmls %0.4h, %2.4h, %3.4h", __a, __b, __c); }
 vfms_f32 __A64 float32x2_t vfms_f32(float32x2_t __a, float32x2_t __b, float32x2_t __c) { return __builtin_andoc_insn(float32x2_t, "fmls %0.2s, %2.2s, %3.2s", __a, __b, __c); }
 vfms_f64 __A64 float64x1_t vfms_f64(float64x1_t __a, float64x1_t __b, float64x1_t __c) { return __builtin_andoc_insn(float64x1_t, "fmsub %d0, %d1, %d2, %d3", __b, __c, __a); }
 vfmsq_f16 __A64 float16x8_t vfmsq_f16(float16x8_t __a, float16x8_t __b, float16x8_t __c) { return __builtin_andoc_insn(float16x8_t, "fmls %0.8h, %2.8h, %3.8h", __a, __b, __c); }
 vfmsq_f32 __A64 float32x4_t vfmsq_f32(float32x4_t __a, float32x4_t __b, float32x4_t __c) { return __builtin_andoc_insn(float32x4_t, "fmls %0.4s, %2.4s, %3.4s", __a, __b, __c); }
 vfmsq_f64 __A64 float64x2_t vfmsq_f64(float64x2_t __a, float64x2_t __b, float64x2_t __c) { return __builtin_andoc_insn(float64x2_t, "fmls %0.2d, %2.2d, %3.2d", __a, __b, __c); }
+vfmsh_f16 __A64 float16_t vfmsh_f16(float16_t __a, float16_t __b, float16_t __c) { return __builtin_andoc_insn(float16_t, "fmsub %h0, %h1, %h2, %h3", __b, __c, __a); }
 vmul_n_s16 __A64 int16x4_t vmul_n_s16(int16x4_t __a, int16_t __b) { return __builtin_andoc_insn(int16x4_t, "mul %0.4h, %1.4h, %2.h[0]", __a, __builtin_andoc_insn(int16x4_t, "fmov %s0, %w1", __b)); }
 #vmul_lane_s16(__a, __b, __c) (__builtin_andoc_insn(int16x4_t, "mul %0.4h, %1.4h, %2.h[%3]", (int16x4_t)(__a), (int16x4_t)(__b), (__c)))
 #vmul_laneq_s16(__a, __b, __c) (__builtin_andoc_insn(int16x4_t, "mul %0.4h, %1.4h, %2.h[%3]", (int16x4_t)(__a), (int16x8_t)(__b), (__c)))
@@ -1152,6 +1179,7 @@ vmul_n_u16 __A64 uint16x4_t vmul_n_u16(uint16x4_t __a, uint16_t __b) { return __
 vmul_n_u32 __A64 uint32x2_t vmul_n_u32(uint32x2_t __a, uint32_t __b) { return __builtin_andoc_insn(uint32x2_t, "mul %0.2s, %1.2s, %2.s[0]", __a, __builtin_andoc_insn(uint32x2_t, "fmov %s0, %w1", __b)); }
 #vmul_lane_u32(__a, __b, __c) (__builtin_andoc_insn(uint32x2_t, "mul %0.2s, %1.2s, %2.s[%3]", (uint32x2_t)(__a), (uint32x2_t)(__b), (__c)))
 #vmul_laneq_u32(__a, __b, __c) (__builtin_andoc_insn(uint32x2_t, "mul %0.2s, %1.2s, %2.s[%3]", (uint32x2_t)(__a), (uint32x4_t)(__b), (__c)))
+vmul_n_f16 __A64 float16x4_t vmul_n_f16(float16x4_t __a, float16_t __b) { return __builtin_andoc_insn(float16x4_t, "fmul %0.4h, %1.4h, %2.h[0]", __a, __b); }
 #vmul_lane_f16(__a, __b, __c) (__builtin_andoc_insn(float16x4_t, "fmul %0.4h, %1.4h, %2.h[%3]", (float16x4_t)(__a), (float16x4_t)(__b), (__c)))
 #vmul_laneq_f16(__a, __b, __c) (__builtin_andoc_insn(float16x4_t, "fmul %0.4h, %1.4h, %2.h[%3]", (float16x4_t)(__a), (float16x8_t)(__b), (__c)))
 vmul_n_f32 __A64 float32x2_t vmul_n_f32(float32x2_t __a, float32_t __b) { return __builtin_andoc_insn(float32x2_t, "fmul %0.2s, %1.2s, %2.s[0]", __a, __b); }
@@ -1172,6 +1200,7 @@ vmulq_n_u16 __A64 uint16x8_t vmulq_n_u16(uint16x8_t __a, uint16_t __b) { return 
 vmulq_n_u32 __A64 uint32x4_t vmulq_n_u32(uint32x4_t __a, uint32_t __b) { return __builtin_andoc_insn(uint32x4_t, "mul %0.4s, %1.4s, %2.s[0]", __a, __builtin_andoc_insn(uint32x2_t, "fmov %s0, %w1", __b)); }
 #vmulq_lane_u32(__a, __b, __c) (__builtin_andoc_insn(uint32x4_t, "mul %0.4s, %1.4s, %2.s[%3]", (uint32x4_t)(__a), (uint32x2_t)(__b), (__c)))
 #vmulq_laneq_u32(__a, __b, __c) (__builtin_andoc_insn(uint32x4_t, "mul %0.4s, %1.4s, %2.s[%3]", (uint32x4_t)(__a), (uint32x4_t)(__b), (__c)))
+vmulq_n_f16 __A64 float16x8_t vmulq_n_f16(float16x8_t __a, float16_t __b) { return __builtin_andoc_insn(float16x8_t, "fmul %0.8h, %1.8h, %2.h[0]", __a, __b); }
 #vmulq_lane_f16(__a, __b, __c) (__builtin_andoc_insn(float16x8_t, "fmul %0.8h, %1.8h, %2.h[%3]", (float16x8_t)(__a), (float16x4_t)(__b), (__c)))
 #vmulq_laneq_f16(__a, __b, __c) (__builtin_andoc_insn(float16x8_t, "fmul %0.8h, %1.8h, %2.h[%3]", (float16x8_t)(__a), (float16x8_t)(__b), (__c)))
 vmulq_n_f32 __A64 float32x4_t vmulq_n_f32(float32x4_t __a, float32_t __b) { return __builtin_andoc_insn(float32x4_t, "fmul %0.4s, %1.4s, %2.s[0]", __a, __b); }
@@ -1180,6 +1209,8 @@ vmulq_n_f32 __A64 float32x4_t vmulq_n_f32(float32x4_t __a, float32_t __b) { retu
 vmulq_n_f64 __A64 float64x2_t vmulq_n_f64(float64x2_t __a, float64_t __b) { return __builtin_andoc_insn(float64x2_t, "fmul %0.2d, %1.2d, %2.d[0]", __a, __b); }
 #vmulq_lane_f64(__a, __b, __c) (__builtin_andoc_insn(float64x2_t, "fmul %0.2d, %1.2d, %2.d[%3]", (float64x2_t)(__a), (float64x1_t)(__b), (__c)))
 #vmulq_laneq_f64(__a, __b, __c) (__builtin_andoc_insn(float64x2_t, "fmul %0.2d, %1.2d, %2.d[%3]", (float64x2_t)(__a), (float64x2_t)(__b), (__c)))
+#vmulh_lane_f16(__a, __b, __c) (__builtin_andoc_insn(float16_t, "fmul %h0, %h1, %2.h[%3]", (float16_t)(__a), (float16x4_t)(__b), (__c)))
+#vmulh_laneq_f16(__a, __b, __c) (__builtin_andoc_insn(float16_t, "fmul %h0, %h1, %2.h[%3]", (float16_t)(__a), (float16x8_t)(__b), (__c)))
 #vmuls_lane_f32(__a, __b, __c) (__builtin_andoc_insn(float32_t, "fmul %s0, %s1, %2.s[%3]", (float32_t)(__a), (float32x2_t)(__b), (__c)))
 #vmuls_laneq_f32(__a, __b, __c) (__builtin_andoc_insn(float32_t, "fmul %s0, %s1, %2.s[%3]", (float32_t)(__a), (float32x4_t)(__b), (__c)))
 #vmuld_lane_f64(__a, __b, __c) (__builtin_andoc_insn(float64_t, "fmul %d0, %d1, %2.d[%3]", (float64_t)(__a), (float64x1_t)(__b), (__c)))
@@ -1196,10 +1227,14 @@ vmulq_n_f64 __A64 float64x2_t vmulq_n_f64(float64x2_t __a, float64_t __b) { retu
 #vmulxq_laneq_f32(__a, __b, __c) (__builtin_andoc_insn(float32x4_t, "fmulx %0.4s, %1.4s, %2.s[%3]", (float32x4_t)(__a), (float32x4_t)(__b), (__c)))
 #vmulxq_lane_f64(__a, __b, __c) (__builtin_andoc_insn(float64x2_t, "fmulx %0.2d, %1.2d, %2.d[%3]", (float64x2_t)(__a), (float64x1_t)(__b), (__c)))
 #vmulxq_laneq_f64(__a, __b, __c) (__builtin_andoc_insn(float64x2_t, "fmulx %0.2d, %1.2d, %2.d[%3]", (float64x2_t)(__a), (float64x2_t)(__b), (__c)))
+#vmulxh_lane_f16(__a, __b, __c) (__builtin_andoc_insn(float16_t, "fmulx %h0, %h1, %2.h[%3]", (float16_t)(__a), (float16x4_t)(__b), (__c)))
+#vmulxh_laneq_f16(__a, __b, __c) (__builtin_andoc_insn(float16_t, "fmulx %h0, %h1, %2.h[%3]", (float16_t)(__a), (float16x8_t)(__b), (__c)))
 #vmulxs_lane_f32(__a, __b, __c) (__builtin_andoc_insn(float32_t, "fmulx %s0, %s1, %2.s[%3]", (float32_t)(__a), (float32x2_t)(__b), (__c)))
 #vmulxs_laneq_f32(__a, __b, __c) (__builtin_andoc_insn(float32_t, "fmulx %s0, %s1, %2.s[%3]", (float32_t)(__a), (float32x4_t)(__b), (__c)))
 #vmulxd_lane_f64(__a, __b, __c) (__builtin_andoc_insn(float64_t, "fmulx %d0, %d1, %2.d[%3]", (float64_t)(__a), (float64x1_t)(__b), (__c)))
 #vmulxd_laneq_f64(__a, __b, __c) (__builtin_andoc_insn(float64_t, "fmulx %d0, %d1, %2.d[%3]", (float64_t)(__a), (float64x2_t)(__b), (__c)))
+vmulx_n_f16 __A64 float16x4_t vmulx_n_f16(float16x4_t __a, float16_t __b) { return __builtin_andoc_insn(float16x4_t, "fmulx %0.4h, %1.4h, %2.h[0]", __a, __b); }
+vmulxq_n_f16 __A64 float16x8_t vmulxq_n_f16(float16x8_t __a, float16_t __b) { return __builtin_andoc_insn(float16x8_t, "fmulx %0.8h, %1.8h, %2.h[0]", __a, __b); }
 vmla_n_s16 __A64 int16x4_t vmla_n_s16(int16x4_t __a, int16x4_t __b, int16_t __c) { return __builtin_andoc_insn(int16x4_t, "mla %0.4h, %2.4h, %3.h[0]", __a, __b, __builtin_andoc_insn(int16x4_t, "fmov %s0, %w1", __c)); }
 #vmla_lane_s16(__a, __b, __c, __d) (__builtin_andoc_insn(int16x4_t, "mla %0.4h, %2.4h, %3.h[%4]", (int16x4_t)(__a), (int16x4_t)(__b), (int16x4_t)(__c), (__d)))
 #vmla_laneq_s16(__a, __b, __c, __d) (__builtin_andoc_insn(int16x4_t, "mla %0.4h, %2.4h, %3.h[%4]", (int16x4_t)(__a), (int16x4_t)(__b), (int16x8_t)(__c), (__d)))
@@ -1260,6 +1295,7 @@ vmls_n_f32 __A64 float32x2_t vmls_n_f32(float32x2_t __a, float32x2_t __b, float3
 vmlsq_n_f32 __A64 float32x4_t vmlsq_n_f32(float32x4_t __a, float32x4_t __b, float32_t __c) { return __a - __builtin_andoc_insn(float32x4_t, "fmul %0.4s, %1.4s, %2.s[0]", __b, __c); }
 #vmlsq_lane_f32(__a, __b, __c, __d) ((float32x4_t)(__a) - __builtin_andoc_insn(float32x4_t, "fmul %0.4s, %1.4s, %2.s[%3]", (float32x4_t)(__b), (float32x2_t)(__c), (__d)))
 #vmlsq_laneq_f32(__a, __b, __c, __d) ((float32x4_t)(__a) - __builtin_andoc_insn(float32x4_t, "fmul %0.4s, %1.4s, %2.s[%3]", (float32x4_t)(__b), (float32x4_t)(__c), (__d)))
+vfma_n_f16 __A64 float16x4_t vfma_n_f16(float16x4_t __a, float16x4_t __b, float16_t __c) { return __builtin_andoc_insn(float16x4_t, "fmla %0.4h, %2.4h, %3.h[0]", __a, __b, __c); }
 #vfma_lane_f16(__a, __b, __c, __d) (__builtin_andoc_insn(float16x4_t, "fmla %0.4h, %2.4h, %3.h[%4]", (float16x4_t)(__a), (float16x4_t)(__b), (float16x4_t)(__c), (__d)))
 #vfma_laneq_f16(__a, __b, __c, __d) (__builtin_andoc_insn(float16x4_t, "fmla %0.4h, %2.4h, %3.h[%4]", (float16x4_t)(__a), (float16x4_t)(__b), (float16x8_t)(__c), (__d)))
 vfma_n_f32 __A64 float32x2_t vfma_n_f32(float32x2_t __a, float32x2_t __b, float32_t __c) { return __builtin_andoc_insn(float32x2_t, "fmla %0.2s, %2.2s, %3.s[0]", __a, __b, __c); }
@@ -1268,6 +1304,7 @@ vfma_n_f32 __A64 float32x2_t vfma_n_f32(float32x2_t __a, float32x2_t __b, float3
 vfma_n_f64 __A64 float64x1_t vfma_n_f64(float64x1_t __a, float64x1_t __b, float64_t __c) { return __builtin_andoc_insn(float64x1_t, "fmla %d0, %d2, %3.d[0]", __a, __b, __c); }
 #vfma_lane_f64(__a, __b, __c, __d) (__builtin_andoc_insn(float64x1_t, "fmla %d0, %d2, %3.d[%4]", (float64x1_t)(__a), (float64x1_t)(__b), (float64x1_t)(__c), (__d)))
 #vfma_laneq_f64(__a, __b, __c, __d) (__builtin_andoc_insn(float64x1_t, "fmla %d0, %d2, %3.d[%4]", (float64x1_t)(__a), (float64x1_t)(__b), (float64x2_t)(__c), (__d)))
+vfmaq_n_f16 __A64 float16x8_t vfmaq_n_f16(float16x8_t __a, float16x8_t __b, float16_t __c) { return __builtin_andoc_insn(float16x8_t, "fmla %0.8h, %2.8h, %3.h[0]", __a, __b, __c); }
 #vfmaq_lane_f16(__a, __b, __c, __d) (__builtin_andoc_insn(float16x8_t, "fmla %0.8h, %2.8h, %3.h[%4]", (float16x8_t)(__a), (float16x8_t)(__b), (float16x4_t)(__c), (__d)))
 #vfmaq_laneq_f16(__a, __b, __c, __d) (__builtin_andoc_insn(float16x8_t, "fmla %0.8h, %2.8h, %3.h[%4]", (float16x8_t)(__a), (float16x8_t)(__b), (float16x8_t)(__c), (__d)))
 vfmaq_n_f32 __A64 float32x4_t vfmaq_n_f32(float32x4_t __a, float32x4_t __b, float32_t __c) { return __builtin_andoc_insn(float32x4_t, "fmla %0.4s, %2.4s, %3.s[0]", __a, __b, __c); }
@@ -1276,10 +1313,13 @@ vfmaq_n_f32 __A64 float32x4_t vfmaq_n_f32(float32x4_t __a, float32x4_t __b, floa
 vfmaq_n_f64 __A64 float64x2_t vfmaq_n_f64(float64x2_t __a, float64x2_t __b, float64_t __c) { return __builtin_andoc_insn(float64x2_t, "fmla %0.2d, %2.2d, %3.d[0]", __a, __b, __c); }
 #vfmaq_lane_f64(__a, __b, __c, __d) (__builtin_andoc_insn(float64x2_t, "fmla %0.2d, %2.2d, %3.d[%4]", (float64x2_t)(__a), (float64x2_t)(__b), (float64x1_t)(__c), (__d)))
 #vfmaq_laneq_f64(__a, __b, __c, __d) (__builtin_andoc_insn(float64x2_t, "fmla %0.2d, %2.2d, %3.d[%4]", (float64x2_t)(__a), (float64x2_t)(__b), (float64x2_t)(__c), (__d)))
+#vfmah_lane_f16(__a, __b, __c, __d) (__builtin_andoc_insn(float16_t, "fmla %h0, %h2, %3.h[%4]", (float16_t)(__a), (float16_t)(__b), (float16x4_t)(__c), (__d)))
+#vfmah_laneq_f16(__a, __b, __c, __d) (__builtin_andoc_insn(float16_t, "fmla %h0, %h2, %3.h[%4]", (float16_t)(__a), (float16_t)(__b), (float16x8_t)(__c), (__d)))
 #vfmas_lane_f32(__a, __b, __c, __d) (__builtin_andoc_insn(float32_t, "fmla %s0, %s2, %3.s[%4]", (float32_t)(__a), (float32_t)(__b), (float32x2_t)(__c), (__d)))
 #vfmas_laneq_f32(__a, __b, __c, __d) (__builtin_andoc_insn(float32_t, "fmla %s0, %s2, %3.s[%4]", (float32_t)(__a), (float32_t)(__b), (float32x4_t)(__c), (__d)))
 #vfmad_lane_f64(__a, __b, __c, __d) (__builtin_andoc_insn(float64_t, "fmla %d0, %d2, %3.d[%4]", (float64_t)(__a), (float64_t)(__b), (float64x1_t)(__c), (__d)))
 #vfmad_laneq_f64(__a, __b, __c, __d) (__builtin_andoc_insn(float64_t, "fmla %d0, %d2, %3.d[%4]", (float64_t)(__a), (float64_t)(__b), (float64x2_t)(__c), (__d)))
+vfms_n_f16 __A64 float16x4_t vfms_n_f16(float16x4_t __a, float16x4_t __b, float16_t __c) { return __builtin_andoc_insn(float16x4_t, "fmls %0.4h, %2.4h, %3.h[0]", __a, __b, __c); }
 #vfms_lane_f16(__a, __b, __c, __d) (__builtin_andoc_insn(float16x4_t, "fmls %0.4h, %2.4h, %3.h[%4]", (float16x4_t)(__a), (float16x4_t)(__b), (float16x4_t)(__c), (__d)))
 #vfms_laneq_f16(__a, __b, __c, __d) (__builtin_andoc_insn(float16x4_t, "fmls %0.4h, %2.4h, %3.h[%4]", (float16x4_t)(__a), (float16x4_t)(__b), (float16x8_t)(__c), (__d)))
 vfms_n_f32 __A64 float32x2_t vfms_n_f32(float32x2_t __a, float32x2_t __b, float32_t __c) { return __builtin_andoc_insn(float32x2_t, "fmls %0.2s, %2.2s, %3.s[0]", __a, __b, __c); }
@@ -1288,6 +1328,7 @@ vfms_n_f32 __A64 float32x2_t vfms_n_f32(float32x2_t __a, float32x2_t __b, float3
 vfms_n_f64 __A64 float64x1_t vfms_n_f64(float64x1_t __a, float64x1_t __b, float64_t __c) { return __builtin_andoc_insn(float64x1_t, "fmls %d0, %d2, %3.d[0]", __a, __b, __c); }
 #vfms_lane_f64(__a, __b, __c, __d) (__builtin_andoc_insn(float64x1_t, "fmls %d0, %d2, %3.d[%4]", (float64x1_t)(__a), (float64x1_t)(__b), (float64x1_t)(__c), (__d)))
 #vfms_laneq_f64(__a, __b, __c, __d) (__builtin_andoc_insn(float64x1_t, "fmls %d0, %d2, %3.d[%4]", (float64x1_t)(__a), (float64x1_t)(__b), (float64x2_t)(__c), (__d)))
+vfmsq_n_f16 __A64 float16x8_t vfmsq_n_f16(float16x8_t __a, float16x8_t __b, float16_t __c) { return __builtin_andoc_insn(float16x8_t, "fmls %0.8h, %2.8h, %3.h[0]", __a, __b, __c); }
 #vfmsq_lane_f16(__a, __b, __c, __d) (__builtin_andoc_insn(float16x8_t, "fmls %0.8h, %2.8h, %3.h[%4]", (float16x8_t)(__a), (float16x8_t)(__b), (float16x4_t)(__c), (__d)))
 #vfmsq_laneq_f16(__a, __b, __c, __d) (__builtin_andoc_insn(float16x8_t, "fmls %0.8h, %2.8h, %3.h[%4]", (float16x8_t)(__a), (float16x8_t)(__b), (float16x8_t)(__c), (__d)))
 vfmsq_n_f32 __A64 float32x4_t vfmsq_n_f32(float32x4_t __a, float32x4_t __b, float32_t __c) { return __builtin_andoc_insn(float32x4_t, "fmls %0.4s, %2.4s, %3.s[0]", __a, __b, __c); }
@@ -1296,6 +1337,8 @@ vfmsq_n_f32 __A64 float32x4_t vfmsq_n_f32(float32x4_t __a, float32x4_t __b, floa
 vfmsq_n_f64 __A64 float64x2_t vfmsq_n_f64(float64x2_t __a, float64x2_t __b, float64_t __c) { return __builtin_andoc_insn(float64x2_t, "fmls %0.2d, %2.2d, %3.d[0]", __a, __b, __c); }
 #vfmsq_lane_f64(__a, __b, __c, __d) (__builtin_andoc_insn(float64x2_t, "fmls %0.2d, %2.2d, %3.d[%4]", (float64x2_t)(__a), (float64x2_t)(__b), (float64x1_t)(__c), (__d)))
 #vfmsq_laneq_f64(__a, __b, __c, __d) (__builtin_andoc_insn(float64x2_t, "fmls %0.2d, %2.2d, %3.d[%4]", (float64x2_t)(__a), (float64x2_t)(__b), (float64x2_t)(__c), (__d)))
+#vfmsh_lane_f16(__a, __b, __c, __d) (__builtin_andoc_insn(float16_t, "fmls %h0, %h2, %3.h[%4]", (float16_t)(__a), (float16_t)(__b), (float16x4_t)(__c), (__d)))
+#vfmsh_laneq_f16(__a, __b, __c, __d) (__builtin_andoc_insn(float16_t, "fmls %h0, %h2, %3.h[%4]", (float16_t)(__a), (float16_t)(__b), (float16x8_t)(__c), (__d)))
 #vfmss_lane_f32(__a, __b, __c, __d) (__builtin_andoc_insn(float32_t, "fmls %s0, %s2, %3.s[%4]", (float32_t)(__a), (float32_t)(__b), (float32x2_t)(__c), (__d)))
 #vfmss_laneq_f32(__a, __b, __c, __d) (__builtin_andoc_insn(float32_t, "fmls %s0, %s2, %3.s[%4]", (float32_t)(__a), (float32_t)(__b), (float32x4_t)(__c), (__d)))
 #vfmsd_lane_f64(__a, __b, __c, __d) (__builtin_andoc_insn(float64_t, "fmls %d0, %d2, %3.d[%4]", (float64_t)(__a), (float64_t)(__b), (float64x1_t)(__c), (__d)))
@@ -1728,6 +1771,16 @@ vcles_f32 __A64 uint32_t vcles_f32(float32_t __a, float32_t __b) { return (uint3
 vclezs_f32 __A64 uint32_t vclezs_f32(float32_t __a) { return (uint32_t)-(__a <= 0); }
 vclts_f32 __A64 uint32_t vclts_f32(float32_t __a, float32_t __b) { return (uint32_t)-(__a < __b); }
 vcltzs_f32 __A64 uint32_t vcltzs_f32(float32_t __a) { return (uint32_t)-(__a < 0); }
+vceqh_f16 __A64 uint16_t vceqh_f16(float16_t __a, float16_t __b) { return (uint16_t)-(__a == __b); }
+vceqzh_f16 __A64 uint16_t vceqzh_f16(float16_t __a) { return (uint16_t)-(__a == 0); }
+vcgeh_f16 __A64 uint16_t vcgeh_f16(float16_t __a, float16_t __b) { return (uint16_t)-(__a >= __b); }
+vcgezh_f16 __A64 uint16_t vcgezh_f16(float16_t __a) { return (uint16_t)-(__a >= 0); }
+vcgth_f16 __A64 uint16_t vcgth_f16(float16_t __a, float16_t __b) { return (uint16_t)-(__a > __b); }
+vcgtzh_f16 __A64 uint16_t vcgtzh_f16(float16_t __a) { return (uint16_t)-(__a > 0); }
+vcleh_f16 __A64 uint16_t vcleh_f16(float16_t __a, float16_t __b) { return (uint16_t)-(__a <= __b); }
+vclezh_f16 __A64 uint16_t vclezh_f16(float16_t __a) { return (uint16_t)-(__a <= 0); }
+vclth_f16 __A64 uint16_t vclth_f16(float16_t __a, float16_t __b) { return (uint16_t)-(__a < __b); }
+vcltzh_f16 __A64 uint16_t vcltzh_f16(float16_t __a) { return (uint16_t)-(__a < 0); }
 vceq_f16 __A64 uint16x4_t vceq_f16(float16x4_t __a, float16x4_t __b) { return __builtin_andoc_insn(uint16x4_t, "fcmeq %0.4h, %1.4h, %2.4h", __a, __b); }
 vceqq_f16 __A64 uint16x8_t vceqq_f16(float16x8_t __a, float16x8_t __b) { return __builtin_andoc_insn(uint16x8_t, "fcmeq %0.8h, %1.8h, %2.8h", __a, __b); }
 vcge_f16 __A64 uint16x4_t vcge_f16(float16x4_t __a, float16x4_t __b) { return __builtin_andoc_insn(uint16x4_t, "fcmge %0.4h, %1.4h, %2.4h", __a, __b); }
@@ -1740,6 +1793,7 @@ vcage_f64 __A64 uint64x1_t vcage_f64(float64x1_t __a, float64x1_t __b) { return 
 vcageq_f16 __A64 uint16x8_t vcageq_f16(float16x8_t __a, float16x8_t __b) { return __builtin_andoc_insn(uint16x8_t, "facge %0.8h, %1.8h, %2.8h", __a, __b); }
 vcageq_f32 __A64 uint32x4_t vcageq_f32(float32x4_t __a, float32x4_t __b) { return __builtin_andoc_insn(uint32x4_t, "facge %0.4s, %1.4s, %2.4s", __a, __b); }
 vcageq_f64 __A64 uint64x2_t vcageq_f64(float64x2_t __a, float64x2_t __b) { return __builtin_andoc_insn(uint64x2_t, "facge %0.2d, %1.2d, %2.2d", __a, __b); }
+vcageh_f16 __A64 uint16_t vcageh_f16(float16_t __a, float16_t __b) { return __builtin_andoc_insn(uint16x4_t, "facge %h0, %h1, %h2", __a, __b)[0]; }
 vcages_f32 __A64 uint32_t vcages_f32(float32_t __a, float32_t __b) { return __builtin_andoc_insn(uint32x2_t, "facge %s0, %s1, %s2", __a, __b)[0]; }
 vcaged_f64 __A64 uint64_t vcaged_f64(float64_t __a, float64_t __b) { return __builtin_andoc_insn(uint64x1_t, "facge %d0, %d1, %d2", __a, __b)[0]; }
 vcagt_f16 __A64 uint16x4_t vcagt_f16(float16x4_t __a, float16x4_t __b) { return __builtin_andoc_insn(uint16x4_t, "facgt %0.4h, %1.4h, %2.4h", __a, __b); }
@@ -1748,6 +1802,7 @@ vcagt_f64 __A64 uint64x1_t vcagt_f64(float64x1_t __a, float64x1_t __b) { return 
 vcagtq_f16 __A64 uint16x8_t vcagtq_f16(float16x8_t __a, float16x8_t __b) { return __builtin_andoc_insn(uint16x8_t, "facgt %0.8h, %1.8h, %2.8h", __a, __b); }
 vcagtq_f32 __A64 uint32x4_t vcagtq_f32(float32x4_t __a, float32x4_t __b) { return __builtin_andoc_insn(uint32x4_t, "facgt %0.4s, %1.4s, %2.4s", __a, __b); }
 vcagtq_f64 __A64 uint64x2_t vcagtq_f64(float64x2_t __a, float64x2_t __b) { return __builtin_andoc_insn(uint64x2_t, "facgt %0.2d, %1.2d, %2.2d", __a, __b); }
+vcagth_f16 __A64 uint16_t vcagth_f16(float16_t __a, float16_t __b) { return __builtin_andoc_insn(uint16x4_t, "facgt %h0, %h1, %h2", __a, __b)[0]; }
 vcagts_f32 __A64 uint32_t vcagts_f32(float32_t __a, float32_t __b) { return __builtin_andoc_insn(uint32x2_t, "facgt %s0, %s1, %s2", __a, __b)[0]; }
 vcagtd_f64 __A64 uint64_t vcagtd_f64(float64_t __a, float64_t __b) { return __builtin_andoc_insn(uint64x1_t, "facgt %d0, %d1, %d2", __a, __b)[0]; }
 vcle_f16 __A64 uint16x4_t vcle_f16(float16x4_t __a, float16x4_t __b) { return __builtin_andoc_insn(uint16x4_t, "fcmge %0.4h, %1.4h, %2.4h", __b, __a); }
@@ -1760,6 +1815,7 @@ vcale_f64 __A64 uint64x1_t vcale_f64(float64x1_t __a, float64x1_t __b) { return 
 vcaleq_f16 __A64 uint16x8_t vcaleq_f16(float16x8_t __a, float16x8_t __b) { return __builtin_andoc_insn(uint16x8_t, "facge %0.8h, %1.8h, %2.8h", __b, __a); }
 vcaleq_f32 __A64 uint32x4_t vcaleq_f32(float32x4_t __a, float32x4_t __b) { return __builtin_andoc_insn(uint32x4_t, "facge %0.4s, %1.4s, %2.4s", __b, __a); }
 vcaleq_f64 __A64 uint64x2_t vcaleq_f64(float64x2_t __a, float64x2_t __b) { return __builtin_andoc_insn(uint64x2_t, "facge %0.2d, %1.2d, %2.2d", __b, __a); }
+vcaleh_f16 __A64 uint16_t vcaleh_f16(float16_t __a, float16_t __b) { return __builtin_andoc_insn(uint16x4_t, "facge %h0, %h1, %h2", __b, __a)[0]; }
 vcales_f32 __A64 uint32_t vcales_f32(float32_t __a, float32_t __b) { return __builtin_andoc_insn(uint32x2_t, "facge %s0, %s1, %s2", __b, __a)[0]; }
 vcaled_f64 __A64 uint64_t vcaled_f64(float64_t __a, float64_t __b) { return __builtin_andoc_insn(uint64x1_t, "facge %d0, %d1, %d2", __b, __a)[0]; }
 vcalt_f16 __A64 uint16x4_t vcalt_f16(float16x4_t __a, float16x4_t __b) { return __builtin_andoc_insn(uint16x4_t, "facgt %0.4h, %1.4h, %2.4h", __b, __a); }
@@ -1768,6 +1824,7 @@ vcalt_f64 __A64 uint64x1_t vcalt_f64(float64x1_t __a, float64x1_t __b) { return 
 vcaltq_f16 __A64 uint16x8_t vcaltq_f16(float16x8_t __a, float16x8_t __b) { return __builtin_andoc_insn(uint16x8_t, "facgt %0.8h, %1.8h, %2.8h", __b, __a); }
 vcaltq_f32 __A64 uint32x4_t vcaltq_f32(float32x4_t __a, float32x4_t __b) { return __builtin_andoc_insn(uint32x4_t, "facgt %0.4s, %1.4s, %2.4s", __b, __a); }
 vcaltq_f64 __A64 uint64x2_t vcaltq_f64(float64x2_t __a, float64x2_t __b) { return __builtin_andoc_insn(uint64x2_t, "facgt %0.2d, %1.2d, %2.2d", __b, __a); }
+vcalth_f16 __A64 uint16_t vcalth_f16(float16_t __a, float16_t __b) { return __builtin_andoc_insn(uint16x4_t, "facgt %h0, %h1, %h2", __b, __a)[0]; }
 vcalts_f32 __A64 uint32_t vcalts_f32(float32_t __a, float32_t __b) { return __builtin_andoc_insn(uint32x2_t, "facgt %s0, %s1, %s2", __b, __a)[0]; }
 vcaltd_f64 __A64 uint64_t vcaltd_f64(float64_t __a, float64_t __b) { return __builtin_andoc_insn(uint64x1_t, "facgt %d0, %d1, %d2", __b, __a)[0]; }
 vtst_s8 __A64 uint8x8_t vtst_s8(int8x8_t __a, int8x8_t __b) { return __builtin_andoc_insn(uint8x8_t, "cmtst %0.8b, %1.8b, %2.8b", __a, __b); }
@@ -2202,6 +2259,54 @@ vcvtnq_u16_f16 __A64 uint16x8_t vcvtnq_u16_f16(float16x8_t __a) { return __built
 vcvtmq_u16_f16 __A64 uint16x8_t vcvtmq_u16_f16(float16x8_t __a) { return __builtin_andoc_insn(uint16x8_t, "fcvtmu %0.8h, %1.8h", __a); }
 vcvtpq_u16_f16 __A64 uint16x8_t vcvtpq_u16_f16(float16x8_t __a) { return __builtin_andoc_insn(uint16x8_t, "fcvtpu %0.8h, %1.8h", __a); }
 vcvtaq_u16_f16 __A64 uint16x8_t vcvtaq_u16_f16(float16x8_t __a) { return __builtin_andoc_insn(uint16x8_t, "fcvtau %0.8h, %1.8h", __a); }
+vcvth_s16_f16 __A64 int16_t vcvth_s16_f16(float16_t __a) { return __builtin_andoc_insn(int16x4_t, "fcvtzs %h0, %h1", __a)[0]; }
+vcvtnh_s16_f16 __A64 int16_t vcvtnh_s16_f16(float16_t __a) { return __builtin_andoc_insn(int16x4_t, "fcvtns %h0, %h1", __a)[0]; }
+vcvtmh_s16_f16 __A64 int16_t vcvtmh_s16_f16(float16_t __a) { return __builtin_andoc_insn(int16x4_t, "fcvtms %h0, %h1", __a)[0]; }
+vcvtph_s16_f16 __A64 int16_t vcvtph_s16_f16(float16_t __a) { return __builtin_andoc_insn(int16x4_t, "fcvtps %h0, %h1", __a)[0]; }
+vcvtah_s16_f16 __A64 int16_t vcvtah_s16_f16(float16_t __a) { return __builtin_andoc_insn(int16x4_t, "fcvtas %h0, %h1", __a)[0]; }
+vcvth_f16_s16 __A64 float16_t vcvth_f16_s16(int16_t __a) { return __builtin_andoc_insn(float16_t, "scvtf %h0, %h1", __builtin_andoc_insn(int16x4_t, "fmov %s0, %w1", __a)); }
+#vcvth_n_f16_s16(__a, __b) (__builtin_andoc_insn(float16_t, "scvtf %h0, %h1, %2", __builtin_andoc_insn(int16x4_t, "fmov %s0, %w1", __v_int16_t(__a)), (__b)))
+#vcvth_n_s16_f16(__a, __b) (__builtin_andoc_insn(int16x4_t, "fcvtzs %h0, %h1, %2", (float16_t)(__a), (__b))[0])
+vcvth_u16_f16 __A64 uint16_t vcvth_u16_f16(float16_t __a) { return __builtin_andoc_insn(uint16x4_t, "fcvtzu %h0, %h1", __a)[0]; }
+vcvtnh_u16_f16 __A64 uint16_t vcvtnh_u16_f16(float16_t __a) { return __builtin_andoc_insn(uint16x4_t, "fcvtnu %h0, %h1", __a)[0]; }
+vcvtmh_u16_f16 __A64 uint16_t vcvtmh_u16_f16(float16_t __a) { return __builtin_andoc_insn(uint16x4_t, "fcvtmu %h0, %h1", __a)[0]; }
+vcvtph_u16_f16 __A64 uint16_t vcvtph_u16_f16(float16_t __a) { return __builtin_andoc_insn(uint16x4_t, "fcvtpu %h0, %h1", __a)[0]; }
+vcvtah_u16_f16 __A64 uint16_t vcvtah_u16_f16(float16_t __a) { return __builtin_andoc_insn(uint16x4_t, "fcvtau %h0, %h1", __a)[0]; }
+vcvth_f16_u16 __A64 float16_t vcvth_f16_u16(uint16_t __a) { return __builtin_andoc_insn(float16_t, "ucvtf %h0, %h1", __builtin_andoc_insn(uint16x4_t, "fmov %s0, %w1", __a)); }
+#vcvth_n_f16_u16(__a, __b) (__builtin_andoc_insn(float16_t, "ucvtf %h0, %h1, %2", __builtin_andoc_insn(uint16x4_t, "fmov %s0, %w1", __v_uint16_t(__a)), (__b)))
+#vcvth_n_u16_f16(__a, __b) (__builtin_andoc_insn(uint16x4_t, "fcvtzu %h0, %h1, %2", (float16_t)(__a), (__b))[0])
+vcvth_s32_f16 __A64 int32_t vcvth_s32_f16(float16_t __a) { return __builtin_andoc_insn(int32_t, "fcvtzs %w0, %h1", __a); }
+vcvtnh_s32_f16 __A64 int32_t vcvtnh_s32_f16(float16_t __a) { return __builtin_andoc_insn(int32_t, "fcvtns %w0, %h1", __a); }
+vcvtmh_s32_f16 __A64 int32_t vcvtmh_s32_f16(float16_t __a) { return __builtin_andoc_insn(int32_t, "fcvtms %w0, %h1", __a); }
+vcvtph_s32_f16 __A64 int32_t vcvtph_s32_f16(float16_t __a) { return __builtin_andoc_insn(int32_t, "fcvtps %w0, %h1", __a); }
+vcvtah_s32_f16 __A64 int32_t vcvtah_s32_f16(float16_t __a) { return __builtin_andoc_insn(int32_t, "fcvtas %w0, %h1", __a); }
+vcvth_f16_s32 __A64 float16_t vcvth_f16_s32(int32_t __a) { return __builtin_andoc_insn(float16_t, "scvtf %h0, %w1", __a); }
+#vcvth_n_f16_s32(__a, __b) (__builtin_andoc_insn(float16_t, "scvtf %h0, %w1, %2", __v_int32_t(__a), (__b)))
+#vcvth_n_s32_f16(__a, __b) (__builtin_andoc_insn(int32_t, "fcvtzs %w0, %h1, %2", (float16_t)(__a), (__b)))
+vcvth_u32_f16 __A64 uint32_t vcvth_u32_f16(float16_t __a) { return __builtin_andoc_insn(uint32_t, "fcvtzu %w0, %h1", __a); }
+vcvtnh_u32_f16 __A64 uint32_t vcvtnh_u32_f16(float16_t __a) { return __builtin_andoc_insn(uint32_t, "fcvtnu %w0, %h1", __a); }
+vcvtmh_u32_f16 __A64 uint32_t vcvtmh_u32_f16(float16_t __a) { return __builtin_andoc_insn(uint32_t, "fcvtmu %w0, %h1", __a); }
+vcvtph_u32_f16 __A64 uint32_t vcvtph_u32_f16(float16_t __a) { return __builtin_andoc_insn(uint32_t, "fcvtpu %w0, %h1", __a); }
+vcvtah_u32_f16 __A64 uint32_t vcvtah_u32_f16(float16_t __a) { return __builtin_andoc_insn(uint32_t, "fcvtau %w0, %h1", __a); }
+vcvth_f16_u32 __A64 float16_t vcvth_f16_u32(uint32_t __a) { return __builtin_andoc_insn(float16_t, "ucvtf %h0, %w1", __a); }
+#vcvth_n_f16_u32(__a, __b) (__builtin_andoc_insn(float16_t, "ucvtf %h0, %w1, %2", __v_uint32_t(__a), (__b)))
+#vcvth_n_u32_f16(__a, __b) (__builtin_andoc_insn(uint32_t, "fcvtzu %w0, %h1, %2", (float16_t)(__a), (__b)))
+vcvth_s64_f16 __A64 int64_t vcvth_s64_f16(float16_t __a) { return __builtin_andoc_insn(int64_t, "fcvtzs %x0, %h1", __a); }
+vcvtnh_s64_f16 __A64 int64_t vcvtnh_s64_f16(float16_t __a) { return __builtin_andoc_insn(int64_t, "fcvtns %x0, %h1", __a); }
+vcvtmh_s64_f16 __A64 int64_t vcvtmh_s64_f16(float16_t __a) { return __builtin_andoc_insn(int64_t, "fcvtms %x0, %h1", __a); }
+vcvtph_s64_f16 __A64 int64_t vcvtph_s64_f16(float16_t __a) { return __builtin_andoc_insn(int64_t, "fcvtps %x0, %h1", __a); }
+vcvtah_s64_f16 __A64 int64_t vcvtah_s64_f16(float16_t __a) { return __builtin_andoc_insn(int64_t, "fcvtas %x0, %h1", __a); }
+vcvth_f16_s64 __A64 float16_t vcvth_f16_s64(int64_t __a) { return __builtin_andoc_insn(float16_t, "scvtf %h0, %x1", __a); }
+#vcvth_n_f16_s64(__a, __b) (__builtin_andoc_insn(float16_t, "scvtf %h0, %x1, %2", __v_int64_t(__a), (__b)))
+#vcvth_n_s64_f16(__a, __b) (__builtin_andoc_insn(int64_t, "fcvtzs %x0, %h1, %2", (float16_t)(__a), (__b)))
+vcvth_u64_f16 __A64 uint64_t vcvth_u64_f16(float16_t __a) { return __builtin_andoc_insn(uint64_t, "fcvtzu %x0, %h1", __a); }
+vcvtnh_u64_f16 __A64 uint64_t vcvtnh_u64_f16(float16_t __a) { return __builtin_andoc_insn(uint64_t, "fcvtnu %x0, %h1", __a); }
+vcvtmh_u64_f16 __A64 uint64_t vcvtmh_u64_f16(float16_t __a) { return __builtin_andoc_insn(uint64_t, "fcvtmu %x0, %h1", __a); }
+vcvtph_u64_f16 __A64 uint64_t vcvtph_u64_f16(float16_t __a) { return __builtin_andoc_insn(uint64_t, "fcvtpu %x0, %h1", __a); }
+vcvtah_u64_f16 __A64 uint64_t vcvtah_u64_f16(float16_t __a) { return __builtin_andoc_insn(uint64_t, "fcvtau %x0, %h1", __a); }
+vcvth_f16_u64 __A64 float16_t vcvth_f16_u64(uint64_t __a) { return __builtin_andoc_insn(float16_t, "ucvtf %h0, %x1", __a); }
+#vcvth_n_f16_u64(__a, __b) (__builtin_andoc_insn(float16_t, "ucvtf %h0, %x1, %2", __v_uint64_t(__a), (__b)))
+#vcvth_n_u64_f16(__a, __b) (__builtin_andoc_insn(uint64_t, "fcvtzu %x0, %h1, %2", (float16_t)(__a), (__b)))
 vcvt_f32_s32 __A64 float32x2_t vcvt_f32_s32(int32x2_t __a) { return __builtin_andoc_insn(float32x2_t, "scvtf %0.2s, %1.2s", __a); }
 #vcvt_n_f32_s32(__a, __b) (__builtin_andoc_insn(float32x2_t, "scvtf %0.2s, %1.2s, %2", (int32x2_t)(__a), (__b)))
 #vcvt_n_s32_f32(__a, __b) (__builtin_andoc_insn(int32x2_t, "fcvtzs %0.2s, %1.2s, %2", (float32x2_t)(__a), (__b)))
@@ -2452,6 +2557,10 @@ vmaxv_u32 __A64 uint32_t vmaxv_u32(uint32x2_t __a) { return __builtin_andoc_insn
 vminv_u32 __A64 uint32_t vminv_u32(uint32x2_t __a) { return __builtin_andoc_insn(uint32x2_t, "uminp %0.2s, %1.2s, %1.2s", __a)[0]; }
 vaddv_u32 __A64 uint32_t vaddv_u32(uint32x2_t __a) { return __builtin_andoc_insn(uint32x2_t, "addp %0.2s, %1.2s, %1.2s", __a)[0]; }
 vaddlv_u32 __A64 uint64_t vaddlv_u32(uint32x2_t __a) { return __builtin_andoc_insn(uint64x1_t, "uaddlp %0.1d, %1.2s", __a)[0]; }
+vmaxv_f16 __A64 float16_t vmaxv_f16(float16x4_t __a) { return __builtin_andoc_insn(float16_t, "fmaxv %h0, %1.4h", __a); }
+vmaxnmv_f16 __A64 float16_t vmaxnmv_f16(float16x4_t __a) { return __builtin_andoc_insn(float16_t, "fmaxnmv %h0, %1.4h", __a); }
+vminv_f16 __A64 float16_t vminv_f16(float16x4_t __a) { return __builtin_andoc_insn(float16_t, "fminv %h0, %1.4h", __a); }
+vminnmv_f16 __A64 float16_t vminnmv_f16(float16x4_t __a) { return __builtin_andoc_insn(float16_t, "fminnmv %h0, %1.4h", __a); }
 vmaxv_f32 __A64 float32_t vmaxv_f32(float32x2_t __a) { return __builtin_andoc_insn(float32_t, "fmaxp %s0, %1.2s", __a); }
 vmaxnmv_f32 __A64 float32_t vmaxnmv_f32(float32x2_t __a) { return __builtin_andoc_insn(float32_t, "fmaxnmp %s0, %1.2s", __a); }
 vminv_f32 __A64 float32_t vminv_f32(float32x2_t __a) { return __builtin_andoc_insn(float32_t, "fminp %s0, %1.2s", __a); }
@@ -2483,6 +2592,10 @@ vminvq_u32 __A64 uint32_t vminvq_u32(uint32x4_t __a) { return __builtin_andoc_in
 vaddvq_u32 __A64 uint32_t vaddvq_u32(uint32x4_t __a) { return __builtin_andoc_insn(uint32x2_t, "addv %s0, %1.4s", __a)[0]; }
 vaddlvq_u32 __A64 uint64_t vaddlvq_u32(uint32x4_t __a) { return __builtin_andoc_insn(uint64x1_t, "uaddlv %d0, %1.4s", __a)[0]; }
 vaddvq_u64 __A64 uint64_t vaddvq_u64(uint64x2_t __a) { return __builtin_andoc_insn(uint64x1_t, "addp %d0, %1.2d", __a)[0]; }
+vmaxvq_f16 __A64 float16_t vmaxvq_f16(float16x8_t __a) { return __builtin_andoc_insn(float16_t, "fmaxv %h0, %1.8h", __a); }
+vmaxnmvq_f16 __A64 float16_t vmaxnmvq_f16(float16x8_t __a) { return __builtin_andoc_insn(float16_t, "fmaxnmv %h0, %1.8h", __a); }
+vminvq_f16 __A64 float16_t vminvq_f16(float16x8_t __a) { return __builtin_andoc_insn(float16_t, "fminv %h0, %1.8h", __a); }
+vminnmvq_f16 __A64 float16_t vminnmvq_f16(float16x8_t __a) { return __builtin_andoc_insn(float16_t, "fminnmv %h0, %1.8h", __a); }
 vmaxvq_f32 __A64 float32_t vmaxvq_f32(float32x4_t __a) { return __builtin_andoc_insn(float32_t, "fmaxv %s0, %1.4s", __a); }
 vmaxnmvq_f32 __A64 float32_t vmaxnmvq_f32(float32x4_t __a) { return __builtin_andoc_insn(float32_t, "fmaxnmv %s0, %1.4s", __a); }
 vminvq_f32 __A64 float32_t vminvq_f32(float32x4_t __a) { return __builtin_andoc_insn(float32_t, "fminv %s0, %1.4s", __a); }
@@ -2871,8 +2984,14 @@ vmov_n_p64 __A64 poly64x1_t vmov_n_p64(poly64_t __a) { return (poly64x1_t){__a};
 #vcopy_lane_p64(__a, __b, __c, __d) (__builtin_andoc_insn(poly64x1_t, "mov %0.d[%2], %3.d[%4]", (poly64x1_t)(__a), (__b), (poly64x1_t)(__c), (__d)))
 #vdup_laneq_p64(__a, __b) (__builtin_andoc_insn(poly64x1_t, "dup %d0, %1.d[%2]", (poly64x2_t)(__a), (__b)))
 #vcopy_laneq_p64(__a, __b, __c, __d) (__builtin_andoc_insn(poly64x1_t, "mov %0.d[%2], %3.d[%4]", (poly64x1_t)(__a), (__b), (poly64x2_t)(__c), (__d)))
+vdup_n_f16 __A64 float16x4_t vdup_n_f16(float16_t __a) { return (float16x4_t){__a, __a, __a, __a}; }
+vmov_n_f16 __A64 float16x4_t vmov_n_f16(float16_t __a) { return (float16x4_t){__a, __a, __a, __a}; }
+#vget_lane_f16(__a, __b) (((float16x4_t)(__a))[(__b)])
+#vset_lane_f16(__a, __b, __c) (__builtin_andoc_insn(float16x4_t, "mov %0.h[%3], %2.h[0]", (float16x4_t)(__b), (float16_t)(__a), (__c)))
 #vdup_lane_f16(__a, __b) (__builtin_andoc_insn(float16x4_t, "dup %0.4h, %1.h[%2]", (float16x4_t)(__a), (__b)))
+#vduph_lane_f16(__a, __b) (((float16x4_t)(__a))[(__b)])
 #vdup_laneq_f16(__a, __b) (__builtin_andoc_insn(float16x4_t, "dup %0.4h, %1.h[%2]", (float16x8_t)(__a), (__b)))
+#vduph_laneq_f16(__a, __b) (((float16x8_t)(__a))[(__b)])
 vdup_n_f32 __A64 float32x2_t vdup_n_f32(float32_t __a) { return (float32x2_t){__a, __a}; }
 vmov_n_f32 __A64 float32x2_t vmov_n_f32(float32_t __a) { return (float32x2_t){__a, __a}; }
 #vget_lane_f32(__a, __b) (((float32x2_t)(__a))[(__b)])
@@ -2893,10 +3012,15 @@ vmov_n_f64 __A64 float64x1_t vmov_n_f64(float64_t __a) { return (float64x1_t){__
 #vdup_laneq_f64(__a, __b) (__builtin_andoc_insn(float64x1_t, "dup %d0, %1.d[%2]", (float64x2_t)(__a), (__b)))
 #vcopy_laneq_f64(__a, __b, __c, __d) (__builtin_andoc_insn(float64x1_t, "mov %0.d[%2], %3.d[%4]", (float64x1_t)(__a), (__b), (float64x2_t)(__c), (__d)))
 #vdupd_laneq_f64(__a, __b) (((float64x2_t)(__a))[(__b)])
+vdup_n_bf16 __A64 bfloat16x4_t vdup_n_bf16(bfloat16_t __a) { return (bfloat16x4_t){__a, __a, __a, __a}; }
+#vget_lane_bf16(__a, __b) (((bfloat16x4_t)(__a))[(__b)])
+#vset_lane_bf16(__a, __b, __c) (__builtin_andoc_insn(bfloat16x4_t, "mov %0.h[%3], %2.h[0]", (bfloat16x4_t)(__b), (bfloat16_t)(__a), (__c)))
 #vdup_lane_bf16(__a, __b) (__builtin_andoc_insn(bfloat16x4_t, "dup %0.4h, %1.h[%2]", (bfloat16x4_t)(__a), (__b)))
 #vcopy_lane_bf16(__a, __b, __c, __d) (__builtin_andoc_insn(bfloat16x4_t, "mov %0.h[%2], %3.h[%4]", (bfloat16x4_t)(__a), (__b), (bfloat16x4_t)(__c), (__d)))
+#vduph_lane_bf16(__a, __b) (((bfloat16x4_t)(__a))[(__b)])
 #vdup_laneq_bf16(__a, __b) (__builtin_andoc_insn(bfloat16x4_t, "dup %0.4h, %1.h[%2]", (bfloat16x8_t)(__a), (__b)))
 #vcopy_laneq_bf16(__a, __b, __c, __d) (__builtin_andoc_insn(bfloat16x4_t, "mov %0.h[%2], %3.h[%4]", (bfloat16x4_t)(__a), (__b), (bfloat16x8_t)(__c), (__d)))
+#vduph_laneq_bf16(__a, __b) (((bfloat16x8_t)(__a))[(__b)])
 vdupq_n_s8 __A64 int8x16_t vdupq_n_s8(int8_t __a) { return (int8x16_t){__a, __a, __a, __a, __a, __a, __a, __a, __a, __a, __a, __a, __a, __a, __a, __a}; }
 vmovq_n_s8 __A64 int8x16_t vmovq_n_s8(int8_t __a) { return (int8x16_t){__a, __a, __a, __a, __a, __a, __a, __a, __a, __a, __a, __a, __a, __a, __a, __a}; }
 #vgetq_lane_s8(__a, __b) (((int8x16_t)(__a))[(__b)])
@@ -2985,6 +3109,10 @@ vmovq_n_p64 __A64 poly64x2_t vmovq_n_p64(poly64_t __a) { return (poly64x2_t){__a
 #vcopyq_lane_p64(__a, __b, __c, __d) (__builtin_andoc_insn(poly64x2_t, "mov %0.d[%2], %3.d[%4]", (poly64x2_t)(__a), (__b), (poly64x1_t)(__c), (__d)))
 #vdupq_laneq_p64(__a, __b) (__builtin_andoc_insn(poly64x2_t, "dup %0.2d, %1.d[%2]", (poly64x2_t)(__a), (__b)))
 #vcopyq_laneq_p64(__a, __b, __c, __d) (__builtin_andoc_insn(poly64x2_t, "mov %0.d[%2], %3.d[%4]", (poly64x2_t)(__a), (__b), (poly64x2_t)(__c), (__d)))
+vdupq_n_f16 __A64 float16x8_t vdupq_n_f16(float16_t __a) { return (float16x8_t){__a, __a, __a, __a, __a, __a, __a, __a}; }
+vmovq_n_f16 __A64 float16x8_t vmovq_n_f16(float16_t __a) { return (float16x8_t){__a, __a, __a, __a, __a, __a, __a, __a}; }
+#vgetq_lane_f16(__a, __b) (((float16x8_t)(__a))[(__b)])
+#vsetq_lane_f16(__a, __b, __c) (__builtin_andoc_insn(float16x8_t, "mov %0.h[%3], %2.h[0]", (float16x8_t)(__b), (float16_t)(__a), (__c)))
 #vdupq_lane_f16(__a, __b) (__builtin_andoc_insn(float16x8_t, "dup %0.8h, %1.h[%2]", (float16x4_t)(__a), (__b)))
 #vdupq_laneq_f16(__a, __b) (__builtin_andoc_insn(float16x8_t, "dup %0.8h, %1.h[%2]", (float16x8_t)(__a), (__b)))
 vdupq_n_f32 __A64 float32x4_t vdupq_n_f32(float32_t __a) { return (float32x4_t){__a, __a, __a, __a}; }
@@ -3003,6 +3131,9 @@ vmovq_n_f64 __A64 float64x2_t vmovq_n_f64(float64_t __a) { return (float64x2_t){
 #vcopyq_lane_f64(__a, __b, __c, __d) (__builtin_andoc_insn(float64x2_t, "mov %0.d[%2], %3.d[%4]", (float64x2_t)(__a), (__b), (float64x1_t)(__c), (__d)))
 #vdupq_laneq_f64(__a, __b) (__builtin_andoc_insn(float64x2_t, "dup %0.2d, %1.d[%2]", (float64x2_t)(__a), (__b)))
 #vcopyq_laneq_f64(__a, __b, __c, __d) (__builtin_andoc_insn(float64x2_t, "mov %0.d[%2], %3.d[%4]", (float64x2_t)(__a), (__b), (float64x2_t)(__c), (__d)))
+vdupq_n_bf16 __A64 bfloat16x8_t vdupq_n_bf16(bfloat16_t __a) { return (bfloat16x8_t){__a, __a, __a, __a, __a, __a, __a, __a}; }
+#vgetq_lane_bf16(__a, __b) (((bfloat16x8_t)(__a))[(__b)])
+#vsetq_lane_bf16(__a, __b, __c) (__builtin_andoc_insn(bfloat16x8_t, "mov %0.h[%3], %2.h[0]", (bfloat16x8_t)(__b), (bfloat16_t)(__a), (__c)))
 #vdupq_lane_bf16(__a, __b) (__builtin_andoc_insn(bfloat16x8_t, "dup %0.8h, %1.h[%2]", (bfloat16x4_t)(__a), (__b)))
 #vcopyq_lane_bf16(__a, __b, __c, __d) (__builtin_andoc_insn(bfloat16x8_t, "mov %0.h[%2], %3.h[%4]", (bfloat16x8_t)(__a), (__b), (bfloat16x4_t)(__c), (__d)))
 #vdupq_laneq_bf16(__a, __b) (__builtin_andoc_insn(bfloat16x8_t, "dup %0.8h, %1.h[%2]", (bfloat16x8_t)(__a), (__b)))
@@ -4476,6 +4607,8 @@ vcvtq_low_f32_bf16 __A64 float32x4_t vcvtq_low_f32_bf16(bfloat16x8_t __a) { retu
 vcvtq_high_f32_bf16 __A64 float32x4_t vcvtq_high_f32_bf16(bfloat16x8_t __a) { return __builtin_andoc_insn(float32x4_t, "shll2 %0.4s, %1.8h, #16", __a); }
 vcvtq_low_bf16_f32 __A64 bfloat16x8_t vcvtq_low_bf16_f32(float32x4_t __a) { return __builtin_andoc_insn(bfloat16x8_t, "bfcvtn %0.4h, %1.4s", __a); }
 vcvtq_high_bf16_f32 __A64 bfloat16x8_t vcvtq_high_bf16_f32(bfloat16x8_t __a, float32x4_t __b) { return __builtin_andoc_insn(bfloat16x8_t, "bfcvtn2 %0.8h, %2.4s", __a, __b); }
+vcvth_bf16_f32 __A64 bfloat16_t vcvth_bf16_f32(float32_t __a) { return __builtin_andoc_insn(bfloat16_t, "bfcvt %h0, %s1", __a); }
+vcvtah_f32_bf16 __A64 float32_t vcvtah_f32_bf16(bfloat16_t __a) { return __builtin_andoc_insn(float32_t, "shl %d0, %d1, #16", __a); }
 vfmlal_low_f16 __A64 float32x2_t vfmlal_low_f16(float32x2_t __a, float16x4_t __b, float16x4_t __c) { return __builtin_andoc_insn(float32x2_t, "fmlal %0.2s, %2.2h, %3.2h", __a, __b, __c); }
 #vfmlal_lane_low_f16(__a, __b, __c, __d) (__builtin_andoc_insn(float32x2_t, "fmlal %0.2s, %2.2h, %3.h[%4]", (float32x2_t)(__a), (float16x4_t)(__b), (float16x4_t)(__c), (__d)))
 #vfmlal_laneq_low_f16(__a, __b, __c, __d) (__builtin_andoc_insn(float32x2_t, "fmlal %0.2s, %2.2h, %3.h[%4]", (float32x2_t)(__a), (float16x4_t)(__b), (float16x8_t)(__c), (__d)))

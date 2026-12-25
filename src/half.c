@@ -164,6 +164,23 @@ static void lower_list(Node **pp, Node *(*lower)(Node *)) {
   }
 }
 
+// The half that e, a wider floating value, was made from, or NULL. To round it
+// again changes nothing, and like gcc leaves a signaling NaN alone.
+static Node *widened(Node *e) {
+  if (e->kind == ND_CAST && is_flonum(e->ty) && is_half(e->lhs->ty) && e->lhs->ty->half != HALF_BF16)
+    return e->lhs;
+  if (e->kind != ND_COND || !is_flonum(e->ty) || is_half(e->ty))
+    return NULL;
+  Node *a = widened(e->then), *b = widened(e->els);
+  if (!a || !b)
+    return NULL;
+  Node *n = mk(ND_COND, ty_half[HALF_FLOAT16], e->tok, NULL, NULL);
+  n->cond = e->cond;
+  n->then = a;
+  n->els = b;
+  return n;
+}
+
 static Node *lower_half(Node *n) {
   Token *tok = n->tok;
   switch (n->kind) {
@@ -217,7 +234,9 @@ static Node *lower_half(Node *n) {
     }
     if (n->ty->half == HALF_BF16)
       error_tok(tok, "invalid conversion to type '__bf16'");
-    Node *e = lower(n->lhs);
+    Node *h = widened(n->lhs), *e = lower(h ? h : n->lhs);
+    if (h)
+      return e;
     if (e->kind == ND_NUM && is_integer(e->ty) && e->ty->size <= 8)
       return constant(half_bits(e->ty->is_unsigned ? (long double)(uint64_t)e->val : (long double)e->val), tok);
     // Whole numbers up to 2^24 are exact in float, and larger ones too large.

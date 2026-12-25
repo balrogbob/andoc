@@ -20,9 +20,8 @@ typedef uint8_t poly8_t;
 typedef uint16_t poly16_t;
 typedef uint64_t poly64_t;
 __extension__ typedef unsigned __int128 poly128_t;
-/* There is no arithmetic with these yet; pointers to them work. */
-typedef struct { uint16_t __bits; } float16_t;
-typedef struct { uint16_t __bits; } bfloat16_t;
+typedef __fp16 float16_t;
+typedef __bf16 bfloat16_t;
 
 #pragma andoc table "arm_neon.tab"
 
