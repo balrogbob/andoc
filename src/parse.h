@@ -14,6 +14,9 @@ extern Type *ty_uint128;
 
 // What the specifiers and attributes of a declaration say.
 typedef struct {
+  char **abi_tags;       // C++: ends with NULL
+  bool has_abi_tag;
+  int init_priority;
   bool is_typedef;
   bool is_static;
   bool is_extern;
@@ -49,7 +52,6 @@ typedef struct {
   int visibility;     // 0 none, 1 default, 2 hidden, 3 protected
   int ctor_prio;      // 0: not a constructor
   int dtor_prio;      // 0: not a destructor
-  int init_prio;      // C++: init_priority
   char *section;
   char *alias;
   char *asm_name;
@@ -62,6 +64,9 @@ extern char *gbuf;
 extern Relocation *grel_head;
 extern Relocation **grel_tail;
 extern int pack_cur;               // 0 = default alignment
+void set_register(Obj *o, Attr *a, Token *name);
+Node *complex_part(Node *n, int k);
+Node *new_complex_node(Node *re, Node *im, Token *tok);
 extern int vis_cur;                // 0 default, 2 hidden (from #pragma GCC visibility)
 extern int unique_counter;
 extern int string_counter;
@@ -129,6 +134,7 @@ Obj *parse_end(void);
 
 // cxx_expr.c: operands in C++ mode
 Node *cxx_operand(Token **rest, Token *tok);
+Node *cxx_constant(Node *n);
 Node *cxx_const_operand(Token **rest, Token *tok);
 Type *cxx_type_name(Token **rest, Token *tok);
 Node *cxx_library_call(Token **rest, Token *open, Obj *fn);

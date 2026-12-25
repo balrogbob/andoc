@@ -64,6 +64,19 @@ static Node *substatement(Token **rest, Token *tok) {
   return leave_block(&b);
 }
 
+// The statement of an if, switch, for or while, which cannot declare the names
+// of the condition again.
+static Node *controlled(Token **rest, Token *tok) {
+  Block b;
+  enter_block(&b, tok);
+  cx.scope->is_joined = true;
+  if (is(skip_attributes(tok), T_LBRACE))
+    compound(rest, skip_attributes(tok));
+  else
+    statement(rest, tok);
+  return leave_block(&b);
+}
+
 static void push_expr(Node *e, Token *tok) {
   e = finish_expr(e);
   if (e)
@@ -241,7 +254,9 @@ static void initialized(Decl *v, Node *init, bool constant, int nrefs) {
         cur_ref_owner->refs.len = nrefs;
     }
   }
-  push_expr(comma(pre, init), v->tok);
+  init = finish_init(comma(pre, init), variable_node(v), ty);
+  if (init)
+    push(expr_stmt(init, v->tok));
   if (init || needs_destroy(ty))
     push_cleanup(CL_OBJECT, variable_node(v), ty, NULL, v->tok)->is_result = v->by_ptr;
 }
@@ -310,10 +325,13 @@ static void local_static_variable(Token **rest, Token *tok, Decl *v, Attr *attr,
   v->is_internal = cx.fn->is_internal || fn->is_internal || !(cx.fn->is_inline || fn->is_inline);
   Obj *o = var_obj(v);
   o->is_static = v->is_internal;
+  o->is_hidden |= cur_fn->is_hidden;
   o->is_weak = !v->is_internal;
   o->is_tls = v->is_tls;
   o->align = MAX(o->align, attr->align);
   symbol_attributes(o, attr);
+  if (attr->asm_name)
+    o->asm_name = attr->asm_name;
   Node *n = local_static(v, rest, tok, constant);
   if (n)
     push(n);
@@ -321,6 +339,8 @@ static void local_static_variable(Token **rest, Token *tok, Decl *v, Attr *attr,
 
 void check_redeclared(Name *name, Token *tok) {
   Decl *old = declared_here(cx.scope, name);
+  for (Scope *sc = cx.scope; !old && sc->is_joined; sc = sc->parent)
+    old = declared_here(sc->parent, name);
   if (!old && cx.scope == cx.body_scope)
     old = declared_here(cx.scope->parent, name);     // a parameter
   if (old && !old->is_tag)
@@ -347,7 +367,10 @@ static Decl *local_variable(Token **rest, Token *tok, Spec *s, Declarator *d) {
     require_complete(ty, d->tok);
   bind_decl(cx.scope, d->name, v);
   Attr attr = s->attr;
-  attr.align = MAX(attr.align, d->attr.align);
+  merge_attributes(&attr, &d->attr);
+  if (attr.init_priority)
+    error_tok(d->tok, "init_priority is for an object of a class at namespace scope");
+  v->abi_tags = attr.abi_tags;
   if (s->is_static || s->is_tls) {
     local_static_variable(rest, tok, v, &attr, s->is_constexpr || s->is_constinit);
     return v;
@@ -361,6 +384,9 @@ static Decl *local_variable(Token **rest, Token *tok, Spec *s, Declarator *d) {
     v->var = new_lvar(d->name->s, ty, d->tok);
     v->var->align = MAX(v->var->align, attr.align);
     v->var->is_register = false;
+    attr.is_register = s->is_register;
+    if (attr.asm_name)
+      set_register(v->var, &attr, d->tok);
   }
   Node *dst = variable_node(v);
   v->is_tentative_auto = uses_auto(ty);
@@ -394,7 +420,13 @@ static void block_extern(Spec *s, Declarator *d) {
     v->is_gnu_tls = s->attr.is_tls;
     v->is_hidden = true;
     bind_decl(ns, d->name, v);
+    Attr attr = s->attr;
+    merge_attributes(&attr, &d->attr);
+    v->abi_tags = attr.abi_tags;
     Obj *o = var_obj(v);
+    symbol_attributes(o, &attr);
+    if (attr.asm_name)
+      o->asm_name = attr.asm_name;
     o->is_extern = true;
     o->is_tls = s->is_tls;
   }
@@ -437,8 +469,10 @@ static void local_declaration(Token **rest, Token *tok) {
     *rest = skip_tok(tok, T_SEMI);
     return;
   }
+  Type *same = NULL;
   for (;;) {
     Declarator d;
+    deduced_auto = NULL;
     parse_declarator(&tok, tok, &d, s.ty, NAMED | MAY_INIT);
     tok = declarator_end(tok, &d);
     if (!s.ty)
@@ -453,6 +487,7 @@ static void local_declaration(Token **rest, Token *tok) {
       block_extern(&s, &d);
     } else {
       local_variable(&tok, tok, &s, &d);
+      check_same_auto(&s, &d, &same);
     }
     if (!is(tok, T_COMMA))
       break;
@@ -550,12 +585,38 @@ static Token *skip_statement(Token *tok) {
   return is_label ? skip_statement(tok->next) : tok->next;
 }
 
+// if consteval { } else { }, and if !consteval
+static void if_consteval(Token **rest, Token *tok, Token *start) {
+  bool negated = is(tok, T_NOT);
+  tok = negated ? tok->next->next : tok->next;
+  Node *branch[2] = {NULL, NULL};
+  for (int i = 0; i < 2; i++) {
+    if (!is(tok, T_LBRACE) && (i == 0 || !is(tok, T_IF)))
+      error_tok(tok, "expected '{' after 'if consteval'");
+    cx.immediate += i == negated;
+    branch[i] = substatement(&tok, tok);
+    cx.immediate -= i == negated;
+    if (i || !is(tok, T_ELSE))
+      break;
+    tok = tok->next;
+  }
+  // Only constant evaluation sees `init`: consteval functions have no code.
+  Node *n = new_if(num(1, ty_bool, start), branch[!negated] ? branch[!negated] : new_block(NULL, start), NULL, start);
+  n->init = branch[negated] ? branch[negated] : new_block(NULL, start);
+  push(n);
+  *rest = tok;
+}
+
 static void if_statement(Token **rest, Token *tok) {
   Token *start = tok;
   tok = tok->next;
   bool is_constexpr = is(tok, T_CONSTEXPR);
   if (is_constexpr)
     tok = tok->next;
+  if (is(tok, T_CONSTEVAL) || (is(tok, T_NOT) && is(tok->next, T_CONSTEVAL))) {
+    if_consteval(rest, tok, start);
+    return;
+  }
   tok = skip_tok(tok, T_LPAREN);
   Block b;
   enter_block(&b, start);
@@ -581,11 +642,11 @@ static void if_statement(Token **rest, Token *tok) {
     return;
   }
   cx.uneval += known && !v;
-  then = substatement(&tok, tok);
+  then = controlled(&tok, tok);
   cx.uneval -= known && !v;
   if (is(tok, T_ELSE)) {
     cx.uneval += known && v;
-    els = substatement(&tok, tok->next);
+    els = controlled(&tok, tok->next);
     cx.uneval -= known && v;
   }
   if (!known)
@@ -624,6 +685,7 @@ static void leave_loop(LoopState *s) {
 static void loop_with_declaration(Token **rest, Token *tok, Node *loop, Token *inc) {
   Block b;
   enter_block(&b, tok);
+  cx.scope->is_joined = inc != NULL;
   Node *c = condition(&tok, tok, false);
   Node *stop = new_node(ND_NOT, tok);
   stop->lhs = c;
@@ -643,7 +705,7 @@ static void loop_with_declaration(Token **rest, Token *tok, Node *loop, Token *i
       depth += is(tok, T_LPAREN) - is(tok, T_RPAREN);
   }
   tok = skip_tok(tok, T_RPAREN);
-  push(substatement(&tok, tok));
+  push(controlled(&tok, tok));
   Node *l = new_node(ND_LABEL, tok);
   l->unique_label = cx.cont_label;
   l->lhs = new_block(NULL, tok);
@@ -769,7 +831,7 @@ static void range_for(Token **rest, Token *tok, Token *colon, Token *start) {
   bind_decl(cx.scope, d.name, v);
   if (names)
     bind_names(names, v);
-  push(substatement(rest, t));
+  push(controlled(rest, t));
   n->then = leave_block(&b);
   leave_loop(&s);
   push(n);
@@ -801,7 +863,7 @@ static void for_statement(Token **rest, Token *tok) {
     tok = skip_tok(tok, T_SEMI);
     if (!is(tok, T_RPAREN))
       n->inc = finish_expr(discard(parse_expr(&tok, tok)));
-    n->then = substatement(rest, skip_tok(tok, T_RPAREN));
+    n->then = controlled(rest, skip_tok(tok, T_RPAREN));
   }
   leave_loop(&s);
   push(n);
@@ -823,7 +885,7 @@ static void switch_statement(Token **rest, Token *tok) {
   cx.switch_node = n;
   cx.switch_cleanups = cx.brk_cleanups = cx.cleanups;
   cx.brk_label = n->brk_label = new_label();
-  n->then = substatement(rest, tok);
+  n->then = controlled(rest, tok);
   cx.switch_node = saved;
   cx.switch_cleanups = saved_cleanups;
   cx.brk_cleanups = saved_brk;
@@ -913,6 +975,7 @@ static void resolve_jumps(void) {
     g->label = l->label;
     g->unique_label = l->unique_label;
     Node **tail = &j->block->body;
+    j->block->nothrow = false;           // may_throw() has seen it empty
     push_stmt(&tail, run_cleanups(j->from, to, false));
     push_stmt(&tail, g);
   }
@@ -1052,8 +1115,15 @@ static void return_statement(Token **rest, Token *tok) {
       }
       Obj *t = by_address && !cx.sret_used ? NULL : plain_temp(ret, start);
       Node *dst = t ? var_node(t, start) : deref(set_cat(var_node(cx.sret, start), CAT_PRVALUE), start);
-      push_expr(init_copy(dst, ret, e, start), start);
-      push(run_cleanups(cx.cleanups, NULL, !by_address || !t));
+      Node *undo = needs_destroy(ret) ? copy_glvalue(dst) : NULL;
+      e = finish_init(init_copy(dst, ret, e, start), dst, ret);
+      if (e)
+        push(expr_stmt(e, start));
+      Node *leave = run_cleanups(cx.cleanups, NULL, !by_address || !t);
+      Node *all = new_block(leave, start);
+      if (undo && unwinding() && may_throw(all))       // destroys the result too
+        leave = cleanup_try(all, expr_stmt(destroy(undo, ret, start), start), start);
+      push(leave);
       if (!by_address) {
         if (cur_fn->ty->return_ty->kind != TY_VOID)
           n->lhs = set_cat(var_node(t, start), CAT_PRVALUE);
@@ -1116,6 +1186,7 @@ void compound(Token **rest, Token *tok) {
 }
 
 static void statement(Token **rest, Token *tok) {
+  Token *attributes = tok;     // a declaration needs them
   tok = skip_attributes(tok);
   if (tok->kind == TK_IDENT && is(tok->next, T_COLON)) {
     label(&tok, tok);
@@ -1191,7 +1262,7 @@ static void statement(Token **rest, Token *tok) {
     return;
   }
   if (starts_declaration(tok)) {
-    local_declaration(rest, tok);
+    local_declaration(rest, attributes);
     return;
   }
   Node *e = discard(parse_expr(&tok, tok));
@@ -1347,8 +1418,6 @@ void begin_function(CxxFunc *fn, Obj *obj) {
   obj->is_extern = false;
   obj->is_variadic_def = fn->ty->is_variadic;
   obj->tok = fn->tok;
-  if (vis_cur == 2 || opt_visibility_hidden)
-    obj->is_hidden = true;
 }
 
 // Parses the body into obj. A constructor or destructor has one body for

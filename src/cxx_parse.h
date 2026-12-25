@@ -8,7 +8,7 @@ typedef struct {
   Token *start;
   Type *ty;              // NULL: none (constructor, destructor, conversion function)
   Attr attr;
-  bool is_typedef, is_static, is_extern, is_inline, is_constexpr, is_constinit, is_virtual, is_explicit;
+  bool is_typedef, is_static, is_extern, is_inline, is_constexpr, is_consteval, is_constinit, is_virtual, is_explicit;
   bool is_friend, is_mutable, is_tls, is_register;
   bool has_auto;
   bool defines_type;     // a class or enumeration is declared in it
@@ -48,6 +48,8 @@ void any_attributes(Token **rest, Token *tok, Attr *attr);
 Param *parse_params(Token **rest, Token *tok, int *n, bool *variadic, FnPack **packs);
 bool is_noexcept_spec(Token **rest, Token *tok);
 bool is_plain_auto(Type *ty);
+extern Type *deduced_auto;
+void check_same_auto(Spec *s, Declarator *d, Type **same);
 Type *deduce_auto(Type *ty, Node *e, Token *tok);
 
 // A declaration that is no function definition and no block-scope variable.
@@ -57,6 +59,7 @@ CxxFunc *declare_function(Spec *s, Declarator *d);
 void declare_typedef(Spec *s, Declarator *d);
 Obj *var_obj(Decl *v);
 void symbol_attributes(Obj *o, Attr *a);
+void merge_attributes(Attr *to, Attr *a);
 Node *parse_initializer(Token **rest, Token *tok, Node *dst, Type **ty, bool *is_list); // cxx_stmt.c
 bool in_system_header(Token *tok);
 typedef struct {

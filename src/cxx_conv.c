@@ -382,6 +382,8 @@ static Ics standard(Node *e, Type *from, Type *to) {
   if (is_numeric(to) && to->kind != TY_ENUM && !to->mclass) {
     if (!arith_from)
       return bad;
+    if (is_complex(from) && !is_complex(to))
+      return bad;
     r.rank = RANK_CONVERSION;
     if (from->kind == TY_FLOAT && to->kind == TY_DOUBLE)
       r.rank = RANK_PROMOTION;

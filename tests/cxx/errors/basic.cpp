@@ -143,3 +143,9 @@ struct A { int f(); }; void g(A a) { a.f; int x = a.f; }
 int f(); __thread int x = f();
 //# needs code
 struct A { ~A(); }; __thread A a;
+//# is private
+class A { typedef int T; }; A::T f();
+//# is private
+class A { typedef int T; static T v; }; int A::v = 1; A::T *p;
+//# is private
+class A { class B {}; void f(); }; A::B x;

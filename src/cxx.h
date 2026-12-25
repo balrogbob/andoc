@@ -71,7 +71,7 @@ typedef struct Binding Binding;
   X(UNSIGNED, "unsigned") X(USING, "using") X(VIRTUAL, "virtual") X(VOID, "void") X(VOLATILE, "volatile") \
   X(WCHAR, "wchar_t") X(WHILE, "while") X(CHAR8, "char8_t") X(CONSTEVAL, "consteval") X(CONSTINIT, "constinit") \
   X(ATTRIBUTE, "__attribute__") X(EXTENSION, "__extension__") X(RESTRICT, "__restrict") X(TYPEOF, "__typeof__") \
-  X(INT128, "__int128") X(VA_LIST, "__builtin_va_list") X(LABEL, "__label__")
+  X(INT128, "__int128") X(COMPLEX, "_Complex") X(REAL, "__real__") X(IMAG, "__imag__") X(VA_LIST, "__builtin_va_list") X(LABEL, "__label__")
 
 #define CXX_PUNCTUATORS(X) \
   X(LPAREN, "(") X(RPAREN, ")") X(LBRACKET, "[") X(RBRACKET, "]") X(LBRACE, "{") X(RBRACE, "}") X(COMMA, ",") \
@@ -117,6 +117,8 @@ char *token_spelling(int id);
 typedef enum { SC_NAMESPACE, SC_CLASS, SC_BLOCK, SC_PARAMS, SC_ENUM, SC_TEMPLATE } ScopeKind;
 
 struct Scope {
+  bool is_joined;      // names of the scope above cannot be declared again here
+  char **abi_tags;     // of an inline namespace, or NULL
   ScopeKind kind;
   Scope *parent;
   Name *name;          // NULL: unnamed namespace
@@ -184,9 +186,7 @@ struct Decl {
   TArg *targ;          // D_ENUMERATOR that is a template parameter: its value
   Scope *init_scope;   // where init_tok is parsed, if not in scope
   int init_seq;
-  Attr attr;           // while init_tok waits
   bool in_template;    // D_VAR: specialization, or static member of one
-  int init_prio;       // D_VAR: __attribute__((init_priority(n))), or 0
   bool is_extern_inst; // D_VAR: an explicit instantiation elsewhere has it
   bool wanted;         // D_VAR: its definition is looked for at the end of the file
   Decl **elems;        // D_PACK: a declaration for each element
@@ -196,6 +196,10 @@ struct Decl {
   Capture *capture;    // D_VAR: an init-capture
   Binding *binding;    // D_VAR: a name of a structured binding
   Decl **bindings;     // D_VAR: the variable of one: its names, then NULL
+  char **abi_tags;     // class, enumeration, variable: ends with NULL, or NULL
+  Attr *attr;          // D_VAR: those of a static member's declaration, or NULL
+  int init_priority;   // D_VAR: the attribute's number, or 0
+  int visibility;      // what #pragma GCC visibility and what is around it say
 };
 
 static inline Decl *real_decl(Decl *d) {
@@ -261,6 +265,7 @@ struct CxxFunc {
   Obj *complete;           // C1, D1
   int vindex;              // virtual: index in the vtable of cls, from the address point
   LocalName *local_names;
+  char **abi_tags;
   struct FnPack *packs;    // parameters that are the elements of packs
 
   Template *tmpl;          // a function template, or the one this is a specialization of
@@ -581,6 +586,7 @@ struct Cleanup {
   Obj *flag;               // set when the object exists, or NULL
   CleanupKind kind;
   Obj *undone;             // set by a jump that has undone it, if what follows can throw
+  bool end_throws;         // CL_CATCH: the exception object's destructor can throw
   bool may_throw;          // undoing it or something further out can throw
   Node **after;            // where the statements after its initialization go
   bool is_result;          // the variable is the function's result: `return` leaves it alone
@@ -651,7 +657,9 @@ typedef struct Cx {
   Type *declared_ret;      // with `auto`
   char *end_label;         // destructor: where `return` goes
   int in_ctor_init;
+  int immediate;           // in `if consteval`: consteval functions are called like others
   Obj *func_str, *pretty_str;
+  bool delay_access;       // the declarator tells from where names are used
   CxxFunc *access_fn;      // default argument: the function it belongs to
   int adl_limit;           // functions found through arguments may be declared up to here
   struct Instantiation *inst;  // what is being instantiated, innermost first
@@ -659,10 +667,6 @@ typedef struct Cx {
   bool no_gt;              // in a template argument, where '>' ends it
   bool expanding;          // in the pattern of a pack expansion
   int explicit_spec;       // template<>s before the declaration
-  bool holds_access;       // in the specifiers of a declaration that may be of a member:
-  Decl *held;              // the first name in them that is not accessible, judged later
-  CxxClass *held_naming;
-  Token *held_tok;
   struct LambdaContext *context;   // what closures are named after, if not cx.fn
 } Cx;
 
@@ -678,6 +682,7 @@ typedef struct {
   Obj *cur_fn, *cur_ref_owner;
   HashMap cur_labels;
   Node *pending_gotos;
+  int vis;
 } SavedState;
 void save_state(SavedState *s);
 void restore_state(SavedState *s);
@@ -703,6 +708,7 @@ extern bool lookup_ambiguous;                   // the last lookup found differe
 Decl *lookup_class(CxxClass *c, Name *name, int what);
 void check_protected(Decl *d, CxxClass *obj, Token *tok);
 void check_access(Decl *d, CxxClass *naming, Token *tok);
+void check_delayed_access(Scope *sc);
 bool accessible(Decl *d, CxxClass *naming);
 bool base_access_ok(CxxClass *c, CxxClass *base);
 Scope *enclosing_ns(Scope *sc);
@@ -743,7 +749,7 @@ void return_value(Node *v, Token *tok);          // of a function that the compi
 Node **pass_params(CxxFunc *fn, Token *tok);
 void later(CxxFunc *fn);
 void instantiate_variable(Decl *v);
-void set_linkage(Obj *o, bool internal, bool is_weak_def);
+void set_linkage(Obj *o, Decl *d, bool internal, bool is_weak_def);
 
 //
 // cxx_conv.c, cxx_expr.c
@@ -909,7 +915,8 @@ Node *destroy(Node *obj, Type *ty, Token *tok); // NULL if there is nothing to d
 bool needs_destroy(Type *ty);
 void check_dtor(Type *ty, Token *tok);
 bool has_destroyed_temps(void);
-Node *finish_expr(Node *e);                     // destroys the temporaries of a full-expression
+Node *finish_expr(Node *e);                      // destroys the temporaries of a full-expression
+Node *finish_init(Node *e, Node *dst, Type *ty); // the same for the initialization of dst
 Node *full_expr_value(Node *e);
 void extend_temps(bool is_static, Decl *owner, Node **pre);
 Cleanup *push_cleanup(CleanupKind kind, Node *obj, Type *ty, Obj *flag, Token *tok);
@@ -925,7 +932,7 @@ Node *call_runtime(char *name, Type *ret, Node *arg, Token *tok);
 Node *throw_expr(Token **rest, Token *tok);
 bool is_throw(Node *n);
 void close_scope(Cleanup *to);
-typedef enum { FORWARDS, BACKWARDS, CONSTRUCTS } LoopKind;
+typedef enum { FORWARDS, BACKWARDS, CONSTRUCTS, DESTROYS } LoopKind;   // DESTROYS: BACKWARDS, all of them even if one throws
 Node *array_loop(Node *arr, Node *n, Type *elem, LoopKind kind, Node *(*f)(Node *elem, void *arg), void *arg, Token *tok);
 
 Node *new_expr(Token **rest, Token *tok, bool global);
@@ -1081,6 +1088,8 @@ Node *dynamic_cast_expr(Node *e, Type *ty, Token *tok);
 //
 
 bool const_value(Node *n, Node **out);           // out: an ND_NUM, or an address; n is left as it is
+bool needs_constant_call(CxxFunc *fn);
+Node *constant_call(CxxFunc *fn, Node *call, Node *dst, Token *tok);
 bool const_call(Node *call, Obj *var, Node **out);
 char *const_failure(Token *at);                 // ": reason", why the last one was not constant
 Node *is_constant_evaluated(Token *tok);
@@ -1203,6 +1212,7 @@ char *mangle_type(Type *ty);
 char *mangle_ctor_vtable(CxxClass *c, int64_t offset, CxxClass *base);
 char *mangle_thunk(char *target, int64_t this_adj, int64_t vcall, bool covariant, int64_t ret_adj, int64_t ret_vbase);
 char *mangle_guard(Decl *d);
+extern bool abi_tags_used;
 char *mangle_tls(char *prefix, Decl *d);
 CxxFunc *function_around(Scope *sc);   // whose local scope this is in, or NULL
 char *mangle_ref_temp(Decl *d, int n);

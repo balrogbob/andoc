@@ -59,6 +59,7 @@ static void init_names(void) {
 #undef X
     {"__inline", T_INLINE}, {"__inline__", T_INLINE}, {"__const", T_CONST}, {"__const__", T_CONST},
     {"__volatile", T_VOLATILE}, {"__volatile__", T_VOLATILE}, {"__signed", T_SIGNED}, {"__signed__", T_SIGNED},
+    {"__complex__", T_COMPLEX}, {"__complex", T_COMPLEX}, {"__real", T_REAL}, {"__imag", T_IMAG},
     {"__asm", T_ASM}, {"__asm__", T_ASM}, {"__attribute", T_ATTRIBUTE}, {"__restrict__", T_RESTRICT},
     {"__typeof", T_TYPEOF}, {"typeof", T_TYPEOF}, {"__alignof", T_ALIGNOF}, {"__alignof__", T_ALIGNOF},
     {"_Alignof", T_ALIGNOF}, {"_Static_assert", T_STATIC_ASSERT}, {"__thread", T_THREAD_LOCAL},
@@ -142,6 +143,7 @@ void save_state(SavedState *s) {
   s->cur_ref_owner = cur_ref_owner;
   s->cur_labels = cur_labels;
   s->pending_gotos = pending_gotos;
+  s->vis = vis_cur;
 }
 
 void restore_state(SavedState *s) {
@@ -150,6 +152,7 @@ void restore_state(SavedState *s) {
   cur_ref_owner = s->cur_ref_owner;
   cur_labels = s->cur_labels;
   pending_gotos = s->pending_gotos;
+  vis_cur = s->vis;
   if (cx.stmts)
     *cx.stmts = NULL;         // what a failed attempt has added
 }
@@ -165,10 +168,10 @@ bool cxx_try(void (*f)(void *), void *arg) {
     return false;
   }
   error_trap = &here;
-  bool holds = cx.holds_access;
-  cx.holds_access = false;
+  bool delay = cx.delay_access;
+  cx.delay_access = false;
   f(arg);
-  cx.holds_access = holds;
+  cx.delay_access = delay;
   error_trap = outer;
   free(s);
   return true;
@@ -251,6 +254,7 @@ Decl *new_decl(DeclKind kind, Name *name, Token *tok, Scope *scope) {
   d->tok = tok;
   d->scope = scope;
   d->seq = ++decl_seq;
+  d->visibility = vis_cur;
   return d;
 }
 
@@ -580,19 +584,38 @@ bool accessible(Decl *d, CxxClass *naming) {
   return base_accessible(naming, c);
 }
 
+// Checks to make when the scope of the declared entity is known.
+typedef struct {
+  Decl *d;
+  CxxClass *naming;
+  Token *tok;
+} DelayedAccess;
+
+static DelayedAccess *delayed;
+static int ndelayed, cap_delayed;
+
 void check_access(Decl *d, CxxClass *naming, Token *tok) {
   if (accessible(d, naming))
     return;
-  if (cx.holds_access) {
-    if (!cx.held) {
-      cx.held = d;
-      cx.held_naming = naming;
-      cx.held_tok = tok;
-    }
+  if (cx.delay_access) {
+    DelayedAccess a = {d, naming, tok};
+    PUSH(delayed, ndelayed, cap_delayed, a);
     return;
   }
   char *how = d->access == AC_PRIVATE ? "private" : d->access == AC_PROTECTED ? "protected" : "inaccessible";
   error_tok(tok, "'%s' is %s", d->fn ? func_str(d->fn) : d->name ? format("%s", d->name->s) : "member", how);
+}
+
+// The names in a declaration are used from the scope sc, or from anywhere if it
+// is NULL.
+void check_delayed_access(Scope *sc) {
+  cx.delay_access = false;
+  Scope *saved = cx.scope;
+  cx.scope = sc;
+  for (int i = 0; sc && i < ndelayed; i++)
+    check_access(delayed[i].d, delayed[i].naming, delayed[i].tok);
+  ndelayed = 0;
+  cx.scope = saved;
 }
 
 // A protected member that is not static is accessed in a derived class only

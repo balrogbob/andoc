@@ -508,13 +508,15 @@ static Data begin_data(Obj *o) {
   return d;
 }
 
-static Obj *data_obj(char *name, Token *tok) {
+// A table or name of the class c, or of a type that is none.
+static Obj *data_obj(char *name, CxxClass *c, Token *tok) {
   Obj *o = find_global_obj(name);
   if (o)
     return o;
   o = new_obj(name, ty_uintptr, tok);
   o->is_extern = true;
-  if (opt_visibility_hidden)
+  int vis = c ? c->visibility : 0;
+  if (vis == 2 || (!vis && opt_visibility_hidden))
     o->is_hidden = true;
   add_global(o);
   return o;
@@ -731,7 +733,7 @@ static bool vtable_is_elsewhere(CxxClass *c) {
 
 Obj *vtable_of(CxxClass *c) {
   if (!c->vtable) {
-    c->vtable = data_obj(mangle_special("_ZTV", c->ty), c->tok);
+    c->vtable = data_obj(mangle_special("_ZTV", c->ty), c, c->tok);
     c->vtable->is_static = c->is_internal;
     layout_of(c)->obj = c->vtable;
     PUSH(classes, nclasses, cap_classes, c);
@@ -915,7 +917,8 @@ static void vtt_layout(Vtt *t, CxxClass *c, int64_t off) {
       v = layout_of(c);
     } else {
       v = make_vtable(c, off, t->top);
-      v->obj = data_obj(mangle_ctor_vtable(t->top, off, c), c->tok);
+      v->obj = data_obj(mangle_ctor_vtable(t->top, off, c), t->top, c->tok);
+      v->obj->is_hidden = true;        // only the table that is made here refers to it
       PUSH(pending, npending, cap_pending, v);
     }
   }
@@ -960,7 +963,7 @@ static void emit_vtt(CxxClass *c, bool internal, bool weak) {
 Obj *vtt_of(CxxClass *c) {
   if (!c->vtt) {
     vtable_of(c);
-    c->vtt = data_obj(mangle_special("_ZTT", c->ty), c->tok);
+    c->vtt = data_obj(mangle_special("_ZTT", c->ty), c, c->tok);
     c->vtt->is_static = c->is_internal;
   }
   return c->vtt;
@@ -1151,7 +1154,7 @@ static bool is_fundamental(Type *ty) {
 }
 
 static Obj *abi_vtable(char *name) {
-  return data_obj(format("_ZTVN10__cxxabiv1%d%sE", (int)strlen(name), name), NULL);
+  return data_obj(format("_ZTVN10__cxxabiv1%d%sE", (int)strlen(name), name), NULL, NULL);
 }
 
 static void vmi_flags(CxxClass *c, Seen *plain, Seen *virt, int *flags) {
@@ -1207,12 +1210,12 @@ Obj *typeinfo_of(Type *ty, Token *tok) {
   // The key function may have been defined since.
   if (o && (o->is_definition || !dynamic || vtable_is_elsewhere(ty->cls)))
     return o;
+  CxxClass *c = is_class(ty) ? ty->cls : NULL;
   if (!o)
-    o = data_obj(name, tok);
+    o = data_obj(name, c, tok);
   bool pointer = ty->kind == TY_PTR && !ty->mclass && !ty->is_nullptr;
   if (is_fundamental(ty) || (pointer && is_fundamental(ty->base) && !ty->base->is_volatile))
     return o;
-  CxxClass *c = is_class(ty) ? ty->cls : NULL;
   bool internal = type_is_internal(ty);
   bool weak = true;
   if (c && !c->is_complete)
@@ -1234,7 +1237,7 @@ Obj *typeinfo_of(Type *ty, Token *tok) {
                : ty->kind == TY_FUNC ? "__function_type_info"
                : ty->kind == TY_ARRAY ? "__array_type_info"
                : ty->kind == TY_ENUM ? "__enum_type_info" : "__fundamental_type_info";
-  Obj *str = data_obj(mangle_special("_ZTS", ty), tok);
+  Obj *str = data_obj(mangle_special("_ZTS", ty), c, tok);
   char *s = format("%s%s", internal ? "*" : "", str->name + 4);
   str->init_data = s;
   str->ty = array_of(cv_type(ty_char, true, false), strlen(s) + 1);

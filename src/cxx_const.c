@@ -2,7 +2,7 @@
 // and of the constexpr functions it calls, on objects of its own. Whatever it
 // does not know makes the expression not constant.
 #include "cxx.h"
-#include <math.h>
+#include <float.h>
 
 typedef struct Block Block;
 typedef struct Frame Frame;
@@ -103,8 +103,15 @@ static noreturn void fail(Token *tok, char *msg) {
 }
 
 static Value eval_node(Node *n);
+static Value eval_other(Node *n) __attribute__((noinline));
 static bool truth_of(Node *n);
 static void exec(Node *n);
+
+static inline int64_t cut_int(int64_t v, Type *ty) {
+  if (ty->size == 4 && ty->kind != TY_BITINT)
+    return ty->is_unsigned ? (int64_t)(uint32_t)v : (int64_t)(int32_t)v;
+  return ty->size == 8 ? v : truncate_int(v, ty);
+}
 
 //
 // Memory
@@ -248,24 +255,30 @@ static Block *block_of(Obj *var) {
   return b && b->run == run ? b : static_block(var);
 }
 
+// A variable's name in the source.
+static char *shown_name(Obj *var) {
+  return var->tok && var->tok->kind == TK_IDENT ? xstrndup(var->tok->loc, var->tok->len) : var->name;
+}
+
 static void check_range(Block *b, int64_t at, int64_t size, Token *tok) {
   if (!b)
     fail(tok, "it dereferences a null pointer");
   if (b->is_dead)
     fail(tok, b->is_heap ? "it uses memory that was freed" : "it uses an object whose lifetime is over");
   if (!b->data)
-    fail_with(tok, b->var && !b->var->is_function ? "the value of '%s' is not known" : "it reads a function", b->var ? b->var->name : NULL);
+    fail_with(tok, b->var && !b->var->is_function ? "the value of '%s' is not known" : "it reads a function", b->var ? shown_name(b->var) : NULL);
   if (at < 0 || at + size > b->size)
     fail(tok, "it uses memory outside of an object");
 }
 
 // Returns false for a constant of a function, which has its value already.
 static bool check_write(Block *b, int64_t at, int64_t size, Token *tok) {
-  check_range(b, at, size, tok);
-  if (b->is_const && b->var && b->var->is_local)
-    return false;
-  if (b->is_const)
+  bool has_value = b && b->is_const && b->var && b->var->is_local;
+  if (b && b->is_const && !has_value)
     fail(tok, "it changes an object that is not its own");
+  check_range(b, at, size, tok);
+  if (has_value)
+    return false;
   return b->is_changed = true;
 }
 
@@ -280,7 +293,7 @@ static bool is_known(Block *b, int64_t at, int64_t size) {
 
 static noreturn void not_known(Block *b, Token *tok) {
   if (b->var && b->var->is_local && !b->is_changed && b->var->name[0])
-    fail_with(tok, "the value of '%s' is not known", b->var->name);
+    fail_with(tok, "the value of '%s' is not known", shown_name(b->var));
   fail(tok, "it reads an object without a value");
 }
 
@@ -315,7 +328,7 @@ static bool is_wide_type(Type *ty) {
 // An integer of the type.
 static Value wide_value(__int128 v, Type *ty) {
   if (!is_wide_type(ty))
-    return int_value(truncate_int((int64_t)v, ty));
+    return int_value(cut_int((int64_t)v, ty));
   Value r;
   r.kind = V_WIDE;
   r.b = NULL;
@@ -337,7 +350,34 @@ static Value read_vtable(Block *b, int64_t at, Type *ty, Token *tok) {
   return int_value(val);
 }
 
+// The common case of read_at: an integer of an object that is all right.
+static bool read_int(Block *b, int64_t at, Type *ty, int64_t *out) {
+  if (!b || !b->data || b->is_dead || b->slots || at < 0 || at + ty->size > b->size || ty->kind == TY_FLOAT ||
+      ty->kind == TY_DOUBLE || is_struct_or_union(ty) || ty->kind == TY_ARRAY)
+    return false;
+  char *p = b->data + at, *known = b->known ? b->known + at : NULL;
+#define READ(S, U, ONES) { \
+    U v; \
+    if (known && (memcpy(&v, known, sizeof(v)), v != (U)ONES)) \
+      return false; \
+    memcpy(&v, p, sizeof(v)); \
+    *out = ty->is_unsigned ? (int64_t)v : (int64_t)(S)v; \
+    return true; \
+  }
+  switch (ty->size) {
+  case 1: READ(int8_t, uint8_t, 1)
+  case 2: READ(int16_t, uint16_t, 0x101)
+  case 4: READ(int32_t, uint32_t, 0x1010101)
+  case 8: READ(int64_t, uint64_t, 0x101010101010101)
+  }
+#undef READ
+  return false;
+}
+
 static Value read_at(Block *b, int64_t at, Type *ty, Token *tok) {
+  int64_t x;
+  if (read_int(b, at, ty, &x))
+    return place(ty->kind == TY_PTR ? V_PTR : V_INT, NULL, x);
   if (b && b->vtable)
     return read_vtable(b, at, ty, tok);
   int size = ty->size;
@@ -418,6 +458,12 @@ static void write_at(Block *b, int64_t at, Type *ty, Value v, Token *tok) {
     return;
   if (b->slots)
     forget_ptrs(b, at, size);
+  if (size == 4 && v.kind == V_INT && !is_flonum(ty)) {
+    uint32_t x = v.i;
+    memcpy(b->data + at, &x, 4);
+    memset(b->known + at, 1, 4);
+    return;
+  }
   memset(b->known + at, 1, size);
   if (v.kind == V_FP) {
     if (!is_flonum(ty))
@@ -503,6 +549,32 @@ static bool truth_of(Node *n) {
   }
 }
 
+// Two functions of libm, which the compiler is not linked with.
+static bool is_minus(long double x) {
+  return x < 0 || (x == 0 && 1 / x < 0);
+}
+
+static long double absolute(long double x) {
+  return is_minus(x) ? -x : x;
+}
+
+// Conversions of 128-bit integers, by halves: this compiler has them only for
+// 64 bits.
+static long double fp_of_wide(__int128 v, bool is_unsigned) {
+  bool minus = v < 0 && !is_unsigned;
+  unsigned __int128 u = minus ? -(unsigned __int128)v : (unsigned __int128)v;
+  long double x = (long double)(uint64_t)(u >> 64) * 0x1p64L + (long double)(uint64_t)u;
+  return minus ? -x : x;
+}
+
+static __int128 wide_of_fp(long double x) {
+  bool minus = x < 0;
+  x = absolute(x);
+  uint64_t high = (uint64_t)(x / 0x1p64L);
+  unsigned __int128 u = (unsigned __int128)high << 64 | (uint64_t)(x - (long double)high * 0x1p64L);
+  return minus ? -(__int128)u : (__int128)u;
+}
+
 static Value convert_to(Value v, Type *from, Type *ty, Token *tok) {
   if (ty->kind == TY_VOID)
     return place(V_VOID, NULL, 0);
@@ -515,16 +587,16 @@ static Value convert_to(Value v, Type *from, Type *ty, Token *tok) {
     if (v.b)
       fail(tok, "it converts an address");
     long double x = v.kind == V_FP ? v.f
-                    : v.kind == V_WIDE ? (from->is_unsigned ? (long double)(unsigned __int128)v.w : (long double)v.w)
+                    : v.kind == V_WIDE ? fp_of_wide(v.w, from->is_unsigned)
                     : from->is_unsigned ? (long double)(uint64_t)v.i : (long double)v.i;
     return fp_value(round_fp(x, ty));
   }
   if (ty->kind == TY_BOOL)
     return int_value(v.kind == V_FP ? v.f != 0 : v.kind == V_WIDE ? v.w != 0 : v.b || v.i);
   if (is_wide_type(ty)) {
-    if (v.b || (v.kind == V_FP && !(fabsl(v.f) < 1.7e38L)))
+    if (v.b || (v.kind == V_FP && !(absolute(v.f) < (ty->is_unsigned ? 0x1p128L : 0x1p127L))))
       fail(tok, "it converts a value that does not fit");
-    return wide_value(v.kind == V_FP ? (__int128)v.f : to_wide(v, from), ty);
+    return wide_value(v.kind == V_FP ? wide_of_fp(v.f) : to_wide(v, from), ty);
   }
   if (ty->size > 8 || ty->kind == TY_COMPLEX || ty->kind == TY_BITINT)
     fail_with(tok, "a value of the type '%s' is not supported", cxx_type_str(ty));
@@ -532,12 +604,12 @@ static Value convert_to(Value v, Type *from, Type *ty, Token *tok) {
     if (ty->kind == TY_PTR || !(v.f > -9.3e18L && v.f < 1.85e19L))
       fail(tok, "it converts a value that does not fit");
     int64_t i = v.f < 0 ? (int64_t)v.f : (int64_t)(uint64_t)v.f;
-    if (truncate_int(i, ty) != i)
+    if (cut_int(i, ty) != i)
       fail(tok, "it converts a value that does not fit");
     return int_value(i);
   }
   if (v.kind == V_WIDE)
-    return int_value(truncate_int((int64_t)v.w, ty));
+    return int_value(cut_int((int64_t)v.w, ty));
   if (v.b) {
     if (ty->size != ty_uintptr->size)
       fail(tok, "it converts an address to a small integer");
@@ -545,12 +617,12 @@ static Value convert_to(Value v, Type *from, Type *ty, Token *tok) {
     return v;
   }
   if (ty->kind != TY_PTR)
-    v.i = truncate_int(v.i, ty);
+    v.i = cut_int(v.i, ty);
   v.kind = ty->kind == TY_PTR ? V_PTR : V_INT;
   return v;
 }
 
-static Value fp_binary(Node *n, long double x, long double y) {
+static __attribute__((noinline)) Value fp_binary(Node *n, long double x, long double y) {
   long double r;
   switch (n->kind) {
   case ND_ADD: r = x + y; break;
@@ -570,7 +642,7 @@ static Value fp_binary(Node *n, long double x, long double y) {
   return fp_value(round_fp(r, n->ty));
 }
 
-static Value ptr_binary(Node *n, Value a, Value b) {
+static __attribute__((noinline)) Value ptr_binary(Node *n, Value a, Value b) {
   switch (n->kind) {
   case ND_ADD:
     if (a.b && b.b)
@@ -611,21 +683,31 @@ static Value ptr_binary(Node *n, Value a, Value b) {
   fail(n->tok, "it calculates with an address");
 }
 
-static Value wide_binary(Node *n, Value a, Value b) {
+// *r = x * y; true if that overflows.
+static bool wide_mul_overflow(__int128 x, __int128 y, __int128 *r) {
+  unsigned __int128 a = x < 0 ? -(unsigned __int128)x : (unsigned __int128)x;
+  unsigned __int128 b = y < 0 ? -(unsigned __int128)y : (unsigned __int128)y;
+  unsigned __int128 most = ((unsigned __int128)1 << 127) - ((x < 0) == (y < 0));
+  *r = (unsigned __int128)x * (unsigned __int128)y;
+  return a && b > most / a;
+}
+
+static __attribute__((noinline)) Value wide_binary(Node *n, Value a, Value b) {
   Type *ty = n->ty, *ot = n->lhs->ty;
   __int128 x = to_wide(a, ot), y = to_wide(b, n->rhs->ty), r = 0;
   unsigned __int128 ux = x, uy = y;
   bool u = ot->is_unsigned, bad = false;
   switch (n->kind) {
-  case ND_ADD: bad = __builtin_add_overflow(x, y, &r); break;
-  case ND_SUB: bad = __builtin_sub_overflow(x, y, &r); break;
-  case ND_MUL: bad = __builtin_mul_overflow(x, y, &r); break;
+  case ND_ADD: r = ux + uy; bad = ((x ^ r) & (y ^ r)) < 0; break;
+  case ND_SUB: r = ux - uy; bad = ((x ^ y) & (x ^ r)) < 0; break;
+  case ND_MUL: bad = wide_mul_overflow(x, y, &r); break;
   case ND_DIV:
   case ND_MOD:
     if (!y)
       fail(n->tok, "it divides by zero");
     if (!u && y == -1) {
-      bad = n->kind == ND_DIV && __builtin_sub_overflow((__int128)0, x, &r);
+      r = n->kind == ND_DIV ? -ux : 0;
+      bad = r && r == x;
       break;
     }
     r = n->kind == ND_DIV ? (u ? (__int128)(ux / uy) : x / y) : (u ? (__int128)(ux % uy) : x % y);
@@ -675,9 +757,9 @@ static Value binary(Node *n) {
   case ND_NE: return int_value(x != y);
   case ND_LT: return int_value(ot->is_unsigned || ot->kind == TY_PTR ? (uint64_t)x < (uint64_t)y : x < y);
   case ND_LE: return int_value(ot->is_unsigned || ot->kind == TY_PTR ? (uint64_t)x <= (uint64_t)y : x <= y);
-  case ND_BITAND: return int_value(truncate_int(x & y, ty));
-  case ND_BITOR: return int_value(truncate_int(x | y, ty));
-  case ND_BITXOR: return int_value(truncate_int(x ^ y, ty));
+  case ND_BITAND: return int_value(cut_int(x & y, ty));
+  case ND_BITOR: return int_value(cut_int(x | y, ty));
+  case ND_BITXOR: return int_value(cut_int(x ^ y, ty));
   case ND_SHL:
   case ND_SHR:
     if (y < 0 || y >= ty->size * 8)
@@ -686,9 +768,9 @@ static Value binary(Node *n) {
       if (!ty->is_unsigned && opt_cxx_version < 202002 &&
           (x < 0 || (x && (__int128)x << y > (((__int128)1 << (ty->size * 8)) - 1))))
         fail(n->tok, x < 0 ? "it shifts a negative value to the left" : "a signed integer overflows");
-      return int_value(truncate_int((int64_t)((uint64_t)x << y), ty));
+      return int_value(cut_int((int64_t)((uint64_t)x << y), ty));
     }
-    return int_value(truncate_int(ty->is_unsigned ? (int64_t)((ty->size == 4 ? (uint64_t)(uint32_t)x : (uint64_t)x) >> y) : x >> y, ty));
+    return int_value(cut_int(ty->is_unsigned ? (int64_t)((ty->size == 4 ? (uint64_t)(uint32_t)x : (uint64_t)x) >> y) : x >> y, ty));
   }
   bool bad = false;
   if (ty->is_unsigned || ty->kind == TY_PTR) {
@@ -708,10 +790,10 @@ static Value binary(Node *n) {
       bad = y == -1 && (ty->size == 8 ? x == INT64_MIN : x == -((int64_t)1 << (ty->size * 8 - 1)));
       r = y == -1 ? (n->kind == ND_DIV ? (int64_t)-(uint64_t)x : 0) : n->kind == ND_DIV ? x / y : x % y;
     }
-    if (bad || truncate_int(r, ty) != r)
+    if (bad || cut_int(r, ty) != r)
       fail(n->tok, "a signed integer overflows");
   }
-  Value v = int_value(ty->kind == TY_PTR ? r : truncate_int(r, ty));
+  Value v = int_value(ty->kind == TY_PTR ? r : cut_int(r, ty));
   if (ty->kind == TY_PTR)
     v.kind = V_PTR;
   return v;
@@ -731,7 +813,7 @@ static uint64_t get_bits(Block *b, int64_t at, Member *m, Token *tok) {
   return v;
 }
 
-static Value builtin(Node *n) {
+static __attribute__((noinline)) Value builtin(Node *n) {
   if (n->builtin == BI_UNREACHABLE || n->builtin == BI_TRAP)
     fail(n->tok, "it gets to a place that is not reachable");
   if (n->builtin == BI_PREFETCH)
@@ -766,8 +848,8 @@ static Value builtin(Node *n) {
       fail(n->tok, "it uses a type that is not supported");
     __int128 v = to_wide(a, ty), w = to_wide(b, n->rhs->ty);
     __int128 r = n->builtin == BI_ADD_OVERFLOW ? v + w : n->builtin == BI_SUB_OVERFLOW ? v - w : 0;
-    bool over = n->builtin == BI_MUL_OVERFLOW && __builtin_mul_overflow(v, w, &r);
-    Value kept = int_value(truncate_int((int64_t)r, to));
+    bool over = n->builtin == BI_MUL_OVERFLOW && wide_mul_overflow(v, w, &r);
+    Value kept = int_value(cut_int((int64_t)r, to));
     over |= to_wide(kept, to) != r;
     if (!p.b)
       fail(n->tok, "it dereferences a null pointer");
@@ -784,7 +866,7 @@ static Value builtin(Node *n) {
 //
 
 typedef enum {
-  F_OTHER, F_MEMSET, F_MEMCPY, F_MEMCMP, F_STRLEN, F_STRCMP, F_STRNCMP, F_MEMCHR, F_STRCHR, F_FABS, F_COPYSIGN, F_EMUTLS,
+  F_OTHER, F_MEMSET, F_MEMCPY, F_MEMCMP, F_STRLEN, F_STRCMP, F_STRNCMP, F_MEMCHR, F_STRCHR, F_FABS, F_COPYSIGN, F_ABS, F_SQRT, F_EMUTLS,
   F_DYNAMIC_CAST, F_THROW,
 } LibFn;
 
@@ -793,7 +875,7 @@ static LibFn library_function(char *s) {
     {"memset", F_MEMSET}, {"memcpy", F_MEMCPY}, {"memmove", F_MEMCPY}, {"memcmp", F_MEMCMP}, {"__builtin_memcmp", F_MEMCMP},
     {"strlen", F_STRLEN}, {"strcmp", F_STRCMP}, {"strncmp", F_STRNCMP}, {"memchr", F_MEMCHR}, {"strchr", F_STRCHR},
     {"fabs", F_FABS}, {"fabsf", F_FABS}, {"fabsl", F_FABS}, {"copysign", F_COPYSIGN}, {"copysignf", F_COPYSIGN},
-    {"copysignl", F_COPYSIGN}, {"__emutls_get_address", F_EMUTLS}, {"__dynamic_cast", F_DYNAMIC_CAST},
+    {"copysignl", F_COPYSIGN}, {"abs", F_ABS}, {"labs", F_ABS}, {"llabs", F_ABS}, {"sqrt", F_SQRT}, {"sqrtf", F_SQRT}, {"__emutls_get_address", F_EMUTLS}, {"__dynamic_cast", F_DYNAMIC_CAST},
     {"__cxa_allocate_exception", F_THROW}, {"__cxa_rethrow", F_THROW}, {"__cxa_bad_cast", F_THROW},
     {"__cxa_throw_bad_array_new_length", F_THROW},
   };
@@ -810,10 +892,28 @@ static int byte_at(Value p, int64_t i, Token *tok) {
   return (uint8_t)p.b->data[p.i + i];
 }
 
+// The square root of a double, as a number that rounds to the right double:
+// the root of its digits as an integer, one bit more than a double has, with
+// another bit for what is left. Without libm, which nothing else here needs.
+static long double square_root(long double x) {
+  if (x == 0 || x != x || x > DBL_MAX)
+    return x;
+  long double scale = 1;
+  for (; x < 0x1p106L; x *= 4)
+    scale /= 2;
+  for (; x >= 0x1p108L; x /= 4)
+    scale *= 2;
+  unsigned __int128 v = wide_of_fp(x), r = 0;
+  for (unsigned __int128 bit = (unsigned __int128)1 << 53; bit; bit >>= 1)
+    if ((r | bit) * (r | bit) <= v)
+      r |= bit;
+  return ((long double)(uint64_t)(r * 2) + (r * r != v)) * scale / 2;
+}
+
 static Value library_call(LibFn id, Value *a, int k, Node *n) {
   Token *tok = n->tok;
   int count = id == F_MEMSET || id == F_MEMCPY || id == F_MEMCMP || id == F_STRNCMP || id == F_MEMCHR ? 3
-              : id == F_STRLEN || id == F_FABS || id == F_EMUTLS ? 1 : id == F_DYNAMIC_CAST ? 4 : 2;
+              : id == F_STRLEN || id == F_FABS || id == F_ABS || id == F_SQRT || id == F_EMUTLS ? 1 : id == F_DYNAMIC_CAST ? 4 : 2;
   if (id == F_THROW)
     fail(tok, "it throws an exception");
   if (k != count)
@@ -862,9 +962,19 @@ static Value library_call(LibFn id, Value *a, int k, Node *n) {
     }
     return place(V_PTR, NULL, 0);
   case F_FABS:
-    return fp_value(fabsl(a[0].f));
+    return fp_value(absolute(a[0].f));
+  case F_ABS:
+    if (a[0].i < 0 && cut_int(-(uint64_t)a[0].i, n->ty) < 0)
+      fail(tok, "a signed integer overflows");
+    return int_value(a[0].i < 0 ? -a[0].i : a[0].i);
+  case F_SQRT:
+    if (a[0].f < 0)
+      fail(tok, "it calculates the square root of a negative number");
+    if (n->ty->size > 8)
+      fail(tok, "it calculates a square root of the type 'long double'");
+    return fp_value(round_fp(square_root(a[0].f), n->ty));
   case F_COPYSIGN:
-    return fp_value(copysignl(a[0].f, a[1].f));
+    return fp_value(is_minus(a[0].f) == is_minus(a[1].f) ? a[0].f : -a[0].f);
   case F_EMUTLS:
     return a[0];
   case F_DYNAMIC_CAST: {
@@ -929,7 +1039,7 @@ static Obj *called_function(Node *n) {
   return v.b->var;
 }
 
-static Value call(Node *n) {
+static __attribute__((noinline)) Value call(Node *n) {
   Obj *o = called_function(n);
   CxxFunc *fn = o->fn;
   Value args[64];
@@ -998,9 +1108,50 @@ static Value call(Node *n) {
   return result;
 }
 
+static bool is_plain_int(Type *ty) {
+  return ty->kind == TY_INT || ty->kind == TY_LONG || ty->kind == TY_CHAR || ty->kind == TY_SHORT;
+}
+
+// The kinds that loops consist of come first, without the large frame that the
+// others need.
 static Value eval_node(Node *n) {
   if (++run->steps > MAX_STEPS)
     fail(n->tok, "it takes too long");
+  Type *ty = n->ty;
+  int64_t x;
+  switch (n->kind) {
+  case ND_NUM:
+    if (is_plain_int(ty) && !n->wide)
+      return int_value(n->val);
+    break;
+  case ND_VAR:
+    if (n->var && n->var->is_local && !n->var->cval && !ty->is_volatile && is_plain_int(ty) &&
+        read_int(block_of(n->var), 0, ty, &x))
+      return int_value(x);
+    break;
+  case ND_DEREF:
+    if (!ty->is_volatile && is_plain_int(ty)) {
+      Value v = eval_node(n->lhs);
+      if (!v.b)
+        fail(n->tok, v.i ? "it dereferences an address that is a number" : "it dereferences a null pointer");
+      return read_at(v.b, v.i, ty, n->tok);
+    }
+    break;
+  case ND_COMMA:
+    eval_node(n->lhs);
+    return eval_node(n->rhs);
+  case ND_CAST:
+    if (is_plain_int(ty) && is_plain_int(n->lhs->ty))
+      return int_value(cut_int(eval_node(n->lhs).i, ty));
+    break;
+  case ND_ADD: case ND_SUB: case ND_MUL: case ND_DIV: case ND_MOD: case ND_BITAND: case ND_BITOR: case ND_BITXOR:
+  case ND_SHL: case ND_SHR: case ND_EQ: case ND_NE: case ND_LT: case ND_LE:
+    return binary(n);
+  }
+  return eval_other(n);
+}
+
+static Value eval_other(Node *n) {
   Type *ty = n->ty;
   switch (n->kind) {
   case ND_NULL_EXPR:
@@ -1022,7 +1173,7 @@ static Value eval_node(Node *n) {
   case ND_DEREF: {
     if (ty->is_volatile)
       fail(n->tok, "it reads a volatile object");
-    Value v = locate(n);
+    Value v = n->kind == ND_VAR && n->var ? place(V_OBJECT, block_of(n->var), 0) : locate(n);
     if (ty->kind == TY_FUNC)
       return place(V_PTR, v.b, v.i);
     return read_at(v.b, v.i, ty, n->tok);
@@ -1043,9 +1194,6 @@ static Value eval_node(Node *n) {
     v.kind = V_PTR;
     return v;
   }
-  case ND_COMMA:
-    eval_node(n->lhs);
-    return eval_node(n->rhs);
   case ND_ASSIGN: {
     Value v = eval_node(n->rhs);
     Value to = locate(n->lhs);
@@ -1077,11 +1225,14 @@ static Value eval_node(Node *n) {
     Value v = eval_node(n->lhs);
     if (v.kind == V_FP)
       return fp_value(-v.f);
-    if (v.kind == V_WIDE)
+    if (v.kind == V_WIDE) {
+      if (n->kind == ND_NEG && !ty->is_unsigned && v.w < 0 && (__int128)-(unsigned __int128)v.w == v.w)
+        fail(n->tok, "a signed integer overflows");
       return wide_value(n->kind == ND_NEG ? (__int128)-(unsigned __int128)v.w : ~v.w, ty);
+    }
     if (v.kind != V_INT || ty->size > 8)
       fail(n->tok, "it uses a type that is not supported");
-    int64_t r = truncate_int(n->kind == ND_NEG ? (int64_t)-(uint64_t)v.i : ~v.i, ty);
+    int64_t r = cut_int(n->kind == ND_NEG ? (int64_t)-(uint64_t)v.i : ~v.i, ty);
     if (n->kind == ND_NEG && !ty->is_unsigned && v.i < 0 && r < 0)
       fail(n->tok, "a signed integer overflows");
     return int_value(r);
@@ -1092,9 +1243,6 @@ static Value eval_node(Node *n) {
       return place(V_VOID, NULL, 0);
     }
     return convert_to(eval_node(n->lhs), n->lhs->ty, ty, n->tok);
-  case ND_ADD: case ND_SUB: case ND_MUL: case ND_DIV: case ND_MOD: case ND_BITAND: case ND_BITOR: case ND_BITXOR:
-  case ND_SHL: case ND_SHR: case ND_EQ: case ND_NE: case ND_LT: case ND_LE:
-    return binary(n);
   case ND_MEMZERO: {
     Block *b = block_of(n->var);
     if (!check_write(b, 0, b->size, n->tok))
@@ -1175,7 +1323,9 @@ static void exec(Node *n) {
       eval_node(n->lhs);
     return;
   case ND_IF:
-    if (frame->seek) {
+    if (n->init && run->is_manifest) {      // if consteval
+      exec(n->init);
+    } else if (frame->seek) {
       exec(n->then);
       if (n->els && frame->seek)
         exec(n->els);
@@ -1363,7 +1513,7 @@ static Node *value_node(Value v, Type *ty, Token *tok) {
     return new_op(ND_BITOR, new_op(ND_SHL, hi, num(64, ty_int, tok), ty), cast(num((int64_t)v.w, ty_ullong, tok), ty), ty);
   }
   if (!v.b)
-    return num(ty->kind == TY_PTR || ty->mclass ? v.i : truncate_int(v.i, ty), ty, tok);
+    return num(ty->kind == TY_PTR || ty->mclass ? v.i : cut_int(v.i, ty), ty, tok);
   Node *n = new_node(ND_ADDR, tok);
   n->lhs = new_node(ND_VAR, tok);
   n->lhs->var = v.b->var;
@@ -1460,7 +1610,7 @@ static void check_block(Block *b) {
 // numbers and _BitInt.
 static bool c_constant(Obj *var, Type *ty, Node *init) {
   if (!init || init->kind != ND_ASSIGN || init->lhs->kind != ND_VAR || init->lhs->var != var ||
-      (ty->kind != TY_INT128 && ty->kind != TY_COMPLEX && ty->kind != TY_BITINT) || !is_const_node(init->rhs))
+      (ty->kind != TY_COMPLEX && ty->kind != TY_BITINT) || !is_const_node(init->rhs))
     return false;
   char *saved = gbuf;
   gbuf = xcalloc(1, ty->size);

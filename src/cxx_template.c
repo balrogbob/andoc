@@ -513,6 +513,8 @@ void enter_template(Instantiation *in, Scope *scope, int seq, Token *tok) {
   cx.uneval = uneval;
   cx.pattern = pattern;
   cur_fn = cur_ref_owner = NULL;
+  vis_cur = in->cls ? in->cls->visibility : in->fn ? in->fn->decl->visibility : in->var ? in->var->visibility
+            : in->tmpl && in->tmpl->decl ? in->tmpl->decl->visibility : vis_cur;
 }
 
 static char *instantiation_name(Instantiation *in) {
@@ -1347,6 +1349,25 @@ static bool arg_is_internal(TArg *a) {
   return a->ty && type_is_internal(a->ty);
 }
 
+// The visibility of a specialization: hidden also with a hidden class or
+// enumeration among the arguments.
+static int visibility_of(int vis, TArgs *a) {
+  for (int i = 0; i < a->n && vis != 2; i++) {
+    TArg *g = &a->args[i];
+    if (g->pack) {
+      vis = visibility_of(vis, g->pack);
+      continue;
+    }
+    Type *ty = g->ty;
+    while (ty && ty->base && ty->kind != TY_ENUM)
+      ty = ty->base;
+    int own = g->obj ? g->obj->visibility : !ty ? 0 : is_class(ty) ? ty->cls->visibility : ty->decl ? ty->decl->visibility : 0;
+    if (own == 2)
+      vis = 2;
+  }
+  return vis;
+}
+
 static bool args_are_internal(TArgs *a) {
   for (int i = 0; i < a->n; i++)
     if (arg_is_internal(&a->args[i]))
@@ -1394,6 +1415,7 @@ Type *class_specialization(Template *t, TArgs *args, Token *tok) {
       c->targs = full;
       c->in_template = true;
       c->is_internal = is_internal_scope(t->scope) || args_are_internal(full);
+      c->visibility = c->decl->visibility = visibility_of(t->decl->visibility, full);
       c->inst_seq = t->first.seq;
       ty = c->ty;
     }
@@ -1607,6 +1629,7 @@ static void substitute(void *arg) {
   fn->seq = t->first.seq;
   fn->body_scope = d.scope;
   Decl *dl = new_decl(D_FUNC, t->name, d.tok, t->decl->scope);
+  dl->visibility = visibility_of(t->decl->visibility, args);
   dl->fn = fn;
   dl->ty = fn->ty;
   dl->access = t->decl->access;
@@ -1753,6 +1776,7 @@ static Decl *variable_of(Template *t, TArgs *args, Token *tok) {
   rest = declarator_end(rest, &d);
   restore_state(&saved);
   Decl *v = new_decl(D_VAR, t->name, d.tok, t->scope);
+  v->visibility = visibility_of(t->decl->visibility, full);
   v->ty = sp.is_constexpr ? cv_type(d.ty, !is_ref(d.ty), false) : d.ty;
   v->access = t->decl->access;
   v->is_static_member = t->scope->kind == SC_CLASS;
@@ -2828,7 +2852,7 @@ static void instantiate_function(CxxFunc *fn, bool is_extern) {
     return;
   fn->is_inline = false;
   if (fn->obj) {
-    set_linkage(fn->obj, fn->is_internal, true);
+    set_linkage(fn->obj, fn->decl, fn->is_internal, true);
     fn->obj->is_inline = false;
   }
   func_obj(fn);
@@ -2880,10 +2904,10 @@ static Token *explicit_instantiation(Token *tok, bool is_extern) {
   }
   Spec s;
   Declarator d;
-  cx.holds_access = true;             // an explicit instantiation may name anything
+  cx.delay_access = true;             // an explicit instantiation may name anything
   parse_specifiers(&tok, tok, &s, IN_NAMESPACE);
   parse_declarator(&tok, tok, &d, s.ty, NAMED);
-  cx.holds_access = false;
+  check_delayed_access(NULL);
   tok = declarator_end(tok, &d);
   Scope *sc = d.qual ? d.qual : cx.scope;
   if (d.ty->kind == TY_FUNC) {

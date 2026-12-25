@@ -70,6 +70,8 @@ Node *var_node(Obj *var, Token *tok) {
 
 // The function itself, by its lowered type.
 Node *fn_ref(Obj *fn, Token *tok) {
+  if (fn->fn && fn->fn->is_consteval)    // never emitted
+    return new_var_node(fn, tok);
   return var_node(fn, tok);
 }
 
@@ -78,6 +80,8 @@ Node *fn_expr(CxxFunc *fn, Token *tok) {
   need_type(fn, tok);
   if (fn->is_deleted)
     error_tok(tok, "use of the deleted function '%s'", func_str(fn));
+  if (needs_constant_call(fn))
+    error_tok(tok, "the address of the consteval function '%s' is not a constant that can be used here", func_str(fn));
   use_function(fn);
   Node *n = fn_ref(func_obj(fn), tok);
   n->ty = fn->ty;
@@ -407,9 +411,20 @@ static Node *string_literal(Token **rest, Token *tok) {
   return call_function(fn, NULL, args, 2, true, first);
 }
 
+// 1.0i as a constant of a complex type, where <complex> declares no operator
+// for it.
+static Node *imaginary_literal(Token *tok, bool fp) {
+  int c = tok->str[1];
+  Type *ty = fp ? c == 'f' ? ty_float : c == 'l' ? ty_ldouble : ty_double : c == 'l' ? ty_long : tok->ty;
+  Node *im = fp ? new_float_node(round_fp(tok->fval, ty), ty, tok) : num(tok->val, ty, tok);
+  return typed(ND_COMPLEX, cast(num(0, ty_int, tok), ty), im, complex_type(ty), tok);
+}
+
 static Node *user_literal(Token *tok) {
   char *s = format("operator\"\"%s", tok->str);
   Decl *d = lookup(intern_name(s, strlen(s)), LK_ALL);
+  if (!d && (!strcmp(tok->str, "i") || !strcmp(tok->str, "il") || (!strcmp(tok->str, "if") && is_flonum(tok->ty))))
+    return imaginary_literal(tok, is_flonum(tok->ty));
   if (!d)
     error_tok(tok, "no literal operator for the suffix '%s'", tok->str);
   bool is_char = *tok->loc == '\'' || (tok->loc[0] != '.' && !isdigit((unsigned char)*tok->loc));
@@ -769,6 +784,40 @@ static Node *trait(Token **rest, Token *tok) {
   return num(v, ty_bool, tok);
 }
 
+static bool is_trivially_copyable(Type *ty) {
+  return type_trait(TR_TRIVIALLY_COPYABLE, &ty, 1, NULL);
+}
+
+// __builtin_bit_cast(T, e): the bytes of e as a T.
+static Node *bit_cast(Token **rest, Token *open) {
+  Token *tok;
+  Type *ty = parse_type_id(&tok, open->next);
+  Node *e = parse_assign(&tok, skip_tok(tok, T_COMMA));
+  *rest = skip_tok(tok, T_RPAREN);
+  require_complete(ty, open);
+  Node *from = materialize(is_class(e->ty) ? e : load(e));
+  if (is_ref(ty) || ty->size != from->ty->size)
+    error_tok(open, "__builtin_bit_cast from '%s' to '%s', which has another size", cxx_type_str(e->ty), cxx_type_str(ty));
+  if (!is_trivially_copyable(ty) || !is_trivially_copyable(from->ty))
+    error_tok(open, "__builtin_bit_cast needs types that are trivially copyable");
+  ty = uncv(ty);
+  Type *vp = pointer_to(ty_void);
+  Node *dest = NULL, *p = NULL;
+  Obj *t = NULL;
+  if (is_class(ty))
+    p = new_prvalue(ty, open, &dest);
+  else
+    dest = var_node(t = plain_temp(ty, open), open);
+  Node *args[] = {retype(addr_of(dest), vp), retype(addr_of(from), vp), num(ty->size, ty_uintptr, open)};
+  Node *copy = raw_call(fn_ref(runtime_fn("memcpy", vp, 3, vp, vp, ty_uintptr), open), vp, args, 3, open);
+  copy->nothrow = true;
+  if (p) {
+    p->cxx->init = copy;
+    return p;
+  }
+  return comma(copy, set_cat(var_node(t, open), CAT_PRVALUE));
+}
+
 static Node *offset_of(Token **rest, Token *tok) {
   Token *t = skip_tok(tok->next, T_LPAREN);
   Type *ty = parse_type_id(&t, t);
@@ -821,24 +870,6 @@ static void explicit_args(Node *n, Token **rest, Token *lt) {
 }
 
 // __builtin_bit_cast(type, e): the bytes of e as an object of another type.
-static Node *bit_cast(Token **rest, Token *tok) {
-  Token *t = skip_tok(tok->next, T_LPAREN);
-  Type *ty = parse_type_id(&t, t);
-  Node *e = parse_assign(&t, skip_tok(t, T_COMMA));
-  *rest = skip_tok(t, T_RPAREN);
-  require_complete(ty, tok);
-  if (is_ref(ty) || ty->size != e->ty->size || !type_trait(TR_TRIVIALLY_COPYABLE, &ty, 1, tok) ||
-      !type_trait(TR_TRIVIALLY_COPYABLE, &e->ty, 1, tok))
-    error_tok(tok, "cannot cast the bytes of '%s' to '%s'", cxx_type_str(e->ty), cxx_type_str(ty));
-  Node *p = retype(addr_of(set_cat(materialize(e), CAT_LVALUE)), pointer_to(uncv(ty)));
-  Node *n = deref(p, tok);
-  if (!is_class(ty) && ty->kind != TY_ARRAY)
-    return load(n);
-  // A temporary of the type, so that the result is a prvalue.
-  Obj *o = plain_temp(uncv(ty), tok);
-  return set_cat(comma(assign_node(var_node(o, tok), n), var_node(o, tok)), CAT_XVALUE);
-}
-
 static Node *name_expr(Token **rest, Token *tok) {
   Token *start = tok;
   Scope *sc = NULL;
@@ -889,13 +920,12 @@ static Node *name_expr(Token **rest, Token *tok) {
         return is_constant_evaluated(at);
       }
       if (!strcmp(name->s, "__builtin_launder")) {
-        Node **args;
-        if (parse_args(rest, tok, &args) != 1)
-          error_tok(at, "__builtin_launder needs one argument");
-        return load(args[0]);
+        Node *p = load(parse_assign(&tok, tok->next));
+        *rest = skip_tok(tok, T_RPAREN);
+        return p;
       }
       if (!strcmp(name->s, "__builtin_bit_cast"))
-        return bit_cast(rest, at);
+        return bit_cast(rest, tok);
       if (!strcmp(name->s, "__builtin_constant_p")) {
         cx.uneval++;
         Node *v, *e = load(parse_expr(&tok, tok->next));
@@ -914,6 +944,10 @@ static Node *name_expr(Token **rest, Token *tok) {
           n->cat = CAT_PRVALUE;
         return n;
       }
+      // Another function of the C library, if the program has declared it.
+      Decl *f = startswith(name->s, "__builtin_") ? declared_here(global_ns, intern_name(name->s + 10, strlen(name->s) - 10)) : NULL;
+      if (f && real_decl(f)->kind == D_FUNC && real_decl(f)->fn->is_extern_c)
+        return named(f, NULL, false, at);
     }
   }
   if (is(tok, T_LPAREN) && !conv) {        // may be found through the arguments
@@ -1489,7 +1523,7 @@ Node *raw_call(Node *callee, Type *ret, Node **args, int n, Token *tok) {
     args[i]->next = NULL;
     tail = &args[i]->next;
   }
-  if (is_struct_or_union(ret))
+  if (is_struct_or_union(ret) || is_complex(ret))
     c->ret_buffer = new_lvar("", ret, tok);
   return c;
 }
@@ -1644,7 +1678,55 @@ Node **convert_args(CxxFunc *fn, Node **args, int *n, Token *tok) {
   return a;
 }
 
+// Whether a call of the function has to be a constant expression here.
+bool needs_constant_call(CxxFunc *fn) {
+  return fn->is_consteval && !cx.uneval && !cx.immediate && !(cx.fn && cx.fn->is_consteval);
+}
+
+static Obj *constant_object(Type *ty, Token *tok) {
+  Obj *o = new_anon_gvar(cv_type(ty, true, false), tok);
+  o->is_definition = false;
+  o->emit_on_use = true;
+  return o;
+}
+
+// Runs the call of a consteval function and leaves its value. For a
+// constructor's, dst is the object.
+Node *constant_call(CxxFunc *fn, Node *call, Node *dst, Token *tok) {
+  Obj *o = NULL;
+  Node *v = NULL, *run = call, *dest = NULL, *p = NULL;
+  bool ref = !dst && is_glvalue(call);
+  if (dst) {
+    o = constant_object(uncv(dst->ty), tok);
+    run = init_from_prvalue(var_node(o, tok), call);
+  } else if (is_class(call->ty) && !ref) {
+    o = constant_object(uncv(call->ty), tok);
+    run = init_from_prvalue(var_node(o, tok), as_prvalue(call));
+    p = new_prvalue(uncv(call->ty), tok, &dest);
+  } else if (ref) {
+    run = addr_of(call);
+  }
+  if (run && !const_call(run, o, &v))
+    error_tok(tok, "the call of the consteval function '%s' is not a constant expression%s", func_str(fn), const_failure(tok));
+  if (dst)
+    return copy_trivially(dst, var_node(o, tok), tok);
+  if (p) {
+    p->cxx->init = copy_trivially(dest, var_node(o, tok), tok);
+    return p;
+  }
+  if (ref)
+    return set_cat(deref(v, tok), cat_of(call));
+  return v ? v : num_void(tok);
+}
+
+static Node *plain_call(CxxFunc *fn, Node *obj, Node **args, int n, bool direct, Token *tok);
+
 Node *call_function(CxxFunc *fn, Node *obj, Node **args, int n, bool direct, Token *tok) {
+  Node *c = plain_call(fn, obj, args, n, direct, tok);
+  return needs_constant_call(fn) ? constant_call(fn, c, NULL, tok) : c;
+}
+
+static Node *plain_call(CxxFunc *fn, Node *obj, Node **args, int n, bool direct, Token *tok) {
   if (fn->is_deleted)
     error_tok(tok, "use of the deleted function '%s'", func_str(fn));
   if (fn->decl->deprecated && !fn->decl->is_builtin)
@@ -2763,9 +2845,16 @@ static Node *parse_unary(Token **rest, Token *tok) {
       return delete_expr(rest, tok, false);
     case T_EXTENSION:
       return parse_cast(rest, tok->next);
+    case T_REAL:
+    case T_IMAG: {
+      Node *e = parse_cast(rest, tok->next);
+      if (e->kind == ND_CXX_SET || e->kind == ND_CXX_LIST || !is_arith(e->ty))
+        error_tok(tok, "'%s' needs a number", token_spelling(tok->val));
+      if (!is_complex(e->ty))
+        e = load(e);
+      return complex_part(e, tok->val == T_IMAG);
     }
-  } else if (tok->kind == TK_IDENT && *tok->loc == '_' && (equal(tok, "__real__") || equal(tok, "__imag__") || equal(tok, "__real") || equal(tok, "__imag"))) {
-    error_tok(tok, "complex numbers are not supported in C++ yet");
+    }
   }
   return parse_postfix(rest, tok);
 }
@@ -3002,14 +3091,29 @@ Node *parse_conditional(Token **rest, Token *tok) {
     return c;
   }
   Token *op = tok;
+  Node *a = NULL, *pre = NULL;
+  if (is(tok->next, T_COLON)) {            // c ?: b is c ? c : b, with c evaluated once
+    bool bits = c->kind == ND_MEMBER && c->member->is_bitfield;
+    if (c->kind == ND_CXX_SET || c->kind == ND_CXX_LIST)
+      c = load(c);
+    if (is_class(c->ty) || (is_glvalue(c) && !bits)) {
+      c = save_glvalue(materialize(c), &pre);
+      a = copy_glvalue(c);
+    } else {
+      Type *ty = bits ? value_type(c) : NULL;
+      c = load(c);
+      c = save_value(ty ? cast(c, ty) : c, &pre);
+      a = c->kind == ND_VAR ? set_cat(copy_glvalue(c), CAT_PRVALUE) : c;
+    }
+    tok = tok->next;
+  }
   c = contextual_bool(c);
   cx.cond++;
-  if (is(tok->next, T_COLON))
-    error_tok(tok->next, "expected an expression");
-  Node *a = parse_expr(&tok, tok->next);
+  if (!a)
+    a = parse_expr(&tok, tok->next);
   tok = skip_tok(tok, T_COLON);
   Node *b = parse_assign(rest, tok);
-  Node *n = conditional(c, a, b, op);
+  Node *n = comma(pre, conditional(c, a, b, op));
   cx.cond--;
   return n;
 }
@@ -3170,6 +3274,12 @@ Node *cxx_operand(Token **rest, Token *tok) {
     n->is_literal = true;
   }
   return n;
+}
+
+// The value of n if it is a constant expression, else n.
+Node *cxx_constant(Node *n) {
+  Node *v;
+  return n->kind != ND_ADDR && const_value(n, &v) ? v : n;
 }
 
 Node *cxx_const_operand(Token **rest, Token *tok) {

@@ -333,7 +333,7 @@ Node *new_float_node(long double val, Type *ty, Token *tok) {
 }
 
 
-static Node *new_complex_node(Node *re, Node *im, Token *tok) {
+Node *new_complex_node(Node *re, Node *im, Token *tok) {
   Node *n = new_node(ND_COMPLEX, tok);
   n->lhs = re;
   n->rhs = im;
@@ -343,7 +343,7 @@ static Node *new_complex_node(Node *re, Node *im, Token *tok) {
 
 // The real (k = 0) or imaginary (k = 1) part of n: an lvalue when n is one. A
 // real number is its own real part.
-static Node *complex_part(Node *n, int k) {
+Node *complex_part(Node *n, int k) {
   add_type(n);
   if (!is_complex(n->ty)) {
     if (k == 0)
@@ -619,10 +619,6 @@ static void apply_attr(Attr *attr, Token *name, Token *open) {
     attr->ctor_prio = (arg && arg->kind == TK_NUM) ? (int)arg->val : 65535;
   } else if (attr_is(name, "destructor")) {
     attr->dtor_prio = (arg && arg->kind == TK_NUM) ? (int)arg->val : 65535;
-  } else if (opt_cxx_version && attr_is(name, "init_priority") && arg && arg->kind == TK_NUM) {
-    if (arg->val < 101 || arg->val > 65535)
-      error_tok(arg, "the priority must be from 101 to 65535");
-    attr->init_prio = arg->val;
   } else if (attr_is(name, "mode") && arg) {
     if (attr_is(arg, "QI") || attr_is(arg, "byte"))
       attr->mode_size = 1;
@@ -634,6 +630,23 @@ static void apply_attr(Attr *attr, Token *name, Token *open) {
       attr->mode_size = 8;
     else
       error_tok(arg, "unknown machine mode");
+  } else if (opt_cxx_version && attr_is(name, "abi_tag")) {
+    int n = 0;
+    while (attr->abi_tags && attr->abi_tags[n])
+      n++;
+    attr->has_abi_tag = true;
+    for (Token *t = arg; t && !equal(t, ")"); t = t->next)
+      if (!equal(t, ",")) {
+        attr->abi_tags = realloc(attr->abi_tags, (n + 2) * sizeof(char *));
+        attr->abi_tags[n++] = string_value(t);
+        attr->abi_tags[n] = NULL;
+      }
+  } else if (opt_cxx_version && attr_is(name, "init_priority") && arg) {
+    Token *t = arg;
+    int64_t n = const_expr(&t, arg);
+    if (n < 101 || n > 65535)
+      error_tok(arg, "init_priority needs a number from 101 to 65535");
+    attr->init_priority = (int)n;
   } else if (attr_is(name, "cleanup")) {
     error_tok(name, "attribute cleanup is not supported yet");
   } else if (attr_is(name, "vector_size")) {
@@ -825,7 +838,7 @@ Token *pragma_visibility(Token *tok) {
     } else if (name_is(tok, "hidden") || name_is(tok, "internal")) {
       vis_cur = 2;
     } else if (name_is(tok, "default")) {
-      vis_cur = 0;
+      vis_cur = opt_cxx_version ? 1 : 0;
     }
     tok = tok->next;
   }
@@ -5777,8 +5790,8 @@ static Type *mk_fn(Type *ret, Type **ps, int n, bool variadic) {
 static char *lib_builtin_name(char *nm) {
   static char *names[] = {"fabs", "fabsf", "fabsl", "copysign", "copysignf", "copysignl",
                           "sqrt", "sqrtf", "memcpy", "memmove", "memset", "memcmp", "strlen",
-                          "strcmp", "strncmp", "strcpy", "strchr", "abort", "exit", "malloc",
-                          "free", "abs", "labs", "llabs", "memchr", NULL};
+                          "strcmp", "strncmp", "strcpy", "strchr", "memchr", "abort", "exit", "malloc",
+                          "free", "abs", "labs", "llabs", NULL};
   if (!startswith(nm, "__builtin_"))
     return NULL;
   for (int i = 0; names[i]; i++)
@@ -5825,6 +5838,8 @@ static Type *lib_type(char *name) {
     { ps[0] = pointer_to(ty_char); ps[1] = cp; return mk_fn(pointer_to(ty_char), ps, 2, false); }
   if (!strcmp(name, "strchr"))
     { ps[0] = cp; ps[1] = ty_int; return mk_fn(pointer_to(ty_char), ps, 2, false); }
+  if (!strcmp(name, "memchr"))
+    { ps[0] = cvp; ps[1] = ty_int; ps[2] = sz; return mk_fn(vp, ps, 3, false); }
   if (!strcmp(name, "abort"))
     return mk_fn(ty_void, ps, 0, false);
   if (!strcmp(name, "exit"))
@@ -6736,7 +6751,7 @@ static Node *vla_zero_init(Token **rest, Token *tok, Obj *o) {
 }
 
 // register long x asm("r10");
-static void set_register(Obj *o, Attr *a, Token *name) {
+void set_register(Obj *o, Attr *a, Token *name) {
   int cls, reg;
   if (!a->is_register)
     error_tok(name, "a register name needs 'register' or 'static' in the declaration of '%s'", o->name);
@@ -7080,6 +7095,8 @@ static Node *asm_operands(Token **rest, Token *tok, AsmStmt *s, bool out) {
     }
     tok = skip(tok, ")");
     add_type(e);
+    if (opt_cxx_version && !out && strpbrk(op->constraint, "inIJKLMNSZsgX"))
+      e = cxx_constant(e);
     if (e->ty->kind == TY_VOID)
       error_tok(op->tok, "'asm' operand has the type 'void'");
     cur = cur->next = expr_stmt(e, op->tok);
