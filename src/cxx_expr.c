@@ -989,12 +989,15 @@ static Token *skip_to_close(Token *tok) {
   return tok;
 }
 
+// The '...' of the fold expression that starts with the parenthesis tok, or NULL.
+static Token *fold_dots(Token *tok) {
+  Token *dots = NULL, *end = element_end(tok->next, &dots);
+  return dots ? dots : is(end, T_COMMA) && is(end->next, T_ELLIPSIS) ? end->next : NULL;
+}
+
 // (pack op ...), (... op pack) and (a op ... op b), or NULL.
 static Node *fold(Token **rest, Token *tok) {
-  Token *start = tok->next, *dots = NULL, *op = NULL;
-  Token *end = element_end(start, &dots);
-  if (!dots && is(end, T_COMMA) && is(end->next, T_ELLIPSIS))
-    dots = end->next;
+  Token *start = tok->next, *dots = fold_dots(tok), *op = NULL;
   if (!dots)
     return NULL;
   for (Token *t = start; t != dots; t = t->next)
@@ -2058,7 +2061,8 @@ Type *composite_pointer(Node *a, Node *b) {
 
 static Node *pointer_offset(Node *p, Node *i, bool minus, Token *tok) {
   Type *e = p->ty->base;
-  if (e->kind == TY_FUNC || (is_class(e) && !e->cls->is_complete) || (e->kind == TY_ARRAY && e->size < 0))
+  Type *elem = elem_type(e);
+  if (e->kind == TY_FUNC || (is_class(elem) && !is_complete(elem, tok)) || (e->kind == TY_ARRAY && e->size < 0))
     error_tok(tok, "arithmetic on a pointer to '%s'", cxx_type_str(e));
   int64_t size = MAX(e->size, 1);
   i = cast(i, ty_intptr);
@@ -2667,7 +2671,7 @@ static void try_type_id(void *arg) {
 // (T) in front of an expression: returns the type and the token after ')'.
 static Type *cast_type(Token **rest, Token *tok) {
   TryTypeId t = {tok->next};
-  if (!starts_type(tok->next))
+  if ((cx.scope->has_packs && fold_dots(tok)) || !starts_type(tok->next))
     return NULL;
   bool no_gt = cx.no_gt;
   cx.no_gt = false;

@@ -1042,13 +1042,13 @@ static Obj *called_function(Node *n) {
 static __attribute__((noinline)) Value call(Node *n) {
   Obj *o = called_function(n);
   CxxFunc *fn = o->fn;
-  Value args[64];
   int k = 0;
-  for (Node *a = n->args; a; a = a->next) {
-    if (k == 64)
-      fail(n->tok, "a call has too many arguments");
+  for (Node *a = n->args; a; a = a->next)
+    k++;
+  Value small[8], *args = k <= 8 ? small : get_memory(k * sizeof(Value));
+  k = 0;
+  for (Node *a = n->args; a; a = a->next)
     args[k++] = eval_node(a);
-  }
   LibFn id = !fn || fn->is_extern_c ? library_function(o->name) : F_OTHER;
   if (id)
     return library_call(id, args, k, n);

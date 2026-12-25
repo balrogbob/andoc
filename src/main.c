@@ -993,7 +993,7 @@ static void cxx_macros(void) {
     char *value;
     int since;
   } table[] = {
-    {"__GNUG__", "4", 0}, {"_GNU_SOURCE", "1", 0}, {"__GXX_WEAK__", "1", 0}, {"__GXX_RTTI", "1", 0},
+    {"__GNUG__", "11", 0}, {"_GNU_SOURCE", "1", 0}, {"__GXX_WEAK__", "1", 0}, {"__GXX_RTTI", "1", 0},
     {"__GXX_EXPERIMENTAL_CXX0X__", "1", 0}, {"__GXX_ABI_VERSION", "1018", 0},
     {"__STDCPP_DEFAULT_NEW_ALIGNMENT__", "16", 0}, {"__STDCPP_THREADS__", "1", 0},
     {"__cpp_rtti", "199711L", 0}, {"__cpp_unicode_characters", "200704L", 0},
@@ -1029,6 +1029,13 @@ static void cxx_macros(void) {
   undef_macro("__STDC_VERSION__");
   undef_macro("__GNUC_STDC_INLINE__");
   define_macro("__cplusplus", format("%dL", opt_cxx_version));
+  // C++ projects refuse older compilers, or work around their bugs.
+  undef_macro("__GNUC__");
+  undef_macro("__GNUC_MINOR__");
+  undef_macro("__GNUC_PATCHLEVEL__");
+  define_macro("__GNUC__", "11");
+  define_macro("__GNUC_MINOR__", "4");
+  define_macro("__GNUC_PATCHLEVEL__", "0");
   if (opt_exceptions) {
     define_macro("__EXCEPTIONS", "1");
     define_macro("__cpp_exceptions", "199711L");

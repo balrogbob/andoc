@@ -872,11 +872,15 @@ static void match_conversion(CxxFunc *fn, void *arg) {
   ConvByType *s = arg;
   if (fn->is_pattern && !s->found)
     fn = deduce_conversion(fn, s->ty, fn->tok);
-  if (fn && !s->found && same_type(fn->ty->return_ty, s->ty))
-    s->found = fn->decl;
+  if (!fn || (s->found && (fn->is_pattern || fn->cls != s->found->fn->cls)) || !same_type(fn->ty->return_ty, s->ty))
+    return;
+  Decl *d = xcalloc(1, sizeof(Decl));
+  *d = *fn->decl;
+  d->next = s->found;
+  s->found = d;
 }
 
-// The function that converts c to exactly ty.
+// The functions that convert c to exactly ty.
 Decl *find_conversion(CxxClass *c, Type *ty) {
   ConvByType s = {ty, NULL};
   CxxFunc *seen[64];

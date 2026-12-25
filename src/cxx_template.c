@@ -32,7 +32,7 @@ static Template *injected_template(Decl *d) {
 bool names_template(Decl *d) {
   if (!d)
     return false;
-  if (d->kind == D_TEMPLATE)
+  if (d->kind == D_TEMPLATE || (d->kind == D_PACK && d->is_template_pack))
     return true;
   if (d->kind == D_TYPE)
     return d->is_injected && injected_template(d);
@@ -610,6 +610,7 @@ static void bind_param(Scope *sc, TParam *p, TArg *a) {
     d->name = p->name;
     d->scope = sc;
     d->is_type_pack = p->kind != TP_VALUE;
+    d->is_template_pack = p->kind == TP_TEMPLATE;
     d->nelems = a->pack->n;
     d->elems = xcalloc(d->nelems + 1, sizeof(Decl *));
     for (int i = 0; i < d->nelems; i++) {
@@ -1375,6 +1376,14 @@ static bool args_are_internal(TArgs *a) {
   return false;
 }
 
+// Whether a pack expansion gives the argument of a parameter that is no pack.
+static bool expands_to_single(TParams *ps, TArgs *args) {
+  for (int i = 0; i < args->n && i < ps->n && !ps->p[i].is_pack; i++)
+    if (args->args[i].is_expansion)
+      return true;
+  return false;
+}
+
 Type *class_specialization(Template *t, TArgs *args, Token *tok) {
   if (t->kind == TM_PARAM) {
     Dep *d = new_dep(DEP_ID);
@@ -1391,6 +1400,12 @@ Type *class_specialization(Template *t, TArgs *args, Token *tok) {
   }
   if (t->kind != TM_CLASS)
     error_tok(tok, "'%s' is not a class template", t->name->s);
+  if (cx.pattern && expands_to_single(t->params, args)) {
+    Dep *d = new_dep(DEP_ID);
+    d->tmpl = t;
+    d->args = args;
+    return dep_type(d);
+  }
   uint64_t hash = hash_args(args);
   Specialization *s = find_specialization(t, args, hash);
   if (s)

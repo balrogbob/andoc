@@ -1291,8 +1291,6 @@ bool is_plain_auto(Type *ty) {
 // Matches the declared type p with the type a; *found is what stands for auto.
 static bool match_auto(Type *p, Type *a, Type **found) {
   if (is_plain_auto(p)) {
-    if (a->kind == TY_VOID)
-      return false;
     Type *t = a;
     if (p->is_const || p->is_volatile)     // const auto: a's own qualifiers go into p's
       t = uncv(a);

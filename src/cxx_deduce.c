@@ -516,8 +516,11 @@ static bool match_params(Deduction *d, Type *p, Type *a) {
       bool ok = true;
       Type q = *p;
       q.is_pack = false;
-      for (d->pos = 0; a && ok; a = a->next, d->pos++)
-        ok = !a->is_pack ? match(d, &q, a) : match(d, &q, &(Type){0});
+      for (d->pos = 0; a && ok; a = a->next, d->pos++) {
+        Type one = *a;                 // a pack, when patterns are compared, is one that fits a pack
+        one.is_pack = false;
+        ok = match(d, &q, a->is_pack ? copy_type(&one) : a);
+      }
       int n = d->pos;
       d->pos = pos;
       close_type(d, &q, n, &ok);
@@ -532,8 +535,6 @@ static bool match_params(Deduction *d, Type *p, Type *a) {
 
 // Finds arguments that make p the type a.
 static bool match(Deduction *d, Type *p, Type *a) {
-  if (!a->kind && !a->size)
-    return false;
   if (p->kind == TY_DEPENDENT) {
     bool relaxed = d->relaxed;
     if (!relaxed && ((p->is_const && (!is_const_type(a) || a->kind == TY_FUNC)) || (p->is_volatile && !elem_type(a)->is_volatile)))
@@ -742,6 +743,13 @@ static bool match_call_arg(Deduction *d, Type *p, Node *e, Token *tok) {
   return match(d, uncv(p), a);
 }
 
+static bool takes_any_number(TParams *ps) {
+  for (int i = 0; i < ps->n; i++)
+    if (ps->p[i].is_pack)
+      return true;
+  return false;
+}
+
 // The specialization of the function template d for a call, or NULL.
 CxxFunc *deduce_call(Decl *dl, Node **args, int n, Token *tok) {
   Template *t = dl->fn->tmpl;
@@ -750,7 +758,7 @@ CxxFunc *deduce_call(Decl *dl, Node **args, int n, Token *tok) {
     return NULL;
   Deduction d;
   init_deduction(&d, t, dl->targs);
-  if (dl->targs && dl->targs->n > t->params->n && !(t->params->n && t->params->p[t->params->n - 1].is_pack))
+  if (dl->targs && dl->targs->n > t->params->n && !takes_any_number(t->params))
     return NULL;
   d.relaxed = true;
   int k = 0;

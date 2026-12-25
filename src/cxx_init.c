@@ -1660,7 +1660,7 @@ Node *delete_expr(Token **rest, Token *tok, bool global) {
   Obj *p = plain_temp(pointer_to(elem), start);
   pre = assign_node(var_node(p, start), cast(e, p->ty));
 #define PTR() set_cat(var_node(p, start), CAT_PRVALUE)
-  bool complete = !is_class(elem) || elem->cls->is_complete;
+  bool complete = !is_class(elem) || is_complete(elem, start);
   if (complete)
     check_dtor(elem, start);
   Node *act = NULL;

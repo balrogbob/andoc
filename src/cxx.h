@@ -192,6 +192,7 @@ struct Decl {
   Decl **elems;        // D_PACK: a declaration for each element
   int nelems;
   bool is_type_pack;   // D_PACK: of types or templates
+  bool is_template_pack;
   Decl *pack;          // element of a pack in its expansion: the pack
   Capture *capture;    // D_VAR: an init-capture
   Binding *binding;    // D_VAR: a name of a structured binding

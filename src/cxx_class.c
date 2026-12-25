@@ -1651,7 +1651,7 @@ typedef struct {
 static void run_trait(void *arg) {
   TraitTry *t = arg;
   Token *tok = t->tok;
-  Node *args[8];
+  Node **args = xcalloc(t->n, sizeof(Node *));
   for (int i = 1; i < t->n; i++) {
     Type *a = t->ty[i];
     Type *v = nonref(a);
