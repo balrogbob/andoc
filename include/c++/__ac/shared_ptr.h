@@ -5,6 +5,7 @@
 #include <__ac/alloc.h>
 #include <__ac/refwrap.h>
 #include <__ac/unique_ptr.h>
+#include <cstdint>
 #include <iosfwd>
 #include <typeinfo>
 
