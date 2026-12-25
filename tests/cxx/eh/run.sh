@@ -125,6 +125,7 @@ if have g++; then
     [ $ok = 1 ] && pass "stress $i"
   done
   if python3 "$SRC/lambdas.py" --count $seeds; then pass "lambdas"; else bad "lambdas"; fi
+  if python3 "$SRC/throwing.py" --count $seeds; then pass "throwing destructors"; else bad "throwing destructors"; fi
 fi
 
 [ $fail = 0 ] && echo "all exception tests passed"
