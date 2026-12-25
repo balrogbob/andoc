@@ -6263,6 +6263,42 @@ static Node *complex_function(char *nm, Node **a, int n, Token *tok) {
   return NULL;
 }
 
+// The type of __builtin_{add,sub}c{b,s,,l,ll}, or NULL for another name.
+static Type *carry_type(char *nm) {
+  if (strncmp(nm, "__builtin_addc", 14) && strncmp(nm, "__builtin_subc", 14))
+    return NULL;
+  char *s = nm + 14;
+  return !*s ? ty_uint : !strcmp(s, "b") ? ty_uchar : !strcmp(s, "s") ? ty_ushort :
+         !strcmp(s, "l") ? ty_ulong : !strcmp(s, "ll") ? ty_ullong : NULL;
+}
+
+static Node *overflow_into(BuiltinKind op, Node *x, Node *y, Obj *sum, Token *tok) {
+  Node *n = new_node(ND_BUILTIN, tok);
+  n->builtin = op;
+  n->lhs = x;
+  n->rhs = y;
+  n->cond = new_unary_node(ND_ADDR, new_var_node(sum, tok), tok);
+  add_type(n->cond);
+  n->ty = ty_bool;
+  return n;
+}
+
+// __builtin_addc(x, y, carry_in, &carry_out) and its kin.
+static Node *add_with_carry(char *nm, Node **a, Token *tok) {
+  Type *t = carry_type(nm);
+  BuiltinKind op = nm[10] == 'a' ? BI_ADD_OVERFLOW : BI_SUB_OVERFLOW;
+  Obj *sum = new_lvar("", t, tok), *out = new_lvar("", t, tok), *in = new_lvar("", t, tok);
+  Node *n = new_binary(ND_ASSIGN, new_var_node(in, tok), new_cast(a[2], t), tok);
+  Node *first = overflow_into(op, new_cast(a[0], t), new_cast(a[1], t), sum, tok);
+  n = new_binary(ND_COMMA, n, new_binary(ND_ASSIGN, new_var_node(out, tok), new_cast(first, t), tok), tok);
+  Node *both = overflow_into(op, new_var_node(sum, tok), new_var_node(in, tok), sum, tok);
+  both = new_binary(ND_BITOR, new_var_node(out, tok), new_cast(both, t), tok);
+  n = new_binary(ND_COMMA, n, new_binary(ND_ASSIGN, new_unary_node(ND_DEREF, a[3], tok), new_cast(both, t), tok), tok);
+  n = new_binary(ND_COMMA, n, new_cast(new_var_node(sum, tok), t), tok);
+  add_type(n);
+  return n;
+}
+
 // Builtins that take a type argument or are otherwise special-cased.
 Node *builtin_expr(Token **rest, Token *tok) {
   char *nm = tok_name(tok);
@@ -6562,6 +6598,11 @@ Node *builtin_expr(Token **rest, Token *tok) {
     r->lhs = new_cast(a[0], t);
     r->ty = t;
     return r;
+  }
+  if (carry_type(nm)) {
+    if (n != 4)
+      error_tok(tok, "'%s' needs four arguments", nm);
+    return add_with_carry(nm, a, tok);
   }
   if (startswith(nm, "__builtin_add_overflow") || startswith(nm, "__builtin_sub_overflow") ||
       startswith(nm, "__builtin_mul_overflow") || startswith(nm, "__builtin_sadd_overflow") ||

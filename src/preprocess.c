@@ -46,6 +46,8 @@ const char *andoc_builtin_names[] = {
   "__builtin_ffsl", "__builtin_ffsll", "__builtin_parity", "__builtin_parityl",
   "__builtin_parityll", "__builtin_clrsb", "__builtin_clrsbl", "__builtin_clrsbll",
   "__builtin_bswap16", "__builtin_bswap32", "__builtin_bswap64",
+  "__builtin_addcb", "__builtin_addcs", "__builtin_addc", "__builtin_addcl", "__builtin_addcll",
+  "__builtin_subcb", "__builtin_subcs", "__builtin_subc", "__builtin_subcl", "__builtin_subcll",
   "__builtin_add_overflow", "__builtin_sub_overflow", "__builtin_mul_overflow",
   "__builtin_sadd_overflow", "__builtin_saddl_overflow", "__builtin_saddll_overflow",
   "__builtin_uadd_overflow", "__builtin_uaddl_overflow", "__builtin_uaddll_overflow",

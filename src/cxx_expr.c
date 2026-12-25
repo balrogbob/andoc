@@ -2308,8 +2308,11 @@ static Node *user_operator(int op, Node **args, int n, bool postfix, Token *tok)
   Node *all[3] = {args[0], n > 1 ? args[1] : zero, NULL};
   int total = n + postfix;
 
-  if (is_class(args[0]->ty) && args[0]->kind != ND_CXX_SET)
+  if (is_class(args[0]->ty) && args[0]->kind != ND_CXX_SET && !is_complete(args[0]->ty, tok)) {
+    if (op == T_AND && n == 1)           // the address needs no members
+      return NULL;
     require_complete(args[0]->ty, tok);
+  }
   Decl *members, *others;
   operator_functions(op, all, n, &members, &others);
   if (!members && !others && !(n == 2 && is_rewritable(op)))
