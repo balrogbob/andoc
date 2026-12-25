@@ -3227,6 +3227,38 @@ static bool iv_try(IvCtx *c, int iv, int bu, int ku, int64_t step, IrType t) {
   return true;
 }
 
+// The vregs i + constant (I32) that iv_widen can compute from the wide counter,
+// because they are used through SEXT in their block with no update of i between:
+// 1, or 2 if they have other uses as well.
+static int *iv_plus(IvCtx *c, int iv, int bu, int ku, int *nsx) {
+  IrFunc *f = c->f;
+  int *plus = calloc(f->nvregs + 1, sizeof(int)), *other = calloc(f->nvregs + 1, sizeof(int));
+  for (int b = 0; b < f->nblocks; b++)
+    for (int k = 0; k < f->blocks[b]->ninsts; k++) {
+      IrInst *in = &f->blocks[b]->insts[k];
+      int **ptrs;
+      int n = inst_uses(in, &ptrs);
+      for (int u = 0; u < n; u++) {
+        int w = *ptrs[u];
+        bool ok = c->inloop[b] && in->op == IR_SEXT && in->type == IRT_I64 && in->bits == 32 && c->ndefs[w] == 1 &&
+                  c->defb[w] == b && c->defk[w] < k && !(bu == b && ku > c->defk[w] && ku < k);
+        IrInst *d = ok ? &f->blocks[b]->insts[c->defk[w]] : NULL;
+        if (d && (d->op == IR_ADD || d->op == IR_SUB) && d->type == IRT_I32 && d->a.kind == IRO_VREG &&
+            d->a.vreg == iv && d->b.kind == IRO_IMM)
+          plus[w]++;
+        else
+          other[w]++;
+      }
+    }
+  for (int v = 0; v < f->nvregs; v++)
+    if (plus[v]) {
+      *nsx += plus[v];
+      plus[v] = other[v] ? 2 : 1;
+    }
+  free(other);
+  return plus;
+}
+
 // Shared widened counter (signed I32 IVs). An I32 counter i that is used
 // through SEXT as an index gets one I64 counter C in the loop, shared by every
 // such use, instead of one pointer IV per access:
@@ -3267,10 +3299,16 @@ static bool iv_widen(IvCtx *c, int iv, int bu, int ku, int64_t step) {
         sgn_test = true;
     }
   }
-  if (nsx == 0 || !sgn_test || !iv_init_ok(c, iv))
+  // In files with vectors, sext(i + constant) too: loops that work on several
+  // elements at a time are full of a[i + 1], a[i + 2]...
+  int *plus = have_vectors && sgn_test ? iv_plus(c, iv, bu, ku, &nsx) : NULL;
+  if (nsx == 0 || !sgn_test || !iv_init_ok(c, iv)) {
+    free(plus);
     return false;
+  }
   IrBlock *ph = ready_preheader(c);
   if (!ph) {
+    free(plus);
     make_preheader(c);   // the next iv_step finds it
     return true;
   }
@@ -3302,6 +3340,8 @@ static bool iv_widen(IvCtx *c, int iv, int bu, int ku, int64_t step) {
         continue;   // iv's own update
       if (in->op == IR_SEXT && in->has_dst && in->type == IRT_I64 && in->bits == 32)
         continue;   // a widened use: replaced by a copy of the counter
+      if (plus && in->has_dst && plus[in->dst] == 1)
+        continue;   // i + constant without other uses
       bool okc = in->op == IR_CBR && in->type == IRT_I32 && in->a.kind == IRO_VREG &&
                  in->a.vreg == iv && (in->cond == IRC_EQ || in->cond == IRC_NE || in->cond == IRC_SLT ||
                  in->cond == IRC_SLE || in->cond == IRC_SGT || in->cond == IRC_SGE);
@@ -3341,9 +3381,16 @@ static bool iv_widen(IvCtx *c, int iv, int bu, int ku, int64_t step) {
         in->op = IR_MOV;
         in->a = ir_vreg_op(f, C);
         in->b = no_operand();
+      } else if (plus && in->op == IR_SEXT && in->has_dst && in->type == IRT_I64 && in->bits == 32 &&
+                 in->a.kind == IRO_VREG && plus[in->a.vreg]) {
+        IrInst *w = &f->blocks[c->defb[in->a.vreg]]->insts[c->defk[in->a.vreg]];
+        in->op = w->op;
+        in->a = ir_vreg_op(f, C);
+        in->b = ir_imm_op(w->b.imm, IRT_I64);
       }
     }
   }
+  free(plus);
 
   // Preheader: C = sext(iv), and the bound as I64 when the test is replaced.
   InstBuf out = {NULL, 0, 0};
@@ -5099,6 +5146,8 @@ void ir_optimize(IrFunc *f, int level) {
   // block. ANDOC_IR_VEC=0 turns it off.
   if (level >= 2)
     ir_vectorize(f, level);
+  if (level >= 2)
+    ir_vec_loops(f);
   if (level >= 2)
     symbol_bases(f);
 }
