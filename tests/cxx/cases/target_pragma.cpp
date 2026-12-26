@@ -3,6 +3,9 @@
 #include <cstdio>
 #ifdef __x86_64__
 #include <immintrin.h>
+#ifdef __AVX2__               // some builds of g++ have it by default
+#define ALWAYS
+#endif
 int before(int *p);          // declared without, defined with
 template <class T> struct Forward;
 #pragma GCC push_options
@@ -31,7 +34,7 @@ template <class T> int sum(T *p) {
   return twice(x + x) + x.template shifted<2>().get() + copy.outside() + f.get();
 }
 #pragma GCC pop_options
-#ifdef __AVX2__
+#if defined __AVX2__ && !defined ALWAYS
 #error "still"
 #endif
 static int plain(int *p) { return sum(p) + before(p); }
