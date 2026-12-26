@@ -202,7 +202,7 @@ The `ANDOC_IR_*` switches are for bisecting optimizer problems.
   multidict. Cython-generated code compiles and runs too. See
   `tests/pypi/run.sh`. C++ packages build and pass their tests with `andoc++`:
   kiwisolver, greenlet, ujson, pybind11, nanobind, contourpy, h3, soxr, pyzmq,
-  sentencepiece, numpy (up to SSE4.2), rapidfuzz, pandas and others. See `tests/pypi/cxx.sh`.
+  sentencepiece, numpy (up to AVX2), rapidfuzz, pandas and others. See `tests/pypi/cxx.sh`.
 - **A small, self-contained compiler for embedding:** one static binary with
   no external dependencies, about 1.3 MB of C source.
 
