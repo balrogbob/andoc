@@ -1011,6 +1011,7 @@ static Mem addr_mem(IrAddr *ad) {
 // flags_cmp: the flags are those of a test or cmp with 0 (OF and CF clear),
 // which hold for every condition; an ALU result sets OF too, so only ZF is
 // reusable from it.
+static IrBlock *cur_block;   // the block being emitted
 static int flags_v = -1, flags_sz, prev_flags_v = -1, prev_flags_sz;
 static bool flags_cmp, prev_flags_cmp;
 
@@ -1073,6 +1074,12 @@ static void emit_alu(IrInst *in, int op) {
       flags_sz = sz;
       return;
     }
+  }
+  if (op == ALU_AND && a.kind == IRO_VREG && b.kind == IRO_IMM && (b.imm == 0xFF || b.imm == 0xFFFF)) {
+    int t = pick_gpr(v, NULL);
+    enc_extend(code, b.imm == 0xFF ? 1 : 2, false, false, t, vrm(a.vreg));
+    put_gpr(v, t);
+    return;
   }
   // A commutative op whose b already sits in dst's register is done in place
   // with the operands swapped.
@@ -1716,6 +1723,12 @@ static void emit_conv(IrInst *in) {
   }
   case IR_ZEXT: {
     int t = pick_gpr(v, NULL);
+    // An `and` of 32 bits has done it.
+    if (in->bits == 32 && dst64 && s.kind == RM_REG && s.reg == t && in > cur_block->insts && in[-1].op == IR_AND &&
+        in[-1].has_dst && in[-1].dst == in->a.vreg && in[-1].type == IRT_I32 && !vdead(in->a.vreg)) {
+      put_gpr(v, t);
+      break;
+    }
     if (in->bits == 32) {
       if (dst64)
         enc_load(code, 4, t, s);                 // mov r32, r/m32 zero-extends
@@ -2169,7 +2182,6 @@ static int64_t ms_place_call(IrInst *in, PLoc *pl) {
 // Copies n bytes from [sb + sO] to [db + dO], or zeroes them when zero is set.
 // db and sb are registers other than rax and rcx. The data goes through rax;
 // rcx is the index of the loop used above 64 bytes (128 in a loop).
-static IrBlock *cur_block;   // the block being emitted
 
 static void block_move(bool zero, int db, int64_t dO, int sb, int64_t sO, int64_t n) {
   int64_t off = 0;

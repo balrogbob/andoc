@@ -88,6 +88,14 @@ reads through a pointer to another type of the same size.
 The two branches of `if consteval` are both in the tree: the code generator sees
 only the one for run time.
 
+## Class results
+
+A function whose class result is in memory has the address of the result as its first
+parameter (`returns_by_address`, `Type.is_sret`). That is every class with a copy
+constructor or destructor of its own, and a plain one that the C calling convention
+returns in memory. If all `return`s name one variable of the outermost block, it is
+made in that place, and nothing is copied (`result_variable`).
+
 ## Destructors that throw
 
 They are rare, but the order is defined, so it is followed. If one throws, the
@@ -284,6 +292,10 @@ include little, few helper templates, compiler builtins for type traits. It
 lives in the inline namespace `std::__ac`, so its symbols never meet those of
 libc++ or libstdc++ in the same process. Standard behaviour is the reference,
 not another library's internals.
+
+The counts of `shared_ptr` change without locked instructions while the process has
+one thread, where the C library tells (`__libc_single_threaded`: glibc 2.32, Android
+API 35).
 
 Each header can be tested without andoc++, with
 `clang++ -nostdinc++ -isystem include/c++`.

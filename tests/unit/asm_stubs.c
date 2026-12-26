@@ -30,3 +30,4 @@ void asm_finish(Asm *as) { (void)as; }
 // Defined in src/cxx_*.c, which only some of the tests have.
 __attribute__((weak)) int opt_cxx_version;
 __attribute__((weak)) bool opt_exceptions, opt_non_call_exceptions;
+__attribute__((weak)) bool arm64_ret_indirect(Type *ty) { return ty->size > 16; }

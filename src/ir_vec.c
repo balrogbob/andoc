@@ -2362,6 +2362,58 @@ static bool xl_inst(OCtx *o, IrBlock *out, IrInst *in, int b, int k) {
 
 // Builds C1, C2, PRE, the clone of R and EX (see the file comment). false
 // when the vector form cannot be built; the caller then rolls back.
+// The frame slot that an address is in, or -1 if it is not known to be in one.
+static int slot_of_vreg(IrFunc *f, int v, int depth) {
+  IrInst *def = NULL;
+  for (int b = 0; b < f->nblocks; b++)
+    for (int k = 0; k < f->blocks[b]->ninsts; k++) {
+      IrInst *in = &f->blocks[b]->insts[k];
+      if (!in->has_dst || in->dst != v)
+        continue;
+      if (def)
+        return -1;
+      def = in;
+    }
+  if (!def)
+    return -1;
+  if (def->op == IR_ADDR)
+    return def->addr.kind == IRA_SLOT ? def->addr.slot
+           : def->addr.kind == IRA_VREG && depth ? slot_of_vreg(f, def->addr.vreg, depth - 1) : -1;
+  if (!depth || (def->op != IR_ADD && def->op != IR_MOV))
+    return -1;
+  int s = def->a.kind == IRO_VREG ? slot_of_vreg(f, def->a.vreg, depth - 1) : -1;
+  if (s < 0 && def->op == IR_ADD && def->b.kind == IRO_VREG)
+    s = slot_of_vreg(f, def->b.vreg, depth - 1);
+  return s;
+}
+
+static bool other_slots(OCtx *o, OAcc *x, OAcc *y) {
+  int a = x->addr.kind == IRA_SLOT ? x->addr.slot : x->addr.kind == IRA_VREG ? slot_of_vreg(o->f, x->addr.vreg, 3) : -1;
+  int b = y->addr.kind == IRA_SLOT ? y->addr.slot : y->addr.kind == IRA_VREG ? slot_of_vreg(o->f, y->addr.vreg, 3) : -1;
+  return a >= 0 && b >= 0 && a != b;
+}
+
+// The number of iterations if J starts and ends at constants, else -1.
+static int64_t const_trips(OCtx *o) {
+  IrFunc *f = o->f;
+  int64_t start = 0;
+  bool any = false;
+  if (o->Jb.kind != IRO_IMM)
+    return -1;
+  for (int b = 0; b < o->nb0; b++)
+    for (int k = 0; !o->inR[b] && k < f->blocks[b]->ninsts; k++) {
+      IrInst *in = &f->blocks[b]->insts[k];
+      if (!in->has_dst || in->dst != o->J)
+        continue;
+      if (in->op != IR_CONST || (any && in->imm != start))
+        return -1;
+      start = in->imm;
+      any = true;
+    }
+  int64_t end = f->vregs[o->J].type == IRT_I32 ? (int32_t)o->Jb.imm : o->Jb.imm;
+  return any && start >= 0 && end > start ? end - start : -1;
+}
+
 static bool build_outer(OCtx *o) {
   IrFunc *f = o->f;
   IrBlock *Hb = f->blocks[o->H];
@@ -2418,7 +2470,7 @@ static bool build_outer(OCtx *o) {
     if (!o->acc[s].store)
       continue;
     for (int m = 0; m < o->nacc; m++) {
-      if (m == s)
+      if (m == s || other_slots(o, &o->acc[s], &o->acc[m]))
         continue;
       int c1v = ir_new_vreg(f, IRT_I32, NULL), c2v = ir_new_vreg(f, IRT_I32, NULL);
       int dis = ir_new_vreg(f, IRT_I32, NULL);
@@ -2439,6 +2491,13 @@ static bool build_outer(OCtx *o) {
   if (ok < 0) {
     IrInst *j = put(o->c2, IR_JMP, IRT_I64, -1);
     j->target[0] = o->pre;
+    // Nothing to test, and no remainder: J has its first value in C1.
+    int64_t trips = const_trips(o);
+    if (trips > 0 && !(trips & (((int64_t)1 << o->shift) - 1))) {
+      o->c1->ninsts = 0;
+      iconst(o->c1, o->nvc, trips >> o->shift);
+      put(o->c1, IR_JMP, IRT_I64, -1)->target[0] = o->pre;
+    }
   } else {
     IrInst *br = put(o->c2, IR_BR, IRT_I32, -1);
     br->a = ir_vreg_op(f, ok);
@@ -2622,6 +2681,79 @@ static void rename_clone(OCtx *o) {
 
 // The outer-loop vectorizer. Runs on the first optimization's output (see
 // ir_optimize); the optimizer then runs again over the result.
+// The base of an address must come from outside the loops, but that of a row of
+// `a[k][j]` is a + k * 32. [b + x * s] with b = p + q computed in R becomes
+// [p + t] with t = q + x * s. False if there is nothing to do; else the old
+// instructions of R are in *old, by block.
+static bool move_bases_out(OCtx *o, IrInst ***old, int **oldn) {
+  IrFunc *f = o->f;
+  int nv = f->nvregs;
+  int *ndef = calloc(nv + 1, sizeof(int));
+  IrInst **def = calloc(nv + 1, sizeof(IrInst *));
+  *old = NULL;
+  for (int b = 0; b < o->nb0; b++)
+    for (int k = 0; o->inR[b] && k < f->blocks[b]->ninsts; k++) {
+      IrInst *in = &f->blocks[b]->insts[k];
+      if (in->has_dst) {
+        ndef[in->dst]++;
+        def[in->dst] = in;
+      }
+    }
+  for (int b = 0; b < o->nb0; b++) {
+    if (!o->inR[b])
+      continue;
+    IrBlock *bb = f->blocks[b];
+    bool any = false;
+    IrBlock nw = {0};
+    for (int k = 0; k < bb->ninsts; k++) {
+      IrInst in = bb->insts[k];
+      IrAddr *ad = &in.addr;
+      while ((in.op == IR_LOAD || in.op == IR_STORE) && ad->kind == IRA_VREG && ndef[ad->vreg] == 1) {
+        IrInst *d = def[ad->vreg];
+        if (d->op != IR_ADD || d->type != IRT_I64 || d->a.kind != IRO_VREG || d->b.kind != IRO_VREG)
+          break;
+        IrOperand p = d->a, q = d->b;
+        if (ndef[p.vreg] && !ndef[q.vreg])
+          p = d->b, q = d->a;
+        if (ndef[p.vreg] || ndef[q.vreg] != 1)
+          break;
+        int t = q.vreg;
+        if (ad->has_index) {
+          int x = ad->index;
+          if (ad->scale != 1) {
+            x = ir_new_vreg(f, IRT_I64, NULL);
+            sbin(&nw, IR_SHL, IRT_I64, x, ir_vreg_op(f, ad->index), ir_imm_op(ad->scale == 8 ? 3 : ad->scale / 2, IRT_I64));
+          }
+          t = ir_new_vreg(f, IRT_I64, NULL);
+          sbin(&nw, IR_ADD, IRT_I64, t, q, ir_vreg_op(f, x));
+        }
+        ad->vreg = p.vreg;
+        ad->has_index = true;
+        ad->index = t;
+        ad->scale = 1;
+        any = true;
+      }
+      *ir_append(&nw, in.op) = in;
+    }
+    if (!any) {
+      free(nw.insts);
+      continue;
+    }
+    if (!*old) {
+      *old = calloc(o->nb0, sizeof(IrInst *));
+      *oldn = calloc(o->nb0, sizeof(int));
+    }
+    (*old)[b] = bb->insts;
+    (*oldn)[b] = bb->ninsts;
+    bb->insts = nw.insts;
+    bb->ninsts = nw.ninsts;
+    bb->cap = nw.cap;
+  }
+  free(ndef);
+  free(def);
+  return *old != NULL;
+}
+
 bool ir_vectorize_outer(IrFunc *f, int level) {
   if (opt_dump_ir) {
     fprintf(stderr, "; before outer vectorization\n");
@@ -2640,7 +2772,10 @@ bool ir_vectorize_outer(IrFunc *f, int level) {
     o.nv = f->nvregs;
     if (!find_region(&o, H))
       continue;
-    int nv = o.nv;
+    IrInst **old;
+    int *oldn = NULL;
+    bool moved = move_bases_out(&o, &old, &oldn);
+    int nv = o.nv = f->nvregs;
     o.ndef = calloc(nv + 1, sizeof(int));
     o.ndefo = calloc(nv + 1, sizeof(int));
     o.scal = calloc(nv + 1, sizeof(bool));
@@ -2664,6 +2799,19 @@ bool ir_vectorize_outer(IrFunc *f, int level) {
       } else {
         rollback(f, nb_old);
       }
+    }
+    if (moved) {
+      for (int b = 0; b < nb0; b++)
+        if (old[b] && ok) {
+          free(old[b]);
+        } else if (old[b]) {
+          IrBlock *bb = f->blocks[b];
+          free(bb->insts);
+          bb->insts = old[b];
+          bb->ninsts = bb->cap = oldn[b];
+        }
+      free(old);
+      free(oldn);
     }
     if (ok) {
       changed = true;

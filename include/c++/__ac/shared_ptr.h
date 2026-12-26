@@ -8,6 +8,12 @@
 #include <cstdint>
 #include <iosfwd>
 #include <typeinfo>
+#if __has_include(<sys/single_threaded.h>) && (!defined(__ANDROID__) || __ANDROID_API__ >= 35)
+#include <sys/single_threaded.h>
+#define __AC_SINGLE_THREADED __libc_single_threaded
+#else
+#define __AC_SINGLE_THREADED false
+#endif
 
 __AC_BEGIN
 
@@ -21,6 +27,18 @@ public:
 namespace __detail {
 [[noreturn]] void __throw_bad_weak_ptr();
 
+// Adds to a count and returns what it was: with a locked instruction only if the
+// process has had a second thread.
+inline int __ref_add(int& r, int n, int order) noexcept {
+  if (__AC_SINGLE_THREADED) {
+    int old = r;
+    r = old + n;
+    return old;
+  }
+  return order == __ATOMIC_RELAXED ? __atomic_fetch_add(&r, n, __ATOMIC_RELAXED)
+                                   : __atomic_fetch_add(&r, n, __ATOMIC_ACQ_REL);
+}
+
 // The control block. The weak count includes one for all the shared owners.
 class __ref_count {
   int __shared = 1;
@@ -32,8 +50,8 @@ public:
   virtual void __destroy() noexcept = 0;   // destroys the block
   virtual void* __deleter(const type_info&) noexcept;
 
-  void __add_shared() noexcept { __atomic_fetch_add(&__shared, 1, __ATOMIC_RELAXED); }
-  void __add_weak() noexcept { __atomic_fetch_add(&__weak, 1, __ATOMIC_RELAXED); }
+  void __add_shared() noexcept { __ref_add(__shared, 1, __ATOMIC_RELAXED); }
+  void __add_weak() noexcept { __ref_add(__weak, 1, __ATOMIC_RELAXED); }
   bool __lock_shared() noexcept {
     int n = __atomic_load_n(&__shared, __ATOMIC_RELAXED);
     do
@@ -44,13 +62,13 @@ public:
     return true;
   }
   void __release_shared() noexcept {
-    if (__atomic_fetch_sub(&__shared, 1, __ATOMIC_ACQ_REL) == 1) {
+    if (__ref_add(__shared, -1, __ATOMIC_ACQ_REL) == 1) {
       __dispose();
       __release_weak();
     }
   }
   void __release_weak() noexcept {
-    if (__atomic_fetch_sub(&__weak, 1, __ATOMIC_ACQ_REL) == 1)
+    if (__ref_add(__weak, -1, __ATOMIC_ACQ_REL) == 1)
       __destroy();
   }
   long __use_count() const noexcept { return __atomic_load_n(&__shared, __ATOMIC_RELAXED); }

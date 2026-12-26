@@ -281,7 +281,8 @@ Both run on the clone made by the driver.
   MOVs, or through one accumulator operation (integer `ADD`, `MUL`, `AND`,
   `OR`, `XOR`), in which case an accumulator vreg starts at the identity
   element. Not done when the function takes or returns an aggregate, or when
-  any frame slot has its address taken.
+  any frame slot has its address taken. It runs again after inlining and the early
+  rounds, which may have removed what was in the way (`inlined_of`).
 * **Inlining** (`ir_inline`, levels 1 and up). A call to a function with IR is
   replaced by a copy of the callee's IR, placed after the call's block.
   * Size limit (instructions): 30 at `-O1`, 60 at `-O2` and above, 80 for
@@ -560,6 +561,11 @@ see the loads where they are.
 A store of 1, 2 or 4 bytes takes the value from before a `SEXT`, `ZEXT` or `AND`
 that changes only the bits above those it writes.
 
+#### Masked indexes (`mask_exts`, all levels)
+
+`x & c` of 32 bits, `c` not negative, extended to 64 is a zero extension; with a `c`
+of 255 or 65535 it is one of the low bits of `x` itself, without the `AND`.
+
 #### Division by constants (`lower_const_divs`)
 
 `x / d` and `x % d` for a constant `d` become a high multiply (`IR_SMULH`/
@@ -621,7 +627,10 @@ Both run at level 2 and up and can be turned off with `ANDOC_IR_VEC=0`.
   body (including one inner loop) is uniform across lanes, for example matmul's
   `j` loop. Each lane runs the source operations in source order, so no
   fast-math is needed. Runtime hulls of the accesses decide between the vector
-  and the scalar version.
+  and the scalar version, except for accesses to different frame slots; without any,
+  a constant number of iterations that the lanes divide leaves no scalar version.
+  `move_bases_out` first rewrites the address of `a[k][j]`, whose row is computed in
+  the loops, to one with the array as its base (undone if the nest is refused).
 
 This code is only produced after inlining. The vectors that a program declares itself
 are `V128` (or `F64`, for 8 bytes) from the start and are worked on by `IR_INSN`
@@ -644,6 +653,11 @@ Called by each emitter. Steps:
    that successor when the successor has no other predecessor (the copy of a
    call result into a variable that only the error path reads, say). The
    other path no longer runs it, and s and d stop overlapping.
+   (**Uses of copies**, `use_copies`, comes after step 4, at level 2 and up.) After
+   `d = mov s`, all later uses of s read d, if d has the value at each of them: then
+   s ends at the copy and the two can have one register. When there are calls after
+   the loop with the copy, the uses there read a new vreg, set at the loop's exit, so
+   that d does not have to outlive them.
 4. **Rotation sinking** (`sink_rotations`). In `T = mov V; ...; V = mov N`
    (Cython's `tmp = t; t = r; Py_DECREF(tmp)`), V's old and new values are
    live together while T is used, so the three need three registers and two
@@ -1108,9 +1122,9 @@ unchanged.
   `ANDOC_IR_AGGR=0` keeps structs and unions by value on the direct backend;
   `ANDOC_IR_SROA=0` disables the splitting of slots; `-fno-strict-aliasing`
   disables type-based aliasing.
-  In the register allocator, `ANDOC_RA_SINK=0`, `ANDOC_RA_ROT=0` and
-  `ANDOC_RA_COAL=0` disable copy sinking, rotation sinking and copy
-  coalescing.
+  In the register allocator, `ANDOC_RA_SINK=0`, `ANDOC_RA_ROT=0`,
+  `ANDOC_RA_COPY=0` and `ANDOC_RA_COAL=0` disable copy sinking, rotation sinking,
+  uses of copies and copy coalescing.
   `ANDOC_IR_TEST_NO_RA` skips the allocator and uses the locations already in
   the IR; it is a test hook for the unit tests, not for normal use.
 * **See the IR.** `-fdump-ir` writes to stderr:

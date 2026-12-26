@@ -1512,8 +1512,13 @@ bool passes_nothing(Type *ty) {
   return is_class(ty) && ty->cls->is_empty && target.arch == ARCH_X86_64 && !ty->cls->by_address;
 }
 
+// Also a plain class, if the C calling convention has its result in memory anyway:
+// the function can then make its variable there. (32 bytes aligned to 32 may be a
+// vector register.)
 bool returns_by_address(Type *ret) {
-  return by_address(ret);
+  if (!is_class(ret) || ret->cls->by_address)
+    return is_class(ret);
+  return ret->size > 16 && (target.arch == ARCH_ARM64 ? arm64_ret_indirect(ret) : ret->align <= 16);
 }
 
 // The C type of a function: with the address of a class result, `this` and
@@ -1521,7 +1526,7 @@ bool returns_by_address(Type *ret) {
 Type *lowered_type(CxxFunc *fn, Type *fty, CxxClass *this_cls, bool vtt) {
   Type *ret = fty->return_ty;
   bool is_member = this_cls && !(fn && fn->is_static);
-  bool sret = by_address(ret);
+  bool sret = returns_by_address(ret);
   Type *f = func_type(sret ? pointer_to(uncv(ret)) : passes_nothing(ret) || uses_auto(ret) ? ty_void : uncv(ret));
   f->is_variadic = fty->is_variadic;
   f->is_sret = sret;
@@ -1624,7 +1629,7 @@ Node *make_call(Node *callee, Type *fty, CxxFunc *fn, Node *this_ptr, Node *vtt,
     if (fn && fn->obj)
       lower_again(fn);
     prv = new_prvalue(uncv(ret), tok, &dest);
-    if (by_address(ret))
+    if (returns_by_address(ret))
       low[k++] = addr_of(dest);
   }
   if (this_ptr)
@@ -1662,7 +1667,7 @@ Node *make_call(Node *callee, Type *fty, CxxFunc *fn, Node *this_ptr, Node *vtt,
   if (fn && fn->attr.is_noreturn)
     c->nothrow = false;
   if (prv) {
-    if (by_address(ret) || rt->kind == TY_VOID)
+    if (returns_by_address(ret) || rt->kind == TY_VOID)
       prv->cxx->init = comma(pre, c);
     else
       prv->cxx->init = comma(pre, assign_node(dest, c));

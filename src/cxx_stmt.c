@@ -303,7 +303,7 @@ static bool is_result(Decl *v) {
   if (v->name != cx.result_name || !is_class(v->ty) || v->ty->is_volatile || cx.scope != cx.body_scope || cx.sret_used)
     return false;
   if (uses_auto(ret)) {
-    if (!v->ty->cls->by_address || (!is_plain_auto(ret) && ret != ty_decltype_auto))
+    if (!returns_by_address(v->ty) || (!is_plain_auto(ret) && ret != ty_decltype_auto))
       return false;
     set_return_type(v->ty);
     ret = cx.fn->ty->return_ty;

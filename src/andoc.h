@@ -1194,6 +1194,7 @@ void obj_sec_reserve_bss(ObjSection *sec, uint64_t size, uint64_t align); // gro
 // (SysV AMD64 psABI; AAPCS64) so code mixes with clang/gcc-built libraries.
 void codegen_x86_64(Obj *prog, ObjFile *out);
 void codegen_arm64(Obj *prog, ObjFile *out);
+bool arm64_ret_indirect(Type *ty);
 void codegen(Obj *prog, ObjFile *out);   // dispatches on target.arch (in codegen_common.c)
 // Helpers shared by both backends (codegen_common.c)
 char *obj_symbol_name(Obj *var);              // asm_name or name

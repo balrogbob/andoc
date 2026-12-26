@@ -5467,6 +5467,40 @@ static int narrow_stores(IrFunc *f) {
   return folds;
 }
 
+// The 32 bits of (x & c), c not negative, extended to 64: a zero extension, and for a
+// c of 8 or 16 bits one of x itself. These are the indexes of tables.
+static int mask_exts(IrFunc *f) {
+  int folds = 0;
+  for (int i = 0; i < f->nblocks; i++) {
+    IrBlock *b = f->blocks[i];
+    for (int k = 1; k < b->ninsts; k++) {
+      IrInst *e = &b->insts[k];
+      if ((e->op != IR_SEXT && e->op != IR_ZEXT) || e->bits != 32 || e->type != IRT_I64 || e->a.kind != IRO_VREG)
+        continue;
+      int d = k - 1;
+      while (d > 0 && k - d < 8 && !(b->insts[d].has_dst && b->insts[d].dst == e->a.vreg))
+        d--;
+      IrInst *in = &b->insts[d];
+      if (!in->has_dst || in->dst != e->a.vreg || in->op != IR_AND || in->type != IRT_I32 ||
+          in->a.kind != IRO_VREG || in->b.kind != IRO_IMM || (int32_t)in->b.imm < 0)
+        continue;
+      if (e->op == IR_SEXT) {
+        e->op = IR_ZEXT;
+        folds++;
+      }
+      bool same = in->a.vreg != in->dst && (in->b.imm == 0xFF || in->b.imm == 0xFFFF);
+      for (int j = d + 1; j < k && same; j++)
+        same = !b->insts[j].has_dst || b->insts[j].dst != in->a.vreg;
+      if (same) {
+        e->bits = in->b.imm == 0xFF ? 8 : 16;
+        e->a.vreg = in->a.vreg;
+        folds++;
+      }
+    }
+  }
+  return folds;
+}
+
 // --- Truncated and-with-constant (and_trunc_fold) ---------------------------
 // Block-local records, as in DefRec: a record is trusted while the serials it
 // stored still match (wser of each vreg; a definition takes a new serial) and
@@ -5574,6 +5608,7 @@ static int and_trunc_fold(IrFunc *f) {
 static void symbol_bases(IrFunc *f) {
   enum { MAX_SYM = 8 };
   bool any = false;
+  ir_compute_cfg(f);           // the loops
   for (int i = 0; i < f->nblocks; i++) {
     IrBlock *b = f->blocks[i];
     Obj *sym[MAX_SYM];
@@ -5682,7 +5717,7 @@ static void opt_rounds(IrFunc *f) {
     o->changes = 0;
     opt_resize(o);
     ir_drop_unreachable(f);     // also computes predecessors
-    o->changes += and_trunc_fold(f) + narrow_stores(f);
+    o->changes += and_trunc_fold(f) + narrow_stores(f) + mask_exts(f);
     opt_resize(o);
     count_uses(o);
     forward_defs(o);
