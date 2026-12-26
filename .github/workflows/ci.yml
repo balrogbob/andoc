@@ -45,6 +45,8 @@ jobs:
       - name: Optimizing backend (C and ABI tests at -O2, IR build check)
         run: |
           tests/ir/build_check.sh
+          tests/ir/atomic_check.sh
+          tests/ir/vec_shapes_check.sh
           ANDOC_OPT_LEVEL=2 tests/run_c_tests.sh --arch all
           ANDOC_OPT_LEVEL=2 tests/abi/run.sh --arch all
       - name: C++ front end (compared with g++)

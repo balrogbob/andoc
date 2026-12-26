@@ -68,7 +68,7 @@
 
 typedef uint32_t A64;
 
-enum { X0 = 0, X1 = 1, X2 = 2, X8 = 8, X16 = 16, X17 = 17, XZR = 31, SP = 31, LR = 30, FP = 29 };
+enum { X0 = 0, X1 = 1, X2 = 2, X3 = 3, X8 = 8, X16 = 16, X17 = 17, XZR = 31, SP = 31, LR = 30, FP = 29 };
 enum { V0 = 0, V1 = 1, V31 = 31 };
 enum {
   CC_EQ, CC_NE, CC_CS, CC_CC, CC_MI, CC_PL, CC_VS, CC_VC,
@@ -94,6 +94,7 @@ enum {
 
 #define ANDOC_IR_NO_RA_ENV "ANDOC_IR_TEST_NO_RA"
 #define A64_NOP 0xD503201Fu
+#define A64_DMB_ISH 0xD5033BBFu
 
 //
 // 1. Instruction encoders (each returns one word)
@@ -251,6 +252,14 @@ static A64 a64_cbz(bool x, bool nz, int rt, int32_t imm19) {
 }
 static A64 a64_blr(int rn) { return 0xD63F0000u | rn << 5; }
 static A64 a64_ret(int rn) { return 0xD65F0000u | rn << 5; }
+// Exclusive and other accesses with acquire or release order. sz: log2 of the size.
+static A64 a64_ldaxr(int sz, int rt, int rn) { return 0x085FFC00u | (uint32_t)sz << 30 | rn << 5 | rt; }
+static A64 a64_stlxr(int sz, int rs, int rt, int rn) {
+  return 0x0800FC00u | (uint32_t)sz << 30 | (uint32_t)rs << 16 | rn << 5 | rt;
+}
+static A64 a64_ldar(int sz, int rt, int rn) { return 0x08DFFC00u | (uint32_t)sz << 30 | rn << 5 | rt; }
+static A64 a64_stlr(int sz, int rt, int rn) { return 0x089FFC00u | (uint32_t)sz << 30 | rn << 5 | rt; }
+static A64 a64_mrs_tpidr(int rt) { return 0xD53BD040u | rt; }   // MRS Xt, TPIDR_EL0
 static A64 a64_brk(uint32_t imm) { return 0xD4200000u | (imm & 0xFFFF) << 5; }
 static A64 a64_rbit(bool x, int rd, int rn) { return (x ? 0xDAC00000u : 0x5AC00000u) | rn << 5 | rd; }
 static A64 a64_clz(bool x, int rd, int rn) { return (x ? 0xDAC01000u : 0x5AC01000u) | rn << 5 | rd; }
@@ -1113,7 +1122,7 @@ static void layout_frame(void) {
   for (int b = 0; b < F->nblocks; b++)
     for (int i = 0; i < F->blocks[b]->ninsts; i++) {
       IrInst *in = &F->blocks[b]->insts[i];
-      if (in->op == IR_CXMUL)
+      if (in->op == IR_CXMUL || in->op == IR_TLSADDR)
         has_call = true;
       if (in->op != IR_CALL)
         continue;
@@ -1206,7 +1215,12 @@ static void layout_frame(void) {
 // 5. Instructions
 //
 
+// The compare that the flags already answer (emit_atomic).
+static const IrInst *FLAGS_FOR;
+
 static void emit_flags(IrInst *in) {
+  if (in == FLAGS_FOR)
+    return;
   if (irt_is_fp(in->type)) {
     int fa = fp_src(in->a.vreg, V0);
     int fb = fp_src(in->b.vreg, V1);
@@ -2260,6 +2274,146 @@ static bool insns_ok(void) {
   return true;
 }
 
+// --- Atomic operations (see ir.h) --------------------------------------------
+//
+// As codegen_arm64.c has them: ldar, stlr, and loops of ldaxr and stlxr. No
+// other memory access may be between those two, so all operands are in
+// registers before the loop: the address in its own or x16, the operands in
+// theirs or x1 and x2. The new value is made in x2, w3 has the status.
+
+static int atomic_addr(IrAddr *ad, int size) {
+  int base, idx;
+  int64_t off;
+  bool sh;
+  mem_operand(ad, size, &base, &off, &idx, &sh);
+  if (idx >= 0)
+    add_scaled(X16, base, idx, sh ? size : 1);
+  else if (off)
+    add_imm(X16, base, off);
+  else
+    return base;
+  return X16;
+}
+
+static int atomic_src(IrOperand *o, int scratch) {
+  if (o->kind == IRO_VREG)
+    return is_zero_vreg(o->vreg) ? XZR : gp_src(o->vreg, scratch);
+  if (o->imm == 0)
+    return XZR;
+  mov_imm(scratch, o->imm);
+  return scratch;
+}
+
+// Whether an immediate can do ra <op> v (as addsub_imm and logic_imm have it).
+static bool atomic_imm(IrOp op, bool x, int64_t v) {
+  int n, immr, imms;
+  if (op != IR_ADD && op != IR_SUB)
+    return bitmask_encode((uint64_t)v, x, &n, &immr, &imms);
+  return (v >= -4095 && v <= 4095) || (v > 0 && v <= 4095 * 4096 && (v & 4095) == 0);
+}
+
+// Writes the old value from register r, which has it zero-extended.
+static void atomic_result(IrInst *in, int r) {
+  if (!in->has_dst || loc_of(in->dst)->kind == IRL_NONE)
+    return;
+  int rd = gp_dst(in->dst);
+  if (in->mem_size < 4 && in->mem_signed)
+    E(a64_bfm(BF_SBFM, false, rd, r, 0, 8 * in->mem_size - 1));
+  else
+    mov_gp(true, rd, r);
+  gp_done(in->dst, rd);
+}
+
+static bool same_operand(const IrOperand *a, const IrOperand *b) {
+  return a->kind == b->kind && (a->kind == IRO_VREG ? a->vreg == b->vreg : a->imm == b->imm);
+}
+
+static void emit_atomic(IrInst *in) {
+  if (in->op == IR_FENCE) {
+    E(A64_DMB_ISH);
+    return;
+  }
+  int size = in->mem_size, sz = log2_size(size);
+  bool x = size == 8;
+  int addr = atomic_addr(&in->addr, size);
+  if (in->op == IR_ALOAD && irt_is_fp(in->type)) {
+    int fd = fp_dst(in->dst);
+    E(a64_ldar(sz, X0, addr));
+    E(a64_fmov_to_fp(x, fd, X0));
+    fp_done(in->dst, fd);
+    return;
+  }
+  int old = in->has_dst ? gp_dst(in->dst) : X0;
+  if (in->op == IR_ALOAD) {
+    E(a64_ldar(sz, old, addr));
+    atomic_result(in, old);
+    return;
+  }
+  IrOperand a = in->a;
+  IrOp op = in->op == IR_RMW ? in->vop == IR_NOT ? IR_AND : in->vop : IR_MOV;
+  if (a.kind == IRO_IMM && size < 8)      // as many equal bits as possible
+    a.imm = size == 4 ? (int32_t)a.imm : size == 2 ? (int16_t)a.imm : (int8_t)a.imm;
+  bool imm = a.kind == IRO_IMM && (in->op == IR_CAS ? in->a.imm >= 0 && in->a.imm <= 4095
+                                                    : in->op == IR_RMW && atomic_imm(op, x, a.imm));
+  int v = imm ? XZR : atomic_src(in->op == IR_CAS ? &in->a : &a, X1);
+  if (in->op == IR_ASTORE) {
+    E(a64_stlr(sz, v, addr));
+    return;
+  }
+  int new = in->op == IR_CAS ? atomic_src(&in->b, X2) : in->op == IR_RMW ? X2 : v;
+  if (old == addr || old == v || old == new)
+    old = X0;
+  int64_t loop = here(), skip = -1;
+  E(a64_ldaxr(sz, old, addr));
+  if (in->op == IR_CAS) {
+    if (imm)
+      E(a64_addsub_imm(x, true, true, XZR, old, (uint32_t)in->a.imm, false));
+    else
+      E(a64_addsub_reg(x, true, true, XZR, old, v));
+    skip = here();
+    E(0);
+  } else if (in->op == IR_RMW) {
+    if (!imm)
+      binop_reg(op, x, X2, old, v);
+    else if (op == IR_ADD || op == IR_SUB)
+      addsub_imm(x, op == IR_SUB, X2, old, a.imm);
+    else
+      logic_imm(op, x, X2, old, a.imm);
+    if (in->vop == IR_NOT)
+      E(a64_logic_reg(LOG_ORN, x, X2, XZR, X2));
+  }
+  E(a64_stlxr(sz, X3, new, addr));
+  E(a64_cbz(false, true, X3, (int32_t)((loop - here()) / 4)));
+  if (skip >= 0) {
+    buf_patch_u32(TXT, skip, a64_bcond(CC_NE, (int32_t)((here() - skip) / 4)));
+    // The builder has the compare in the same block, next to it.
+    const IrInst *c = in + 1;
+    IrOperand d = {.kind = IRO_VREG, .vreg = in->dst};
+    if (in->has_dst && (c->op == IR_CBR || c->op == IR_CMP) && (c->cond == IRC_EQ || c->cond == IRC_NE) &&
+        ((same_operand(&c->a, &d) && same_operand(&c->b, &in->a)) ||
+         (same_operand(&c->b, &d) && same_operand(&c->a, &in->a))))
+      FLAGS_FOR = c;
+  }
+  atomic_result(in, old);
+}
+
+// A TLS descriptor: its call writes x0, x1, x30 and the flags.
+static void emit_tlsaddr(IrInst *in) {
+  ObjSymbol *sym = obj_symbol(OUT, obj_symbol_name(in->addr.sym));
+  obj_reloc(SEC, here(), R_AARCH64_TLSDESC_ADR_PAGE21, sym, 0);
+  E(a64_adr(true, X0, 0));
+  obj_reloc(SEC, here(), R_AARCH64_TLSDESC_LD64_LO12, sym, 0);
+  E(a64_ldst_uimm(MEM_LDRX, 3, X1, X0, 0));
+  obj_reloc(SEC, here(), R_AARCH64_TLSDESC_ADD_LO12, sym, 0);
+  E(a64_addsub_imm(true, false, false, X0, X0, 0, false));
+  obj_reloc(SEC, here(), R_AARCH64_TLSDESC_CALL, sym, 0);
+  E(a64_blr(X1));
+  E(a64_mrs_tpidr(X1));
+  int rd = gp_dst(in->dst);
+  E(a64_addsub_reg(true, false, false, rd, X0, X1));
+  gp_done(in->dst, rd);
+}
+
 static void emit_inst(IrInst *in) {
   switch (in->op) {
   case IR_CONST:
@@ -2335,6 +2489,10 @@ static void emit_inst(IrInst *in) {
   case IR_ADDR: emit_addr(in); break;
   case IR_COPY: case IR_ZERO: emit_copy_zero(in); break;
   case IR_CALL: emit_call(in); break;
+  case IR_ALOAD: case IR_ASTORE: case IR_XCHG: case IR_RMW: case IR_CAS: case IR_FENCE:
+    emit_atomic(in);
+    break;
+  case IR_TLSADDR: emit_tlsaddr(in); break;
   case IR_PARAM: emit_param(in); break;
   case IR_RES2: {   // nothing after the call wrote v1
     if (loc_of(in->dst)->kind == IRL_NONE)
@@ -2439,7 +2597,7 @@ static void emit_terminator(IrInst *in, int next) {
     int t0 = in->target[0]->id, t1 = in->target[1]->id;
     bool zero_rhs = in->b.kind == IRO_IMM ? in->b.imm == 0
                   : in->b.kind == IRO_VREG && is_zero_vreg(in->b.vreg);
-    if (zero_rhs && (in->cond == IRC_EQ || in->cond == IRC_NE) && !irt_is_fp(in->type)) {
+    if (zero_rhs && in != FLAGS_FOR && (in->cond == IRC_EQ || in->cond == IRC_NE) && !irt_is_fp(in->type)) {
       // Compare with zero: cbz / cbnz, no flags. The taken sense of the
       // branch is "condition true", so it is cbnz when cond is NE.
       bool x = in->type == IRT_I64;
@@ -2581,6 +2739,7 @@ static bool emit_body(void) {
   IrAsmEnv env = {.obj = OUT, .sec = SEC, .f = F, .base = BASE, .slot = asm_slot, .remat = remat_into,
                   .jump_block = asm_jump_block, .jump_to = asm_jump_to, .block_pos = asm_block_pos};
   NFIXUPS = 0;
+  FLAGS_FOR = NULL;
   emit_prologue();
   for (int b = 0; b < F->nblocks; b++) {
     IrBlock *blk = F->blocks[b];

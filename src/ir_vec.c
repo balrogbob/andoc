@@ -2,7 +2,8 @@
 //
 // Part 1: innermost loops that are one block after loop rotation:
 //
-//   H:   ... cbr COND(ctr, n) -> B, E          (the loop test before the loop)
+//   H:   ... cbr COND(ctr, n) -> B, E          (the loop test before the loop,
+//                                                maybe simplified or left out)
 //   B:   body; ctr = ctr + 1; cbr COND(ctr, n) -> B, E
 //
 // The vectorizer adds blocks between H and B. Nothing of B's own meaning
@@ -20,7 +21,8 @@
 //   EX:  reductions combined into their scalar vregs (VEXTRACT + scalar op);
 //        cbr COND(ctr, n) -> B, E                  (the header test again)
 //
-// H's true edge goes to C1 instead of B. Scalar vregs keep their names: the
+// H's edge to B goes to C1 instead, or first to a block with the loop's test if
+// H has another one. Scalar vregs keep their names: the
 // vector loop writes the induction variables and the reduction results, so
 // B and EX continue with the right values (no phis, the IR is not SSA).
 //
@@ -56,6 +58,8 @@
 #include <stdio.h>
 
 enum { CL_NONE, CL_IV, CL_CTR, CL_RED };
+
+#define SHORT_TRIP 12
 
 typedef struct {
   bool store;
@@ -1110,6 +1114,19 @@ static bool build(Ctx *c) {
   return true;
 }
 
+// Whether the loop with the test term is known to run only a few times: from the
+// constant that its counter has at the end of H to a constant.
+static bool short_trip(IrBlock *H, IrInst *term) {
+  if (term->a.kind != IRO_VREG || term->b.kind != IRO_IMM)
+    return false;
+  for (int k = H->ninsts - 1; k >= 0; k--) {
+    IrInst *in = &H->insts[k];
+    if (in->has_dst && in->dst == term->a.vreg)
+      return in->op == IR_CONST && term->b.imm - in->imm < SHORT_TRIP;
+  }
+  return false;
+}
+
 static bool try_loop(IrFunc *f, int bi) {
   IrBlock *B = f->blocks[bi];
   if (B->ninsts < 2)
@@ -1117,7 +1134,7 @@ static bool try_loop(IrFunc *f, int bi) {
   IrInst *term = &B->insts[B->ninsts - 1];
   if (term->op != IR_CBR || term->target[0] != B || term->target[1] == B)
     return false;
-  // The only entry is H's true edge, and H tests the same condition.
+  // The only entry is an edge from H.
   IrBlock *H = NULL;
   int nout = 0;
   bool self = false;
@@ -1132,9 +1149,15 @@ static bool try_loop(IrFunc *f, int bi) {
   if (!self || nout != 1 || H->ninsts == 0)
     return false;
   IrInst *ht = &H->insts[H->ninsts - 1];
-  if (ht->op != IR_CBR || ht->target[0] != B || ht->target[1] == B)
+  if (ir_unwind(H) || (ht->op != IR_JMP && ht->op != IR_BR && ht->op != IR_CBR) ||
+      (ht->op != IR_JMP && ht->target[0] == ht->target[1]))
     return false;
-  if (ht->cond != term->cond || !same_op(&ht->a, &term->a) || !same_op(&ht->b, &term->b))
+  // The trip count below holds if the loop's condition is true at the start. H
+  // often tests it in another form, simplified for a counter that starts at a
+  // constant, or does not test it because it is known.
+  bool same = ht->op == IR_CBR && ht->target[0] == B && ht->cond == term->cond && same_op(&ht->a, &term->a) &&
+              same_op(&ht->b, &term->b);
+  if (!same && short_trip(H, term))
     return false;
 
   int nv = f->nvregs;
@@ -1170,7 +1193,18 @@ static bool try_loop(IrFunc *f, int bi) {
     int nb_old = f->nblocks, ns_old = f->nslots;
     ok = build(&c);
     if (ok) {
-      ht->target[0] = c.c1;
+      IrBlock *start = c.c1;
+      if (!same) {
+        start = ir_new_block(f);
+        IrInst *t = ir_append(start, IR_CBR);
+        t->type = term->type;
+        t->cond = term->cond;
+        t->a = term->a;
+        t->b = term->b;
+        t->target[0] = c.c1;
+        t->target[1] = B;
+      }
+      ht->target[ht->target[0] != B] = start;
     } else {
       rollback(f, nb_old);
       f->nslots = ns_old;   // iota slots of the failed build
@@ -1613,8 +1647,8 @@ static bool analyze_outer(OCtx *o) {
     IrBlock *bb = f->blocks[b];
     for (int k = 0; k < bb->ninsts; k++) {
       IrInst *in = &bb->insts[k];
-      if (o->inR[b] && (in->op == IR_INSN || irt_is_vec(in->type)))
-        return false;      // the program's own vectors
+      if (o->inR[b] && (in->op == IR_INSN || irt_is_vec(in->type) || ir_is_atomic(in) || in->op == IR_TLSADDR))
+        return false;      // the program's own vectors, or what has an order
       if (in->has_dst && in->dst < nv) {
         if (o->inR[b])
           o->ndef[in->dst]++;

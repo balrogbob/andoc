@@ -49,6 +49,9 @@ typedef struct {
   struct Try *cur_try;       // the ND_TRY whose body is being built
   struct Try *cur_handler;   // the ND_TRY whose handler is being built
   IrInst *last_cbr;      // the IR_CBR emit_cbr made last (gen_cond_br_h sets its hint)
+  Obj *tls;              // the thread-local variable whose address tls_blk computed last,
+  int tls_vreg;          // and that address
+  IrBlock *tls_blk;
 } Ctx;
 
 typedef struct Try {
@@ -251,8 +254,6 @@ static const char *type_problem(Type *t, int depth) {
     return NULL;
   if (depth > 32)
     return "type nested too deeply";
-  if (t->is_atomic)
-    return "_Atomic object";
   switch (t->kind) {
   case TY_LDOUBLE:
     return target.long_double_is_double ? NULL : "long double";
@@ -415,6 +416,24 @@ static void scan_asm(Ctx *c, Node *n) {
   scan(c, n->asm_outputs);
 }
 
+// The local variable whose address ND_CAS takes for the expected value, if that is
+// all it needs the address for; or NULL. The IR reads and writes the variable.
+static Obj *cas_local(Node *n) {
+  Node *o = n->cas_old;
+  if (o->kind != ND_ADDR || o->lhs->kind != ND_VAR || !o->lhs->var->is_local)
+    return NULL;
+  Type *t = o->lhs->var->ty;
+  return is_scalar_ty(t) && t->kind != TY_VECTOR && t->size == n->cas_new->ty->size ? o->lhs->var : NULL;
+}
+
+// The object of an atomic operation is accessed as type t. The pointer to it has
+// another type for the guard of a static variable, of which only one byte is read.
+static void check_atomic(Ctx *c, Type *t, Node *addr) {
+  if (!is_scalar_ty(t) || t->kind == TY_VECTOR || t->size > 8 || (t->size & (t->size - 1)) ||
+      (addr && addr->ty->base && addr->ty->base->size != t->size))
+    bail(c, "atomic operation on an object of an unusual type");
+}
+
 static void scan(Ctx *c, Node *n) {
   for (; n; n = n->next) {
     const char *p = type_problem(n->ty, 0);
@@ -424,9 +443,18 @@ static void scan(Ctx *c, Node *n) {
     case ND_ASM:
       scan_asm(c, n);
       break;
-    case ND_CAS: case ND_EXCH: case ND_ATOMIC_RMW: case ND_ATOMIC_LOAD: case ND_ATOMIC_STORE:
-    case ND_FENCE:
-      bail(c, "atomic operation");
+    case ND_CAS:
+      check_atomic(c, n->cas_new->ty, n->cas_addr);
+      scan(c, n->cas_addr);
+      scan(c, cas_local(n) ? n->cas_old->lhs : n->cas_old);
+      scan(c, n->cas_new);
+      break;
+    case ND_ATOMIC_LOAD:
+      check_atomic(c, n->ty, NULL);
+      break;
+    case ND_EXCH: case ND_ATOMIC_RMW: case ND_ATOMIC_STORE:
+      check_atomic(c, n->rhs->ty, n->lhs);
+      break;
     case ND_GOTO_EXPR:
       bail(c, "computed goto");
     case ND_LABEL_VAL:
@@ -440,8 +468,6 @@ static void scan(Ctx *c, Node *n) {
         bail(c, "builtin not implemented in the IR");
       break;
     case ND_VAR:
-      if (n->var->is_tls)
-        bail(c, "thread-local variable");
       if (n->var->is_local)
         note_local(c, n->var);
       break;
@@ -745,11 +771,23 @@ static void zero_var(Ctx *c, Obj *v, VarInfo *vi) {
 }
 
 static bool promotable(Ctx *c, Obj *v) {
-  return (is_scalar_ty(v->ty) || is_pair_ty(v->ty)) && !v->ty->is_volatile && !ptr_get(&c->addr_taken, v);
+  return (is_scalar_ty(v->ty) || is_pair_ty(v->ty)) && !v->ty->is_volatile && !v->ty->is_atomic &&
+         !ptr_get(&c->addr_taken, v);
 }
 
 // Address of a variable's memory: a frame slot or a global symbol.
 static IrAddr var_addr(Ctx *c, Obj *v) {
+  if (v->is_tls) {
+    if (c->tls != v || !c->cur || c->tls_blk != c->cur) {
+      IrInst *in = emit(c, IR_TLSADDR, IRT_I64);
+      in->addr = (IrAddr){.kind = IRA_SYM, .sym = v};
+      in->has_dst = true;
+      in->dst = c->tls_vreg = new_vreg(c, IRT_I64);
+      c->tls = v;
+      c->tls_blk = c->cur;
+    }
+    return (IrAddr){.kind = IRA_VREG, .vreg = c->tls_vreg};
+  }
   if (!v->is_local)
     return (IrAddr){.kind = IRA_SYM, .sym = v};
   VarInfo *vi = var_info(c, v);
@@ -870,6 +908,7 @@ static int agg_zero_temp(Ctx *c, Type *t) {
 
 static IrAddr gen_addr(Ctx *c, Node *n);
 static Pair gen_pair(Ctx *c, Node *n);
+static int gen_cas(Ctx *c, Node *n, IrBlock *yes, IrBlock *no, int hint);
 static void gen_effects(Ctx *c, Node *n);
 static int gen_expr(Ctx *c, Node *n);
 static void gen_stmt(Ctx *c, Node *n);
@@ -902,6 +941,8 @@ static IrAddr gen_addr(Ctx *c, Node *n) {
 // Mirrors gen_bitfield_load (non-overhanging fields only).
 static int gen_bitfield_load(Ctx *c, Node *n) {
   Member *m = n->member;
+  if (m->ty->is_atomic)
+    bail(c, "plain access to an _Atomic object");
   IrAddr a = gen_addr(c, n);
   IrType t = m->ty->size == 8 ? IRT_I64 : IRT_I32;
   int bits = irt_size(t) * 8;
@@ -1040,6 +1081,9 @@ static void gen_cond_br_h(Ctx *c, Node *n, IrBlock *yes, IrBlock *no, int hint) 
   }
   case ND_NOT:
     gen_cond_br_h(c, n->lhs, no, yes, -hint);
+    return;
+  case ND_CAS:
+    gen_cas(c, n, yes, no, hint);
     return;
   case ND_COMMA:
     gen_effects(c, n->lhs);
@@ -1192,6 +1236,8 @@ static Pair assign_pair(Ctx *c, Node *n) {
 // Mirrors gen_assign and gen_bitfield_assign.
 static int gen_assign(Ctx *c, Node *n) {
   Node *l = n->lhs;
+  if (l->ty->is_atomic)
+    bail(c, "plain access to an _Atomic object");
   if (l->kind == ND_MEMBER && l->member->is_bitfield)
     return gen_bitfield_assign(c, n);
   int part = l->kind == ND_MEMBER ? part_vreg(c, l) : -1;
@@ -1515,6 +1561,8 @@ static int alias_class(Node *n) {
 
 // The value of the lvalue n, which is at address a.
 static int load_lvalue(Ctx *c, IrAddr a, Node *n) {
+  if (n->ty->is_atomic)
+    bail(c, "plain access to an _Atomic object");
   int v = load_value(c, a, n->ty, vol_node(n));
   IrInst *in = c->cur->ninsts ? &c->cur->insts[c->cur->ninsts - 1] : NULL;
   if (in && in->op == IR_LOAD && in->dst == v)
@@ -1571,6 +1619,116 @@ static Pair gen_pair(Ctx *c, Node *n) {
     break;
   }
   bail(c, "unsupported complex expression");
+}
+
+// --- Atomic operations -------------------------------------------------------
+
+// The value v of type t as the integer that the atomic operations take, or back.
+static int atomic_bits(Ctx *c, int v, Type *t, bool back) {
+  IrType it = t->size == 8 ? IRT_I64 : IRT_I32, to = back ? ir_type(c, t) : it;
+  return vtype(c, v) == to ? v : emit_cvt(c, IR_BITCAST, to, v, 0);
+}
+
+static IrInst *emit_atomic(Ctx *c, IrOp op, IrAddr a, Type *t) {
+  IrInst *in = emit(c, op, t->size == 8 ? IRT_I64 : IRT_I32);
+  in->addr = a;
+  in->mem_size = t->size;
+  in->mem_signed = !is_uns(t) && t->size < 4;
+  return in;
+}
+
+// The operand and the address, in this order.
+static int gen_atomic(Ctx *c, Node *n) {
+  bool load = n->kind == ND_ATOMIC_LOAD;
+  Type *t = load ? n->ty : n->rhs->ty;
+  int v = load ? -1 : atomic_bits(c, gen_expr(c, n->rhs), t, false);
+  IrAddr a = {.kind = IRA_VREG, .vreg = gen_expr(c, n->lhs)};
+  static const IrOp ops[] = {[ND_ATOMIC_LOAD - ND_CAS] = IR_ALOAD, [ND_ATOMIC_STORE - ND_CAS] = IR_ASTORE,
+                             [ND_EXCH - ND_CAS] = IR_XCHG, [ND_ATOMIC_RMW - ND_CAS] = IR_RMW};
+  IrInst *in = emit_atomic(c, ops[n->kind - ND_CAS], a, t);
+  if (!load)
+    in->a = vop(c, v);
+  if (n->kind == ND_ATOMIC_STORE)
+    return -1;
+  if (load)
+    in->type = ir_type(c, t);
+  int d = new_vreg(c, in->type);
+  in->has_dst = true;
+  in->dst = d;
+  if (n->kind != ND_ATOMIC_RMW)
+    return load ? d : atomic_bits(c, d, t, true);
+  static const IrOp rmw[] = {[AT_ADD] = IR_ADD, [AT_SUB] = IR_SUB, [AT_AND] = IR_AND,
+                             [AT_OR] = IR_OR, [AT_XOR] = IR_XOR, [AT_NAND] = IR_NOT};
+  in->vop = rmw[n->atomic_op];
+  if (n->atomic_fetch_first)
+    return d;
+  bool nand = in->vop == IR_NOT;
+  int r = emit_bin(c, nand ? IR_AND : in->vop, vtype(c, d), d, vop(c, v));
+  if (nand)
+    r = emit_un(c, IR_NOT, vtype(c, d), r);
+  return is_intlike(t) ? narrow(c, r, t) : r;
+}
+
+// A compare-exchange, which goes on at yes or, with the value found stored where
+// the expected one was, at no.
+// If yes is NULL and the latter is a variable in a register, no branch is needed:
+// returns whether it stored.
+static int gen_cas(Ctx *c, Node *n, IrBlock *yes, IrBlock *no, int hint) {
+  Type *t = n->cas_new->ty;
+  Obj *var = cas_local(n);
+  VarInfo *vi = var ? var_info(c, var) : NULL;
+  bool reg = vi && vi->promoted;
+  int want = atomic_bits(c, gen_expr(c, n->cas_new), t, false), old;
+  IrAddr oa = {0};
+  bool vol = !reg && (var ? var->ty->is_volatile : n->cas_old->ty->base && n->cas_old->ty->base->is_volatile);
+  if (!reg)
+    oa = (IrAddr){.kind = IRA_VREG, .vreg = gen_expr(c, n->cas_old)};
+  int addr = gen_expr(c, n->cas_addr);
+  IrType it = vtype(c, want);
+  if (reg) {
+    old = atomic_bits(c, vi->vreg, var->ty, false);
+    if (t->size < 4)
+      old = emit_cvt(c, IR_ZEXT, IRT_I32, old, t->size * 8);
+  } else {
+    old = emit_load(c, oa, it, t->size, false, vol);
+  }
+  IrInst *in = emit_atomic(c, IR_CAS, (IrAddr){.kind = IRA_VREG, .vreg = addr}, t);
+  in->mem_signed = false;
+  in->a = vop(c, old);
+  in->b = vop(c, want);
+  int d = new_vreg(c, it);
+  in->has_dst = true;
+  in->dst = d;
+  if (!yes && reg) {
+    int r = emit_cmp(c, IRC_EQ, d, vop(c, old));
+    emit_mov(c, vi->vreg, atomic_bits(c, is_intlike(var->ty) ? narrow(c, d, var->ty) : d, var->ty, true));
+    return r;
+  }
+  // As constants, so that a branch on the result can be threaded.
+  IrBlock *fail = alloc_block(c), *end = NULL;
+  int r = -1;
+  if (!yes) {
+    r = new_vreg(c, IRT_I32);
+    yes = alloc_block(c);
+    end = alloc_block(c);
+  }
+  emit_cbr(c, IRC_EQ, d, vop(c, old), yes, fail);
+  c->last_cbr->hint = hint;
+  place(c, fail);
+  if (reg)
+    emit_mov(c, vi->vreg, atomic_bits(c, is_intlike(var->ty) ? narrow(c, d, var->ty) : d, var->ty, true));
+  else
+    emit_store(c, oa, d, t->size, vol);
+  if (end) {
+    const_into(c, r, 0);
+    jump(c, end);
+    place(c, yes);
+    const_into(c, r, 1);
+    place(c, end);
+  } else {
+    jump(c, no);
+  }
+  return r;
 }
 
 // Evaluates n for its side effects.
@@ -1781,6 +1939,8 @@ static int gen_expr(Ctx *c, Node *n) {
     return addr_vreg(c, gen_addr(c, n->lhs));
   case ND_CAST: {
     int v = gen_expr(c, n->lhs);
+    if (n->lhs->kind == ND_CAS && n->ty->kind == TY_BOOL)
+      return v;
     return conv(c, v, n->lhs->ty, n->ty);
   }
   case ND_ASSIGN:
@@ -1814,6 +1974,13 @@ static int gen_expr(Ctx *c, Node *n) {
     return gen_compare(c, n);
   case ND_FUNCALL:
     return gen_call(c, n, NULL);
+  case ND_ATOMIC_LOAD: case ND_ATOMIC_STORE: case ND_EXCH: case ND_ATOMIC_RMW:
+    return gen_atomic(c, n);
+  case ND_CAS:
+    return gen_cas(c, n, NULL, NULL, 0);
+  case ND_FENCE:
+    emit(c, IR_FENCE, IRT_I32);
+    return -1;
   case ND_STMT_EXPR:
     return gen_stmt_expr(c, n, NULL);
   case ND_EXPR_STMT:

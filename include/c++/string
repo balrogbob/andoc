@@ -220,24 +220,47 @@ public:
   void resize(size_type n) { resize(n, C()); }
 
   // Appending.
-  void push_back(C c) {
-    size_type n = size();
-    if (n == capacity())
+  void push_back(C c) {   // looks once whether it is long
+    size_type n;
+    if (!__is_long()) {
+      n = __r.s.size >> 1;
+      if (n < __short_cap) {
+        __r.s.data[n] = c;
+        __set_short(n + 1);
+        return;
+      }
       __grow(n + 1);
-    C* d = __data();
+    } else {
+      n = __r.l.size;
+      if (__builtin_expect(n == __r.l.cap >> 1, 0))
+        __grow(n + 1);
+    }
+    __r.l.size = n + 1;
+    C* d = __r.l.data;
     d[n] = c;
-    __set_size(n + 1);
+    d[n + 1] = C();
   }
   void pop_back() { __set_size(size() - 1); }
   basic_string& append(const C* s, size_type n) {
-    size_type old = size();
-    if (n <= capacity() - old) {
-      // s may point into this string, but never at or past old.
-      Tr::move(__data() + old, s, n);
-      __set_size(old + n);
-      return *this;
+    // s may point into this string, but never at or past its end.
+    if (__is_long()) {
+      size_type old = __r.l.size;
+      if (n <= (__r.l.cap >> 1) - old) {
+        C* d = __r.l.data + old;
+        __r.l.size = old + n;
+        Tr::move(d, s, n);
+        d[n] = C();
+        return *this;
+      }
+    } else {
+      size_type old = __r.s.size >> 1;
+      if (n <= __short_cap - old) {
+        Tr::move(__r.s.data + old, s, n);
+        __set_short(old + n);
+        return *this;
+      }
     }
-    return __replace(old, 0, s, n);
+    return __replace(size(), 0, s, n);
   }
   basic_string& append(const C* s) { return append(s, Tr::length(s)); }
   basic_string& append(const basic_string& o) { return append(o.data(), o.size()); }
@@ -511,20 +534,22 @@ private:
     __r.s.size = 0;
     __r.s.data[0] = C();
   }
+  void __set_short(size_type n) noexcept {
+    __r.s.size = static_cast<unsigned char>(n << 1);
+    __r.s.data[n] = C();
+  }
   void __set_size(size_type n) noexcept {
     if (__is_long()) {
       __r.l.size = n;
       __r.l.data[n] = C();
     } else {
-      __r.s.size = static_cast<unsigned char>(n << 1);
-      __r.s.data[n] = C();
+      __set_short(n);
     }
   }
   // Sets up room for n characters and returns where they go.
   C* __init_size(size_type n) {
     if (n <= __short_cap) {
-      __r.s.size = static_cast<unsigned char>(n << 1);
-      __r.s.data[n] = C();
+      __set_short(n);
       return __r.s.data;
     }
     if (n > max_size())
