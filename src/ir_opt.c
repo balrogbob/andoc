@@ -795,7 +795,7 @@ static void update_ext(Opt *o, IrInst *in) {
     if (in->a.kind == IRO_VREG && ext_get(o, in->a.vreg, &nb, &sg))
       have = true;
     break;
-  case IR_LOAD:
+  case IR_LOAD: case IR_ALOAD: case IR_XCHG: case IR_RMW: case IR_CAS:
     // Narrow loads are extended to their type (ir.h: loads extend).
     if (in->mem_size == 1 || in->mem_size == 2) {
       nb = in->mem_size * 8;
@@ -1386,14 +1386,23 @@ static bool walk_inst(Opt *o, IrBlock *b, int k, IrInst *in, int g) {
       in->addr.vreg = p.vreg;
     }
   } else {
-    bool imm_ok = (is_int_binop(in->op) || in->op == IR_CMP || in->op == IR_CBR) &&
+    bool imm_ok = (is_int_binop(in->op) || in->op == IR_CMP || in->op == IR_CBR || ir_is_atomic(in)) &&
                   !irt_is_fp(in->type);
     if (in->a.kind == IRO_VREG)
-      rewrite_val(o, &in->a, false);
+      rewrite_val(o, &in->a, ir_is_atomic(in));
     if (in->b.kind == IRO_VREG)
       rewrite_val(o, &in->b, imm_ok);
     if (in->op == IR_LOAD || in->op == IR_STORE || in->op == IR_ADDR)
       rewrite_addr(o, &in->addr, form_indexed && in->op != IR_ADDR);
+    if (ir_is_atomic(in) && in->op != IR_FENCE) {
+      IrAddr ad = in->addr;
+      int changes = o->changes;
+      rewrite_addr(o, &ad, form_indexed);
+      if (ad.kind == IRA_SLOT)
+        o->changes = changes;   // (ir.h: never a slot)
+      else
+        in->addr = ad;
+    }
   }
 
   fold_xor_cmp(o, in);
@@ -1749,7 +1758,7 @@ static void jump_thread(Opt *o) {
     bool ok = true;
     for (int k = 0; k < j->ninsts - 1 && ok; k++)
       ok = removable(&j->insts[k]) && j->insts[k].op != IR_CALL && j->insts[k].op != IR_CXMUL &&
-           j->insts[k].op != IR_ASMOUT;
+           j->insts[k].op != IR_ASMOUT && j->insts[k].op != IR_TLSADDR;
     if (!ok)
       continue;
     int np = j->npreds;
@@ -1874,7 +1883,7 @@ static bool removable(IrInst *in) {
   case IR_FADD: case IR_FSUB: case IR_FMUL: case IR_FDIV: case IR_FNEG: case IR_CMP:
   case IR_SEXT: case IR_ZEXT: case IR_TRUNC: case IR_SITOF: case IR_UITOF:
   case IR_FTOSI: case IR_FTOUI: case IR_FEXT: case IR_FTRUNC: case IR_BITCAST:
-  case IR_ADDR: case IR_CXMUL: case IR_ASMOUT: case IR_LPAD:
+  case IR_ADDR: case IR_CXMUL: case IR_ASMOUT: case IR_LPAD: case IR_TLSADDR:
     return true;
   default:
     return false;
@@ -1996,7 +2005,7 @@ static void dce(Opt *o) {
         gone++;
         continue;
       }
-      if (in->op == IR_CALL && in->has_dst && mark[in->dst] != i + 1 && !in->aggr &&
+      if ((in->op == IR_CALL || ir_is_atomic(in)) && in->has_dst && mark[in->dst] != i + 1 && !in->aggr &&
           !(k + 1 < b->ninsts && in[1].op == IR_RES2))
         in->has_dst = false;   // nothing reads the result
       if (in->has_dst)
@@ -2069,7 +2078,7 @@ static bool licm_pure(IrInst *in) {
   case IR_SMULH: case IR_UMULH:
   case IR_FADD: case IR_FSUB: case IR_FMUL: case IR_FDIV: case IR_FNEG: case IR_CMP:
   case IR_SEXT: case IR_ZEXT: case IR_TRUNC: case IR_SITOF: case IR_UITOF:
-  case IR_FEXT: case IR_FTRUNC: case IR_BITCAST: case IR_ADDR:
+  case IR_FEXT: case IR_FTRUNC: case IR_BITCAST: case IR_ADDR: case IR_TLSADDR:
     return true;
   default:
     return false;
@@ -2236,6 +2245,14 @@ static bool load_can_move(LoopMem *m, const Dom *dom, IrInst *in, int b, const b
   return m->nexits > 0;
 }
 
+// Whether block b of the loop with header h runs in each iteration.
+static bool each_time(const Dom *dom, IrBlock *h, int b) {
+  for (int q = 0; q < h->npreds; q++)
+    if (dominates(dom, h->id, h->preds[q]->id) && !dominates(dom, b, h->preds[q]->id))
+      return false;
+  return true;
+}
+
 static void loop_mem(IrFunc *f, const Dom *dom, int h, const bool *inloop, LoopMem *m) {
   m->n = m->nexits = 0;
   for (int i = 0; i < f->nblocks; i++) {
@@ -2250,7 +2267,7 @@ static void loop_mem(IrFunc *f, const Dom *dom, int h, const bool *inloop, LoopM
     for (int k = 0; k < b->ninsts; k++) {
       IrInst *in = &b->insts[k];
       if (in->op != IR_STORE && in->op != IR_VSTORE && in->op != IR_COPY && in->op != IR_ZERO &&
-          in->op != IR_CALL && in->op != IR_ASM && !insn_stores(in))
+          in->op != IR_CALL && in->op != IR_ASM && !insn_stores(in) && !ir_is_atomic(in))
         continue;
       if (m->n == m->cap) {
         m->cap = m->cap ? 2 * m->cap : 32;
@@ -2414,6 +2431,9 @@ static bool licm_step(IrFunc *f) {
         }
         // (Its address does not change in the loop, as may_write wants it.)
         if (in->op == IR_LOAD && !load_can_move(&mem, &dom, in, posb[c].b, escaped))
+          continue;
+        // This one may be a call: not from a path that the loop does not always take.
+        if (in->op == IR_TLSADDR && !each_time(&dom, hb, posb[c].b))
           continue;
         hoisted[hat[posb[c].b] + posb[c].k] = true;
         varies[in->dst] = 0;
@@ -3687,7 +3707,7 @@ static bool loop_rotate(IrFunc *f) {
       continue;
     bool pure = true;
     for (int k = 0; k + 1 < hb->ninsts && pure; k++)
-      if (!licm_pure(&hb->insts[k]) && hb->insts[k].op != IR_LOAD)
+      if (!licm_pure(&hb->insts[k]) && hb->insts[k].op != IR_LOAD && hb->insts[k].op != IR_ALOAD)
         pure = false;
     if (!pure || ht->target[0] == hb || ht->target[1] == hb || !leaves_loop(f, &dom, hb, mark, work))
       continue;
@@ -4052,6 +4072,7 @@ static void mem_transfer(MemOpt *m, IrInst *in, int g, uint64_t *s) {
     }
     // Fall through.
   case IR_CALL:
+  case IR_ALOAD: case IR_ASTORE: case IR_XCHG: case IR_RMW: case IR_CAS: case IR_FENCE:
     mem_kill_any(m, s);
     break;
   case IR_ASM:
@@ -4400,6 +4421,8 @@ static bool gvn_pure(IrInst *in) {
     return !irt_is_vec(in->type);
   case IR_ADDR:
     return in->addr.kind == IRA_VREG;
+  case IR_TLSADDR:
+    return true;
   case IR_INSN:
     return in->has_dst && !in->insn_mem && in->nargs <= 3;
   default:
@@ -4431,6 +4454,8 @@ static bool gvn_key(Gvn *g, IrInst *in, int blk, int k, VKey *key) {
   if (!gvn_operand(g, &in->a, blk, k, &key->ak, &key->ai) ||
       !gvn_operand(g, &in->b, blk, k, &key->bk, &key->bi))
     return false;
+  if (in->op == IR_TLSADDR)
+    key->off = (intptr_t)in->addr.sym;
   if (in->op == IR_ADDR) {
     int64_t bv = gvn_value(g, in->addr.vreg, blk, k);
     if (bv < 0)

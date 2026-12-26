@@ -62,6 +62,7 @@ static bool is_pure(IrInst *in) {
   switch (in->op) {
   case IR_LOAD: case IR_STORE: case IR_CALL: case IR_COPY: case IR_ZERO: case IR_PARAM:
   case IR_RES2: case IR_ASM: case IR_ASMOUT: case IR_LPAD:
+  case IR_ALOAD: case IR_ASTORE: case IR_XCHG: case IR_RMW: case IR_CAS: case IR_FENCE:
     return false;
   case IR_INSN:
     return !in->insn_mem && in->has_dst;

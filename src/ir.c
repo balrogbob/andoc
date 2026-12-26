@@ -286,6 +286,8 @@ static const char *op_names[IR_NUM_OPS] = {
   [IR_SITOF] = "sitof", [IR_UITOF] = "uitof", [IR_FTOSI] = "ftosi", [IR_FTOUI] = "ftoui",
   [IR_FEXT] = "fext", [IR_FTRUNC] = "ftrunc", [IR_BITCAST] = "bitcast",
   [IR_LOAD] = "load", [IR_STORE] = "store", [IR_ADDR] = "addr",
+  [IR_ALOAD] = "aload", [IR_ASTORE] = "astore", [IR_XCHG] = "xchg", [IR_RMW] = "rmw", [IR_CAS] = "cas",
+  [IR_FENCE] = "fence", [IR_TLSADDR] = "tlsaddr",
   [IR_COPY] = "copy", [IR_ZERO] = "zero", [IR_CALL] = "call", [IR_PARAM] = "param",
   [IR_JMP] = "jmp", [IR_BR] = "br", [IR_CBR] = "cbr", [IR_RET] = "ret",
   [IR_UNREACHABLE] = "unreachable", [IR_TRAP] = "trap",
@@ -381,12 +383,15 @@ static void print_inst(IrFunc *f, IrInst *in, FILE *out) {
   case IR_FEXT: case IR_FTRUNC: case IR_BITCAST:
     fprintf(out, " (from %s)", type_names[in->from_type]);
     break;
-  case IR_LOAD: case IR_STORE:
+  case IR_RMW:
+    fprintf(out, " %s", in->vop == IR_NOT ? "nand" : op_names[in->vop]);
+    // fallthrough
+  case IR_LOAD: case IR_STORE: case IR_ALOAD: case IR_ASTORE: case IR_XCHG: case IR_CAS:
     fprintf(out, " %s%d%s ", in->mem_signed ? "s" : "u", in->mem_size * 8,
             in->is_volatile ? " volatile" : "");
     print_addr(f, &in->addr, out);
     break;
-  case IR_ADDR:
+  case IR_ADDR: case IR_TLSADDR:
     fprintf(out, " ");
     print_addr(f, &in->addr, out);
     break;
@@ -735,7 +740,8 @@ void ir_verify(IrFunc *f, const char *when) {
         if (!in->insn_mem)
           break;
         // fallthrough
-      case IR_LOAD: case IR_STORE: case IR_ADDR: case IR_VLOAD: case IR_VSTORE:
+      case IR_LOAD: case IR_STORE: case IR_ADDR: case IR_VLOAD: case IR_VSTORE: case IR_TLSADDR:
+      case IR_ALOAD: case IR_ASTORE: case IR_XCHG: case IR_RMW: case IR_CAS:
         if (in->op == IR_VLOAD || in->op == IR_VSTORE)
           check_vector(f, b, k, in);
         if (in->addr.kind == IRA_VREG) {
@@ -758,10 +764,22 @@ void ir_verify(IrFunc *f, const char *when) {
         }
         if (in->op == IR_STORE)
           check_operand(b, k, &in->a, in->type, false);
-        if ((in->op == IR_LOAD || in->op == IR_STORE) && in->mem_size != 1 && in->mem_size != 2 &&
+        if (ir_is_atomic(in)) {
+          if (in->addr.kind == IRA_SLOT)
+            vfail(b, k, "atomic operation on a slot without its address");
+          if (irt_is_fp(in->type) && in->op != IR_ALOAD)
+            vfail(b, k, "atomic operation with fp type");
+          if (in->op != IR_ALOAD)
+            check_operand(b, k, &in->a, in->type, true);
+          if (in->op == IR_CAS)
+            check_operand(b, k, &in->b, in->type, true);
+        }
+        if (in->op == IR_TLSADDR && (in->addr.kind != IRA_SYM || in->addr.offset || in->addr.has_index))
+          vfail(b, k, "tlsaddr of something else than a symbol");
+        if (in->op != IR_ADDR && in->op != IR_TLSADDR && in->op < IR_VLOAD && in->op != IR_INSN && in->mem_size != 1 && in->mem_size != 2 &&
             in->mem_size != 4 && in->mem_size != 8 && (!irt_is_vec(in->type) || in->mem_size != irt_size(in->type)))
           vfail(b, k, "bad memory access size");
-        if (in->op == IR_ADDR && in->type != IRT_I64)
+        if ((in->op == IR_ADDR || in->op == IR_TLSADDR) && in->type != IRT_I64)
           vfail(b, k, "addr must be i64");
         break;
       case IR_COPY: case IR_ZERO:

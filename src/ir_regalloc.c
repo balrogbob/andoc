@@ -848,7 +848,7 @@ static void split_loops(IrFunc *f, const bool *remat) {
     for (int b = 0; b < nb && !has_call; b++)
       if (L[b])
         for (int k = 0; k < f->blocks[b]->ninsts; k++)
-          if (f->blocks[b]->insts[k].op == IR_CALL)
+          if (ir_is_call(&f->blocks[b]->insts[k]))
             has_call = true;
     if (!has_call)
       continue;
@@ -1867,12 +1867,12 @@ void ir_regalloc(IrFunc *f, const IrTarget *t) {
   int ncalls = 0;
   for (int b = 0; b < nb; b++)
     for (int k = 0; k < f->blocks[b]->ninsts; k++)
-      ncalls += f->blocks[b]->insts[k].op == IR_CALL;
+      ncalls += ir_is_call(&f->blocks[b]->insts[k]);
   calls = malloc(sizeof(int64_t) * (ncalls + 1));
   ncalls = 0;
   for (int b = 0; b < nb; b++)
     for (int k = 0; k < f->blocks[b]->ninsts; k++)
-      if (f->blocks[b]->insts[k].op == IR_CALL)
+      if (ir_is_call(&f->blocks[b]->insts[k]))
         calls[ncalls++] = 2 * (int64_t)(first[b] + k);
   // Per vreg: the end of its open range while walking a block backwards
   // (-1 when not live there). Every open vreg at a block's start is live-in,

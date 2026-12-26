@@ -1613,8 +1613,8 @@ static bool analyze_outer(OCtx *o) {
     IrBlock *bb = f->blocks[b];
     for (int k = 0; k < bb->ninsts; k++) {
       IrInst *in = &bb->insts[k];
-      if (o->inR[b] && (in->op == IR_INSN || irt_is_vec(in->type)))
-        return false;      // the program's own vectors
+      if (o->inR[b] && (in->op == IR_INSN || irt_is_vec(in->type) || ir_is_atomic(in) || in->op == IR_TLSADDR))
+        return false;      // the program's own vectors, or what has an order
       if (in->has_dst && in->dst < nv) {
         if (o->inR[b])
           o->ndef[in->dst]++;

@@ -112,8 +112,8 @@ emitters follow the same rules):
 * Pointers inside initialized data: `R_X86_64_64` / `R_AARCH64_ABS64`; the
   linker turns them into `RELATIVE` or `GLOB_DAT`-style dynamic relocations.
 * Thread-local variables: general-dynamic model. x86_64: `TLSGD` +
-  `__tls_get_addr`. aarch64: TLS descriptors (`TLSDESC_*`). Thread-local
-  variables are not handled by the IR (see ir_build below).
+  `__tls_get_addr`. aarch64: TLS descriptors (`TLSDESC_*`). In the IR this is
+  `IR_TLSADDR` (see Atomic operations and thread-local variables below).
 
 The direct backends keep the frame pointer (`rbp` / `x29`) in every function,
 so the code is debuggable and `__builtin_frame_address` works. The aarch64 IR
@@ -210,11 +210,12 @@ Driver-level switches: `ANDOC_OPT_LEVEL` (see Debugging), `-fdump-ir`.
 * The builder follows the direct backend's semantics (integer widths, operand
   evaluation order, a struct value being its address).
 * **Falls back to the direct backend** for: `long double`, `__int128`,
-  `_Atomic` objects, variable-length arrays, `alloca`, `asm` statements with
-  operands on the x87 stack, in MMX registers or in register pairs, atomic
-  operations, computed `goto` and label addresses, `va_start`/`va_arg`/
-  `va_copy` and variadic definitions, thread-local variables, `setjmp`-like
-  calls, over-aligned locals (alignment above 16), packed bit-fields that
+  plain reads and writes of `_Atomic` objects (`x`, `x = v`; the direct backends
+  make ordinary accesses of them), atomic operations on types without a scalar
+  integer of the same size, variable-length arrays, `alloca`, `asm` statements
+  with operands on the x87 stack, in MMX registers or in register pairs,
+  computed `goto` and label addresses, `va_start`/`va_arg`/`va_copy` and
+  variadic definitions, `setjmp`-like calls, over-aligned locals (alignment above 16), packed bit-fields that
   overhang their storage unit, and builtins the IR does not lower (the list is
   `builtin_in_ir`). Structs and unions by value are built unless
   `ANDOC_IR_AGGR=0`; flexible array members, zero-sized and over-aligned
@@ -223,7 +224,7 @@ Driver-level switches: `ANDOC_OPT_LEVEL` (see Debugging), `-fdump-ir`.
   never taken becomes a vreg. Everything else gets a frame slot (`IrSlot`).
   Aggregate parameters are stored from their `IR_PARAM` into a slot.
 * A structure with a member that the IR does not model (`long double`,
-  `__int128`, `_Atomic`) is fine as long as the member itself is not used
+  `__int128`) is fine as long as the member itself is not used
   (`members_in_ir`). For C only with `ANDOC_IR_MEMBERS=1`: `Token` has such a
   member, so that most of andoc's own parser is built by the direct backend.
   In the IR `src/parse.c` is 30% smaller, but takes 2.6 times as long.
@@ -239,6 +240,34 @@ Driver-level switches: `ANDOC_OPT_LEVEL` (see Debugging), `-fdump-ir`.
   -1 when `target[1]` is (`-fdump-ir` prints `!likely`/`!unlikely`).
 * Overflow builtins (`__builtin_*_overflow`, C23 `ckd_*`) lower to
   `IR_ADDO`/`IR_SUBO`/`IR_MULO`.
+
+#### Atomic operations and thread-local variables
+
+`IR_ALOAD`, `IR_ASTORE`, `IR_XCHG`, `IR_RMW`, `IR_CAS` and `IR_FENCE` work on 1, 2,
+4 or 8 bytes. The parser drops the memory orders, so all are sequentially
+consistent, as in the direct backends. The optimizer has one rule for them
+(`ir_is_atomic`): each is a call that may read and write all memory whose address
+is known elsewhere. It is not removed, repeated, moved or vectorized, and nothing
+known of memory survives it. An unused old value is dropped (dst), which gives
+the shorter forms. So that alias analysis sees that a slot escapes, their address
+is never a slot, but the vreg of an `IR_ADDR`.
+
+* `IR_CAS` yields the value found; the builder compares it with the expected one
+  right after, and stores it there only if they differ. An expected value whose
+  address is taken by nothing else (`&e`) stays in a register (`cas_local`).
+* x86_64: `xchg` for stores; `lock add/and/or/xor/inc/dec` if the old value is not
+  used, `lock xadd`, or a `cmpxchg` loop; `mfence`. `emit_atomic_test` merges what
+  follows into the flags: whether a compare-exchange stored, whether the new value
+  is 0 (a reference count), and the compare of a load with a constant (a guard).
+* arm64: `ldar`, `stlr`, `dmb ish`, and `ldaxr`/`stlxr` loops, with all operands in
+  registers before the loop: an access between the two could clear the monitor.
+
+`IR_TLSADDR` is the address of a thread-local variable: pure, and the same
+everywhere in a function, so it is numbered and taken out of loops, but only from
+blocks that each iteration runs. On x86_64 it is a call for the register allocator
+(`ir_is_call`); a TLS descriptor of arm64 writes only x0, x1 and x30, which no vreg
+is in. On Windows and old Android, the parser has already made calls of these
+variables (`__emutls_get_address`).
 
 ### Inlining and tail recursion (`src/ir_inline.c`)
 
@@ -1083,7 +1112,8 @@ unchanged.
   `tests/c/*.c` with `-fdump-ir` and fails on a crash or invalid IR;
   `opt_check.sh` compares `-O0` against `-O2` on targeted optimizer programs;
   `inline_check.sh` does the same for `tests/ir/inline/`; `vec_check.sh` for
-  `tests/ir/vec/`; `vecloop_check.sh` for loops with intrinsics; `argregs_check.sh` checks call setup with arguments in
+  `tests/ir/vec/`; `atomic_check.sh` checks that atomic operations and thread-local
+  variables stay in the IR, and their code; `vecloop_check.sh` for loops with intrinsics; `argregs_check.sh` checks call setup with arguments in
   argument registers (cycles, struct returns, indirect calls, variadic calls)
   against gcc. All run on x86_64 and, under `qemu-aarch64`, on aarch64.
 * `tests/bench/cxx/` - small C++ programs, and `run.py`, which compares their run

@@ -489,6 +489,8 @@ static bool x86_remat_use(const IrInst *in, const int *use) {
     return !in->aggr && use == &in->a.vreg;
   case IR_COPY: case IR_ZERO:
     return true;
+  case IR_ALOAD: case IR_ASTORE: case IR_XCHG: case IR_RMW: case IR_CAS:
+    return use != &in->addr.index;
   default:
     return false;
   }
@@ -2810,7 +2812,7 @@ static bool upper_after(IrInst *in, bool before) {
   switch (in->op) {
   case IR_CALL:
     return (in->has_dst && F->vregs[in->dst].type == IRT_V256) || in_ymm(in->aggr);
-  case IR_CXMUL: case IR_RESUME:
+  case IR_CXMUL: case IR_RESUME: case IR_TLSADDR:
     return false;
   case IR_ASM:
     if (strstr(in->as->s->text, "vzero"))
@@ -3471,6 +3473,253 @@ static bool store_keeps_flags(IrInst *in) {
   return true;
 }
 
+// --- Atomic operations (see ir.h) --------------------------------------------
+//
+// The address comes first: addr_mem uses rcx, rdx and r11, and leaves rax and
+// r11 free. All of them are sequentially consistent: a locked instruction (xchg
+// is one) is a full barrier, and a load needs nothing.
+
+// An instruction with the memory operand m, before nimm bytes of an immediate.
+// op has one byte, or two (0F xx). reg: the register, or a part of the opcode.
+static void enc_atomic(bool lock, int op, int sz, bool is_reg, int reg, Mem m, int nimm) {
+  uint8_t opc[2] = {0x0F, (uint8_t)op};
+  bool two = op > 0xFF;
+  if (lock)
+    buf_u8(code, 0xF0);
+  size_t at = e_insn(code, sz == 2 ? PFX_66 : 0, sz == 8, sz == 1 && is_reg && is8hi(reg), two ? opc : opc + 1,
+                     two + 1, reg, m.rm);
+  m.addend -= nimm;
+  mem_fix(&m, at);
+}
+
+// op [m], imm for the ALU operation op.
+static void enc_atomic_ri(bool lock, int op, int sz, Mem m, int64_t k) {
+  bool small = k >= -128 && k <= 127;
+  int n = small || sz == 1 ? 1 : sz == 2 ? 2 : 4;
+  enc_atomic(lock, sz == 1 ? 0x80 : small ? 0x83 : 0x81, sz, false, op, m, n);
+  for (int i = 0; i < n; i++)
+    buf_u8(code, (uint8_t)(k >> (8 * i)));
+}
+
+// k as the value of sz bytes, extended.
+static int64_t ext_imm(int64_t k, int sz, bool sign) {
+  int s = 64 - 8 * sz;
+  return sign ? (int64_t)((uint64_t)k << s) >> s : (int64_t)((uint64_t)k << s >> s);
+}
+
+static void atomic_val(IrOperand *o, int sz, int r) {
+  int64_t k = o->kind == IRO_IMM ? ext_imm(o->imm, sz, sz == 8) : 1;
+  if (k == 0)
+    enc_zero(code, r);
+  else if (o->kind == IRO_IMM)
+    enc_mov_imm(code, r, k);
+  else
+    mov_int(8, rm_reg(r), vrm(o->vreg), -1);
+}
+
+// Where to compute the old value: the register of dst, if m does not use it.
+static int atomic_reg(IrInst *in, Mem *m) {
+  Rm d = vrm(in->dst);
+  bool used = d.kind != RM_REG || (m->rm.kind == RM_MEM && (m->rm.reg == d.reg || m->rm.index == d.reg));
+  return used ? RAX : d.reg;
+}
+
+static void atomic_result(IrInst *in, int t) {
+  if (in->mem_size < 4) {
+    int d = atomic_reg(in, &(Mem){.rm = rm_rip()});
+    enc_extend(code, in->mem_size, in->mem_signed, false, d, rm_reg(t));
+    t = d;
+  }
+  put_gpr(in->dst, t);
+}
+
+static void emit_rmw(IrInst *in, bool res) {
+  static const int alu[] = {[IR_ADD] = ALU_ADD, [IR_SUB] = ALU_SUB, [IR_AND] = ALU_AND,
+                            [IR_OR] = ALU_OR, [IR_XOR] = ALU_XOR, [IR_NOT] = ALU_AND};
+  int sz = in->mem_size, op = alu[in->vop];
+  Mem m = addr_mem(&in->addr);
+  IrOperand a = in->a;
+  remat_imm(&a);
+  if (a.kind == IRO_IMM) {
+    if (op == ALU_SUB) {
+      op = ALU_ADD;
+      a.imm = (int64_t)-(uint64_t)a.imm;
+    }
+    a.imm = ext_imm(a.imm, sz, true);
+  }
+  bool imm = a.kind == IRO_IMM && fits32(a.imm);
+  if (!res && in->vop != IR_NOT) {
+    if (imm && op == ALU_ADD && (a.imm == 1 || a.imm == -1))
+      enc_atomic(true, sz == 1 ? 0xFE : 0xFF, sz, false, a.imm < 0, m, 0);   // inc, dec
+    else if (imm && op == ALU_ADD && a.imm == 128)
+      enc_atomic_ri(true, ALU_SUB, sz, m, -128);
+    else if (imm)
+      enc_atomic_ri(true, op, sz, m, a.imm);
+    else
+      enc_atomic(true, op << 3 | (sz > 1), sz, true, gpr_of(&a, RAX), m, 0);
+    return;
+  }
+  if (op == ALU_ADD || op == ALU_SUB) {
+    int t = atomic_reg(in, &m);
+    atomic_val(&a, sz, t);
+    if (op == ALU_SUB)
+      enc_grp3(code, sz == 8 ? 8 : 4, GRP3_NEG, t);
+    enc_atomic(true, sz == 1 ? 0x0FC0 : 0x0FC1, sz, true, t, m, 0);          // xadd
+    atomic_result(in, t);
+    return;
+  }
+  int loop = new_label(), w = sz == 8 ? 8 : 4;
+  mem_fix(&m, sz < 4 ? enc_extend(code, sz, false, false, RAX, m.rm) : enc_load(code, sz, RAX, m.rm));
+  bind_label(loop);
+  if (imm) {
+    enc_mov_rr(code, w, R11, RAX);
+    enc_alu_ri(code, op, w, rm_reg(R11), a.imm);
+  } else {
+    atomic_val(&a, sz, R11);
+    enc_alu_rr(code, op, w, R11, RAX);
+  }
+  if (in->vop == IR_NOT)
+    enc_grp3(code, w, GRP3_NOT, R11);
+  enc_atomic(true, sz == 1 ? 0x0FB0 : 0x0FB1, sz, true, R11, m, 0);          // cmpxchg
+  emit_jcc_l(CC_NE, loop);
+  if (res)
+    atomic_result(in, RAX);
+}
+
+// res: whether to write dst.
+static void emit_atomic(IrInst *in, bool res) {
+  int sz = in->mem_size;
+  res = res && in->has_dst && !vdead(in->dst);
+  if (in->op == IR_FENCE) {
+    buf_u8(code, 0x0F);                                                      // mfence
+    buf_u8(code, 0xAE);
+    buf_u8(code, 0xF0);
+    return;
+  }
+  if (in->op == IR_RMW) {
+    emit_rmw(in, res);
+    return;
+  }
+  if (in->op == IR_ALOAD && res) {
+    emit_load(in);
+    return;
+  }
+  Mem m = addr_mem(&in->addr);
+  if (in->op == IR_ALOAD) {
+    mem_fix(&m, sz < 4 ? enc_extend(code, sz, false, false, RAX, m.rm) : enc_load(code, sz, RAX, m.rm));
+  } else if (in->op == IR_CAS) {
+    int r = gpr_of(&in->b, R11);
+    atomic_val(&in->a, sz, RAX);
+    enc_atomic(true, sz == 1 ? 0x0FB0 : 0x0FB1, sz, true, r, m, 0);          // cmpxchg
+    if (res)
+      put_gpr(in->dst, RAX);     // extended, as a was
+  } else {
+    int t = res ? atomic_reg(in, &m) : RAX;
+    atomic_val(&in->a, sz, t);
+    enc_atomic(false, sz == 1 ? 0x86 : 0x87, sz, true, t, m, 0);             // xchg
+    if (res)
+      atomic_result(in, t);
+  }
+}
+
+// The condition cc as a value.
+static void put_cc(int v, int cc) {
+  Rm d = vrm(v);
+  int r = d.kind == RM_REG ? d.reg : RAX;
+  enc_setcc(code, cc, r);
+  enc_extend(code, 1, false, false, r, rm_reg(r));
+  put_gpr(v, r);
+}
+
+static bool same_operand(IrOperand *a, IrOperand *b) {
+  return a->kind == b->kind && (a->kind == IRO_VREG ? a->vreg == b->vreg : a->imm == b->imm);
+}
+
+// Whether n computes from the old value the new one that the IR_RMW in stored.
+static bool makes_new(IrInst *in, IrInst *n) {
+  IrOperand a = in->a, b = n->b;
+  if (in->vop == IR_NOT || in->mem_size < 4 || nuse[in->dst] != 1 || n->a.kind != IRO_VREG || n->a.vreg != in->dst)
+    return false;
+  remat_imm(&a);
+  remat_imm(&b);
+  if (a.kind == IRO_IMM && b.kind == IRO_IMM && (in->vop == IR_ADD || in->vop == IR_SUB) &&
+      (n->op == IR_ADD || n->op == IR_SUB))
+    return ext_imm(a.imm, in->mem_size, true) ==
+           ext_imm(n->op == in->vop ? b.imm : (int64_t)-(uint64_t)b.imm, in->mem_size, true);
+  return n->op == in->vop && same_operand(&a, &b);
+}
+
+// An atomic operation whose flags answer the compare or branch after it: whether a
+// compare-exchange stored, whether the new value is 0, or the compare of a load.
+// Emits them all and returns how many instructions that are, or 0.
+static int emit_atomic_test(IrBlock *b, int k) {
+  IrInst *in = &b->insts[k], *c = in + 1;
+  if (k + 1 >= b->ninsts || !ir_is_atomic(in) || !in->has_dst || irt_is_fp(in->type))
+    return 0;
+  bool made = in->op == IR_RMW && k + 2 < b->ninsts && c->has_dst && nuse[c->dst] == 1 && makes_new(in, c);
+  c += made;
+  if ((c->op != IR_CMP && c->op != IR_CBR && c->op != IR_BR) || c->a.kind != IRO_VREG)
+    return 0;
+  int v = made ? c[-1].dst : in->dst, sz = in->mem_size;
+  IrCond cond = c->op == IR_BR ? IRC_NE : c->cond;
+  bool eq = cond == IRC_EQ || cond == IRC_NE;
+  IrOperand x = c->a, y = c->op == IR_BR ? ir_imm_op(0, in->type) : c->b, a = in->a;
+  if (eq && y.kind == IRO_VREG && y.vreg == v) {
+    y = x;
+    x = c->b;
+  }
+  if (x.vreg != v || (y.kind == IRO_VREG && y.vreg == v))
+    return 0;
+  if (in->op == IR_CAS) {
+    if (!eq || !same_operand(&y, &a))
+      return 0;
+    emit_atomic(in, nuse[v] > 1);
+  } else {
+    if (nuse[v] != 1)
+      return 0;
+    bool sign = sz >= 4 || in->mem_signed;
+    remat_imm(&y);
+    if (made) {
+      if (!eq || y.kind != IRO_IMM || y.imm != 0)
+        return 0;
+      emit_atomic(in, false);
+    } else if (in->op == IR_RMW && eq && (in->vop == IR_ADD || in->vop == IR_SUB)) {
+      remat_imm(&a);
+      int64_t zero = a.kind != IRO_IMM ? 0 : ext_imm(in->vop == IR_SUB ? a.imm : (int64_t)-(uint64_t)a.imm, sz, sign);
+      if (y.kind == IRO_IMM ? a.kind != IRO_IMM || y.imm != zero
+                            : sz < 4 || in->vop != IR_SUB || !same_operand(&y, &a))
+        return 0;
+      emit_atomic(in, false);
+    } else if (in->op == IR_ALOAD && y.kind == IRO_IMM && fits32(y.imm) &&
+               (sz >= 4 || (eq && y.imm == ext_imm(y.imm, sz, sign)))) {
+      enc_atomic_ri(false, ALU_CMP, sz, addr_mem(&in->addr), ext_imm(y.imm, sz, true));
+    } else {
+      return 0;
+    }
+  }
+  flags_v = -1;
+  flags_cmp = false;
+  if (c->op != IR_CMP)
+    branch_cc(int_cc(cond), c->target[0], c->target[1]);
+  else if (!vdead(c->dst))
+    put_cc(c->dst, int_cc(cond));
+  return made + 2;
+}
+
+// The general dynamic model, as codegen_x86_64.c has it: a linker recognizes the
+// 16 bytes, prefixes included, and replaces them in a program.
+static void emit_tlsaddr(IrInst *in) {
+  static const uint8_t lea[] = {0x66, 0x48, 0x8D, 0x3D}, call[] = {0x66, 0x66, 0x48, 0xE8};
+  clean_upper();
+  buf_write(code, lea, 4);
+  buf_u32(code, 0);
+  add_reloc(code->len - 4, R_X86_64_TLSGD, in->addr.sym, -4);
+  buf_write(code, call, 4);
+  buf_u32(code, 0);
+  obj_reloc(sec, code->len - 4, R_X86_64_PLT32, obj_symbol(O, "__tls_get_addr"), -4);
+  put_gpr(in->dst, RAX);
+}
+
 static void emit_inst(IrInst *in) {
   prev_flags_v = flags_v;
   prev_flags_sz = flags_sz;
@@ -3551,6 +3800,10 @@ static void emit_inst(IrInst *in) {
   case IR_COPY: emit_copy_zero(in, true); break;
   case IR_ZERO: emit_copy_zero(in, false); break;
   case IR_CALL: emit_call(in); break;
+  case IR_ALOAD: case IR_ASTORE: case IR_XCHG: case IR_RMW: case IR_CAS: case IR_FENCE:
+    emit_atomic(in, true);
+    break;
+  case IR_TLSADDR: emit_tlsaddr(in); break;
   case IR_RES2: put_xmm(in->dst, 1); break;   // nothing after the call wrote xmm1
   case IR_CXMUL: emit_cxmul(in); break;
   case IR_FPAIR: emit_fpair(in); break;
@@ -3836,8 +4089,8 @@ static int64_t layout_frame(void) {
       if ((ir_has_addr(in) ||
            (in->op == IR_PARAM && in->aggr)) && in->addr.kind == IRA_SLOT)
         slot_used[in->addr.slot] = true;
+      has_call |= ir_is_call(in);
       if (in->op == IR_CALL) {
-        has_call = true;
         PLoc *pl = calloc(in->nargs ? in->nargs : 1, sizeof(PLoc));
         int nvec;
         int64_t n = place_call(in, pl, &nvec);
@@ -4158,7 +4411,7 @@ bool ir_emit_x86_64(IrFunc *f, ObjFile *out) {
   bool leaf = true;
   for (int i = 0; i < f->nblocks; i++)
     for (int k = 0; k < f->blocks[i]->ninsts; k++)
-      if (f->blocks[i]->insts[k].op == IR_CALL)
+      if (ir_is_call(&f->blocks[i]->insts[k]))
         leaf = false;
   if (target.ms_abi)
     cur_target = leaf ? &ms_leaf_target : &ms_target;
@@ -4271,8 +4524,11 @@ bool ir_emit_x86_64(IrFunc *f, ObjFile *out) {
       }
       if (fold_load(b, k))
         k++;
+      int done;
       if (emit_and_test(b, k))
         k++;   // the branch (a terminator) was emitted with the test
+      else if ((done = emit_atomic_test(b, k)) > 0)
+        k += done - 1;
       else
         emit_inst(&b->insts[k]);
       fold_v = -1;

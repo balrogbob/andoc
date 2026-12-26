@@ -124,6 +124,31 @@ typedef enum {
   // The regions do not overlap. Emitters may inline small sizes.
   IR_COPY, IR_ZERO,
 
+  // Atomic operations on the object of Inst.mem_size bytes (1, 2, 4, 8) at
+  // Inst.addr, all sequentially consistent. For every pass each of them is a call
+  // that may read and write all memory (ir_is_atomic): never removed, repeated or
+  // moved, and no other access moves over it. Unlike a call it writes no register
+  // that the allocator gives out. The address is never that of a slot: an
+  // IR_ADDR has that, so that the slot counts as escaped.
+  // An old value is dst (none: nobody wants it), extended by mem_signed like that
+  // of a narrow load. Of a and b, integers of Inst.type or immediates, the low
+  // mem_size bytes count.
+  // ALOAD:  dst = *addr. Inst.type may be F32 or F64.
+  // ASTORE: *addr = a.
+  // XCHG:   dst = *addr, *addr = a.
+  // RMW:    dst = *addr, *addr = dst <Inst.vop> a. vop is IR_ADD, IR_SUB, IR_AND,
+  //         IR_OR, IR_XOR, or IR_NOT for ~(dst & a).
+  // CAS:    dst = *addr, if (dst == a) *addr = b. a is zero-extended from mem_size
+  //         bytes, and so is dst: comparing the two tells whether it stored. The
+  //         emitters use the flags for an IR_CBR or IR_CMP that does so next.
+  IR_ALOAD, IR_ASTORE, IR_XCHG, IR_RMW, IR_CAS,
+  // A full memory barrier.
+  IR_FENCE,
+  // dst (I64) = the address of the thread-local variable Inst.addr.sym (IRA_SYM,
+  // without an offset), which is the same in all of the function. Pure, but a call
+  // on x86_64 (ir_is_call).
+  IR_TLSADDR,
+
   // Call. Inst.callee is a symbol (direct call) or NULL with the target
   // address in operand a. Arguments are Inst.args[0..nargs) (vregs or
   // immediates, each with its IrType in IrOperand.type); Inst.nfixed is the
@@ -291,7 +316,7 @@ typedef struct {
 //   IRA_SLOT: a frame slot of this function (IrFunc.slots[slot]);
 //   IRA_SYM:  a global object or function (Obj *sym, emitted with the same
 //             symbol name and the same PC-relative / GOT rules as the
-//             original backend; is_tls objects never reach the IR).
+//             original backend; an is_tls object only in IR_TLSADDR).
 typedef enum { IRA_VREG, IRA_SLOT, IRA_SYM } IrAddrKind;
 
 typedef struct {
@@ -336,7 +361,7 @@ typedef struct IrInst {
   bool is_volatile;  // a volatile access: never removed, merged or reordered
   bool is_signed;    // IR_ADDO / IR_SUBO / IR_MULO
   IrType lane : 8;   // IR_V*: lane type
-  IrOp vop : 8;      // IR_VBIN: the lane-wise operation
+  IrOp vop : 8;      // IR_VBIN: the lane-wise operation; IR_RMW
   union {
     Obj *callee;     // IR_CALL, IR_CXMUL
     struct IrAsm *as;  // IR_ASM
@@ -484,10 +509,17 @@ void ir_drop_unreachable(IrFunc *f);       // then ir_compute_edges
 int ir_inst_uses(IrInst *in, int **out_ptrs, int max);  // pointers into in (for rewriting)
 int ir_inst_def(IrInst *in);                             // dst vreg or -1
 
+static inline bool ir_is_atomic(const IrInst *in) { return in->op >= IR_ALOAD && in->op <= IR_FENCE; }
+// Whether the emitter makes a call of in, which writes all caller-saved registers.
+// (A TLS descriptor of arm64 keeps all but x0, x1 and x30.)
+static inline bool ir_is_call(const IrInst *in) {
+  return in->op == IR_CALL || (in->op == IR_TLSADDR && target.arch == ARCH_X86_64);
+}
 // Whether in uses Inst.addr (IR_PARAM's is not counted), and args.
 static inline bool ir_has_addr(const IrInst *in) {
   return in->op == IR_LOAD || in->op == IR_STORE || in->op == IR_ADDR || in->op == IR_VLOAD ||
-         in->op == IR_VSTORE || (in->op == IR_INSN && in->insn_mem);
+         in->op == IR_VSTORE || (in->op == IR_INSN && in->insn_mem) || in->op == IR_TLSADDR ||
+         (ir_is_atomic(in) && in->op != IR_FENCE);
 }
 static inline bool ir_has_args(const IrInst *in) {
   return in->op == IR_CALL || in->op == IR_CXMUL || in->op == IR_ASM || in->op == IR_INSN;
