@@ -1,6 +1,6 @@
 # Component: linker
 
-Files: `src/link.c`, `src/link_eh.c` (unwind tables), `tests/link/` (shell script `tests/link/run.sh` and
+Files: `src/link.c`, `src/link_eh.c` (unwind tables), `src/link_str.c` (equal strings), `tests/link/` (shell script `tests/link/run.sh` and
 its C sources).
 
 Interface: `LinkOptions` and `link_main()` in `src/andoc.h`, using the
@@ -36,6 +36,10 @@ glibc's `ld.so` and Android's Bionic linker (Android 7 / API 24 and newer).
   defines resolve to 0. COMDAT groups (signature recorded by
   elf_read_object in `ObjSection.link_data`): keep only the first group with
   a given signature.
+* Strings (`merge_strings`): of the sections with `SHF_MERGE|SHF_STRINGS`,
+  one-byte characters and no alignment, equal strings are kept once, and those
+  that no symbol names are dropped. A section with a relocation against its
+  section symbol, or a symbol for more than one string, is left as it is.
 * Undefined symbols: for shared objects, symbols not defined anywhere stay
   undefined and are resolved by the dynamic linker (unless `no_undefined`:
   then error, except weak). For executables, an undefined non-weak symbol
@@ -147,7 +151,7 @@ rename.
 Use the host compilers to make the inputs (`cc -c -fPIC`; for aarch64
 `aarch64-linux-gnu-gcc -c -fPIC`), link with andoc's linker through a
 small test driver `tests/link/ldtest.c` of yours (compile it together with
-`src/link.c src/link_eh.c src/elf_read.c src/elf_write.c src/util.c src/obj.c
+`src/link.c src/link_eh.c src/link_str.c src/elf_read.c src/elf_write.c src/util.c src/obj.c
 src/target.c` and stubs `tests/link/stubs.c`; it parses a few ld-style
 flags into `LinkOptions` and calls `link_main`), then check:
 

@@ -4228,8 +4228,7 @@ bool ir_emit_x86_64(IrFunc *f, ObjFile *out) {
   int64_t frame = layout_frame();
 
   O = out;
-  sec = obj_section(out, f->fn->section ? f->fn->section : ".text", SEC_PROGBITS,
-                    SECF_ALLOC | SECF_EXEC, 16);
+  sec = text_section(out, f->fn);
   code = &sec->data;
   buf_align(code, 16);
   size_t start = code->len;

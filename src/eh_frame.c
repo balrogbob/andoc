@@ -336,7 +336,7 @@ static LsdaSec *lsda_section(ObjSection *text) {
     name = format(".gcc_except_table.%s", text->comdat_sig);
   ObjSection *s = obj_section(obj, name, SEC_PROGBITS, SECF_ALLOC, 4);
   s->comdat_sig = text->comdat_sig;
-  for (int i = 0; i < nlsdas; i++)
+  for (int i = s->comdat_sig && nlsdas ? nlsdas - 1 : 0; i < nlsdas; i++)   // a group has one function
     if (lsdas[i].sec == s)
       return &lsdas[i];
   lsdas = realloc(lsdas, sizeof(LsdaSec) * (nlsdas + 1));

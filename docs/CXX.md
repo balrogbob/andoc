@@ -253,6 +253,22 @@ with `__andoc_resume;`, `__andoc_sel(type)` and `__andoc_nothrow(call)`. It is f
 in this C and in C++ and compares their output with g++'s. `lambdas.py` does so
 with closures and exceptions, `throwing.py` with destructors that throw.
 
+## What every file defines
+
+Inline functions, instances of templates, vtables, `type_info` objects and inline
+variables are defined by every file that uses them.
+
+- Each gets a section of its own (`.text.NAME`, `.data.NAME`, ...; `in_group` in
+  `src/codegen_common.c`) in a COMDAT group with its name, together with its part
+  of `.gcc_except_table`. The linker keeps the first group of a name. Something
+  that only `__attribute__((weak))` makes weak is not in a group.
+- String literals are in `.rodata.str1.1`, for C too, and the linker keeps one of
+  equal ones (`src/link_str.c`).
+- A `type_info` is emitted if a function or an object that is emitted refers to
+  it (`emit_on_use`), so not for `if (false) f(typeid(T))`.
+
+pybind11's test module (73 files, x86-64, `-O2`) was 34.9 MB without these.
+
 ## The standard library
 
 Our own, in `include/c++/`, written for short compile times: small headers that

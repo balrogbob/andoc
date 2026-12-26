@@ -289,7 +289,6 @@ static A64 a64_mrs_tpidr(int rt) { return 0xD53BD040u | rt; }   // MRS Xt, TPIDR
 
 static ObjFile *OUT;            // the object being filled
 static ObjSection *TEXT;        // section receiving the current function
-static ObjSection *TEXT_DEFAULT; // .text
 static ByteBuf *TXT;            // its bytes
 static Obj *CUR_FN;             // function being generated
 static int CUR_FRAME;           // bytes of frame allocated below x29 so far
@@ -2918,8 +2917,7 @@ static void gen_function(Obj *fn) {
   ALL_TRY = CUR_TRY = CUR_HANDLER = NULL;
   LAST_TRY = &ALL_TRY;
 
-  ObjSection *sec = fn->section ? obj_section(OUT, fn->section, SEC_PROGBITS, SECF_ALLOC | SECF_EXEC, 16)
-                                : TEXT_DEFAULT;
+  ObjSection *sec = text_section(OUT, fn);
   while (sec->data.len % 16)
     buf_u32(&sec->data, A64_NOP);
   TEXT = sec;
@@ -3432,8 +3430,7 @@ static void gen_asm(Node *node) {
 
 void codegen_arm64(Obj *prog, ObjFile *out) {
   OUT = out;
-  TEXT_DEFAULT = obj_section(out, ".text", SEC_PROGBITS, SECF_ALLOC | SECF_EXEC, 16);
-  TEXT = TEXT_DEFAULT;
+  TEXT = obj_section(out, ".text", SEC_PROGBITS, SECF_ALLOC | SECF_EXEC, 16);
   TXT = &TEXT->data;
   if (opt_level > 0)
     ir_compile_module(prog, out);

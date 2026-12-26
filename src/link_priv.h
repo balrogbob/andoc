@@ -31,6 +31,7 @@ struct ISec {
   OSec *out;           // output section, NULL if discarded
   uint64_t off;        // offset inside out
   bool alive;          // false for discarded COMDAT copies and non-alloc sections
+  bool is_strings;     // its strings are merged with others (link_str.c)
 };
 
 // An output section.
@@ -118,6 +119,9 @@ void pull_archives(void);
 void alloc_commons(void);
 void define_dso_handle(void);
 void link_sort_init_isecs(ISec **a, int n);
+
+// link_str.c
+void merge_strings(void);
 
 // link_eh.c
 ISec *eh_frame_merge(ISec **in, int n);

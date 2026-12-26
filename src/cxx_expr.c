@@ -774,6 +774,7 @@ static Node *function_name_var(Token *tok) {
     Obj *o = new_anon_gvar(array_of(cv_type(ty_char, true, false), n), tok);
     o->init_data = xcalloc(n, 1);
     memcpy(o->init_data, s, n);
+    o->is_string = true;
     *var = o;
   }
   return var_node(*var, tok);

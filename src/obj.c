@@ -11,12 +11,11 @@ ObjFile *obj_new(int machine, char *name) {
 }
 
 ObjSection *obj_section(ObjFile *o, char *name, SecKind kind, uint64_t flags, uint64_t align) {
-  for (int i = 0; i < o->nsecs; i++)
-    if (!strcmp(o->secs[i]->name, name)) {
-      if (o->secs[i]->align < align)
-        o->secs[i]->align = align;
-      return o->secs[i];
-    }
+  ObjSection *s = hashmap_get(&o->sectab, name);
+  if (s) {
+    s->align = MAX(s->align, align);
+    return s;
+  }
   return obj_section_new(o, name, kind, flags, align);
 }
 
@@ -31,6 +30,8 @@ ObjSection *obj_section_new(ObjFile *o, char *name, SecKind kind, uint64_t flags
     o->secs = realloc(o->secs, sizeof(ObjSection *) * o->cap_secs);
   }
   o->secs[o->nsecs++] = s;
+  if (!hashmap_get(&o->sectab, name))
+    hashmap_put(&o->sectab, name, s);
   return s;
 }
 

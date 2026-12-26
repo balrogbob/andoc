@@ -389,13 +389,15 @@ struct Obj {
   bool is_definition;
   bool is_static;
   bool is_extern;
-  bool is_weak;        // __attribute__((weak)) or #pragma weak
+  bool is_weak;        // __attribute__((weak)) or #pragma weak; C++: also what any file may define
+  bool is_weak_attr;   // ... and the attribute says so
   bool is_dllexport;   // __declspec(dllexport): listed in the object's .andoc.exports
   bool is_dllimport;   // __declspec(dllimport) data: used as *__imp_<name>
   bool is_hidden;      // visibility("hidden"/"internal") or -fvisibility=hidden default
   bool has_visibility; // some declaration has the visibility attribute
   bool is_protected;   // visibility("protected")
   char *section;       // __attribute__((section("name"))), or NULL
+  bool is_string;      // the characters of a string literal, or of __func__
   char *alias_target;  // __attribute__((alias("sym"))), or NULL
   bool is_ifunc;       // __attribute__((ifunc("sym"))): alias_target chooses the address at load time
   bool is_used_attr;   // __attribute__((used)): always emit
@@ -1157,6 +1159,7 @@ typedef struct {
   int machine;       // EM_X86_64 or EM_AARCH64
   char *name;        // file name for diagnostics
   ObjSection **secs; int nsecs, cap_secs;
+  HashMap sectab;    // name -> the first ObjSection* of that name
   ObjSymbol **syms;  int nsyms, cap_syms;
   HashMap symtab;    // name -> ObjSymbol* for non-local symbols
   struct Asm *as;    // see asm_of() in asm.h
@@ -1192,6 +1195,7 @@ void codegen_arm64(Obj *prog, ObjFile *out);
 void codegen(Obj *prog, ObjFile *out);   // dispatches on target.arch (in codegen_common.c)
 // Helpers shared by both backends (codegen_common.c)
 char *obj_symbol_name(Obj *var);              // asm_name or name
+ObjSection *text_section(ObjFile *out, Obj *fn); // the section for the code of fn
 void emit_global_data(Obj *prog, ObjFile *out); // .data/.bss/.rodata/.tdata + data relocs
 
 // Windows x64 unwind information (target.ms_abi; codegen_common.c). A back end

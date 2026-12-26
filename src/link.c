@@ -1179,11 +1179,11 @@ static bool is_tprel_field(int t) {
 }
 
 static void scan_reloc(LFile *f, ISec *is, ObjReloc *r) {
+  if (r->type == R_X86_64_NONE || !r->sym)   // ld -r leaves some, without a symbol
+    return;
   Sym *y = r->sym->link_data;
   if (!y)
     y = bind_symbol(f, r->sym);
-  if (r->type == R_X86_64_NONE)
-    return;
   y->referenced = true;
   // IRELATIVE/IFUNC resolution is not implemented: linking one would silently
   // treat the resolver as the function.
@@ -2734,6 +2734,7 @@ int link_main(LinkOptions *o) {
     pull_archives();
     alloc_commons();
     define_dso_handle();
+    merge_strings();
     return pe_link(o);
   }
   if (o->page_size)
@@ -2744,6 +2745,7 @@ int link_main(LinkOptions *o) {
   pull_archives();
   alloc_commons();
   define_dso_handle();
+  merge_strings();
   eh_frame = eh_frame_merge(eh_isecs, neh_isecs);
   if (eh_frame)
     add_isec(eh_frame);

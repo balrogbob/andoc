@@ -402,9 +402,12 @@ void elf_write_object(ObjFile *o, char *path) {
   uint32_t *sec_name = xcalloc(nsecs + 1, sizeof(uint32_t));
   uint32_t *rela_name = xcalloc(nsecs + 1, sizeof(uint32_t));
   for (int i = 0; i < nsecs; i++) {
-    sec_name[i] = add_str(&shstrtab, &shmap, secs[i]->name);
-    if (secs[i]->nrelocs)
+    if (secs[i]->nrelocs) {
       rela_name[i] = add_str(&shstrtab, &shmap, format(".rela%s", secs[i]->name));
+      sec_name[i] = rela_name[i] + 5;   // the end of the same string
+    } else {
+      sec_name[i] = add_str(&shstrtab, &shmap, secs[i]->name);
+    }
   }
   uint32_t symtab_name = add_str(&shstrtab, &shmap, ".symtab");
   uint32_t strtab_name = add_str(&shstrtab, &shmap, ".strtab");

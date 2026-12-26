@@ -1508,6 +1508,7 @@ bool is_internal_scope(Scope *sc) {
 // Applies what the attributes of a declaration say about its symbol.
 void symbol_attributes(Obj *o, Attr *a) {
   o->is_weak |= a->is_weak;
+  o->is_weak_attr |= a->is_weak;
   o->is_used_attr |= a->is_used;
   o->is_noinline |= a->is_noinline;
   o->fenv_access |= a->no_optimization;

@@ -2632,8 +2632,7 @@ bool ir_emit_arm64(IrFunc *f, ObjFile *out) {
     return false;
 
   Obj *fn = f->fn;
-  ObjSection *text = obj_section(out, ".text", SEC_PROGBITS, SECF_ALLOC | SECF_EXEC, 16);
-  SEC = fn->section ? obj_section(out, fn->section, SEC_PROGBITS, SECF_ALLOC | SECF_EXEC, 16) : text;
+  SEC = text_section(out, fn);
   TXT = &SEC->data;
 
   // Everything below that can fail (only the branch ranges) is rolled back to
