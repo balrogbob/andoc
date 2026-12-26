@@ -774,6 +774,10 @@ static bool ext_get(Opt *o, int v, int *bits, bool *sg) {
   return true;
 }
 
+static bool op_ext(Opt *o, IrOperand *op, int *bits, bool *sg) {
+  return op->kind == IRO_VREG && ext_get(o, op->vreg, bits, sg);
+}
+
 // dst = sext/zext(bits) of a source that already has the fact (fb, fs) is
 // the identity on the value. Zero-extension keeps values below 2^fb; a
 // sign-extension of a sign-extended value, or of a zero-extended value whose
@@ -791,7 +795,12 @@ static bool ext_identity(bool sext, int k, int fb, bool fs) {
 static void update_ext(Opt *o, IrInst *in) {
   int d = in->dst;
   int nb = 0;
-  bool sg = false, have = false;
+  bool sg = false, have = false, ks = false;
+  int kb = 0;
+  if (o->has_pre && *o->has_pre) {      // its operand is not the old value of d
+    o->ext_epoch[d] = 0;
+    return;
+  }
   switch (in->op) {
   case IR_MOV:
     if (in->a.kind == IRO_VREG && ext_get(o, in->a.vreg, &nb, &sg))
@@ -825,6 +834,29 @@ static void update_ext(Opt *o, IrInst *in) {
         have = true;
       }
     }
+    if (op_ext(o, &in->a, &kb, &ks) && !ks && (!have || kb < nb)) {
+      nb = kb;
+      have = true;
+    }
+    if (op_ext(o, &in->b, &kb, &ks) && !ks && (!have || kb < nb)) {
+      nb = kb;
+      have = true;
+    }
+    break;
+  case IR_OR: case IR_XOR:
+    // As wide as the wider one.
+    if (!op_ext(o, &in->a, &nb, &ks) || ks)
+      break;
+    if (in->b.kind == IRO_IMM) {
+      have = in->b.imm >= 0 && in->b.imm < (int64_t)1 << nb;
+    } else if (op_ext(o, &in->b, &kb, &ks) && !ks) {
+      nb = MAX(nb, kb);
+      have = true;
+    }
+    break;
+  case IR_SHR:
+    if (op_ext(o, &in->a, &nb, &ks) && !ks)
+      have = true;
     break;
   default:
     break;
@@ -1053,6 +1085,33 @@ static void fold_and_and(Opt *o, IrInst *in, int64_t c2) {
   o->changes++;
 }
 
+// ((x & c1) | c2) & c3 is (x & (c1 & c3)) | (c2 & c3): what is left of setting one
+// bit-field after another, once nothing is stored in between.
+static void fold_or_and(Opt *o, IrInst *in, int64_t c3) {
+  DefRec *r, *q;
+  if (!o->pre || !rec_get(o, in->a.vreg, IR_OR, &r) || r->type != in->type || !rec_get(o, r->src, IR_AND, &q) ||
+      q->type != in->type)
+    return;
+  int64_t m = canon(in->type, uwide(in->type, q->imm) & uwide(in->type, c3));
+  int64_t c = canon(in->type, uwide(in->type, r->imm) & uwide(in->type, c3));
+  if (!imm_fits32(in->type, m) || !imm_fits32(in->type, c))
+    return;
+  IrInst n;
+  memset(&n, 0, sizeof n);
+  n.op = IR_AND;
+  n.type = in->type;
+  n.has_dst = true;
+  n.dst = in->dst;
+  n.a = ir_vreg_op(o->f, q->src);
+  n.b = ir_imm_op(m, in->type);
+  *o->pre = n;
+  *o->has_pre = true;
+  in->op = IR_OR;
+  in->a = ir_vreg_op(o->f, in->dst);
+  in->b = ir_imm_op(c, in->type);
+  o->changes++;
+}
+
 static void simplify_int_bin(Opt *o, IrInst *in) {
   IrType t = in->type;
   int64_t x = 0, y = 0;
@@ -1107,8 +1166,13 @@ static void simplify_int_bin(Opt *o, IrInst *in) {
       return;
     }
     // Shifts by 0 and identities; counts other than 0 are left alone.
-    if (y == 0)
+    if (y == 0) {
       set_mov(o, in, in->a);
+    } else if (in->op == IR_OR && in->a.kind == IRO_VREG && rec_get(o, in->a.vreg, IR_OR, &r) && r->type == t &&
+               imm_fits32(t, canon(t, uy | uwide(t, r->imm)))) {
+      set_bin(o, in, IR_OR, canon(t, uy | uwide(t, r->imm)));
+      in->a.vreg = r->src;
+    }
     return;
   case IR_MUL:
     if (y == 0)
@@ -1129,8 +1193,23 @@ static void simplify_int_bin(Opt *o, IrInst *in) {
       set_const_int(o, in, 0);
     else if (uy == ones)
       set_mov(o, in, in->a);
-    else
+    else {
       fold_and_and(o, in, y);
+      if (in->op == IR_AND && in->b.kind == IRO_IMM)
+        fold_or_and(o, in, y);
+      int nb;
+      bool sg;
+      if (in->op == IR_AND && in->b.kind == IRO_IMM && op_ext(o, &in->a, &nb, &sg) && !sg) {
+        // Of the masks that do the same to these low bits, the shortest.
+        int64_t low = ((int64_t)1 << nb) - 1, v = in->b.imm & low;
+        if (v == low) {
+          set_mov(o, in, in->a);
+        } else if (v != in->b.imm && (in->b.imm < -128 || in->b.imm > 127)) {
+          in->b.imm = (v | ~low) >= -128 ? v | ~low : v;
+          o->changes++;
+        }
+      }
+    }
     return;
   case IR_UDIV:
     if (uy == 1)
@@ -1482,7 +1561,7 @@ static bool walk_inst(Opt *o, IrBlock *b, int k, IrInst *in, int g) {
     DefRec rec;
     memset(&rec, 0, sizeof rec);
     if ((in->op == IR_XOR || in->op == IR_CMP || in->op == IR_AND || in->op == IR_SAR || in->op == IR_MUL ||
-         in->op == IR_SHL) &&
+         in->op == IR_SHL || in->op == IR_OR) &&
         in->a.kind == IRO_VREG &&
         in->b.kind == IRO_IMM && !irt_is_fp(in->type)) {
       rec.epoch = o->epoch;
@@ -4298,6 +4377,63 @@ static bool mem_fwd_enabled(void) {
   return on;
 }
 
+// Removes stores to what the same block stores again before anything can read it.
+#define DEAD_STORES_MAX 8      // stores looked at at a time
+static int dead_stores(IrFunc *f) {
+  int changes = 0;
+  for (int i = 0; i < f->nblocks; i++) {
+    IrBlock *b = f->blocks[i];
+    IrInst *later[DEAD_STORES_MAX];      // stores after this point, with nothing between that reads there
+    int n = 0;
+    bool any = false;
+    for (int k = b->ninsts - 1; k >= 0; k--) {
+      IrInst *in = &b->insts[k];
+      if (in->has_dst)
+        for (int j = 0; j < n; j++)
+          if ((later[j]->addr.kind == IRA_VREG && later[j]->addr.vreg == in->dst) ||
+              (later[j]->addr.has_index && later[j]->addr.index == in->dst))
+            later[j--] = later[--n];
+      if (in->op == IR_STORE && !in->is_volatile) {
+        bool dead = false;
+        for (int j = 0; j < n && !dead; j++) {
+          IrAddr at = later[j]->addr;
+          at.offset = in->addr.offset;
+          dead = addr_eq(&at, &in->addr) && later[j]->addr.offset <= in->addr.offset &&
+                 in->addr.offset + in->mem_size <= later[j]->addr.offset + later[j]->mem_size;
+        }
+        if (dead) {
+          in->op = IR_CONST;             // of nothing: removed below
+          in->dst = -1;
+          any = true;
+        } else {
+          if (n == DEAD_STORES_MAX)
+            memmove(later, later + 1, sizeof(IrInst *) * --n);
+          later[n++] = in;
+        }
+      } else if (in->op == IR_LOAD && !in->is_volatile) {
+        for (int j = 0; j < n; j++) {
+          IrAddr *p = &later[j]->addr, *q = &in->addr;
+          bool same = p->kind == q->kind && (p->kind == IRA_VREG ? p->vreg == q->vreg : p->kind == IRA_SLOT ? p->slot == q->slot : p->sym == q->sym);
+          bool apart = same ? !range_overlap(p, later[j]->mem_size, q, in->mem_size) : p->kind == IRA_SLOT && q->kind == IRA_SLOT;
+          if (!apart)
+            later[j--] = later[--n];
+        }
+      } else if (!licm_pure(in) && in->op != IR_CMP && in->op != IR_MOV && in->op != IR_CONST && in->op != IR_ADDR) {
+        n = 0;
+      }
+    }
+    if (!any)
+      continue;
+    int m = 0;
+    for (int k = 0; k < b->ninsts; k++)
+      if (b->insts[k].op != IR_CONST || b->insts[k].dst >= 0)
+        b->insts[m++] = b->insts[k];
+    changes += b->ninsts - m;
+    b->ninsts = m;
+  }
+  return changes;
+}
+
 static int mem_opt(IrFunc *f) {
   if (f->nblocks == 0)
     return 0;
@@ -5272,7 +5408,7 @@ static void opt_rounds(IrFunc *f) {
       gvn_run(o);
     while (licm_step(f))
       o->changes++;
-    if (ir_opt_level >= 2 && mem_fwd_enabled() && mem_opt(f) > 0)
+    if (ir_opt_level >= 2 && mem_fwd_enabled() && mem_opt(f) + dead_stores(f) > 0)
       o->changes++;
     if (sroa_enabled() && srounds < SROA_ROUNDS_MAX && ir_sroa(f)) {
       o->changes++;

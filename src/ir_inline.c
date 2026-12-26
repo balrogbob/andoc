@@ -9,6 +9,11 @@
 #define INLINE_SIZE_O1 30      // callee size limit at -O1
 #define INLINE_SIZE_O2 60      // at -O2 and above
 #define INLINE_SIZE_INLINE 80  // for functions declared `inline`, and for templates
+// In C++, where nearly every function is one of these, that made twice as much
+// code as these limits do, which was no faster. (Not at -O3.)
+#define INLINE_SIZE_CXX 35     // for such a function
+#define INLINE_SIZE_CXX_LOOP 50 // called in a loop
+#define INLINE_SIZE_CXX_CONST 8 // more for each constant argument: some of the body goes away
 #define INLINE_SIZE_MOVED 200  // a static function with a single call site
 #define INLINE_SIZE_SELF 100   // for a recursive call, with what is inlined into the function
 #define INLINE_GROWTH_PCT 4    // a caller may grow to this many times its size...
@@ -504,6 +509,8 @@ static bool calls_itself(IrFunc *cf) {
 // ir_inline_once: only callees called once, after the bottom-up inlining.
 static bool once_mode;
 static int site_loop_depth;   // loop depth of the block holding the call
+static bool *is_const;        // the vregs of the caller that are constants
+static int nis_const;
 static bool site_cold;        // whether that block is rarely run
 
 // The imaginary part of the call's result (IR_RES2), or NULL.
@@ -563,6 +570,14 @@ static bool may_inline(IrFunc *f, IrFunc *cf, IrInst *call, bool ret_cx, int dep
   if (site_cold)
     return count_insts(cf) <= INLINE_SIZE_COLD;
   int limit = cf->fn->is_inline ? INLINE_SIZE_INLINE : level >= 2 ? INLINE_SIZE_O2 : INLINE_SIZE_O1;
+  if (cf->fn->is_inline && opt_cxx_version && level < 3) {
+    limit = site_loop_depth ? INLINE_SIZE_CXX_LOOP : INLINE_SIZE_CXX;
+    for (int i = 0; i < call->nargs; i++) {
+      IrOperand *a = &call->args[i];
+      if (a->kind == IRO_IMM || (a->kind == IRO_VREG && a->vreg < nis_const && is_const[a->vreg]))
+        limit += INLINE_SIZE_CXX_CONST;
+    }
+  }
   return count_insts(cf) <= limit;
 }
 
@@ -817,6 +832,16 @@ void ir_inline(IrFunc *f, IrLookup lookup, int level) {
   int cur = count_insts(f), self_size = 0;
   int *depth = calloc(f->nblocks, sizeof(int));
   ir_mark_cold(f);
+  bool *outer = is_const;        // lookup() inlines into the callees first
+  int nouter = nis_const;
+  bool *consts = calloc(f->nvregs + 1, sizeof(bool));
+  int nconsts = f->nvregs;
+  for (int i = 0; i < nconsts; i++)
+    consts[i] = true;
+  for (int i = 0; i < f->nblocks; i++)
+    for (int k = 0; k < f->blocks[i]->ninsts; k++)
+      if (f->blocks[i]->insts[k].has_dst && f->blocks[i]->insts[k].op != IR_CONST)
+        consts[f->blocks[i]->insts[k].dst] = false;
   // Blocks are visited in layout order; copies are inserted after the
   // block being visited, so they and the continuation get visited too.
   for (int bi = 0; bi < f->nblocks; bi++) {
@@ -828,6 +853,8 @@ void ir_inline(IrFunc *f, IrLookup lookup, int level) {
       IrFunc *cf = lookup(in->callee);
       site_loop_depth = b->loop_depth;
       site_cold = b->cold;
+      is_const = consts;
+      nis_const = nconsts;
       if (!cf || !may_inline(f, cf, in, second_result(b, k) != NULL, depth[bi], level))
         continue;
       if (cf->fn == f->fn) {
@@ -848,6 +875,9 @@ void ir_inline(IrFunc *f, IrLookup lookup, int level) {
       break;   // the rest of b is now in the continuation, visited later
     }
   }
+  free(consts);
+  is_const = outer;
+  nis_const = nouter;
   ir_remove_unreachable(f);
 }
 
