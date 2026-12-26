@@ -388,6 +388,8 @@ static IrFunc *F;
 static int64_t *BLOCK_POS;
 static Fixup *FIXUPS;
 static int NFIXUPS, CAP_FIXUPS;
+static bool LATE_FRAME;   // the prologue is where IR_ENTER is (ir_place_frame)
+static bool FRAMED;       // the block being emitted has the frame
 static ArgLoc *PARAM_LOC;
 static SavedReg *SAVED;
 static int NSAVED;
@@ -1032,7 +1034,15 @@ static ArgLoc *call_locs(IrInst *in, int64_t *outgoing) {
 
 // Copies n bytes from [sb + soff] to [db + doff] in chunks of 8, 4, 2, 1 using
 // tmp as the only temporary (no argument register is touched).
+static bool pair_off(int64_t off) { return !(off & 7) && off >= -512 && off <= 504; }
+
 static void copy_bytes(int tmp, int db, int64_t doff, int sb, int64_t soff, int64_t n) {
+  // By pairs, not in a q register: that would wait for the stores of the members.
+  if (tmp == X16 && db != X17 && sb != X17)
+    for (; n >= 16 && pair_off(doff) && pair_off(soff); n -= 16, doff += 16, soff += 16) {
+      E(a64_pair(true, 0, X16, X17, sb, soff));
+      E(a64_pair(false, 0, X16, X17, db, doff));
+    }
   for (int sz = 8; sz; sz >>= 1)
     for (; n >= sz; n -= sz, doff += sz, soff += sz) {
       ld_gp(sz, false, tmp, sb, soff);
@@ -1824,15 +1834,15 @@ static void emit_addr(IrInst *in) {
 // Stores (zero == true: XZR) or copies `n` bytes with the chunk sizes 8, 4,
 // 2, 1 through x16. Offsets stay naturally aligned for every chunk.
 static void copy_chunks(bool zero, int db, int64_t doff, int sb, int64_t soff, int64_t n) {
+  if (!zero) {
+    copy_bytes(X16, db, doff, sb, soff, n);
+    return;
+  }
+  for (; n >= 16 && pair_off(doff); n -= 16, doff += 16)
+    E(a64_pair(false, 0, XZR, XZR, db, doff));
   for (int sz = 8; sz; sz >>= 1)
-    for (; n >= sz; n -= sz, doff += sz, soff += sz) {
-      if (zero) {
-        st_gp(sz, XZR, db, doff);
-      } else {
-        ld_gp(sz, false, X16, sb, soff);
-        st_gp(sz, X16, db, doff);
-      }
-    }
+    for (; n >= sz; n -= sz, doff += sz)
+      st_gp(sz, XZR, db, doff);
 }
 
 // COPY and ZERO are inline for any size: no calls, since the allocator does
@@ -1849,21 +1859,18 @@ static void emit_copy_zero(IrInst *in) {
     copy_chunks(zero, X0, 0, X1, 0, n);
     return;
   }
-  // Loop over the whole 8-byte words, then the remaining bytes.
-  int64_t words = n & ~7LL;
-  add_imm(X2, X0, words);
+  // Loop over the whole pairs of words, then the remaining bytes.
+  add_imm(X2, X0, n & ~15LL);
   int64_t loop = here();
   if (zero) {
-    st_gp(8, XZR, X0, 0);
+    E(a64_pair(false, 2, XZR, XZR, X0, 16));            // stp xzr, xzr, [x0], #16
   } else {
-    ld_gp(8, false, X16, X1, 0);
-    st_gp(8, X16, X0, 0);
-    add_imm(X1, X1, 8);
+    E(a64_pair(true, 2, X16, X17, X1, 16));             // ldp x16, x17, [x1], #16
+    E(a64_pair(false, 2, X16, X17, X0, 16));
   }
-  add_imm(X0, X0, 8);
-  E(a64_addsub_reg(true, true, true, XZR, X0, X2));   // cmp x0, x2
+  E(a64_addsub_reg(true, true, true, XZR, X0, X2));     // cmp x0, x2
   bcond_back(CC_NE, loop);
-  copy_chunks(zero, X0, 0, X1, 0, n & 7);
+  copy_chunks(zero, X0, 0, X1, 0, n & 15);
 }
 static EhFunc EH;
 static int64_t CALL_END;      // where the code of the last call ends
@@ -2414,6 +2421,8 @@ static void emit_tlsaddr(IrInst *in) {
   gp_done(in->dst, rd);
 }
 
+static void emit_prologue(void);
+
 static void emit_inst(IrInst *in) {
   switch (in->op) {
   case IR_CONST:
@@ -2494,6 +2503,7 @@ static void emit_inst(IrInst *in) {
     break;
   case IR_TLSADDR: emit_tlsaddr(in); break;
   case IR_PARAM: emit_param(in); break;
+  case IR_ENTER: emit_prologue(); break;
   case IR_RES2: {   // nothing after the call wrote v1
     if (loc_of(in->dst)->kind == IRL_NONE)
       break;
@@ -2521,13 +2531,36 @@ static void emit_inst(IrInst *in) {
 }
 
 // Restores the callee-saved registers, then pops the frame in its shape.
-static void emit_epilogue(void) {
-  for (int i = 0; i < NSAVED; i++) {
-    if (SAVED[i].fp)
-      ld_fp(8, SAVED[i].reg, BASE, SAVED[i].off);
-    else
-      ld_gp(8, false, SAVED[i].reg, BASE, SAVED[i].off);
+// Saves or loads SAVED[i], together with the next one if one instruction can do
+// both. Returns how many.
+static int saved_pair(bool load, int i) {
+  SavedReg *a = &SAVED[i], *b = a + 1;
+  if (i + 1 < NSAVED && a->fp == b->fp && a->off >= -504 && a->off <= 496) {
+    if (b->off < a->off) {      // they go down in the frame
+      b = a;
+      a++;
+    }
+    if (b->off == a->off + 8 && a->off >= -512) {
+      A64 op = a64_pair(load, 0, a->reg, b->reg, BASE, a->off);
+      E(a->fp ? op ^ 0xC4000000u : op);      // the form for d registers
+      return 2;
+    }
+    a = &SAVED[i];
   }
+  if (a->fp)
+    load ? ld_fp(8, a->reg, BASE, a->off) : st_fp(8, a->reg, BASE, a->off);
+  else
+    load ? ld_gp(8, false, a->reg, BASE, a->off) : st_gp(8, a->reg, BASE, a->off);
+  return 1;
+}
+
+static void emit_epilogue(void) {
+  if (!FRAMED) {
+    E(a64_ret(LR));
+    return;
+  }
+  for (int i = 0; i < NSAVED;)
+    i += saved_pair(true, i);
   switch (FRAME_MODE) {
   case FM_NONE:
     break;
@@ -2718,13 +2751,9 @@ static void emit_prologue(void) {
     eh_cfa(&EH, here(), BASE, PARAM_OFF);
   if (X8_SLOT >= 0)
     st_gp(8, X8, BASE, slot_off(X8_SLOT));   // the result pointer, before anything can reuse x8
-  for (int i = 0; i < NSAVED; i++) {
-    if (SAVED[i].fp)
-      st_fp(8, SAVED[i].reg, BASE, SAVED[i].off);
-    else
-      st_gp(8, SAVED[i].reg, BASE, SAVED[i].off);
-    eh_saved(&EH, here(), SAVED[i].reg, SAVED[i].fp, SAVED[i].off - PARAM_OFF);
-  }
+  for (int i = 0; i < NSAVED;)
+    for (int n = saved_pair(false, i); n; n--, i++)
+      eh_saved(&EH, here(), SAVED[i].reg, SAVED[i].fp, SAVED[i].off - PARAM_OFF);
 }
 
 // asm statements (ir_asm.c).
@@ -2735,16 +2764,21 @@ static void asm_jump_to(uint64_t pos) {
   E(0x14000000u | ((uint32_t)(((int64_t)pos - here()) / 4) & 0x3FFFFFF));
 }
 
+// A parameter on the stack is read relative to the frame.
+static bool param_in_frame(IrInst *in) { return in->op == IR_PARAM && (in->aggr || PARAM_LOC[in->imm].stack); }
+
 static bool emit_body(void) {
   IrAsmEnv env = {.obj = OUT, .sec = SEC, .f = F, .base = BASE, .slot = asm_slot, .remat = remat_into,
                   .jump_block = asm_jump_block, .jump_to = asm_jump_to, .block_pos = asm_block_pos};
   NFIXUPS = 0;
   FLAGS_FOR = NULL;
-  emit_prologue();
+  if (!LATE_FRAME)
+    emit_prologue();
   for (int b = 0; b < F->nblocks; b++) {
     IrBlock *blk = F->blocks[b];
     ZBLK++;
     BLOCK_POS[b] = here();
+    FRAMED = !LATE_FRAME || blk->framed;
     if (blk->pad)
       blk->pad->pos = here();
     for (int k = 0; k < blk->ninsts; k++) {
@@ -2827,6 +2861,7 @@ bool ir_emit_arm64(IrFunc *f, ObjFile *out) {
 
   make_aggr_slots(f);
   layout_frame();
+  LATE_FRAME = ir_place_frame(f, callee_saved_reg, param_in_frame);
   BLOCK_POS = xcalloc(f->nblocks ? f->nblocks : 1, sizeof(int64_t));
   ZSTAMP = xcalloc(f->nvregs ? f->nvregs : 1, sizeof(int));
   ZBLK = 0;

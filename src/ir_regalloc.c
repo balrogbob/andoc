@@ -669,7 +669,7 @@ static bool *compute_remat(IrFunc *f, const IrTarget *t) {
 // for each, malloc'ed. Needs the edges (ir_compute_cfg). Only vregs that some
 // block reads before it writes them can be live there, and the dataflow is
 // about those alone.
-static uint64_t *block_live_in(IrFunc *f, size_t W) {
+uint64_t *ir_live_in(IrFunc *f, size_t W) {
   int nb = f->nblocks, nv = f->nvregs, ng = 0;
   int *bit = malloc(sizeof(int) * (nv + 1)), *glob = malloc(sizeof(int) * (nv + 1));
   int *defd = calloc(nv + 1, sizeof(int));   // the last block (+ 1) that defines it
@@ -835,7 +835,7 @@ static void split_loops(IrFunc *f, const bool *remat) {
 
   // Liveness (live-in bitsets over vregs).
   size_t W = (size_t)(nv + 63) / 64;
-  uint64_t *lin = block_live_in(f, W);
+  uint64_t *lin = ir_live_in(f, W);
 
   int *map = malloc(sizeof(int) * nv);
   bool *in_loop_ref = malloc(nv), *out_ref = malloc(nv);
@@ -1064,7 +1064,7 @@ static void sink_copies(IrFunc *f) {
   if (nb < 2 || nv == 0)
     return;
   size_t W = (size_t)(nv + 63) / 64;
-  uint64_t *lin = block_live_in(f, W);
+  uint64_t *lin = ir_live_in(f, W);
   for (int b = 0; b < nb; b++) {
     IrBlock *bl = f->blocks[b];
     if (bl->ninsts < 2 || bl->nsuccs != 2 || bl->succs[0] == bl->succs[1])
@@ -1454,7 +1454,7 @@ static void sink_rotations(IrFunc *f) {
     return;
   Rot R = {.f = f, .W = (size_t)(nv + 63) / 64};
   rot_grow(&R, nb0 + 1);
-  uint64_t *lin0 = block_live_in(f, R.W);
+  uint64_t *lin0 = ir_live_in(f, R.W);
   memcpy(R.lin, lin0, sizeof(uint64_t) * (size_t)nb0 * R.W);
   free(lin0);
   for (int b = 0; b < nb0; b++)
@@ -1816,6 +1816,11 @@ void ir_regalloc(IrFunc *f, const IrTarget *t) {
     pads |= f->blocks[b]->pad != NULL;
   if (opt_level >= 2 || pads)
     ir_layout(f);
+  {
+    bool *rm0 = compute_remat(f, t);
+    ir_split_frame(f, rm0);
+    free(rm0);
+  }
   drop_unused_params(f);
   int nv = f->nvregs, nb = f->nblocks;
   for (int v = 0; v < nv; v++)
@@ -1830,7 +1835,7 @@ void ir_regalloc(IrFunc *f, const IrTarget *t) {
 
   // --- Liveness (bitsets, one row of W words per block) ---
   size_t W = (size_t)(nv + 63) / 64;
-  uint64_t *live_in = block_live_in(f, W);
+  uint64_t *live_in = ir_live_in(f, W);
   uint64_t *live_out = calloc((size_t)nb * W + 1, sizeof(uint64_t));
 #define ROW(p, b) ((p) + (size_t)(b) * W)
   for (int b = 0; b < nb; b++)

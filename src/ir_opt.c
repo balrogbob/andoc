@@ -4047,19 +4047,6 @@ typedef struct {
   int changes;
 } MemOpt;
 
-static bool addr_eq(const IrAddr *a, const IrAddr *b) {
-  if (a->kind != b->kind || a->offset != b->offset || a->has_index != b->has_index)
-    return false;
-  if (a->has_index && (a->index != b->index || a->scale != b->scale))
-    return false;
-  switch (a->kind) {
-  case IRA_VREG: return a->vreg == b->vreg;
-  case IRA_SLOT: return a->slot == b->slot;
-  case IRA_SYM: return a->sym == b->sym;
-  }
-  return false;
-}
-
 // Equal for addresses that addr_eq calls equal.
 static unsigned addr_hash(const IrAddr *a) {
   uint64_t h = a->kind == IRA_VREG ? (uint64_t)a->vreg : a->kind == IRA_SLOT ? (uint64_t)a->slot : (uintptr_t)a->sym;
@@ -4513,7 +4500,7 @@ static int dead_stores(IrFunc *f) {
         for (int j = 0; j < n && !dead; j++) {
           IrAddr at = later[j]->addr;
           at.offset = in->addr.offset;
-          dead = addr_eq(&at, &in->addr) && later[j]->addr.offset <= in->addr.offset &&
+          dead = ir_same_addr(&at, &in->addr) && later[j]->addr.offset <= in->addr.offset &&
                  in->addr.offset + in->mem_size <= later[j]->addr.offset + later[j]->mem_size;
         }
         if (dead) {
@@ -4575,7 +4562,7 @@ static int mem_opt(IrFunc *f) {
         // The most recent matching fact is as good as any: all available
         // facts for one address hold the same value.
         for (int j = m.ahead[addr_hash(&in->addr) & (m.nhash - 1)]; j >= 0; j = m.anext[j]) {
-          if (j == g || !bget(m.cur, j) || !addr_eq(&m.facts[j].addr, &in->addr))
+          if (j == g || !bget(m.cur, j) || !ir_same_addr(&m.facts[j].addr, &in->addr))
             continue;
           // A store of this load's class may have changed what a fact of
           // another class says.
@@ -4591,6 +4578,135 @@ static int mem_opt(IrFunc *f) {
     }
   }
   int changes = m.changes;
+  mem_free(&m);
+  return changes;
+}
+
+// Partly redundant loads: a load at which some of the ways into its block have the
+// value in a register already, because they have loaded or stored it. The others
+// load it at their end, or on the edge into a loop, so no way loads more than before.
+// That takes such loads out of loops, and out of the usual way when only an unusual
+// one (which caught an exception, say) lost the value.
+#define PRE_PREDS 8        // predecessors
+#define PRE_LOADS 2        // that get a load
+
+typedef struct { IrBlock *b, *edge; IrInst in; } PreIns;   // before b's jump, or on its edge to `edge`
+
+// Whether the value of mf is what load `in` gives, without a conversion.
+static bool pre_same(const MemFact *mf, const IrInst *in) {
+  if (mf->size != in->mem_size || mf->type != in->type || (mf->alias && mf->alias != in->alias))
+    return false;
+  if (mf->size == irt_size(in->type))
+    return !(mf->val_imm && irt_is_fp(in->type));
+  return !mf->is_store && mf->sg == in->mem_signed;
+}
+
+static int load_pre(IrFunc *f) {
+  ir_compute_cfg(f);
+  MemOpt m;
+  memset(&m, 0, sizeof(m));
+  m.f = f;
+  m.nv = f->nvregs;
+  mem_collect(&m);
+  if (m.n == 0 || (size_t)f->nblocks * m.w > 4000000) {
+    mem_free(&m);
+    return 0;
+  }
+  m.cur = malloc(sizeof(uint64_t) * m.w);
+  m.tmp = malloc(sizeof(uint64_t) * m.w);
+  mem_avail(&m);
+  PreIns *ins = NULL;
+  int nins = 0, cap = 0, changes = 0;
+  for (int i = 1; i < f->nblocks; i++) {
+    IrBlock *b = f->blocks[i];
+    bool ok = b->npreds >= 2 && b->npreds <= PRE_PREDS && !b->pad;
+    for (int p = 0; ok && p < b->npreds; p++)
+      ok = !ir_unwind(b->preds[p]);
+    if (!ok)
+      continue;
+    // The facts that hold here if they hold at the start of the block.
+    memset(m.cur, 0xff, sizeof(uint64_t) * m.w);
+    for (int k = 0; k < b->ninsts; k++) {
+      IrInst *in = &b->insts[k];
+      if (in->op == IR_LOAD && !in->is_volatile && !irt_is_vec(in->type)) {
+        int have[PRE_PREDS], nhave = 0, nload = 0;
+        for (int p = 0; p < b->npreds; p++) {
+          uint64_t *out = m.out + (size_t)b->preds[p]->id * m.w;
+          have[p] = -1;
+          for (int j = m.ahead[addr_hash(&in->addr) & (m.nhash - 1)]; j >= 0 && have[p] < 0; j = m.anext[j])
+            if (bget(out, j) && bget(m.cur, j) && ir_same_addr(&m.facts[j].addr, &in->addr) && pre_same(&m.facts[j], in))
+              have[p] = j;
+          nhave += have[p] >= 0;
+          if (have[p] < 0)
+            nload += b->preds[p]->nsuccs == 1 || b->preds[p]->loop_depth < b->loop_depth ? 1 : PRE_LOADS + 1;
+        }
+        if (nhave && nload <= PRE_LOADS) {
+          int t = ir_new_vreg(f, in->type, f->vregs[in->dst].name);
+          for (int p = 0; p < b->npreds; p++) {
+            // Its only predecessor may be one of these too, and have set t.
+            IrBlock *from = b->preds[p]->npreds == 1 ? b->preds[p]->preds[0] : NULL;
+            bool set = false;
+            for (int q = 0; q < b->npreds; q++)
+              set |= q != p && have[p] >= 0 && b->preds[q] == from && have[q] == have[p];
+            if (set)
+              continue;
+            if (nins == cap)
+              ins = realloc(ins, sizeof(PreIns) * (cap = cap ? 2 * cap : 16));
+            PreIns *x = &ins[nins++];
+            x->b = b->preds[p];
+            x->edge = have[p] < 0 && x->b->nsuccs > 1 ? b : NULL;
+            x->in = *in;
+            x->in.dst = t;
+            if (have[p] < 0)
+              continue;
+            MemFact *mf = &m.facts[have[p]];
+            memset(&x->in, 0, sizeof(IrInst));
+            x->in.op = mf->val_imm ? IR_CONST : IR_MOV;
+            x->in.type = in->type;
+            x->in.has_dst = true;
+            x->in.dst = t;
+            if (mf->val_imm)
+              x->in.imm = canon(in->type, (uint64_t)mf->imm);
+            else
+              x->in.a = ir_vreg_op(f, mf->val);
+          }
+          int d = in->dst;
+          IrType type = in->type;
+          memset(in, 0, sizeof(*in));
+          in->op = IR_MOV;
+          in->type = type;
+          in->has_dst = true;
+          in->dst = d;
+          in->a = ir_vreg_op(f, t);
+          changes++;
+        }
+      }
+      // What this instruction makes known is no matter: only what it ends.
+      mem_transfer(&m, in, -1, m.cur);
+    }
+  }
+  for (int i = 0; i < nins; i++) {
+    IrBlock *b = ins[i].b;
+    if (ins[i].edge) {
+      IrBlock *e = ir_new_block(f), *to = ins[i].edge;
+      IrInst *j = ir_append(e, IR_JMP), *t = &b->insts[b->ninsts - 1];
+      j->type = IRT_I32;
+      j->target[0] = to;
+      for (int q = 0; q < 2; q++)
+        if (t->target[q] == to)
+          t->target[q] = e;
+      for (int q = i; q < nins; q++)     // the others on this edge
+        if (ins[q].b == b && ins[q].edge == to) {
+          ins[q].b = e;
+          ins[q].edge = NULL;
+        }
+      b = e;
+    }
+    ir_append(b, IR_JMP);
+    b->insts[b->ninsts - 1] = b->insts[b->ninsts - 2];
+    b->insts[b->ninsts - 2] = ins[i].in;
+  }
+  free(ins);
   mem_free(&m);
   return changes;
 }
@@ -4722,6 +4838,28 @@ static bool gvn_pure(IrInst *in) {
   default:
     return false;
   }
+}
+
+// (x + c) - c, where the first value is needed anyway: x.
+static bool gvn_undone(Gvn *g, IrInst *in, int blk, int k) {
+  if ((in->op != IR_ADD && in->op != IR_SUB) || in->a.kind != IRO_VREG || in->b.kind != IRO_IMM)
+    return false;
+  int v = gvn_canon(g, in->a.vreg, blk, k);
+  if (v < 0)
+    return false;
+  int db = g->defb[v], dk = g->defk[v];
+  IrInst *d = &g->f->blocks[db]->insts[dk];
+  if ((d->op != IR_ADD && d->op != IR_SUB) || d->type != in->type || d->a.kind != IRO_VREG || d->b.kind != IRO_IMM)
+    return false;
+  uint64_t c = d->op == IR_ADD ? (uint64_t)d->b.imm : -(uint64_t)d->b.imm;
+  c += in->op == IR_ADD ? (uint64_t)in->b.imm : -(uint64_t)in->b.imm;
+  int x = gvn_canon(g, d->a.vreg, db, dk);
+  if (x < 0 || (in->type == IRT_I32 ? (uint32_t)c : c) != 0 || g->f->vregs[x].type != in->type)
+    return false;
+  in->op = IR_MOV;
+  in->a = ir_vreg_op(g->f, x);
+  in->b = no_operand();
+  return true;
 }
 
 static bool gvn_key(Gvn *g, IrInst *in, int blk, int k, VKey *key) {
@@ -5107,6 +5245,11 @@ static bool gvn_run(Opt *o) {
         g.ver[in[-1].dst] = ++serial;
       if (!in->has_dst || !gvn_pure(in))
         continue;
+      if (gvn_undone(&g, in, bi, k)) {
+        o->changes++;
+        did = true;
+        continue;
+      }
       VKey key;
       if (!gvn_key(&g, in, bi, k, &key))
         continue;
@@ -5291,6 +5434,39 @@ static void opt_resize(Opt *o) {
   memset(o->uses + old + 1, 0, sizeof(int) * (nv - old));
 }
 
+// A store of 1, 2 or 4 bytes takes the value as it was before an extension, or
+// a mask, that only changes the bits above them.
+static int narrow_stores(IrFunc *f) {
+  int folds = 0;
+  for (int i = 0; i < f->nblocks; i++) {
+    IrBlock *b = f->blocks[i];
+    for (int k = 1; k < b->ninsts; k++) {
+      IrInst *st = &b->insts[k];
+      if (st->op != IR_STORE || st->a.kind != IRO_VREG || irt_is_fp(st->type) || st->mem_size >= irt_size(st->type))
+        continue;
+      int d = k - 1;
+      while (d > 0 && k - d < 8 && !(b->insts[d].has_dst && b->insts[d].dst == st->a.vreg))
+        d--;
+      IrInst *in = &b->insts[d];
+      uint64_t low = (1ULL << 8 * st->mem_size) - 1;
+      if (!in->has_dst || in->dst != st->a.vreg || in->a.kind != IRO_VREG || in->a.vreg == in->dst ||
+          !(((in->op == IR_SEXT || in->op == IR_ZEXT) && in->bits >= 8 * st->mem_size) ||
+            (in->op == IR_AND && in->b.kind == IRO_IMM && ((uint64_t)in->b.imm & low) == low)) ||
+          f->vregs[in->a.vreg].type != st->type)
+        continue;
+      bool same = true;
+      for (int j = d + 1; j < k && same; j++)
+        same = !b->insts[j].has_dst || b->insts[j].dst != in->a.vreg;
+      if (!same)
+        continue;
+      st->a.vreg = in->a.vreg;
+      folds++;
+      k--;                     // there may be another one before
+    }
+  }
+  return folds;
+}
+
 // --- Truncated and-with-constant (and_trunc_fold) ---------------------------
 // Block-local records, as in DefRec: a record is trusted while the serials it
 // stored still match (wser of each vreg; a definition takes a new serial) and
@@ -5466,6 +5642,8 @@ void ir_optimize(IrFunc *f, int level) {
   // block. ANDOC_IR_VEC=0 turns it off.
   if (level >= 2)
     ir_vectorize(f, level);
+  if (level >= 2 && load_pre(f))
+    opt_rounds(f);
   if (level >= 2)
     ir_vec_loops(f);
   if (level >= 2)
@@ -5504,7 +5682,7 @@ static void opt_rounds(IrFunc *f) {
     o->changes = 0;
     opt_resize(o);
     ir_drop_unreachable(f);     // also computes predecessors
-    o->changes += and_trunc_fold(f);
+    o->changes += and_trunc_fold(f) + narrow_stores(f);
     opt_resize(o);
     count_uses(o);
     forward_defs(o);

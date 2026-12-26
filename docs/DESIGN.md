@@ -64,6 +64,7 @@ backends are in `src/andoc.h`. The optimizing backend has its own interface in
 | `ir_build.c` | AST to IR; decides which functions the IR takes |
 | `ir_inline.c` | tail-recursion elimination and inlining |
 | `ir_carry.c` | keeps a stored value in a register for the next iteration |
+| `ir_shrink.c` | puts the prologue only on the ways that need a frame |
 | `ir_sroa.c` | splits frame slots of structures into vregs |
 | `ir_opt.c` | scalar optimizer, LICM, IV strength reduction, division lowering, loop rotation |
 | `ir_vec.c` | inner-loop and outer-loop vectorizers |
@@ -543,6 +544,22 @@ loop. Addresses are compared as sums of values from the start of the iteration.
 Nothing in between may write there: only stores to another part of the same sum
 or of another alias class are allowed.
 
+#### Partly redundant loads (`load_pre`, level 2 and up)
+
+At a load in a block with several predecessors, some of them may have the value in
+a register, by a load or a store that is still good. Those copy it into a new vreg
+at their end. The others load it at theirs, if they go nowhere else, or on their
+edge into the loop, if the block is in a deeper one than they are; two loads at
+most are added, and no path loads more than before. This keeps `depth++; f();
+depth--;` in a loop from loading what it has just stored, and values in registers
+where only a `catch` loses them. It runs once, after the vectorizer, which wants to
+see the loads where they are.
+
+#### Narrow stores (`narrow_stores`, all levels)
+
+A store of 1, 2 or 4 bytes takes the value from before a `SEXT`, `ZEXT` or `AND`
+that changes only the bits above those it writes.
+
 #### Division by constants (`lower_const_divs`)
 
 `x / d` and `x % d` for a constant `d` become a high multiply (`IR_SMULH`/
@@ -592,7 +609,9 @@ Both run at level 2 and up and can be turned off with `ANDOC_IR_VEC=0`.
     Floating-point reductions only with `-ffast-math` (`opt_fast_math`).
   * Refused: calls, division, mixed or narrow element sizes, non-contiguous
     accesses, temps live after the loop, and trip conditions other than
-    `<`, `<=` and `!=` with a unit-step counter.
+    `<`, `<=` and `!=` with a unit-step counter, or `<` and `!=` of a pointer that
+    walks over the elements (`for (; p != e; p++)`, so also a range-for over a
+    `std::vector`). `late_steps` first moves the step of `*p++` to the loop's end.
   * Cost model: at most 10 live V128 values; on x86_64, an `I64` arithmetic
     shift and an `I64` to `F64` conversion are refused because SSE2 emulates
     them badly.
@@ -716,6 +735,16 @@ Before step 3, at level 2 and up:
 * **Unused parameters** (`drop_unused_params`). An `IR_PARAM` whose result is
   never read is removed, so it takes no register and no entry move (which
   could otherwise overwrite the incoming register of a later live parameter).
+* **Late prologue** (`src/ir_shrink.c`; not on Windows, whose unwind tables want
+  it at the entry). A way through the function that makes no call and uses no
+  slot or callee-saved register needs no frame. The blocks that need one, with all
+  that can be reached from them, form a set without a way out, so the prologue
+  (`IR_ENTER`) goes on the edges into it, and a return outside it is a plain `ret`.
+  A small returning block that both sides reach is copied. `ir_split_frame`, here,
+  gives the values that are live across calls in the set new vregs with copies on
+  those edges: a parameter would else be in a callee-saved register from the entry
+  on. `ir_place_frame`, after the allocation, looks at the locations and places the
+  prologue, or leaves it at the entry.
 
 Loop depth is computed in `ir_compute_cfg` from natural loops: each DFS back
 edge `p -> h` adds one to every block that reaches `p` backwards without
@@ -776,6 +805,11 @@ only before writing any bytes, which sends the function to the direct backend.
   operand (`fold_load`): ALU operations, compares, `and` with a branch, SSE
   arithmetic, and the target of an indirect call. Never where it would read more
   bytes than the load did.
+* A load, an ALU operation and a store of the result to the same address, with no
+  other use of either value, are one instruction on memory (`emit_op_mem`), but not
+  with a 16-bit constant, which is slow to decode. A branch on whether the result is 0 takes
+  the flags of it. `lift_empty_moves` first gets copies within one register, which
+  are no code, out from between such instructions.
 * Block copies of more than 32 bytes and zeroing go 16 bytes at a time, unrolled
   up to 64 bytes (128 in a loop).
 * `shorten_jumps`: when the function is complete, jumps to near targets are
@@ -806,6 +840,7 @@ only before writing any bytes, which sends the function to the direct backend.
   an `msub`; indexed addresses use the register-offset form with `lsl`; a
   multiply by 2^k+1 is `add d, x, x, lsl #k`, by 2^k-1 `sub d, x, x, lsl #k`
   then `neg`.
+* Callee-saved registers, and block copies and zeroing, go in pairs (`stp`, `ldp`).
 * Vectors: NEON `q` registers, using the native lane operations.
 
 Each emitter declines a function it cannot emit, and the function then goes to

@@ -47,6 +47,19 @@ int ir_new_slot(IrFunc *f, int64_t size, int align, Obj *var) {
   return f->nslots++;
 }
 
+bool ir_same_addr(const IrAddr *a, const IrAddr *b) {
+  if (a->kind != b->kind || a->offset != b->offset || a->has_index != b->has_index)
+    return false;
+  if (a->has_index && (a->index != b->index || a->scale != b->scale))
+    return false;
+  switch (a->kind) {
+  case IRA_VREG: return a->vreg == b->vreg;
+  case IRA_SLOT: return a->slot == b->slot;
+  case IRA_SYM: return a->sym == b->sym;
+  }
+  return false;
+}
+
 IrInst *ir_append(IrBlock *b, IrOp op) {
   if (b->ninsts == b->cap) {
     b->cap = b->cap ? b->cap * 2 : 4;
@@ -287,7 +300,7 @@ static const char *op_names[IR_NUM_OPS] = {
   [IR_FEXT] = "fext", [IR_FTRUNC] = "ftrunc", [IR_BITCAST] = "bitcast",
   [IR_LOAD] = "load", [IR_STORE] = "store", [IR_ADDR] = "addr",
   [IR_ALOAD] = "aload", [IR_ASTORE] = "astore", [IR_XCHG] = "xchg", [IR_RMW] = "rmw", [IR_CAS] = "cas",
-  [IR_FENCE] = "fence", [IR_TLSADDR] = "tlsaddr",
+  [IR_FENCE] = "fence", [IR_ENTER] = "enter", [IR_TLSADDR] = "tlsaddr",
   [IR_COPY] = "copy", [IR_ZERO] = "zero", [IR_CALL] = "call", [IR_PARAM] = "param",
   [IR_JMP] = "jmp", [IR_BR] = "br", [IR_CBR] = "cbr", [IR_RET] = "ret",
   [IR_UNREACHABLE] = "unreachable", [IR_TRAP] = "trap",

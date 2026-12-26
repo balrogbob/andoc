@@ -94,5 +94,6 @@ int main() {
   ASSERT(58, fold_halves(h, 5));
   ASSERT(0, in_global(1));
   ASSERT(38415, in_global(8));
+  printf("OK\n");
   return 0;
 }

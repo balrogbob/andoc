@@ -3319,7 +3319,7 @@ EOF_OPT
             echo "FAIL x86_64 decref asm: andoc -O2 failed"; cat "$dir/err"; fail=1
         else
             body=$(objdump -d --no-show-raw-insn "$dir/decref.o" | awk '/<decref>:/{f=1;next} /^$/{f=0} f')
-            if echo "$body" | grep -q 'sub' && echo "$body" | grep -q 'jne' &&
+            if echo "$body" | grep -q 'sub' && echo "$body" | grep -Eq 'jn?e' &&
                ! echo "$body" | grep -qw 'test'; then
                 echo "ok   x86_64 decref asm (no redundant test)"
             else

@@ -233,6 +233,10 @@ typedef enum {
   // - A complex parameter is two scalar ones (IrFunc.param_cx).
   IR_PARAM,
 
+  // The prologue, when it is not at the entry (ir_shrink.c). Only after the
+  // register allocation.
+  IR_ENTER,
+
   // The first instructions of a landing pad: dst = the exception's pointer
   // (Inst.imm 0, I64) or its selector (Inst.imm 1, I32). Unused ones are
   // removed.
@@ -420,6 +424,7 @@ struct IrBlock {
   int nsuccs;
   int loop_depth;    // 0 outside loops (natural loops; ir_compute_cfg)
   bool iv_done;      // ir_opt.c: its loop has had an IV step in this round
+  bool framed;       // the prologue has run when it is reached (ir_place_frame)
   bool cold;         // rarely run (ir_layout): reached only through unlikely
                      // branches, or bound for a noreturn call
 };
@@ -497,6 +502,17 @@ IrBlock *ir_unwind(IrBlock *b);
 void ir_mark_cold(IrFunc *f);
 void ir_layout(IrFunc *f);
 
+// ir_shrink.c: the prologue only where something needs it. ir_split_frame comes
+// before the register allocation (remat: a flag per vreg, or NULL). ir_place_frame
+// comes after it: if it returns true, the prologue is where IR_ENTER is, and an
+// IR_RET in a block without `framed` has no frame to undo. The code for the blocks
+// is to be in the order of f->blocks: from the first IR_ENTER on, all have the frame.
+// saved tells the callee-saved registers, needs which other instructions need the frame.
+void ir_split_frame(IrFunc *f, const bool *remat);
+bool ir_place_frame(IrFunc *f, bool (*saved)(int reg, bool fp), bool (*needs)(IrInst *in));
+// ir_regalloc.c: the vregs live into each block, in rows of W words.
+uint64_t *ir_live_in(IrFunc *f, size_t W);
+
 // Rebuild preds/succs (and loop_depth estimates) from the terminators.
 void ir_compute_cfg(IrFunc *f);
 // The same without the loop depths, which are stale afterwards.
@@ -515,6 +531,7 @@ int ir_slot_order(IrFunc *f, const bool *used, int *order);
 // IR_MAX_USES) and writes pointers for the first `max` of them. Covers
 // operands a/b, an IRA_VREG address and call arguments.
 #define IR_MAX_USES 4
+bool ir_same_addr(const IrAddr *a, const IrAddr *b);
 int ir_inst_uses(IrInst *in, int **out_ptrs, int max);  // pointers into in (for rewriting)
 int ir_inst_def(IrInst *in);                             // dst vreg or -1
 

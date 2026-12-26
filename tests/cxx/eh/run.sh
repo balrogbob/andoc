@@ -54,6 +54,13 @@ for a in $archs; do
     else bad "shared library $a -O$o (link)"; fi
   done
 
+  for o in 0 1 2 3; do
+    n="prologue after branches $a -O$o"
+    if $ANDOC $f --driver-mode=g++ -std=c++17 -O$o "$SRC/lateframe.cpp" -o "$d/lateframe$o"; then
+      expect "$n" $a "$d/lateframe$o" "$SRC/expected/lateframe.txt"
+    else bad "$n (compile)"; fi
+  done
+
   # Equal functions: with folding the program is smaller and does the same.
   for o in 0 2; do
     n="equal functions $a -O$o"

@@ -36,7 +36,8 @@
 // update (iota: a[i] = i, s += i) becomes a vector of its lane values. A carried scalar is a
 // reduction s = s op x (op add/and/or/xor for integers; fadd/fmul for fp
 // only with opt_fast_math). Trip conditions: < <= (signed or unsigned) and
-// !=, counter with step 1, bound invariant or constant.
+// !=, counter with step 1, bound invariant or constant; or != and < (unsigned) of a
+// pointer that walks over the elements.
 //
 // Runtime overlap checks (C2) decide between the vector loop and the scalar
 // loop when two accesses may alias (one of their bases is a pointer value).
@@ -309,17 +310,21 @@ static bool analyze(Ctx *c) {
     return false;
   }
 
-  // The counter: one update, ctr = ctr + 1, before the test.
+  // The counter: one update, ctr = ctr + 1, before the test. Or a pointer to the
+  // element: its step is checked below to be that of an access.
   int ctr = c->ctr;
   if (c->ndef[ctr] != 1)
     return false;
   int p = c->fdef[ctr];
   IrInst *u = &B->insts[p];
   if (p >= c->term || u->op != IR_ADD || u->type != ct || !u->has_dst || u->dst != ctr ||
-      u->a.kind != IRO_VREG || u->a.vreg != ctr || u->b.kind != IRO_IMM || u->b.imm != 1)
+      u->a.kind != IRO_VREG || u->a.vreg != ctr || u->b.kind != IRO_IMM)
+    return false;
+  if (u->b.imm != 1 && (ct != IRT_I64 || (u->b.imm != 4 && u->b.imm != 8) ||
+                        (term->cond != IRC_NE && term->cond != IRC_ULT)))
     return false;
   c->cls[ctr] = CL_CTR;
-  c->step[ctr] = 1;
+  c->step[ctr] = u->b.imm;
   c->skip[p] = true;
 
   // Memory accesses and the data type.
@@ -361,6 +366,14 @@ static bool analyze(Ctx *c) {
   c->lanes = 16 / c->sz;
   c->shift = c->sz == 4 ? 2 : 1;
   c->log2sz = c->sz == 4 ? 2 : 3;
+
+  if (c->step[ctr] != 1) {
+    bool walks = false;
+    for (int a = 0; a < c->nacc; a++)
+      walks |= c->acc[a].addr.kind == IRA_VREG && c->acc[a].addr.vreg == ctr && !c->acc[a].addr.has_index;
+    if (!walks || c->step[ctr] != c->sz)
+      return false;
+  }
 
   // Address bases and indexes: invariant, or an IV with a constant step
   // updated after every access.
@@ -1006,6 +1019,13 @@ static bool build(Ctx *c) {
     sbin(c->c1, IR_ADD, IRT_I64, T2, reg(c, T), ir_imm_op(1, IRT_I64));
     T = T2;
   }
+  if (c->step[c->ctr] != 1) {
+    // Bytes to elements. A != loop that would miss its end reads all of memory.
+    int T2 = newv(c, IRT_I64), T3 = newv(c, IRT_I64);
+    sbin(c->c1, IR_ADD, IRT_I64, T2, reg(c, T), ir_imm_op(ne ? 0 : c->sz - 1, IRT_I64));
+    sbin(c->c1, IR_SHR, IRT_I64, T3, reg(c, T2), ir_imm_op(c->log2sz, IRT_I64));
+    T = T3;
+  }
   int nvc = newv(c, IRT_I64);
   sbin(c->c1, IR_SHR, IRT_I64, nvc, reg(c, T), ir_imm_op(c->shift, IRT_I64));
   {
@@ -1122,9 +1142,83 @@ static bool short_trip(IrBlock *H, IrInst *term) {
   for (int k = H->ninsts - 1; k >= 0; k--) {
     IrInst *in = &H->insts[k];
     if (in->has_dst && in->dst == term->a.vreg)
-      return in->op == IR_CONST && term->b.imm - in->imm < SHORT_TRIP;
+      return in->op == IR_CONST && term->b.imm - in->imm < SHORT_TRIP;     // (step 1)
   }
   return false;
+}
+
+// `*p++ = x` moves p first. Where p, until the end of the loop, is only the base of
+// addresses, its step goes to the end, and the addresses add it.
+static void late_steps(IrFunc *f, IrBlock *B) {
+  int last = B->ninsts - 1;
+  for (int k = 0, n = last; k < n; k++) {
+    IrInst u = B->insts[k];
+    if (u.op != IR_ADD || u.type != IRT_I64 || !u.has_dst || u.a.kind != IRO_VREG || u.a.vreg != u.dst ||
+        u.b.kind != IRO_IMM)
+      continue;
+    bool ok = true;
+    for (int i = 0; i < B->ninsts && ok; i++) {
+      IrInst *in = &B->insts[i];
+      if (i == k)
+        continue;
+      ok = !(in->has_dst && in->dst == u.dst);
+      int **ptrs, nu = uses_of(in, &ptrs);
+      for (int q = 0; q < nu && i > k && i < last; q++)
+        if (*ptrs[q] == u.dst)
+          ok &= (in->op == IR_LOAD || in->op == IR_STORE) && ptrs[q] == &in->addr.vreg &&
+                in->addr.kind == IRA_VREG;
+    }
+    if (!ok || k == last - 1)
+      continue;
+    for (int i = k + 1; i < last; i++) {
+      IrInst *in = &B->insts[i];
+      if ((in->op == IR_LOAD || in->op == IR_STORE) && in->addr.kind == IRA_VREG && in->addr.vreg == u.dst)
+        in->addr.offset += u.b.imm;
+      B->insts[i - 1] = *in;
+    }
+    B->insts[last - 1] = u;
+    k--;                       // another one is here now
+    n--;
+  }
+  // Now a copy of p from before its step is p itself.
+  for (int k = 0; k < last; k++) {
+    IrInst m = B->insts[k];
+    if (m.op != IR_MOV || m.type != IRT_I64 || m.a.kind != IRO_VREG || m.a.vreg == m.dst)
+      continue;
+    bool ok = true;
+    for (int b = 0; b < f->nblocks && ok; b++)
+      for (int i = 0; i < f->blocks[b]->ninsts && ok; i++) {
+        IrInst *in = &f->blocks[b]->insts[i];
+        bool here = f->blocks[b] == B;
+        if (here && i == k)
+          continue;
+        ok = !(here && in->has_dst && in->dst == m.dst);
+        int **ptrs, nu = uses_of(in, &ptrs);
+        for (int q = 0; q < nu; q++)
+          ok &= *ptrs[q] != m.dst || (here && i > k);
+        // Its step comes after all uses of the copy.
+        if (here && in->has_dst && in->dst == m.a.vreg)
+          for (int j = i; j < B->ninsts && ok; j++) {
+            nu = uses_of(&B->insts[j], &ptrs);
+            for (int q = 0; q < nu; q++)
+              ok &= *ptrs[q] != m.dst;
+          }
+        if (here && i < k && in->has_dst && in->dst == m.a.vreg)
+          ok = false;
+      }
+    if (!ok)
+      continue;
+    for (int i = k + 1; i < B->ninsts; i++) {
+      int **ptrs, nu = uses_of(&B->insts[i], &ptrs);
+      for (int q = 0; q < nu; q++)
+        if (*ptrs[q] == m.dst)
+          *ptrs[q] = m.a.vreg;
+      B->insts[i - 1] = B->insts[i];
+    }
+    B->ninsts--;
+    last--;
+    k--;
+  }
 }
 
 static bool try_loop(IrFunc *f, int bi) {
@@ -1160,6 +1254,8 @@ static bool try_loop(IrFunc *f, int bi) {
   if (!same && short_trip(H, term))
     return false;
 
+  late_steps(f, B);
+  term = &B->insts[B->ninsts - 1];
   int nv = f->nvregs;
   Ctx c;
   memset(&c, 0, sizeof(c));
