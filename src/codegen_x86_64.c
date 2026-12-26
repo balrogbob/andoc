@@ -21,7 +21,7 @@
 
 #include <float.h>
 #include "andoc.h"
-#include "asm_stmt.h"
+#include "insn.h"
 #include "ir.h"
 
 // ===========================================================================
@@ -362,7 +362,18 @@ static void enc_bswap(ByteBuf *b, bool w, int reg) {
 
 // SSE instruction "pfx [REX.W] 0F op /r". reg is an xmm register (or a GPR
 // when the operation converts), rm is an xmm register or memory operand.
+// In a function with AVX it is the VEX form, in which reg is also the first source.
+static bool vex;
+
+static size_t enc_vex(ByteBuf *b, int pfx, bool w, bool wide, uint8_t op, int src, int reg, Rm rm) {
+  vex_prefix(b, pfx, 1, w, wide, src, reg, 0, rm.kind != RM_RIP ? rm.reg : 0);
+  buf_u8(b, op);
+  return e_modrm(b, reg, rm);
+}
+
 static size_t enc_sse(ByteBuf *b, int pfx, bool w, uint8_t op, int reg, Rm rm) {
+  if (vex)
+    return enc_vex(b, pfx, w, false, op, vex_reads_dst(pfx, op, rm.kind != RM_REG) ? reg : 0, reg, rm);
   uint8_t opc[2] = {0x0F, op};
   return e_insn(b, false, pfx, w, false, opc, 2, reg, rm);
 }
@@ -382,6 +393,21 @@ static size_t enc_movups_load(ByteBuf *b, int xmm, Rm src) {
 
 static size_t enc_movups_store(ByteBuf *b, Rm dst, int xmm) {
   return enc_sse(b, 0, false, 0x11, xmm, dst);
+}
+
+// The same with a value of type t, which may be a vector of 32 bytes.
+static void enc_load_vec(ByteBuf *b, int xmm, Rm src, Type *t) {
+  if (t->size == 32)
+    enc_vex(b, 0, false, true, 0x10, 0, xmm, src);
+  else
+    enc_movups_load(b, xmm, src);
+}
+
+static void enc_store_vec(ByteBuf *b, Rm dst, int xmm, Type *t) {
+  if (t->size == 32)
+    enc_vex(b, 0, false, true, 0x11, 0, xmm, dst);
+  else
+    enc_movups_store(b, dst, xmm);
 }
 
 static __attribute__((unused)) void enc_movaps(ByteBuf *b, int dst, int src) {
@@ -560,10 +586,15 @@ static void call_rt(char *name) {
 // The kind of a floating type as code generation sees it: long double with
 // the format of double (Windows, target.long_double_is_double) is generated
 // exactly as double (SSE scalar double), so it maps to TY_DOUBLE.
+// An 8-byte vector moves like a double too.
 static TypeKind fpk(Type *t) {
+  if (t->kind == TY_VECTOR && t->size == 8)
+    return TY_DOUBLE;
   return t->kind == TY_LDOUBLE && target.long_double_is_double ? TY_DOUBLE : t->kind;
 }
-static bool is_fp(Type *t) { return t->kind == TY_FLOAT || t->kind == TY_DOUBLE || t->kind == TY_LDOUBLE; }
+static bool is_fp(Type *t) {
+  return t->kind == TY_FLOAT || t->kind == TY_DOUBLE || t->kind == TY_LDOUBLE || t->kind == TY_VECTOR;
+}
 static bool is_ldbl(Type *t) { return fpk(t) == TY_LDOUBLE; }
 static bool is_agg(Type *t) { return t->kind == TY_STRUCT || t->kind == TY_UNION; }
 // Pointers and bool count as unsigned.
@@ -603,6 +634,17 @@ static int push_xmm0(void) {
   return k;
 }
 
+// Spill a value of type t in xmm0, or ymm0. That takes two slots; the caller restores
+// depth, not pop_temp.
+static int push_vec(Type *t) {
+  if (t->size != 32)
+    return push_xmm0();
+  push_slot();
+  int k = push_slot();       // the lower address
+  enc_store_vec(code, rm_mem(RBP, temp_disp(k)), 0, t);
+  return k;
+}
+
 // Spill the __int128 value in rax:rdx (low, high) into a new temporary.
 static int push_pair(void) {
   int k = push_slot();
@@ -633,13 +675,14 @@ static bool is_overaligned(Obj *v) {
 
 // SysV classification of a value (psABI 3.2.3).
 // CL_X87 / CL_X87UP: the two halves of an x87 long double (x86_64 Linux only).
+// CL_SSEUP: the upper half of the register of the CL_SSE before it.
 // CL_MEM is a merged class that forces the whole value into memory.
-typedef enum { CL_NONE, CL_INT, CL_SSE, CL_X87, CL_X87UP, CL_MEM } EightClass;
+typedef enum { CL_NONE, CL_INT, CL_SSE, CL_SSEUP, CL_X87, CL_X87UP, CL_MEM } EightClass;
 typedef struct {
   bool mem;        // MEMORY class: passed/returned in memory
   int n;           // eightbytes (0 for empty aggregates and void)
-  EightClass cls[2];
-  bool wide;       // a single SSE register holds all 16 bytes (binary128 long double)
+  EightClass cls[4];
+  bool wide;       // a single SSE register holds all 16 bytes (binary128 long double), or 32 with AVX
   bool x87;        // x87 long double (scalar, or a struct whose only class is X87/X87UP):
                    // passed in memory, returned in st(0)
   bool x87_pair;   // x87 long double _Complex: passed in memory, returned in st(0) and st(1)
@@ -688,15 +731,15 @@ static void classify_into(Type *t, int64_t base, ArgClass *c) {
       classify_into(t->base, base + i * t->base->size, c);
     return;
   }
+  case TY_HALF:
   case TY_FLOAT:
   case TY_DOUBLE:
-    merge_class(&c->cls[base / 8 % 2], CL_SSE);
+    merge_class(&c->cls[base / 8 % 4], CL_SSE);
     return;
   case TY_LDOUBLE:
     if (target.long_double_is_quad) {
       merge_class(&c->cls[0], CL_SSE);
-      merge_class(&c->cls[1], CL_SSE);
-      c->wide = true;
+      merge_class(&c->cls[1], CL_SSEUP);
     } else if (base != 0) {
       c->mem = true;   // long double is 16-aligned, so this cannot happen
     } else {
@@ -704,12 +747,21 @@ static void classify_into(Type *t, int64_t base, ArgClass *c) {
       merge_class(&c->cls[1], CL_X87UP);
     }
     return;
+  case TY_VECTOR:
+    if (base % MAX(t->size, 16) + t->size > MAX(t->size, 16)) {
+      c->mem = true;
+      return;
+    }
+    merge_class(&c->cls[base / 8 % 4], CL_SSE);
+    for (int i = 8; i < t->size; i += 8)
+      merge_class(&c->cls[(base + i) / 8 % 4], CL_SSEUP);
+    return;
   case TY_INT128:
     merge_class(&c->cls[0], CL_INT);
     merge_class(&c->cls[1], CL_INT);
     return;
   default:
-    merge_class(&c->cls[base / 8 % 2], CL_INT);
+    merge_class(&c->cls[base / 8 % 4], CL_INT);
     return;
   }
 }
@@ -756,12 +808,22 @@ static ArgClass classify(Type *t) {
     return c;
   }
   if (!is_agg(t)) {
+    c.wide = t->kind == TY_VECTOR && t->size >= 16;
     c.n = 1;
     c.cls[0] = is_fp(t) ? CL_SSE : CL_INT;
     return c;
   }
   if (t->size <= 0)
     return c;
+  if (t->size == 32 && vex) {      // one ymm register?
+    classify_into(t, 0, &c);
+    if (!c.mem && c.cls[0] == CL_SSE && c.cls[1] == CL_SSEUP && c.cls[2] == CL_SSEUP && c.cls[3] == CL_SSEUP) {
+      c.n = 1;
+      c.wide = true;
+      return c;
+    }
+    c = (ArgClass){0};
+  }
   if (t->size > 16) {
     c.mem = true;
     c.x87_pair = t->is_complex && t->base->kind == TY_LDOUBLE && !target.long_double_is_quad;
@@ -774,6 +836,7 @@ static ArgClass classify(Type *t) {
   for (int i = 0; i < c.n; i++)
     if (c.cls[i] == CL_NONE)
       c.cls[i] = CL_SSE;   // padding-only eightbyte
+  c.wide = c.n == 2 && c.cls[0] == CL_SSE && c.cls[1] == CL_SSEUP;
   if (!target.long_double_is_quad)
     classify_x87(&c);
   return c;
@@ -818,7 +881,7 @@ static bool place_in_regs(ArgClass c, int *gp, int *sse) {
 static int64_t stack_slot_size(Type *t) {
   if (is_agg(t))
     return align_up(t->size, 8);
-  return (fpk(t) == TY_LDOUBLE || t->kind == TY_INT128) ? 16 : 8;
+  return (fpk(t) == TY_LDOUBLE || t->kind == TY_INT128 || t->kind == TY_VECTOR) ? MAX(t->size, 8) : 8;
 }
 
 // Alignment of a stack-passed argument: its full type alignment (attributes
@@ -827,6 +890,8 @@ static int64_t stack_slot_size(Type *t) {
 static int64_t stack_slot_align(Type *t) {
   if (fpk(t) == TY_LDOUBLE)
     return 16;
+  if (t->kind == TY_VECTOR)
+    return t->size;   // whatever its typedef says
   return MAX(8, t->align);
 }
 
@@ -853,8 +918,11 @@ static const int ms_gp_regs[4] = {RCX, RDX, R8, R9};
 static bool ms_by_value(Type *t) {
   if (is_agg(t))
     return t->size == 1 || t->size == 2 || t->size == 4 || t->size == 8;
-  return t->kind != TY_INT128;
+  return t->kind != TY_INT128 && !(t->kind == TY_VECTOR && t->size > 8);
 }
+
+// Whether a value travels in an xmm register: 8-byte vectors do not.
+static bool ms_in_xmm(Type *t) { return is_fp(t) && t->kind != TY_VECTOR; }
 
 // Aggregate results that need the hidden result pointer, for either ABI.
 static bool ret_in_mem(Type *t) {
@@ -914,8 +982,8 @@ static void load(Type *t) {
   case TY_DOUBLE:
     enc_sse(code, PFX_F2, false, 0x10, 0, rm_mem(RAX, 0));
     return;
-  case TY_LDOUBLE:
-    enc_movups_load(code, 0, rm_mem(RAX, 0));
+  case TY_LDOUBLE: case TY_VECTOR:
+    enc_load_vec(code, 0, rm_mem(RAX, 0), t);
     return;
   case TY_INT128:
     enc_load(code, 8, RDX, rm_mem(RAX, 8));   // high half first: rax is the base
@@ -948,8 +1016,8 @@ static void store(Type *t) {
   case TY_DOUBLE:
     enc_sse(code, PFX_F2, false, 0x11, 0, rm_mem(RDI, 0));
     return;
-  case TY_LDOUBLE:
-    enc_movups_store(code, rm_mem(RDI, 0), 0);
+  case TY_LDOUBLE: case TY_VECTOR:
+    enc_store_vec(code, rm_mem(RDI, 0), 0, t);
     return;
   case TY_STRUCT: case TY_UNION:
     copy_mem(RDI, 0, RAX, 0, t->size);
@@ -1232,6 +1300,8 @@ static void convert_i128(Type *from, Type *to) {
 
 // Convert between types; the value is in rax (integers, pointers) or xmm0.
 static void convert(Type *from, Type *to) {
+  if (from->kind == TY_VECTOR || to->kind == TY_VECTOR)
+    return;   // vector.c leaves only those that change nothing
   if (to->kind == TY_VOID || is_agg(to))
     return;
   if (to->kind == TY_INT128 || (from->kind == TY_INT128 && is_fp(to))) {
@@ -2097,11 +2167,13 @@ static void gen_asm(Node *n) {
     if (plan.loc[i].kind == AO_IMM)
       continue;
     gen_expr(e);
+    if (e->ty->size == 32)
+      push_slot();
     int k = push_slot();
     in[nin] = temp_disp(k);
     Rm slot = rm_mem(RBP, in[nin]);
     if (is_fp(e->ty)) {
-      enc_movups_store(code, slot, 0);
+      enc_store_vec(code, slot, 0, e->ty);
     } else {
       enc_store(code, 8, slot, RAX);
       if (e->ty->kind == TY_INT128)
@@ -2127,8 +2199,44 @@ static void gen_asm(Node *n) {
   define_label(done);
 }
 
+// An instruction with its operands in the registers insn_direct_regs() names.
+static void gen_insn(Node *n) {
+  Insn *in = vex ? insn_vex(n->insn) : n->insn;
+  int reg[INSN_MAXOPS], tmp[INSN_MAXOPS], depth0 = depth, k = 0;
+  for (Node *a = n->args; a; a = a->next, k++) {
+    gen_expr(a);
+    if (is_agg(a->ty))   // of one vector
+      enc_load_vec(code, 0, rm_mem(RAX, 0), a->ty);
+    tmp[k] = is_fp(a->ty) || is_agg(a->ty) ? push_vec(a->ty) : push_rax();
+  }
+  insn_direct_regs(in, reg);
+  for (k = 0; k < in->nargs; k++) {
+    Rm slot = rm_mem(RBP, temp_disp(tmp[k]));
+    AsmOperand *op = &in->s.ops[in->arg[k]];
+    if (op->kind == AO_REG && op->cls == AC_FP)
+      enc_load_vec(code, reg[in->arg[k]], slot, op->ty);
+    else
+      enc_load(code, 8, reg[in->arg[k]], slot);
+  }
+  insn_emit(out_obj, text_sec, in, reg, n->tok);
+  depth = depth0;
+  if (is_agg(n->ty)) {
+    local_lea(RAX, n->ret_buffer);
+    enc_mov_rr(code, 8, RDI, RAX);
+    if (n->ty->size >= 16)
+      enc_store_vec(code, rm_mem(RDI, 0), 0, n->ty);
+    else
+      enc_sse(code, PFX_F2, false, 0x11, 0, rm_mem(RDI, 0));
+  } else if (!is_fp(n->ty) && n->ty->kind != TY_VOID) {
+    normalize(n->ty);
+  }
+}
+
 static void gen_expr(Node *n) {
   switch (n->kind) {
+  case ND_INSN:
+    gen_insn(n);
+    return;
   case ND_NULL_EXPR:
     return;
   case ND_EH_SEL:
@@ -2281,13 +2389,30 @@ typedef struct {
   bool addr_only;      // tmp holds the address of a MEMORY-class struct
 } ArgPlace;
 
+// Whether a value travels in a ymm register.
+static bool in_ymm(Type *t) { return t->size == 32 && t->kind != TY_VOID && classify(t).wide; }
+
+// The upper halves of the ymm registers may be in use somewhere in the function: then
+// vzeroupper comes before calls and returns (see clean_upper in ir_emit_x86_64.c).
+static bool upper;
+
+static void clean_upper(void) {
+  if (upper) {
+    buf_u8(code, 0xC5);
+    buf_u8(code, 0xF8);
+    buf_u8(code, 0x77);
+  }
+}
+
 // Assign register/stack places. `gp` and `sse` start at the first free
 // registers; stack offsets accumulate in *stack_used.
-static void place_arg(ArgPlace *p, int *gp, int *sse, int64_t *stack_used) {
+// named: false for an argument of a variadic function after the named ones, which
+// has no ymm register.
+static void place_arg(ArgPlace *p, bool named, int *gp, int *sse, int64_t *stack_used) {
   p->cls = classify(p->ty);
   if (p->cls.n == 0 && !p->cls.mem)
     return;
-  if (place_in_regs(p->cls, gp, sse)) {
+  if ((named || !in_ymm(p->ty)) && place_in_regs(p->cls, gp, sse)) {
     p->in_regs = true;
     // Recompute the registers this value got (place_in_regs advanced the counters).
     int g = *gp, s = *sse;
@@ -2344,7 +2469,7 @@ static void gen_funcall_ms(Node *n) {
     ty[i] = a->ty;
     gen_expr(a);
     if (is_fp(a->ty))
-      tmp[i] = push_xmm0();
+      tmp[i] = push_vec(a->ty);
     else if (a->ty->kind == TY_INT128)
       tmp[i] = push_pair();
     else
@@ -2400,7 +2525,7 @@ static void gen_funcall_ms(Node *n) {
       } else if (is_agg(ty[i])) {
         enc_load(code, 8, R11, src);
         load_zext(ty[i]->size, reg, rm_mem(R11, 0));
-      } else if (is_fp(ty[i])) {
+      } else if (ms_in_xmm(ty[i])) {
         if (in_reg) {
           enc_sse(code, PFX_F2, false, 0x10, s, src);   // movsd xmm<s>
           if (!dup)
@@ -2420,6 +2545,7 @@ static void gen_funcall_ms(Node *n) {
     local_lea(RCX, n->ret_buffer);
   }
 
+  clean_upper();
   if (direct) {
     size_t at = enc_call(code);
     reloc(at, R_X86_64_PLT32, obj_symbol_name(n->lhs->var), -4);
@@ -2454,6 +2580,8 @@ static void gen_funcall_ms(Node *n) {
     enc_load(code, 8, RDX, rm_mem(RBP, scratch_off + 8));
     return;
   }
+  if (rty->kind == TY_VECTOR && rty->size == 8)
+    enc_movq_xg(code, true, 0, RAX);
   if (is_fp(rty))
     return;
   normalize(rty);
@@ -2493,10 +2621,12 @@ static void gen_funcall(Node *n) {
       pl[i].tmp = push_rax();              // copied from its address later
     } else if (is_agg(a->ty)) {
       pl[i].tmp = push_slot();              // reserve a slot
+      if (a->ty->size == 32)
+        pl[i].tmp = push_slot();
       if (c.n)
         copy_mem(RBP, temp_disp(pl[i].tmp), RAX, 0, a->ty->size);
     } else if (is_fp(a->ty)) {
-      pl[i].tmp = push_xmm0();
+      pl[i].tmp = push_vec(a->ty);
     } else if (a->ty->kind == TY_INT128) {
       pl[i].tmp = push_pair();
     } else {
@@ -2510,8 +2640,17 @@ static void gen_funcall(Node *n) {
   if (ret_mem) {
     gp = 1;   // rdi carries the hidden result pointer
   }
-  for (i = 0; i < nargs; i++)
-    place_arg(&pl[i], &gp, &sse, &stack_used);
+  int nnamed = nargs;
+  if (n->func_ty && n->func_ty->is_variadic) {
+    nnamed = 0;
+    for (Type *t = n->func_ty->params; t; t = t->next)
+      nnamed++;
+  }
+  bool ymm_args = false;
+  for (i = 0; i < nargs; i++) {
+    place_arg(&pl[i], i < nnamed, &gp, &sse, &stack_used);
+    ymm_args |= pl[i].in_regs && in_ymm(pl[i].ty);
+  }
   int64_t area = align_up(stack_used, 16);
 
   // Stack arguments aligned above 16 bytes: align rsp itself for the call, so
@@ -2562,7 +2701,7 @@ static void gen_funcall(Node *n) {
     if (!p->in_regs)
       continue;
     if (p->cls.wide) {
-      enc_movups_load(code, p->sse[0], rm_mem(RBP, temp_disp(p->tmp)));
+      enc_load_vec(code, p->sse[0], rm_mem(RBP, temp_disp(p->tmp)), p->ty);
       continue;
     }
     int gi = 0, si = 0;
@@ -2579,6 +2718,8 @@ static void gen_funcall(Node *n) {
   if (kcallee >= 0)
     enc_load(code, 8, R11, rm_mem(RBP, temp_disp(kcallee)));
   enc_mov_imm(code, RAX, sse);
+  if (!ymm_args)
+    clean_upper();
   size_t call = code->len;
   if (direct) {
     size_t at = enc_call(code);
@@ -2623,7 +2764,7 @@ static void gen_funcall(Node *n) {
       enc_store(code, 8, rm_mem(R11, 8), RCX);
       enc_fstp_m80(code, rm_mem(R11, 0));
     } else if (rc.wide) {
-      enc_movups_store(code, rm_mem(R11, 0), 0);
+      enc_store_vec(code, rm_mem(R11, 0), 0, rty);
     } else {
       int gi = 0, si = 0;
       static const int ret_gp[2] = {RAX, RDX};
@@ -3041,7 +3182,7 @@ static void gen_va_arg(Node *n) {
   int lover = new_label(), ldone = new_label();
   gen_expr(n->lhs);
   enc_mov_rr(code, 8, R11, RAX);   // r11 = address of the va_list
-  if (c.mem || c.n == 0 || c.x87) {
+  if (c.mem || c.n == 0 || c.x87 || in_ymm(t)) {
     emit_jmp(lover);
   } else if (t->kind == TY_INT128) {
     // Both halves come from two consecutive GP save slots, so the value is
@@ -3156,6 +3297,10 @@ static void gen_agg_return(Type *rt) {
   }
   if (c.n == 0)
     return;
+  if (in_ymm(rt)) {
+    enc_load_vec(code, 0, rm_mem(RAX, 0), rt);
+    return;
+  }
   copy_mem(RBP, scratch_off, RAX, 0, rt->size);
   if (c.x87) {
     enc_fld_m80(code, rm_mem(RBP, scratch_off));
@@ -3497,7 +3642,9 @@ static void gen_stmt(Node *n) {
         enc_store(code, 8, rm_mem(RBP, scratch_off), RAX);   // returned in xmm0
         enc_store(code, 8, rm_mem(RBP, scratch_off + 8), RDX);
         enc_movups_load(code, 0, rm_mem(RBP, scratch_off));
-      } else if (fpk(rt) == TY_LDOUBLE && !target.long_double_is_quad)
+      } else if (target.ms_abi && rt->kind == TY_VECTOR && rt->size == 8)
+        enc_movq_gx(code, true, RAX, 0);
+      else if (fpk(rt) == TY_LDOUBLE && !target.long_double_is_quad)
         x87_push_from_xmm0(TY_LDOUBLE);
     }
     emit_jmp(ret_label);
@@ -3562,7 +3709,7 @@ static void add_extra(Obj *v) {
 // absolutely (as GCC's callee does). gen_funcall keeps the saved rsp in n->var.
 static bool call_needs_realign(Node *n) {
   for (Node *a = n->args; a; a = a->next)
-    if (is_agg(a->ty) && a->ty->align > 16)
+    if ((is_agg(a->ty) && a->ty->align > 16) || (a->ty->kind == TY_VECTOR && a->ty->size > 16))
       return true;
   return false;
 }
@@ -3580,7 +3727,7 @@ static void scan_expr(Node *n) {
     if (n->kind == ND_FUNCALL && n->lhs->kind == ND_VAR && n->lhs->var->ty->kind == TY_FUNC &&
         strstr(n->lhs->var->name, "setjmp"))
       returns_twice_fn = true;
-    if (n->kind == ND_FUNCALL && n->ret_buffer)
+    if ((n->kind == ND_FUNCALL || n->kind == ND_INSN) && n->ret_buffer)
       add_extra(n->ret_buffer);
     if (n->kind == ND_TRY) {
       has_try = true;
@@ -3617,6 +3764,8 @@ static void scan_expr(Node *n) {
       n->var = s;
       add_extra(s);
     }
+    upper |= vex && ((n->ty && n->ty->kind == TY_VECTOR && n->ty->size == 32) ||
+                     (n->kind == ND_INSN && n->insn->wide) || n->kind == ND_ASM);
     scan_expr(n->lhs);
     scan_expr(n->rhs);
     scan_expr(n->cond);
@@ -3724,7 +3873,7 @@ static void emit_prologue_ms(Obj *fn, ArgPlace *pp, int np, bool ret_mem, size_t
   for (int s = 0; s < nreg && s < 4; s++)
     enc_store(code, 8, rm_mem(RSP, 8 + 8 * s), ms_gp_regs[s]);
   for (int i = 0; i < np; i++)
-    if (pp[i].in_regs && !pp[i].addr_only && is_fp(pp[i].ty))
+    if (pp[i].in_regs && !pp[i].addr_only && ms_in_xmm(pp[i].ty))
       enc_sse(code, PFX_F2, false, 0x11, (int)(pp[i].stack_off - MS_PARAM_BASE) / 8,
               rm_mem(RSP, pp[i].stack_off - MS_PARAM_BASE + 8));
   memset(&ms_unw, 0, sizeof(ms_unw));
@@ -3815,7 +3964,7 @@ static void emit_prologue(Obj *fn, ArgPlace *pp, int np, bool ret_mem, size_t *f
       base = rm_mem(R11, 0);
     }
     if (a->cls.wide) {
-      enc_movups_store(code, base, a->sse[0]);
+      enc_store_vec(code, base, a->sse[0], a->ty);
       continue;
     }
     int gi = 0, si = 0;
@@ -3832,6 +3981,9 @@ static void emit_prologue(Obj *fn, ArgPlace *pp, int np, bool ret_mem, size_t *f
 
 static void gen_function(Obj *fn) {
   cur_fn = fn;
+  opt_isa = fn->isa;
+  vex = opt_isa & ISA_AVX;
+  upper = false;
   depth = 0;
   max_depth = 0;
   slot_next = 0;
@@ -3883,7 +4035,7 @@ static void gen_function(Obj *fn) {
   } else {
     for (Obj *p = fn->params; p; p = p->next, i++) {
       pp[i].ty = p->ty;
-      place_arg(&pp[i], &gp, &sse, &stack_used);
+      place_arg(&pp[i], true, &gp, &sse, &stack_used);
       if (!pp[i].in_regs && (pp[i].cls.mem || pp[i].cls.n))
         p->offset = (int)(16 + pp[i].stack_off);
     }
@@ -3896,6 +4048,8 @@ static void gen_function(Obj *fn) {
   nextra = 0;
   has_try = false;
   scan_expr(fn->body);
+  for (Obj *p = fn->params; vex && p; p = p->next)
+    upper |= in_ymm(p->ty);
   if (target.ms_abi) {
     if (ret_mem)
       hidden_ret_off = MS_PARAM_BASE;   // the home slot of rcx
@@ -3942,6 +4096,8 @@ static void gen_function(Obj *fn) {
     enc_mov_imm(code, RAX, 0);
   define_label(ret_label);
   asm_fn_save(out_obj, text_sec, fn, saves, true);
+  if (target.ms_abi ? rt->kind != TY_VECTOR || rt->size != 32 : !in_ymm(rt))
+    clean_upper();
   if (target.ms_abi) {
     // The canonical x64 epilogue: lea rsp, [rbp+0]; pops; ret (`leave` and
     // `mov rsp, rbp` are not forms the unwinder recognises).

@@ -31,6 +31,7 @@ StringArray quote_include_paths;
 StringArray system_include_paths;
 StringArray included_files;
 bool opt_preprocess_only;
+char *andoc_resource_dir;
 bool opt_pp_asm;
 
 // Builtin function names for __has_builtin (the parser implements them).
@@ -40,7 +41,7 @@ const char *andoc_builtin_names[] = {
   "__builtin_trap", "__builtin_constant_p", "__builtin_offsetof",
   "__builtin_types_compatible_p", "__builtin_choose_expr", "__builtin_va_start",
   "__builtin_va_end", "__builtin_va_arg", "__builtin_va_copy", "__builtin_va_list",
-  "__builtin_alloca", "__builtin_assume_aligned", "__builtin_clz", "__builtin_clzl",
+  "__builtin_alloca", "__builtin_alloca_with_align", "__builtin_assume_aligned", "__builtin_clz", "__builtin_clzl",
   "__builtin_clzll", "__builtin_clzg", "__builtin_ctzg", "__builtin_popcountg", "__builtin_ctz", "__builtin_ctzl", "__builtin_ctzll",
   "__builtin_popcount", "__builtin_popcountl", "__builtin_popcountll", "__builtin_ffs",
   "__builtin_ffsl", "__builtin_ffsll", "__builtin_parity", "__builtin_parityl",
@@ -55,7 +56,8 @@ const char *andoc_builtin_names[] = {
   "__builtin_usub_overflow", "__builtin_usubl_overflow", "__builtin_usubll_overflow",
   "__builtin_smul_overflow", "__builtin_smull_overflow", "__builtin_smulll_overflow",
   "__builtin_umul_overflow", "__builtin_umull_overflow", "__builtin_umulll_overflow",
-  "__builtin_andoc_umulh",
+  "__builtin_andoc_umulh", "__builtin_andoc_insn", "__builtin_andoc_load_insn", "__builtin_andoc_store_insn",
+  "__builtin_shuffle", "__builtin_shufflevector", "__builtin_convertvector",
   "__builtin_huge_val", "__builtin_huge_valf", "__builtin_huge_vall", "__builtin_inf",
   "__builtin_inff", "__builtin_infl", "__builtin_nan", "__builtin_nanf", "__builtin_nanl",
   "__builtin_nans", "__builtin_nansf", "__builtin_nansl",
@@ -70,7 +72,8 @@ const char *andoc_builtin_names[] = {
   "__builtin_strchr", "__builtin_abort", "__builtin_exit", "__builtin_malloc",
   "__builtin_free", "__builtin_abs", "__builtin_labs", "__builtin_llabs",
   "__builtin_object_size", "__builtin_dynamic_object_size", "__builtin_frame_address",
-  "__builtin_return_address", "__builtin_prefetch", "__builtin_classify_type",
+  "__builtin_return_address", "__builtin___clear_cache", "__builtin_cpu_init", "__builtin_cpu_supports",
+  "__builtin_cpu_is", "__builtin_prefetch", "__builtin_classify_type",
   "__atomic_load_n", "__atomic_load", "__atomic_store_n", "__atomic_store",
   "__atomic_exchange_n", "__atomic_exchange", "__atomic_compare_exchange_n",
   "__atomic_compare_exchange", "__atomic_fetch_add", "__atomic_fetch_sub",
@@ -93,6 +96,24 @@ const char *andoc_builtin_names[] = {
   NULL,
 };
 
+// The functions of <math.h> on floating values alone, as __builtin_NAME: the
+// number of arguments, or 0 if name is none of them. An f or l may follow.
+int math_function(char *name) {
+  static char *names[3][32] = {
+    {"floor", "ceil", "trunc", "round", "rint", "nearbyint", "roundeven", "sin", "cos", "tan", "asin", "acos", "atan",
+     "sinh", "cosh", "tanh", "asinh", "acosh", "atanh", "exp", "exp2", "expm1", "log", "log2", "log10", "log1p", "logb",
+     "cbrt", "erf", "tgamma", NULL},
+    {"pow", "fmod", "atan2", "nextafter", "fmin", "fmax", "hypot", "fdim", "remainder", NULL},
+    {"fma", NULL}};
+  for (int n = 0; n < 3; n++)
+    for (char **p = names[n]; *p; p++) {
+      int len = strlen(*p);
+      if (!strncmp(name, *p, len) && (!name[len] || ((name[len] == 'f' || name[len] == 'l') && !name[len + 1])))
+        return n + 1;
+    }
+  return 0;
+}
+
 // Attributes reported by __has_attribute.
 static char *known_attributes[] = {
   "aligned", "packed", "unused", "used", "weak", "alias", "visibility", "section",
@@ -102,7 +123,7 @@ static char *known_attributes[] = {
   "sentinel", "may_alias", "mode", "cleanup", "transparent_union", "fallthrough",
   "no_sanitize", "no_sanitize_address", "no_stack_protector", "noclone", "weakref",
   "externally_visible", "gnu_inline", "artificial", "alloc_size", "alloc_align",
-  "assume_aligned", "error", "warning", "leaf", "noipa", "optimize", "target", NULL,
+  "assume_aligned", "error", "warning", "leaf", "noipa", "optimize", "optnone", "target", NULL,
 };
 
 // Features reported by __has_feature / __has_extension.
@@ -360,6 +381,7 @@ struct Macro {
   Token **body;
   int nbody;
   DynKind dyn;        // not DYN_NONE for __FILE__, __LINE__, ...
+  bool in_table;      // from a table of definitions
 };
 
 typedef struct PushedMacro {
@@ -375,8 +397,138 @@ static HashMap guards;       // real path -> include guard macro name
 static HashMap seen_files;   // real path -> (void *)1 (included_files)
 static int counter;          // __COUNTER__
 
+//
+// Tables of definitions: #pragma andoc table "file"
+//
+// <arm_neon.h> has more than four thousand functions, of which a program uses
+// a few dozen. Declaring them all costs more than compiling most programs.
+// A table has one definition to a line, with its name in front:
+//
+//   vadd_s8 static inline int8x8_t vadd_s8(int8x8_t a, int8x8_t b) { ... }
+//   #vshl_n_s8(a, n) ...        (a macro; the name begins after the '#')
+//
+// Reading the pragma only notes where each line begins. A macro is defined when
+// its name is first looked up. A function whose name comes out of the
+// preprocessor is put where the pragma was, so the parser sees an ordinary
+// header that has just the functions that are used.
+//
+
+static HashMap table_lines;   // name -> its line, with the '#' of a macro
+
+typedef struct Table {
+  struct Table *next;   // the one read before this
+  char *path;
+  char **lines;         // in the order of the file, so sorted by address
+  int nlines;
+  Token *place;         // the last token before the pragma
+  Token *origin;        // the pragma
+  Token head, *tail;    // the functions used so far
+} Table;
+
+static Table *tables;
+static bool in_table;         // now preprocessing a function from a table
+
+// The table lies beside the header that names it.
+static void read_table(Token *hash, char *name, Token *place) {
+  if (!place->file)
+    error_tok(hash, "a declaration must come before #pragma andoc table");
+  char *header = hash->file->name;
+  char *path = format("%.*s/%s", (int)(strrchr(header, '/') - header), header, name);
+  size_t len;
+  char *p = read_file_contents(path, &len);
+  if (!p)
+    error_tok(hash, "%s: cannot open file", path);
+  strarray_push(&included_files, path);
+  if (strlen(p) != len || !len || p[len - 1] != '\n')
+    error_tok(hash, "%s: the table is damaged", path);
+  Table *tab = xcalloc(1, sizeof(Table));
+  tab->next = tables;
+  tab->path = path;
+  tab->place = place;
+  tab->origin = hash;
+  tab->tail = &tab->head;
+  tables = tab;
+  int cap = 0;
+  for (char *end; *p; p = end + 1) {
+    end = strchr(p, '\n');
+    *end = '\0';
+    if (tab->nlines == cap) {
+      cap = cap ? cap * 2 : 1024;
+      tab->lines = realloc(tab->lines, cap * sizeof(char *));
+      if (!tab->lines)
+        error("out of memory");
+    }
+    tab->lines[tab->nlines++] = p;
+    char *key = *p == '#' ? p + 1 : p;
+    int n = strcspn(key, " (");
+    if (!n || !key[n])
+      error_tok(hash, "%s:%d: the table is damaged", path, tab->nlines);
+    hashmap_put2(&table_lines, key, n, p);
+  }
+}
+
+// The tokens of a definition, which is a part of a line. Messages name the
+// table and the line, but it counts as a part of the header.
+static Token *table_tokens(char *line, char *text, Table **tab_out) {
+  Table *tab = tables;
+  while (line < tab->lines[0] || line > tab->lines[tab->nlines - 1])
+    tab = tab->next;
+  int lo = 0, hi = tab->nlines - 1;
+  while (lo < hi) {
+    int mid = (lo + hi + 1) / 2;
+    if (tab->lines[mid] <= line)
+      lo = mid;
+    else
+      hi = mid - 1;
+  }
+  File *f = new_file(tab->path, tab->origin->file->file_no, text);
+  f->line_delta = lo;
+  *tab_out = tab;
+  return tokenize(f);
+}
+
+// A name that is about to be output: adds its function, if a table has one.
+// Functions which that one calls are added first.
+static void use_table_function(Token *tok) {
+  char *line = table_lines.used ? hashmap_get2(&table_lines, tok->loc, tok->len) : NULL;
+  if (!line || *line == '#')
+    return;
+  hashmap_delete2(&table_lines, tok->loc, tok->len);
+  Table *tab;
+  Token *list = table_tokens(line, strchr(line, ' ') + 1, &tab);
+  if (list->kind == TK_EOF)
+    error_tok(tab->origin, "%s: no definition of %s", tab->path, line);
+  bool outer = in_table;
+  in_table = true;
+  list = pp_run_mode(list, false);
+  in_table = outer;
+  tab->tail->next = list;
+  while (tab->tail->next->kind != TK_EOF)
+    tab->tail = tab->tail->next;
+}
+
+static void insert_table_functions(void) {
+  for (Table *tab = tables; tab; tab = tab->next) {
+    if (tab->tail == &tab->head)
+      continue;
+    tab->tail->next = tab->place->next;
+    tab->place->next = tab->head.next;
+    tab->tail = &tab->head;
+  }
+}
+
 static Macro *find_macro(Token *tok) {
-  return hashmap_get2(&macros, tok->loc, tok->len);
+  Macro *m = hashmap_get2(&macros, tok->loc, tok->len);
+  if (m || !table_lines.used)
+    return m;
+  char *line = hashmap_get2(&table_lines, tok->loc, tok->len);
+  if (!line || *line != '#')
+    return NULL;
+  hashmap_delete2(&table_lines, tok->loc, tok->len);
+  Table *tab;
+  m = define_from_tokens(table_tokens(line, line + 1, &tab));
+  m->in_table = true;
+  return m;
 }
 
 static bool is_special_name(Token *tok) {
@@ -391,6 +543,9 @@ static bool is_defined_name(Token *tok) {
 }
 
 void undef_macro(char *name) {
+  char *line = hashmap_get(&table_lines, name);
+  if (line && *line == '#')
+    hashmap_delete(&table_lines, name);
   hashmap_delete(&macros, name);
 }
 
@@ -1115,6 +1270,10 @@ static bool expand_macro(Token **rest, Token *tok) {
     return false;
   if (hs_contains(tok->hideset, m->name))
     return false;
+  // The program may have defined macros between the header and the first use of
+  // a function. They are not meant for the header, whose own begin with '_'.
+  if (in_table && !m->in_table && *m->name != '_')
+    return false;
   if (m->dyn != DYN_NONE) {
     *rest = expand_dynamic(m, tok);
     return true;
@@ -1463,6 +1622,8 @@ static bool name_is_builtin(char *name) {
     "__builtin_addressof", "__builtin_launder", "__builtin_bit_cast", "__builtin_is_constant_evaluated",
     "__type_pack_element", "__make_integer_seq", NULL,
   };
+  if (startswith(name, "__builtin_") && math_function(name + 10))
+    return true;
   for (int i = 0; andoc_builtin_names[i]; i++)
     if (!strcmp(andoc_builtin_names[i], name))
       return true;
@@ -1729,6 +1890,14 @@ static bool in_system_header(Token *tok) {
   return file_dir(use_file(tok)) >= quote_include_paths.len + include_paths.len;
 }
 
+// Whether a file is one of the headers that come with andoc.
+static bool is_own_header(File *f) {
+  size_t n = andoc_resource_dir ? strlen(andoc_resource_dir) : 0;
+  while (n > 1 && andoc_resource_dir[n - 1] == '/')
+    n--;
+  return n && !strncmp(f->name, andoc_resource_dir, n) && startswith(f->name + n, "/include/");
+}
+
 // Warns when tokens are left on a directive line.
 static void check_line_end(Token *name, Token *t) {
   if (t->kind != TK_EOF && !in_system_header(name))
@@ -1887,6 +2056,39 @@ static char *string_arg(Token *open, Token **after) {
   return string_literal(skip(open, "("), after);
 }
 
+// #pragma GCC target ("..."), push_options, pop_options and reset_options. The
+// macros change here; the parser gets the features as a number.
+static void target_pragma(Token *hash, Token *t, Token **cur) {
+  static unsigned stack[64], now;
+  static int depth;
+  static bool started;
+  if (!started) {
+    now = opt_isa;
+    started = true;
+  }
+  unsigned isa = now;
+  if (equal(t, "push_options")) {
+    if (depth == 64)
+      error_tok(t, "too many #pragma GCC push_options");
+    stack[depth++] = now;
+  } else if (equal(t, "pop_options")) {
+    if (depth)
+      isa = stack[--depth];
+  } else if (equal(t, "reset_options")) {
+    isa = opt_isa;
+  } else {
+    bool paren = equal(t->next, "(");
+    for (t = paren ? t->next->next : t->next; t->kind == TK_STR; t = equal(t->next, ",") ? t->next->next : t->next)
+      if (!isa_target(destringize(t), &isa))
+        warn_tok(t, "unknown target %.*s", t->len, t->loc);
+  }
+  if (isa == now)
+    return;
+  isa_change_macros(now, isa, define_macro, undef_macro);
+  now = isa;
+  emit_text(hash, format("__andoc_pragma_target ( %u )", isa), cur);
+}
+
 // #pragma (and _Pragma) with the pragma's tokens, EOF-terminated. Pragmas the
 // compiler acts on are handled; `pack`, `weak` and `GCC visibility` become
 // tokens for the parser; others are ignored.
@@ -1951,7 +2153,7 @@ static void do_pragma(Token *hash, Token *line, Token **cur) {
     else if (equal(t, "FENV_ROUND") && !equal(t->next, "FE_DYNAMIC") &&
              !equal(t->next, "FE_TONEAREST"))
       error_tok(t, "#pragma STDC FENV_ROUND supports only FE_DYNAMIC and FE_TONEAREST");
-    return;    // FP_CONTRACT: nothing is contracted
+    return;    // FP_CONTRACT: ignored, as by gcc (-ffp-contract)
   }
   if (equal(t, "message")) {      // ("text") or "text"
     Token *after;
@@ -1959,12 +2161,20 @@ static void do_pragma(Token *hash, Token *line, Token **cur) {
     fprintf(stderr, "note: #pragma message: %s\n", msg);
     return;
   }
+  if (equal(t, "andoc") && equal(t->next, "table") && is_own_header(hash->file)) {
+    if (t->next->next->kind != TK_STR)
+      error_tok(t, "expected a string literal");
+    read_table(hash, destringize(t->next->next), *cur);
+    return;
+  }
   if (equal(t, "GCC") || equal(t, "clang")) {
     bool gcc = equal(t, "GCC");
     t = t->next;
     if (!gcc && !equal(t, "diagnostic"))
       return;
-    if (equal(t, "poison")) {
+    if (equal(t, "target") || equal(t, "push_options") || equal(t, "pop_options") || equal(t, "reset_options")) {
+      target_pragma(hash, t, cur);
+    } else if (equal(t, "poison")) {
       for (t = t->next; t->kind != TK_EOF; t = t->next)
         hashmap_put2(&poisoned, t->loc, t->len, (void *)1);
     } else if (equal(t, "diagnostic")) {
@@ -2547,6 +2757,8 @@ static Token *pp_run_mode(Token *tok, bool directives) {
       }
       if (expand_macro(&tok, tok))
         continue;
+      if (!in_if_expr)
+        use_table_function(tok);
     }
     emit(&cur, tok);
     tok = tok->next;
@@ -2568,6 +2780,7 @@ Token *preprocess(Token *tok) {
   Token *out = pp_run_mode(tok, true);
   if (cond_stack)
     error_tok(cond_stack->tok, "unterminated conditional directive");
+  insert_table_functions();
   if (!opt_preprocess_only && !opt_pp_asm)
     convert_pp_tokens(out);
   return out;
@@ -2853,6 +3066,21 @@ void init_macros(void) {
   define_macro("__FLT_HAS_INFINITY__", "1");
   define_macro("__FLT_HAS_QUIET_NAN__", "1");
   define_macro("__FLT_HAS_DENORM__", "1");
+  define_macro("__FLT16_MANT_DIG__", "11");
+  define_macro("__FLT16_DIG__", "3");
+  define_macro("__FLT16_DECIMAL_DIG__", "5");
+  define_macro("__FLT16_EPSILON__", "9.76562500000000000000000000000000000e-4F16");
+  define_macro("__FLT16_MAX__", "6.55040000000000000000000000000000000e+4F16");
+  define_macro("__FLT16_NORM_MAX__", "6.55040000000000000000000000000000000e+4F16");
+  define_macro("__FLT16_MIN__", "6.10351562500000000000000000000000000e-5F16");
+  define_macro("__FLT16_DENORM_MIN__", "5.96046447753906250000000000000000000e-8F16");
+  define_macro("__FLT16_MAX_EXP__", "16");
+  define_macro("__FLT16_MIN_EXP__", "(-13)");
+  define_macro("__FLT16_MAX_10_EXP__", "4");
+  define_macro("__FLT16_MIN_10_EXP__", "(-4)");
+  define_macro("__FLT16_HAS_INFINITY__", "1");
+  define_macro("__FLT16_HAS_QUIET_NAN__", "1");
+  define_macro("__FLT16_HAS_DENORM__", "1");
   define_macro("__DBL_MANT_DIG__", "53");
   define_macro("__DBL_DIG__", "15");
   define_macro("__DBL_DECIMAL_DIG__", "17");
@@ -2896,7 +3124,7 @@ void init_macros(void) {
   define_macro("__LDBL_HAS_QUIET_NAN__", "1");
   define_macro("__LDBL_HAS_DENORM__", "1");
   define_macro("__DECIMAL_DIG__", target.long_double_is_quad ? "36" : "21");
-  define_macro("__BIGGEST_ALIGNMENT__", "16");
+  define_macro("__BIGGEST_ALIGNMENT__", target.arch == ARCH_X86_64 && (opt_isa & ISA_AVX) ? "32" : "16");
   define_macro("__USER_LABEL_PREFIX__", "");
   define_macro("__REGISTER_PREFIX__", "");
   if (target.pic) {
@@ -2954,13 +3182,16 @@ void init_macros(void) {
     define_macro("__ARM_64BIT_STATE", "1");
     define_macro("__ARM_ARCH", "8");
     define_macro("__ARM_ARCH_8A", "1");
-    define_macro("__ARM_ARCH_PROFILE", "'A'");
+    define_macro("__ARM_ARCH_PROFILE", "65");
     define_macro("__ARM_PCS_AAPCS64", "1");
     define_macro("__ARM_FP", "14");
     define_macro("__ARM_FP16_FORMAT_IEEE", "1");
+    define_macro("__ARM_FP16_ARGS", "1");
     define_macro("__CHAR_UNSIGNED__", "1");
     define_macro("__WCHAR_UNSIGNED__", "1");
   }
+
+  isa_macros(define_macro);
 
   // Dynamic macros (expanded on use).
   static char *dyn_names[] = {"__FILE__", "__FILE_NAME__", "__BASE_FILE__", "__LINE__",

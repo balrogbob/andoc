@@ -52,7 +52,8 @@ Accept and implement:
   (`opt_visibility_hidden`, C and C++), `-fvisibility-inlines-hidden` (C++),
   `-fPIC -fpic -fPIE -fpie -fno-*` ...
   everything else accepted and ignored. `-m*` ignored (except
-  `-m32`: error). `-march=*`, `-mtune=*` ignored. `-pthread` (defines
+  `-m32`: error). `-march=*`, `-mavx2` and the like choose the
+  processor's features (`isa.c`), `-mtune=*` is ignored. `-pthread` (defines
   `_REENTRANT`; on Linux links `-lpthread`, nothing on Android).
   `-M -MM -MD -MMD -MF FILE -MT T -MQ T -MP`: write make-style dependency
   files using `included_files` (`-MM`/`-MMD` exclude system headers, i.e.
@@ -217,10 +218,8 @@ compare_exchange_*/fetch_*`, `_explicit` forms, `atomic_flag`,
 `ATOMIC_*_LOCK_FREE`, `atomic_thread_fence`, `atomic_signal_fence`,
 `atomic_init`, `kill_dependency`, `ATOMIC_VAR_INIT`), `varargs.h` (error),
 `stdckdint.h` (`ckd_add/sub/mul` via the overflow builtins), `unwind.h`
-(the functions are in `libandocxx.a`), `cpuid.h` (what the processor has; andoc has no intrinsics for it), `arm_neon.h` /
-`immintrin.h` / `emmintrin.h` / `xmmintrin.h` / `x86intrin.h` (an `#error`
-"SIMD intrinsics are not supported by andoc" so configure checks fail
-cleanly), `float.h`, `tgmath.h` (error: not supported).
+(the functions are in `libandocxx.a`), `cpuid.h` (what the processor has), `arm_neon.h` /
+`immintrin.h` / `emmintrin.h` / `xmmintrin.h` / `x86intrin.h` (see [SIMD.md](../SIMD.md)), `float.h`, `tgmath.h` (error: not supported).
 
 ## Tests (`tests/driver/run.sh`)
 

@@ -562,6 +562,7 @@ static char *builtin_type(Type *ty) {
   case TY_LONG: return u ? "m" : "l";
   case TY_LLONG: return u ? "y" : "x";
   case TY_INT128: return u ? "o" : "n";
+  case TY_HALF: return ty->half == HALF_FP16 ? "Dh" : ty->half == HALF_BF16 ? "u6__bf16" : "DF16_";
   case TY_FLOAT: return "f";
   case TY_DOUBLE: return "d";
   case TY_LDOUBLE: return "e";
@@ -668,6 +669,11 @@ static void type_in(Mangler *m, Type *ty, Type *mclass) {
     if (ty->ref)
       puts_(m, ty->ref == 1 ? "R" : "O");
     puts_(m, "E");
+  } else if (ty->kind == TY_VECTOR && ty->vec_name) {
+    puts_(m, format("%d%s", (int)strlen(ty->vec_name), ty->vec_name));
+  } else if (ty->kind == TY_VECTOR) {
+    puts_(m, format("Dv%d_", ty->array_len));
+    type(m, ty->base);
   } else if (ty->kind == TY_COMPLEX) {
     puts_(m, "C");
     type(m, ty->base);
@@ -1205,6 +1211,8 @@ static void literal(Mangler *m, Token *tok) {
     memcpy(&w, &f, 4);
     memcpy(&x, &d, 8);
     puts_(m, tok->ty->kind == TY_FLOAT ? format("%08x", w) : format("%016llx", (unsigned long long)x));
+  } else if (tok->ty->kind == TY_HALF) {
+    puts_(m, format("%04x", half_bits(tok->fval)));
   } else if (is_flonum(tok->ty)) {
     puts_(m, format("%La", tok->fval));
   } else {

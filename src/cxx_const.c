@@ -352,7 +352,7 @@ static Value read_vtable(Block *b, int64_t at, Type *ty, Token *tok) {
 
 // The common case of read_at: an integer of an object that is all right.
 static bool read_int(Block *b, int64_t at, Type *ty, int64_t *out) {
-  if (!b || !b->data || b->is_dead || b->slots || at < 0 || at + ty->size > b->size || ty->kind == TY_FLOAT ||
+  if (!b || !b->data || b->is_dead || b->slots || at < 0 || at + ty->size > b->size || ty->kind == TY_FLOAT || ty->kind == TY_HALF ||
       ty->kind == TY_DOUBLE || is_struct_or_union(ty) || ty->kind == TY_ARRAY)
     return false;
   char *p = b->data + at, *known = b->known ? b->known + at : NULL;
@@ -1069,7 +1069,7 @@ static __attribute__((noinline)) Value call(Node *n) {
   }
   if (run->calls >= MAX_CALLS)
     fail(n->tok, "the calls are nested too deeply");
-  if (o->alias_target)
+  if (o->alias_target && !o->is_ifunc)
     o = find_global_obj(o->alias_target);
   if (!o || !o->body)
     fail_with(n->tok, "it calls '%s' before the end of its definition", fn ? func_str(fn) : "a function");
@@ -1609,10 +1609,10 @@ static void check_block(Block *b) {
 }
 
 // The parts of a C constant that the interpreter does not know: complex
-// numbers and _BitInt.
+// numbers, vectors and _BitInt.
 static bool c_constant(Obj *var, Type *ty, Node *init) {
   if (!init || init->kind != ND_ASSIGN || init->lhs->kind != ND_VAR || init->lhs->var != var ||
-      (ty->kind != TY_COMPLEX && ty->kind != TY_BITINT) || !is_const_node(init->rhs))
+      (ty->kind != TY_COMPLEX && ty->kind != TY_BITINT && ty->kind != TY_VECTOR) || !is_const_node(init->rhs))
     return false;
   char *saved = gbuf;
   gbuf = xcalloc(1, ty->size);

@@ -103,10 +103,47 @@ for o in -fno-strict-aliasing -fwrapv -fvisibility=hidden -Wall -Werror=int-conv
          -funwind-tables -fasynchronous-unwind-tables; do
   expect "$o exists" "$ANDOC" $probe $o -c dep.c -o probe.o
 done
-for o in -fnonsense -Wnonsense -mavx512f -mavx2 -fopenmp; do
+for o in -fnonsense -Wnonsense -mavx512f -mgfni -fopenmp; do
   expect_fail "$o does not" "unknown option '$o'" "$ANDOC" $probe $o -c dep.c -o probe.o
   expect "$o is ignored in a build" "$ANDOC" $o -c dep.c -o probe.o
 done
+
+# What a build system compiles to find out about the processor's features.
+X86="$ANDOC --target=x86_64-linux-gnu"
+for o in -mavx -mavx2 -mfma -mf16c -mbmi2 -march=haswell -march=x86-64-v3; do
+  expect "$o exists" $X86 $probe $o -c dep.c -o probe.o
+done
+echo '#include <immintrin.h>
+__m256i f(__m256i a) { return _mm256_add_epi32(a, a); }' > avx2.c
+expect "an AVX2 function with -mavx2" $X86 -mavx2 -c avx2.c -o probe.o
+expect_fail "but not with -mavx" "target specific option mismatch" $X86 -mavx -c avx2.c -o probe.o
+expect_fail "nor without an option" "need the target option -mavx" $X86 -c avx2.c -o probe.o
+echo 'typedef int V __attribute__((vector_size(32)));
+V f(V *a, V *b) { return *a + *b; }' > v32.c
+expect "vectors of 32 bytes with -mavx" $X86 -mavx -c v32.c -o probe.o
+expect_fail "and without" "need the target option -mavx" $X86 -c v32.c -o probe.o
+echo '#include <immintrin.h>
+int f(void) { return _mm512_reduce_add_epi32(_mm512_set1_epi32(1)); }' > avx512.c
+# -ffp-contract: fused multiply-add in the GNU modes, not in ISO C.
+echo 'double fused(double a, double b, double c) { return a * b + c; }' > fma.c
+fused() {   # DESCRIPTION yes|no COMPILER...: whether the code differs from that without
+  local what=$1 want=$2 got=yes; shift 2
+  "$@" -c fma.c -o fma.o && "$@" -ffp-contract=off -c fma.c -o fma0.o || got=error
+  cmp -s fma.o fma0.o && got=no
+  if [ $want = $got ]; then ok "$what"; else bad "$what"; fi
+}
+fused "a * b + c is fused with -mfma" yes $X86 -mfma -O2
+fused "... and on arm64" yes "$ANDOC" --target=aarch64-linux-gnu -O2
+fused "not with -mavx alone" no $X86 -mavx -O2
+fused "not at -O1" no $X86 -mfma -O1
+fused "not with -std=c11" no $X86 -mfma -O2 -std=c11
+fused "but with -std=c11 -ffp-contract=fast" yes $X86 -mfma -O2 -ffp-contract=fast -std=c11
+fused "with -std=c++17" yes $X86 -mfma -O2 -std=c++17 -xc++
+fused "not with -ffp-contract=off" no $X86 -mfma -O2 -ffp-contract=off
+expect_fail "no AVX-512" "_mm512_set1_epi32" $X86 -mavx512f -c avx512.c -o probe.o
+echo '__attribute__((target("avx512f"))) int f(void) { return 1; }' > avx512.c
+expect_fail "nor by the attribute" "processor feature that is not supported" $X86 -c avx512.c -o probe.o
+
 echo 'int main(void) { return 0; }' > probe.c
 expect_fail "an unknown linker option, asked for" "unrecognized linker option" \
   "$ANDOC" -Wl,--fatal-warnings -Wl,--nonsense probe.c -o probe
@@ -551,6 +588,105 @@ if [ "$(uname -s)" = Linux ] && [ -e "$(gcc -print-file-name=libgomp.so 2>/dev/n
   expect "-lgomp" sh -c "echo 'int omp_get_max_threads(void); int main(void) { return omp_get_max_threads() < 1; }' > gomp.c && '$ANDOC' gomp.c -lgomp -o gomp && ./gomp"
 fi
 expect "-Wl,-strip-all" sh -c "echo 'int main(void) { return 0; }' > strip.c && '$ANDOC' strip.c -Wl,-strip-all,-gc-sections -o strip 2> strip.err && ./strip && ! grep . strip.err"
+
+# Tables of definitions (#pragma andoc table), which <arm_neon.h> uses. The
+# header and its table are in a resource directory made for the test.
+mkdir -p res/include sub
+ln -s "$ROOT/lib" res/lib
+ln -s "$ROOT"/include/* res/include/
+cat > res/include/tab.h <<'EOF'
+#ifndef TAB_H
+#define TAB_H
+typedef int tab_t;
+#pragma andoc table "tab.tab"
+#endif
+EOF
+cat > res/include/tab.tab <<'EOF'
+t_inc static inline tab_t t_inc(tab_t a) { return a + 1; }
+t_inc2 static inline tab_t t_inc2(tab_t a) { return t_inc(t_inc(a)); }
+#t_twice(a) ((a) * 2)
+#t_twice_inc(a) t_twice(t_inc(a))
+t_line static inline tab_t t_line(void) { return t_twice_inc(3); }
+t_bad static inline tab_t t_bad(void) { return no_such_name; }
+EOF
+RES=$PWD/res
+tab() { ANDOC_RESOURCE_DIR=$RES "$ANDOC" "$@"; }
+tabrun() { tab "$@" -o tabprog && ./tabprog; }
+cat > tab1.c <<'EOF'
+#ifdef __cplusplus
+extern "C"
+#endif
+int g(void);
+#ifdef t_twice
+#error "defined before the header"
+#endif
+#include <tab.h>
+#include <tab.h>
+#ifndef t_twice
+#error "no t_twice"
+#endif
+#if !defined(t_twice_inc) || defined(t_inc) || defined(t_nothing)
+#error "defined()"
+#endif
+#define CAT(a, b) a##b
+#define UNUSED t_bad()
+#undef t_twice_inc
+#define t_twice_inc(a) ((a) + 100)
+#define tab_t no_such_type
+#define static
+struct S { int t_inc; };
+int main(void) {
+  struct S s = {5};
+  int t_inc2 = CAT(t_, inc)(s.t_inc);
+  if (t_inc2 != 6 || t_twice(4) != 8 || CAT(t_tw, ice)(4) != 8 || t_twice_inc(1) != 101)
+    return 1;
+  if (__LINE__ != 28)
+    return 2;
+  goto t_line;
+t_line:
+  return g() != 5;
+}
+EOF
+cat > tab2.c <<'EOF'
+#ifdef __cplusplus
+extern "C" {
+#endif
+#include <tab.h>
+int g(void);
+#ifdef __cplusplus
+}
+#endif
+#undef t_twice
+#define t_twice(a) t_inc2(a)
+int g(void) { return t_twice(3); }
+EOF
+for x in c c++; do
+  expect "a table of definitions, $x" tabrun -x $x tab1.c tab2.c
+  expect "a table: -E compiles again, $x" sh -c "ANDOC_RESOURCE_DIR='$RES' '$ANDOC' -x $x -E tab2.c -o sub/tab2.c &&
+    ANDOC_RESOURCE_DIR='$RES' '$ANDOC' -x $x -c tab2.c -o tab2a.o && cd sub && '$ANDOC' -x $x -c tab2.c -o tab2b.o && cmp ../tab2a.o tab2b.o"
+  mv sub/tab2.c tab2.$x.i
+done
+expect "a table: -E output is for gcc too" gcc -Werror -x c -c tab2.c.i -o tab2c.o
+expect "a table: several files with -c" tab -c tab1.c tab2.c
+expect "a table is a dependency" sh -c "ANDOC_RESOURCE_DIR='$RES' '$ANDOC' -M tab2.c | grep -q '/res/include/tab\.tab'"
+expect "a table: only what is used" sh -c "! grep -q 't_bad\|t_line' tab2.c.i"
+printf '#include <tab.h>\nint f(void) { return t_bad(); }\n' > tab3.c
+expect_fail "an error in a table names its line" "/tab.tab:6:" tab -c tab3.c
+printf '#include <tab.h>\nint f(void) {\n return zzz; }\n' > tab3.c
+expect_fail "an error after a table names its line" "^tab3.c:3:" tab -c tab3.c
+printf 'int f(void) { return t_inc(1); }\n#include <tab.h>\n' > tab3.c
+expect "a name before the header is not from the table" sh -c "ANDOC_RESOURCE_DIR='$RES' '$ANDOC' -E tab3.c -o tab3.i && ! grep -q inline tab3.i"
+printf 'int x;\n#pragma andoc table "none.tab"\n' > tab3.c
+expect "the pragma means nothing in a program" tab -c tab3.c
+sed 's/tab\.tab/none.tab/' res/include/tab.h > res/include/none.h
+echo '#include <none.h>' > tab3.c
+expect_fail "a missing table" "none.tab: cannot open file" tab -c tab3.c
+printf 't_inc static inline int t_inc(int a) { ret' > res/include/none.tab
+expect_fail "a cut table" "none.tab: the table is damaged" tab -c tab3.c
+printf 't_inc int t_inc(int);\nt_dec\n' > res/include/none.tab
+expect_fail "a damaged line of a table" "none.tab:2: the table is damaged" tab -c tab3.c
+RES=res/
+expect "a relative resource directory" tab -c tab2.c
 
 expect_fail "ranlib rejects a missing archive" "No such file" bin/ranlib missing.a
 

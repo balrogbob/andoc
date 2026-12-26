@@ -503,6 +503,10 @@ static Type *float_suffix_type(char *p, int n) {
     return ty_ldouble;
   if (*p != 'f' && *p != 'F')
     return NULL;
+  if (n == 3 && !memcmp(p + 1, "16", 2)) {
+    have_halfs = true;
+    return ty_half[HALF_FLOAT16];
+  }
   if (n == 1 || (n == 3 && !memcmp(p + 1, "32", 2)))
     return ty_float;
   if ((n == 3 && !memcmp(p + 1, "64", 2)) || (n == 4 && !memcmp(p + 1, "32x", 3)))
@@ -539,6 +543,8 @@ static void convert_real_number(Token *tok, char *s, int len) {
     // Round once, to the constant's own type (not through long double).
     if (ty == ty_double || (ty == ty_ldouble && target.long_double_is_double))
       v = strtod(buf, NULL);
+    else if (ty->kind == TY_HALF)
+      v = half_value(half_bits(v));
     else if (ty == ty_float)
       v = strtof(buf, NULL);
     tok->kind = TK_NUM;

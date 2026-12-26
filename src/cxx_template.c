@@ -518,6 +518,13 @@ void enter_template(Instantiation *in, Scope *scope, int seq, Token *tok) {
   cur_fn = cur_ref_owner = NULL;
   vis_cur = in->cls ? in->cls->visibility : in->fn ? in->fn->decl->visibility : in->var ? in->var->visibility
             : in->tmpl && in->tmpl->decl ? in->tmpl->decl->visibility : vis_cur;
+  // #pragma GCC target counts where a template is defined, not where it is used.
+  if (in->cls)
+    opt_isa = in->cls->isa;
+  else if (in->fn && in->fn->attr.isa)
+    opt_isa = in->fn->attr.isa & ~ISA_KNOWN;
+  else if (in->tmpl)
+    opt_isa = in->tmpl->isa;
 }
 
 static char *instantiation_name(Instantiation *in) {
@@ -1594,6 +1601,7 @@ bool complete_class(CxxClass *c, Token *tok) {
     c->scope->has_packs = c->scope->parent->has_packs;
     c->inst_seq = t->def.seq;
     c->pack = t->pack;
+    c->isa = t->isa;
     key = t->def.tok;
     def = t->def_name;
   }
@@ -1792,6 +1800,7 @@ void complete_function(CxxFunc *fn) {
   fn->body_scope = d.scope;
   fn->seq = t->def.seq;
   fn->is_defined = true;
+  defined_with(fn, t->isa);
   error_trap = trap;
   restore_state(&saved);
 }
@@ -1979,6 +1988,7 @@ Template *new_template(TemplateKind kind, Name *name, Token *tok, TParams *ps, S
   t->params = ps;
   t->scope = sc;
   t->members_tail = &t->members;
+  t->isa = opt_isa;
   return t;
 }
 
@@ -2361,6 +2371,7 @@ static Token *class_template(Token *key, TParams *ps, DeclName *n, Token *start)
   t->def = decl;
   t->def_name = tok;
   t->pack = pack_cur;
+  t->isa = opt_isa;
   return end;
 }
 
@@ -2580,6 +2591,7 @@ static Token *function_template(Token *tok, TParams *ps, DeclName *n, Token *sta
   if (body) {
     nt->def = decl;
     nt->def_body = body;
+    nt->isa = opt_isa;
   }
   return end;
 }

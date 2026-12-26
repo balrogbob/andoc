@@ -1,6 +1,7 @@
 // ir.c - IR construction helpers, CFG, verifier, printer, and the per-
 // function driver of the optimizing backend. See ir.h.
 #include "ir.h"
+#include "insn.h"
 
 static void *grow(void *p, int *cap, int need, size_t elem) {
   if (need <= *cap)
@@ -82,10 +83,6 @@ int ir_inst_def(IrInst *in) {
   return in->has_dst ? in->dst : -1;
 }
 
-static bool ir_op_has_addr(IrOp op) {
-  return op == IR_LOAD || op == IR_STORE || op == IR_ADDR || op == IR_VLOAD || op == IR_VSTORE;
-}
-
 int ir_inst_uses(IrInst *in, int **out, int max) {
   int n = 0;
 #define USE(p) do { if (n < max) out[n] = (p); n++; } while (0)
@@ -93,11 +90,11 @@ int ir_inst_uses(IrInst *in, int **out, int max) {
     USE(&in->a.vreg);
   if (in->b.kind == IRO_VREG)
     USE(&in->b.vreg);
-  if (ir_op_has_addr(in->op) && in->addr.kind == IRA_VREG)
+  if (ir_has_addr(in) && in->addr.kind == IRA_VREG)
     USE(&in->addr.vreg);
-  if (ir_op_has_addr(in->op) && in->addr.has_index)
+  if (ir_has_addr(in) && in->addr.has_index)
     USE(&in->addr.index);
-  if (in->op == IR_CALL || in->op == IR_CXMUL || in->op == IR_ASM)
+  if (ir_has_args(in))
     for (int i = 0; i < in->nargs; i++)
       if (in->args[i].kind == IRO_VREG)
         USE(&in->args[i].vreg);
@@ -296,7 +293,7 @@ static const char *op_names[IR_NUM_OPS] = {
   [IR_CLZ] = "clz", [IR_CTZ] = "ctz", [IR_POPCNT] = "popcnt", [IR_BSWAP] = "bswap",
   [IR_VLOAD] = "vload", [IR_VSTORE] = "vstore", [IR_VSPLAT] = "vsplat", [IR_VBIN] = "vbin",
   [IR_VEXTRACT] = "vextract",
-  [IR_RES2] = "res2", [IR_ASM] = "asm", [IR_ASMOUT] = "asmout", [IR_CXMUL] = "cxmul", [IR_FPAIR] = "fpair", [IR_FPART] = "fpart",
+  [IR_RES2] = "res2", [IR_ASM] = "asm", [IR_ASMOUT] = "asmout", [IR_INSN] = "insn", [IR_CXMUL] = "cxmul", [IR_FPAIR] = "fpair", [IR_FPART] = "fpart",
   [IR_LPAD] = "lpad", [IR_RESUME] = "resume",
 };
 
@@ -305,7 +302,7 @@ static const char *cond_names[] = {
   "feq", "fne", "flt", "fle", "fgt", "fge",
 };
 
-static const char *type_names[] = {"i32", "i64", "f32", "f64", "v128"};
+static const char *type_names[] = {"i32", "i64", "f32", "f64", "v128", "v256"};
 
 static void print_vreg(IrFunc *f, int v, FILE *out) {
   fprintf(out, "%%%d", v);
@@ -410,6 +407,13 @@ static void print_inst(IrFunc *f, IrInst *in, FILE *out) {
   case IR_FPART:
     fprintf(out, " part %d", (int)in->imm);
     break;
+  case IR_INSN:
+    fprintf(out, " \"%s\"", in->insn->s.text);
+    if (in->insn_mem) {
+      fprintf(out, " ");
+      print_addr(f, &in->addr, out);
+    }
+    // fallthrough
   case IR_ASM:
     fprintf(out, " (");
     for (int i = 0; i < in->nargs; i++) {
@@ -591,6 +595,38 @@ static void check_vector(IrFunc *f, IrBlock *b, int k, IrInst *in) {
   (void)f;
 }
 
+static bool v128_ok(IrOp op) {
+  switch (op) {
+  case IR_MOV: case IR_LOAD: case IR_STORE: case IR_CALL: case IR_PARAM: case IR_RET: case IR_ASMOUT:
+  case IR_INSN: case IR_VLOAD: case IR_VSTORE: case IR_VSPLAT: case IR_VBIN: case IR_VEXTRACT:
+    return true;
+  default:
+    return false;
+  }
+}
+
+static void check_insn(IrBlock *b, int k, IrInst *in) {
+  Insn *s = in->insn;
+  int n = 0;
+  if (s->kind != INSN_PURE ? !in->insn_mem : in->insn_mem && !s->mem_size)
+    vfail(b, k, "memory of an instruction");
+  for (int i = 0; i < s->nargs; i++) {
+    AsmOperand *op = &s->s.ops[s->arg[i]];
+    if (op->kind == AO_MEM || (i == s->nargs - 1 && in->insn_mem && s->kind == INSN_PURE))
+      continue;
+    for (int j = 0; j < s->nregs[s->arg[i]]; j++, n++) {
+      if (n >= in->nargs)
+        vfail(b, k, "too few operands of an instruction");
+      IrOperand *o = &in->args[n];
+      check_operand(b, k, o, o->type, true);
+      if (irt_is_fp(o->type) != (op->cls == AC_FP))
+        vfail(b, k, "operand of the wrong class");
+    }
+  }
+  if (n != in->nargs)
+    vfail(b, k, "too many operands of an instruction");
+}
+
 static bool live_into(IrFunc *f, IrBlock *b, int v);
 static void verify_defs(IrFunc *f);
 static void verify_unwind(IrFunc *f);
@@ -614,7 +650,7 @@ void ir_verify(IrFunc *f, const char *when) {
         vfail(b, k, "terminator in the middle of a block");
       if (in->op == IR_PARAM && (i != 0))
         vfail(b, k, "param outside the entry block");
-      if (in->type == IRT_V128 && in->op != IR_MOV && !(in->op >= IR_VLOAD && in->op <= IR_VEXTRACT))
+      if (irt_is_vec(in->type) && !v128_ok(in->op))
         vfail(b, k, "v128 type on a scalar instruction");
       if (in->aggr && in->has_dst)
         vfail(b, k, "aggregate call/param defines a vreg");
@@ -694,6 +730,11 @@ void ir_verify(IrFunc *f, const char *when) {
       case IR_VSPLAT: case IR_VBIN: case IR_VEXTRACT:
         check_vector(f, b, k, in);
         break;
+      case IR_INSN:
+        check_insn(b, k, in);
+        if (!in->insn_mem)
+          break;
+        // fallthrough
       case IR_LOAD: case IR_STORE: case IR_ADDR: case IR_VLOAD: case IR_VSTORE:
         if (in->op == IR_VLOAD || in->op == IR_VSTORE)
           check_vector(f, b, k, in);
@@ -718,7 +759,7 @@ void ir_verify(IrFunc *f, const char *when) {
         if (in->op == IR_STORE)
           check_operand(b, k, &in->a, in->type, false);
         if ((in->op == IR_LOAD || in->op == IR_STORE) && in->mem_size != 1 && in->mem_size != 2 &&
-            in->mem_size != 4 && in->mem_size != 8)
+            in->mem_size != 4 && in->mem_size != 8 && (!irt_is_vec(in->type) || in->mem_size != irt_size(in->type)))
           vfail(b, k, "bad memory access size");
         if (in->op == IR_ADDR && in->type != IRT_I64)
           vfail(b, k, "addr must be i64");
@@ -760,7 +801,7 @@ void ir_verify(IrFunc *f, const char *when) {
             check_operand(b, k, &in->args[j], in->args[j].type, true);
         break;
       case IR_ASMOUT:
-        if (k == 0 || (b->insts[k - 1].op != IR_ASM && b->insts[k - 1].op != IR_ASMOUT) || !in->has_dst)
+        if (k == 0 || (b->insts[k - 1].op != IR_ASM && b->insts[k - 1].op != IR_INSN && b->insts[k - 1].op != IR_ASMOUT) || !in->has_dst)
           vfail(b, k, "result without its asm statement");
         break;
       case IR_CXMUL:
@@ -1107,6 +1148,7 @@ static IrFunc *inlined_of(Obj *fn) {
   ir_verify(f, "after ir_tail_recursion");
   ir_inline(f, lookup_inlined, opt_level);
   ir_verify(f, "after ir_inline");
+  opt_isa = fn->isa;
   ir_optimize_early(f, opt_level);
   ir_verify(f, "after ir_optimize_early");
   hashmap_delete(&inlining, fn->name);
@@ -1198,7 +1240,7 @@ static void keep_ir_refs(Keep *k, IrFunc *f) {
       IrInst *in = &bl->insts[i];
       if ((in->op == IR_CALL || in->op == IR_CXMUL) && in->callee)
         keep_name(k, in->callee->name);
-      if (ir_op_has_addr(in->op) && in->addr.kind == IRA_SYM && in->addr.sym)
+      if (ir_has_addr(in) && in->addr.kind == IRA_SYM && in->addr.sym)
         keep_name(k, in->addr.sym->name);
     }
   }
@@ -1251,7 +1293,7 @@ static void mark_called_once(Obj *prog, Obj **fns, IrFunc **inl, int nf) {
         if ((in->op == IR_CALL || in->op == IR_CXMUL) && in->callee) {
           intptr_t c = (intptr_t)hashmap_get(&sites, in->callee->name);
           hashmap_put(&sites, in->callee->name, (void *)(c < 0 ? c : c + 1));
-        } else if (ir_op_has_addr(in->op) && in->addr.kind == IRA_SYM && in->addr.sym) {
+        } else if (ir_has_addr(in) && in->addr.kind == IRA_SYM && in->addr.sym) {
           hashmap_put(&sites, in->addr.sym->name, (void *)(intptr_t)-1);
         }
       }
@@ -1284,6 +1326,8 @@ static void optimize_kept(Keep *k, IrFunc **inl, IrFunc **irs, bool later) {
       ir_inline_once(f, lookup_inlined, opt_level);
       ir_verify(f, "after ir_inline_once");
     }
+    opt_isa = f->fn->isa;
+    ir_vex(f);
     ir_optimize(f, opt_level);
     ir_verify(f, "after ir_optimize");
     ir_lower_complex_abi(f);
@@ -1391,6 +1435,7 @@ bool ir_compile_function(Obj *fn, ObjFile *out) {
     return false;
   }
   ir_verify(f, "after ir_build");
+  ir_vex(f);
   ir_optimize(f, opt_level);
   ir_verify(f, "after ir_optimize");
   ir_lower_complex_abi(f);

@@ -130,6 +130,43 @@ uint64_t double_const_bits(long double v) {
   return is_snan_value(v) ? (b & (1ULL << 63)) | 0x7ff4000000000000ULL : b;
 }
 
+// The half nearest to v, and the value of one.
+uint16_t half_bits(long double v) {
+  double d = (double)v;
+  uint64_t b;
+  memcpy(&b, &d, 8);
+  int sign = (int)(b >> 63) << 15;
+  if (v != v)
+    return (uint16_t)(sign | 0x7e00);
+  long double a = v < 0 ? -v : v;
+  if (a >= 65520)
+    return (uint16_t)(sign | 0x7c00);
+  // a in units of the last place, which is 2^-24 for the smallest numbers.
+  int e = 0;
+  a *= 16777216;
+  for (; a >= 2048; e++)
+    a /= 2;
+  int m = (int)a;
+  long double rest = a - m;
+  m += rest > 0.5L || (rest == 0.5L && m & 1);
+  // (a carry out of the significand goes into the exponent)
+  return (uint16_t)(sign | ((m >= 1024 ? e << 10 : 0) + m));
+}
+
+long double half_value(uint16_t b) {
+  int e = b >> 10 & 31, m = b & 0x3ff;
+  long double v;
+  if (e == 31) {
+    v = m ? __builtin_nanl("") : __builtin_infl();
+  } else {
+    v = e ? m + 1024 : m;
+    for (int i = e ? e : 1; i > 1; i--)
+      v *= 2;
+    v /= 16777216;
+  }
+  return b >> 15 ? -v : v;
+}
+
 // The target's in-memory bytes of the long double v, as a 16-byte slot. The
 // value is read from the host's own long double format, whatever it is (no
 // libm: frexpl/ldexpl are not in older Bionic). Host formats: binary128

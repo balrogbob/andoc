@@ -67,6 +67,18 @@ jobs:
           name: abi-objects
           path: tests/out/abi
           retention-days: 7
+      - name: SSE and NEON functions (compared with gcc's headers)
+        if: ${{ !cancelled() }}
+        run: |
+          tests/simd/run.sh --arch x86_64 --lang c,c++ --jobs 4
+          tests/simd/run.sh --arch x86_64 --avx --lang c,c++ --jobs 4
+          tests/simd/run.sh --arch aarch64 --lang c,c++ --jobs 4
+          python3 tools/gen_x86.py --check
+          python3 tools/gen_arm_neon.py --check
+          JOBS=4 tests/fuzz/vec.sh 40 1
+      - name: The same code from andoc built by gcc and by clang
+        if: ${{ !cancelled() }}
+        run: tests/host/same_code.sh
       - name: Runtime library tests
         run: if [ -x tests/rt/run.sh ]; then tests/rt/run.sh; fi
       - name: Real PyPI packages (x86_64)

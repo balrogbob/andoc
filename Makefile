@@ -11,7 +11,7 @@ andoc: $(OBJS)
 	$(CC) $(CFLAGS) -o $@ $^ $(LDFLAGS)
 	ln -sf andoc andoc++
 
-$(OBJS): src/andoc.h src/ir.h src/asm.h src/asm_stmt.h
+$(OBJS): src/andoc.h src/ir.h src/asm.h src/asm_stmt.h src/insn.h
 src/link.o src/link_eh.o src/pe_write.o: src/link_priv.h
 src/asm.o src/asm_cfi.o src/asm_x86_64.o src/asm_arm64.o src/main.o src/parse.o: src/asm.h
 src/parse.o: src/softfp128.h
@@ -40,7 +40,7 @@ C23_SRCS := $(sort $(wildcard runtime/c23/*.c))
 # plus runtime/windows/*.c (the C library pieces) archived into libandoc_rt.a,
 # (startup functions included, one member each), and the import lists (.def) of the system DLLs.
 # While runtime/windows/crt0.c does not exist only the .def files are copied.
-WIN_RT_COMMON := runtime/int128.c runtime/bitint.c runtime/bitint_fp.c runtime/complex.c runtime/emutls.c
+WIN_RT_COMMON := runtime/int128.c runtime/bitint.c runtime/bitint_fp.c runtime/complex.c runtime/cpu.c runtime/emutls.c runtime/half.c
 WIN_C23_SRCS := $(filter-out %/fenv.c %/bionic.c %/complex_x87.c,$(C23_SRCS))
 WIN_RT_SRCS := $(wildcard runtime/windows/*.c)
 WIN_RT_DIR := lib/x86_64-windows
@@ -69,7 +69,7 @@ rt-windows: andoc
 # driver searches include/ then include/posix for this target). The
 # .def import lists are found in lib/x86_64-windows by the driver.
 # POSIX_RT_FLAGS adds compiler options (e.g. extra -idirafter for testing).
-POSIX_RT_COMMON := runtime/int128.c runtime/bitint.c runtime/bitint_fp.c runtime/complex.c runtime/emutls.c \
+POSIX_RT_COMMON := runtime/int128.c runtime/bitint.c runtime/bitint_fp.c runtime/complex.c runtime/cpu.c runtime/emutls.c runtime/half.c \
   runtime/windows/setjmp.c runtime/windows/fenv.c
 POSIX_C23_SRCS := $(filter-out %/bionic.c %/fenv.c %/fmt.c %/wfmt.c %/strndup.c \
   %/memccpy.c %/call_once.c %/complex_x87.c,$(C23_SRCS))
@@ -115,11 +115,12 @@ rt: andoc rt-windows rt-posix
 	done
 
 # One C23 archive, for the target C23_TRIPLE. Only andoc's own headers are
-# used: a host may lack the C library's for the other architecture.
+# used: a host may lack the C library's for the other architecture. No fused
+# multiply-add: some functions depend on how each operation rounds.
 rt-c23: andoc
 	mkdir -p $(C23_OBJ)
 	for f in $(C23_SRCS); do \
-	  ANDOC_RESOURCE_DIR=$(CURDIR) ./andoc --target=$(C23_TRIPLE) -nostdinc -Iinclude -O2 -fPIC -c $$f \
+	  ANDOC_RESOURCE_DIR=$(CURDIR) ./andoc --target=$(C23_TRIPLE) -nostdinc -Iinclude -O2 -ffp-contract=off -fPIC -c $$f \
 	    -o $(C23_OBJ)/$$(basename $$f .c).o || exit 1; \
 	done
 	$(AR) rcs $(C23_LIB) $(patsubst runtime/c23/%.c,$(C23_OBJ)/%.o,$(C23_SRCS))

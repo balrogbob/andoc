@@ -27,6 +27,7 @@ CxxClass *new_class(Name *name, Token *tok, Scope *parent, TypeKind kind, Scope 
   c->name = name;
   c->tok = tok;
   c->is_union = kind == TY_UNION;
+  c->isa = opt_isa;
   c->fn = parent->fn;
   c->outer = parent->kind == SC_CLASS ? parent->cls : NULL;
   c->scope = new_scope(SC_CLASS, inner ? inner : parent, name);
@@ -1487,7 +1488,7 @@ static Node *call_base_assign(CxxClass *b, Node *dst, Node *src, Token *tok) {
 //
 
 static bool is_scalar(Type *ty) {
-  return is_numeric(ty) || (ty->kind == TY_PTR && !ty->ref) || ty->mclass;
+  return is_numeric(ty) || is_vector(ty) || (ty->kind == TY_PTR && !ty->ref) || ty->mclass;
 }
 
 static bool destructible(Type *ty, bool nothrow) {
@@ -1514,7 +1515,7 @@ static int64_t value_bytes(Type *ty) {
     return n < 0 ? -1 : n * ty->array_len;
   }
   if (!is_class(ty))
-    return is_scalar(ty) && !is_flonum(ty) && ty->kind != TY_COMPLEX && ty->kind != TY_BITINT ? ty->size : -1;
+    return is_scalar(ty) && !is_flonum(ty) && ty->kind != TY_COMPLEX && ty->kind != TY_BITINT && !is_vector(ty) ? ty->size : -1;
   CxxClass *c = ty->cls;
   if (c->is_dynamic || c->nvbases || c->by_address)
     return -1;

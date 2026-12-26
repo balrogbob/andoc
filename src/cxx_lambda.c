@@ -384,6 +384,8 @@ static CxxFunc *parse_signature(Token **rest, Token *tok, Token *start) {
   fn->params = params;
   fn->nparams = n;
   fn->packs = packs;
+  if (!attr.has_target && cx.fn)     // may use what the function around it may
+    attr.isa |= cx.fn->attr.isa;
   fn->attr = attr;
   fn->is_auto = uses_auto(ty->return_ty);
   fn->is_inline = fn->is_defined = fn->is_user_provided = true;

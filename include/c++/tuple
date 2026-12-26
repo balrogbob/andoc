@@ -111,6 +111,7 @@ class tuple : public __detail::__tuple_impl<index_sequence_for<T...>, T...> {
   // A one-element tuple must not take another tuple as its element.
   template<class... U> static constexpr bool __not_self =
       !(sizeof...(U) == 1 && (is_same_v<remove_cvref_t<U>, tuple> && ...));
+  template<class V, class... U> static constexpr bool __copies() { return (is_copy_constructible_v<U> && ...); }
   // Converting from tuple<U...>: not when the element would take the tuple itself.
   template<class Src, class... U> static constexpr bool __from_tuple() {
     if constexpr (sizeof...(T) != sizeof...(U) || (is_same_v<T, U> && ...))
@@ -126,16 +127,14 @@ public:
            enable_if_t<(is_default_constructible_v<T> && ...), V*> = nullptr>
   constexpr tuple() : Base() {}
 
-  template<class... U, enable_if_t<sizeof...(U) == sizeof...(T) &&
-                                   (is_copy_constructible_v<U> && ...) &&
-                                   (is_convertible_v<const U&, U> && ...), int> = 0,
-           enable_if_t<(is_same_v<U, T> && ...), int> = 0>
-  constexpr tuple(const U&... v) : Base(Tag(), v...) {}
-  template<class... U, enable_if_t<sizeof...(U) == sizeof...(T) &&
-                                   (is_copy_constructible_v<U> && ...) &&
-                                   !(is_convertible_v<const U&, U> && ...), int> = 0,
-           enable_if_t<(is_same_v<U, T> && ...), int> = 0>
-  explicit constexpr tuple(const U&... v) : Base(Tag(), v...) {}
+  // The parameters have the types of the elements, so an element can be given as a
+  // braced list. V only delays the conditions until a call.
+  template<class V = int, enable_if_t<__copies<V, T...>(), V> = 0,
+           enable_if_t<(is_convertible_v<const T&, T> && ...), V> = 0>
+  constexpr tuple(const T&... v) : Base(Tag(), v...) {}
+  template<class V = int, enable_if_t<__copies<V, T...>(), V> = 0,
+           enable_if_t<!(is_convertible_v<const T&, T> && ...), V> = 0>
+  explicit constexpr tuple(const T&... v) : Base(Tag(), v...) {}
 
   template<class... U, enable_if_t<sizeof...(U) >= 1 && __not_self<U...> && __fits<U&&...> &&
                                    __implicit<U&&...>, int> = 0>

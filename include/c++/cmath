@@ -3,6 +3,7 @@
 #define _AC_CMATH
 
 #include <__ac/abs.h>
+#include <limits>        // as other libraries do; programs rely on it
 #include <type_traits>
 #define __AC_C_MATH   // for <math.h>, when a header of the C library includes it
 #include_next <math.h>

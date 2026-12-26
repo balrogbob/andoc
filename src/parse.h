@@ -26,7 +26,10 @@ typedef struct {
   bool is_weak;
   bool is_used;
   bool is_noinline;     // noinline / noipa
+  bool no_optimization; // optnone, optimize("O0")
   bool is_always_inline;
+  unsigned isa;         // ISA_KNOWN and what the function may use
+  bool has_target;      // ... from an attribute
   bool is_gnu_inline;
   bool is_overloadable; // Clang's overloadable (see check_redeclaration)
   int enable_if;         // C++: how many of Clang's enable_if conditions hold
@@ -54,8 +57,15 @@ typedef struct {
   int visibility;     // 0 none, 1 default, 2 hidden, 3 protected
   int ctor_prio;      // 0: not a constructor
   int dtor_prio;      // 0: not a destructor
+  // vector_size and the like, until vector_attribute() makes the type
+  Token *vec_tok;
+  int64_t vec_bytes;     // 0: vec_len counts
+  int64_t vec_len;
+  char *vec_name;        // "": NEON's name for the type, "p": for a vector of polynomials
+  bool may_alias;
   char *section;
   char *alias;
+  bool is_ifunc;     // alias is the function that chooses the address
   char *asm_name;
 } Attr;
 
@@ -69,6 +79,7 @@ extern int pack_cur;               // 0 = default alignment
 void set_register(Obj *o, Attr *a, Token *name);
 Node *complex_part(Node *n, int k);
 Node *new_complex_node(Node *re, Node *im, Token *tok);
+Token *pragma_target(Token *tok);
 extern int vis_cur;                // 0 default, 2 hidden (from #pragma GCC visibility)
 extern int unique_counter;
 extern int string_counter;
@@ -102,10 +113,12 @@ void parse_attributes(Token **rest, Token *tok, Attr *attr);
 void init_attr(Attr *attr);
 bool is_attr_list(Token *tok);
 
-// __attribute__((vector_size(n))) counts for a typedef only (see vector_type).
-extern bool in_typedef;
-Type *vector_type(Type *ty, Token *next);
-void no_vector(void);
+// Applies vector_size and the like to ty, the type of a declaration: to what
+// it points to, has as elements or returns (as GCC does).
+Type *vector_attribute(Type *ty, Attr *a);
+// The type that a typedef with these attributes names.
+Type *typedef_type(Type *ty, Attr *a);
+Node *vector_element(Node *a, Node *i, Token *tok);   // a[i]
 Token *pragma_pack(Token *tok);
 Token *pragma_visibility(Token *tok);
 Token *pragma_weak(Token *tok);
@@ -114,6 +127,11 @@ Obj *find_global_obj(char *name);
 Token *concat_strings(Token **rest, Token *tok);
 Node *string_node(Token *tok);
 Node *builtin_expr(Token **rest, Token *tok);
+Node *vector_builtin(Token **rest, Token *tok, char *nm);   // vector.c; NULL if nm is none
+Node *builtin_arg(Token **rest, Token *tok);
+Type *builtin_type_arg(Token **rest, Token *tok);
+bool const_value(Node *n, Node **out);   // cxx_const.c
+Node *cpu_builtin(char *nm, Node **a, int n, Token *tok);   // cpu_builtin.c
 Node *member_node(Node *base, Member *m, Token *tok);
 bool is_const_node(Node *n);
 int64_t eval(Node *node);
@@ -137,6 +155,7 @@ long double fp_at(Type *ty, char *p);
 void resolve_gotos(void);
 Node *generic_selection(Token **rest, Token *tok);
 void parse_begin(void);
+bool in_system_header(Token *tok);
 Obj *parse_end(void);
 
 // cxx_expr.c: operands in C++ mode

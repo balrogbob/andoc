@@ -364,6 +364,7 @@ struct CxxClass {
   bool packed;             // attributes and #pragma pack
   int pack, align;
   int visibility;
+  unsigned isa;            // see Template
   int64_t dsize;           // without tail padding
   int64_t nvsize, nvalign; // without virtual bases
   bool is_empty, is_pod;   // is_pod: the ABI's "POD for the purposes of layout"
@@ -523,6 +524,7 @@ struct Template {
   TDecl first, def;        // def.tok: NULL while it is not defined
   Token *def_name, *def_body;  // class: what follows the class's name in def; function: the body
   int pack;                // #pragma pack
+  unsigned isa;            // the processor features in force at the definition
   int index;               // TM_PARAM: number of the parameter
   Specialization **table;
   int ntable, table_size;
@@ -713,6 +715,7 @@ typedef struct {
   HashMap cur_labels;
   Node *pending_gotos;
   int vis;
+  unsigned isa;
 } SavedState;
 void save_state(SavedState *s);
 void restore_state(SavedState *s);
@@ -945,6 +948,8 @@ Node *default_member_init(CxxClass *c, Field *f, Node *dst, Node *self);
 Node *member_object(Node *obj, Member *m, Token *tok);
 Node *init_members(Node **inits, Node **objs, Type **ty, int n, Token *tok); // one after the other
 void check_narrowing(Node *e, Type *ty, Token *tok);
+bool lists_lanes(Type *ty, Node *list);
+Node *vector_list(Type *ty, Node *list, Token *tok);
 
 bool is_hole(Node *n);
 Node *new_prvalue(Type *ty, Token *tok, Node **dest);

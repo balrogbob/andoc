@@ -24,7 +24,7 @@
 // (IR_JMP, IR_BR, IR_CBR, IR_RET, IR_UNREACHABLE, IR_TRAP) and has no other control
 // flow inside it. Calls are ordinary instructions.
 //
-// Value types. Every vreg has one of four types. 8- and 16-bit C values are
+// Value types. Every vreg has one of five types. 8- and 16-bit C values are
 // held extended to I32 (loads extend, stores truncate). Pointers are I64.
 //
 // Semantics of an I32 value in a 64-bit register: the upper 32 bits are
@@ -39,17 +39,21 @@
 
 // IRT_V128 is a 128-bit SIMD value (SSE2 xmm / NEON q register). It lives
 // in the fp/vector register class (irt_is_fp is true for it, irt_is_vec
-// tells it apart), is spilled to 16-byte slots aligned to 16, and is only
-// produced and consumed by the vector instructions (IR_V*) and IR_MOV.
-// Its lane type is a property of each vector instruction (Inst.lane), not
-// of the vreg. Only the optimizer's vectorizer creates V128 values, after
-// inlining, so the builder and the inliner never see them.
-typedef enum { IRT_I32, IRT_I64, IRT_F32, IRT_F64, IRT_V128 } IrType;
+// tells it apart) and is spilled to 16-byte slots aligned to 16. A C vector of
+// 16 bytes is one; it is loaded, stored, moved, passed and returned like any
+// scalar, and IR_INSN computes with it. (A vector of 8 bytes is an F64.) The
+// vectorizer makes others, which it uses in the instructions IR_V* only. Their
+// lane type is a property of each instruction (Inst.lane), not of the vreg.
+//
+// IRT_V256 is a vector of 32 bytes (ymm), only in x86_64 functions with AVX: the
+// same, but nothing of the vectorizer, and its spill slots have no more than an
+// alignment of 16.
+typedef enum { IRT_I32, IRT_I64, IRT_F32, IRT_F64, IRT_V128, IRT_V256 } IrType;
 
-static inline bool irt_is_vec(IrType t) { return t == IRT_V128; }
-static inline bool irt_is_fp(IrType t) { return t == IRT_F32 || t == IRT_F64 || t == IRT_V128; }
+static inline bool irt_is_vec(IrType t) { return t >= IRT_V128; }
+static inline bool irt_is_fp(IrType t) { return t >= IRT_F32; }
 static inline int irt_size(IrType t) {
-  return t == IRT_V128 ? 16 : (t == IRT_I32 || t == IRT_F32) ? 4 : 8;
+  return t == IRT_V256 ? 32 : t == IRT_V128 ? 16 : (t == IRT_I32 || t == IRT_F32) ? 4 : 8;
 }
 // Lanes of a V128 with lane type t (I32/F32: 4, I64/F64: 2).
 static inline int irt_lanes(IrType t) { return 16 / irt_size(t); }
@@ -108,7 +112,8 @@ typedef enum {
   IR_BITCAST,        // same size reinterpretation: I32<->F32, I64<->F64
 
   // Memory. Inst.addr is the address (see IrAddr). Inst.mem_size is 1, 2,
-  // 4 or 8; Inst.mem_signed says whether a narrow load sign-extends.
+  // 4, 8 or (V128, V256) 16, 32; Inst.mem_signed says whether a narrow load sign-extends.
+  // Inst.exact: the address of a V128 is known to be a multiple of 16.
   // LOAD: dst (Inst.type) = *(addr). A load of mem_size 4 into I64 extends
   // by mem_signed; an F32/F64 load has mem_size 4/8.
   // STORE: *(addr) = a, truncated to mem_size (Inst.type is a's type).
@@ -165,8 +170,22 @@ typedef enum {
   // these between: dst = operand Inst.imm of the statement. For
   // Inst.imm >= nops (asm goto) dst (I32) is whether the statement left by its
   // label Inst.imm - nops; an IR_BR on it follows. Inst.bits is 1 for a value
-  // that is 0 or 1 (this one, and a condition).
+  // that is 0 or 1 (this one, and a condition). Inst.nfixed is the number of the
+  // register for an operand in several ones (AsmOperand.list); its value is as
+  // many arguments of the statement.
+  // It also follows an IR_INSN with several results: Inst.imm is then the number
+  // of the register.
   IR_ASMOUT,
+
+  // One machine instruction, or a few, with a text (Inst.insn; insn.h). args[]
+  // are the operands in registers, those of a structure of vectors one after
+  // another, without the memory of a load or store. An integer one may be an
+  // immediate. dst is the result, unless it has several registers (IR_ASMOUT).
+  // There is no effect but dst for INSN_PURE: equal ones can be merged and moved.
+  // INSN_LOAD reads and INSN_STORE writes Inst.mem_size bytes (0: any number) at
+  // Inst.addr. With Inst.insn_mem set, the last operand of an INSN_PURE is not in
+  // args but in memory at Inst.addr (ir_insn.c).
+  IR_INSN,
 
   // Part Inst.imm (0 real, 1 imaginary) of the complex product of args[0..4)
   // = a, b, c, d of Inst.type, as the runtime function Inst.callee (__mulsc3,
@@ -321,6 +340,7 @@ typedef struct IrInst {
   union {
     Obj *callee;     // IR_CALL, IR_CXMUL
     struct IrAsm *as;  // IR_ASM
+    struct Insn *insn; // IR_INSN
   };
   IrOperand *args;
   int nargs, nfixed;
@@ -340,7 +360,9 @@ typedef struct IrInst {
   bool is_sret;      // IR_CALL: the first argument is the address of a C++ class
                      // result (Type.is_sret)
   bool nothrow;      // IR_CALL: no exception leaves it
-  bool exact;        // IR_SDIV: no remainder; IR_SAR: the bits shifted out are 0
+  bool exact;        // IR_SDIV: no remainder; IR_SAR: the bits shifted out are 0;
+                     // IR_LOAD, IR_STORE of a V128: aligned
+  bool insn_mem;     // IR_INSN: addr is used
   bool split_copy;   // IR_MOV: a copy that split_loops (ir_regalloc.c) put
                      // on a loop's entry or exit edge. The allocator's copy
                      // coalescing, copy sinking and rotation sinking leave
@@ -462,6 +484,15 @@ void ir_drop_unreachable(IrFunc *f);       // then ir_compute_edges
 int ir_inst_uses(IrInst *in, int **out_ptrs, int max);  // pointers into in (for rewriting)
 int ir_inst_def(IrInst *in);                             // dst vreg or -1
 
+// Whether in uses Inst.addr (IR_PARAM's is not counted), and args.
+static inline bool ir_has_addr(const IrInst *in) {
+  return in->op == IR_LOAD || in->op == IR_STORE || in->op == IR_ADDR || in->op == IR_VLOAD ||
+         in->op == IR_VSTORE || (in->op == IR_INSN && in->insn_mem);
+}
+static inline bool ir_has_args(const IrInst *in) {
+  return in->op == IR_CALL || in->op == IR_CXMUL || in->op == IR_ASM || in->op == IR_INSN;
+}
+
 // Checks structural invariants (terminators, operand types, targets);
 // on failure prints the function and calls error().
 void ir_verify(IrFunc *f, const char *when);
@@ -487,7 +518,7 @@ bool ir_asm_removable(IrInst *in);
 void ir_asm_prep(IrFunc *f);
 void ir_asm_avoid(IrInst *in, uint32_t avoid[2]);        // [0] integer, [1] floating registers
 int ir_asm_wants(IrInst *in, int arg, int out);
-int ir_asm_tied(IrInst *in, int out);
+int ir_asm_tied(IrInst *in, IrInst *out);
 int ir_asm_outs(IrBlock *b, int k);                      // IR_ASMOUTs after instruction k
 void ir_asm_assign(IrFunc *f, IrInst *in, int nout, const uint32_t busy[2], uint32_t owned[2]);
 bool ir_asm_frame(IrInst *in, uint32_t used[2], bool *slot_used);
@@ -518,11 +549,20 @@ void ir_optimize_early(IrFunc *f, int level);
 // ir_optimize and ir_optimize_early.
 bool ir_sroa(IrFunc *f);
 
+// ir_insn.c: vectors and IR_INSN.
+void ir_vex(IrFunc *f);
+void ir_vec_zero(IrInst *in);       // in, which defines a V128, becomes one that sets it to 0
+bool ir_aligned16(IrFunc *f, IrInst *in);   // the address is a multiple of 16 for sure
+void ir_fold_insn_mem(IrFunc *f);   // loads into instructions; before the register allocation, for x86_64
+
 // ir_vec.c: loop vectorizer, called from ir_optimize (level >= 2). Turns
 // suitable loops into 128-bit vector loops (IR_V*) with a scalar remainder.
 // Floating-point reductions, which reorder the additions, only with
 // opt_fast_math.
 void ir_vectorize(IrFunc *f, int level);
+void ir_count_regs(IrFunc *f, int **uses, int **defs);   // ir_insn.c
+void ir_fuse(IrFunc *f);        // ir_fma.c: a * b + c in one instruction
+void ir_vec_loops(IrFunc *f);   // ir_vecloop.c: counters and addresses in loops with vectors
 
 // ir_vec.c: outer-loop vectorizer (level >= 2), called by ir_optimize for
 // functions with a loop nest after a first optimization pass WITHOUT
