@@ -1,6 +1,6 @@
 # Component: linker
 
-Files: `src/link.c`, `src/link_eh.c` (unwind tables), `src/link_str.c` (equal strings), `tests/link/` (shell script `tests/link/run.sh` and
+Files: `src/link.c`, `src/link_eh.c` (unwind tables), `src/link_str.c` (equal strings), `src/link_icf.c` (equal functions), `tests/link/` (shell script `tests/link/run.sh` and
 its C sources).
 
 Interface: `LinkOptions` and `link_main()` in `src/andoc.h`, using the
@@ -40,6 +40,14 @@ glibc's `ld.so` and Android's Bionic linker (Android 7 / API 24 and newer).
   one-byte characters and no alignment, equal strings are kept once, and those
   that no symbol names are dropped. A section with a relocation against its
   section symbol, or a symbol for more than one string, is left as it is.
+* Equal functions (`fold_functions`, ELF only): of functions that are alone in a
+  `.text.NAME` section, those with the same bytes, relocations, `.eh_frame` entry
+  and table of handlers are kept once. A reference to another function counts as
+  the same if the two are equal: all start in one class per hash, and classes are
+  split until nothing changes. A function whose address is used, other than in a
+  vtable, or that is exported becomes a jump to the kept one, so that different
+  functions have different addresses; one of at most 32 bytes stays as it is.
+  `--icf=none` turns it off.
 * Undefined symbols: for shared objects, symbols not defined anywhere stay
   undefined and are resolved by the dynamic linker (unless `no_undefined`:
   then error, except weak). For executables, an undefined non-weak symbol
@@ -151,7 +159,7 @@ rename.
 Use the host compilers to make the inputs (`cc -c -fPIC`; for aarch64
 `aarch64-linux-gnu-gcc -c -fPIC`), link with andoc's linker through a
 small test driver `tests/link/ldtest.c` of yours (compile it together with
-`src/link.c src/link_eh.c src/link_str.c src/elf_read.c src/elf_write.c src/util.c src/obj.c
+`src/link.c src/link_eh.c src/link_str.c src/link_icf.c src/elf_read.c src/elf_write.c src/util.c src/obj.c
 src/target.c` and stubs `tests/link/stubs.c`; it parses a few ld-style
 flags into `LinkOptions` and calls `link_main`), then check:
 

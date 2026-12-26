@@ -90,7 +90,7 @@ Wine; on real Windows only a small BP smoke test has run so far. See `docs/POSIX
 | | Redundant-load elimination and store-to-load forwarding. |
 | | Live-range splitting around calls. |
 | | Loop vectorization with 128-bit SSE2/NEON: elementwise loops, reductions (including 64-bit sums of 32-bit data), iota, int-to-float conversion, and 2-D loops with runtime overlap checks. |
-| `-O3` | Currently the same as -O2. |
+| `-O3` | Inlines more in C++. The same as -O2 in C. |
 | `-Ofast` | Same as -O3 plus `-ffast-math`, which allows floating-point reductions to be vectorized. |
 
 Any function the IR backend cannot handle falls back to the direct code

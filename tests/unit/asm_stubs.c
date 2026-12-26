@@ -26,3 +26,7 @@ void asm_statement(Asm *as, ObjSection *sec, char *text, AsmWhere where, AsmLabe
 }
 
 void asm_finish(Asm *as) { (void)as; }
+
+// Defined in src/cxx_*.c, which only some of the tests have.
+__attribute__((weak)) int opt_cxx_version;
+__attribute__((weak)) bool opt_exceptions, opt_non_call_exceptions;

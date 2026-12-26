@@ -191,7 +191,7 @@ typedef struct {
 LinkOptions *opts;
 static bool is_shared;
 int out_machine;
-static bool is_arm;
+bool is_arm;
 static uint64_t page_size = 0x10000;
 
 LFile **files;
@@ -215,16 +215,6 @@ static OSec **osecs;
 static int nosecs, caposecs;
 static char *interp_str;
 
-#define VEC_PUSH(arr, n, cap, x)                                             \
-  do {                                                                       \
-    if ((n) == (cap)) {                                                      \
-      (cap) = (cap) ? (cap) * 2 : 64;                                        \
-      (arr) = realloc((arr), sizeof((arr)[0]) * (cap));                      \
-      if (!(arr))                                                            \
-        error("out of memory");                                              \
-    }                                                                        \
-    (arr)[(n)++] = (x);                                                      \
-  } while (0)
 
 static void *zalloc(size_t n) { return xcalloc(1, n); }
 
@@ -301,7 +291,7 @@ static void define_global(Sym *y, LFile *f, ObjSymbol *s) {
           y->name, y->def_file ? y->def_file->name : "<linker>");
 }
 
-static Sym *bind_symbol(LFile *f, ObjSymbol *s) {
+Sym *bind_symbol(LFile *f, ObjSymbol *s) {
   if (s->link_data)
     return s->link_data;
   bool global = s->bind != SB_LOCAL && s->name && *s->name;
@@ -1015,7 +1005,7 @@ static void set_linker_syms(void) {
 // Export and preemption decisions
 // ---------------------------------------------------------------------------
 
-static void compute_preempt(void) {
+void compute_preempt(void) {
   for (int i = 0; i < nfiles; i++)
     for (int k = 0; files[i]->so && k < files[i]->so->undefined.len; k++) {
       Sym *y = hashmap_get(&symtab, files[i]->so->undefined.data[k]);
@@ -2746,6 +2736,10 @@ int link_main(LinkOptions *o) {
   alloc_commons();
   define_dso_handle();
   merge_strings();
+  if (!o->no_icf) {
+    compute_preempt();
+    fold_functions(eh_isecs, neh_isecs);
+  }
   eh_frame = eh_frame_merge(eh_isecs, neh_isecs);
   if (eh_frame)
     add_isec(eh_frame);

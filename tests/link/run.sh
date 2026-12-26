@@ -7,7 +7,7 @@ W=$ROOT/tests/out/link
 mkdir -p "$W"
 cd "$ROOT/tests/link"
 cc -std=c11 -Wall -Wno-switch -I"$ROOT/src" -o "$W/ldtest" ldtest.c stubs.c \
-  "$ROOT/src/link.c" "$ROOT/src/link_eh.c" "$ROOT/src/link_str.c" "$ROOT/src/pe_write.c" "$ROOT/src/elf_read.c" "$ROOT/src/elf_write.c" \
+  "$ROOT/src/link.c" "$ROOT/src/link_eh.c" "$ROOT/src/link_str.c" "$ROOT/src/link_icf.c" "$ROOT/src/pe_write.c" "$ROOT/src/elf_read.c" "$ROOT/src/elf_write.c" \
   "$ROOT/src/util.c" "$ROOT/src/obj.c" "$ROOT/src/target.c"
 LD="$W/ldtest"
 fail=0

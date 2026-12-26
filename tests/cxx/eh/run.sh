@@ -54,6 +54,19 @@ for a in $archs; do
     else bad "shared library $a -O$o (link)"; fi
   done
 
+  # Equal functions: with folding the program is smaller and does the same.
+  for o in 0 2; do
+    n="equal functions $a -O$o"
+    if $ANDOC $f --driver-mode=g++ -std=c++17 -O$o "$SRC/fold.cpp" -o "$d/fold$o" &&
+       $ANDOC $f --driver-mode=g++ -std=c++17 -O$o -Wl,--icf=none "$SRC/fold.cpp" -o "$d/nofold$o"; then
+      expect "$n" $a "$d/fold$o" "$SRC/expected/fold.txt"
+      expect "$n, --icf=none" $a "$d/nofold$o" "$SRC/expected/fold.txt"
+      text() { readelf -SW "$1" | awk '$2 == ".text" || $3 == ".text" { sub(/.*\.text/, ""); print $4 }'; }
+      [ $((0x$(text "$d/fold$o"))) -lt $((0x$(text "$d/nofold$o"))) ] && pass "$n: smaller" || bad "$n: not smaller"
+      python3 "$SRC/check_hdr.py" "$d/fold$o" && pass "$n: .eh_frame_hdr" || bad "$n: .eh_frame_hdr"
+    else bad "$n (compile)"; fi
+  done
+
   # C++ code of other compilers, with andoc's linker and runtime.
   cxxs="g++ clang++"
   [ $a = aarch64 ] && cxxs="clang++"

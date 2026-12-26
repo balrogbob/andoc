@@ -165,11 +165,14 @@ end has already put the destructor calls in front of them.
 
 The back ends therefore need no knowledge of C++: the front end lowers `throw`
 to `__cxa_throw`, handlers to `__cxa_begin_catch`/`__cxa_end_catch`, `noexcept`
-to a handler that calls `std::terminate`, and destructors to cleanups.
+to an `ND_TRY` with a mark, and destructors to cleanups.
 
 A call that cannot throw has `Node.nothrow` set and gets no entry. Inside an
 `ND_TRY`, the optimizing back end ends a block at every call that can throw,
 with the handler as its second successor (see "Exceptions" in `src/ir.h`).
+`mark_nothrow` in `src/ir.c` finds the functions of the file that let no exception
+out, and handlers around calls of these go away. As with other compilers, that
+does not count what a signal handler throws unless `-fnon-call-exceptions` is given.
 
 What the front end must see to:
 
@@ -179,8 +182,10 @@ What the front end must see to:
 - A call of the runtime that cannot throw, such as `__cxa_begin_catch` or
   `__cxa_allocate_exception`, is marked `nothrow`. `__cxa_end_catch` can throw:
   it runs the destructor of the exception object.
-- `noexcept` is an `ND_TRY` that catches everything and whose handler calls
-  `std::terminate`. An exception does not stop at a function without it.
+- `noexcept` is an `ND_TRY` with `eh_terminate`, whose handler calls
+  `std::terminate`. The optimizing back end needs no handler for it: the
+  personality function calls `std::terminate` itself for a call that the table of
+  its function leaves out. So a call there (`IrInst.terminates`) just gets no entry.
 - A `goto` into a body or handler from outside is not allowed, as in C++.
 - The names of the runtime (`std::exception`, `std::type_info`, `std::bad_cast`,
   `std::terminate`, ...) are outside the inline namespace of the library.
@@ -264,10 +269,13 @@ variables are defined by every file that uses them.
   that only `__attribute__((weak))` makes weak is not in a group.
 - String literals are in `.rodata.str1.1`, for C too, and the linker keeps one of
   equal ones (`src/link_str.c`).
+- Of functions with the same code the linker keeps one (`src/link_icf.c`), as
+  what a template makes for one kind of pointer is often what it makes for
+  another. `-Wl,--icf=none` keeps all.
 - A `type_info` is emitted if a function or an object that is emitted refers to
   it (`emit_on_use`), so not for `if (false) f(typeid(T))`.
 
-pybind11's test module (73 files, x86-64, `-O2`) was 34.9 MB without these.
+pybind11's test module (73 files, x86-64, `-O2`) was 34.9 MB without these, and is 9.2 MB with them; g++ makes 9.7 MB.
 
 ## The standard library
 

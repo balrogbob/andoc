@@ -7,6 +7,17 @@
 // GOT slot kinds per symbol.
 enum { GK_GOT, GK_TLSGD, GK_GOTTP, GK_TLSDESC, GK_COUNT };
 
+#define VEC_PUSH(arr, n, cap, x)                                             \
+  do {                                                                       \
+    if ((n) == (cap)) {                                                      \
+      (cap) = (cap) ? (cap) * 2 : 64;                                        \
+      (arr) = realloc((arr), sizeof((arr)[0]) * (cap));                      \
+      if (!(arr))                                                            \
+        error("out of memory");                                              \
+    }                                                                        \
+    (arr)[(n)++] = (x);                                                      \
+  } while (0)
+
 typedef struct LFile LFile;
 typedef struct ISec ISec;
 typedef struct OSec OSec;
@@ -32,6 +43,8 @@ struct ISec {
   uint64_t off;        // offset inside out
   bool alive;          // false for discarded COMDAT copies and non-alloc sections
   bool is_strings;     // its strings are merged with others (link_str.c)
+  bool is_jump;        // what is left of a function that is equal to another one
+  int func;            // number of the function in it, for link_icf.c, or 0
 };
 
 // An output section.
@@ -122,6 +135,23 @@ void link_sort_init_isecs(ISec **a, int n);
 
 // link_str.c
 void merge_strings(void);
+void fold_functions(ISec **eh, int neh);
+void compute_preempt(void);
+Sym *bind_symbol(LFile *f, ObjSymbol *s);
+extern bool is_arm;
+extern LFile **files;
+extern int nfiles;
+
+// The entry of a function in .eh_frame.
+typedef struct {
+  const uint8_t *rec, *cie;
+  uint64_t len, cie_len;
+  ObjSymbol *func;
+  ObjSymbol *personality;      // or NULL
+  ObjSymbol *lsda;             // its table of handlers is at lsda + lsda_addend, or NULL
+  int64_t lsda_addend;
+} EhRecord;
+void eh_frame_records(ISec **in, int n, void (*fn)(ISec *is, EhRecord *r));
 
 // link_eh.c
 ISec *eh_frame_merge(ISec **in, int n);

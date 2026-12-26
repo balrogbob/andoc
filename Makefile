@@ -12,7 +12,7 @@ andoc: $(OBJS)
 	ln -sf andoc andoc++
 
 $(OBJS): src/andoc.h src/ir.h src/asm.h src/asm_stmt.h src/insn.h
-src/link.o src/link_eh.o src/link_str.o src/pe_write.o: src/link_priv.h
+src/link.o src/link_eh.o src/link_str.o src/link_icf.o src/pe_write.o: src/link_priv.h
 src/asm.o src/asm_cfi.o src/asm_x86_64.o src/asm_arm64.o src/main.o src/parse.o: src/asm.h
 src/parse.o: src/softfp128.h
 src/parse.o $(patsubst %.c,%.o,$(wildcard src/cxx_*.c)): src/parse.h

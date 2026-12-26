@@ -110,7 +110,8 @@ eh() {  # NAME ANDOC-ARGS...: links OUT/eh/NAME
     note "FAIL $ARCH/eh-$t"; sed 's/^/    /' "$OUT/log/eh-$t.log" | head -15
   fi
 }
-for t in basic regs system ptr; do eh $t "$EH/$t.c"; done
+for t in basic regs ptr; do eh $t "$EH/$t.c"; done
+eh system -fnon-call-exceptions "$EH/system.c"   # it throws from a signal handler
 for t in abi mix; do
   $TC/bin/clang++ --target=$ARCH-linux-android$API -std=c++17 -w -O2 -fPIC -c -o "$OUT/eh-$t.o" "$EH/$t.cpp" || exit 1
 done

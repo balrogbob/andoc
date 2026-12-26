@@ -1314,6 +1314,7 @@ typedef struct {
   StringArray lib_paths; // -L
   StringArray rpaths;    // -rpath (DT_RUNPATH)
   bool bsymbolic;        // -Bsymbolic
+  bool no_icf;           // --icf=none: keep every one of equal functions
   bool allow_undefined;  // shared libs: undefined symbols are resolved at load time (default)
   bool no_undefined;     // -z defs / --no-undefined
   bool as_needed;        // --as-needed (drop DT_NEEDED for unused libs)

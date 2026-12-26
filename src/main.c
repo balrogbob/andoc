@@ -619,9 +619,11 @@ static void ld_parse(LinkOptions *lo, StringArray *args, bool lenient) {
     } else if (startswith(a, "-Map=") || startswith(a, "--Map=") ||
                startswith(a, "-rpath-link=") || startswith(a, "--rpath-link=") ||
                startswith(a, "-export-dynamic-symbol=") || startswith(a, "--export-dynamic-symbol=") ||
-               startswith(a, "--warn-") || startswith(a, "--no-warn-") || startswith(a, "--icf=") ||
+               startswith(a, "--warn-") || startswith(a, "--no-warn-") || 
                startswith(a, "--sort-section=")) {
       // ignored
+    } else if (startswith(a, "--icf=")) {
+      lo->no_icf = !strcmp(a + 6, "none");
     } else if (!strcmp(a, "-Bsymbolic-functions") || !strcmp(a, "--Bsymbolic-functions") ||
                !strcmp(a, "--enable-new-dtags") || !strcmp(a, "--disable-new-dtags") ||
                !strcmp(a, "--no-undefined-version") || !strcmp(a, "--undefined-version") ||

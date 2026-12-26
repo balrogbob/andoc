@@ -254,7 +254,9 @@ Both run on the clone made by the driver.
 * **Inlining** (`ir_inline`, levels 1 and up). A call to a function with IR is
   replaced by a copy of the callee's IR, placed after the call's block.
   * Size limit (instructions): 30 at `-O1`, 60 at `-O2` and above, 80 for
-    functions declared `inline`; `always_inline` ignores the size limit. A
+    functions declared `inline`; `always_inline` ignores the size limit. In C++,
+    where nearly every function is inline, the limit below `-O3` is 35, in a loop
+    50, and 8 more for each constant argument. In a cold block it is 20. A
     recursive call is unrolled once if the function has at most 100 instructions
     with everything that is inlined into it.
     Callees of at most 12 instructions are taken even past the growth budget.
@@ -298,7 +300,8 @@ one per round that made IV steps, see below):
 5b. At level 2 and up: dominator-scoped value numbering and redundant-branch
    folding (`gvn_run`, below), before LICM.
 6. Loop-invariant code motion, repeated until nothing moves (level 1 and up).
-7. At level 2 and up: redundant-load elimination (see below), splitting of
+7. At level 2 and up: redundant-load elimination (see below), removal of stores
+   that the same block overwrites before a read (`dead_stores`), splitting of
    slots (`ir_sroa.c`: a slot of up to 128 bytes whose address does not get away
    becomes one vreg per piece that is accessed) and one induction variable step.
 
