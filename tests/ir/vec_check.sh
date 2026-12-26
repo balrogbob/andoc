@@ -37,7 +37,7 @@ run_arch() {
             if ! "$ANDOC" $tgt -O0 $fm -c -o "$dir/$key.$tag.ref.o" "$src" 2> "$dir/err"; then
                 echo "FAIL $tag $p$fm: andoc -O0 failed"; cat "$dir/err"; fail=1; continue
             fi
-            if ! ANDOC_IR_VEC=1 "$ANDOC" $tgt -O2 $fm -c -o "$dir/$key.$tag.vec.o" "$src" 2> "$dir/err"; then
+            if ! ANDOC_IR_VEC=1 "$ANDOC" $tgt -O2 $fm -ffp-contract=off -c -o "$dir/$key.$tag.vec.o" "$src" 2> "$dir/err"; then
                 echo "FAIL $tag $p$fm: andoc -O2 (ANDOC_IR_VEC=1) failed"; cat "$dir/err"; fail=1; continue
             fi
             if ! $cc -o "$ref.exe" "$dir/$key.$tag.ref.o" -lm 2> "$dir/err" ||

@@ -1,21 +1,23 @@
 // isa.c - what the program may assume of the processor: -msse4.2, -march=...
 // and the macros that tell it so.
 //
-// The options change what is predefined, and what vector.c writes for the
-// operators of vectors. They never forbid anything: every function of the
-// headers can be used without them.
-//
-// The macros are gcc's, with one difference: no macro says that there are
-// vectors of 32 bytes (__AVX__ and what needs it), since andoc has none. An
-// option for them still gives what it implies, such as SSE4.2.
+// The options, __attribute__((target("..."))) and #pragma GCC target change what
+// is predefined, and what the compiler writes for the operators of vectors. SSE
+// to SSE4.2 and the features for general registers never forbid anything: every
+// function of the headers can be used without them. AVX and what follows it
+// needs its feature, since functions with AVX are compiled in another way
+// (docs/SIMD.md, "AVX").
 #include "andoc.h"
 
 unsigned opt_isa;
 
 #define X_V2 (ISA_SSE3 | ISA_SSSE3 | ISA_SSE41 | ISA_SSE42 | ISA_POPCNT | ISA_CRC32)
 #define X_SSE41 (ISA_SSE3 | ISA_SSSE3 | ISA_SSE41)
-#define X_V3 (X_V2 | ISA_LAHF | ISA_BMI | ISA_BMI2 | ISA_LZCNT | ISA_MOVBE)
+#define X_AVX (X_V2 | ISA_XSAVE | ISA_AVX)
+#define X_V3 (X_AVX | ISA_LAHF | ISA_BMI | ISA_BMI2 | ISA_LZCNT | ISA_MOVBE | ISA_AVX2 | ISA_FMA | ISA_F16C)
+#define X_NEEDS_YMM (ISA_AVX | ISA_AVX2 | ISA_FMA | ISA_F16C)
 #define X_WESTMERE (X_V2 | ISA_LAHF | ISA_PCLMUL)
+#define X_SANDYBRIDGE (X_WESTMERE | X_AVX)
 #define X_HASWELL (X_V3 | ISA_PCLMUL | ISA_RDRND)
 #define X_SKYLAKE (X_HASWELL | ISA_AES | ISA_ADX | ISA_RDSEED | ISA_PRFCHW)
 
@@ -26,7 +28,6 @@ typedef struct {
   char *macro;
 } Feature;
 
-// "avx" and others have no bit: only what they imply counts.
 static const Feature x86_features[] = {
   {"sse3", ISA_SSE3, 0, "__SSE3__"},
   {"ssse3", ISA_SSSE3, ISA_SSE3, "__SSSE3__"},
@@ -50,10 +51,11 @@ static const Feature x86_features[] = {
   {"prfchw", ISA_PRFCHW, 0, "__PRFCHW__"},
   {"sahf", ISA_LAHF, 0, "__LAHF_SAHF__"},
   {"lahf-lm", ISA_LAHF, 0, "__LAHF_SAHF__"},
-  {"avx", 0, X_V2, NULL},
-  {"avx2", 0, X_V2, NULL},
-  {"fma", 0, X_V2, NULL},
-  {"f16c", 0, X_V2, NULL},
+  {"xsave", ISA_XSAVE, 0, "__XSAVE__"},
+  {"avx", ISA_AVX, X_AVX, "__AVX__"},
+  {"avx2", ISA_AVX2, X_AVX, "__AVX2__"},
+  {"fma", ISA_FMA, X_AVX, "__FMA__"},
+  {"f16c", ISA_F16C, X_AVX, "__F16C__"},
 };
 
 static const struct { char *name; unsigned isa; } x86_processors[] = {
@@ -62,8 +64,8 @@ static const struct { char *name; unsigned isa; } x86_processors[] = {
   {"x86-64-v3", X_V3}, {"x86-64-v4", X_V3},
   {"core2", ISA_SSE3 | ISA_SSSE3 | ISA_LAHF},
   {"nehalem", X_V2 | ISA_LAHF}, {"corei7", X_V2 | ISA_LAHF},
-  {"westmere", X_WESTMERE}, {"sandybridge", X_WESTMERE}, {"corei7-avx", X_WESTMERE},
-  {"ivybridge", X_WESTMERE | ISA_RDRND}, {"core-avx-i", X_WESTMERE | ISA_RDRND},
+  {"westmere", X_WESTMERE}, {"sandybridge", X_SANDYBRIDGE}, {"corei7-avx", X_SANDYBRIDGE},
+  {"ivybridge", X_SANDYBRIDGE | ISA_RDRND | ISA_F16C}, {"core-avx-i", X_SANDYBRIDGE | ISA_RDRND | ISA_F16C},
   {"haswell", X_HASWELL}, {"core-avx2", X_HASWELL},
   {"broadwell", X_HASWELL | ISA_ADX | ISA_RDSEED | ISA_PRFCHW},
   {"skylake", X_SKYLAKE}, {"skylake-avx512", X_SKYLAKE}, {"cascadelake", X_SKYLAKE}, {"cooperlake", X_SKYLAKE},
@@ -135,11 +137,11 @@ static bool feature(char *name, bool on) {
       opt_isa |= f[i].bit | f[i].with;
     } else {
       opt_isa &= ~f[i].bit;
-      for (int k = 0; k < n; k++)
+      // gcc keeps SSE4.2 and AVX without popcnt.
+      for (int k = 0; k < n && strcmp(name, "popcnt") && strcmp(name, "crc32"); k++)
         if (f[k].with & f[i].bit)
           opt_isa &= ~f[k].bit;
     }
-    // Vectors of 32 bytes are more than these options give.
     return !on || f[i].bit || !strcmp(name, "sse4") || !strcmp(name, "abm");
   }
   return false;
@@ -158,18 +160,23 @@ static void native(void) {
     {1, 2, 0, ISA_SSE3}, {1, 2, 9, ISA_SSSE3}, {1, 2, 19, ISA_SSE41}, {1, 2, 20, ISA_SSE42 | ISA_CRC32},
     {1, 2, 23, ISA_POPCNT}, {1, 2, 25, ISA_AES}, {1, 2, 1, ISA_PCLMUL}, {1, 2, 22, ISA_MOVBE}, {1, 2, 30, ISA_RDRND},
     {7, 1, 3, ISA_BMI}, {7, 1, 8, ISA_BMI2}, {7, 1, 18, ISA_RDSEED}, {7, 1, 19, ISA_ADX}, {7, 1, 29, ISA_SHA},
+    {1, 2, 26, ISA_XSAVE}, {1, 2, 28, ISA_AVX}, {7, 1, 5, ISA_AVX2}, {1, 2, 12, ISA_FMA}, {1, 2, 29, ISA_F16C},
     {-1, 2, 0, ISA_LAHF}, {-1, 2, 5, ISA_LZCNT}, {-1, 2, 8, ISA_PRFCHW}};
   if (target.arch != ARCH_X86_64)
     return;
   unsigned max[4], ext[4];
   cpuid(0, max);
   cpuid(0x80000000, ext);
+  unsigned r1[4], xcr0 = 0;
+  cpuid(1, r1);
+  if (r1[2] >> 27 & 1)      // the registers that the system saves
+    __asm__("xgetbv" : "=a"(xcr0) : "c"(0) : "edx");
   for (size_t i = 0; i < sizeof(bits) / sizeof(*bits); i++) {
     unsigned leaf = bits[i].leaf < 0 ? 0x80000001 : (unsigned)bits[i].leaf, r[4];
     if (leaf > (leaf >> 31 ? ext[0] : max[0]))
       continue;
     cpuid(leaf, r);
-    if (r[bits[i].reg] >> bits[i].bit & 1)
+    if ((r[bits[i].reg] >> bits[i].bit & 1) && (!(bits[i].isa & X_NEEDS_YMM) || (xcr0 & 6) == 6))
       opt_isa |= bits[i].isa;
   }
 #endif
@@ -239,14 +246,74 @@ void isa_macros(void (*define)(char *name, char *value)) {
     for (size_t i = 0; i < sizeof(base) / sizeof(*base); i++)
       define(base[i][0], base[i][1]);
   }
+  isa_change_macros(0, opt_isa, define, NULL);
+}
+
+void isa_change_macros(unsigned from, unsigned to, void (*define)(char *name, char *value), void (*undef)(char *name)) {
   const Feature *f;
   int n;
   features(&f, &n);
   for (int i = 0; i < n; i++)
-    if (opt_isa & f[i].bit)
+    if ((from ^ to) & f[i].bit)
       for (char *s = f[i].macro; *s; s += strspn(s, " ")) {
         int len = strcspn(s, " ");
-        define(xstrndup(s, len), "1");
+        char *name = xstrndup(s, len);
+        if (to & f[i].bit)
+          define(name, "1");
+        else
+          undef(name);
         s += len;
       }
+}
+
+static bool one_of(char *s, char **list) {
+  for (; *list; list++)
+    if (!strcmp(s, *list))
+      return true;
+  return false;
+}
+
+// One item of the argument.
+static bool target_item(char *s) {
+  static char *nothing[] = {"default", "sse", "sse2", "mmx", "fxsr", "cx16", "general-regs-only", "inline-all-stringops",
+                            "simd", "fp", "omit-leaf-frame-pointer", "strict-align", NULL};
+  // Those with vectors or matrices that andoc knows no types and functions for.
+  static char *missing[] = {"avx512", "avx10", "amx", "avxvnni", "avxifma", "avxneconvert", "vaes", "vpclmulqdq", "gfni",
+                            "fma4", "xop", "sve", "sme", NULL};
+  bool on = !startswith(s, "no-") && !startswith(s, "no");
+  char *name = startswith(s, "no-") ? s + 3 : on ? s : s + 2;
+  if (*s == '+')
+    s = name = s + 1;
+  if (feature(name, on))
+    return true;
+  for (char **m = missing; *m; m++)
+    if (startswith(name, *m)) {
+      if (on)
+        opt_isa |= ISA_MISSING;
+      return true;
+    }
+  if (startswith(s, "arch=") || startswith(s, "cpu=")) {
+    unsigned old = opt_isa;
+    bool ok = processor(strchr(s, '=') + 1);
+    if (target.arch == ARCH_X86_64)
+      opt_isa |= old;
+    return ok;
+  }
+  return one_of(name, nothing) || startswith(s, "tune=") || startswith(s, "fpmath=") || startswith(s, "branch-protection=") ||
+         startswith(s, "prefer-vector-width=");
+}
+
+bool isa_target(char *s, unsigned *isa) {
+  unsigned saved = opt_isa;
+  bool ok = true;
+  opt_isa = *isa;
+  for (; *s; s += strspn(s, ", ")) {
+    int len = strcspn(s, ", ");
+    if (len)
+      ok &= target_item(xstrndup(s, len));
+    s += len;
+  }
+  *isa = opt_isa;
+  opt_isa = saved;
+  return ok;
 }

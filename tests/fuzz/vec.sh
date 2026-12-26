@@ -1,7 +1,7 @@
 #!/bin/bash
 # Random programs with many live vectors (gen_vec.py), compiled by gcc and by
 # andoc at -O0, -O1 and -O2 on x86_64 and aarch64 (under qemu); all must print the
-# same.
+# same. With AVX and AVX2 also of 32 bytes, if the processor has them.
 #
 #   tests/fuzz/vec.sh [COUNT] [SEED]      (default: 40 programs from seed 1)
 #
@@ -19,6 +19,7 @@ mkdir -p "$ROOT/tests/out/fuzz"
 one() {   # seed, architecture
     local s=$1 arch=$2 cc=gcc run= opt=-msse4.2 n="$D/$1.$2"
     [ "$arch" = aarch64 ] && cc=aarch64-linux-gnu-gcc run=qemu-aarch64 opt=
+    case $arch in *-avx*) opt=-m${arch#*-} ;; esac
     python3 -B "$ROOT/tests/fuzz/gen_vec.py" "$s" "$arch" > "$n.c"
     if ! $cc $opt -w -O1 -fwrapv -fno-strict-aliasing -ffp-contract=off -static "$n.c" -o "$n.ref" 2> "$n.err"; then
         echo "seed $s, $arch: gcc: $(grep -m1 error "$n.err")"
@@ -30,7 +31,7 @@ one() {   # seed, architecture
     fi
     for O in 0 1 2; do
         local why=
-        if ! "$ANDOC" -target "$arch-linux-gnu" $opt -w -O$O -c "$n.c" -o "$n.o" 2> "$n.err"; then
+        if ! "$ANDOC" -target "${arch%-avx*}-linux-gnu" $opt -w -O$O -ffp-contract=off -c "$n.c" -o "$n.o" 2> "$n.err"; then
             why="does not compile: $(grep -m1 error "$n.err")"
         elif ! $cc -static "$n.o" -o "$n.exe" 2> "$n.err"; then
             why="does not link"
@@ -47,8 +48,9 @@ one() {   # seed, architecture
 export -f one
 
 archs=x86_64
+grep -qw avx2 /proc/cpuinfo 2> /dev/null && archs="x86_64 x86_64-avx x86_64-avx2"
 if command -v aarch64-linux-gnu-gcc > /dev/null && command -v qemu-aarch64 > /dev/null; then
-    archs="x86_64 aarch64"
+    archs="$archs aarch64"
 fi
 for s in $(seq "$first" $((first + count - 1))); do
     for a in $archs; do echo "$s $a"; done

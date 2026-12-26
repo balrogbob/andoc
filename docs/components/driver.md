@@ -52,7 +52,8 @@ Accept and implement:
   (`opt_visibility_hidden`, C and C++), `-fvisibility-inlines-hidden` (C++),
   `-fPIC -fpic -fPIE -fpie -fno-*` ...
   everything else accepted and ignored. `-m*` ignored (except
-  `-m32`: error). `-march=*`, `-mtune=*` ignored. `-pthread` (defines
+  `-m32`: error). `-march=*`, `-mavx2` and the like choose the
+  processor's features (`isa.c`), `-mtune=*` is ignored. `-pthread` (defines
   `_REENTRANT`; on Linux links `-lpthread`, nothing on Android).
   `-M -MM -MD -MMD -MF FILE -MT T -MQ T -MP`: write make-style dependency
   files using `included_files` (`-MM`/`-MMD` exclude system headers, i.e.

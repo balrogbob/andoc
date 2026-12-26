@@ -394,6 +394,7 @@ Obj *new_obj(char *name, Type *ty, Token *tok) {
   o->ty = ty;
   o->tok = tok;
   o->align = ty->align ? ty->align : 1;
+  o->isa = opt_isa;
   return o;
 }
 
@@ -462,6 +463,15 @@ static Node *size_expr_of(Type *ty, Token *tok) {
     return new_var_node(ty->vla_size, tok);
   }
   return new_ulong_node(ty->size, tok);
+}
+
+// The storage of an ND_ALLOCA, which has an alignment of 16, for a greater one.
+static Node *align_storage(Node *al, int64_t align, Token *tok) {
+  if (align <= 16)
+    return al;
+  al->lhs = new_binary(ND_ADD, al->lhs, new_ulong_node(align - 16, tok), tok);
+  Node *up = new_binary(ND_ADD, new_cast(al, ty_uintptr), new_ulong_node(align - 1, tok), tok);
+  return new_cast(new_binary(ND_BITAND, up, new_ulong_node(-align, tok), tok), al->ty);
 }
 
 // Make a note that a function uses alloca-like storage.
@@ -535,6 +545,7 @@ static Obj *declare_global(Token *name_tok, Type *ty, Attr *attr, bool is_def);
 
 void init_attr(Attr *attr) {
   memset(attr, 0, sizeof(*attr));
+  attr->isa = opt_isa | ISA_KNOWN;
 }
 
 Type *with_quals(Type *ty, bool c, bool v, bool a) {
@@ -646,6 +657,17 @@ static void apply_attr(Attr *attr, Token *name, Token *open) {
     attr->no_optimization = true;
   } else if (attr_is(name, "always_inline")) {
     attr->is_always_inline = true;
+  } else if (attr_is(name, "target") && arg) {
+    if (!attr->isa)
+      attr->isa = opt_isa | ISA_KNOWN;
+    for (Token *t = arg; t->kind == TK_STR;) {
+      char *s = concat_strings(&t, t)->str;
+      if (!isa_target(s, &attr->isa))
+        warn_tok(arg, "unknown target '%s'", s);
+      if (equal(t, ","))
+        t = t->next;
+    }
+    attr->has_target = true;
   } else if (attr_is(name, "noreturn")) {
     attr->is_noreturn = true;
   } else if (attr_is(name, "transparent_union")) {
@@ -677,6 +699,11 @@ static void apply_attr(Attr *attr, Token *name, Token *open) {
       attr->enable_if_fails = true;
   } else if (attr_is(name, "alias") && arg) {
     attr->alias = string_value(arg);
+  } else if (attr_is(name, "ifunc") && arg) {
+    if (target.ms_abi)
+      error_tok(name, "ifunc is not supported on this target");
+    attr->alias = string_value(arg);
+    attr->is_ifunc = true;
   } else if (attr_is(name, "section") && arg) {
     attr->section = string_value(arg);
   } else if (attr_is(name, "visibility") && arg) {
@@ -903,6 +930,12 @@ Token *pragma_pack(Token *tok) {
 // is defined while it is on, or turns it on, is compiled without optimization.
 // #pragma STDC CX_LIMITED_RANGE: ( CX_ON | CX_OFF ), to the end of the block.
 static bool fenv_access;
+
+// #pragma GCC target and its kin: __andoc_pragma_target ( features )
+Token *pragma_target(Token *tok) {
+  opt_isa = (unsigned)tok->next->next->val;
+  return tok->next->next->next->next;
+}
 
 Token *pragma_fenv(Token *tok) {
   Token *arg = tok->next->next;
@@ -4791,6 +4824,9 @@ static Obj *declare_global(Token *name_tok, Type *ty, Attr *attr, bool is_def) {
       o->fenv_access = true;
     if (attr->is_always_inline)
       o->is_always_inline = true;
+    if (ty->kind == TY_FUNC && !o->has_target && (attr->has_target || is_def || !o->is_definition))
+      o->isa = attr->isa & ~ISA_KNOWN;
+    o->has_target |= attr->has_target;
     if (attr->is_gnu_inline)
       o->is_gnu_inline = true;
     if (attr->nodiscard)
@@ -4803,8 +4839,10 @@ static Obj *declare_global(Token *name_tok, Type *ty, Attr *attr, bool is_def) {
       o->section = attr->section;
     if (attr->asm_name)
       o->asm_name = attr->asm_name;
-    if (attr->alias)
+    if (attr->alias) {
       o->alias_target = attr->alias;
+      o->is_ifunc = attr->is_ifunc;
+    }
     if (attr->ctor_prio)
       o->constructor_prio = attr->ctor_prio;
     if (attr->dtor_prio)
@@ -6727,13 +6765,19 @@ Node *builtin_expr(Token **rest, Token *tok) {
     c->ty = ty_void;
     return c;
   }
-  if (!strcmp(nm, "__builtin_alloca")) {
+  if (!strcmp(nm, "__builtin_alloca") || !strcmp(nm, "__builtin_alloca_with_align")) {
     Node *al = new_node(ND_ALLOCA, tok);
     al->lhs = new_cast(a[0], ty_uintptr);
     al->ty = pointer_to(ty_void);
     need_alloca_bottom(tok);
     cur_fn->calls_alloca = true;
-    return al;
+    int64_t align = target.arch == ARCH_X86_64 && (cur_fn->isa & ISA_AVX) ? 32 : 16;    // __BIGGEST_ALIGNMENT__
+    if (nm[16]) {
+      align = eval(a[1]) / 8;
+      if (align < 1 || align > 1 << 24 || (align & (align - 1)))
+        error_tok(tok, "the alignment must be a power of 2, in bits");
+    }
+    return align_storage(al, align, tok);
   }
   if (!strcmp(nm, "__builtin_frame_address") || !strcmp(nm, "__builtin_return_address")) {
     if (n != 1 || eval(a[0]) != 0)
@@ -7235,7 +7279,7 @@ static Node *declaration(Token **rest, Token *tok) {
         al->vla_storage = true;
         al->lhs = new_cast(new_var_node(ty->vla_size, name), ty_uintptr);
         al->ty = pointer_to(ty_void);
-        Node *asg = assign_to(var_ref(o, name), al, name);
+        Node *asg = assign_to(var_ref(o, name), align_storage(al, MAX(ty->align, o->align), name), name);
         cur = cur->next = expr_stmt(asg, name);
         if (equal(tok, "="))
           cur = cur->next = expr_stmt(vla_zero_init(&tok, tok->next, o), name);
@@ -7626,6 +7670,10 @@ Node *asm_node(Token **rest, Token *tok) {
           if (!is_integer(ty))
             error_tok(t, "invalid type of a flag output");
           op->size = 4;
+        }
+        if (ty->align > 16) {        // the direct back ends address it from the frame register
+          ty = copy_type(ty);
+          ty->align = 16;
         }
         Obj *tmp = new_lvar("", op->kind == AO_FLAG ? ty_int : ty, t);
         if (op->is_in)
@@ -8107,6 +8155,10 @@ static Node *stmt(Token **rest, Token *tok) {
     *rest = pragma_fenv(tok);
     return new_node(ND_BLOCK, tok);
   }
+  if (equal(tok, "__andoc_pragma_target")) {
+    *rest = pragma_target(tok);
+    return new_node(ND_BLOCK, tok);
+  }
 
   if (equal(tok, "asm") || equal(tok, "__asm") || equal(tok, "__asm__"))
     return asm_node(rest, tok);
@@ -8164,7 +8216,8 @@ static Node *compound_stmt(Token **rest, Token *tok) {
       check_fallthrough(tok);
     bool is_label = tok->kind == TK_IDENT && equal(tok->next, ":");
     if (equal(tok, "__andoc_pragma_pack") || equal(tok, "__andoc_pragma_visibility") ||
-        equal(tok, "__andoc_pragma_weak") || equal(tok, "__andoc_pragma_fenv")) {
+        equal(tok, "__andoc_pragma_weak") || equal(tok, "__andoc_pragma_fenv") ||
+        equal(tok, "__andoc_pragma_target")) {
       cur = cur->next = stmt(&tok, tok);
       continue;
     }
@@ -8546,14 +8599,27 @@ static void global_declaration(Token **rest, Token *tok) {
 // Reachability: a function or variable is emitted when it is a root or is
 // referenced (transitively) from a root. Roots are external definitions,
 // __attribute__((used)), constructors/destructors, and all data definitions.
+static void check_isa(Obj *fn, Obj *t) {
+  unsigned needs = target.arch == ARCH_X86_64 ? ISA_AVX | ISA_AVX2 | ISA_FMA | ISA_F16C : 0;
+  if (t->is_always_inline && fn->is_function && (t->isa & ~fn->isa & needs))
+    error_tok(fn->tok, "inlining failed in call to always_inline '%s' in '%s': target specific option mismatch", t->name,
+              fn->name);
+}
+
 static void mark_live(Obj *o) {
   if (o->is_live)
     return;
   o->is_live = true;
+  if (o->is_function && o->is_definition && (o->isa & ISA_MISSING))
+    error_tok(o->tok, "'%s' is for a processor feature that is not supported", o->name);
+  if (o->avx_tok)
+    error_tok(o->avx_tok, "vectors of 32 bytes and AVX instructions need the target option -mavx");
   for (int i = 0; i < o->refs.len; i++) {
     Obj *t = find_global(o->refs.data[i]);
-    if (t)
-      mark_live(t);
+    if (!t)
+      continue;
+    check_isa(o, t);
+    mark_live(t);
   }
   if (o->alias_target) {
     Obj *t = find_global(o->alias_target);
@@ -8736,6 +8802,10 @@ Obj *parse(Token *tok) {
     }
     if (equal(tok, "__andoc_pragma_fenv")) {
       tok = pragma_fenv(tok);
+      continue;
+    }
+    if (equal(tok, "__andoc_pragma_target")) {
+      tok = pragma_target(tok);
       continue;
     }
     if (equal(tok, "asm") || equal(tok, "__asm") || equal(tok, "__asm__")) {

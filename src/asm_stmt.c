@@ -440,7 +440,7 @@ static bool take_reg(AsmOperand *op, Alt *a) {
       if (!is_arm() && regs == (B(RAX) | B(RDX)))   // "A" of a value that needs one register
         regs = B(RAX);
     } else if (c == AC_FP) {
-      if (x87 || !(scalar || size == 16))
+      if (x87 || !(scalar || size == 16 || (size == 32 && !is_arm() && op->ty->kind == TY_VECTOR)))
         continue;
     } else if (c == AC_X87) {
       if (!fp || op->ty->kind == TY_VECTOR || (size == 16 && !x87))   // a binary128 does not fit an x87 register
@@ -937,13 +937,16 @@ void asm_check_fixed(AsmStmt *s) {
 
 // --- Moves -----------------------------------------------------------------
 
+// Whether moves are those of AVX: of whole ymm registers.
+static bool avx(void) { return !is_arm() && (opt_isa & ISA_AVX); }
+
 static void one_move(ByteBuf *b, int cls, int d, int s) {
   if (is_arm())
     asm_outf(b, cls == AC_INT ? "mov x%d, x%d\n" : "mov v%d.16b, v%d.16b\n", d, s);
   else if (cls == AC_INT)
     asm_outf(b, "movq %%%s, %%%s\n", x86_name64[s], x86_name64[d]);
   else
-    asm_outf(b, "movaps %%xmm%d, %%xmm%d\n", s, d);
+    asm_outf(b, avx() ? "vmovaps %%ymm%d, %%ymm%d\n" : "movaps %%xmm%d, %%xmm%d\n", s, d);
 }
 
 static void swap(ByteBuf *b, int cls, int r, int s) {
@@ -953,7 +956,9 @@ static void swap(ByteBuf *b, int cls, int r, int s) {
   }
   for (int i = 0; i < 3; i++) {
     int d = i == 1 ? s : r, o = i == 1 ? r : s;
-    if (!is_arm())
+    if (avx())
+      asm_outf(b, "vxorps %%ymm%d, %%ymm%d, %%ymm%d\n", o, d, d);
+    else if (!is_arm())
       asm_outf(b, "xorps %%xmm%d, %%xmm%d\n", o, d);
     else if (cls == AC_INT)
       asm_outf(b, "eor x%d, x%d, x%d\n", d, d, o);
@@ -1048,7 +1053,7 @@ static void load_tmp(ByteBuf *b, int cls, int reg, int size, int base, int64_t d
   if (cls == AC_X87)
     asm_outf(b, "fld%s %lld(%%%s)\n", size == 4 ? "s" : size == 8 ? "l" : "t", (long long)disp, bn);
   else
-    asm_outf(b, "%s %lld(%%%s), %%%s\n", size == 16 ? "movups" : "movq", (long long)disp, bn, x86_reg(cls, reg, size));
+    asm_outf(b, "%s%s %lld(%%%s), %%%s\n", cls == AC_FP && avx() ? "v" : "", size >= 16 ? "movups" : "movq", (long long)disp, bn, x86_reg(cls, reg, size));
 }
 
 static void store_tmp(ByteBuf *b, int cls, int reg, int size, int base, int64_t disp, int tmp) {
@@ -1064,9 +1069,9 @@ static void store_tmp(ByteBuf *b, int cls, int reg, int size, int base, int64_t 
     return;
   }
   char *op = cls == AC_MMX ? "movq"
-             : cls == AC_FP ? (size == 16 ? "movups" : size == 8 ? "movsd" : size == 4 ? "movss" : "pextrw $0,")
+             : cls == AC_FP ? (size >= 16 ? "movups" : size == 8 ? "movsd" : size == 4 ? "movss" : "pextrw $0,")
              : size == 1 ? "movb" : size == 2 ? "movw" : size == 4 ? "movl" : "movq";
-  asm_outf(b, "%s %%%s, %lld(%%%s)\n", op, x86_reg(cls, reg, size), (long long)disp, bn);
+  asm_outf(b, "%s%s %%%s, %lld(%%%s)\n", cls == AC_FP && avx() ? "v" : "", op, x86_reg(cls, reg, size), (long long)disp, bn);
 }
 
 void asm_load(ByteBuf *b, int cls, int reg, int size, int base, int64_t disp) {

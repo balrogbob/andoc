@@ -44,12 +44,16 @@
 // scalar, and IR_INSN computes with it. (A vector of 8 bytes is an F64.) The
 // vectorizer makes others, which it uses in the instructions IR_V* only. Their
 // lane type is a property of each instruction (Inst.lane), not of the vreg.
-typedef enum { IRT_I32, IRT_I64, IRT_F32, IRT_F64, IRT_V128 } IrType;
+//
+// IRT_V256 is a vector of 32 bytes (ymm), only in x86_64 functions with AVX: the
+// same, but nothing of the vectorizer, and its spill slots have no more than an
+// alignment of 16.
+typedef enum { IRT_I32, IRT_I64, IRT_F32, IRT_F64, IRT_V128, IRT_V256 } IrType;
 
-static inline bool irt_is_vec(IrType t) { return t == IRT_V128; }
-static inline bool irt_is_fp(IrType t) { return t == IRT_F32 || t == IRT_F64 || t == IRT_V128; }
+static inline bool irt_is_vec(IrType t) { return t >= IRT_V128; }
+static inline bool irt_is_fp(IrType t) { return t >= IRT_F32; }
 static inline int irt_size(IrType t) {
-  return t == IRT_V128 ? 16 : (t == IRT_I32 || t == IRT_F32) ? 4 : 8;
+  return t == IRT_V256 ? 32 : t == IRT_V128 ? 16 : (t == IRT_I32 || t == IRT_F32) ? 4 : 8;
 }
 // Lanes of a V128 with lane type t (I32/F32: 4, I64/F64: 2).
 static inline int irt_lanes(IrType t) { return 16 / irt_size(t); }
@@ -108,7 +112,7 @@ typedef enum {
   IR_BITCAST,        // same size reinterpretation: I32<->F32, I64<->F64
 
   // Memory. Inst.addr is the address (see IrAddr). Inst.mem_size is 1, 2,
-  // 4, 8 or (V128) 16; Inst.mem_signed says whether a narrow load sign-extends.
+  // 4, 8 or (V128, V256) 16, 32; Inst.mem_signed says whether a narrow load sign-extends.
   // Inst.exact: the address of a V128 is known to be a multiple of 16.
   // LOAD: dst (Inst.type) = *(addr). A load of mem_size 4 into I64 extends
   // by mem_signed; an F32/F64 load has mem_size 4/8.
@@ -546,6 +550,7 @@ void ir_optimize_early(IrFunc *f, int level);
 bool ir_sroa(IrFunc *f);
 
 // ir_insn.c: vectors and IR_INSN.
+void ir_vex(IrFunc *f);
 void ir_vec_zero(IrInst *in);       // in, which defines a V128, becomes one that sets it to 0
 bool ir_aligned16(IrFunc *f, IrInst *in);   // the address is a multiple of 16 for sure
 void ir_fold_insn_mem(IrFunc *f);   // loads into instructions; before the register allocation, for x86_64
@@ -555,6 +560,8 @@ void ir_fold_insn_mem(IrFunc *f);   // loads into instructions; before the regis
 // Floating-point reductions, which reorder the additions, only with
 // opt_fast_math.
 void ir_vectorize(IrFunc *f, int level);
+void ir_count_regs(IrFunc *f, int **uses, int **defs);   // ir_insn.c
+void ir_fuse(IrFunc *f);        // ir_fma.c: a * b + c in one instruction
 void ir_vec_loops(IrFunc *f);   // ir_vecloop.c: counters and addresses in loops with vectors
 
 // ir_vec.c: outer-loop vectorizer (level >= 2), called by ir_optimize for

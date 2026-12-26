@@ -2373,9 +2373,8 @@ void ir_regalloc(IrFunc *f, const IrTarget *t) {
   }
 
   // --- Spill slots: first fit in start order, so vregs with disjoint ranges share ---
-  // A slot is 8 or 16 bytes (16-byte slots are 16-aligned). A V128 needs a
-  // 16-byte slot. A scalar prefers an 8-byte slot and may use a 16-byte one
-  // only when no 8-byte slot is free.
+  // A slot is 8, 16 or 32 bytes (the last two are 16-aligned). A value prefers a
+  // slot of its size and may use a larger one only when there is none free.
   Occs *so = NULL;
   int *slot_of = NULL, *slot_sz = NULL;
   int nso = 0, cap_so = 0;
@@ -2387,8 +2386,8 @@ void ir_regalloc(IrFunc *f, const IrTarget *t) {
     int k = -1;
     for (int pass = 0; pass < 2 && k < 0; pass++)
       for (int j = 0; j < nso && k < 0; j++) {
-        bool s16 = slot_sz[j] == 16;
-        bool usable = pass == 0 ? (!s16 && !c->vec) : s16;
+        int size = c->vec ? irt_size(f->vregs[v].type) : 8;
+        bool usable = pass == 0 ? slot_sz[j] == size : slot_sz[j] > size;
         if (usable && occ_free(&so[j], c))
           k = j;
       }
@@ -2400,8 +2399,8 @@ void ir_regalloc(IrFunc *f, const IrTarget *t) {
         slot_sz = realloc(slot_sz, sizeof(int) * cap_so);
         memset(so + nso, 0, sizeof(Occs) * (cap_so - nso));
       }
-      int size = c->vec ? 16 : 8;
-      slot_of[nso] = ir_new_slot(f, size, size, NULL);
+      int size = c->vec ? irt_size(f->vregs[v].type) : 8;
+      slot_of[nso] = ir_new_slot(f, size, MIN(size, 16), NULL);
       slot_sz[nso] = size;
       k = nso;
       nso++;

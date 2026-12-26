@@ -63,6 +63,7 @@ void declare_typedef(Spec *s, Declarator *d, Token *next);
 Obj *var_obj(Decl *v);
 void symbol_attributes(Obj *o, Attr *a);
 void merge_attributes(Attr *to, Attr *a);
+void defined_with(CxxFunc *fn, unsigned isa);
 Node *parse_initializer(Token **rest, Token *tok, Node *dst, Type **ty, bool *is_list); // cxx_stmt.c
 typedef struct {
   Scope *scope;

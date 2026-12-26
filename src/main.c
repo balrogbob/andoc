@@ -71,6 +71,7 @@ static bool opt_dep_only, opt_dep_md, opt_dep_nosys, opt_dep_phony;
 static char *opt_output;
 static char *opt_dep_file;
 static char *opt_std;       // -std= (or c90 for -ansi)
+static char *fp_contract;   // -ffp-contract=; without it "fast", but "off" for -std=c11 etc., as gcc
 static bool cxx_driver;     // andoc++: .c files are C++ too, and the C++ library is linked
 static int opt_lang = -1;   // -x language (Lang) for following inputs, -1 = by extension
 
@@ -1003,6 +1004,8 @@ static void apply_std(void) {
         define_macro("__STDC_VERSION__", table[i].version);
       else
         undef_macro("__STDC_VERSION__");
+      if (table[i].strict && !fp_contract)
+        opt_fp_contract = false;
       if (table[i].strict)
         define_macro("__STRICT_ANSI__", "1");
       else
@@ -1115,6 +1118,7 @@ static void setup_compiler(Lang lang) {
     opt_cxx_version = cxx_std();
     opt_unwind_tables = true;
   }
+  opt_fp_contract = !fp_contract || !strcmp(fp_contract, "fast");
   init_types();
   init_macros();
   if (lang == LANG_CXX) {
@@ -1482,7 +1486,7 @@ static bool in_list(char *s, char **list, bool prefix) {
 
 static bool known_option(char *a) {
   static char *f_options[] = {
-    "common", "visibility=", "visibility-inlines-hidden", "delete-null-pointer-checks", "fast-math", "associative-math", "cx-limited-range",
+    "common", "visibility=", "fp-contract=", "visibility-inlines-hidden", "delete-null-pointer-checks", "fast-math", "associative-math", "cx-limited-range",
     "cx-fortran-rules", "syntax-only", "PIC", "pic", "PIE", "pie", "strict-aliasing", "wrapv", "strict-overflow",
     "omit-frame-pointer", "math-errno", "trapping-math", "signed-zeros", "permissive", "diagnostics-color",
     "color-diagnostics", "gnu89-inline", "signed-char", "function-sections", "data-sections", "asynchronous-unwind-tables",
@@ -1491,7 +1495,7 @@ static bool known_option(char *a) {
   // Only the "no-" form is what andoc does.
   static char *f_no_only[] = {"strict-overflow", "lto", "stack-check", "gnu89-inline",
     "openmp-simd", "function-sections", "data-sections", "ident", NULL};
-  static char *f_with_value[] = {"visibility=", "diagnostics-color=", "message-length=", NULL};
+  static char *f_with_value[] = {"visibility=", "fp-contract=", "diagnostics-color=", "message-length=", NULL};
   if (startswith(a, "-W"))
     return diag_known(a);
   if (startswith(a, "-m"))
@@ -1676,6 +1680,7 @@ static void cc_parse(StringArray *args) {
       opt_fast_math = false;
       opt_cx_limited_range &= strcmp(a, "-fno-fast-math") != 0;
     }
+    else if (startswith(a, "-ffp-contract=")) fp_contract = a + 14;
     else if (!strcmp(a, "-fcx-limited-range")) opt_cx_limited_range = true;
     else if (!strcmp(a, "-fno-cx-limited-range")) opt_cx_limited_range = false;
     else if (!strcmp(a, "-fcx-fortran-rules")) opt_cx_fortran_rules = true;

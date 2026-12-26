@@ -1,11 +1,15 @@
 /* immintrin.h - the instructions of Intel's processors that andoc has functions
-   for: SSE to SSE4.2, AES, PCLMUL, SHA and those on general registers. */
+   for: SSE to AVX2, FMA, F16C, AES, PCLMUL, SHA and those on general registers. */
 #ifndef _IMMINTRIN_H_INCLUDED
 #define _IMMINTRIN_H_INCLUDED
 #include <x86gprintrin.h>
 #include <smmintrin.h>
 #include <wmmintrin.h>
 #include <shaintrin.h>
+#include <avxintrin.h>
+#include <avx2intrin.h>
+#include <fmaintrin.h>
+#include <f16cintrin.h>
 
 /* Numbers in memory with the bytes in the other order. */
 __x86_fn short _loadbe_i16(const void *__p) { return (short)__builtin_bswap16(*(const __x86_hi *)__p); }

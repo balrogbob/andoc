@@ -71,6 +71,7 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           tests/simd/run.sh --arch x86_64 --lang c,c++ --jobs 4
+          tests/simd/run.sh --arch x86_64 --avx --lang c,c++ --jobs 4
           tests/simd/run.sh --arch aarch64 --lang c,c++ --jobs 4
           python3 tools/gen_x86.py --check
           python3 tools/gen_arm_neon.py --check

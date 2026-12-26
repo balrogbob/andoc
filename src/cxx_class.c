@@ -27,6 +27,7 @@ CxxClass *new_class(Name *name, Token *tok, Scope *parent, TypeKind kind, Scope 
   c->name = name;
   c->tok = tok;
   c->is_union = kind == TY_UNION;
+  c->isa = opt_isa;
   c->fn = parent->fn;
   c->outer = parent->kind == SC_CLASS ? parent->cls : NULL;
   c->scope = new_scope(SC_CLASS, inner ? inner : parent, name);

@@ -41,7 +41,7 @@ const char *andoc_builtin_names[] = {
   "__builtin_trap", "__builtin_constant_p", "__builtin_offsetof",
   "__builtin_types_compatible_p", "__builtin_choose_expr", "__builtin_va_start",
   "__builtin_va_end", "__builtin_va_arg", "__builtin_va_copy", "__builtin_va_list",
-  "__builtin_alloca", "__builtin_assume_aligned", "__builtin_clz", "__builtin_clzl",
+  "__builtin_alloca", "__builtin_alloca_with_align", "__builtin_assume_aligned", "__builtin_clz", "__builtin_clzl",
   "__builtin_clzll", "__builtin_clzg", "__builtin_ctzg", "__builtin_popcountg", "__builtin_ctz", "__builtin_ctzl", "__builtin_ctzll",
   "__builtin_popcount", "__builtin_popcountl", "__builtin_popcountll", "__builtin_ffs",
   "__builtin_ffsl", "__builtin_ffsll", "__builtin_parity", "__builtin_parityl",
@@ -2056,6 +2056,39 @@ static char *string_arg(Token *open, Token **after) {
   return string_literal(skip(open, "("), after);
 }
 
+// #pragma GCC target ("..."), push_options, pop_options and reset_options. The
+// macros change here; the parser gets the features as a number.
+static void target_pragma(Token *hash, Token *t, Token **cur) {
+  static unsigned stack[64], now;
+  static int depth;
+  static bool started;
+  if (!started) {
+    now = opt_isa;
+    started = true;
+  }
+  unsigned isa = now;
+  if (equal(t, "push_options")) {
+    if (depth == 64)
+      error_tok(t, "too many #pragma GCC push_options");
+    stack[depth++] = now;
+  } else if (equal(t, "pop_options")) {
+    if (depth)
+      isa = stack[--depth];
+  } else if (equal(t, "reset_options")) {
+    isa = opt_isa;
+  } else {
+    bool paren = equal(t->next, "(");
+    for (t = paren ? t->next->next : t->next; t->kind == TK_STR; t = equal(t->next, ",") ? t->next->next : t->next)
+      if (!isa_target(destringize(t), &isa))
+        warn_tok(t, "unknown target %.*s", t->len, t->loc);
+  }
+  if (isa == now)
+    return;
+  isa_change_macros(now, isa, define_macro, undef_macro);
+  now = isa;
+  emit_text(hash, format("__andoc_pragma_target ( %u )", isa), cur);
+}
+
 // #pragma (and _Pragma) with the pragma's tokens, EOF-terminated. Pragmas the
 // compiler acts on are handled; `pack`, `weak` and `GCC visibility` become
 // tokens for the parser; others are ignored.
@@ -2120,7 +2153,7 @@ static void do_pragma(Token *hash, Token *line, Token **cur) {
     else if (equal(t, "FENV_ROUND") && !equal(t->next, "FE_DYNAMIC") &&
              !equal(t->next, "FE_TONEAREST"))
       error_tok(t, "#pragma STDC FENV_ROUND supports only FE_DYNAMIC and FE_TONEAREST");
-    return;    // FP_CONTRACT: nothing is contracted
+    return;    // FP_CONTRACT: ignored, as by gcc (-ffp-contract)
   }
   if (equal(t, "message")) {      // ("text") or "text"
     Token *after;
@@ -2139,7 +2172,9 @@ static void do_pragma(Token *hash, Token *line, Token **cur) {
     t = t->next;
     if (!gcc && !equal(t, "diagnostic"))
       return;
-    if (equal(t, "poison")) {
+    if (equal(t, "target") || equal(t, "push_options") || equal(t, "pop_options") || equal(t, "reset_options")) {
+      target_pragma(hash, t, cur);
+    } else if (equal(t, "poison")) {
       for (t = t->next; t->kind != TK_EOF; t = t->next)
         hashmap_put2(&poisoned, t->loc, t->len, (void *)1);
     } else if (equal(t, "diagnostic")) {
@@ -3089,7 +3124,7 @@ void init_macros(void) {
   define_macro("__LDBL_HAS_QUIET_NAN__", "1");
   define_macro("__LDBL_HAS_DENORM__", "1");
   define_macro("__DECIMAL_DIG__", target.long_double_is_quad ? "36" : "21");
-  define_macro("__BIGGEST_ALIGNMENT__", "16");
+  define_macro("__BIGGEST_ALIGNMENT__", target.arch == ARCH_X86_64 && (opt_isa & ISA_AVX) ? "32" : "16");
   define_macro("__USER_LABEL_PREFIX__", "");
   define_macro("__REGISTER_PREFIX__", "");
   if (target.pic) {

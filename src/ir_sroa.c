@@ -682,7 +682,7 @@ bool ir_sroa(IrFunc *f) {
         if (!p->size || p->mem)
           continue;
         bool fp = p->fp > p->in;
-        p->t = p->size == 16 ? IRT_V128 : p->size == 8 ? (fp ? IRT_F64 : IRT_I64) : p->size == 4 && fp ? IRT_F32 : IRT_I32;
+        p->t = p->size == 32 ? IRT_V256 : p->size == 16 ? IRT_V128 : p->size == 8 ? (fp ? IRT_F64 : IRT_I64) : p->size == 4 && fp ? IRT_F32 : IRT_I32;
         p->vreg = ir_new_vreg(f, p->t, NULL);
       }
     }

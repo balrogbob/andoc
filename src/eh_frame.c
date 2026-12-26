@@ -19,7 +19,7 @@ bool opt_unwind_tables;
 enum {
   PE_ULEB = 0x01, PE_PCREL_S4 = 0x1b, PE_INDIRECT_PCREL_S4 = 0x9b, PE_OMIT = 0xff,
   CFA_ADVANCE = 0x40, CFA_OFFSET = 0x80, CFA_ADVANCE1 = 2, CFA_ADVANCE2 = 3, CFA_ADVANCE4 = 4,
-  CFA_OFFSET_EXTENDED = 5, CFA_DEF_CFA = 0x0c, CFA_DEF_CFA_REGISTER = 0x0d, CFA_DEF_CFA_OFFSET = 0x0e,
+  CFA_OFFSET_EXTENDED = 5, CFA_DEF_CFA = 0x0c, CFA_DEF_CFA_REGISTER = 0x0d, CFA_DEF_CFA_OFFSET = 0x0e, CFA_DEF_CFA_EXPRESSION = 0x0f,
 };
 
 // A .gcc_except_table section and the type table offsets to fill in.
@@ -129,6 +129,12 @@ static void add_cfi(EhFunc *f, uint64_t at, int op, int reg, int64_t off) {
 
 void eh_cfa(EhFunc *f, uint64_t at, int reg, int64_t off) {
   add_cfi(f, at, CFA_DEF_CFA, dwarf_reg(reg, false), off);
+}
+
+void eh_cfa_kept(EhFunc *f, uint64_t at, int reg, int64_t slot, int64_t off) {
+  add_cfi(f, at, CFA_DEF_CFA_EXPRESSION, dwarf_reg(reg, false), off);
+  if (f->ncfi)
+    f->cfi[f->ncfi - 1].slot = slot;
 }
 
 void eh_saved(EhFunc *f, uint64_t at, int reg, bool fp, int64_t off) {
@@ -284,7 +290,18 @@ static void put_cfi(ByteBuf *b, EhFunc *f) {
       buf_u8(b, CFA_ADVANCE4);
       buf_u32(b, (uint32_t)d);
     }
-    if (c->op == CFA_DEF_CFA) {
+    if (c->op == CFA_DEF_CFA_EXPRESSION) {
+      ByteBuf e = {0};
+      buf_u8(&e, (uint8_t)(0x70 + c->reg));   // DW_OP_breg
+      sleb(&e, c->slot);
+      buf_u8(&e, 0x06);                       // DW_OP_deref
+      buf_u8(&e, 0x23);                       // DW_OP_plus_uconst
+      uleb(&e, c->off);
+      buf_u8(b, CFA_DEF_CFA_EXPRESSION);
+      uleb(b, e.len);
+      buf_write(b, e.data, e.len);
+      free(e.data);
+    } else if (c->op == CFA_DEF_CFA) {
       if (c->reg == cfa_reg) {
         buf_u8(b, CFA_DEF_CFA_OFFSET);
         uleb(b, c->off);

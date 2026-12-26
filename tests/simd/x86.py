@@ -79,10 +79,10 @@ ARITHMETIC = re.compile(r'_(hadd|hsub|addsub|add|sub|mul|div|sqrt|dp|round|ceil|
 
 class Missing(dict):
     def __missing__(self, name):
-        return 'defined with AVX' if 'cmp' in name.lower() else 'a macro of the compiler'
+        return 'a macro of the compiler or of its header'
 
-    def __contains__(self, name):   # gcc 15 has the first ones for SSE too
-        return bool(re.fullmatch(r'_mm_cmp_[ps][sd]|_CMP_\w+|__[A-Z]\w*__', name))
+    def __contains__(self, name):
+        return bool(re.fullmatch(r'__[A-Z]\w*__|_MM(256)?_REDUCE_OPERATOR_\w+', name))
 
 
 class X86(common.Arch):
@@ -109,6 +109,8 @@ class X86(common.Arch):
     missing_ok = Missing()
 
     def imms(self, fn, i):
+        if i == 2 and '-mavx2' not in self.ref_flags and re.fullmatch(r'_mm_cmp_[ps][sd]', fn.name):
+            return range(8)     # SSE has only these
         for p, at, values in IMMS:
             if at == i and p.fullmatch(fn.name):
                 return values
@@ -315,10 +317,15 @@ def main():
     arch.protos = {k: Fn(k, v[0], [(t, 'a') for t in v[1:]], '') for k, v in PROTOS.items()}
     if '--avx' in sys.argv:
         sys.argv.remove('--avx')
+        flags = open('/proc/cpuinfo').read().split() if os.path.exists('/proc/cpuinfo') else []
+        if '--windows' not in sys.argv and not {'avx2', 'fma', 'f16c'} <= set(flags):
+            print('simd: AVX skipped, the processor has no AVX2, FMA or F16C')
+            return 0
         arch.ref_flags = arch.ref_flags + ['-mavx2', '-mfma', '-mf16c']
+        arch.cc_flags = ['-mavx2', '-mfma', '-mf16c']
         arch.own = arch.own + AVX
         arch.ref_headers = '|'.join(AVX)
-        # Until <immintrin.h> includes them; gcc's own cannot be included alone.
+        # With --shim gcc has to take the headers from tools/x86, not its own.
         arch.include = '#include <immintrin.h>\n' + ''.join('#include <%s>\n' % h for h in AVX)
         arch.extra = arch.extra_avx
     if '--windows' in sys.argv:
@@ -326,7 +333,7 @@ def main():
         arch.ref_cc = {'c': ['x86_64-w64-mingw32-gcc'], 'c++': ['x86_64-w64-mingw32-g++']}
         arch.link = arch.ref_cc['c'] + ['-static']
         arch.run = [os.path.join(common.ROOT, 'tests/win/wine.sh')]
-        arch.cc_flags = [] if '--shim' in sys.argv else ['--target=x86_64-windows']
+        arch.cc_flags = arch.cc_flags + ([] if '--shim' in sys.argv else ['--target=x86_64-windows'])
         # long has 32 bits; the base registers belong to Windows.
         for n in '_lrotl', '_lrotr':
             arch.protos[n] = Fn(n, 'unsigned long', [('unsigned long', 'a'), ('int', 'n')], '')

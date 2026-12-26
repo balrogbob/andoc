@@ -217,16 +217,25 @@ enum {
   ISA_SSE3 = 1 << 0, ISA_SSSE3 = 1 << 1, ISA_SSE41 = 1 << 2, ISA_SSE42 = 1 << 3, ISA_POPCNT = 1 << 4,
   ISA_CRC32 = 1 << 5, ISA_AES = 1 << 6, ISA_PCLMUL = 1 << 7, ISA_SHA = 1 << 8, ISA_BMI = 1 << 9, ISA_BMI2 = 1 << 10,
   ISA_LZCNT = 1 << 11, ISA_MOVBE = 1 << 12, ISA_ADX = 1 << 13, ISA_RDRND = 1 << 14, ISA_RDSEED = 1 << 15,
-  ISA_PRFCHW = 1 << 16, ISA_LAHF = 1 << 17,
+  ISA_PRFCHW = 1 << 16, ISA_LAHF = 1 << 17, ISA_XSAVE = 1 << 18, ISA_AVX = 1 << 19, ISA_AVX2 = 1 << 20,
+  ISA_FMA = 1 << 21, ISA_F16C = 1 << 22,
   ISA_ARM_CRC = 1 << 0, ISA_ARM_LSE = 1 << 1, ISA_ARM_RDMA = 1 << 2, ISA_ARM_AES = 1 << 3, ISA_ARM_SHA2 = 1 << 4,
   ISA_ARM_CRYPTO = 1 << 5, ISA_ARM_SHA3 = 1 << 6, ISA_ARM_SM4 = 1 << 7, ISA_ARM_FP16 = 1 << 8, ISA_ARM_FP16FML = 1 << 9,
   ISA_ARM_DOTPROD = 1 << 10, ISA_ARM_RCPC = 1 << 11, ISA_ARM_I8MM = 1 << 12, ISA_ARM_BF16 = 1 << 13,
   ISA_ARM_FCMA = 1 << 14, ISA_ARM_JCVT = 1 << 15, ISA_ARM_FRINT = 1 << 16,
+  ISA_MISSING = 1 << 30,  // a feature that andoc has no functions for: such a function is an error
+  ISA_KNOWN = 1u << 31,   // Attr.isa is set
 };
+// Those of the function that is compiled, or of the file (or the last #pragma GCC target).
 extern unsigned opt_isa;
 void isa_default(void);
 bool isa_option(char *a);
 void isa_macros(void (*define)(char *name, char *value));
+// What the argument of __attribute__((target(...))) makes of isa. Returns false
+// if it is no such argument.
+bool isa_target(char *s, unsigned *isa);
+// The macros that change with the features.
+void isa_change_macros(unsigned from, unsigned to, void (*define)(char *name, char *value), void (*undef)(char *name));
 
 extern Target target;   // the single global target, set by the driver before anything else
 // Parse "aarch64-linux-android24", "x86_64-linux-android", "aarch64-linux-gnu",
@@ -374,6 +383,9 @@ struct Obj {
 
   // Global variable or function
   bool is_function;
+  unsigned isa;        // function: the processor features it is compiled for (ISA_*)
+  bool has_target;     // ... which an attribute says
+  Token *avx_tok;      // what needs AVX in a function without it, or NULL
   bool is_definition;
   bool is_static;
   bool is_extern;
@@ -385,6 +397,7 @@ struct Obj {
   bool is_protected;   // visibility("protected")
   char *section;       // __attribute__((section("name"))), or NULL
   char *alias_target;  // __attribute__((alias("sym"))), or NULL
+  bool is_ifunc;       // __attribute__((ifunc("sym"))): alias_target chooses the address at load time
   bool is_used_attr;   // __attribute__((used)): always emit
   bool addr_taken;     // locals of _BitInt type, set by bitint.c: its address is used
   bool is_noinline;    // __attribute__((noinline)) / noipa: never inlined
@@ -977,6 +990,7 @@ void lower_bitints(Obj *prog);
 // types into structures of two members. Called by parse() when the file has
 // any, after lower_bitints().
 void lower_complex(Obj *prog);
+extern bool opt_fp_contract;        // -ffp-contract=fast: a * b + c is rounded once where the machine can
 extern bool opt_cx_limited_range;   // -fcx-limited-range, -ffast-math: textbook * and /
 extern bool opt_cx_fortran_rules;   // -fcx-fortran-rules: textbook *
 
@@ -1217,7 +1231,7 @@ typedef struct {     // a landing pad: where the unwinder enters a function
   uint64_t pos;      // in the text section
 } EhPad;
 
-typedef struct { uint64_t at; int op, reg; int64_t off; } EhCfi;
+typedef struct { uint64_t at; int op, reg; int64_t off, slot; } EhCfi;
 typedef struct { uint64_t begin, end; EhPad *pad; } EhCall;
 
 typedef struct {     // the tables of one function
@@ -1238,6 +1252,8 @@ void eh_pad_add(EhPad *p, EhPad *outer);         // appends what the pad further
 void eh_start(EhFunc *f, uint64_t begin);        // keeps the arrays of the last function
 // From offset `at` on, the CFA (the stack pointer before the call) is reg + off.
 void eh_cfa(EhFunc *f, uint64_t at, int reg, int64_t off);
+// ... the CFA is off above the address at reg + slot.
+void eh_cfa_kept(EhFunc *f, uint64_t at, int reg, int64_t slot, int64_t off);
 // From offset `at` on, the caller's reg is at CFA + off.
 void eh_saved(EhFunc *f, uint64_t at, int reg, bool fp, int64_t off);
 void eh_call(EhFunc *f, uint64_t begin, uint64_t end, EhPad *pad);   // pad NULL: no handler here

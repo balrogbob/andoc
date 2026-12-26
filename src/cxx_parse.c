@@ -1460,7 +1460,18 @@ CxxFunc *new_function(Name *name, Token *tok, Scope *scope, Type *ty) {
   fn->cls = scope->kind == SC_CLASS ? scope->cls : NULL;
   fn->ty = ty;
   fn->body_scope = scope;
+  fn->attr.isa = (fn->cls ? fn->cls->isa : opt_isa) | ISA_KNOWN;     // implicit members are made late
   return fn;
+}
+
+// The function is defined where these features are in force, which may not be
+// so where it was declared.
+void defined_with(CxxFunc *fn, unsigned isa) {
+  if (fn->attr.has_target)
+    return;
+  fn->attr.isa = isa | ISA_KNOWN;
+  if (fn->obj)
+    fn->obj->isa = isa;
 }
 
 Decl *add_function(Scope *sc, CxxFunc *fn) {
@@ -1501,6 +1512,10 @@ void symbol_attributes(Obj *o, Attr *a) {
   o->is_noinline |= a->is_noinline;
   o->fenv_access |= a->no_optimization;
   o->is_always_inline |= a->is_always_inline;
+  if (a->isa) {
+    o->isa = a->isa & ~ISA_KNOWN;
+    o->has_target = a->has_target;
+  }
   o->is_noreturn |= a->is_noreturn;
   o->constructor_prio = MAX(o->constructor_prio, a->ctor_prio);
   o->destructor_prio = MAX(o->destructor_prio, a->dtor_prio);
@@ -1514,6 +1529,7 @@ void symbol_attributes(Obj *o, Attr *a) {
     o->is_dllexport = true;
   if (a->alias) {
     o->alias_target = a->alias;
+    o->is_ifunc = a->is_ifunc;
     o->is_definition = true;
   }
 }
@@ -1976,6 +1992,7 @@ static void function_body(Token **rest, Token *tok, CxxFunc *fn, Declarator *d) 
       error_tok(tok, "'%s' cannot be defaulted", func_str(fn));
     fn->is_defaulted = true;
     fn->is_defined = true;
+    defined_with(fn, opt_isa);
     fn->is_constexpr |= compared_class(fn) != NULL;
     if (cx.scope->kind == SC_CLASS) {
       fn->is_inline = true;
@@ -1994,6 +2011,7 @@ static void function_body(Token **rest, Token *tok, CxxFunc *fn, Declarator *d) 
   if (cx.scope->kind == SC_CLASS)
     fn->is_inline = fn->is_inline_decl = true;
   fn->is_defined = true;
+  defined_with(fn, opt_isa);
   fn->seq = visible_seq();
   *rest = skip_body(tok);
   if (cx.scope->kind == SC_CLASS) {
@@ -2070,6 +2088,10 @@ void merge_attributes(Attr *to, Attr *a) {
   to->is_noinline |= a->is_noinline;
   to->no_optimization |= a->no_optimization;
   to->is_always_inline |= a->is_always_inline;
+  if (a->isa && (a->has_target || !to->has_target)) {
+    to->isa = a->isa;
+    to->has_target = a->has_target;
+  }
   to->is_noreturn |= a->is_noreturn;
   to->is_dllexport |= a->is_dllexport;
   to->enable_if = MAX(to->enable_if, a->enable_if);
@@ -2079,6 +2101,7 @@ void merge_attributes(Attr *to, Attr *a) {
   to->dtor_prio = MAX(to->dtor_prio, a->dtor_prio);
   to->section = a->section ? a->section : to->section;
   to->alias = a->alias ? a->alias : to->alias;
+  to->is_ifunc |= a->is_ifunc;
   to->asm_name = a->asm_name ? a->asm_name : to->asm_name;
   to->nodiscard = a->nodiscard ? a->nodiscard : to->nodiscard;
   to->align = MAX(to->align, a->align);
@@ -3489,6 +3512,7 @@ void define_class(Token **rest, Token *tok, CxxClass *c, Token *key) {
   cx.explicit_spec = 0;
   int vis = vis_cur;
   vis_cur = c->visibility;
+  c->isa = opt_isa;
   class_body(rest, tok, c);
   vis_cur = vis;
   cx.explicit_spec = explicit_spec;
@@ -3527,6 +3551,8 @@ static Token *pragma(Token *tok) {
     return pragma_weak(tok);
   if (equal(tok, "__andoc_pragma_fenv"))
     return pragma_fenv(tok);
+  if (equal(tok, "__andoc_pragma_target"))
+    return pragma_target(tok);
   return NULL;
 }
 

@@ -22,5 +22,7 @@ struct A {}; struct S { A x __attribute__((vector_size(16))); };
 typedef float A __attribute__((vector_size(12))), B;
 //# invalid operands
 typedef float V __attribute__((vector_size(16))); typedef double W __attribute__((vector_size(16))); V a; W b; void f() { a + b; }
-//# have 8 or 16 bytes
+//# need the target option -mavx
 typedef float V __attribute__((vector_size(32))); V a; void f() { a = a + a; }
+//# have 8 or 16 bytes
+typedef float V __attribute__((vector_size(64))); V a; void f() { a = a + a; }

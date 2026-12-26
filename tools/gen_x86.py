@@ -56,7 +56,7 @@ def convert(name, text):
     table = []
     for kind, item in items[3:-1]:
         if kind == 'function':
-            table.append('%s %s' % (re.match(r'__x86_fn [^(]*?(\w+)\(', item).group(1), item))
+            table.append('%s %s' % (re.match(r'__(?:x86|avx|avx2|fma|f16c)_fn [^(]*?(\w+)\(', item).group(1), item))
         elif kind == 'line' and item.startswith('#define '):
             table.append('#' + item[len('#define '):])
         elif kind == 'line':

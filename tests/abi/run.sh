@@ -13,7 +13,9 @@
 # A case whose first line is "// arch: aarch64" runs only for that arch.
 # A line "// requires: _BitInt" builds the gcc halves with the first of gcc and
 # gcc-14 that has the type, and skips the case if neither has it.
-# A line "// gcc-opt: -O2" builds the gcc halves with that option, not -O0.
+# A line "// gcc-opt: -O2" builds the gcc halves with that option, not -O0,
+# "// opt: -O2" all halves. "// flags: -mavx" is for all halves too, and a case
+# with "// cpu: avx" is skipped if the processor has not that feature.
 #
 # aarch64: andoc --target=aarch64-linux-gnu, gcc is aarch64-linux-gnu-gcc, and
 # binaries run under qemu-aarch64. x86_64: andoc --target=x86_64-linux-gnu,
@@ -96,9 +98,17 @@ run_arch() {
             echo "[$arch/$name] skipped (arch: $only)"
             continue
         fi
+        local cpu flags opt
+        cpu=$(sed -n 's%^// cpu: *%%p' "$src" | head -1)
+        if [ -n "$cpu" ] && ! grep -qw "$cpu" /proc/cpuinfo; then
+            echo "[$arch/$name] skipped (the processor has no $cpu)"
+            continue
+        fi
+        flags=$(sed -n 's%^// flags: *%%p' "$src" | head -1)
+        opt=$(sed -n 's%^// opt: *%%p' "$src" | head -1)
         local gcc=$cc gcc_opt
         gcc_opt=$(sed -n 's%^// gcc-opt: *%%p' "$src" | head -1)
-        gcc_opt=${gcc_opt:--O0}
+        gcc_opt=${gcc_opt:-${opt:--O0}}
         if grep -q '^// requires: _BitInt' "$src"; then
             gcc=
             local c
@@ -122,10 +132,10 @@ run_arch() {
                 local obj="$base.$who.$half.o" defs=()
                 [ "$half" = callee ] && defs=(-DABI_CALLEE)
                 if [ "$who" = andoc ]; then
-                    "$ANDOC" --target="$tgt" -c -O0 "${defs[@]}" "$src" -o "$obj" \
+                    "$ANDOC" --target="$tgt" -c ${opt:--O0} $flags "${defs[@]}" "$src" -o "$obj" \
                         > "$base.$who.$half.log" 2>&1 || build_ok=0
                 else
-                    "$gcc" -std=gnu11 -w $gcc_opt "${defs[@]}" -c "$src" -o "$obj" \
+                    "$gcc" -std=gnu11 -w $gcc_opt $flags "${defs[@]}" -c "$src" -o "$obj" \
                         > "$base.$who.$half.log" 2>&1 || build_ok=0
                 fi
                 if [ $build_ok = 0 ]; then

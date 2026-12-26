@@ -103,10 +103,47 @@ for o in -fno-strict-aliasing -fwrapv -fvisibility=hidden -Wall -Werror=int-conv
          -funwind-tables -fasynchronous-unwind-tables; do
   expect "$o exists" "$ANDOC" $probe $o -c dep.c -o probe.o
 done
-for o in -fnonsense -Wnonsense -mavx512f -mavx2 -fopenmp; do
+for o in -fnonsense -Wnonsense -mavx512f -mgfni -fopenmp; do
   expect_fail "$o does not" "unknown option '$o'" "$ANDOC" $probe $o -c dep.c -o probe.o
   expect "$o is ignored in a build" "$ANDOC" $o -c dep.c -o probe.o
 done
+
+# What a build system compiles to find out about the processor's features.
+X86="$ANDOC --target=x86_64-linux-gnu"
+for o in -mavx -mavx2 -mfma -mf16c -mbmi2 -march=haswell -march=x86-64-v3; do
+  expect "$o exists" $X86 $probe $o -c dep.c -o probe.o
+done
+echo '#include <immintrin.h>
+__m256i f(__m256i a) { return _mm256_add_epi32(a, a); }' > avx2.c
+expect "an AVX2 function with -mavx2" $X86 -mavx2 -c avx2.c -o probe.o
+expect_fail "but not with -mavx" "target specific option mismatch" $X86 -mavx -c avx2.c -o probe.o
+expect_fail "nor without an option" "need the target option -mavx" $X86 -c avx2.c -o probe.o
+echo 'typedef int V __attribute__((vector_size(32)));
+V f(V *a, V *b) { return *a + *b; }' > v32.c
+expect "vectors of 32 bytes with -mavx" $X86 -mavx -c v32.c -o probe.o
+expect_fail "and without" "need the target option -mavx" $X86 -c v32.c -o probe.o
+echo '#include <immintrin.h>
+int f(void) { return _mm512_reduce_add_epi32(_mm512_set1_epi32(1)); }' > avx512.c
+# -ffp-contract: fused multiply-add in the GNU modes, not in ISO C.
+echo 'double fused(double a, double b, double c) { return a * b + c; }' > fma.c
+fused() {   # DESCRIPTION yes|no COMPILER...: whether the code differs from that without
+  local what=$1 want=$2 got=yes; shift 2
+  "$@" -c fma.c -o fma.o && "$@" -ffp-contract=off -c fma.c -o fma0.o || got=error
+  cmp -s fma.o fma0.o && got=no
+  if [ $want = $got ]; then ok "$what"; else bad "$what"; fi
+}
+fused "a * b + c is fused with -mfma" yes $X86 -mfma -O2
+fused "... and on arm64" yes "$ANDOC" --target=aarch64-linux-gnu -O2
+fused "not with -mavx alone" no $X86 -mavx -O2
+fused "not at -O1" no $X86 -mfma -O1
+fused "not with -std=c11" no $X86 -mfma -O2 -std=c11
+fused "but with -std=c11 -ffp-contract=fast" yes $X86 -mfma -O2 -ffp-contract=fast -std=c11
+fused "with -std=c++17" yes $X86 -mfma -O2 -std=c++17 -xc++
+fused "not with -ffp-contract=off" no $X86 -mfma -O2 -ffp-contract=off
+expect_fail "no AVX-512" "_mm512_set1_epi32" $X86 -mavx512f -c avx512.c -o probe.o
+echo '__attribute__((target("avx512f"))) int f(void) { return 1; }' > avx512.c
+expect_fail "nor by the attribute" "processor feature that is not supported" $X86 -c avx512.c -o probe.o
+
 echo 'int main(void) { return 0; }' > probe.c
 expect_fail "an unknown linker option, asked for" "unrecognized linker option" \
   "$ANDOC" -Wl,--fatal-warnings -Wl,--nonsense probe.c -o probe

@@ -1506,6 +1506,8 @@ void parse_body(CxxFunc *fn) {
   Instantiation in = {.fn = fn};
   if (fn->in_template)
     push_instantiation(&in, fn->used_at);
+  if (fn->attr.isa)
+    opt_isa = fn->attr.isa & ~ISA_KNOWN;
   Obj *obj = func_obj(fn);
   function_code(fn, obj, !(fn->is_ctor || fn->is_dtor) || !fn->cls->nvbases);
   if (fn->is_ctor || fn->is_dtor) {

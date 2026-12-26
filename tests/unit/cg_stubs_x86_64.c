@@ -45,6 +45,7 @@ bool ldouble_literal_bits(Node *node, uint64_t *lo, uint64_t *hi) {
 
 // insn.c
 void insn_direct_regs(Insn *in, int *reg) { (void)in; (void)reg; }
+Insn *insn_vex(Insn *in) { return in; }
 void insn_emit(ObjFile *o, ObjSection *sec, Insn *in, const int *reg, Token *tok) {
   (void)o; (void)sec; (void)in; (void)reg; (void)tok;
 }

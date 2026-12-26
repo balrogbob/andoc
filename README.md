@@ -60,8 +60,8 @@ Wine; on real Windows only a small BP smoke test has run so far. See `docs/POSIX
   `wchar_t`, and `#pragma pack`/`comment`.
 - Assembly for arm64 in the syntax of GNU as: all of A64, floating point,
   Advanced SIMD and cryptography, with the same bytes as GNU as. No SVE or SME.
-- GNU vector types and the intrinsics of SSE to SSE4.2, AES, PCLMUL and SHA
-  (`emmintrin.h`, `immintrin.h`, ...) and of Advanced SIMD (`arm_neon.h`). No AVX.
+- GNU vector types and the intrinsics of SSE to SSE4.2, AVX, AVX2, FMA, F16C, AES, PCLMUL
+  and SHA (`emmintrin.h`, `immintrin.h`, ...) and of Advanced SIMD (`arm_neon.h`). No AVX-512.
 - `_Float16` and, on arm64, `__fp16`.
 
 **Toolchain**
