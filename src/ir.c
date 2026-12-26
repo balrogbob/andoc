@@ -1224,6 +1224,14 @@ static IrFunc *inlined_of(Obj *fn) {
   opt_isa = fn->isa;
   ir_optimize_early(f, opt_level);
   ir_verify(f, "after ir_optimize_early");
+  // Once inlined and cleaned up, a function may have lost what kept a call of itself
+  // from being a loop: a variable in memory, or a destructor after the call.
+  int nb = f->nblocks;
+  ir_tail_recursion(f, opt_level);
+  if (f->nblocks != nb) {
+    ir_verify(f, "after the second ir_tail_recursion");
+    ir_optimize_early(f, opt_level);
+  }
   hashmap_delete(&inlining, fn->name);
   hashmap_put(&inlined_ir, fn->name, f);
   return f;

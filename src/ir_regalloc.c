@@ -118,6 +118,7 @@ static const int64_t pow10_tab[5] = {1, 10, 100, 1000, 10000};
 
 static inline bool bit_get(const uint64_t *s, int v) { return (s[v >> 6] >> (v & 63)) & 1; }
 static inline void bit_set(uint64_t *s, int v) { s[v >> 6] |= (uint64_t)1 << (v & 63); }
+static inline void bit_clr(uint64_t *s, int v) { s[v >> 6] &= ~((uint64_t)1 << (v & 63)); }
 
 static void add_range(Iv *x, int64_t s, int64_t e) {
   if (x->nr == x->capr) {
@@ -1113,6 +1114,154 @@ static void sink_copies(IrFunc *f) {
   free(lin);
 }
 
+// --- Uses after a copy ------------------------------------------------------
+// After d = mov s the later uses of s read d, if that is possible for all of them:
+// s then ends at the copy, and the two can share a register. (Copy propagation
+// prefers s, so of `x = x + a; y = y + x` in a loop both live on.)
+// If there are calls after a loop with the copy, d should not live as long as s.
+// Then s gets a new vreg from the exit of the loop on.
+#define COPY_BLOCKS 64
+
+typedef struct {
+  IrFunc *f;
+  uint64_t *lin;
+  size_t W;
+  int d, s, n;
+  int *mark, stamp;         // by block: whether it is in blocks
+  IrBlock *blocks[COPY_BLOCKS];
+} CopyUses;
+
+static bool reads_vreg(IrInst *in, int v) {
+  int **ps, n = inst_uses(in, &ps);
+  for (int i = 0; i < n; i++)
+    if (*ps[i] == v)
+      return true;
+  return false;
+}
+
+// Whether d still has the value of s at every read of s in bl from instruction
+// `from` on, and at the start of the successors in which s is live. Those are added.
+static bool copy_lasts(CopyUses *u, IrBlock *bl, int from) {
+  bool changed = false;
+  for (int j = from; j < bl->ninsts; j++) {
+    IrInst *in = &bl->insts[j];
+    if (changed && reads_vreg(in, u->s))
+      return false;
+    int dv = ir_inst_def(in);
+    if (dv == u->s)
+      return false;
+    changed |= dv == u->d;
+  }
+  for (int i = 0; i < bl->nsuccs; i++) {
+    IrBlock *S = bl->succs[i];
+    if (!bit_get(u->lin + (size_t)S->id * u->W, u->s))
+      continue;
+    // A landing pad is entered from the middle of a block.
+    if (changed || S == u->blocks[0] || S == u->f->blocks[0] || S->pad)
+      return false;
+    if (u->mark[S->id] == u->stamp)
+      continue;
+    if (u->n == COPY_BLOCKS)
+      return false;
+    u->mark[S->id] = u->stamp;
+    u->blocks[u->n++] = S;
+  }
+  return true;
+}
+
+// Collects the block of the copy and all others in which s is live after it.
+static bool copy_blocks(CopyUses *u, IrBlock *bl, int from) {
+  u->stamp++;
+  u->n = 0;
+  u->blocks[u->n++] = bl;
+  u->mark[bl->id] = u->stamp;
+  if (!copy_lasts(u, bl, from))
+    return false;
+  for (int i = 1; i < u->n; i++)
+    if (!copy_lasts(u, u->blocks[i], 0))
+      return false;
+  // No other way in.
+  for (int i = 1; i < u->n; i++)
+    for (int p = 0; p < u->blocks[i]->npreds; p++)
+      if (u->mark[u->blocks[i]->preds[p]->id] != u->stamp)
+        return false;
+  return true;
+}
+
+static void read_instead(IrBlock *bl, int from, int s, int d) {
+  for (int j = from; j < bl->ninsts; j++) {
+    int **ps, n = inst_uses(&bl->insts[j], &ps);
+    for (int q = 0; q < n; q++)
+      if (*ps[q] == s)
+        *ps[q] = d;
+  }
+}
+
+static bool calls_after(CopyUses *u) {
+  for (int i = 1; i < u->n; i++)
+    for (int j = 0; j < u->blocks[i]->ninsts; j++)
+      if (u->blocks[i]->insts[j].op == IR_CALL)
+        return true;
+  return false;
+}
+
+static void use_copies(IrFunc *f) {
+  if (!ra_pass_on("ANDOC_RA_COPY"))
+    return;
+  ir_compute_cfg(f);
+  int nb = f->nblocks, nv = f->nvregs;
+  if (nv == 0)
+    return;
+  CopyUses u = {.f = f, .W = (size_t)(nv + 63) / 64};
+  u.lin = ir_live_in(f, u.W);
+  u.mark = calloc(nb, sizeof(int));
+  for (int b = 0; b < nb; b++) {
+    IrBlock *bl = f->blocks[b];
+    for (int k = 0; k < bl->ninsts; k++) {
+      IrInst *in = &bl->insts[k];
+      if (in->op != IR_MOV || !in->has_dst || in->a.kind != IRO_VREG || in->split_copy)
+        continue;
+      int d = in->dst, s = in->a.vreg;
+      if (d == s || d >= nv || s >= nv || f->vregs[d].type != f->vregs[s].type || in->type != f->vregs[s].type)
+        continue;
+      u.d = d, u.s = s;
+      if (!copy_blocks(&u, bl, k + 1))
+        continue;
+      int later = d;
+      if (calls_after(&u)) {
+        bool exits = true;
+        for (int i = 0; i < bl->nsuccs; i++) {
+          IrBlock *S = bl->succs[i];
+          if (bit_get(u.lin + (size_t)S->id * u.W, s))
+            exits &= S->npreds == 1 && S->loop_depth < bl->loop_depth;
+        }
+        if (!exits)
+          continue;
+        later = ir_new_vreg(f, f->vregs[s].type, f->vregs[s].name);
+      }
+      read_instead(bl, k + 1, s, d);
+      for (int i = 1; i < u.n; i++) {
+        IrBlock *x = u.blocks[i];
+        read_instead(x, 0, s, later);
+        bit_clr(u.lin + (size_t)x->id * u.W, s);
+        if (later == d)
+          bit_set(u.lin + (size_t)x->id * u.W, d);
+        else if (x->preds[0] == bl) {
+          IrInst m = bl->insts[k];
+          m.dst = later;
+          m.a.vreg = d;
+          m.split_copy = true;
+          ir_append(x, IR_MOV);
+          memmove(&x->insts[1], &x->insts[0], sizeof(IrInst) * (x->ninsts - 1));
+          x->insts[0] = m;
+        }
+      }
+    }
+  }
+  free(u.lin);
+  free(u.mark);
+}
+
 // --- Rotation sinking ------------------------------------------------------
 //
 // The loop-carried rotation (Cython's `tmp = t; t = r; Py_DECREF(tmp)` and
@@ -1811,6 +1960,8 @@ void ir_regalloc(IrFunc *f, const IrTarget *t) {
   }
   sink_copies(f);
   sink_rotations(f);
+  if (opt_level >= 2)
+    use_copies(f);
   bool pads = false;
   for (int b = 0; b < f->nblocks; b++)
     pads |= f->blocks[b]->pad != NULL;

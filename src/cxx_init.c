@@ -565,6 +565,9 @@ static Node *zero_bytes(Node *dst, Token *tok) {
   int64_t size = dst->ty->size;
   if (dst->ty->kind != TY_ARRAY && !is_struct_or_union(dst->ty))
     return assign_node(dst, zero_value(dst->ty, tok));
+  // An empty class has nothing to zero, and its byte may be another member's.
+  if (is_class(dst->ty) && dst->ty->cls->is_empty)
+    return has_effects(dst) ? dst : NULL;
   if (dst->kind == ND_VAR && dst->var && dst->var->is_local && dst->var->ty->size == size) {
     Node *n = new_node(ND_MEMZERO, tok);
     n->var = dst->var;
