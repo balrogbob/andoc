@@ -113,7 +113,7 @@ static int dwarf_reg(int reg, bool fp) {
 void eh_start(EhFunc *f, uint64_t begin) {
   f->begin = begin;
   f->ncfi = f->ncalls = 0;
-  f->has_pads = false;
+  f->has_pads = f->apart = false;
   f->on = opt_unwind_tables && target.os != OS_WINDOWS;
 }
 
@@ -146,7 +146,9 @@ void eh_call(EhFunc *f, uint64_t begin, uint64_t end, EhPad *pad) {
     return;
   f->has_pads |= pad != NULL;
   EhCall *last = f->ncalls ? &f->calls[f->ncalls - 1] : NULL;
-  if (last && last->pad == pad) {   // nothing throws between the two
+  bool apart = f->apart;
+  f->apart = false;
+  if (last && last->pad == pad && !apart) {   // nothing throws between the two
     last->end = end;
     return;
   }
@@ -155,6 +157,11 @@ void eh_call(EhFunc *f, uint64_t begin, uint64_t end, EhPad *pad) {
     f->calls = realloc(f->calls, sizeof(EhCall) * f->cap_calls);
   }
   f->calls[f->ncalls++] = (EhCall){begin, end, pad};
+}
+
+// The personality calls std::terminate for a call that a table leaves out.
+void eh_no_entry(EhFunc *f) {
+  f->has_pads = f->apart = true;
 }
 
 static void uleb(ByteBuf *b, uint64_t v) {

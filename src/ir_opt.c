@@ -141,6 +141,8 @@ typedef struct {
   int tick;
   // b01_epoch[v] == epoch: v holds 0 or 1 at this point of the block.
   int *b01_epoch;
+  // Whether every definition of v gives 0 or 1.
+  bool *b01_all;
   // Where the instruction being walked may put one instruction before
   // itself (walk_block inserts it): see mul_bool.
   IrInst *pre;
@@ -884,7 +886,7 @@ static bool rec_get(Opt *o, int v, IrOp op, DefRec **out) {
 }
 
 static bool op_b01(Opt *o, IrOperand *op) {
-  return op->kind == IRO_VREG && o->b01_epoch[op->vreg] == o->epoch;
+  return op->kind == IRO_VREG && (o->b01_epoch[op->vreg] == o->epoch || o->b01_all[op->vreg]);
 }
 
 // Whether the value that in defines is 0 or 1. Reads the operands as they
@@ -897,18 +899,71 @@ static bool defines_b01(Opt *o, IrInst *in) {
     return true;   // a compare result is 0 or 1
   case IR_CONST:
     return in->imm == 0 || in->imm == 1;
-  case IR_MOV:
+  case IR_MOV: case IR_TRUNC:
     return op_b01(o, &in->a);
+  case IR_LOAD: case IR_PARAM:
+    return in->is_bool;
+  case IR_OR: case IR_XOR:
+    return op_b01(o, &in->a) && (op_b01(o, &in->b) || (in->b.kind == IRO_IMM && (in->b.imm | 1) == 1));
   case IR_AND:
     return (in->b.kind == IRO_IMM && in->b.imm == 1) || op_b01(o, &in->a) || op_b01(o, &in->b);
   case IR_ZEXT:
-    return in->bits == 1 || op_b01(o, &in->a);   // low bit only, or a 0/1 value
+    return in->bits == 1 || in->is_bool || op_b01(o, &in->a);   // low bit only, or a 0/1 value
   case IR_SEXT:
     return in->bits >= 2 && op_b01(o, &in->a);   // sign bit clear for a 0/1 value
   case IR_ASMOUT:
     return in->bits == 1;
   default:
     return false;
+  }
+}
+
+// Finds the vregs that only ever hold 0 or 1, whatever the block.
+static void find_b01(Opt *o) {
+  IrFunc *f = o->f;
+  memset(o->b01_all, 0, o->nv + 1);
+  for (int i = 0; i < f->nblocks; i++)
+    for (int k = 0; k < f->blocks[i]->ninsts; k++)
+      if (f->blocks[i]->insts[k].has_dst)
+        o->b01_all[f->blocks[i]->insts[k].dst] = true;
+  o->epoch++;            // no facts of a block
+  for (bool again = true; again;) {
+    again = false;
+    for (int i = 0; i < f->nblocks; i++)
+      for (int k = 0; k < f->blocks[i]->ninsts; k++) {
+        IrInst *in = &f->blocks[i]->insts[k];
+        if (in->has_dst && o->b01_all[in->dst] && !defines_b01(o, in))
+          again = !(o->b01_all[in->dst] = false);
+      }
+  }
+}
+
+// A 0/1 value compared with 0 or 1: that is the value itself, or a comparison
+// with 0.
+static void fold_b01_cmp(Opt *o, IrInst *in) {
+  if ((in->op != IR_CMP && in->op != IR_CBR) || irt_is_fp(in->type) || (in->cond != IRC_EQ && in->cond != IRC_NE) ||
+      in->b.kind != IRO_IMM || (in->b.imm != 0 && in->b.imm != 1) || !op_b01(o, &in->a))
+    return;
+  if (in->b.imm == 1) {
+    in->b.imm = 0;
+    in->cond = in->cond == IRC_EQ ? IRC_NE : IRC_EQ;
+    o->changes++;
+  }
+  DefRec *r;
+  if (in->op == IR_CMP && in->cond == IRC_NE) {
+    bool wide = vtype_of(o, in->a.vreg) == IRT_I64;
+    set_mov(o, in, in->a);
+    if (wide) {
+      in->op = IR_TRUNC;
+      in->type = IRT_I32;
+    }
+  } else if (rec_get(o, in->a.vreg, IR_CMP, &r)) {
+    // The comparison of a comparison is the first one, or its opposite.
+    in->cond = in->cond == IRC_NE ? r->cond : inverse_cond(r->cond);
+    in->type = r->type;
+    in->a = (IrOperand){.kind = IRO_VREG, .vreg = r->src, .type = r->type};
+    in->b = ir_imm_op(r->imm, r->type);
+    o->changes++;
   }
 }
 
@@ -1044,6 +1099,13 @@ static void simplify_int_bin(Opt *o, IrInst *in) {
     // Fall through.
   case IR_ADD: case IR_SUB: case IR_OR: case IR_XOR:
   case IR_SHR: case IR_SAR:
+    // The bits left after a shift up and down again.
+    if (in->op == IR_SHR && in->a.kind == IRO_VREG && y > 0 && y < (t == IRT_I32 ? 32 : 64) &&
+        rec_get(o, in->a.vreg, IR_SHL, &r) && r->type == t && r->imm == y && imm_fits32(t, canon(t, ones >> y))) {
+      set_bin(o, in, IR_AND, canon(t, ones >> y));
+      in->a.vreg = r->src;
+      return;
+    }
     // Shifts by 0 and identities; counts other than 0 are left alone.
     if (y == 0)
       set_mov(o, in, in->a);
@@ -1397,6 +1459,7 @@ static bool walk_inst(Opt *o, IrBlock *b, int k, IrInst *in, int g) {
   }
 
   fold_xor_cmp(o, in);
+  fold_b01_cmp(o, in);
 
   bool keep = true;
   if (ir_is_terminator(in->op)) {
@@ -1418,7 +1481,8 @@ static bool walk_inst(Opt *o, IrBlock *b, int k, IrInst *in, int g) {
     bool b01 = !(o->has_pre && *o->has_pre) && defines_b01(o, in);
     DefRec rec;
     memset(&rec, 0, sizeof rec);
-    if ((in->op == IR_XOR || in->op == IR_CMP || in->op == IR_AND || in->op == IR_SAR || in->op == IR_MUL) &&
+    if ((in->op == IR_XOR || in->op == IR_CMP || in->op == IR_AND || in->op == IR_SAR || in->op == IR_MUL ||
+         in->op == IR_SHL) &&
         in->a.kind == IRO_VREG &&
         in->b.kind == IRO_IMM && !irt_is_fp(in->type)) {
       rec.epoch = o->epoch;
@@ -4962,6 +5026,7 @@ static void opt_resize(Opt *o) {
   o->dr = realloc(o->dr, sizeof(DefRec) * (nv + 1));
   o->wser = realloc(o->wser, sizeof(int) * (nv + 1));
   o->b01_epoch = realloc(o->b01_epoch, sizeof(int) * (nv + 1));
+  o->b01_all = realloc(o->b01_all, nv + 1);
   memset(o->dr + old + 1, 0, sizeof(DefRec) * (nv - old));
   memset(o->wser + old + 1, 0, sizeof(int) * (nv - old));
   memset(o->b01_epoch + old + 1, 0, sizeof(int) * (nv - old));
@@ -5174,6 +5239,7 @@ static void opt_rounds(IrFunc *f) {
   o->dr = calloc(o->nv + 1, sizeof(DefRec));
   o->wser = calloc(o->nv + 1, sizeof(int));
   o->b01_epoch = calloc(o->nv + 1, sizeof(int));
+  o->b01_all = calloc(o->nv + 1, 1);
   // A round with IV steps (at most IV_ROUNDS_MAX of them) buys one more, because
   // they leave copies and dead chains for the next round to fold.
   int ivrounds = 0, srounds = 0;
@@ -5191,6 +5257,7 @@ static void opt_rounds(IrFunc *f) {
       o->w = 1;
     o->cur = realloc(o->cur, sizeof(uint64_t) * o->w);
     compute_avail(o);
+    find_b01(o);
     for (int i = 0; i < f->nblocks; i++)
       walk_block(o, f->blocks[i], i);
     if (ir_opt_level >= 2 && jthread_enabled())
@@ -5238,6 +5305,7 @@ static void opt_rounds(IrFunc *f) {
   free(o->dr);
   free(o->wser);
   free(o->b01_epoch);
+  free(o->b01_all);
   free(o->facts);
   free(o->gen);
   free(o->base);

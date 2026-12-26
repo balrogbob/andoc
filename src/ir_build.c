@@ -57,6 +57,7 @@ typedef struct Try {
   EhPad pad;             // what enters it
   IrBlock *lpad;         // its landing pad, once a call needs one
   IrBlock *enter;        // where the variables have the pointer and the selector
+  bool ends;             // instead, an exception ends the program (IrInst.terminates)
 } Try;
 
 // The two parts of a complex value.
@@ -183,6 +184,42 @@ static const char *agg_value_problem(Type *t) {
   if (t->align > max_align())
     return "over-aligned struct or union by value";
   return agg_problem(t, 0, agg_always_mem(t));
+}
+
+static bool only_integers(Type *t, int64_t base, int depth) {
+  if (depth > 32)
+    return false;
+  switch (t->kind) {
+  case TY_STRUCT: case TY_UNION:
+    if (t->is_complex)
+      return false;
+    for (Member *m = t->members; m; m = m->next) {
+      if (m->ty->size <= 0)
+        continue;
+      // One that is not aligned is passed in memory on x86_64.
+      if (!m->is_bitfield && m->ty->align > 0 && (base + m->offset) % m->ty->align)
+        return false;
+      if (!only_integers(m->ty, base + m->offset, depth + 1))
+        return false;
+    }
+    return true;
+  case TY_ARRAY:
+    return only_integers(t->base, base, depth + 1);
+  case TY_PTR: case TY_BOOL: case TY_CHAR: case TY_SHORT: case TY_INT: case TY_LONG: case TY_LLONG: case TY_ENUM:
+    return true;
+  default:
+    return false;
+  }
+}
+
+// The unsigned type as which an aggregate is passed and returned, or NULL. Every
+// ABI passes a small one that has only integers and pointers as one integer. As
+// such it needs no memory for the call.
+static Type *agg_as_int(Type *t) {
+  if (t->kind != TY_STRUCT && t->kind != TY_UNION)
+    return NULL;
+  Type *i = t->size == 8 ? ty_ullong : t->size == 4 ? ty_uint : t->size == 2 ? ty_ushort : t->size == 1 ? ty_uchar : NULL;
+  return i && only_integers(t, 0, 0) ? i : NULL;
 }
 
 // Unsignedness of a comparison after the usual conversions.
@@ -636,7 +673,9 @@ static void emit_ret_pair(Ctx *c, Pair p) {
 static int narrow(Ctx *c, int v, Type *t) {
   if (!is_intlike(t) || t->size >= 4)
     return v;
-  return emit_cvt(c, is_uns(t) ? IR_ZEXT : IR_SEXT, IRT_I32, v, t->size * 8);
+  v = emit_cvt(c, is_uns(t) ? IR_ZEXT : IR_SEXT, IRT_I32, v, t->size * 8);
+  c->cur->insts[c->cur->ninsts - 1].is_bool = t->kind == TY_BOOL;
+  return v;
 }
 
 // Converts value v of C type `from` to C type `to`, as convert() does.
@@ -647,6 +686,8 @@ static int conv(Ctx *c, int v, Type *from, Type *to) {
   if (is_agg_ty(to))
     return v;
   if (to->kind == TY_BOOL) {
+    if (from->kind == TY_BOOL)
+      return v;
     if (is_fp_ty(from))
       return emit_cmp(c, IRC_FNE, v, vop(c, zero_vreg(c, vtype(c, v))));
     return emit_cmp(c, IRC_NE, v, ir_imm_op(0, vtype(c, v)));
@@ -800,7 +841,9 @@ static int load_value(Ctx *c, IrAddr a, Type *t, bool vol) {
   IrType t2 = ir_type(c, t);
   if (t2 == IRT_I64)
     return emit_load(c, a, IRT_I64, 8, false, vol);
-  return emit_load(c, a, IRT_I32, t->size, !is_uns(t), vol);
+  int v = emit_load(c, a, IRT_I32, t->size, !is_uns(t), vol);
+  c->cur->insts[c->cur->ninsts - 1].is_bool = t->kind == TY_BOOL;
+  return v;
 }
 
 static void store_value(Ctx *c, IrAddr a, Type *t, int v, bool vol) {
@@ -1236,7 +1279,12 @@ static int gen_call(Ctx *c, Node *n, Pair *pair) {
     } else if (vector_as_int(a->ty)) {
       v = emit_cvt(c, IR_BITCAST, IRT_I64, v, 0);
     }
+    Type *as = is_agg_ty(a->ty) ? agg_as_int(a->ty) : NULL;
+    if (as)
+      v = load_value(c, (IrAddr){.kind = IRA_VREG, .vreg = v}, as, false);
     args[i] = vop(c, v);
+    if (as)
+      continue;
     if (is_agg_ty(a->ty) || vector_by_ref(a->ty))
       args[i].aggr = a->ty;
   }
@@ -1265,6 +1313,11 @@ static int gen_call(Ctx *c, Node *n, Pair *pair) {
 
   bool ret_void = rty->kind == TY_VOID;
   bool ret_agg = is_agg_ty(rty) && !pair;
+  Type *ret_as = ret_agg ? agg_as_int(rty) : NULL;
+  if (ret_as) {      // stored in a temporary after the call
+    ret_agg = false;
+    rty = ret_as;
+  }
   IrType rt = ret_void ? IRT_I32 : vector_as_int(rty) ? IRT_I64 : ir_type(c, pair ? rty->base : rty);
   // An aggregate result is written to a new temporary, whose address is
   // passed in b (the temporary must be set up before the call).
@@ -1281,8 +1334,11 @@ static int gen_call(Ctx *c, Node *n, Pair *pair) {
   in->is_sret = ft->is_sret;
   in->is_noreturn = noret;
   in->nothrow = n->nothrow;
-  if (c->cur_try && !n->nothrow)
+  bool has_pad = c->cur_try && !n->nothrow && !c->cur_try->ends;
+  if (has_pad)
     in->target[1] = landing_pad(c, c->cur_try);
+  else if (c->cur_try && !n->nothrow)
+    in->nothrow = in->terminates = true;
   if (!direct)
     in->a = vop(c, fp);
   if (ret_agg) {
@@ -1303,7 +1359,7 @@ static int gen_call(Ctx *c, Node *n, Pair *pair) {
   if (noret) {
     emit(c, IR_UNREACHABLE, IRT_I32);
     c->cur = NULL;
-  } else if (c->cur_try && !n->nothrow) {
+  } else if (has_pad) {
     place(c, alloc_block(c));
   }
   if (ret_agg)
@@ -1315,6 +1371,11 @@ static int gen_call(Ctx *c, Node *n, Pair *pair) {
     dst = emit_cvt(c, IR_BITCAST, IRT_F64, dst, 0);
   if (dst >= 0)
     dst = narrow(c, dst, rty);
+  if (ret_as) {
+    int addr = agg_temp_addr(c, n->ty);
+    store_value(c, (IrAddr){.kind = IRA_VREG, .vreg = addr}, ret_as, dst, false);
+    return addr;
+  }
   return dst;
 }
 
@@ -1809,7 +1870,10 @@ static void gen_return(Ctx *c, Node *n) {
     return;
   }
   int v = -1;
-  if (n->lhs) {
+  Type *as = is_agg_ty(rt) ? agg_as_int(rt) : NULL;
+  if (as && n->lhs)
+    v = load_value(c, (IrAddr){.kind = IRA_VREG, .vreg = gen_expr(c, n->lhs)}, as, false);
+  else if (n->lhs) {
     int x = gen_expr(c, n->lhs);
     if (rt->kind != TY_VOID)
       v = conv(c, x, n->lhs->ty, rt);
@@ -2003,7 +2067,7 @@ static int get_local(Ctx *c, Obj *v) {
 // Goes on with the exception of t outside of it.
 static void gen_resume(Ctx *c, Try *t) {
   int ptr = get_local(c, t->node->eh_ptr), sel = get_local(c, t->node->eh_sel);
-  if (t->outer) {
+  if (t->outer && !t->outer->ends) {
     set_local(c, t->outer->node->eh_ptr, ptr);
     set_local(c, t->outer->node->eh_sel, sel);
     jump(c, t->outer->enter);
@@ -2012,6 +2076,7 @@ static void gen_resume(Ctx *c, Try *t) {
   IrInst *in = emit(c, IR_RESUME, IRT_I64);
   in->a = vop(c, ptr);
   in->b = vop(c, sel);
+  in->terminates = t->outer != NULL;
   c->cur = NULL;
 }
 
@@ -2022,7 +2087,16 @@ static void gen_try(Ctx *c, Node *n) {
   Try *t = xcalloc(1, sizeof(Try)), *handler = c->cur_handler;
   t->outer = c->cur_try;
   t->node = n;
-  t->pad.cleanup = n->eh_cleanup;
+  // Nothing has to be cleaned up on the way to std::terminate.
+  t->ends = n->eh_terminate || (!n->eh_ntypes && t->outer && t->outer->ends);
+  if (t->ends) {
+    c->cur_try = t;
+    gen_stmt(c, n->then);
+    c->cur_try = t->outer;
+    return;
+  }
+  // A handler for some types does take the others, to pass them on.
+  t->pad.cleanup = n->eh_cleanup || (t->outer && t->outer->ends);
   eh_pad_types(&t->pad, n->eh_types, n->eh_ntypes);
   if (t->outer)
     eh_pad_add(&t->pad, &t->outer->pad);
@@ -2271,6 +2345,9 @@ static void build(Ctx *c) {
     f->has_ret = f->ret_cx = true;
     f->ret_type = ir_type(c, rt->base);
     ir_complex_seen(f->ret_type, rt);
+  } else if (is_agg_ty(rt) && agg_as_int(rt)) {
+    f->has_ret = true;
+    f->ret_type = ir_type(c, agg_as_int(rt));
   } else if (is_agg_ty(rt)) {
     // The result is returned through an address (IR_RET with aggr).
     f->has_ret = false;
@@ -2319,7 +2396,8 @@ static void build(Ctx *c) {
       i++;
       continue;
     }
-    IrType t = ir_type(c, v->ty);
+    Type *as = is_agg_ty(v->ty) ? agg_as_int(v->ty) : NULL;
+    IrType t = ir_type(c, as ? as : v->ty);
     f->param_types[i] = t;
     VarInfo *vi = calloc(1, sizeof(VarInfo));
     ptr_put(&c->vars, v, vi);
@@ -2335,7 +2413,7 @@ static void build(Ctx *c) {
     }
     if (vector_as_int(v->ty))
       f->param_types[i] = t = IRT_I64;
-    if (is_agg_ty(v->ty)) {
+    if (is_agg_ty(v->ty) && !as) {
       f->param_aggr[i] = v->ty;
       vi->slot = ir_new_slot(f, v->ty->size, MAX(v->ty->align, v->align), v);
       ptmp[i] = -1;
@@ -2358,6 +2436,7 @@ static void build(Ctx *c) {
     in->has_dst = true;
     in->dst = d;
     in->imm = i;
+    in->is_bool = v->ty->kind == TY_BOOL && target.arch == ARCH_X86_64 && target.os != OS_WINDOWS;   // see extend_params
   }
   // AAPCS64 and the Windows x64 convention leave the bits above a char or
   // short argument unspecified, so the callee extends it. x86-64 callers do
@@ -2382,6 +2461,7 @@ static void build(Ctx *c) {
       in->a = vop(c, ptmp[i]);
       in->from_type = IRT_I32;
       in->bits = v->ty->size * 8;
+      in->is_bool = v->ty->kind == TY_BOOL;
     }
     if (vector_by_ref(v->ty) || vector_as_int(v->ty)) {
       IrType t = ir_type(c, v->ty);
@@ -2391,11 +2471,12 @@ static void build(Ctx *c) {
       vi->promoted = promotable(c, v);
       vi->vreg = ptmp[i];
     }
-    if (vi->promoted || is_agg_ty(v->ty))
+    Type *as = is_agg_ty(v->ty) ? agg_as_int(v->ty) : NULL;
+    if (vi->promoted || (is_agg_ty(v->ty) && !as))
       continue;
     check_align(c, v);
     vi->slot = ir_new_slot(f, v->ty->size, MAX(v->ty->align, v->align), v);
-    store_value(c, (IrAddr){.kind = IRA_SLOT, .slot = vi->slot}, v->ty, ptmp[i],
+    store_value(c, (IrAddr){.kind = IRA_SLOT, .slot = vi->slot}, as ? as : v->ty, ptmp[i],
                 v->ty->is_volatile);
   }
 

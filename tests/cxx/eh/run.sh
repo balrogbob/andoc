@@ -43,7 +43,8 @@ for a in $archs; do
   f=$(flags $a)
   for o in 0 1 2 3; do
     for t in basic regs system ptr; do
-      if $ANDOC $f -O$o -fandoc-eh "$SRC/$t.c" -o "$d/$t$o" -lpthread; then
+      nc=; [ $t = system ] && nc=-fnon-call-exceptions   # it throws from a signal handler
+      if $ANDOC $f -O$o -fandoc-eh $nc "$SRC/$t.c" -o "$d/$t$o" -lpthread; then
         expect "$t $a -O$o" $a "$d/$t$o" "$SRC/expected/$t.txt"
       else bad "$t $a -O$o (compile)"; fi
     done

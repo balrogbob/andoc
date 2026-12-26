@@ -359,7 +359,9 @@ typedef struct IrInst {
   bool is_noreturn;
   bool is_sret;      // IR_CALL: the first argument is the address of a C++ class
                      // result (Type.is_sret)
+  bool is_bool;      // IR_LOAD, IR_ZEXT, IR_PARAM: the result is a bool, 0 or 1
   bool nothrow;      // IR_CALL: no exception leaves it
+  bool terminates;   // IR_CALL, with nothrow set, and IR_RESUME: because an exception ends the program there
   bool exact;        // IR_SDIV: no remainder; IR_SAR: the bits shifted out are 0;
                      // IR_LOAD, IR_STORE of a V128: aligned
   bool insn_mem;     // IR_INSN: addr is used
@@ -466,6 +468,8 @@ IrBlock *ir_unwind(IrBlock *b);
 
 // Block layout (ir_layout.c): marks cold blocks and moves them after the hot
 // ones, keeping each group in its current order. Run by ir_regalloc at -O2.
+// Sets IrBlock.cold.
+void ir_mark_cold(IrFunc *f);
 void ir_layout(IrFunc *f);
 
 // Rebuild preds/succs (and loop_depth estimates) from the terminators.
@@ -475,6 +479,11 @@ void ir_compute_edges(IrFunc *f);
 // Remove blocks unreachable from the entry and renumber ids.
 void ir_remove_unreachable(IrFunc *f);     // then ir_compute_cfg
 void ir_drop_unreachable(IrFunc *f);       // then ir_compute_edges
+
+// The order in which to place the frame slots: the most used ones first, for
+// short offsets. Those that nothing in f refers to are left out, unless used[s]
+// is set. Returns how many order[] has.
+int ir_slot_order(IrFunc *f, const bool *used, int *order);
 
 // Reads and writes of one instruction, as vreg numbers. ir_inst_uses
 // returns the full number of uses (call arguments included, so it can exceed

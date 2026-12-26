@@ -308,6 +308,7 @@ struct Token {
 extern int opt_c_version;
 extern int opt_cxx_version;   // C++: 201103, 201402, 201703 or 202002; 0 in C
 extern bool opt_exceptions;   // C++: not -fno-exceptions
+extern bool opt_non_call_exceptions;   // a signal handler may throw
 
 bool same_text(Token *tok, char *op);
 // tok's text == op. Most calls are told apart by the first character (but a
@@ -666,6 +667,7 @@ struct Node {
   int eh_ntypes;
   bool eh_cleanup;  // the handler also runs for exceptions that others catch
   bool nothrow;     // ND_FUNCALL: cannot throw
+  bool eh_terminate; // ND_TRY: catches everything, and the handler only calls std::terminate
   bool exact;       // ND_DIV: a pointer difference, which has no remainder
 
   // Labels, gotos, switches: the innermost declaration of a variably modified
@@ -1245,11 +1247,13 @@ typedef struct {     // the tables of one function
   int ncfi, cap_cfi;
   EhCall *calls;     // the calls that can throw, in order
   int ncalls, cap_calls;
-  bool has_pads;
+  bool has_pads;     // there is a table of the calls
+  bool apart;        // the last call must not be in an entry with the next one
 } EhFunc;
 
 int eh_type_id(Obj *type);                       // the selector value of a type_info (NULL: catch (...))
 Obj *eh_type_obj(int id);                        // the inverse
+void eh_no_entry(EhFunc *f);                     // a call is in no entry, so that an exception ends the program
 bool eh_catches_all(EhPad *p);                   // whether p has a catch (...)
 void eh_pad_types(EhPad *p, Obj **types, int n); // appends types to p
 void eh_pad_add(EhPad *p, EhPad *outer);         // appends what the pad further out catches

@@ -1107,6 +1107,48 @@ void ir_free(IrFunc *f) {
   f->nblocks = f->cap_blocks = f->nvregs = f->cap_vregs = f->nslots = f->cap_slots = 0;
 }
 
+// --- Frame slots -----------------------------------------------------------
+
+static double *slot_weight;
+
+static int by_weight(const void *p, const void *q) {
+  int a = *(const int *)p, b = *(const int *)q;
+  return slot_weight[a] != slot_weight[b] ? (slot_weight[a] < slot_weight[b] ? 1 : -1) : a - b;
+}
+
+int ir_slot_order(IrFunc *f, const bool *used, int *order) {
+  double *w = calloc(f->nslots + 1, sizeof(double));
+  int **uses = NULL, cap = 0;
+  for (int b = 0; b < f->nblocks; b++)
+    for (int k = 0; k < f->blocks[b]->ninsts; k++) {
+      IrInst *in = &f->blocks[b]->insts[k];
+      if ((ir_has_addr(in) || (in->op == IR_PARAM && in->aggr)) && in->addr.kind == IRA_SLOT)
+        w[in->addr.slot]++;
+      if (in->has_dst && f->vregs[in->dst].loc.kind == IRL_SPILL)
+        w[f->vregs[in->dst].loc.slot]++;
+      if (4 + in->nargs > cap)
+        uses = realloc(uses, sizeof(int *) * (cap = 2 * (4 + in->nargs)));
+      int n = ir_inst_uses(in, uses, cap);
+      for (int u = 0; u < n; u++)
+        if (f->vregs[*uses[u]].loc.kind == IRL_SPILL)
+          w[f->vregs[*uses[u]].loc.slot]++;
+    }
+  for (int v = 0; v < f->nvregs; v++)
+    if (f->vregs[v].loc.kind == IRL_SPILL)
+      w[f->vregs[v].loc.slot] += 0.01;
+  int n = 0;
+  for (int s = 0; s < f->nslots; s++)
+    if (w[s] > 0 || used[s]) {
+      w[s] /= MAX(f->slots[s].size, 8);
+      order[n++] = s;
+    }
+  slot_weight = w;
+  qsort(order, n, sizeof(int), by_weight);
+  free(w);
+  free(uses);
+  return n;
+}
+
 // --- Driver --------------------------------------------------------------
 
 // Per-module state: the IR as built (pristine, for inlining) and the set of
@@ -1337,6 +1379,58 @@ static void optimize_kept(Keep *k, IrFunc **inl, IrFunc **irs, bool later) {
   }
 }
 
+// Whether an exception can leave f, if the functions in `safe` let none out.
+static bool lets_out(IrFunc *f, HashMap *safe) {
+  for (int b = 0; b < f->nblocks; b++)
+    for (int k = 0; k < f->blocks[b]->ninsts; k++) {
+      IrInst *in = &f->blocks[b]->insts[k];
+      if (in->op == IR_RESUME && !in->terminates)
+        return true;
+      if (in->op == IR_CALL && !in->nothrow && !(in->callee && hashmap_get(safe, in->callee->name)) &&
+          !(in->target[1] && eh_catches_all(in->target[1]->pad)))
+        return true;
+    }
+  return false;
+}
+
+// Finds the functions that let no exception out, and frees their callers from
+// what would be done about one.
+static void mark_nothrow(Obj **fns, IrFunc **irs, int nf) {
+  HashMap safe = {0};
+  bool any = false;
+  for (int i = 0; i < nf; i++)
+    if (!fns[i]->is_weak || (opt_cxx_version && !fns[i]->is_weak_attr)) {   // else another file's may be called
+      hashmap_put(&safe, fns[i]->name, (void *)1);
+      any = true;
+    }
+  for (bool again = any; again;) {
+    again = false;
+    for (int i = nf - 1; i >= 0; i--)
+      if (hashmap_get(&safe, fns[i]->name) && lets_out(irs[i], &safe)) {
+        hashmap_delete(&safe, fns[i]->name);
+        again = true;
+      }
+  }
+  for (int i = 0; i < nf; i++) {
+    bool changed = false;
+    for (int b = 0; b < irs[i]->nblocks; b++)
+      for (int k = 0; k < irs[i]->blocks[b]->ninsts; k++) {
+        IrInst *in = &irs[i]->blocks[b]->insts[k];
+        if (in->op == IR_CALL && (!in->nothrow || in->terminates) && in->callee && hashmap_get(&safe, in->callee->name)) {
+          changed |= in->target[1] != NULL;
+          in->target[1] = NULL;
+          in->nothrow = true;
+          in->terminates = false;
+        }
+      }
+    if (changed) {
+      ir_remove_unreachable(irs[i]);
+      ir_verify(irs[i], "after mark_nothrow");
+    }
+  }
+  free(safe.buckets);
+}
+
 void ir_compile_module(Obj *prog, ObjFile *out) {
   memset(&built_ir, 0, sizeof(built_ir));
   memset(&handled, 0, sizeof(handled));
@@ -1366,6 +1460,9 @@ void ir_compile_module(Obj *prog, ObjFile *out) {
     irs[nf] = f;
     nf++;
   }
+
+  if (opt_exceptions && opt_unwind_tables && !opt_non_call_exceptions)
+    mark_nothrow(fns, irs, nf);
 
   // 2. Module passes, on copies (the built IR stays pristine for inlining
   //    into later functions), for the functions that will be emitted.

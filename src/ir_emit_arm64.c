@@ -1086,10 +1086,11 @@ static void layout_frame(void) {
   }
   uint32_t asm_regs[2] = {0};
   bool has_call = false;
+  bool *slot_used = calloc(F->nslots + 1, sizeof(bool));
   for (int b = 0; b < F->nblocks; b++)
     for (int i = 0; i < F->blocks[b]->ninsts; i++)
       if (F->blocks[b]->insts[i].op == IR_ASM) {
-        ir_asm_frame(&F->blocks[b]->insts[i], asm_regs, NULL);
+        ir_asm_frame(&F->blocks[b]->insts[i], asm_regs, slot_used);
         has_call |= ir_asm_calls(&F->blocks[b]->insts[i]);
       }
   for (int r = 0; r < 32; r++) {
@@ -1123,10 +1124,18 @@ static void layout_frame(void) {
         outgoing = need;
     }
 
+  int own[] = {X8_SLOT, ADDR_SLOT, CXMUL_SLOT};
+  for (int i = 0; i < 3; i++)
+    if (own[i] >= 0)
+      slot_used[own[i]] = true;
+  int *order = malloc(sizeof(int) * (F->nslots + 1));
+  int nslots = ir_slot_order(F, slot_used, order);
+  free(slot_used);
+
   // Slot placement for the three frame shapes that have one. "Up" places the
   // slots from `start` upward (sp- or x29-relative, positive offsets); "down"
   // places them below x29 (negative offsets) and returns the locals size.
-  if (!has_call && F->nslots == 0 && NSAVED == 0) {
+  if (!has_call && nslots == 0 && NSAVED == 0) {
     FRAME_MODE = FM_NONE;
     BASE = SP;
     FRAME_SIZE = 0;
@@ -1137,8 +1146,8 @@ static void layout_frame(void) {
     for (int i = 0; i < NSAVED; i++)
       SAVED[i].off = 8 * (int64_t)i;
     int64_t cur = 8 * (int64_t)NSAVED;
-    for (int s = 0; s < F->nslots; s++) {
-      IrSlot *sl = &F->slots[s];
+    for (int k = 0; k < nslots; k++) {
+      IrSlot *sl = &F->slots[order[k]];
       int64_t align = sl->align < 1 ? 1 : sl->align > 16 ? 16 : sl->align;
       sl->offset = (int64_t)align_to((uint64_t)cur, (uint64_t)align);
       cur = sl->offset + sl->size;
@@ -1149,8 +1158,8 @@ static void layout_frame(void) {
     // Bottom shape: locals from x29 + 16 up to x29 + FRAME (the record is the
     // first 16 bytes, at x29). Only with no outgoing stack arguments.
     int64_t up = 16 + 8 * (int64_t)NSAVED;
-    for (int s = 0; s < F->nslots; s++) {
-      IrSlot *sl = &F->slots[s];
+    for (int k = 0; k < nslots; k++) {
+      IrSlot *sl = &F->slots[order[k]];
       int64_t align = sl->align < 1 ? 1 : sl->align > 16 ? 16 : sl->align;
       up = (int64_t)align_to((uint64_t)up, (uint64_t)align) + sl->size;
     }
@@ -1161,8 +1170,8 @@ static void layout_frame(void) {
       for (int i = 0; i < NSAVED; i++)
         SAVED[i].off = 16 + 8 * (int64_t)i;
       int64_t cur = 16 + 8 * (int64_t)NSAVED;
-      for (int s = 0; s < F->nslots; s++) {
-        IrSlot *sl = &F->slots[s];
+      for (int k = 0; k < nslots; k++) {
+        IrSlot *sl = &F->slots[order[k]];
         int64_t align = sl->align < 1 ? 1 : sl->align > 16 ? 16 : sl->align;
         sl->offset = (int64_t)align_to((uint64_t)cur, (uint64_t)align);
         cur = sl->offset + sl->size;
@@ -1177,8 +1186,8 @@ static void layout_frame(void) {
       for (int i = 0; i < NSAVED; i++)
         SAVED[i].off = -8 * (int64_t)(i + 1);
       int64_t cur = 8 * (int64_t)NSAVED;
-      for (int s = 0; s < F->nslots; s++) {
-        IrSlot *sl = &F->slots[s];
+      for (int k = 0; k < nslots; k++) {
+        IrSlot *sl = &F->slots[order[k]];
         int64_t align = sl->align < 1 ? 1 : sl->align > 16 ? 16 : sl->align;
         cur = (int64_t)align_to((uint64_t)(cur + sl->size), (uint64_t)align);
         sl->offset = -cur;
@@ -1187,6 +1196,7 @@ static void layout_frame(void) {
       PARAM_OFF = 16;
     }
   }
+  free(order);
 
   PARAM_LOC = xcalloc(F->nparams ? F->nparams : 1, sizeof(ArgLoc));
   classify_args(F->nparams, F->param_types, F->param_aggr, F->fn->ty->is_sret, PARAM_LOC);
@@ -1842,6 +1852,7 @@ static void emit_copy_zero(IrInst *in) {
   copy_chunks(zero, X0, 0, X1, 0, n & 7);
 }
 static EhFunc EH;
+static int64_t CALL_END;      // where the code of the last call ends
 
 // Call. Order: result address saved (if the result comes back in registers),
 // composite copies (x16 only), stack arguments (they may use x16 as a temp),
@@ -1927,7 +1938,10 @@ static void emit_call(IrInst *in) {
   } else {
     E(a64_blr(X17));
   }
-  if (!in->nothrow)
+  CALL_END = here();
+  if (in->terminates)
+    eh_no_entry(&EH);
+  else if (!in->nothrow)
     eh_call(&EH, begin, here(), in->target[1] ? in->target[1]->pad : NULL);
   if (in->has_dst) {
     if (irt_is_fp(in->type)) {
@@ -2468,11 +2482,16 @@ static void emit_terminator(IrInst *in, int next) {
     int64_t begin = here();
     obj_reloc(SEC, begin, R_AARCH64_CALL26, obj_symbol(OUT, "_Unwind_Resume"), 0);
     E(a64_bl(0));
-    eh_call(&EH, begin, here(), NULL);
-    E(a64_brk(1000));
+    if (in->terminates)
+      eh_no_entry(&EH);
+    else
+      eh_call(&EH, begin, here(), NULL);
     break;
   }
   case IR_UNREACHABLE:
+    if (here() != CALL_END)       // not after a call that does not return
+      E(a64_brk(1000));
+    break;
   case IR_TRAP:
     E(a64_brk(1000));
     break;
@@ -2644,6 +2663,7 @@ bool ir_emit_arm64(IrFunc *f, ObjFile *out) {
     E(A64_NOP);
   int64_t start = here();
   eh_start(&EH, start);
+  CALL_END = -1;
   ObjSymbol *sym = obj_symbol(out, obj_symbol_name(fn));
 
   make_aggr_slots(f);

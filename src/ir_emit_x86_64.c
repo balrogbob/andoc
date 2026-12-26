@@ -2701,7 +2701,10 @@ static void emit_setup_unit(IrInst *in, PLoc *pl, int u) {
   } else if (irt_is_fp(o->type)) {
     mov_xmm(rm_reg(p->reg[0]), vrm(o->vreg), XMM_SCRATCH);
   } else if (o->kind == IRO_IMM) {
-    enc_mov_imm(code, p->reg[0], imm_of(o));
+    if (imm_of(o) == 0)
+      enc_zero(code, p->reg[0]);
+    else
+      enc_mov_imm(code, p->reg[0], imm_of(o));
   } else {
     mov_int(8, rm_reg(p->reg[0]), setup_src(o->vreg), -1);
   }
@@ -2786,6 +2789,7 @@ static bool call_needs_stash(IrInst *in) {
 }
 
 static EhFunc eh;
+static size_t call_end;       // where the code of the last call ends
 
 // The upper halves of the ymm registers: while one may be in use, instructions
 // in the SSE encoding are slow on many processors. As the code that is called,
@@ -2863,8 +2867,10 @@ static void emit_resume(IrInst *in) {
   size_t begin = code->len;
   size_t at = enc_call(code);
   obj_reloc(sec, at, R_X86_64_PLT32, obj_symbol(O, "_Unwind_Resume"), -4);
-  eh_call(&eh, begin, code->len, NULL);
-  enc_ud2(code);
+  if (in->terminates)
+    eh_no_entry(&eh);
+  else
+    eh_call(&eh, begin, code->len, NULL);
 }
 
 static void emit_call(IrInst *in) {
@@ -2955,7 +2961,10 @@ static void emit_call(IrInst *in) {
   } else {
     enc_call_rm(code, tgt);
   }
-  if (!in->nothrow)
+  call_end = code->len;
+  if (in->terminates)
+    eh_no_entry(&eh);
+  else if (!in->nothrow)
     eh_call(&eh, begin, code->len, in->target[1] ? in->target[1]->pad : NULL);
 
   if (in->has_dst && !vdead(in->dst)) {
@@ -3581,6 +3590,11 @@ static void emit_inst(IrInst *in) {
     emit_epilogue();
     break;
   case IR_UNREACHABLE:
+    // Not after a call that does not return. (On Windows, the return address
+    // of a call at the end would belong to the next function.)
+    if (code->len != call_end || target.ms_abi)
+      enc_ud2(code);
+    break;
   case IR_TRAP:
     enc_ud2(code);
     break;
@@ -3815,9 +3829,6 @@ static int64_t layout_frame(void) {
   // no space.
   bool has_call = asm_calls;
   int64_t maxout = 0, args_align = 16;
-  for (int v = 0; v < F->nvregs; v++)
-    if (F->vregs[v].loc.kind == IRL_SPILL)
-      slot_used[F->vregs[v].loc.slot] = true;
   if (sret_slot >= 0)
     slot_used[sret_slot] = true;
   if (call_tmp_slot >= 0)
@@ -3833,9 +3844,6 @@ static int64_t layout_frame(void) {
     IrBlock *b = F->blocks[k];
     for (int i = 0; i < b->ninsts; i++) {
       IrInst *in = &b->insts[i];
-      if ((ir_has_addr(in) ||
-           (in->op == IR_PARAM && in->aggr)) && in->addr.kind == IRA_SLOT)
-        slot_used[in->addr.slot] = true;
       if (in->op == IR_CALL) {
         has_call = true;
         PLoc *pl = calloc(in->nargs ? in->nargs : 1, sizeof(PLoc));
@@ -3850,6 +3858,13 @@ static int64_t layout_frame(void) {
       }
     }
   }
+
+  int *order = malloc(sizeof(int) * (F->nslots + 1));
+  int nslots = ir_slot_order(F, slot_used, order);
+  for (int s = 0; s < F->nslots; s++)
+    slot_used[s] = false;
+  for (int k = 0; k < nslots; k++)
+    slot_used[order[k]] = true;
 
   // A slot needing 16-byte alignment (a V128 spill) is addressed from rsp, so
   // such a function must keep rsp 16-aligned, as a function that calls does.
@@ -3880,10 +3895,8 @@ static int64_t layout_frame(void) {
   if (has_call || need16 || ms_frame) {
     // Framed: the outgoing area at rsp+0, the slots above it.
     int64_t cur = maxout;
-    for (int s = 0; s < F->nslots; s++) {
-      IrSlot *sl = &F->slots[s];
-      if (!slot_used[s])
-        continue;
+    for (int k = 0; k < nslots; k++) {
+      IrSlot *sl = &F->slots[order[k]];
       int64_t a = MIN(sl->align, frame_align);
       cur = align_up(cur, a);
       sl->offset = cur;
@@ -3903,10 +3916,8 @@ static int64_t layout_frame(void) {
     // slot area is at most 128 bytes: it goes in the red zone below rsp, with
     // no sub. Larger areas are reserved with sub rsp, rounded to 16.
     int64_t cur = 0;
-    for (int s = 0; s < F->nslots; s++) {
-      IrSlot *sl = &F->slots[s];
-      if (!slot_used[s])
-        continue;
+    for (int k = 0; k < nslots; k++) {
+      IrSlot *sl = &F->slots[order[k]];
       int64_t a = sl->align > 16 ? 16 : sl->align;
       cur = align_up(cur + sl->size, a);
       sl->offset = -cur; // relative to the top of the area for now
@@ -3920,6 +3931,7 @@ static int64_t layout_frame(void) {
   }
   entry_adj = 8 * nsaved + frame_sub;
   free(slot_used);
+  free(order);
   return entry_adj;
 }
 
@@ -4236,6 +4248,7 @@ bool ir_emit_x86_64(IrFunc *f, ObjFile *out) {
   bool has_asm = false;
   fn_start = start;
   eh_start(&eh, start);
+  call_end = 0;
 
   nlab = nfix = 0;
   for (int i = 0; i < f->nblocks; i++)
