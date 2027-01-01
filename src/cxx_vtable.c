@@ -1197,7 +1197,7 @@ static void class_typeinfo(Data *d, CxxClass *c, Token *tok) {
         if (c->vbases[k].cls == b->cls)
           off = c->vbases[k].vcall;
     put_ref(d, typeinfo_of(b->cls->ty, tok), 0);
-    put_word(d, off * 256 | (b->is_virtual ? 1 : 0) | (b->access == AC_PUBLIC ? 2 : 0), target.long_size);
+    put_word(d, off * 256 | (b->is_virtual ? 1 : 0) | (b->access == AC_PUBLIC ? 2 : 0), ty_uintptr->size);
   }
 }
 

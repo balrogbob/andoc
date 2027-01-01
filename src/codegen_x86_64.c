@@ -2546,13 +2546,16 @@ static void gen_funcall_ms(Node *n) {
   }
 
   clean_upper();
+  if (!direct)
+    enc_load(code, 8, R11, rm_mem(RBP, temp_disp(kcallee)));
+  size_t call = code->len;
   if (direct) {
     size_t at = enc_call(code);
     reloc(at, R_X86_64_PLT32, obj_symbol_name(n->lhs->var), -4);
   } else {
-    enc_load(code, 8, R11, rm_mem(RBP, temp_disp(kcallee)));
     enc_call_r(code, R11);
   }
+  end_call(call, n->nothrow);
   if (calign > 16)
     enc_load(code, 8, RSP, rm_mem(RBP, n->var->offset));
   else
@@ -3469,7 +3472,9 @@ static void gen_resume(Try *t) {
     emit_jmp(t->outer->enter);
     return;
   }
-  enc_mov_rr(code, 8, RDI, RAX);
+  enc_mov_rr(code, 8, target.ms_abi ? RCX : RDI, RAX);
+  if (target.ms_abi)
+    enc_alu_ri(code, ALU_SUB, 8, rm_reg(RSP), 32);   // the callee's home area
   size_t call = code->len, at = enc_call(code);
   reloc(at, R_X86_64_PLT32, "_Unwind_Resume", -4);
   eh_call(&eh, call, code->len, NULL);
@@ -4123,7 +4128,7 @@ static void gen_function(Obj *fn) {
   obj_define(sym, text_sec, start, code->len - start, ST_FUNC);
   set_func_binding(sym, fn);
   if (target.ms_abi)
-    win_unwind_emit(out_obj, text_sec, start, code->len, &ms_unw);
+    win_unwind_emit(out_obj, text_sec, start, code->len, &ms_unw, &eh);
   eh_emit(out_obj, text_sec, &eh, code->len);
 }
 

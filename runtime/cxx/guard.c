@@ -6,6 +6,18 @@
 
 typedef struct { unsigned char ready, busy, pad[2]; uint32_t owner; } Guard;
 
+#if defined(__ANDOC_WINDOWS__) && !defined(__ANDOC_POSIX__)
+// SRWLOCK and CONDITION_VARIABLE
+static void *mutex, *changed;
+void AcquireSRWLockExclusive(void **);
+void ReleaseSRWLockExclusive(void **);
+int SleepConditionVariableSRW(void **, void **, unsigned ms, unsigned flags);
+void WakeAllConditionVariable(void **);
+#define pthread_mutex_lock AcquireSRWLockExclusive
+#define pthread_mutex_unlock ReleaseSRWLockExclusive
+#define pthread_cond_wait(c, m) SleepConditionVariableSRW(c, m, ~0u, 0)
+#define pthread_cond_broadcast WakeAllConditionVariable
+#else
 // All guards share a mutex and a condition variable, in memory that is large
 // enough for any C library's (all zero: the static initializer on glibc and
 // bionic).
@@ -14,6 +26,7 @@ int pthread_mutex_lock(void *);
 int pthread_mutex_unlock(void *);
 int pthread_cond_wait(void *, void *);
 int pthread_cond_broadcast(void *);
+#endif
 
 static uint32_t this_thread(void) { return (uint32_t)((uintptr_t)__cxa_get_globals() >> 3); }
 
@@ -48,7 +61,9 @@ static void finish(Guard *g, bool ready) {
 void __cxa_guard_release(Guard *g) { finish(g, true); }
 void __cxa_guard_abort(Guard *g) { finish(g, false); }
 
+#ifndef __ANDOC_WINDOWS__   // there it is in exit_win.c
 int __cxa_thread_atexit_impl(Destructor, void *, void *);
 int __cxa_thread_atexit(Destructor d, void *obj, void *module) {
   return __cxa_thread_atexit_impl(d, obj, module);
 }
+#endif

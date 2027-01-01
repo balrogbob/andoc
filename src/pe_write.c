@@ -569,7 +569,7 @@ static void resolve_special(void) {
     if (y->local || has_def(y) || !y->referenced)
       continue;
     char *n = y->name;
-    if (!strcmp(n, "__ImageBase"))
+    if (!strcmp(n, "__ImageBase") || !strcmp(n, "__dso_handle"))
       y->lkind = PL_IMAGEBASE;
     else if (!strcmp(n, "__init_array_start"))
       y->lkind = PL_INIT_START;
@@ -700,6 +700,18 @@ static int cmp_pdata(const void *a, const void *b) {
   return u < v ? -1 : u > v;
 }
 
+// The address of a weak symbol that nothing defines is 0, which no rip-relative
+// operand reaches: lea foo(%rip),%reg becomes mov $0,%reg, of the same size.
+static bool relax_null(uint8_t *loc, uint64_t at, uint8_t opcode) {
+  if (at < 3 || (loc[-3] & 0xfb) != 0x48 || loc[-2] != opcode || (loc[-1] & 0xc7) != 0x05)
+    return false;
+  loc[-1] = (uint8_t)(0xc0 | (loc[-1] >> 3 & 7));
+  loc[-2] = 0xc7;
+  loc[-3] = (uint8_t)(0x48 | (loc[-3] >> 2 & 1));
+  wr32(loc, 0);
+  return true;
+}
+
 static void apply_relocs(ISec *is, uint8_t *img, uint64_t file_of_sec) {
   ObjSection *s = is->sec;
   char *file = is->file ? is->file->name : "<linker>";
@@ -725,6 +737,8 @@ static void apply_relocs(ISec *is, uint8_t *img, uint64_t file_of_sec) {
       break;
     case R_X86_64_PC32:
     case R_X86_64_PLT32:
+      if (unresolved && A == -4 && relax_null(loc, r->offset, 0x8d))
+        break;
       if (unresolved)
         S = P - A;  // a call to a missing weak function falls through
       v = (int64_t)(S + A - P);
@@ -774,6 +788,8 @@ static void apply_relocs(ISec *is, uint8_t *img, uint64_t file_of_sec) {
       // address itself (lea foo(%rip),%reg), and a call through it a direct
       // call. Code generated without -fPIC (target.pic is false) has none of
       // these; anything else is an error.
+      if (unresolved && relax_null(loc, r->offset, 0x8b))
+        break;
       if (loc - 2 >= img && loc[-2] == 0x8b && !unresolved) {
         loc[-2] = 0x8d;
       } else if (loc - 2 >= img && loc[-2] == 0xff && loc[-1] == 0x15 && !unresolved &&

@@ -1,5 +1,6 @@
-// eh_frame.c - unwind tables of the ELF targets: .eh_frame and, for functions
-// with handlers, .gcc_except_table (see "Exceptions" in docs/CXX.md).
+// eh_frame.c - unwind tables: .eh_frame (but on Windows, which has .pdata and
+// .xdata, see win_unwind_emit) and, for functions with handlers,
+// .gcc_except_table (see "Exceptions" in docs/CXX.md).
 //
 // A back end records what its prologue does to the stack (eh_cfa, eh_saved)
 // and which calls can throw (eh_call); eh_emit then writes the function's
@@ -114,11 +115,11 @@ void eh_start(EhFunc *f, uint64_t begin) {
   f->begin = begin;
   f->ncfi = f->ncalls = 0;
   f->has_pads = f->apart = false;
-  f->on = opt_unwind_tables && target.os != OS_WINDOWS;
+  f->on = opt_unwind_tables;
 }
 
 static void add_cfi(EhFunc *f, uint64_t at, int op, int reg, int64_t off) {
-  if (!f->on)
+  if (!f->on || target.os == OS_WINDOWS)
     return;
   if (f->ncfi == f->cap_cfi) {
     f->cap_cfi = f->cap_cfi ? 2 * f->cap_cfi : 16;
@@ -229,7 +230,7 @@ static void begin_object(ObjFile *o) {
   if (obj == o)
     return;
   obj = o;
-  eh_sec = obj_section(o, ".eh_frame", SEC_PROGBITS, SECF_ALLOC, 8);
+  eh_sec = target.os == OS_WINDOWS ? NULL : obj_section(o, ".eh_frame", SEC_PROGBITS, SECF_ALLOC, 8);
   cie_off[0] = cie_off[1] = -1;
   text_sym = lsda_sym = NULL;
 }
@@ -421,8 +422,17 @@ static uint64_t put_lsda(LsdaSec *l, EhFunc *f) {
   return at;
 }
 
+ObjSymbol *eh_win_table(ObjFile *o, ObjSection *text, EhFunc *f, uint64_t *off) {
+  if (!f->on || !f->has_pads)
+    return NULL;
+  begin_object(o);
+  LsdaSec *l = lsda_section(text);
+  *off = put_lsda(l, f);
+  return sec_sym(l->sec, &lsda_sym);
+}
+
 void eh_emit(ObjFile *o, ObjSection *text, EhFunc *f, uint64_t end) {
-  if (!f->on)
+  if (!f->on || target.os == OS_WINDOWS)
     return;
   begin_object(o);
   uint64_t lsda = 0;

@@ -148,6 +148,10 @@ void *memcpy(void *d, const void *s, size_t n);
 void *memset(void *d, int c, size_t n);
 void abort(void);
 
+// The destructors of C++ thread_local objects (runtime/cxx/exit_win.c), if the
+// module has any. They may still use all of the thread's variables.
+void __andoc_thread_dtors(void) __attribute__((weak));
+
 #define EMUTLS_FLS_OUT_OF_INDEXES 0xFFFFFFFFu
 
 // Per-thread table of objects, indexed by control->object.index - 1.
@@ -161,6 +165,14 @@ static emutls_once emutls_once_state;
 static uintptr_t emutls_next_index;   // last index handed out
 
 static void emutls_destroy(void *p) {
+  if (!p)
+    return;
+  if (__andoc_thread_dtors) {
+    FlsSetValue(emutls_key, p);
+    __andoc_thread_dtors();
+    p = FlsGetValue(emutls_key);
+    FlsSetValue(emutls_key, 0);
+  }
   emutls_array *a = p;
   for (size_t i = 0; i < a->len; i++)
     _aligned_free(a->data[i]);
