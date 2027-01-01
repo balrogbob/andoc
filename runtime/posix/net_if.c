@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* net_if.c - getifaddrs / freeifaddrs. Only the loopback interface is
  * reported (see docs/POSIX.md). */
 #include <stdlib.h>

@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* tty_pty.c - pseudo-terminals on ConPTY: posix_openpt/grantpt/unlockpt/
  * ptsname, openpty/login_tty/forkpty, and the pty master and slave fds.
  *

@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* dirent.h - directory entries (POSIX layer; Linux x86_64 struct dirent).
  * d_name holds UTF-8; names longer than 255 bytes (possible for long
  * non-ASCII names) are stored past the declared array in the DIR's buffer. */

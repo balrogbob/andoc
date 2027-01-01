@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* core_stat.c - stat, lstat, fstat, fstatat, access, faccessat, chmod,
  * fchmod, fchmodat, chown family (successful no-ops), utime, utimes,
  * utimensat, futimens, futimes, lutimes, mkfifo/mknod (ENOSYS-ish).

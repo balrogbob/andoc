@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* bits/pthreadtypes.h - pthread types for the andoc POSIX layer (x86_64-windows-posix).
  *
  * Layouts are chosen so that every object is zero-initialisable and the

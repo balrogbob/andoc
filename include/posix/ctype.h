@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* ctype.h - character classification (C and UTF-8 locales: ASCII only). */
 #ifndef _CTYPE_H
 #define _CTYPE_H 1

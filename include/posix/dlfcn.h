@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* dlfcn.h - dynamic loading (POSIX layer, on LoadLibraryW/GetProcAddress).
  * dlopen(NULL) is the program; dlsym(RTLD_DEFAULT) searches the program and
  * then every loaded module. */

@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* sys/uio.h - vector I/O (POSIX layer). */
 #ifndef _SYS_UIO_H
 #define _SYS_UIO_H 1

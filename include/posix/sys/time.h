@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* sys/time.h - time types and gettimeofday (POSIX layer). */
 #ifndef _SYS_TIME_H
 #define _SYS_TIME_H 1

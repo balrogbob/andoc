@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* tty_core.c - terminals of the POSIX layer: the termios API, the console as
  * a terminal (mode mapping, canonical and raw input with VMIN/VTIME, echo,
  * SIGWINCH, poll), the terminal ioctls, isatty/ttyname/getpass.

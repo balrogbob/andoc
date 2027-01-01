@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* bx_damage.c - BX: the DAMAGE extension 1.1.
  *
  * Every drawing operation reports the bounding box of what it changed: for

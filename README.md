@@ -232,7 +232,7 @@ The `ANDOC_IR_*` switches are for bisecting optimizer problems.
 
 ## License
 
-AndoC is source-available under the AndoC License, version 1.0 (see
+AndoC is source-available under the AndoC License, version 1.1 (see
 [LICENSE](LICENSE)). Copyright (c) 2026 Joshua Richards.
 
 - Using AndoC is free, for any purpose, personal or commercial.
@@ -245,6 +245,11 @@ AndoC is source-available under the AndoC License, version 1.0 (see
 - Unmodified AndoC binaries can be redistributed freely, with LICENSE.
 - You may modify AndoC for personal or internal use, but may not distribute
   modifications. To distribute a change, open a pull request.
+- BP and BX, the POSIX layer and X11 server for Windows (`runtime/posix`,
+  `include/posix`, their tests and documents), are under the Apache License 2.0
+  instead (see [LICENSE-APACHE](LICENSE-APACHE)), so they can also be modified
+  and distributed, alone or in other software. Programs built with them need no
+  more than the credit above.
 - A royalty-free license that removes the credit requirement is available
   for USD $5. Payment details are to be announced. One license covers one
   person or company, including its employees, for all the software it

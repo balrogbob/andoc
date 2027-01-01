@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* bx_render.h - internal to BX: what the RENDER extension's files share
  * (bx_render.c requests, bx_pix.c the pixel engine; bx_xfixes.c needs the
  * pictures too).

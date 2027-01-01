@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* stdlib.h */
 #ifndef _STDLIB_H
 #define _STDLIB_H 1

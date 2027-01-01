@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* bx_xfixes.c - BX: the XFIXES extension 4.0: regions, selection and cursor
  * tracking, cursor images and names, hiding the cursor. */
 #include <stdlib.h>

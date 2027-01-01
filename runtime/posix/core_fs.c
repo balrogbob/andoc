@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* core_fs.c - names in the file system: unlink, unlinkat, rename, renameat,
  * renameat2, mkdir, mkdirat, rmdir, chdir, fchdir, getcwd, get_current_dir_name,
  * getwd, link, linkat, symlink, symlinkat, readlink, readlinkat, realpath,

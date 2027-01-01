@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* core_time.c - clocks and sleeping: clock_gettime, clock_getres,
  * clock_settime (EPERM), clock_nanosleep, nanosleep, sleep, usleep, time,
  * gettimeofday, settimeofday (EPERM), times. getitimer/setitimer are in

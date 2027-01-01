@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* malloc.h */
 #ifndef _MALLOC_H
 #define _MALLOC_H 1

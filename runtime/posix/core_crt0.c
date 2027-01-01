@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* core_crt0.c - program startup for the POSIX layer (x86_64-windows-posix).
  *
  * mainCRTStartup (console and -mwindows programs alike):

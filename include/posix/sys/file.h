@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* sys/file.h - flock (POSIX layer; byte-range locks via LockFileEx). */
 #ifndef _SYS_FILE_H
 #define _SYS_FILE_H 1

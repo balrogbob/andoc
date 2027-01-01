@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* bx_ext.c - BX: the extension registry, and the extensions too small for a
  * file of their own (BIG-REQUESTS, XC-MISC, Generic Event).
  *

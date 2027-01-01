@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* pthread_sched.c - sched.h: yielding, CPU numbers, affinity and the policy
  * queries. Only SCHED_OTHER with priority 0 is a real policy here; other
  * policies are refused with ENOSYS, and the affinity calls apply to the

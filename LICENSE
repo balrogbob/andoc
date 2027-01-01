@@ -1,4 +1,4 @@
-AndoC License, version 1.0
+AndoC License, version 1.1
 
 Copyright (c) 2026 Joshua Richards (GitHub: balrogbob). All rights not
 expressly granted in this License are reserved.
@@ -8,7 +8,8 @@ Project: https://github.com/balrogbob/andoc
 This is a source-available license. It is not an open source license in
 the sense of the Open Source Definition, and it is not a free software
 license in the sense of the Free Software Definition, because it restricts
-the distribution of modified versions.
+the distribution of modified versions. One part of the project, BP and BX, is
+licensed separately, under the Apache License, Version 2.0: see Section 11.
 
 
 1. Definitions
@@ -16,7 +17,8 @@ the distribution of modified versions.
 1.1 "AndoC" or "the Software" means the AndoC compiler, including its
     source code, its linker, its runtime library (libandoc_rt.a), its
     bundled headers (include/), its documentation, and any other files
-    distributed by the copyright holder under this License.
+    distributed by the copyright holder under this License. It does not
+    include BP and BX, except where this License names them.
 
 1.2 "Runtime Components" means the runtime library (libandoc_rt.a) and the
     bundled headers (include/) that are part of the Software.
@@ -31,6 +33,11 @@ the distribution of modified versions.
 
 1.5 "You" means the individual or entity exercising rights under this
     License.
+
+1.6 "BP and BX" means BP (Balrog POSIX), the POSIX layer for Windows, and BX
+    (Balrog X), the X11 server built into it: the files in runtime/posix/,
+    include/posix/, tests/posix/ and tests/bx/, the documents docs/POSIX.md
+    and docs/BX.md, and the compiled form of those files.
 
 
 2. Using AndoC
@@ -185,3 +192,28 @@ CLAIM, DAMAGES, OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT,
 OR OTHERWISE, ARISING FROM, OUT OF, OR IN CONNECTION WITH THE SOFTWARE, THE
 COMPILED OUTPUT, OR THE USE OR OTHER DEALINGS IN THE SOFTWARE, EVEN IF
 ADVISED OF THE POSSIBILITY OF SUCH DAMAGES.
+
+
+11. BP and BX: Apache License, Version 2.0
+
+11.1 BP and BX are licensed under the Apache License, Version 2.0, and not
+    under Sections 1 to 10 of this License. A copy of the Apache License is
+    in the file LICENSE-APACHE. You may use, modify, and distribute BP and
+    BX, modified or not, alone or as part of other software such as
+    prettysuite (https://github.com/balrogbob/prettysuite), under its terms.
+    The limits in Sections 5 and 6 do not apply to them.
+
+11.2 The library libandoc_posix.a also holds a few files of the Runtime
+    Components that are not part of BP and BX, such as those for 128-bit
+    integers and complex numbers. Those files remain under this License.
+
+11.3 Compiled Output. As an additional permission, when AndoC places parts of
+    BP and BX into Compiled Output, you may distribute them as part of that
+    output without meeting the conditions of Section 4 of the Apache
+    License. The credit condition in Section 3.2, and the exemptions from
+    it, apply to Compiled Output that contains BP and BX as they do to any
+    other, because AndoC compiled it. They do not apply to BP and BX
+    compiled with another compiler.
+
+11.4 Contributions to BP and BX are made under the Apache License, Version
+    2.0, in place of Section 6.4.

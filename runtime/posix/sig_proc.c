@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /*
  * sig_proc.c - signals between processes: the mailbox, kill/sigqueue/killpg,
  * process groups and sessions, inheritance by children, SIGCHLD.

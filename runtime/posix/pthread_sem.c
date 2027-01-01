@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* pthread_sem.c - POSIX semaphores (semaphore.h).
  *
  * Unnamed (sem_init): a count under an SRW lock with a condition variable.

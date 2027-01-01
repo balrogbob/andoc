@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* sys/ucontext.h - machine context of a signal handler (glibc x86_64 layout).
  * A handler installed with SA_SIGINFO gets a ucontext_t * as its third
  * argument: gregs, the FXSAVE area and the signal mask of the interrupted

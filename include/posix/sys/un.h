@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* sys/un.h - AF_UNIX addresses (POSIX layer). */
 #ifndef _SYS_UN_H
 #define _SYS_UN_H 1

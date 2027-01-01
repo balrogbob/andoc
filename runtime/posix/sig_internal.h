@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* sig_internal.h - private declarations shared by the signal files
  * (runtime/posix/sig_*.c). Not used by other parts: their interface is the
  * "W2b sig" section of px_internal.h. */

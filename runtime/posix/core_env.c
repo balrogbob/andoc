@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* core_env.c - the environment: environ, getenv, setenv, unsetenv, putenv,
  * clearenv, secure_getenv.
  *

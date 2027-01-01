@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* ifaddrs.h - interface addresses (POSIX layer). */
 #ifndef _IFADDRS_H
 #define _IFADDRS_H 1

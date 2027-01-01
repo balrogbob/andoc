@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* core_dir.c - directory streams: opendir, fdopendir, readdir, readdir_r,
  * closedir, rewinddir, telldir, seekdir, dirfd, scandir, scandirat,
  * alphasort, versionsort.

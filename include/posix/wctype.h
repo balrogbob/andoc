@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* wctype.h - classification of UTF-32 wide characters. */
 #ifndef _WCTYPE_H
 #define _WCTYPE_H 1

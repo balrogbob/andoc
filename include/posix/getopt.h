@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* getopt.h */
 #ifndef _GETOPT_H
 #define _GETOPT_H 1

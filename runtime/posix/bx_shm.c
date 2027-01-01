@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* bx_shm.c - BX: MIT-SHM 1.1.
  *
  * The server attaches the client's System V segment (core_shm.c) with

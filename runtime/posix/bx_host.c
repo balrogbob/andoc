@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* bx_host.c - BX: the Win32 side of the built-in X server.
  *
  * Every top-level X window (a child of the root) gets a bx_host: a 32 bpp

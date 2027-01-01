@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* bx_sync.c - BX: the SYNC extension 3.0: counters, Await and alarms. There
  * are no system counters. */
 #include <stdlib.h>

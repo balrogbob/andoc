@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* bx_draw.c - BX: pixmaps, GCs, clipping and drawing: points, lines (thin,
  * wide, dashed), rectangles, polygons, arcs, area copies and images.
  *

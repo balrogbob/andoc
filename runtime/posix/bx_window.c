@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* bx_window.c - BX: regions, the window tree, window requests, exposures,
  * event selection/delivery/propagation, pointer and keyboard input, grabs,
  * focus, and the built-in window-manager behaviour for top-levels. */

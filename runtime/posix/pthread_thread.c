@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* pthread_thread.c - thread lifecycle, thread-specific data, once, attributes,
  * cleanup handlers and cancellation for the POSIX layer.
  *

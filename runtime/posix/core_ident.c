@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* core_ident.c - identity and system information: getuid & co (fixed ids),
  * the setuid family (success for the same id, EPERM otherwise), getlogin,
  * getpwnam/getpwuid(_r), getpwent, getgrnam/getgrgid(_r), getgrent,

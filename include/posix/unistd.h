@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* unistd.h - standard symbolic constants and types (POSIX layer).
  *
  * fork() and vfork() are "vfork-style" here: the child runs in the parent's

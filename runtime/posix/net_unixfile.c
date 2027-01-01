@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* net_unixfile.c - recognising the file behind an emulated AF_UNIX socket.
  * Kept apart from net_sock.c so that stat() does not pull in Winsock. */
 #include "net_priv.h"

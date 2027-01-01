@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* libc_ctype.c - character classification. The narrow functions are ASCII-only
  * (the C and UTF-8 locales); the wide ones know the common Unicode scripts
  * (Latin, Greek, Cyrillic, ... letters, simple case mapping, East Asian width). */

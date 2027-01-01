@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* limits.h (POSIX part; reached through include/limits.h's #include_next). */
 #ifndef _ANDOC_POSIX_LIMITS_H
 #define _ANDOC_POSIX_LIMITS_H

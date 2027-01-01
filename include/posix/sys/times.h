@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* sys/times.h - process times (POSIX layer). Ticks are 1/100 s (_SC_CLK_TCK). */
 #ifndef _SYS_TIMES_H
 #define _SYS_TIMES_H 1

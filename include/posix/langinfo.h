@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* langinfo.h - nl_langinfo for the built-in locales. */
 #ifndef _LANGINFO_H
 #define _LANGINFO_H 1

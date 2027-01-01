@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* bx_pix.c - BX: the pixel engine of the RENDER extension: reading pictures
  * (repeat, transform, filters, gradients), the compositing operators, and
  * coverage masks of trapezoids. Written from the X Rendering Extension

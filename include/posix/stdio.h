@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* stdio.h - standard input/output. */
 #ifndef _STDIO_H
 #define _STDIO_H 1

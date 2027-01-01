@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* bx_image.c - BX: PNG for the clipboard bridge.
  *
  * X programs exchange images as image/png, Windows programs as DIBs. Written

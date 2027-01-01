@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* sys/ttydefaults.h - default terminal settings (BSD heritage, as in glibc). */
 #ifndef _SYS_TTYDEFAULTS_H_
 #define _SYS_TTYDEFAULTS_H_

@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* core_dl.c - dlopen, dlsym, dlclose, dlerror, dladdr on LoadLibraryW and
  * GetProcAddress. dlopen(NULL) returns the program's module; RTLD_DEFAULT
  * searches the program then every loaded module; RTLD_NEXT searches the

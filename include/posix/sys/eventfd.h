@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* sys/eventfd.h - event counters as file descriptors (POSIX layer). */
 #ifndef _SYS_EVENTFD_H
 #define _SYS_EVENTFD_H 1

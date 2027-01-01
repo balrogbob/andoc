@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* stdio_ext.h */
 #ifndef _STDIO_EXT_H
 #define _STDIO_EXT_H 1

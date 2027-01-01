@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* bx_xkb.c - BX: the XKEYBOARD extension 1.0.
  *
  * One device (id 3, the core keyboard) with one group. The keymap is made

@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* libc_malloc.c - malloc family over the process heap. Every block carries a
  * 16-byte header {base, size}: `base` is what the heap handed out (aligned
  * blocks start later), so free() works on any block, aligned or not. */

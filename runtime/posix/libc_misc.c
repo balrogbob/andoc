@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* libc_misc.c - getopt, libgen, fnmatch, err. */
 #define _GNU_SOURCE 1
 #include <string.h>

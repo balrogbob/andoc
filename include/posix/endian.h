@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* endian.h - byte order (little endian). */
 #ifndef _ENDIAN_H
 #define _ENDIAN_H 1

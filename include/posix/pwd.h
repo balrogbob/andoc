@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* pwd.h - the password database (POSIX layer). There is one user: the
  * Windows account, with uid/gid 1000 (getuid), its profile directory as home
  * and /bin/sh as shell; uid 0 is "root" with the same home. */

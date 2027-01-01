@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* bx_cursor.c - BX: colour (ARGB) and animated cursors for RENDER, and the
  * images of cursors for XFIXES.
  *

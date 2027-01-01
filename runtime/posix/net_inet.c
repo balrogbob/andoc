@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* net_inet.c - Internet address text conversion and byte order, written
  * without Winsock: inet_pton, inet_ntop, inet_aton, inet_addr, inet_ntoa,
  * inet_network, inet_makeaddr/netof/lnaof, htons & co, in6addr_*. The output

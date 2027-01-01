@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* core_shm.c - System V shared memory (shmget, shmat, shmdt, shmctl) and
  * ftok, on named file mapping objects backed by the page file.
  *

@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* sys/statvfs.h - file system information (POSIX layer). */
 #ifndef _SYS_STATVFS_H
 #define _SYS_STATVFS_H 1

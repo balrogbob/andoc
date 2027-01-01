@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* sched.h - scheduling for the andoc x86_64-windows-posix target. Only
  * SCHED_OTHER is supported; priorities and policies are recorded, not applied. */
 #ifndef _ANDOC_SCHED_H

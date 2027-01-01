@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /*
  * sig_timer.c - timers that generate signals: alarm, ualarm,
  * setitimer/getitimer (ITIMER_REAL), timer_create/timer_settime/

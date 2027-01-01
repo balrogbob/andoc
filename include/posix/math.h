@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* math.h - mathematical functions (C11 7.12).
  * The double and float functions that take no long are ucrtbase's; the ones with
  * a long (lround, lrint, scalbln) and the long double forms (long double is

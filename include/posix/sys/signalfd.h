@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* sys/signalfd.h - signals read from a file descriptor (glibc layout of
  * struct signalfd_siginfo, 128 bytes). The fd works with read, poll and
  * select; block the signals with sigprocmask first, as on Linux. */

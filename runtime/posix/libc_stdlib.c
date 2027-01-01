@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* libc_stdlib.c - stdlib.h: integer parsing, sorting, random numbers, exit. */
 #include <stdlib.h>
 #include <string.h>

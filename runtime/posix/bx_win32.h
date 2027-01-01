@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* bx_win32.h - internal: the user32/gdi32/kernel32 declarations BX (the
  * built-in X server, bx_*.c) needs beyond include/windows. Every name here is
  * exported by the DLL its comment names (see runtime/windows/lib/*.def). */

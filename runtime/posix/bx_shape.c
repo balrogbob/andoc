@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* bx_shape.c - BX: the SHAPE extension 1.1.
  *
  * A window's shapes are regions in its own (interior) coordinates; the

@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* pthread.h - POSIX threads for the andoc x86_64-windows-posix target.
  * Implemented in runtime/posix/pthread_*.c on top of SRW locks, condition
  * variables, InitOnce, FLS and _beginthreadex. See docs/DESIGN.md (POSIX). */

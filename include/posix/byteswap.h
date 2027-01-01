@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* byteswap.h */
 #ifndef _BYTESWAP_H
 #define _BYTESWAP_H 1

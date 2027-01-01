@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* inttypes.h - LP64: 64-bit values use the l length modifier. */
 #ifndef _INTTYPES_H
 #define _INTTYPES_H 1

@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* pty.h - pseudo-terminals (POSIX layer; ConPTY underneath, see
  * docs/POSIX.md, Terminals). */
 #ifndef _PTY_H

@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* net_priv.h - internal to net_*.c: the socket object and shared helpers. */
 #ifndef _ANDOC_NET_PRIV_H
 #define _ANDOC_NET_PRIV_H

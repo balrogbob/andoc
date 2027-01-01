@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* setjmp.h - jmp_buf: the first 256 bytes have the layout of
  * runtime/windows/setjmp.c (16-aligned); sigsetjmp(b, 1) also saves the
  * calling thread's signal mask after them, and siglongjmp restores it. */

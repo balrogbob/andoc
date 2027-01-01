@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /*
  * sig_fd.c - signalfd: a PX_FD_OTHER description whose read() takes pending
  * signals of its mask (thread-directed ones of the reading thread first, then

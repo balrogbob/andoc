@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* semaphore.h - POSIX semaphores for the andoc x86_64-windows-posix target.
  * Unnamed semaphores are user-mode (SRW lock + condition variable); named
  * semaphores (sem_open) are Win32 semaphores in the Local\ namespace. */

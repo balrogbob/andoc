@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* sys/socket.h - BSD sockets (POSIX layer). Values and layouts are Linux
  * x86_64's; the runtime translates to Winsock at the boundary. AF_UNIX stream
  * sockets are emulated over loopback TCP (see docs/POSIX.md). */

@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* sys/shm.h - System V shared memory (POSIX layer, on named file mapping
  * objects; Linux x86_64 layouts and values). See docs/POSIX.md. */
 #ifndef _SYS_SHM_H

@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* sys/resource.h - resource limits and usage (POSIX layer; Linux values). */
 #ifndef _SYS_RESOURCE_H
 #define _SYS_RESOURCE_H 1

@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* netdb.h - name resolution (POSIX layer, glibc layouts and values). */
 #ifndef _NETDB_H
 #define _NETDB_H 1

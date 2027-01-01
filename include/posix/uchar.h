@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* uchar.h */
 #ifndef _UCHAR_H
 #define _UCHAR_H 1

@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* netinet/in.h - Internet addresses (POSIX layer, Linux values and layouts). */
 #ifndef _NETINET_IN_H
 #define _NETINET_IN_H 1

@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* sys/stat.h - file status (POSIX layer; Linux x86_64 struct layout). */
 #ifndef _SYS_STAT_H
 #define _SYS_STAT_H 1

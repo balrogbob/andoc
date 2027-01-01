@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* threads.h - C11 threads on top of the POSIX threads of the andoc POSIX layer. */
 #ifndef _ANDOC_THREADS_H
 #define _ANDOC_THREADS_H

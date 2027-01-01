@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* libc_wchar.c - UTF-8 and UTF-32 conversion, wcs and wmem functions, wide stdio.
  * The multibyte encoding is always UTF-8 and wchar_t is UTF-32. */
 #include <wchar.h>

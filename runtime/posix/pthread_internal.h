@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* pthread_internal.h - private declarations of the POSIX threads runtime
  * (runtime/posix/pthread_*.c, thrd_*.c). Not installed. Declares the Win32
  * and ucrt functions used, so the runtime does not depend on windows.h

@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* utime.h - access and modification times (POSIX layer). */
 #ifndef _UTIME_H
 #define _UTIME_H 1

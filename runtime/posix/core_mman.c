@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* core_mman.c - mmap, munmap, mprotect, msync, madvise, posix_madvise,
  * mlock family, mremap, shm_open/shm_unlink.
  *

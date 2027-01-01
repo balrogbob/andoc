@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* features.h - feature selection. The POSIX layer always exposes everything
  * (as if _GNU_SOURCE were defined); the macros below describe what exists. */
 #ifndef _FEATURES_H

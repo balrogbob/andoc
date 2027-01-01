@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* sys/types.h - primitive system data types. */
 #ifndef _SYS_TYPES_H
 #define _SYS_TYPES_H 1

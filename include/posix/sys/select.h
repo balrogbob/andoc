@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* sys/select.h - select/pselect (POSIX layer); fd_set has 1024 bits. */
 #ifndef _SYS_SELECT_H
 #define _SYS_SELECT_H 1

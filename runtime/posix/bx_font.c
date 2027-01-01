@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* bx_font.c - BX: core fonts, made from the installed Windows fonts.
  *
  * An X font is a "face": one Windows typeface at one pixel size, weight and

@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* sys/wait.h - waiting for child processes (POSIX layer; Linux status
  * encoding). A child's pid is its Windows process id. */
 #ifndef _SYS_WAIT_H
