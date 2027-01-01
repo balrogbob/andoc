@@ -591,6 +591,31 @@ int swscanf(const wchar_t *restrict ws, const wchar_t *restrict fmt, ...) {
   va_end(ap);
   return r;
 }
+/* The bytes of a file are those of its wide characters in UTF-8. */
+static int wide_file_scan(FILE *f, const wchar_t *wfmt, va_list ap) {
+  char *fmt = w2u(wfmt);
+  int r = fmt ? file_scan(f, fmt, ap, 0) : EOF;
+  free(fmt);
+  return r;
+}
+int vfwscanf(FILE *restrict f, const wchar_t *restrict fmt, va_list ap) {
+  return wide_file_scan(f, fmt, ap);
+}
+int vwscanf(const wchar_t *restrict fmt, va_list ap) { return wide_file_scan(stdin, fmt, ap); }
+int fwscanf(FILE *restrict f, const wchar_t *restrict fmt, ...) {
+  va_list ap;
+  va_start(ap, fmt);
+  int r = wide_file_scan(f, fmt, ap);
+  va_end(ap);
+  return r;
+}
+int wscanf(const wchar_t *restrict fmt, ...) {
+  va_list ap;
+  va_start(ap, fmt);
+  int r = wide_file_scan(stdin, fmt, ap);
+  va_end(ap);
+  return r;
+}
 
 /* The functions that programs compiled as C23 use: %i accepts the 0b prefix. */
 #define FORWARD(call)  \

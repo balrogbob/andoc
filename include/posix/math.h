@@ -55,8 +55,10 @@ int __issubnormal(double);
 int __issubnormalf(float);
 int __isnormal(double);
 int __isnormalf(float);
+#ifndef __cplusplus   /* there they are overloaded for each type */
 int isnan(double);
 int isinf(double);
+#endif
 int finite(double);
 int isnanf(float);
 int isinff(float);

@@ -19,7 +19,6 @@ typedef unsigned long fsfilcnt_t;
 typedef unsigned long nlink_t;
 typedef long blksize_t;
 typedef int pid_t;
-typedef int id_t;
 typedef unsigned int uid_t;
 typedef unsigned int gid_t;
 typedef unsigned int mode_t;

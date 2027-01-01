@@ -9,7 +9,7 @@
 #include <stddef.h>
 #include <strings.h>
 __BEGIN_DECLS
-void *memcpy(void *restrict, const void *restrict, size_t);
+void *memcpy(void *__restrict, const void *__restrict, size_t);
 void *memmove(void *, const void *, size_t);
 void *memset(void *, int, size_t);
 int memcmp(const void *, const void *, size_t);
@@ -17,20 +17,20 @@ void *memchr(const void *, int, size_t);
 void *memrchr(const void *, int, size_t);
 void *rawmemchr(const void *, int);
 void *memmem(const void *, size_t, const void *, size_t);
-void *mempcpy(void *restrict, const void *restrict, size_t);
-void *memccpy(void *restrict, const void *restrict, int, size_t);
-char *strcpy(char *restrict, const char *restrict);
-char *strncpy(char *restrict, const char *restrict, size_t);
-char *stpcpy(char *restrict, const char *restrict);
-char *stpncpy(char *restrict, const char *restrict, size_t);
-size_t strlcpy(char *restrict, const char *restrict, size_t);
-size_t strlcat(char *restrict, const char *restrict, size_t);
-char *strcat(char *restrict, const char *restrict);
-char *strncat(char *restrict, const char *restrict, size_t);
+void *mempcpy(void *__restrict, const void *__restrict, size_t);
+void *memccpy(void *__restrict, const void *__restrict, int, size_t);
+char *strcpy(char *__restrict, const char *__restrict);
+char *strncpy(char *__restrict, const char *__restrict, size_t);
+char *stpcpy(char *__restrict, const char *__restrict);
+char *stpncpy(char *__restrict, const char *__restrict, size_t);
+size_t strlcpy(char *__restrict, const char *__restrict, size_t);
+size_t strlcat(char *__restrict, const char *__restrict, size_t);
+char *strcat(char *__restrict, const char *__restrict);
+char *strncat(char *__restrict, const char *__restrict, size_t);
 int strcmp(const char *, const char *);
 int strncmp(const char *, const char *, size_t);
 int strcoll(const char *, const char *);
-size_t strxfrm(char *restrict, const char *restrict, size_t);
+size_t strxfrm(char *__restrict, const char *__restrict, size_t);
 char *strchr(const char *, int);
 char *strrchr(const char *, int);
 char *strchrnul(const char *, int);
@@ -39,9 +39,9 @@ size_t strspn(const char *, const char *);
 char *strpbrk(const char *, const char *);
 char *strstr(const char *, const char *);
 char *strcasestr(const char *, const char *);
-char *strtok(char *restrict, const char *restrict);
-char *strtok_r(char *restrict, const char *restrict, char **restrict);
-char *strsep(char **restrict, const char *restrict);
+char *strtok(char *__restrict, const char *__restrict);
+char *strtok_r(char *__restrict, const char *__restrict, char **__restrict);
+char *strsep(char **__restrict, const char *__restrict);
 size_t strlen(const char *);
 size_t strnlen(const char *, size_t);
 char *strdup(const char *);
@@ -55,10 +55,10 @@ int strverscmp(const char *, const char *);
 char *basename(const char *);
 #endif
 int timingsafe_bcmp(const void *, const void *, size_t);
-__END_DECLS
 #ifdef _GNU_SOURCE
 char *strerror_r(int, char *, size_t);
 #else
 #define strerror_r __xpg_strerror_r
 #endif
+__END_DECLS
 #endif
