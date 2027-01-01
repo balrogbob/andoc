@@ -1,4 +1,5 @@
 // flags: -std=c++20
+// native: skip POSIX headers
 #include <stdio.h>
 #include <math.h>
 #include <stdlib.h>

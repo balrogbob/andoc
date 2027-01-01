@@ -97,7 +97,7 @@ rt-posix-build:
 	objs=$$(LC_ALL=C; export LC_ALL; for o in $(POSIX_RT_DIR)/rt-obj/*.o; do echo $$o; done | LC_ALL=C sort); \
 	$(AR) rcs $(POSIX_RT_DIR)/libandoc_posix.a $$objs
 
-rt: andoc rt-windows rt-posix
+rt: andoc rt-windows rt-posix rt-cxx-windows
 	for pair in aarch64:aarch64-linux-android24 x86_64:x86_64-linux-android24; do \
 	  arch=$${pair%%:*}; triple=$${pair#*:}; \
 	  mkdir -p lib/$$arch/rt-obj && \
@@ -126,7 +126,10 @@ rt-c23: andoc
 	$(AR) rcs $(C23_LIB) $(patsubst runtime/c23/%.c,$(C23_OBJ)/%.o,$(C23_SRCS))
 
 # The C++ runtime for the target CXX_TRIPLE, in the directory CXX_DIR. The
-# library's compiled part is for glibc here; build_lib.sh tells about Android's.
+# library's compiled part is for the target CXX_STD_TRIPLE: glibc instead of
+# Android, for which build_lib.sh tells more.
+CXX_STD_TRIPLE = $(firstword $(subst -, ,$(CXX_TRIPLE)))-linux-gnu
+CXX_STD = libandocstd_gnu
 rt-cxx: andoc
 	mkdir -p $(CXX_DIR)/cxx-obj
 	for f in $(CXX_RT_SRCS); do \
@@ -134,8 +137,15 @@ rt-cxx: andoc
 	    -o $(CXX_DIR)/cxx-obj/$$(basename $$f .c).o || exit 1; \
 	done
 	$(AR) rcs $(CXX_DIR)/libandocxx.a $(patsubst runtime/cxx/%.c,$(CXX_DIR)/cxx-obj/%.o,$(CXX_RT_SRCS))
-	ANDOC_RESOURCE_DIR=$(CURDIR) sh runtime/cxx/build_lib.sh $(firstword $(subst -, ,$(CXX_TRIPLE)))-linux-gnu \
-	  $(CXX_DIR)/libandocstd_gnu.a $(CXX_DIR)/std-gnu-obj "$(AR)"
+	ANDOC_RESOURCE_DIR=$(CURDIR) sh runtime/cxx/build_lib.sh $(CXX_STD_TRIPLE) \
+	  $(CXX_DIR)/$(CXX_STD).a $(CXX_DIR)/std-obj "$(AR)"
+
+# The same for both Windows targets.
+rt-cxx-windows: andoc rt-posix
+	for triple in x86_64-windows x86_64-windows-posix; do \
+	  $(MAKE) --no-print-directory rt-cxx CXX_TRIPLE=$$triple CXX_STD_TRIPLE=$$triple \
+	    CXX_DIR=lib/$$triple CXX_STD=libandocstd || exit 1; \
+	done
 
 test-rt: rt
 	./tests/rt/run.sh
@@ -156,9 +166,10 @@ tools/dllexports: tools/dllexports.c
 
 test-win: andoc rt
 	./tests/win/link_check.sh
+	./tests/win/cxx.sh
 
 clean:
 	rm -f andoc andoc++ libandoc.a src/*.o tools/dllexports
 	rm -rf tests/out
 
-.PHONY: test test-unit test-c test-rt test-win rt rt-c23 rt-cxx rt-windows rt-posix rt-posix-build tools clean
+.PHONY: test test-unit test-c test-rt test-win rt rt-c23 rt-cxx rt-cxx-windows rt-windows rt-posix rt-posix-build tools clean

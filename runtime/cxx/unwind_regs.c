@@ -3,7 +3,9 @@
 //
 // Each entry point f stores a SavedRegs (unwind_priv.h) on the stack, passes
 // its address as an additional last argument to andoc_f, and returns what that
-// returns. The CFI lets another unwinder or a debugger pass through.
+// returns. The CFI lets another unwinder or a debugger pass through. On Windows
+// this is done in frames_win.h.
+#ifndef __ANDOC_WINDOWS__
 #if defined(__x86_64__)
 #define ENTRY(name, impl, arg)                                                         \
   __asm__(".text\n.p2align 4\n.globl " name "\n.hidden " name "\n"                     \
@@ -117,3 +119,4 @@ ENTRY("_Unwind_Resume", "andoc_uw_resume", ARG1);
 ENTRY("_Unwind_Resume_or_Rethrow", "andoc_uw_rethrow", ARG1);
 ENTRY("_Unwind_ForcedUnwind", "andoc_uw_forced", ARG3);
 ENTRY("_Unwind_Backtrace", "andoc_uw_backtrace", ARG2);
+#endif

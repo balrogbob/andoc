@@ -48,6 +48,7 @@ void abort(void);
 int atexit(void (*func)(void));
 void exit(int status);
 void _Exit(int status);
+void _exit(int status);
 char *getenv(const char *name);
 int system(const char *string);
 

@@ -7,7 +7,7 @@
 #define _SETJMP_H 1
 #include <features.h>
 typedef struct {
-  _Alignas(16) unsigned char _b[256];
+  unsigned char _b[256] __attribute__((__aligned__(16)));
   int __mask_was_saved;
   unsigned long __saved_mask[1024 / (8 * sizeof(unsigned long))];
 } jmp_buf[1];

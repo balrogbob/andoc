@@ -17,7 +17,7 @@ static void *allocate(size_t size, size_t align) {
     size = 1;
   for (;;) {
     void *p = NULL;
-    if (align <= 16)
+    if (!align)
       p = malloc(size);
     else if (posix_memalign(&p, align, size) != 0)
       p = NULL;
@@ -30,9 +30,9 @@ static void *allocate(size_t size, size_t align) {
   }
 }
 
-WEAK void *_Znwm(size_t size) { return allocate(size, 1); }
+WEAK void *_Znwm(size_t size) { return allocate(size, 0); }
 WEAK void *_Znam(size_t size) { return _Znwm(size); }
-WEAK void *_ZnwmSt11align_val_t(size_t size, size_t align) { return allocate(size, align); }
+WEAK void *_ZnwmSt11align_val_t(size_t size, size_t align) { return allocate(size, align < 16 ? 16 : align); }
 WEAK void *_ZnamSt11align_val_t(size_t size, size_t align) { return _ZnwmSt11align_val_t(size, align); }
 
 // The nothrow forms call the others, which a program may have replaced.
@@ -64,7 +64,7 @@ WEAK void _ZdlPvm(void *p, size_t size) { (void)size; _ZdlPv(p); }
 WEAK void _ZdaPvm(void *p, size_t size) { (void)size; _ZdaPv(p); }
 WEAK void _ZdlPvRKSt9nothrow_t(void *p, const void *t) { (void)t; _ZdlPv(p); }
 WEAK void _ZdaPvRKSt9nothrow_t(void *p, const void *t) { (void)t; _ZdaPv(p); }
-WEAK void _ZdlPvSt11align_val_t(void *p, size_t align) { (void)align; free(p); }
+WEAK void _ZdlPvSt11align_val_t(void *p, size_t align) { (void)align; free_aligned(p); }
 WEAK void _ZdaPvSt11align_val_t(void *p, size_t align) { _ZdlPvSt11align_val_t(p, align); }
 WEAK void _ZdlPvmSt11align_val_t(void *p, size_t size, size_t align) {
   (void)size;

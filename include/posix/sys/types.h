@@ -27,4 +27,5 @@ typedef int daddr_t;
 typedef struct { int __val[2]; } fsid_t;
 #endif
 #include <bits/pthreadtypes.h>
+typedef int id_t;
 #endif

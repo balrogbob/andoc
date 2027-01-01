@@ -1,3 +1,4 @@
+// native: skip needs fork
 #include <signal.h>
 #include <stdio.h>
 #include <unistd.h>

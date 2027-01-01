@@ -8,7 +8,8 @@
 #include <wchar.h>
 #include <stdint.h>
 
-#ifdef __CHAR16_TYPE__
+#if defined(__cplusplus)   // keywords
+#elif defined(__CHAR16_TYPE__)
 typedef __CHAR16_TYPE__ char16_t;
 typedef __CHAR32_TYPE__ char32_t;
 #else

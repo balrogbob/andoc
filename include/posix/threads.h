@@ -10,7 +10,9 @@
 
 #define ONCE_FLAG_INIT PTHREAD_ONCE_INIT
 #define TSS_DTOR_ITERATIONS PTHREAD_DESTRUCTOR_ITERATIONS
+#ifndef __cplusplus
 #define thread_local _Thread_local
+#endif
 
 typedef pthread_once_t once_flag;
 typedef pthread_key_t tss_t;
@@ -59,7 +61,7 @@ int thrd_create(thrd_t *thr, thrd_start_t func, void *arg);
 thrd_t thrd_current(void);
 int thrd_detach(thrd_t thr);
 int thrd_equal(thrd_t a, thrd_t b);
-_Noreturn void thrd_exit(int res);
+void thrd_exit(int res) __attribute__((__noreturn__));
 int thrd_join(thrd_t thr, int *res);
 int thrd_sleep(const struct timespec *duration, struct timespec *remaining);
 void thrd_yield(void);

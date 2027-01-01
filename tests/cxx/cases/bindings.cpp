@@ -5,7 +5,7 @@ struct T { int v; T(int v = 0) : v(v) { printf("T%d ", v); } T(const T &o) : v(o
 struct P { int a; double b; };
 struct R { int &r; const int c; mutable int m; long l; };
 struct B { int x, y; }; struct D : B { int f() const { return x; } }; struct D2 : D { static int st; };
-struct Bits { unsigned a : 3; int : 4; int b : 5; unsigned long c : 40; };
+struct Bits { unsigned a : 3; int : 4; int b : 5; unsigned long long c : 40; };
 struct TT { T t; int k; T u[2]; };
 struct S { int a = 1, b = 2; int sum() { auto &[p, q] = *this; p++; return p + q; } };
 class C { int p = 3, q = 4; friend int fr(); }; int fr() { auto [x, y] = C(); return x * y; }
@@ -28,7 +28,7 @@ int main() {
   int i = 1; R r{i, 2, 3, 4}; { const auto [rr, rc, rm, rl] = r; rr = 5; rm = 6; printf("%d %d %d %ld %d\n", i, rc, rm, rl, r.m);
     static_assert(__is_same(decltype(rr), int &)); static_assert(__is_same(decltype(rc), const int)); static_assert(__is_same(decltype(rl), const long)); static_assert(__is_same(decltype((rm)), int &)); static_assert(__is_same(decltype(rm), int)); }
   D2 dd; dd.x = 1; dd.y = 2; auto &[dx, dy] = dd; dx = 11; printf("%d %d\n", dd.f(), dy);
-  Bits bi{1, -2, 1ul << 35}; auto &[ba, bb, bc] = bi; ba = 9; bb--; printf("%d %d %lu\n", (int)ba, (int)bb, (unsigned long)bc); printf("%d\n", (int)(bi.a + bi.b));
+  Bits bi{1, -2, 1ull << 35}; auto &[ba, bb, bc] = bi; ba = 9; bb--; printf("%d %d %llu\n", (int)ba, (int)bb, (unsigned long long)bc); printf("%d\n", (int)(bi.a + bi.b));
   { auto [t, k, u] = TT{T(1), 2, {3, 4}}; printf("\n%d %d %d\n", t.v, k, u[1].v); auto l = [t, &u] { return t.v + u[0].v; }; printf("%d\n", l()); }
   printf("\n");
   S s; printf("%d ", s.sum()); printf("%d\n", s.a); printf("%d\n", fr());

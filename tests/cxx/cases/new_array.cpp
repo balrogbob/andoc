@@ -1,3 +1,4 @@
+// native: skip long has 64 bits
 namespace std { struct nothrow_t {}; extern const nothrow_t nothrow; class exception { public: virtual ~exception() noexcept; virtual const char *what() const noexcept; };
 class bad_alloc : public exception { public: ~bad_alloc() noexcept override; const char *what() const noexcept override; };
 class bad_array_new_length : public bad_alloc { public: ~bad_array_new_length() noexcept override; const char *what() const noexcept override; }; }

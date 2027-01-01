@@ -1,4 +1,5 @@
 // flags: -std=gnu++17
+// native: skip bit-fields are not laid out as Microsoft does
 extern "C" int printf(const char *, ...);
 #define V(x) __attribute__((visibility(x)))
 class V("default") Pub { public: virtual int f(); static int s; int g() { return 1; } }; int Pub::f() { return 1; } int Pub::s = 3;
@@ -27,4 +28,4 @@ __attribute__((warn_unused_result)) int wur(); __attribute__((nonnull(1), return
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wunused"
 #pragma GCC diagnostic pop
-int main() { printf("%zu %zu %zu %zu %zu %zu\n", sizeof(Al), alignof(Al2), (unsigned long)&alv % 128, sizeof(Pk), sizeof(Pm), sizeof(Ep)); printf("%x %d %d %d %d\n", alias(1.0f), named(), ev, al(), uw() + ni(1) + ni2(2)); int un __attribute__((unused)); [[maybe_unused]] int mu; label: __attribute__((unused)); }
+int main() { printf("%zu %zu %zu %zu %zu %zu\n", sizeof(Al), alignof(Al2), (decltype(sizeof 0))&alv % 128, sizeof(Pk), sizeof(Pm), sizeof(Ep)); printf("%x %d %d %d %d\n", alias(1.0f), named(), ev, al(), uw() + ni(1) + ni2(2)); int un __attribute__((unused)); [[maybe_unused]] int mu; label: __attribute__((unused)); }

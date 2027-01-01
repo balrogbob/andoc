@@ -30,7 +30,6 @@ typedef struct _iobuf FILE;
 #define TMP_MAX 32767
 
 /* The standard streams: ucrt's accessor returns FILE * for index 0/1/2. */
-FILE *__acrt_iob_func(unsigned index);
 #define stdin (__acrt_iob_func(0))
 #define stdout (__acrt_iob_func(1))
 #define stderr (__acrt_iob_func(2))
@@ -38,6 +37,8 @@ FILE *__acrt_iob_func(unsigned index);
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+FILE *__acrt_iob_func(unsigned index);
 
 /* Operations on files */
 int remove(const char *filename);

@@ -60,5 +60,5 @@ struct A(unused) Loc { int a; } lo A(unused) = {3};
 typedef int td A(unused);
 static A(unused) int sl;
 register int rr A(unused);
-try { } catch (A(unused) int e) {} return !(printf("%zu %zu %zu %zu %zu %zu %zu %d %zu %d %d %d %zu\n", sizeof(P1), alignof(P1), sizeof(P2), sizeof(Pk), sizeof(Pk2), sizeof(G2), sizeof(Fields), e1(1) + e2(2) + g1() + cx(4) + trailing() + lam(1) + lam2() + ai3(), (unsigned long)&al1 % 64 + (unsigned long)&al2 % 64 + (unsigned long)&al3 % 32 + (unsigned long)&l3 % 32, p.g() + p(3) + P1::st() + fr(p), p + au.a, l2, alignof(Fields)) > 0);
+try { } catch (A(unused) int e) {} return !(printf("%zu %zu %zu %zu %zu %zu %zu %d %zu %d %d %d %zu\n", sizeof(P1), alignof(P1), sizeof(P2), sizeof(Pk), sizeof(Pk2), sizeof(G2), sizeof(Fields), e1(1) + e2(2) + g1() + cx(4) + trailing() + lam(1) + lam2() + ai3(), (decltype(sizeof 0))&al1 % 64 + (decltype(sizeof 0))&al2 % 64 + (decltype(sizeof 0))&al3 % 32 + (decltype(sizeof 0))&l3 % 32, p.g() + p(3) + P1::st() + fr(p), p + au.a, l2, alignof(Fields)) > 0);
 }

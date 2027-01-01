@@ -1,4 +1,5 @@
 // The casts.
+// native: skip puts a pointer into a long
 #include <stdio.h>
 struct A { int a = 1; };
 struct B { int b = 2; };

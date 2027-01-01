@@ -34,6 +34,9 @@ The sources are in `runtime/posix/`:
 | `pthread_*`, `thrd_*` | threads | threads |
 | `tty_*` | terminals | termios, console input modes, ptys |
 
+C++ programs also get `libandocstd.a` and `libandocxx.a`, from the same sources as
+on Linux (see [CXX.md](CXX.md)).
+
 Tests are in `tests/posix/<area>/`. Run them with `tests/posix/run.sh`.
 
 ## Startup

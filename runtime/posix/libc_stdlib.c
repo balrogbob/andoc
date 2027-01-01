@@ -409,8 +409,13 @@ void __lc_run_atexit(void) {
   }
 }
 
+/* The destructors of C++ thread_local objects, if the program has any. */
+void __andoc_thread_dtors(void) __attribute__((weak));
+
 void exit(int status) {
   exit_status = status;
+  if (__andoc_thread_dtors)
+    __andoc_thread_dtors();
   __lc_run_atexit();
   if (__libc_fini_hook) __libc_fini_hook();
   __lc_stdio_flush_all();

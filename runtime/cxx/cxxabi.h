@@ -13,12 +13,36 @@ void *malloc(size_t);
 void *calloc(size_t, size_t);
 void free(void *);
 int posix_memalign(void **, size_t, size_t);
+#if defined(__ANDOC_WINDOWS__) && !defined(__ANDOC_POSIX__)
+void *_aligned_malloc(size_t, size_t);
+void _aligned_free(void *);
+#define posix_memalign(p, align, size) (!(*(p) = _aligned_malloc(size, align)))
+#define free_aligned _aligned_free
+#else
+#define free_aligned free
+#endif
 int strcmp(const char *, const char *);
 int strncmp(const char *, const char *, size_t);
 size_t strlen(const char *);
 void *memcpy(void *, const void *, size_t);
 void *memset(void *, int, size_t);
 long write(int, const void *, size_t);
+
+// size_t is unsigned long long there, and so are these names.
+#if __SIZEOF_LONG__ == 4
+#define _Znwm _Znwy
+#define _Znam _Znay
+#define _ZnwmSt11align_val_t _ZnwySt11align_val_t
+#define _ZnamSt11align_val_t _ZnaySt11align_val_t
+#define _ZnwmRKSt9nothrow_t _ZnwyRKSt9nothrow_t
+#define _ZnamRKSt9nothrow_t _ZnayRKSt9nothrow_t
+#define _ZnwmSt11align_val_tRKSt9nothrow_t _ZnwySt11align_val_tRKSt9nothrow_t
+#define _ZnamSt11align_val_tRKSt9nothrow_t _ZnaySt11align_val_tRKSt9nothrow_t
+#define _ZdlPvm _ZdlPvy
+#define _ZdaPvm _ZdaPvy
+#define _ZdlPvmSt11align_val_t _ZdlPvySt11align_val_t
+#define _ZdaPvmSt11align_val_t _ZdaPvySt11align_val_t
+#endif
 
 typedef void (*Handler)(void);
 typedef void (*Destructor)(void *);

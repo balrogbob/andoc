@@ -663,6 +663,7 @@ static char *windows_output_name(char *out, bool dll) {
 
 // The cc driver's link for the Windows targets: no sysroot; the runtime
 // archive and the import lists of the system DLLs come from lib/x86_64-windows/.
+static bool own_library(char *input);
 static int link_cc_windows(LinkOptions *lo, StringArray *resolved) {
   (void)resolved;
   bool std_start = !opt_nostdlib && !opt_nostartfiles;
@@ -686,8 +687,15 @@ static int link_cc_windows(LinkOptions *lo, StringArray *resolved) {
     if (target.posix && (!strcmp(in, "-lpthread") || !strcmp(in, "-lm") || !strcmp(in, "-ldl") ||
                          !strcmp(in, "-lrt") || !strcmp(in, "-lc")))
       continue;
+    if (std_libs && own_library(in))
+      continue;
     strarray_push(&inputs, in);
   }
+  // The C++ library and runtime, as on the other targets (see link_cc).
+  char *cxxlibs[] = {path_join(rt_dir, "libandocstd.a"), path_join(rt_dir, "libandocxx.a")};
+  for (int i = 0; std_libs && i < 2; i++)
+    if (file_exists(cxxlibs[i]))
+      strarray_push(&inputs, cxxlibs[i]);
   if (std_libs && target.posix) {
     // libandoc_posix.a holds the C library, the POSIX calls and the startup
     // (mainCRTStartup); its own _setjmp/longjmp members come from

@@ -2646,7 +2646,8 @@ static Type *enum_specifier(Token **rest, Token *tok, Spec *s) {
       hi = MAX(hi, (uint64_t)val);
     Decl *e = new_decl(D_ENUMERATOR, name_of(nm), nm, d->ns);
     e->val = val;
-    e->ty = base ? base : is_unsigned ? ty_ulong : val >= INT32_MIN && val <= INT32_MAX ? ty_int : ty_long;
+    e->ty = base ? base : is_unsigned ? (target.long_size == 8 ? ty_ulong : ty_ullong)
+            : val >= INT32_MIN && val <= INT32_MAX ? ty_int : target.long_size == 8 ? ty_long : ty_llong;
     e->deprecated = a.deprecated;
     e->access = cx.access;
     if (declared_here(d->ns, e->name) || (!scoped && declared_here(sc, e->name) && !declared_here(sc, e->name)->is_tag))

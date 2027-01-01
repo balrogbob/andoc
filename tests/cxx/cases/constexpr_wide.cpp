@@ -1,4 +1,5 @@
 // 128-bit integers and square roots in constant expressions.
+// native: skip printf writes %a otherwise
 extern "C" int printf(const char *, ...);
 #define P(e) { constexpr auto c = e; auto r = e; printf("%d\n", c == r); }
 extern "C" double sqrt(double);

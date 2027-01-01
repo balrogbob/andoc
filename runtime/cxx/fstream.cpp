@@ -5,13 +5,40 @@
 #include <fcntl.h>
 #include <fstream>
 #include <sys/stat.h>
+#ifdef _WIN32
+#include <io.h>
+#else
 #include <unistd.h>
+#endif
 
 namespace std { inline namespace __ac {
 
 namespace __detail {
 
-int __file_open(const char* name, unsigned mode) noexcept {
+#ifdef _WIN32
+// Without ios_base::binary the C library turns "\n" into "\r\n" and back. Such
+// a file has this bit set in its number.
+constexpr int text = 1 << 30;
+namespace {
+int open_file(const char* name, int flags) { return _open(name, flags, _S_IREAD | _S_IWRITE); }
+int open_file(const wchar_t* name, int flags) { return _wopen(name, flags, _S_IREAD | _S_IWRITE); }
+long long seek(int fd, long long off, int whence) { return _lseeki64(fd & ~text, off, whence); }
+int close_file(int fd) { return _close(fd & ~text); }
+// The system's calls take an int.
+ptrdiff_t read_some(int fd, char* s, size_t n) { return _read(fd & ~text, s, n < 1 << 30 ? n : 1 << 30); }
+ptrdiff_t write_some(int fd, const char* s, size_t n) { return _write(fd & ~text, s, n < 1 << 30 ? n : 1 << 30); }
+}
+#else
+namespace {
+int open_file(const char* name, int flags) { return ::open(name, flags | O_CLOEXEC, 0666); }
+off_t seek(int fd, long long off, int whence) { return lseek(fd, off, whence); }
+int close_file(int fd) { return ::close(fd); }
+ptrdiff_t read_some(int fd, char* s, size_t n) { return ::read(fd, s, n); }
+ptrdiff_t write_some(int fd, const char* s, size_t n) { return ::write(fd, s, n); }
+}
+#endif
+
+template<class Name> static int open_as(const Name* name, unsigned mode) noexcept {
   constexpr unsigned in = ios_base::in, out = ios_base::out, trunc = ios_base::trunc,
                      app = ios_base::app;
   int flags;
@@ -27,40 +54,60 @@ int __file_open(const char* name, unsigned mode) noexcept {
     errno = EINVAL;
     return -1;
   }
-  int fd = ::open(name, flags | O_CLOEXEC, 0666);
-  if (fd >= 0 && (mode & ios_base::ate) && lseek(fd, 0, SEEK_END) < 0) {
-    ::close(fd);
+#ifdef _WIN32
+  bool binary = mode & ios_base::binary;
+  flags |= _O_NOINHERIT | (binary ? _O_BINARY : _O_TEXT);
+#endif
+  int fd = open_file(name, flags);
+  if (fd >= 0 && (mode & ios_base::ate) && seek(fd, 0, SEEK_END) < 0) {
+    close_file(fd);
     return -1;
   }
+#ifdef _WIN32
+  if (fd >= 0 && !binary)
+    fd |= text;
+#endif
   return fd;
 }
+int __file_open(const char* name, unsigned mode) noexcept { return open_as(name, mode); }
+#ifdef _WIN32
+int __file_open(const wchar_t* name, unsigned mode) noexcept { return open_as(name, mode); }
+#endif
 
-int __file_close(int fd) noexcept { return ::close(fd); }
+int __file_close(int fd) noexcept { return close_file(fd); }
 
 long long __file_seek(int fd, long long off, int way) noexcept {
   int whence = way == ios_base::beg ? SEEK_SET : way == ios_base::cur ? SEEK_CUR : SEEK_END;
-  return lseek(fd, off, whence);
+  return seek(fd, off, whence);
 }
 
 long long __file_left(int fd) noexcept {
+#ifdef _WIN32
+  // Of a text file it is not known how many characters the bytes are.
+  long long at = seek(fd, 0, SEEK_CUR), size = _filelengthi64(fd & ~text);
+  if (at < 0 || size < 0)
+    return 0;
+  return size <= at ? -1 : fd & text ? 1 : size - at;
+#else
   struct stat st;
   off_t at = lseek(fd, 0, SEEK_CUR);
   if (at < 0 || fstat(fd, &st) || !S_ISREG(st.st_mode))
     return 0;
   return st.st_size > at ? st.st_size - at : -1;
+#endif
 }
 
 ptrdiff_t __file_read(int fd, char* s, size_t n) noexcept {
-  ssize_t r;
+  ptrdiff_t r;
   do
-    r = ::read(fd, s, n);
+    r = read_some(fd, s, n);
   while (r < 0 && errno == EINTR);
   return r;
 }
 
 bool __file_write(int fd, const char* s, size_t n) noexcept {
   while (n) {
-    ssize_t w = ::write(fd, s, n);
+    ptrdiff_t w = write_some(fd, s, n);
     if (w < 0) {
       if (errno == EINTR)
         continue;
@@ -72,7 +119,16 @@ bool __file_write(int fd, const char* s, size_t n) noexcept {
   return true;
 }
 
-size_t __file_bytes(const char*, size_t n) noexcept { return n; }
+// What n characters take in the file.
+size_t __file_bytes([[maybe_unused]] int fd, [[maybe_unused]] const char* s, size_t n) noexcept {
+  size_t bytes = n;
+#ifdef _WIN32
+  if (fd & text)
+    for (size_t i = 0; i < n; i++)
+      bytes += s[i] == '\n';
+#endif
+  return bytes;
+}
 
 // One byte at a time, so that the file is never ahead by part of a character.
 ptrdiff_t __file_read(int fd, wchar_t* s, size_t n) noexcept {
@@ -110,13 +166,13 @@ bool __file_write(int fd, const wchar_t* s, size_t n) noexcept {
   return __file_write(fd, buf, used);
 }
 
-size_t __file_bytes(const wchar_t* s, size_t n) noexcept {
+size_t __file_bytes(int fd, const wchar_t* s, size_t n) noexcept {
   char buf[16];
   size_t total = 0;
   mbstate_t state = mbstate_t();
   for (size_t i = 0; i < n; i++) {
     size_t k = wcrtomb(buf, s[i], &state);
-    total += k == static_cast<size_t>(-1) ? 1 : k;
+    total += k == static_cast<size_t>(-1) ? 1 : __file_bytes(fd, buf, k);
   }
   return total;
 }

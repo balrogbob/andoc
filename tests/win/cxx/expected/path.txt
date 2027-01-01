@@ -1,0 +1,57 @@
+[] name [] dir [] rel [] parent [] file [] stem [] ext [] relative
+  generic  normal []: back
+[a] name [] dir [] rel [a] parent [] file [a] stem [a] ext [] relative
+  generic a normal [a]: [a] back [a]
+[a\b/c.txt] name [] dir [] rel [a\b/c.txt] parent [a\b] file [c.txt] stem [c] ext [.txt] relative
+  generic a/b/c.txt normal [a\b\c.txt]: [a] [b] [c.txt] back [c.txt] [b] [a]
+[C:] name [C:] dir [] rel [] parent [C:] file [] stem [] ext [] relative
+  generic C: normal [C:]: [C:] back [C:]
+[C:\] name [C:] dir [\] rel [] parent [C:\] file [] stem [] ext [] absolute
+  generic C:/ normal [C:\]: [C:] [\] back [\] [C:]
+[C:/x//y.z] name [C:] dir [/] rel [x//y.z] parent [C:/x] file [y.z] stem [y] ext [.z] absolute
+  generic C:/x//y.z normal [C:\x\y.z]: [C:] [/] [x] [y.z] back [y.z] [x] [/] [C:]
+[C:foo\bar] name [C:] dir [] rel [foo\bar] parent [C:foo] file [bar] stem [bar] ext [] relative
+  generic C:foo/bar normal [C:foo\bar]: [C:] [foo] [bar] back [bar] [foo] [C:]
+[\root\x] name [] dir [\] rel [root\x] parent [\root] file [x] stem [x] ext [] relative
+  generic /root/x normal [\root\x]: [\] [root] [x] back [x] [root] [\]
+[\\server\share\f.tar.gz] name [\\server] dir [\] rel [share\f.tar.gz] parent [\\server\share] file [f.tar.gz] stem [f.tar] ext [.gz] absolute
+  generic //server/share/f.tar.gz normal [\\server\share\f.tar.gz]: [\\server] [\] [share] [f.tar.gz] back [f.tar.gz] [share] [\] [\\server]
+[//server/share] name [//server] dir [/] rel [share] parent [//server/] file [share] stem [share] ext [] absolute
+  generic //server/share normal [\\server\share]: [//server] [/] [share] back [share] [/] [//server]
+[\\server] name [\\server] dir [] rel [] parent [\\server] file [] stem [] ext [] absolute
+  generic //server normal [\\server]: [\\server] back [\\server]
+[\\?\C:\deep\x] name [\\?] dir [\] rel [C:\deep\x] parent [\\?\C:\deep] file [x] stem [x] ext [] absolute
+  generic //?/C:/deep/x normal [\\?\C:\deep\x]: [\\?] [\] [C:] [deep] [x] back [x] [deep] [C:] [\] [\\?]
+[\\.\pipe\p] name [\\.] dir [\] rel [pipe\p] parent [\\.\pipe] file [p] stem [p] ext [] absolute
+  generic //./pipe/p normal [\\.\pipe\p]: [\\.] [\] [pipe] [p] back [p] [pipe] [\] [\\.]
+[c:\a\..\b\.\] name [c:] dir [\] rel [a\..\b\.\] parent [c:\a\..\b\.] file [] stem [] ext [] absolute
+  generic c:/a/../b/./ normal [c:\b\]: [c:] [\] [a] [..] [b] [.] [] back [] [.] [b] [..] [a] [\] [c:]
+[C:..\x] name [C:] dir [] rel [..\x] parent [C:..] file [x] stem [x] ext [] relative
+  generic C:../x normal [C:..\x]: [C:] [..] [x] back [x] [..] [C:]
+[C:\..\x] name [C:] dir [\] rel [..\x] parent [C:\..] file [x] stem [x] ext [] absolute
+  generic C:/../x normal [C:\x]: [C:] [\] [..] [x] back [x] [..] [\] [C:]
+[a\] name [] dir [] rel [a\] parent [a] file [] stem [] ext [] relative
+  generic a/ normal [a\]: [a] [] back [] [a]
+[\\\three] name [] dir [\] rel [three] parent [\\\] file [three] stem [three] ext [] relative
+  generic ///three normal [\three]: [\] [three] back [three] [\]
+[1:\x] name [] dir [] rel [1:\x] parent [1:] file [x] stem [x] ext [] relative
+  generic 1:/x normal [1:\x]: [1:] [x] back [x] [1:]
+[C:\a\b] [C:\b] [C:\a\b] [C:\b] [D:b] [C:\a\] [\\srv\t] 
+[C:a\b] [C:\b] [C:a\b] [C:\b] [D:b] [C:a\] [\\srv\t] 
+[C:b] [C:\b] [C:b] [C:\b] [D:b] [C:] [\\srv\t] 
+[\\srv\s\b] [\\srv\b] [C:b] [C:\b] [D:b] [\\srv\s\] [\\srv\t] 
+[a\b] [\b] [C:b] [C:\b] [D:b] [a\] [\\srv\t] 
+[b] [\b] [C:b] [C:\b] [D:b] [] [\\srv\t] 
+[D:\b] [D:\b] [C:b] [C:\b] [D:\b] [D:\] [\\srv\t] 
+[.] [b] [] [] [] [] [..\..\b] 
+[..] [.] [] [] [] [] [..\..] 
+[] [] [.] [] [] [] [] 
+[] [] [] [.] [] [] [] 
+[] [] [] [] [.] [\a] [] 
+[] [] [] [] [] [.] [] 
+[..\c\d] [c\d] [] [] [] [] [.] 
+1 1 1 1
+[a\b\c] [xyz.e]
+2 e9 20ac 5
+"C:\\a b\\c" [C:\a b\c] 1
+8 [x\y] [a b\c]

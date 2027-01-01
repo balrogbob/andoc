@@ -4047,9 +4047,13 @@ typedef struct {
   int changes;
 } MemOpt;
 
-// Equal for addresses that addr_eq calls equal.
+// Equal for addresses that addr_eq calls equal. Of a symbol its name counts and
+// not its place in memory, or a collision could change the code from run to run.
 static unsigned addr_hash(const IrAddr *a) {
-  uint64_t h = a->kind == IRA_VREG ? (uint64_t)a->vreg : a->kind == IRA_SLOT ? (uint64_t)a->slot : (uintptr_t)a->sym;
+  uint64_t h = a->kind == IRA_VREG ? (uint64_t)a->vreg : a->kind == IRA_SLOT ? (uint64_t)a->slot : 0;
+  if (a->kind == IRA_SYM)
+    for (const char *p = a->sym->name; p && *p; p++)
+      h = (h ^ (unsigned char)*p) * 1099511628211ULL;
   h = (h * 4 + a->kind) * 1099511628211ULL + (uint64_t)a->offset;
   if (a->has_index)
     h = h * 1099511628211ULL + (uint64_t)a->index * 8 + a->scale;

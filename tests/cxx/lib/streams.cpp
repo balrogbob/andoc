@@ -320,7 +320,7 @@ int main() {
   files();
   errors();
   std::cerr << "to stderr " << 1 << std::endl;
-  std::clog << "to clog\n";
+  std::clog << "to clog\n" << std::flush;
   std::printf("printf ");
   cout << "cout ";
   std::printf("printf\n");

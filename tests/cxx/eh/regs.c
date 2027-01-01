@@ -1,7 +1,7 @@
 // regs.c - values that live in registers and in spill slots across a throw.
 #include "eh.h"
 
-typedef unsigned long u64;
+typedef unsigned long long u64;
 
 // Overwrites every callee-saved register, then throws.
 static NOINLINE void clobber(int v) {
@@ -27,8 +27,8 @@ static NOINLINE void integers(u64 a, u64 b, int v) {
     clobber(v);
     puts("no throw");
   } CATCH(_ZTIi, printf("caught %d\n", *(int *)e);)
-  printf("%lu %lu %lu %lu %lu %lu %lu %lu\n", a, b, c, d, e1, f, g, h);
-  printf("%lu %lu %lu %lu %lu %lu %lu %lu\n", i, j, k, l, m, n, o, p);
+  printf("%llu %llu %llu %llu %llu %llu %llu %llu\n", a, b, c, d, e1, f, g, h);
+  printf("%llu %llu %llu %llu %llu %llu %llu %llu\n", i, j, k, l, m, n, o, p);
 }
 
 static NOINLINE void doubles(double a, double b, int v) {
@@ -54,8 +54,8 @@ static NOINLINE void changes(int n) {
       clobber(step == n ? n : 0);
       sum += 1;
     }
-  } CATCH(_ZTIi, printf("at step %d, sum %lu, x %g\n", step, sum, x);)
-  printf("after: %d %lu %g\n", step, sum, x);
+  } CATCH(_ZTIi, printf("at step %d, sum %llu, x %g\n", step, sum, x);)
+  printf("after: %d %llu %g\n", step, sum, x);
 }
 
 // A try in a loop, with values that change around it.
@@ -74,15 +74,15 @@ static NOINLINE void loops(int n) {
     d += (double)(b % 10);
   skip:;
   }
-  printf("%lu %lu %lu %g", a, b, thrown, d);
+  printf("%llu %llu %llu %g", a, b, thrown, d);
   for (int i = 0; i < 16; i++)
     printf(" %d", table[i]);
   puts("");
 }
 
-typedef struct { long a, b, c; } Big;
+typedef struct { long long a, b, c; } Big;
 typedef struct { double x, y; } Pair;
-static NOINLINE Big make(long n) {
+static NOINLINE Big make(long long n) {
   if (n > 5)
     throw_int((int)n);
   return (Big){n, n * 2, n * 3};
@@ -94,14 +94,14 @@ static NOINLINE Pair pair(double x) {
 }
 
 // Results that a throw leaves unset, and structs that live over it.
-static NOINLINE void structs(long n) {
+static NOINLINE void structs(long long n) {
   Big big = {1, 2, 3};
   Pair p = {4, 5};
   TRY {
     big = make(n);
     p = pair((double)n * 2);
   } CATCH(0, puts("struct call threw");)
-  printf("%ld %ld %ld %g %g\n", big.a, big.b, big.c, p.x, p.y);
+  printf("%lld %lld %lld %g %g\n", big.a, big.b, big.c, p.x, p.y);
 }
 
 int main(void) {

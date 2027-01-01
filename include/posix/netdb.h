@@ -110,12 +110,12 @@ struct servent *getservent(void);
 void setprotoent(int stayopen);
 void endprotoent(void);
 struct protoent *getprotoent(void);
-int getaddrinfo(const char *restrict node, const char *restrict service, const struct addrinfo *restrict hints,
-                struct addrinfo **restrict res);
+int getaddrinfo(const char *__restrict node, const char *__restrict service, const struct addrinfo *__restrict hints,
+                struct addrinfo **__restrict res);
 void freeaddrinfo(struct addrinfo *res);
 const char *gai_strerror(int ecode);
-int getnameinfo(const struct sockaddr *restrict sa, socklen_t salen, char *restrict host, socklen_t hostlen,
-                char *restrict serv, socklen_t servlen, int flags);
+int getnameinfo(const struct sockaddr *__restrict sa, socklen_t salen, char *__restrict host, socklen_t hostlen,
+                char *__restrict serv, socklen_t servlen, int flags);
 #ifdef __cplusplus
 }
 #endif

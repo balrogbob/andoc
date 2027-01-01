@@ -1,5 +1,6 @@
 // ptr.c - the functions below std::exception_ptr, guards of static variables
 // used by several threads, and destructors of thread_local objects.
+// native: skip needs pthreads
 #include "eh.h"
 #include <pthread.h>
 #include <unistd.h>

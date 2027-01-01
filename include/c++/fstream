@@ -11,6 +11,9 @@ __AC_BEGIN
 namespace __detail {
 // -1 and errno on failure.
 int __file_open(const char* name, unsigned mode) noexcept;
+#ifdef _WIN32
+int __file_open(const wchar_t* name, unsigned mode) noexcept;
+#endif
 int __file_close(int fd) noexcept;
 long long __file_seek(int fd, long long off, int way) noexcept;
 long long __file_left(int fd) noexcept;  // bytes readable without blocking
@@ -19,8 +22,8 @@ ptrdiff_t __file_read(int fd, char* s, size_t n) noexcept;
 ptrdiff_t __file_read(int fd, wchar_t* s, size_t n) noexcept;
 bool __file_write(int fd, const char* s, size_t n) noexcept;
 bool __file_write(int fd, const wchar_t* s, size_t n) noexcept;
-size_t __file_bytes(const char* s, size_t n) noexcept;  // encoded length
-size_t __file_bytes(const wchar_t* s, size_t n) noexcept;
+size_t __file_bytes(int fd, const char* s, size_t n) noexcept;  // encoded length
+size_t __file_bytes(int fd, const wchar_t* s, size_t n) noexcept;
 }
 
 template<class C, class Tr>
@@ -54,7 +57,7 @@ class basic_filebuf : public basic_streambuf<C, Tr> {
     } else if (__now == reading) {
       size_t left = this->egptr() - this->gptr();
       if (left) {
-        long long back = __detail::__file_bytes(this->gptr(), left);
+        long long back = __detail::__file_bytes(__fd, this->gptr(), left);
         ok = __detail::__file_seek(__fd, -back, ios_base::cur) >= 0;
       }
       this->setg(nullptr, nullptr, nullptr);
@@ -93,7 +96,8 @@ public:
   }
 
   bool is_open() const { return __fd >= 0; }
-  basic_filebuf* open(const char* name, ios_base::openmode mode) {
+  // N: char, or wchar_t on Windows.
+  template<class N> basic_filebuf* __open(const N* name, ios_base::openmode mode) {
     if (is_open())
       return nullptr;
     __fd = __detail::__file_open(name, mode);
@@ -102,13 +106,17 @@ public:
     __mode = mode;
     return this;
   }
+  basic_filebuf* open(const char* name, ios_base::openmode mode) { return __open(name, mode); }
+#ifdef _WIN32
+  basic_filebuf* open(const wchar_t* name, ios_base::openmode mode) { return __open(name, mode); }
+#endif
   basic_filebuf* open(const string& name, ios_base::openmode mode) {
-    return open(name.c_str(), mode);
+    return __open(name.c_str(), mode);
   }
   // For filesystem::path.
   template<class P, class = decltype(declval<const P&>().native())>
   basic_filebuf* open(const P& path, ios_base::openmode mode) {
-    return open(path.c_str(), mode);
+    return __open(path.c_str(), mode);
   }
   basic_filebuf* close() {
     if (!is_open())
@@ -213,6 +221,11 @@ protected:
   }
 };
 
+#ifdef _WIN32
+#define __AC_WIDE_NAME(...) __VA_ARGS__
+#else
+#define __AC_WIDE_NAME(...)
+#endif
 #define __AC_STREAM(Name, Base, default_mode, forced)                                   \
   template<class C, class Tr>                                                           \
   class Name : public Base<C, Tr> {                                                     \
@@ -223,12 +236,16 @@ protected:
     explicit Name(const char* name, ios_base::openmode mode = default_mode) : Name() {  \
       open(name, mode);                                                                 \
     }                                                                                   \
+    __AC_WIDE_NAME(explicit Name(const wchar_t* name,                                   \
+                                 ios_base::openmode mode = default_mode) : Name() {     \
+      __open(name, mode);                                                               \
+    })                                                                                  \
     explicit Name(const string& name, ios_base::openmode mode = default_mode) : Name() { \
       open(name.c_str(), mode);                                                         \
     }                                                                                   \
     template<class P, class = decltype(declval<const P&>().native())>                   \
     explicit Name(const P& path, ios_base::openmode mode = default_mode) : Name() {     \
-      open(path.c_str(), mode);                                                         \
+      __open(path.c_str(), mode);                                                       \
     }                                                                                   \
     Name(Name&& o) : Base<C, Tr>(__ac::move(o)), __fb(__ac::move(o.__fb)) {             \
       this->set_rdbuf(&__fb);                                                           \
@@ -246,18 +263,24 @@ protected:
       return const_cast<basic_filebuf<C, Tr>*>(&__fb);                                  \
     }                                                                                   \
     bool is_open() const { return __fb.is_open(); }                                     \
-    void open(const char* name, ios_base::openmode mode = default_mode) {               \
-      if (__fb.open(name, mode | forced))                                               \
+    template<class N> void __open(const N* name, ios_base::openmode mode) {             \
+      if (__fb.__open(name, mode | forced))                                             \
         this->clear();                                                                  \
       else                                                                              \
         this->setstate(ios_base::failbit);                                              \
     }                                                                                   \
+    void open(const char* name, ios_base::openmode mode = default_mode) {               \
+      __open(name, mode);                                                               \
+    }                                                                                   \
+    __AC_WIDE_NAME(void open(const wchar_t* name, ios_base::openmode mode = default_mode) {\
+      __open(name, mode);                                                               \
+    })                                                                                  \
     void open(const string& name, ios_base::openmode mode = default_mode) {             \
-      open(name.c_str(), mode);                                                         \
+      __open(name.c_str(), mode);                                                       \
     }                                                                                   \
     template<class P, class = decltype(declval<const P&>().native())>                   \
     void open(const P& path, ios_base::openmode mode = default_mode) {                  \
-      open(path.c_str(), mode);                                                         \
+      __open(path.c_str(), mode);                                                       \
     }                                                                                   \
     void close() {                                                                      \
       if (!__fb.close())                                                                \
@@ -271,6 +294,7 @@ __AC_STREAM(basic_ofstream, basic_ostream, ios_base::out, ios_base::out)
 __AC_STREAM(basic_fstream, basic_iostream, ios_base::in | ios_base::out,
             ios_base::openmode(0))
 #undef __AC_STREAM
+#undef __AC_WIDE_NAME
 
 template<class C, class Tr>
 void swap(basic_filebuf<C, Tr>& a, basic_filebuf<C, Tr>& b) { a.swap(b); }

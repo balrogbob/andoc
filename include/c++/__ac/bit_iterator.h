@@ -7,7 +7,7 @@
 __AC_BEGIN
 namespace __detail {
 
-using __word = unsigned long;
+using __word = size_t;
 inline constexpr size_t __word_bits = sizeof(__word) * 8;
 
 class __bit_ref {

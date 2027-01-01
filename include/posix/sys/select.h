@@ -33,10 +33,10 @@ typedef struct {
 #ifdef __cplusplus
 extern "C" {
 #endif
-int select(int nfds, fd_set *restrict readfds, fd_set *restrict writefds, fd_set *restrict exceptfds,
-           struct timeval *restrict timeout);
-int pselect(int nfds, fd_set *restrict readfds, fd_set *restrict writefds, fd_set *restrict exceptfds,
-            const struct timespec *restrict timeout, const sigset_t *restrict sigmask);
+int select(int nfds, fd_set *__restrict readfds, fd_set *__restrict writefds, fd_set *__restrict exceptfds,
+           struct timeval *__restrict timeout);
+int pselect(int nfds, fd_set *__restrict readfds, fd_set *__restrict writefds, fd_set *__restrict exceptfds,
+            const struct timespec *__restrict timeout, const sigset_t *__restrict sigmask);
 #ifdef __cplusplus
 }
 #endif

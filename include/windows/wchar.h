@@ -37,6 +37,8 @@ size_t wcsrtombs(char *dst, const wchar_t **src, size_t len, mbstate_t *ps);
 wint_t fgetwc(FILE *stream);
 wint_t fputwc(wchar_t c, FILE *stream);
 wint_t ungetwc(wint_t c, FILE *stream);
+wint_t getwc(FILE *stream);
+wint_t putwc(wchar_t c, FILE *stream);
 
 wchar_t *wcscpy(wchar_t *s1, const wchar_t *s2);
 wchar_t *wcsncpy(wchar_t *s1, const wchar_t *s2, size_t n);

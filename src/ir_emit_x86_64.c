@@ -2564,7 +2564,7 @@ static void emit_cxmul_thunk(IrType t, Obj *callee) {
   obj_define(sym, sec, start, code->len - start, ST_FUNC);
   sym->bind = SB_LOCAL;
   if (ms)
-    win_unwind_emit(O, sec, start, code->len, &unw);
+    win_unwind_emit(O, sec, start, code->len, &unw, NULL);
 }
 
 // --- Copies, zeroing and calls -------------------------------------------------
@@ -2886,7 +2886,7 @@ static void find_upper(void) {
 }
 
 static void emit_resume(IrInst *in) {
-  mov_int(8, rm_reg(RDI), vrm(in->a.vreg), RAX);
+  mov_int(8, rm_reg(target.ms_abi ? RCX : RDI), vrm(in->a.vreg), RAX);
   clean_upper();
   size_t begin = code->len;
   size_t at = enc_call(code);
@@ -4128,7 +4128,7 @@ static int64_t layout_frame(void) {
     IrBlock *b = F->blocks[k];
     for (int i = 0; i < b->ninsts; i++) {
       IrInst *in = &b->insts[i];
-      has_call |= ir_is_call(in);
+      has_call |= ir_is_call(in) || in->op == IR_RESUME;
       if (in->op == IR_CALL) {
         PLoc *pl = calloc(in->nargs ? in->nargs : 1, sizeof(PLoc));
         int nvec;
@@ -4683,7 +4683,7 @@ bool ir_emit_x86_64(IrFunc *f, ObjFile *out) {
   obj_define(sym, sec, start, code->len - start, ST_FUNC);
   set_func_binding(sym, f->fn);
   if (target.ms_abi)
-    win_unwind_emit(out, sec, start, code->len, &ms_unw);
+    win_unwind_emit(out, sec, start, code->len, &ms_unw, &eh);
   eh_emit(out, sec, &eh, code->len);
   f->fn->stack_size = (int)frame;
   vex = false;     // the function serves all callers
