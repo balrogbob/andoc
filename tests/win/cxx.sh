@@ -17,6 +17,9 @@ export ANDOC_RESOURCE_DIR=${ANDOC_RESOURCE_DIR:-$ROOT}
 RUN=${RUN-$ROOT/tests/win/wine.sh}
 export LC_ALL=C.UTF-8      # or Wine has no file names but those in ASCII
 
+# same FILE OUTPUT: whatever the ends of the lines in FILE (git on Windows).
+same() { [ -f "$1" ] && diff -q --strip-trailing-cr "$1" "$2" > /dev/null; }
+
 # one TARGET LEVEL FILE: prints a line of the result.
 one() {
   t=$1 o=$2 f=$3
@@ -62,12 +65,12 @@ one() {
     [ -s "$d/$name.out" ] && ! grep -q '^wine client error' "$d/$name.out" && break
   done
   case $kind in cases|lib) echo "status $st" >> "$d/$name.out" ;; esac
-  if cmp -s "$want" "$d/$name.out" || cmp -s "$want.clang" "$d/$name.out" ||
-    { [ "$t" = native ] && { cmp -s "$want.mingw" "$d/$name.out" ||
-      cmp -s "$ROOT/tests/win/cxx/expected/native/$name.txt" "$d/$name.out"; }; }; then echo "pass"; rm -f "$exe"; else
+  if same "$want" "$d/$name.out" || same "$want.clang" "$d/$name.out" ||
+    { [ "$t" = native ] && { same "$want.mingw" "$d/$name.out" ||
+      same "$ROOT/tests/win/cxx/expected/native/$name.txt" "$d/$name.out"; }; }; then echo "pass"; rm -f "$exe"; else
     echo "FAIL $t -O$o $kind/$name"
     ref=$want; [ "$t" = native ] && [ -f "$want.mingw" ] && ref=$want.mingw
-    diff "$ref" "$d/$name.out" | head -4 | cut -c1-160
+    diff --strip-trailing-cr "$ref" "$d/$name.out" | head -12 | cut -c1-160
   fi
 }
 

@@ -40,9 +40,9 @@ jobs:
           - { name: macos-x86_64, os: macos-15-intel, cc: clang }
           - { name: macos-arm64, os: macos-15, cc: clang }
           - { name: windows-x86_64, os: windows-2025, cc: gcc, msystem: MINGW64,
-              packages: "make mingw-w64-x86_64-gcc", exe: .exe, ldflags: -static }
+              packages: "make diffutils mingw-w64-x86_64-gcc", exe: .exe, ldflags: -static }
           - { name: windows-arm64, os: windows-11-arm, cc: clang, msystem: CLANGARM64,
-              packages: "make mingw-w64-clang-aarch64-clang", exe: .exe, ldflags: -static }
+              packages: "make diffutils mingw-w64-clang-aarch64-clang", exe: .exe, ldflags: -static }
     defaults:
       run:
         shell: ${{ matrix.msystem && 'msys2 {0}' || 'bash' }}
