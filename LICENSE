@@ -57,8 +57,8 @@ licensed separately, under the Apache License, Version 2.0: see Section 11.
     except as stated in Section 3.2.
 
 3.2 Credit condition. Except as stated in Sections 3.5 and 3.6, any
-    distribution of Compiled Output requires that the documentation or
-    license file distributed with that Compiled Output include the words
+    distribution of Compiled Output requires that the documentation, readme,
+    or license file distributed with that Compiled Output include the words
     "Compiled with AndoC". A link to https://github.com/balrogbob/andoc may
     be included, but is not required. This is the only condition on the
     distribution of Compiled Output.
@@ -92,18 +92,31 @@ licensed separately, under the Apache License, Version 2.0: see Section 11.
         dependency, at build time or at run time, of other software being
         compiled or installed.
     This holds for the Compiled Output of that software too, including any
-    Runtime Components in it, and whether or not it is distributed later. It
-    holds whichever program uses AndoC to compile it, for example one that
-    bundles AndoC as its C compiler. Software compiled with a dependency under
-    (b) is not itself exempt because of that dependency. The disclaimers in
+    Runtime Components in it, and whichever program uses AndoC to compile it,
+    for example one that bundles AndoC as its C compiler. Requirements and
+    dependencies stay exempt when they are distributed with the software that
+    needs them. Software that is published in its own right, and not as a
+    requirement or dependency, is subject to Section 3.7. The disclaimers in
     Sections 9 and 10, which only protect the copyright holder and the
     contributors, stay in effect.
 
-3.7 Third parties. The authors and copyright holders of software that someone
+3.7 Publishing. The credit condition in Section 3.2 binds whoever publishes
+    the Compiled Output, for what they publish, also when others wrote the
+    software. One credit is enough for everything published together:
+    (a) For a package that holds a program and its dependencies, such as a
+        Flatpak, only the program needs the credit. For example, if the
+        browser Links and all the libraries in its package are compiled with
+        AndoC, the credit goes in the documentation of Links only.
+    (b) For a collection, such as an operating system distribution or its
+        package repository, a credit in the license or documentation of the
+        collection is enough. Its packages need none of their own.
+
+3.8 Third parties. The authors and copyright holders of software that someone
     else compiles with AndoC are not parties to this License and have no
     obligations under it. Compiling software with AndoC does not change the
     license of that software, and nobody may use this License to add terms to
-    software that is not their own.
+    software that is not their own. The credit is a statement of fact beside
+    that license, for example in a readme, and not a part of it.
 
 
 4. Royalty-Free License Option
