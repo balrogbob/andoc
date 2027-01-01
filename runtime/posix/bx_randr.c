@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* bx_randr.c - BX: RANDR 1.3 and XINERAMA 1.1, both read-only.
  *
  * Every monitor of the desktop is one CRTC with one output and one mode (the

@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* core_fork.c - fork() and vfork() for the fork-then-exec pattern
  * ("vfork-style"; a true fork is a later phase).
  *

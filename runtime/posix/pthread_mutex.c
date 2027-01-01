@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* pthread_mutex.c - mutexes, condition variables and the clock helpers the
  * timed waits use.
  *

@@ -124,6 +124,31 @@ typedef enum {
   // The regions do not overlap. Emitters may inline small sizes.
   IR_COPY, IR_ZERO,
 
+  // Atomic operations on the object of Inst.mem_size bytes (1, 2, 4, 8) at
+  // Inst.addr, all sequentially consistent. For every pass each of them is a call
+  // that may read and write all memory (ir_is_atomic): never removed, repeated or
+  // moved, and no other access moves over it. Unlike a call it writes no register
+  // that the allocator gives out. The address is never that of a slot: an
+  // IR_ADDR has that, so that the slot counts as escaped.
+  // An old value is dst (none: nobody wants it), extended by mem_signed like that
+  // of a narrow load. Of a and b, integers of Inst.type or immediates, the low
+  // mem_size bytes count.
+  // ALOAD:  dst = *addr. Inst.type may be F32 or F64.
+  // ASTORE: *addr = a.
+  // XCHG:   dst = *addr, *addr = a.
+  // RMW:    dst = *addr, *addr = dst <Inst.vop> a. vop is IR_ADD, IR_SUB, IR_AND,
+  //         IR_OR, IR_XOR, or IR_NOT for ~(dst & a).
+  // CAS:    dst = *addr, if (dst == a) *addr = b. a is zero-extended from mem_size
+  //         bytes, and so is dst: comparing the two tells whether it stored. The
+  //         emitters use the flags for an IR_CBR or IR_CMP that does so next.
+  IR_ALOAD, IR_ASTORE, IR_XCHG, IR_RMW, IR_CAS,
+  // A full memory barrier.
+  IR_FENCE,
+  // dst (I64) = the address of the thread-local variable Inst.addr.sym (IRA_SYM,
+  // without an offset), which is the same in all of the function. Pure, but a call
+  // on x86_64 (ir_is_call).
+  IR_TLSADDR,
+
   // Call. Inst.callee is a symbol (direct call) or NULL with the target
   // address in operand a. Arguments are Inst.args[0..nargs) (vregs or
   // immediates, each with its IrType in IrOperand.type); Inst.nfixed is the
@@ -208,6 +233,10 @@ typedef enum {
   // - A complex parameter is two scalar ones (IrFunc.param_cx).
   IR_PARAM,
 
+  // The prologue, when it is not at the entry (ir_shrink.c). Only after the
+  // register allocation.
+  IR_ENTER,
+
   // The first instructions of a landing pad: dst = the exception's pointer
   // (Inst.imm 0, I64) or its selector (Inst.imm 1, I32). Unused ones are
   // removed.
@@ -291,7 +320,7 @@ typedef struct {
 //   IRA_SLOT: a frame slot of this function (IrFunc.slots[slot]);
 //   IRA_SYM:  a global object or function (Obj *sym, emitted with the same
 //             symbol name and the same PC-relative / GOT rules as the
-//             original backend; is_tls objects never reach the IR).
+//             original backend; an is_tls object only in IR_TLSADDR).
 typedef enum { IRA_VREG, IRA_SLOT, IRA_SYM } IrAddrKind;
 
 typedef struct {
@@ -336,7 +365,7 @@ typedef struct IrInst {
   bool is_volatile;  // a volatile access: never removed, merged or reordered
   bool is_signed;    // IR_ADDO / IR_SUBO / IR_MULO
   IrType lane : 8;   // IR_V*: lane type
-  IrOp vop : 8;      // IR_VBIN: the lane-wise operation
+  IrOp vop : 8;      // IR_VBIN: the lane-wise operation; IR_RMW
   union {
     Obj *callee;     // IR_CALL, IR_CXMUL
     struct IrAsm *as;  // IR_ASM
@@ -359,7 +388,9 @@ typedef struct IrInst {
   bool is_noreturn;
   bool is_sret;      // IR_CALL: the first argument is the address of a C++ class
                      // result (Type.is_sret)
+  bool is_bool;      // IR_LOAD, IR_ZEXT, IR_PARAM: the result is a bool, 0 or 1
   bool nothrow;      // IR_CALL: no exception leaves it
+  bool terminates;   // IR_CALL, with nothrow set, and IR_RESUME: because an exception ends the program there
   bool exact;        // IR_SDIV: no remainder; IR_SAR: the bits shifted out are 0;
                      // IR_LOAD, IR_STORE of a V128: aligned
   bool insn_mem;     // IR_INSN: addr is used
@@ -393,6 +424,7 @@ struct IrBlock {
   int nsuccs;
   int loop_depth;    // 0 outside loops (natural loops; ir_compute_cfg)
   bool iv_done;      // ir_opt.c: its loop has had an IV step in this round
+  bool framed;       // the prologue has run when it is reached (ir_place_frame)
   bool cold;         // rarely run (ir_layout): reached only through unlikely
                      // branches, or bound for a noreturn call
 };
@@ -466,7 +498,20 @@ IrBlock *ir_unwind(IrBlock *b);
 
 // Block layout (ir_layout.c): marks cold blocks and moves them after the hot
 // ones, keeping each group in its current order. Run by ir_regalloc at -O2.
+// Sets IrBlock.cold.
+void ir_mark_cold(IrFunc *f);
 void ir_layout(IrFunc *f);
+
+// ir_shrink.c: the prologue only where something needs it. ir_split_frame comes
+// before the register allocation (remat: a flag per vreg, or NULL). ir_place_frame
+// comes after it: if it returns true, the prologue is where IR_ENTER is, and an
+// IR_RET in a block without `framed` has no frame to undo. The code for the blocks
+// is to be in the order of f->blocks: from the first IR_ENTER on, all have the frame.
+// saved tells the callee-saved registers, needs which other instructions need the frame.
+void ir_split_frame(IrFunc *f, const bool *remat);
+bool ir_place_frame(IrFunc *f, bool (*saved)(int reg, bool fp), bool (*needs)(IrInst *in));
+// ir_regalloc.c: the vregs live into each block, in rows of W words.
+uint64_t *ir_live_in(IrFunc *f, size_t W);
 
 // Rebuild preds/succs (and loop_depth estimates) from the terminators.
 void ir_compute_cfg(IrFunc *f);
@@ -476,18 +521,31 @@ void ir_compute_edges(IrFunc *f);
 void ir_remove_unreachable(IrFunc *f);     // then ir_compute_cfg
 void ir_drop_unreachable(IrFunc *f);       // then ir_compute_edges
 
+// The order in which to place the frame slots: the most used ones first, for
+// short offsets. Those that nothing in f refers to are left out, unless used[s]
+// is set. Returns how many order[] has.
+int ir_slot_order(IrFunc *f, const bool *used, int *order);
+
 // Reads and writes of one instruction, as vreg numbers. ir_inst_uses
 // returns the full number of uses (call arguments included, so it can exceed
 // IR_MAX_USES) and writes pointers for the first `max` of them. Covers
 // operands a/b, an IRA_VREG address and call arguments.
 #define IR_MAX_USES 4
+bool ir_same_addr(const IrAddr *a, const IrAddr *b);
 int ir_inst_uses(IrInst *in, int **out_ptrs, int max);  // pointers into in (for rewriting)
 int ir_inst_def(IrInst *in);                             // dst vreg or -1
 
+static inline bool ir_is_atomic(const IrInst *in) { return in->op >= IR_ALOAD && in->op <= IR_FENCE; }
+// Whether the emitter makes a call of in, which writes all caller-saved registers.
+// (A TLS descriptor of arm64 keeps all but x0, x1 and x30.)
+static inline bool ir_is_call(const IrInst *in) {
+  return in->op == IR_CALL || (in->op == IR_TLSADDR && target.arch == ARCH_X86_64);
+}
 // Whether in uses Inst.addr (IR_PARAM's is not counted), and args.
 static inline bool ir_has_addr(const IrInst *in) {
   return in->op == IR_LOAD || in->op == IR_STORE || in->op == IR_ADDR || in->op == IR_VLOAD ||
-         in->op == IR_VSTORE || (in->op == IR_INSN && in->insn_mem);
+         in->op == IR_VSTORE || (in->op == IR_INSN && in->insn_mem) || in->op == IR_TLSADDR ||
+         (ir_is_atomic(in) && in->op != IR_FENCE);
 }
 static inline bool ir_has_args(const IrInst *in) {
   return in->op == IR_CALL || in->op == IR_CXMUL || in->op == IR_ASM || in->op == IR_INSN;
@@ -562,6 +620,7 @@ void ir_fold_insn_mem(IrFunc *f);   // loads into instructions; before the regis
 void ir_vectorize(IrFunc *f, int level);
 void ir_count_regs(IrFunc *f, int **uses, int **defs);   // ir_insn.c
 void ir_fuse(IrFunc *f);        // ir_fma.c: a * b + c in one instruction
+void ir_carry_loads(IrFunc *f); // ir_carry.c: a stored value that the next iteration loads
 void ir_vec_loops(IrFunc *f);   // ir_vecloop.c: counters and addresses in loops with vectors
 
 // ir_vec.c: outer-loop vectorizer (level >= 2), called by ir_optimize for

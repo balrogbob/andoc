@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* libc_time.c - calendar arithmetic, time zones (POSIX TZ strings and the
  * Windows zone), mktime/timegm, strftime and strptime in the C/UTF-8 locale. */
 #include <time.h>

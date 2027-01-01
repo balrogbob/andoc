@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* arpa/inet.h - Internet address conversion (POSIX layer). */
 #ifndef _ARPA_INET_H
 #define _ARPA_INET_H 1

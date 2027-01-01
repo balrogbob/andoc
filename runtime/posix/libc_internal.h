@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* libc_internal.h - shared internals of the C library (libc_*.c).
  *
  * The library is plain C99 plus a few kernel32 calls (heap, thread id, time

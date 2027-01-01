@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* bx_internal.h - BX ("Balrog X"), the built-in X11 server of the POSIX layer.
  *
  * A program that connects to the X display socket /tmp/.X11-unix/X<n> (or the

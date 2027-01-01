@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* errno.h - error numbers (Linux values). */
 #ifndef _ERRNO_H
 #define _ERRNO_H 1

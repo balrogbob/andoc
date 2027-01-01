@@ -43,7 +43,8 @@ for a in $archs; do
   f=$(flags $a)
   for o in 0 1 2 3; do
     for t in basic regs system ptr; do
-      if $ANDOC $f -O$o -fandoc-eh "$SRC/$t.c" -o "$d/$t$o" -lpthread; then
+      nc=; [ $t = system ] && nc=-fnon-call-exceptions   # it throws from a signal handler
+      if $ANDOC $f -O$o -fandoc-eh $nc "$SRC/$t.c" -o "$d/$t$o" -lpthread; then
         expect "$t $a -O$o" $a "$d/$t$o" "$SRC/expected/$t.txt"
       else bad "$t $a -O$o (compile)"; fi
     done
@@ -51,6 +52,26 @@ for a in $archs; do
        $ANDOC $f -O$o -fandoc-eh "$SRC/so_main.c" -L"$d" -leh$o -o "$d/so$o"; then
       expect "shared library $a -O$o" $a "$d/so$o" "$SRC/expected/so.txt"
     else bad "shared library $a -O$o (link)"; fi
+  done
+
+  for o in 0 1 2 3; do
+    n="prologue after branches $a -O$o"
+    if $ANDOC $f --driver-mode=g++ -std=c++17 -O$o "$SRC/lateframe.cpp" -o "$d/lateframe$o"; then
+      expect "$n" $a "$d/lateframe$o" "$SRC/expected/lateframe.txt"
+    else bad "$n (compile)"; fi
+  done
+
+  # Equal functions: with folding the program is smaller and does the same.
+  for o in 0 2; do
+    n="equal functions $a -O$o"
+    if $ANDOC $f --driver-mode=g++ -std=c++17 -O$o "$SRC/fold.cpp" -o "$d/fold$o" &&
+       $ANDOC $f --driver-mode=g++ -std=c++17 -O$o -Wl,--icf=none "$SRC/fold.cpp" -o "$d/nofold$o"; then
+      expect "$n" $a "$d/fold$o" "$SRC/expected/fold.txt"
+      expect "$n, --icf=none" $a "$d/nofold$o" "$SRC/expected/fold.txt"
+      text() { readelf -SW "$1" | awk '$2 == ".text" || $3 == ".text" { sub(/.*\.text/, ""); print $4 }'; }
+      [ $((0x$(text "$d/fold$o"))) -lt $((0x$(text "$d/nofold$o"))) ] && pass "$n: smaller" || bad "$n: not smaller"
+      python3 "$SRC/check_hdr.py" "$d/fold$o" && pass "$n: .eh_frame_hdr" || bad "$n: .eh_frame_hdr"
+    else bad "$n (compile)"; fi
   done
 
   # C++ code of other compilers, with andoc's linker and runtime.

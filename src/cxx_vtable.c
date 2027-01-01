@@ -1208,7 +1208,7 @@ Obj *typeinfo_of(Type *ty, Token *tok) {
   Obj *o = find_global_obj(name);
   bool dynamic = is_class(ty) && ty->cls->is_dynamic && ty->cls->is_complete;
   // The key function may have been defined since.
-  if (o && (o->is_definition || !dynamic || vtable_is_elsewhere(ty->cls)))
+  if (o && (o->is_definition || o->emit_on_use || !dynamic || vtable_is_elsewhere(ty->cls)))
     return o;
   CxxClass *c = is_class(ty) ? ty->cls : NULL;
   if (!o)
@@ -1273,6 +1273,10 @@ Obj *typeinfo_of(Type *ty, Token *tok) {
       put_ref(&d, typeinfo_of(ty->mclass, tok), 0);
   }
   finish_data(&d, internal, weak);
+  if (weak || internal) {        // only where something refers to it
+    o->is_definition = str->is_definition = false;
+    o->emit_on_use = str->emit_on_use = true;
+  }
   return o;
 }
 

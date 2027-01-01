@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* libc_string.c - string.h and strings.h. */
 #include <string.h>
 #include <strings.h>

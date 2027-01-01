@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* bx_server.c - BX: the server thread, clients, connection setup, the request
  * dispatcher, replies/errors/events, the resource table and the small
  * requests that need no other module (keyboard/pointer control, hosts,

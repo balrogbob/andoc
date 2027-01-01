@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* core_path.c - UTF-8/UTF-16 conversion, POSIX <-> Windows path mapping and
  * the Win32 error -> errno table. */
 #include <stdlib.h>

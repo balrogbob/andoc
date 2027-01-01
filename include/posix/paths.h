@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* paths.h - well-known paths (POSIX layer). The POSIX paths are mapped to
  * Windows ones by the file calls (/tmp is %TEMP%, /dev/null is NUL). */
 #ifndef _PATHS_H

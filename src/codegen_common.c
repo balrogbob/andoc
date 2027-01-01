@@ -27,6 +27,29 @@ static void set_binding(ObjSymbol *sym, Obj *var) {
   }
 }
 
+// C++'s inline functions, templates, vtables and so on, which every file that
+// uses them defines: each gets a section of its own in a COMDAT group, and the
+// linker keeps one of them. The ELF writer has at most 65279 section headers,
+// and a function takes up to five.
+static bool in_group(ObjFile *out, Obj *o) {
+  return opt_cxx_version && o->is_weak && !o->is_weak_attr && !o->is_static && !o->section &&
+         !o->alias_target && out->nsecs < 24000;
+}
+
+static ObjSection *group_section(ObjFile *out, Obj *o, char *name, SecKind kind, uint64_t flags, int align) {
+  char *sym = obj_symbol_name(o);
+  ObjSection *s = obj_section(out, format("%s.%s", name, sym), kind, flags, align);
+  s->comdat_sig = sym;
+  return s;
+}
+
+// The section for the code of fn.
+ObjSection *text_section(ObjFile *out, Obj *fn) {
+  if (in_group(out, fn))
+    return group_section(out, fn, ".text", SEC_PROGBITS, SECF_ALLOC | SECF_EXEC, 16);
+  return obj_section(out, fn->section ? fn->section : ".text", SEC_PROGBITS, SECF_ALLOC | SECF_EXEC, 16);
+}
+
 static bool has_nonzero(char *p, int n) {
   for (int i = 0; i < n; i++)
     if (p[i])
@@ -36,6 +59,8 @@ static bool has_nonzero(char *p, int n) {
 
 // Choose the output section for a global variable.
 static ObjSection *data_section(ObjFile *out, Obj *var) {
+#define SECTION(name, kind, flags) (in_group(out, var) ? group_section(out, var, name, kind, flags, align) \
+                                                       : obj_section(out, name, kind, flags, align))
   int align = var->align ? var->align : 1;
   if (var->section) {
     bool bss = !var->init_data;
@@ -49,21 +74,29 @@ static ObjSection *data_section(ObjFile *out, Obj *var) {
                                 flags, align);
     return s;
   }
+  // The linker may keep one of equal strings (link_str.c).
+  int size = var->ty->size;
+  if (var->is_string && align == 1 && size > 0 && strnlen(var->init_data, size) == (size_t)size - 1) {
+    ObjSection *s = obj_section(out, ".rodata.str1.1", SEC_PROGBITS, SECF_ALLOC | SECF_MERGE | SECF_STRINGS, 1);
+    s->entsize = 1;
+    return s;
+  }
   if (var->is_tls) {
     if (var->init_data && (var->rel || has_nonzero(var->init_data, var->ty->size)))
-      return obj_section(out, ".tdata", SEC_PROGBITS, SECF_ALLOC | SECF_WRITE | SECF_TLS, align);
-    return obj_section(out, ".tbss", SEC_NOBITS, SECF_ALLOC | SECF_WRITE | SECF_TLS, align);
+      return SECTION(".tdata", SEC_PROGBITS, SECF_ALLOC | SECF_WRITE | SECF_TLS);
+    return SECTION(".tbss", SEC_NOBITS, SECF_ALLOC | SECF_WRITE | SECF_TLS);
   }
   if (!var->init_data || (!var->rel && !has_nonzero(var->init_data, var->ty->size)))
-    return obj_section(out, ".bss", SEC_NOBITS, SECF_ALLOC | SECF_WRITE, align);
+    return SECTION(".bss", SEC_NOBITS, SECF_ALLOC | SECF_WRITE);
   Type *elem = var->ty;
   while (elem->kind == TY_ARRAY)
     elem = elem->base;           // an array is const when its elements are
   if (elem->is_const && !var->rel)
-    return obj_section(out, ".rodata", SEC_PROGBITS, SECF_ALLOC, align);
+    return SECTION(".rodata", SEC_PROGBITS, SECF_ALLOC);
   // Initialised data with pointers stays writable: dynamic relocations
   // are applied there (no text relocations on Android).
-  return obj_section(out, ".data", SEC_PROGBITS, SECF_ALLOC | SECF_WRITE, align);
+  return SECTION(".data", SEC_PROGBITS, SECF_ALLOC | SECF_WRITE);
+#undef SECTION
 }
 
 static void emit_array_entry(ObjFile *out, char *secname, SecKind kind, Obj *fn, int prio) {

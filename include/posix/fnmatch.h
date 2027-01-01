@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* fnmatch.h */
 #ifndef _FNMATCH_H
 #define _FNMATCH_H 1

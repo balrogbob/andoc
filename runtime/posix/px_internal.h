@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* px_internal.h - internal interfaces of the POSIX layer (x86_64-windows-posix).
  *
  * Shared by every runtime/posix/*.c file. Owned by the core part (core_*.c);

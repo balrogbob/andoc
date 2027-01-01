@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* libc_dtoa.c - exact binary <-> decimal conversion with a small bignum.
  *
  *  __lc_dtoa_sig   a double's exact decimal digits

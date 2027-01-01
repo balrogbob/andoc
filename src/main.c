@@ -619,9 +619,11 @@ static void ld_parse(LinkOptions *lo, StringArray *args, bool lenient) {
     } else if (startswith(a, "-Map=") || startswith(a, "--Map=") ||
                startswith(a, "-rpath-link=") || startswith(a, "--rpath-link=") ||
                startswith(a, "-export-dynamic-symbol=") || startswith(a, "--export-dynamic-symbol=") ||
-               startswith(a, "--warn-") || startswith(a, "--no-warn-") || startswith(a, "--icf=") ||
+               startswith(a, "--warn-") || startswith(a, "--no-warn-") || 
                startswith(a, "--sort-section=")) {
       // ignored
+    } else if (startswith(a, "--icf=")) {
+      lo->no_icf = !strcmp(a + 6, "none");
     } else if (!strcmp(a, "-Bsymbolic-functions") || !strcmp(a, "--Bsymbolic-functions") ||
                !strcmp(a, "--enable-new-dtags") || !strcmp(a, "--disable-new-dtags") ||
                !strcmp(a, "--no-undefined-version") || !strcmp(a, "--undefined-version") ||
@@ -1665,6 +1667,8 @@ static void cc_parse(StringArray *args) {
     else if (!strcmp(a, "-fdelete-null-pointer-checks")) opt_delete_null_checks = true;
     else if (!strcmp(a, "-fno-delete-null-pointer-checks")) opt_delete_null_checks = false;
     else if (!strcmp(a, "-fexceptions")) opt_exceptions = true, unwind_opts |= 1;
+    else if (!strcmp(a, "-fnon-call-exceptions")) opt_non_call_exceptions = opt_exceptions = true, unwind_opts |= 1;
+    else if (!strcmp(a, "-fno-non-call-exceptions")) opt_non_call_exceptions = false;
     else if (!strcmp(a, "-fno-exceptions")) opt_exceptions = false, unwind_opts &= ~1;
     else if (!strcmp(a, "-funwind-tables")) unwind_opts |= 2;
     else if (!strcmp(a, "-fno-unwind-tables")) unwind_opts &= ~2;

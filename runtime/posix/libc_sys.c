@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* libc_sys.c - the platform layer under the C library: heap, thread id, yield,
  * spin lock. On Windows these are kernel32 calls (declared here with their real
  * 32-bit DWORD/BOOL types: this is LP64, so `long` would be wrong). On a Linux

@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* bx_clip.c - BX: the clipboard bridge and files or text dropped from Windows.
  *
  * X to Windows. When a client becomes the owner of CLIPBOARD, BX asks it for

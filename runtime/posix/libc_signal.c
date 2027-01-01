@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* libc_signal.c - the library side of signals: sigset_t operations, signal()
  * and the older interfaces built on sigaction (bsd_signal, sysv_signal,
  * sigset, sighold, sigrelse, sigignore), psignal/psiginfo, sig2str/str2sig.

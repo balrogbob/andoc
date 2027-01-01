@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* sys/ioctl.h - device control (POSIX layer). Request numbers are Linux
  * x86_64's. Supported: the terminal requests (see docs/POSIX.md, Terminals),
  * FIONREAD, FIONBIO, FIOCLEX/FIONCLEX; others fail with ENOTTY/EINVAL. */

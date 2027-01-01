@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* strings.h */
 #ifndef _STRINGS_H
 #define _STRINGS_H 1

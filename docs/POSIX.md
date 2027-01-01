@@ -1,5 +1,8 @@
 # BP, the POSIX layer (`--target=x86_64-windows-posix`)
 
+BP is licensed under the Apache License, Version 2.0
+([LICENSE-APACHE](../LICENSE-APACHE); section 11 of [LICENSE](../LICENSE)).
+
 BP ("Balrog POSIX") is AndoC's POSIX layer for Windows:
 `--target=x86_64-windows-posix` builds Windows x64 executables from POSIX C
 code. The programs are ordinary PE files. They use the Microsoft x64 calling

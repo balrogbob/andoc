@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* net_poll.c - poll, ppoll, select, pselect and eventfd.
  *
  * Readiness is asked of each fd's kind: files, directories and NUL are always

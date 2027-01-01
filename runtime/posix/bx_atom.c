@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* bx_atom.c - BX: atoms, properties, selections, colormaps and colours, the
  * cursor font and cursors (the extensions are in bx_ext.c: BIG-REQUESTS, XC-MISC,
  * Generic Event). */

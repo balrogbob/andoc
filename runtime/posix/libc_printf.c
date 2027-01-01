@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* libc_printf.c - the printf formatting engine (all conversions, flags, widths,
  * precisions, positional arguments, exact %f/%e/%g/%a) and the string/fd based
  * members of the printf family. FILE based ones are in libc_stdio.c. */

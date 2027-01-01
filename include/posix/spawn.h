@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* spawn.h - posix_spawn (POSIX layer, on CreateProcessW). The child gets
  * the parent's fds without FD_CLOEXEC after the file actions; fds 0-2 are
  * its standard handles. POSIX_SPAWN_SETPGROUP, SETSID, SETSIGMASK and

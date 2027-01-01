@@ -308,6 +308,7 @@ struct Token {
 extern int opt_c_version;
 extern int opt_cxx_version;   // C++: 201103, 201402, 201703 or 202002; 0 in C
 extern bool opt_exceptions;   // C++: not -fno-exceptions
+extern bool opt_non_call_exceptions;   // a signal handler may throw
 
 bool same_text(Token *tok, char *op);
 // tok's text == op. Most calls are told apart by the first character (but a
@@ -389,13 +390,15 @@ struct Obj {
   bool is_definition;
   bool is_static;
   bool is_extern;
-  bool is_weak;        // __attribute__((weak)) or #pragma weak
+  bool is_weak;        // __attribute__((weak)) or #pragma weak; C++: also what any file may define
+  bool is_weak_attr;   // ... and the attribute says so
   bool is_dllexport;   // __declspec(dllexport): listed in the object's .andoc.exports
   bool is_dllimport;   // __declspec(dllimport) data: used as *__imp_<name>
   bool is_hidden;      // visibility("hidden"/"internal") or -fvisibility=hidden default
   bool has_visibility; // some declaration has the visibility attribute
   bool is_protected;   // visibility("protected")
   char *section;       // __attribute__((section("name"))), or NULL
+  bool is_string;      // the characters of a string literal, or of __func__
   char *alias_target;  // __attribute__((alias("sym"))), or NULL
   bool is_ifunc;       // __attribute__((ifunc("sym"))): alias_target chooses the address at load time
   bool is_used_attr;   // __attribute__((used)): always emit
@@ -664,6 +667,7 @@ struct Node {
   int eh_ntypes;
   bool eh_cleanup;  // the handler also runs for exceptions that others catch
   bool nothrow;     // ND_FUNCALL: cannot throw
+  bool eh_terminate; // ND_TRY: catches everything, and the handler only calls std::terminate
   bool exact;       // ND_DIV: a pointer difference, which has no remainder
 
   // Labels, gotos, switches: the innermost declaration of a variably modified
@@ -1157,6 +1161,7 @@ typedef struct {
   int machine;       // EM_X86_64 or EM_AARCH64
   char *name;        // file name for diagnostics
   ObjSection **secs; int nsecs, cap_secs;
+  HashMap sectab;    // name -> the first ObjSection* of that name
   ObjSymbol **syms;  int nsyms, cap_syms;
   HashMap symtab;    // name -> ObjSymbol* for non-local symbols
   struct Asm *as;    // see asm_of() in asm.h
@@ -1189,9 +1194,11 @@ void obj_sec_reserve_bss(ObjSection *sec, uint64_t size, uint64_t align); // gro
 // (SysV AMD64 psABI; AAPCS64) so code mixes with clang/gcc-built libraries.
 void codegen_x86_64(Obj *prog, ObjFile *out);
 void codegen_arm64(Obj *prog, ObjFile *out);
+bool arm64_ret_indirect(Type *ty);
 void codegen(Obj *prog, ObjFile *out);   // dispatches on target.arch (in codegen_common.c)
 // Helpers shared by both backends (codegen_common.c)
 char *obj_symbol_name(Obj *var);              // asm_name or name
+ObjSection *text_section(ObjFile *out, Obj *fn); // the section for the code of fn
 void emit_global_data(Obj *prog, ObjFile *out); // .data/.bss/.rodata/.tdata + data relocs
 
 // Windows x64 unwind information (target.ms_abi; codegen_common.c). A back end
@@ -1241,11 +1248,13 @@ typedef struct {     // the tables of one function
   int ncfi, cap_cfi;
   EhCall *calls;     // the calls that can throw, in order
   int ncalls, cap_calls;
-  bool has_pads;
+  bool has_pads;     // there is a table of the calls
+  bool apart;        // the last call must not be in an entry with the next one
 } EhFunc;
 
 int eh_type_id(Obj *type);                       // the selector value of a type_info (NULL: catch (...))
 Obj *eh_type_obj(int id);                        // the inverse
+void eh_no_entry(EhFunc *f);                     // a call is in no entry, so that an exception ends the program
 bool eh_catches_all(EhPad *p);                   // whether p has a catch (...)
 void eh_pad_types(EhPad *p, Obj **types, int n); // appends types to p
 void eh_pad_add(EhPad *p, EhPad *outer);         // appends what the pad further out catches
@@ -1306,6 +1315,7 @@ typedef struct {
   StringArray lib_paths; // -L
   StringArray rpaths;    // -rpath (DT_RUNPATH)
   bool bsymbolic;        // -Bsymbolic
+  bool no_icf;           // --icf=none: keep every one of equal functions
   bool allow_undefined;  // shared libs: undefined symbols are resolved at load time (default)
   bool no_undefined;     // -z defs / --no-undefined
   bool as_needed;        // --as-needed (drop DT_NEEDED for unused libs)

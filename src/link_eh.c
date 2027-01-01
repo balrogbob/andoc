@@ -92,17 +92,57 @@ static bool function_kept(uint64_t base, ObjReloc *r, int n) {
   if (n == 0 || r[0].offset != base + 8 || !r[0].sym || !r[0].sym->sec)
     return false;
   ISec *is = r[0].sym->sec->link_data;
-  return is && is->alive;
+  return is && is->alive && !is->is_jump;
+}
+
+static void sort_relocs(ObjSection *s) {
+  for (int i = 1; i < s->nrelocs; i++)
+    if (s->relocs[i].offset < s->relocs[i - 1].offset) {
+      qsort(s->relocs, s->nrelocs, sizeof(ObjReloc), cmp_reloc);
+      return;
+    }
+}
+
+// Calls fn for the entry of each function in the output.
+void eh_frame_records(ISec **in, int n, void (*fn)(ISec *is, EhRecord *r)) {
+  for (int i = 0; i < n; i++) {
+    ObjSection *s = in[i]->sec;
+    sort_relocs(s);
+    int r = 0;
+    EhRecord e = {0};
+    for (uint64_t at = 0; at + 8 <= s->data.len;) {
+      const uint8_t *rec = s->data.data + at;
+      uint64_t len = get32(rec) + 4ULL;
+      uint32_t id = get32(rec + 4);
+      if (len > s->data.len - at)
+        break;
+      int first = r;
+      while (r < s->nrelocs && s->relocs[r].offset < at + len)
+        r++;
+      if (len > 8 && id) {
+        e.cie = at + 4 >= id ? s->data.data + (at + 4 - id) : NULL;
+        e.cie_len = e.cie ? get32(e.cie) + 4ULL : 0;
+        e.personality = NULL;
+        for (int k = 0; e.cie && k < s->nrelocs && s->relocs[k].offset < (uint64_t)(e.cie - s->data.data) + e.cie_len; k++)
+          if (s->relocs[k].offset >= (uint64_t)(e.cie - s->data.data))
+            e.personality = s->relocs[k].sym;
+        e.rec = rec;
+        e.func = r > first ? s->relocs[first].sym : NULL;
+        e.len = len;
+        e.lsda = r > first + 1 ? s->relocs[first + 1].sym : NULL;
+        e.lsda_addend = r > first + 1 ? s->relocs[first + 1].addend : 0;
+        if (e.cie && function_kept(at, s->relocs + first, r - first))
+          fn(s->relocs[first].sym->sec->link_data, &e);
+      }
+      at += len;
+    }
+  }
 }
 
 static void merge_section(ISec *is) {
   ObjSection *s = is->sec;
   char *file = is->file->name;
-  for (int i = 1; i < s->nrelocs; i++)
-    if (s->relocs[i].offset < s->relocs[i - 1].offset) {
-      qsort(s->relocs, s->nrelocs, sizeof(ObjReloc), cmp_reloc);
-      break;
-    }
+  sort_relocs(s);
   // Where the CIEs of this section went (input offset, output offset).
   uint64_t (*map)[2] = NULL;
   int nmap = 0, r = 0;

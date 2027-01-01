@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* px_win32.h - internal: the Win32 declarations the POSIX layer uses beyond
  * the subset in include/windows/windows.h. Every name here is exported by
  * kernel32.dll or advapi32.dll (see runtime/windows/lib/*.def). WCHAR is

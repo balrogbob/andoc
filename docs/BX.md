@@ -1,5 +1,8 @@
 # BX, the built-in X server
 
+BX is licensed under the Apache License, Version 2.0
+([LICENSE-APACHE](../LICENSE-APACHE); section 11 of [LICENSE](../LICENSE)).
+
 BX ("Balrog X") is an X11 server built into BP, the POSIX
 layer (`--target=x86_64-windows-posix`, see `docs/POSIX.md`). A POSIX program that talks X11 (through
 Xlib, XCB, or its own code speaking the wire protocol) gets a working display

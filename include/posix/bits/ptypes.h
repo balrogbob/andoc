@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* bits/ptypes.h - base POSIX scalar types (LP64, Linux-compatible). */
 #ifndef _BITS_PTYPES_H
 #define _BITS_PTYPES_H 1

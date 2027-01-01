@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* bx_chan.c - BX's transport: the connect hook, the startup constructor and
  * an in-process stream connection.
  *

@@ -29,10 +29,8 @@ static bool ends_doomed(IrBlock *b) {
   return op == IR_UNREACHABLE || op == IR_TRAP || op == IR_RESUME;
 }
 
-void ir_layout(IrFunc *f) {
+void ir_mark_cold(IrFunc *f) {
   int nb = f->nblocks;
-  if (nb < 2)
-    return;
   ir_compute_cfg(f);
 
   // Doomed blocks: least fixpoint, so a loop is doomed only through an
@@ -89,16 +87,26 @@ void ir_layout(IrFunc *f) {
     }
   }
 
+  for (int i = 0; i < nb; i++)
+    f->blocks[i]->cold = !hot[i];
+  free(doomed);
+  free(hot);
+  free(work);
+}
+
+void ir_layout(IrFunc *f) {
+  int nb = f->nblocks;
+  if (nb < 2)
+    return;
+  ir_mark_cold(f);
   IrBlock **order = malloc(sizeof(IrBlock *) * nb);
   int n = 0;
   bool moved = false;
-  for (int i = 0; i < nb; i++) {
-    f->blocks[i]->cold = !hot[i];
-    if (hot[i])
-      order[n++] = f->blocks[i];
-  }
   for (int i = 0; i < nb; i++)
-    if (!hot[i]) {
+    if (!f->blocks[i]->cold)
+      order[n++] = f->blocks[i];
+  for (int i = 0; i < nb; i++)
+    if (f->blocks[i]->cold) {
       if (n != i)
         moved = true;
       order[n++] = f->blocks[i];
@@ -108,7 +116,4 @@ void ir_layout(IrFunc *f) {
     ir_compute_cfg(f);   // block ids follow the new order
   }
   free(order);
-  free(work);
-  free(hot);
-  free(doomed);
 }

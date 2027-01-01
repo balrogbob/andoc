@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* fcntl.h - file control options (POSIX layer; Linux x86_64 values). */
 #ifndef _FCNTL_H
 #define _FCNTL_H 1

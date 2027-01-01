@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* net_sock.c - BSD sockets over Winsock, and the emulated AF_UNIX stream
  * sockets.
  *

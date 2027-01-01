@@ -3998,11 +3998,7 @@ static void gen_function(Obj *fn) {
   Type *rt = fn->ty->return_ty;
   bool ret_mem = ret_in_mem(rt);
 
-  if (fn->section) {
-    text_sec = obj_section(out_obj, fn->section, SEC_PROGBITS, SECF_ALLOC | SECF_EXEC, 16);
-  } else {
-    text_sec = obj_section(out_obj, ".text", SEC_PROGBITS, SECF_ALLOC | SECF_EXEC, 16);
-  }
+  text_sec = text_section(out_obj, fn);
   code = &text_sec->data;
   buf_align(code, 16);
   size_t start = code->len;

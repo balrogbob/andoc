@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /*
  * sig_core.c - signal state and delivery: dispositions (sigaction), per-thread
  * masks, the process and per-thread pending sets, synchronous delivery

@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* netinet/tcp.h - TCP socket options (POSIX layer, Linux values). */
 #ifndef _NETINET_TCP_H
 #define _NETINET_TCP_H 1

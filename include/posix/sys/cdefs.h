@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* sys/cdefs.h - declaration helpers. */
 #ifndef _SYS_CDEFS_H
 #define _SYS_CDEFS_H 1

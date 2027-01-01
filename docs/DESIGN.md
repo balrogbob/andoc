@@ -63,6 +63,8 @@ backends are in `src/andoc.h`. The optimizing backend has its own interface in
 | `ir.h`, `ir.c` | IR definition; IR helpers, CFG, verifier, printer; per-module driver |
 | `ir_build.c` | AST to IR; decides which functions the IR takes |
 | `ir_inline.c` | tail-recursion elimination and inlining |
+| `ir_carry.c` | keeps a stored value in a register for the next iteration |
+| `ir_shrink.c` | puts the prologue only on the ways that need a frame |
 | `ir_sroa.c` | splits frame slots of structures into vregs |
 | `ir_opt.c` | scalar optimizer, LICM, IV strength reduction, division lowering, loop rotation |
 | `ir_vec.c` | inner-loop and outer-loop vectorizers |
@@ -112,8 +114,8 @@ emitters follow the same rules):
 * Pointers inside initialized data: `R_X86_64_64` / `R_AARCH64_ABS64`; the
   linker turns them into `RELATIVE` or `GLOB_DAT`-style dynamic relocations.
 * Thread-local variables: general-dynamic model. x86_64: `TLSGD` +
-  `__tls_get_addr`. aarch64: TLS descriptors (`TLSDESC_*`). Thread-local
-  variables are not handled by the IR (see ir_build below).
+  `__tls_get_addr`. aarch64: TLS descriptors (`TLSDESC_*`). In the IR this is
+  `IR_TLSADDR` (see Atomic operations and thread-local variables below).
 
 The direct backends keep the frame pointer (`rbp` / `x29`) in every function,
 so the code is debuggable and `__builtin_frame_address` works. The aarch64 IR
@@ -210,11 +212,12 @@ Driver-level switches: `ANDOC_OPT_LEVEL` (see Debugging), `-fdump-ir`.
 * The builder follows the direct backend's semantics (integer widths, operand
   evaluation order, a struct value being its address).
 * **Falls back to the direct backend** for: `long double`, `__int128`,
-  `_Atomic` objects, variable-length arrays, `alloca`, `asm` statements with
-  operands on the x87 stack, in MMX registers or in register pairs, atomic
-  operations, computed `goto` and label addresses, `va_start`/`va_arg`/
-  `va_copy` and variadic definitions, thread-local variables, `setjmp`-like
-  calls, over-aligned locals (alignment above 16), packed bit-fields that
+  plain reads and writes of `_Atomic` objects (`x`, `x = v`; the direct backends
+  make ordinary accesses of them), atomic operations on types without a scalar
+  integer of the same size, variable-length arrays, `alloca`, `asm` statements
+  with operands on the x87 stack, in MMX registers or in register pairs,
+  computed `goto` and label addresses, `va_start`/`va_arg`/`va_copy` and
+  variadic definitions, `setjmp`-like calls, over-aligned locals (alignment above 16), packed bit-fields that
   overhang their storage unit, and builtins the IR does not lower (the list is
   `builtin_in_ir`). Structs and unions by value are built unless
   `ANDOC_IR_AGGR=0`; flexible array members, zero-sized and over-aligned
@@ -223,7 +226,7 @@ Driver-level switches: `ANDOC_OPT_LEVEL` (see Debugging), `-fdump-ir`.
   never taken becomes a vreg. Everything else gets a frame slot (`IrSlot`).
   Aggregate parameters are stored from their `IR_PARAM` into a slot.
 * A structure with a member that the IR does not model (`long double`,
-  `__int128`, `_Atomic`) is fine as long as the member itself is not used
+  `__int128`) is fine as long as the member itself is not used
   (`members_in_ir`). For C only with `ANDOC_IR_MEMBERS=1`: `Token` has such a
   member, so that most of andoc's own parser is built by the direct backend.
   In the IR `src/parse.c` is 30% smaller, but takes 2.6 times as long.
@@ -240,6 +243,34 @@ Driver-level switches: `ANDOC_OPT_LEVEL` (see Debugging), `-fdump-ir`.
 * Overflow builtins (`__builtin_*_overflow`, C23 `ckd_*`) lower to
   `IR_ADDO`/`IR_SUBO`/`IR_MULO`.
 
+#### Atomic operations and thread-local variables
+
+`IR_ALOAD`, `IR_ASTORE`, `IR_XCHG`, `IR_RMW`, `IR_CAS` and `IR_FENCE` work on 1, 2,
+4 or 8 bytes. The parser drops the memory orders, so all are sequentially
+consistent, as in the direct backends. The optimizer has one rule for them
+(`ir_is_atomic`): each is a call that may read and write all memory whose address
+is known elsewhere. It is not removed, repeated, moved or vectorized, and nothing
+known of memory survives it. An unused old value is dropped (dst), which gives
+the shorter forms. So that alias analysis sees that a slot escapes, their address
+is never a slot, but the vreg of an `IR_ADDR`.
+
+* `IR_CAS` yields the value found; the builder compares it with the expected one
+  right after, and stores it there only if they differ. An expected value whose
+  address is taken by nothing else (`&e`) stays in a register (`cas_local`).
+* x86_64: `xchg` for stores; `lock add/and/or/xor/inc/dec` if the old value is not
+  used, `lock xadd`, or a `cmpxchg` loop; `mfence`. `emit_atomic_test` merges what
+  follows into the flags: whether a compare-exchange stored, whether the new value
+  is 0 (a reference count), and the compare of a load with a constant (a guard).
+* arm64: `ldar`, `stlr`, `dmb ish`, and `ldaxr`/`stlxr` loops, with all operands in
+  registers before the loop: an access between the two could clear the monitor.
+
+`IR_TLSADDR` is the address of a thread-local variable: pure, and the same
+everywhere in a function, so it is numbered and taken out of loops, but only from
+blocks that each iteration runs. On x86_64 it is a call for the register allocator
+(`ir_is_call`); a TLS descriptor of arm64 writes only x0, x1 and x30, which no vreg
+is in. On Windows and old Android, the parser has already made calls of these
+variables (`__emutls_get_address`).
+
 ### Inlining and tail recursion (`src/ir_inline.c`)
 
 Both run on the clone made by the driver.
@@ -250,11 +281,14 @@ Both run on the clone made by the driver.
   MOVs, or through one accumulator operation (integer `ADD`, `MUL`, `AND`,
   `OR`, `XOR`), in which case an accumulator vreg starts at the identity
   element. Not done when the function takes or returns an aggregate, or when
-  any frame slot has its address taken.
+  any frame slot has its address taken. It runs again after inlining and the early
+  rounds, which may have removed what was in the way (`inlined_of`).
 * **Inlining** (`ir_inline`, levels 1 and up). A call to a function with IR is
   replaced by a copy of the callee's IR, placed after the call's block.
   * Size limit (instructions): 30 at `-O1`, 60 at `-O2` and above, 80 for
-    functions declared `inline`; `always_inline` ignores the size limit. A
+    functions declared `inline`; `always_inline` ignores the size limit. In C++,
+    where nearly every function is inline, the limit below `-O3` is 35, in a loop
+    50, and 8 more for each constant argument. In a cold block it is 20. A
     recursive call is unrolled once if the function has at most 100 instructions
     with everything that is inlined into it.
     Callees of at most 12 instructions are taken even past the growth budget.
@@ -298,7 +332,8 @@ one per round that made IV steps, see below):
 5b. At level 2 and up: dominator-scoped value numbering and redundant-branch
    folding (`gvn_run`, below), before LICM.
 6. Loop-invariant code motion, repeated until nothing moves (level 1 and up).
-7. At level 2 and up: redundant-load elimination (see below), splitting of
+7. At level 2 and up: redundant-load elimination (see below), removal of stores
+   that the same block overwrites before a read (`dead_stores`), splitting of
    slots (`ir_sroa.c`: a slot of up to 128 bytes whose address does not get away
    becomes one vreg per piece that is accessed) and one induction variable step.
 
@@ -430,7 +465,13 @@ is still defined on that path (dead copies are removed by DCE). Not done when
 J == P or S == J. If J dominates one of its own predecessors (a loop header),
 it is threaded only when every predecessor is, so J disappears and the loop
 does not gain a second entry (irreducible flow). The next `simplify_cfg` merges
-J into its only remaining predecessor, so the hot path falls through. Branch
+J into its only remaining predecessor, so the hot path falls through. The branches that were
+taken on the way count too: P's single predecessors are followed upwards (at most
+6), and a condition that such a branch has decided (`JtFact`: `v cond x`, until v
+or x is defined again) decides an equal, opposite or weaker one in J. That is for
+code that tests one flag several times in a row, such as whether a string is long.
+There P may also end in a branch with J on one side; the copies then get a block
+of their own. Branch
 hints stay on J's `cbr`, which is not copied; P keeps its own terminator
 shape. `ANDOC_IR_JT=0` turns the pass off.
 
@@ -495,6 +536,36 @@ per loop.
   test replacement). Only for signed tests: an unsigned counter must not be
   widened. This relies on signed overflow being undefined in C.
 
+#### Stored values for the next iteration (`src/ir_carry.c`, level 2 and up)
+
+`a[i] = a[i - 1] + b[i]` waits in each iteration for a load of what the last one
+stored. In a loop of one block, after vectorization, such a load becomes a copy
+of a register that is set at the store, and the first value is loaded before the
+loop. Addresses are compared as sums of values from the start of the iteration.
+Nothing in between may write there: only stores to another part of the same sum
+or of another alias class are allowed.
+
+#### Partly redundant loads (`load_pre`, level 2 and up)
+
+At a load in a block with several predecessors, some of them may have the value in
+a register, by a load or a store that is still good. Those copy it into a new vreg
+at their end. The others load it at theirs, if they go nowhere else, or on their
+edge into the loop, if the block is in a deeper one than they are; two loads at
+most are added, and no path loads more than before. This keeps `depth++; f();
+depth--;` in a loop from loading what it has just stored, and values in registers
+where only a `catch` loses them. It runs once, after the vectorizer, which wants to
+see the loads where they are.
+
+#### Narrow stores (`narrow_stores`, all levels)
+
+A store of 1, 2 or 4 bytes takes the value from before a `SEXT`, `ZEXT` or `AND`
+that changes only the bits above those it writes.
+
+#### Masked indexes (`mask_exts`, all levels)
+
+`x & c` of 32 bits, `c` not negative, extended to 64 is a zero extension; with a `c`
+of 255 or 65535 it is one of the low bits of `x` itself, without the `AND`.
+
 #### Division by constants (`lower_const_divs`)
 
 `x / d` and `x % d` for a constant `d` become a high multiply (`IR_SMULH`/
@@ -544,7 +615,9 @@ Both run at level 2 and up and can be turned off with `ANDOC_IR_VEC=0`.
     Floating-point reductions only with `-ffast-math` (`opt_fast_math`).
   * Refused: calls, division, mixed or narrow element sizes, non-contiguous
     accesses, temps live after the loop, and trip conditions other than
-    `<`, `<=` and `!=` with a unit-step counter.
+    `<`, `<=` and `!=` with a unit-step counter, or `<` and `!=` of a pointer that
+    walks over the elements (`for (; p != e; p++)`, so also a range-for over a
+    `std::vector`). `late_steps` first moves the step of `*p++` to the loop's end.
   * Cost model: at most 10 live V128 values; on x86_64, an `I64` arithmetic
     shift and an `I64` to `F64` conversion are refused because SSE2 emulates
     them badly.
@@ -554,7 +627,10 @@ Both run at level 2 and up and can be turned off with `ANDOC_IR_VEC=0`.
   body (including one inner loop) is uniform across lanes, for example matmul's
   `j` loop. Each lane runs the source operations in source order, so no
   fast-math is needed. Runtime hulls of the accesses decide between the vector
-  and the scalar version.
+  and the scalar version, except for accesses to different frame slots; without any,
+  a constant number of iterations that the lanes divide leaves no scalar version.
+  `move_bases_out` first rewrites the address of `a[k][j]`, whose row is computed in
+  the loops, to one with the array as its base (undone if the nest is refused).
 
 This code is only produced after inlining. The vectors that a program declares itself
 are `V128` (or `F64`, for 8 bytes) from the start and are worked on by `IR_INSN`
@@ -577,6 +653,11 @@ Called by each emitter. Steps:
    that successor when the successor has no other predecessor (the copy of a
    call result into a variable that only the error path reads, say). The
    other path no longer runs it, and s and d stop overlapping.
+   (**Uses of copies**, `use_copies`, comes after step 4, at level 2 and up.) After
+   `d = mov s`, all later uses of s read d, if d has the value at each of them: then
+   s ends at the copy and the two can have one register. When there are calls after
+   the loop with the copy, the uses there read a new vreg, set at the loop's exit, so
+   that d does not have to outlive them.
 4. **Rotation sinking** (`sink_rotations`). In `T = mov V; ...; V = mov N`
    (Cython's `tmp = t; t = r; Py_DECREF(tmp)`), V's old and new values are
    live together while T is used, so the three need three registers and two
@@ -668,6 +749,16 @@ Before step 3, at level 2 and up:
 * **Unused parameters** (`drop_unused_params`). An `IR_PARAM` whose result is
   never read is removed, so it takes no register and no entry move (which
   could otherwise overwrite the incoming register of a later live parameter).
+* **Late prologue** (`src/ir_shrink.c`; not on Windows, whose unwind tables want
+  it at the entry). A way through the function that makes no call and uses no
+  slot or callee-saved register needs no frame. The blocks that need one, with all
+  that can be reached from them, form a set without a way out, so the prologue
+  (`IR_ENTER`) goes on the edges into it, and a return outside it is a plain `ret`.
+  A small returning block that both sides reach is copied. `ir_split_frame`, here,
+  gives the values that are live across calls in the set new vregs with copies on
+  those edges: a parameter would else be in a callee-saved register from the entry
+  on. `ir_place_frame`, after the allocation, looks at the locations and places the
+  prologue, or leaves it at the entry.
 
 Loop depth is computed in `ir_compute_cfg` from natural loops: each DFS back
 edge `p -> h` adds one to every block that reaches `p` backwards without
@@ -728,6 +819,11 @@ only before writing any bytes, which sends the function to the direct backend.
   operand (`fold_load`): ALU operations, compares, `and` with a branch, SSE
   arithmetic, and the target of an indirect call. Never where it would read more
   bytes than the load did.
+* A load, an ALU operation and a store of the result to the same address, with no
+  other use of either value, are one instruction on memory (`emit_op_mem`), but not
+  with a 16-bit constant, which is slow to decode. A branch on whether the result is 0 takes
+  the flags of it. `lift_empty_moves` first gets copies within one register, which
+  are no code, out from between such instructions.
 * Block copies of more than 32 bytes and zeroing go 16 bytes at a time, unrolled
   up to 64 bytes (128 in a loop).
 * `shorten_jumps`: when the function is complete, jumps to near targets are
@@ -758,6 +854,7 @@ only before writing any bytes, which sends the function to the direct backend.
   an `msub`; indexed addresses use the register-offset form with `lsl`; a
   multiply by 2^k+1 is `add d, x, x, lsl #k`, by 2^k-1 `sub d, x, x, lsl #k`
   then `neg`.
+* Callee-saved registers, and block copies and zeroing, go in pairs (`stp`, `ldp`).
 * Vectors: NEON `q` registers, using the native lane operations.
 
 Each emitter declines a function it cannot emit, and the function then goes to
@@ -1025,9 +1122,9 @@ unchanged.
   `ANDOC_IR_AGGR=0` keeps structs and unions by value on the direct backend;
   `ANDOC_IR_SROA=0` disables the splitting of slots; `-fno-strict-aliasing`
   disables type-based aliasing.
-  In the register allocator, `ANDOC_RA_SINK=0`, `ANDOC_RA_ROT=0` and
-  `ANDOC_RA_COAL=0` disable copy sinking, rotation sinking and copy
-  coalescing.
+  In the register allocator, `ANDOC_RA_SINK=0`, `ANDOC_RA_ROT=0`,
+  `ANDOC_RA_COPY=0` and `ANDOC_RA_COAL=0` disable copy sinking, rotation sinking,
+  uses of copies and copy coalescing.
   `ANDOC_IR_TEST_NO_RA` skips the allocator and uses the locations already in
   the IR; it is a test hook for the unit tests, not for normal use.
 * **See the IR.** `-fdump-ir` writes to stderr:
@@ -1083,7 +1180,8 @@ unchanged.
   `tests/c/*.c` with `-fdump-ir` and fails on a crash or invalid IR;
   `opt_check.sh` compares `-O0` against `-O2` on targeted optimizer programs;
   `inline_check.sh` does the same for `tests/ir/inline/`; `vec_check.sh` for
-  `tests/ir/vec/`; `vecloop_check.sh` for loops with intrinsics; `argregs_check.sh` checks call setup with arguments in
+  `tests/ir/vec/`; `atomic_check.sh` checks that atomic operations and thread-local
+  variables stay in the IR, and their code; `vecloop_check.sh` for loops with intrinsics; `argregs_check.sh` checks call setup with arguments in
   argument registers (cycles, struct returns, indirect calls, variadic calls)
   against gcc. All run on x86_64 and, under `qemu-aarch64`, on aarch64.
 * `tests/bench/cxx/` - small C++ programs, and `run.py`, which compares their run

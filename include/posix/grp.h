@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* grp.h - the group database (POSIX layer): one group, gid 1000, named
  * after the user, plus gid 0 "root". */
 #ifndef _GRP_H

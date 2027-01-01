@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* thrd_c11.c - C11 <threads.h> on the POSIX threads of this layer.
  * thrd_t is pthread_t, mtx_t is pthread_mutex_t, cnd_t is pthread_cond_t and
  * tss_t is pthread_key_t. Return values map pthread errors to the C11 codes:

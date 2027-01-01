@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* core_proc.c - processes: posix_spawn(p) and its attributes and file
  * actions, the exec family, system, popen/pclose, wait/waitpid/wait3/wait4/
  * waitid, kill, killpg (the engine is sig_proc.c), getpid, getppid, _exit

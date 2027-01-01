@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* libgen.h - POSIX basename/dirname (may modify their argument). */
 #ifndef _LIBGEN_H
 #define _LIBGEN_H 1

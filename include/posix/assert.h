@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* assert.h - may be included more than once; NDEBUG is re-evaluated. */
 #include <features.h>
 #undef assert

@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* net_netdb.c - name resolution: getaddrinfo, getnameinfo, gethostby*,
  * getservby*, getprotoby*, interface names.
  *

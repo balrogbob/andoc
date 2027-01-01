@@ -289,7 +289,6 @@ static A64 a64_mrs_tpidr(int rt) { return 0xD53BD040u | rt; }   // MRS Xt, TPIDR
 
 static ObjFile *OUT;            // the object being filled
 static ObjSection *TEXT;        // section receiving the current function
-static ObjSection *TEXT_DEFAULT; // .text
 static ByteBuf *TXT;            // its bytes
 static Obj *CUR_FN;             // function being generated
 static int CUR_FRAME;           // bytes of frame allocated below x29 so far
@@ -1089,7 +1088,7 @@ static void classify_arg(Type *ty, ArgState *st, ArgLoc *loc) {
 }
 
 // A composite returned in memory through x8 (larger than 16 bytes).
-static bool ret_indirect(Type *ty) {
+bool arm64_ret_indirect(Type *ty) {
   return is_agg(ty) && ty->size > 16 && !(hfa_count(ty, &(int){0}) > 0);
 }
 
@@ -2178,7 +2177,7 @@ static char *CUR_RET_LABEL;
 static void return_aggregate(Type *rt) {
   if (rt->size == 0)
     return;
-  if (ret_indirect(rt)) {
+  if (arm64_ret_indirect(rt)) {
     ld_gp(8, false, 10, FP, X8_SLOT);
     E(a64_logic_reg(LOG_ORR, true, 9, XZR, 0));
     copy_bytes(10, 0, 9, 0, rt->size);
@@ -2668,7 +2667,7 @@ static void gen_funcall(Node *node) {
     }
   }
 
-  if (retagg && ret_indirect(node->ty))
+  if (retagg && arm64_ret_indirect(node->ty))
     frame_addr(8, ret_off, ret_align);
   if (!direct)
     ld_gp(8, false, IP0, FP, callee_slot);
@@ -2687,7 +2686,7 @@ static void gen_funcall(Node *node) {
   // Result.
   Type *rt = node->ty;
   if (retagg) {
-    if (ret_indirect(rt)) {
+    if (arm64_ret_indirect(rt)) {
       frame_addr(0, ret_off, ret_align);
     } else {
       int elt = 0;
@@ -2918,8 +2917,7 @@ static void gen_function(Obj *fn) {
   ALL_TRY = CUR_TRY = CUR_HANDLER = NULL;
   LAST_TRY = &ALL_TRY;
 
-  ObjSection *sec = fn->section ? obj_section(OUT, fn->section, SEC_PROGBITS, SECF_ALLOC | SECF_EXEC, 16)
-                                : TEXT_DEFAULT;
+  ObjSection *sec = text_section(OUT, fn);
   while (sec->data.len % 16)
     buf_u32(&sec->data, A64_NOP);
   TEXT = sec;
@@ -2949,7 +2947,7 @@ static void gen_function(Obj *fn) {
   }
 
   Type *rt = fn->ty->return_ty;
-  if (ret_indirect(rt)) {
+  if (arm64_ret_indirect(rt)) {
     X8_SLOT = alloc_frame(8, 8);
     st_gp(8, 8, FP, X8_SLOT);
   }
@@ -3432,8 +3430,7 @@ static void gen_asm(Node *node) {
 
 void codegen_arm64(Obj *prog, ObjFile *out) {
   OUT = out;
-  TEXT_DEFAULT = obj_section(out, ".text", SEC_PROGBITS, SECF_ALLOC | SECF_EXEC, 16);
-  TEXT = TEXT_DEFAULT;
+  TEXT = obj_section(out, ".text", SEC_PROGBITS, SECF_ALLOC | SECF_EXEC, 16);
   TXT = &TEXT->data;
   if (opt_level > 0)
     ir_compile_module(prog, out);

@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* core_fd.c - the process-wide file descriptor table and the basic I/O calls:
  * open/openat/creat/close/read/write/pread/pwrite/lseek/dup/dup2/dup3/pipe/
  * pipe2/fcntl/isatty/ttyname/readv/writev/fsync/fdatasync/ftruncate/flock/

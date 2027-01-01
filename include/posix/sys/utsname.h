@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* sys/utsname.h - system name (POSIX layer). sysname is "Windows". */
 #ifndef _SYS_UTSNAME_H
 #define _SYS_UTSNAME_H 1

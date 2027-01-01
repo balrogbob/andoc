@@ -68,7 +68,7 @@
 
 typedef uint32_t A64;
 
-enum { X0 = 0, X1 = 1, X2 = 2, X8 = 8, X16 = 16, X17 = 17, XZR = 31, SP = 31, LR = 30, FP = 29 };
+enum { X0 = 0, X1 = 1, X2 = 2, X3 = 3, X8 = 8, X16 = 16, X17 = 17, XZR = 31, SP = 31, LR = 30, FP = 29 };
 enum { V0 = 0, V1 = 1, V31 = 31 };
 enum {
   CC_EQ, CC_NE, CC_CS, CC_CC, CC_MI, CC_PL, CC_VS, CC_VC,
@@ -94,6 +94,7 @@ enum {
 
 #define ANDOC_IR_NO_RA_ENV "ANDOC_IR_TEST_NO_RA"
 #define A64_NOP 0xD503201Fu
+#define A64_DMB_ISH 0xD5033BBFu
 
 //
 // 1. Instruction encoders (each returns one word)
@@ -251,6 +252,14 @@ static A64 a64_cbz(bool x, bool nz, int rt, int32_t imm19) {
 }
 static A64 a64_blr(int rn) { return 0xD63F0000u | rn << 5; }
 static A64 a64_ret(int rn) { return 0xD65F0000u | rn << 5; }
+// Exclusive and other accesses with acquire or release order. sz: log2 of the size.
+static A64 a64_ldaxr(int sz, int rt, int rn) { return 0x085FFC00u | (uint32_t)sz << 30 | rn << 5 | rt; }
+static A64 a64_stlxr(int sz, int rs, int rt, int rn) {
+  return 0x0800FC00u | (uint32_t)sz << 30 | (uint32_t)rs << 16 | rn << 5 | rt;
+}
+static A64 a64_ldar(int sz, int rt, int rn) { return 0x08DFFC00u | (uint32_t)sz << 30 | rn << 5 | rt; }
+static A64 a64_stlr(int sz, int rt, int rn) { return 0x089FFC00u | (uint32_t)sz << 30 | rn << 5 | rt; }
+static A64 a64_mrs_tpidr(int rt) { return 0xD53BD040u | rt; }   // MRS Xt, TPIDR_EL0
 static A64 a64_brk(uint32_t imm) { return 0xD4200000u | (imm & 0xFFFF) << 5; }
 static A64 a64_rbit(bool x, int rd, int rn) { return (x ? 0xDAC00000u : 0x5AC00000u) | rn << 5 | rd; }
 static A64 a64_clz(bool x, int rd, int rn) { return (x ? 0xDAC01000u : 0x5AC01000u) | rn << 5 | rd; }
@@ -379,6 +388,8 @@ static IrFunc *F;
 static int64_t *BLOCK_POS;
 static Fixup *FIXUPS;
 static int NFIXUPS, CAP_FIXUPS;
+static bool LATE_FRAME;   // the prologue is where IR_ENTER is (ir_place_frame)
+static bool FRAMED;       // the block being emitted has the frame
 static ArgLoc *PARAM_LOC;
 static SavedReg *SAVED;
 static int NSAVED;
@@ -1023,7 +1034,15 @@ static ArgLoc *call_locs(IrInst *in, int64_t *outgoing) {
 
 // Copies n bytes from [sb + soff] to [db + doff] in chunks of 8, 4, 2, 1 using
 // tmp as the only temporary (no argument register is touched).
+static bool pair_off(int64_t off) { return !(off & 7) && off >= -512 && off <= 504; }
+
 static void copy_bytes(int tmp, int db, int64_t doff, int sb, int64_t soff, int64_t n) {
+  // By pairs, not in a q register: that would wait for the stores of the members.
+  if (tmp == X16 && db != X17 && sb != X17)
+    for (; n >= 16 && pair_off(doff) && pair_off(soff); n -= 16, doff += 16, soff += 16) {
+      E(a64_pair(true, 0, X16, X17, sb, soff));
+      E(a64_pair(false, 0, X16, X17, db, doff));
+    }
   for (int sz = 8; sz; sz >>= 1)
     for (; n >= sz; n -= sz, doff += sz, soff += sz) {
       ld_gp(sz, false, tmp, sb, soff);
@@ -1086,10 +1105,11 @@ static void layout_frame(void) {
   }
   uint32_t asm_regs[2] = {0};
   bool has_call = false;
+  bool *slot_used = calloc(F->nslots + 1, sizeof(bool));
   for (int b = 0; b < F->nblocks; b++)
     for (int i = 0; i < F->blocks[b]->ninsts; i++)
       if (F->blocks[b]->insts[i].op == IR_ASM) {
-        ir_asm_frame(&F->blocks[b]->insts[i], asm_regs, NULL);
+        ir_asm_frame(&F->blocks[b]->insts[i], asm_regs, slot_used);
         has_call |= ir_asm_calls(&F->blocks[b]->insts[i]);
       }
   for (int r = 0; r < 32; r++) {
@@ -1112,7 +1132,7 @@ static void layout_frame(void) {
   for (int b = 0; b < F->nblocks; b++)
     for (int i = 0; i < F->blocks[b]->ninsts; i++) {
       IrInst *in = &F->blocks[b]->insts[i];
-      if (in->op == IR_CXMUL)
+      if (in->op == IR_CXMUL || in->op == IR_TLSADDR)
         has_call = true;
       if (in->op != IR_CALL)
         continue;
@@ -1123,10 +1143,18 @@ static void layout_frame(void) {
         outgoing = need;
     }
 
+  int own[] = {X8_SLOT, ADDR_SLOT, CXMUL_SLOT};
+  for (int i = 0; i < 3; i++)
+    if (own[i] >= 0)
+      slot_used[own[i]] = true;
+  int *order = malloc(sizeof(int) * (F->nslots + 1));
+  int nslots = ir_slot_order(F, slot_used, order);
+  free(slot_used);
+
   // Slot placement for the three frame shapes that have one. "Up" places the
   // slots from `start` upward (sp- or x29-relative, positive offsets); "down"
   // places them below x29 (negative offsets) and returns the locals size.
-  if (!has_call && F->nslots == 0 && NSAVED == 0) {
+  if (!has_call && nslots == 0 && NSAVED == 0) {
     FRAME_MODE = FM_NONE;
     BASE = SP;
     FRAME_SIZE = 0;
@@ -1137,8 +1165,8 @@ static void layout_frame(void) {
     for (int i = 0; i < NSAVED; i++)
       SAVED[i].off = 8 * (int64_t)i;
     int64_t cur = 8 * (int64_t)NSAVED;
-    for (int s = 0; s < F->nslots; s++) {
-      IrSlot *sl = &F->slots[s];
+    for (int k = 0; k < nslots; k++) {
+      IrSlot *sl = &F->slots[order[k]];
       int64_t align = sl->align < 1 ? 1 : sl->align > 16 ? 16 : sl->align;
       sl->offset = (int64_t)align_to((uint64_t)cur, (uint64_t)align);
       cur = sl->offset + sl->size;
@@ -1149,8 +1177,8 @@ static void layout_frame(void) {
     // Bottom shape: locals from x29 + 16 up to x29 + FRAME (the record is the
     // first 16 bytes, at x29). Only with no outgoing stack arguments.
     int64_t up = 16 + 8 * (int64_t)NSAVED;
-    for (int s = 0; s < F->nslots; s++) {
-      IrSlot *sl = &F->slots[s];
+    for (int k = 0; k < nslots; k++) {
+      IrSlot *sl = &F->slots[order[k]];
       int64_t align = sl->align < 1 ? 1 : sl->align > 16 ? 16 : sl->align;
       up = (int64_t)align_to((uint64_t)up, (uint64_t)align) + sl->size;
     }
@@ -1161,8 +1189,8 @@ static void layout_frame(void) {
       for (int i = 0; i < NSAVED; i++)
         SAVED[i].off = 16 + 8 * (int64_t)i;
       int64_t cur = 16 + 8 * (int64_t)NSAVED;
-      for (int s = 0; s < F->nslots; s++) {
-        IrSlot *sl = &F->slots[s];
+      for (int k = 0; k < nslots; k++) {
+        IrSlot *sl = &F->slots[order[k]];
         int64_t align = sl->align < 1 ? 1 : sl->align > 16 ? 16 : sl->align;
         sl->offset = (int64_t)align_to((uint64_t)cur, (uint64_t)align);
         cur = sl->offset + sl->size;
@@ -1177,8 +1205,8 @@ static void layout_frame(void) {
       for (int i = 0; i < NSAVED; i++)
         SAVED[i].off = -8 * (int64_t)(i + 1);
       int64_t cur = 8 * (int64_t)NSAVED;
-      for (int s = 0; s < F->nslots; s++) {
-        IrSlot *sl = &F->slots[s];
+      for (int k = 0; k < nslots; k++) {
+        IrSlot *sl = &F->slots[order[k]];
         int64_t align = sl->align < 1 ? 1 : sl->align > 16 ? 16 : sl->align;
         cur = (int64_t)align_to((uint64_t)(cur + sl->size), (uint64_t)align);
         sl->offset = -cur;
@@ -1187,6 +1215,7 @@ static void layout_frame(void) {
       PARAM_OFF = 16;
     }
   }
+  free(order);
 
   PARAM_LOC = xcalloc(F->nparams ? F->nparams : 1, sizeof(ArgLoc));
   classify_args(F->nparams, F->param_types, F->param_aggr, F->fn->ty->is_sret, PARAM_LOC);
@@ -1196,7 +1225,12 @@ static void layout_frame(void) {
 // 5. Instructions
 //
 
+// The compare that the flags already answer (emit_atomic).
+static const IrInst *FLAGS_FOR;
+
 static void emit_flags(IrInst *in) {
+  if (in == FLAGS_FOR)
+    return;
   if (irt_is_fp(in->type)) {
     int fa = fp_src(in->a.vreg, V0);
     int fb = fp_src(in->b.vreg, V1);
@@ -1800,15 +1834,15 @@ static void emit_addr(IrInst *in) {
 // Stores (zero == true: XZR) or copies `n` bytes with the chunk sizes 8, 4,
 // 2, 1 through x16. Offsets stay naturally aligned for every chunk.
 static void copy_chunks(bool zero, int db, int64_t doff, int sb, int64_t soff, int64_t n) {
+  if (!zero) {
+    copy_bytes(X16, db, doff, sb, soff, n);
+    return;
+  }
+  for (; n >= 16 && pair_off(doff); n -= 16, doff += 16)
+    E(a64_pair(false, 0, XZR, XZR, db, doff));
   for (int sz = 8; sz; sz >>= 1)
-    for (; n >= sz; n -= sz, doff += sz, soff += sz) {
-      if (zero) {
-        st_gp(sz, XZR, db, doff);
-      } else {
-        ld_gp(sz, false, X16, sb, soff);
-        st_gp(sz, X16, db, doff);
-      }
-    }
+    for (; n >= sz; n -= sz, doff += sz)
+      st_gp(sz, XZR, db, doff);
 }
 
 // COPY and ZERO are inline for any size: no calls, since the allocator does
@@ -1825,23 +1859,21 @@ static void emit_copy_zero(IrInst *in) {
     copy_chunks(zero, X0, 0, X1, 0, n);
     return;
   }
-  // Loop over the whole 8-byte words, then the remaining bytes.
-  int64_t words = n & ~7LL;
-  add_imm(X2, X0, words);
+  // Loop over the whole pairs of words, then the remaining bytes.
+  add_imm(X2, X0, n & ~15LL);
   int64_t loop = here();
   if (zero) {
-    st_gp(8, XZR, X0, 0);
+    E(a64_pair(false, 2, XZR, XZR, X0, 16));            // stp xzr, xzr, [x0], #16
   } else {
-    ld_gp(8, false, X16, X1, 0);
-    st_gp(8, X16, X0, 0);
-    add_imm(X1, X1, 8);
+    E(a64_pair(true, 2, X16, X17, X1, 16));             // ldp x16, x17, [x1], #16
+    E(a64_pair(false, 2, X16, X17, X0, 16));
   }
-  add_imm(X0, X0, 8);
-  E(a64_addsub_reg(true, true, true, XZR, X0, X2));   // cmp x0, x2
+  E(a64_addsub_reg(true, true, true, XZR, X0, X2));     // cmp x0, x2
   bcond_back(CC_NE, loop);
-  copy_chunks(zero, X0, 0, X1, 0, n & 7);
+  copy_chunks(zero, X0, 0, X1, 0, n & 15);
 }
 static EhFunc EH;
+static int64_t CALL_END;      // where the code of the last call ends
 
 // Call. Order: result address saved (if the result comes back in registers),
 // composite copies (x16 only), stack arguments (they may use x16 as a temp),
@@ -1927,7 +1959,10 @@ static void emit_call(IrInst *in) {
   } else {
     E(a64_blr(X17));
   }
-  if (!in->nothrow)
+  CALL_END = here();
+  if (in->terminates)
+    eh_no_entry(&EH);
+  else if (!in->nothrow)
     eh_call(&EH, begin, here(), in->target[1] ? in->target[1]->pad : NULL);
   if (in->has_dst) {
     if (irt_is_fp(in->type)) {
@@ -2246,6 +2281,148 @@ static bool insns_ok(void) {
   return true;
 }
 
+// --- Atomic operations (see ir.h) --------------------------------------------
+//
+// As codegen_arm64.c has them: ldar, stlr, and loops of ldaxr and stlxr. No
+// other memory access may be between those two, so all operands are in
+// registers before the loop: the address in its own or x16, the operands in
+// theirs or x1 and x2. The new value is made in x2, w3 has the status.
+
+static int atomic_addr(IrAddr *ad, int size) {
+  int base, idx;
+  int64_t off;
+  bool sh;
+  mem_operand(ad, size, &base, &off, &idx, &sh);
+  if (idx >= 0)
+    add_scaled(X16, base, idx, sh ? size : 1);
+  else if (off)
+    add_imm(X16, base, off);
+  else
+    return base;
+  return X16;
+}
+
+static int atomic_src(IrOperand *o, int scratch) {
+  if (o->kind == IRO_VREG)
+    return is_zero_vreg(o->vreg) ? XZR : gp_src(o->vreg, scratch);
+  if (o->imm == 0)
+    return XZR;
+  mov_imm(scratch, o->imm);
+  return scratch;
+}
+
+// Whether an immediate can do ra <op> v (as addsub_imm and logic_imm have it).
+static bool atomic_imm(IrOp op, bool x, int64_t v) {
+  int n, immr, imms;
+  if (op != IR_ADD && op != IR_SUB)
+    return bitmask_encode((uint64_t)v, x, &n, &immr, &imms);
+  return (v >= -4095 && v <= 4095) || (v > 0 && v <= 4095 * 4096 && (v & 4095) == 0);
+}
+
+// Writes the old value from register r, which has it zero-extended.
+static void atomic_result(IrInst *in, int r) {
+  if (!in->has_dst || loc_of(in->dst)->kind == IRL_NONE)
+    return;
+  int rd = gp_dst(in->dst);
+  if (in->mem_size < 4 && in->mem_signed)
+    E(a64_bfm(BF_SBFM, false, rd, r, 0, 8 * in->mem_size - 1));
+  else
+    mov_gp(true, rd, r);
+  gp_done(in->dst, rd);
+}
+
+static bool same_operand(const IrOperand *a, const IrOperand *b) {
+  return a->kind == b->kind && (a->kind == IRO_VREG ? a->vreg == b->vreg : a->imm == b->imm);
+}
+
+static void emit_atomic(IrInst *in) {
+  if (in->op == IR_FENCE) {
+    E(A64_DMB_ISH);
+    return;
+  }
+  int size = in->mem_size, sz = log2_size(size);
+  bool x = size == 8;
+  int addr = atomic_addr(&in->addr, size);
+  if (in->op == IR_ALOAD && irt_is_fp(in->type)) {
+    int fd = fp_dst(in->dst);
+    E(a64_ldar(sz, X0, addr));
+    E(a64_fmov_to_fp(x, fd, X0));
+    fp_done(in->dst, fd);
+    return;
+  }
+  int old = in->has_dst ? gp_dst(in->dst) : X0;
+  if (in->op == IR_ALOAD) {
+    E(a64_ldar(sz, old, addr));
+    atomic_result(in, old);
+    return;
+  }
+  IrOperand a = in->a;
+  IrOp op = in->op == IR_RMW ? in->vop == IR_NOT ? IR_AND : in->vop : IR_MOV;
+  if (a.kind == IRO_IMM && size < 8)      // as many equal bits as possible
+    a.imm = size == 4 ? (int32_t)a.imm : size == 2 ? (int16_t)a.imm : (int8_t)a.imm;
+  bool imm = a.kind == IRO_IMM && (in->op == IR_CAS ? in->a.imm >= 0 && in->a.imm <= 4095
+                                                    : in->op == IR_RMW && atomic_imm(op, x, a.imm));
+  int v = imm ? XZR : atomic_src(in->op == IR_CAS ? &in->a : &a, X1);
+  if (in->op == IR_ASTORE) {
+    E(a64_stlr(sz, v, addr));
+    return;
+  }
+  int new = in->op == IR_CAS ? atomic_src(&in->b, X2) : in->op == IR_RMW ? X2 : v;
+  if (old == addr || old == v || old == new)
+    old = X0;
+  int64_t loop = here(), skip = -1;
+  E(a64_ldaxr(sz, old, addr));
+  if (in->op == IR_CAS) {
+    if (imm)
+      E(a64_addsub_imm(x, true, true, XZR, old, (uint32_t)in->a.imm, false));
+    else
+      E(a64_addsub_reg(x, true, true, XZR, old, v));
+    skip = here();
+    E(0);
+  } else if (in->op == IR_RMW) {
+    if (!imm)
+      binop_reg(op, x, X2, old, v);
+    else if (op == IR_ADD || op == IR_SUB)
+      addsub_imm(x, op == IR_SUB, X2, old, a.imm);
+    else
+      logic_imm(op, x, X2, old, a.imm);
+    if (in->vop == IR_NOT)
+      E(a64_logic_reg(LOG_ORN, x, X2, XZR, X2));
+  }
+  E(a64_stlxr(sz, X3, new, addr));
+  E(a64_cbz(false, true, X3, (int32_t)((loop - here()) / 4)));
+  if (skip >= 0) {
+    buf_patch_u32(TXT, skip, a64_bcond(CC_NE, (int32_t)((here() - skip) / 4)));
+    // The builder has the compare in the same block, next to it.
+    const IrInst *c = in + 1;
+    IrOperand d = {.kind = IRO_VREG, .vreg = in->dst};
+    if (in->has_dst && (c->op == IR_CBR || c->op == IR_CMP) && (c->cond == IRC_EQ || c->cond == IRC_NE) &&
+        ((same_operand(&c->a, &d) && same_operand(&c->b, &in->a)) ||
+         (same_operand(&c->b, &d) && same_operand(&c->a, &in->a))))
+      FLAGS_FOR = c;
+  }
+  atomic_result(in, old);
+}
+
+// A TLS descriptor: its call writes x0, x1, x30 and the flags.
+static void emit_tlsaddr(IrInst *in) {
+  ObjSymbol *sym = obj_symbol(OUT, obj_symbol_name(in->addr.sym));
+  obj_reloc(SEC, here(), R_AARCH64_TLSDESC_ADR_PAGE21, sym, 0);
+  E(a64_adr(true, X0, 0));
+  obj_reloc(SEC, here(), R_AARCH64_TLSDESC_LD64_LO12, sym, 0);
+  E(a64_ldst_uimm(MEM_LDRX, 3, X1, X0, 0));
+  obj_reloc(SEC, here(), R_AARCH64_TLSDESC_ADD_LO12, sym, 0);
+  E(a64_addsub_imm(true, false, false, X0, X0, 0, false));
+  obj_reloc(SEC, here(), R_AARCH64_TLSDESC_CALL, sym, 0);
+  E(a64_blr(X1));
+  E(a64_mrs_tpidr(X1));
+  int rd = gp_dst(in->dst);
+  E(a64_addsub_reg(true, false, false, rd, X0, X1));
+  gp_done(in->dst, rd);
+}
+
+static void emit_prologue(void);
+
 static void emit_inst(IrInst *in) {
   switch (in->op) {
   case IR_CONST:
@@ -2321,7 +2498,12 @@ static void emit_inst(IrInst *in) {
   case IR_ADDR: emit_addr(in); break;
   case IR_COPY: case IR_ZERO: emit_copy_zero(in); break;
   case IR_CALL: emit_call(in); break;
+  case IR_ALOAD: case IR_ASTORE: case IR_XCHG: case IR_RMW: case IR_CAS: case IR_FENCE:
+    emit_atomic(in);
+    break;
+  case IR_TLSADDR: emit_tlsaddr(in); break;
   case IR_PARAM: emit_param(in); break;
+  case IR_ENTER: emit_prologue(); break;
   case IR_RES2: {   // nothing after the call wrote v1
     if (loc_of(in->dst)->kind == IRL_NONE)
       break;
@@ -2349,13 +2531,36 @@ static void emit_inst(IrInst *in) {
 }
 
 // Restores the callee-saved registers, then pops the frame in its shape.
-static void emit_epilogue(void) {
-  for (int i = 0; i < NSAVED; i++) {
-    if (SAVED[i].fp)
-      ld_fp(8, SAVED[i].reg, BASE, SAVED[i].off);
-    else
-      ld_gp(8, false, SAVED[i].reg, BASE, SAVED[i].off);
+// Saves or loads SAVED[i], together with the next one if one instruction can do
+// both. Returns how many.
+static int saved_pair(bool load, int i) {
+  SavedReg *a = &SAVED[i], *b = a + 1;
+  if (i + 1 < NSAVED && a->fp == b->fp && a->off >= -504 && a->off <= 496) {
+    if (b->off < a->off) {      // they go down in the frame
+      b = a;
+      a++;
+    }
+    if (b->off == a->off + 8 && a->off >= -512) {
+      A64 op = a64_pair(load, 0, a->reg, b->reg, BASE, a->off);
+      E(a->fp ? op ^ 0xC4000000u : op);      // the form for d registers
+      return 2;
+    }
+    a = &SAVED[i];
   }
+  if (a->fp)
+    load ? ld_fp(8, a->reg, BASE, a->off) : st_fp(8, a->reg, BASE, a->off);
+  else
+    load ? ld_gp(8, false, a->reg, BASE, a->off) : st_gp(8, a->reg, BASE, a->off);
+  return 1;
+}
+
+static void emit_epilogue(void) {
+  if (!FRAMED) {
+    E(a64_ret(LR));
+    return;
+  }
+  for (int i = 0; i < NSAVED;)
+    i += saved_pair(true, i);
   switch (FRAME_MODE) {
   case FM_NONE:
     break;
@@ -2425,7 +2630,7 @@ static void emit_terminator(IrInst *in, int next) {
     int t0 = in->target[0]->id, t1 = in->target[1]->id;
     bool zero_rhs = in->b.kind == IRO_IMM ? in->b.imm == 0
                   : in->b.kind == IRO_VREG && is_zero_vreg(in->b.vreg);
-    if (zero_rhs && (in->cond == IRC_EQ || in->cond == IRC_NE) && !irt_is_fp(in->type)) {
+    if (zero_rhs && in != FLAGS_FOR && (in->cond == IRC_EQ || in->cond == IRC_NE) && !irt_is_fp(in->type)) {
       // Compare with zero: cbz / cbnz, no flags. The taken sense of the
       // branch is "condition true", so it is cbnz when cond is NE.
       bool x = in->type == IRT_I64;
@@ -2468,11 +2673,16 @@ static void emit_terminator(IrInst *in, int next) {
     int64_t begin = here();
     obj_reloc(SEC, begin, R_AARCH64_CALL26, obj_symbol(OUT, "_Unwind_Resume"), 0);
     E(a64_bl(0));
-    eh_call(&EH, begin, here(), NULL);
-    E(a64_brk(1000));
+    if (in->terminates)
+      eh_no_entry(&EH);
+    else
+      eh_call(&EH, begin, here(), NULL);
     break;
   }
   case IR_UNREACHABLE:
+    if (here() != CALL_END)       // not after a call that does not return
+      E(a64_brk(1000));
+    break;
   case IR_TRAP:
     E(a64_brk(1000));
     break;
@@ -2541,13 +2751,9 @@ static void emit_prologue(void) {
     eh_cfa(&EH, here(), BASE, PARAM_OFF);
   if (X8_SLOT >= 0)
     st_gp(8, X8, BASE, slot_off(X8_SLOT));   // the result pointer, before anything can reuse x8
-  for (int i = 0; i < NSAVED; i++) {
-    if (SAVED[i].fp)
-      st_fp(8, SAVED[i].reg, BASE, SAVED[i].off);
-    else
-      st_gp(8, SAVED[i].reg, BASE, SAVED[i].off);
-    eh_saved(&EH, here(), SAVED[i].reg, SAVED[i].fp, SAVED[i].off - PARAM_OFF);
-  }
+  for (int i = 0; i < NSAVED;)
+    for (int n = saved_pair(false, i); n; n--, i++)
+      eh_saved(&EH, here(), SAVED[i].reg, SAVED[i].fp, SAVED[i].off - PARAM_OFF);
 }
 
 // asm statements (ir_asm.c).
@@ -2558,15 +2764,21 @@ static void asm_jump_to(uint64_t pos) {
   E(0x14000000u | ((uint32_t)(((int64_t)pos - here()) / 4) & 0x3FFFFFF));
 }
 
+// A parameter on the stack is read relative to the frame.
+static bool param_in_frame(IrInst *in) { return in->op == IR_PARAM && (in->aggr || PARAM_LOC[in->imm].stack); }
+
 static bool emit_body(void) {
   IrAsmEnv env = {.obj = OUT, .sec = SEC, .f = F, .base = BASE, .slot = asm_slot, .remat = remat_into,
                   .jump_block = asm_jump_block, .jump_to = asm_jump_to, .block_pos = asm_block_pos};
   NFIXUPS = 0;
-  emit_prologue();
+  FLAGS_FOR = NULL;
+  if (!LATE_FRAME)
+    emit_prologue();
   for (int b = 0; b < F->nblocks; b++) {
     IrBlock *blk = F->blocks[b];
     ZBLK++;
     BLOCK_POS[b] = here();
+    FRAMED = !LATE_FRAME || blk->framed;
     if (blk->pad)
       blk->pad->pos = here();
     for (int k = 0; k < blk->ninsts; k++) {
@@ -2632,8 +2844,7 @@ bool ir_emit_arm64(IrFunc *f, ObjFile *out) {
     return false;
 
   Obj *fn = f->fn;
-  ObjSection *text = obj_section(out, ".text", SEC_PROGBITS, SECF_ALLOC | SECF_EXEC, 16);
-  SEC = fn->section ? obj_section(out, fn->section, SEC_PROGBITS, SECF_ALLOC | SECF_EXEC, 16) : text;
+  SEC = text_section(out, fn);
   TXT = &SEC->data;
 
   // Everything below that can fail (only the branch ranges) is rolled back to
@@ -2645,10 +2856,12 @@ bool ir_emit_arm64(IrFunc *f, ObjFile *out) {
     E(A64_NOP);
   int64_t start = here();
   eh_start(&EH, start);
+  CALL_END = -1;
   ObjSymbol *sym = obj_symbol(out, obj_symbol_name(fn));
 
   make_aggr_slots(f);
   layout_frame();
+  LATE_FRAME = ir_place_frame(f, callee_saved_reg, param_in_frame);
   BLOCK_POS = xcalloc(f->nblocks ? f->nblocks : 1, sizeof(int64_t));
   ZSTAMP = xcalloc(f->nvregs ? f->nvregs : 1, sizeof(int));
   ZBLK = 0;

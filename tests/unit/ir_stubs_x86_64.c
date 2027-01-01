@@ -8,6 +8,7 @@ int opt_level;
 bool opt_dump_ir;
 bool opt_fast_math;
 bool opt_exe;
+int opt_cxx_version;
 
 Obj *find_global(char *name) {
   (void)name;

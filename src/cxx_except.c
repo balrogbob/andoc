@@ -4,6 +4,7 @@
 #include "cxx_parse.h"
 
 bool opt_exceptions = true;
+bool opt_non_call_exceptions;
 
 // Whether an exception can pass through the code being parsed, so that what
 // exists there has to be undone. One that leaves a noexcept function ends the
@@ -111,6 +112,7 @@ static Node *terminate_try(Node *body, Token *tok) {
   n->els = new_block(h, tok);
   n->eh_types = xcalloc(1, sizeof(Obj *));
   n->eh_ntypes = 1;
+  n->eh_terminate = true;
   return n;
 }
 

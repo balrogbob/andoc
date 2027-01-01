@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* locale.h - only the C/POSIX and UTF-8 locales exist. */
 #ifndef _LOCALE_H
 #define _LOCALE_H 1

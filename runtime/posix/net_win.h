@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* net_win.h - internal to net_*.c: Winsock declarations and the translation
  * helpers shared by the sockets, poll and name-resolution files.
  *

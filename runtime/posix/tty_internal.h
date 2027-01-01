@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* tty_internal.h - shared by tty_core.c and tty_pty.c only. */
 #ifndef _ANDOC_TTY_INTERNAL_H
 #define _ANDOC_TTY_INTERNAL_H

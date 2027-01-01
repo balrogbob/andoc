@@ -37,6 +37,7 @@ bool ir_aligned16(IrFunc *f, IrInst *in) {
 static bool keeps_memory(IrInst *w, IrInst *ld) {
   switch (w->op) {
   case IR_CALL: case IR_ASM: case IR_COPY: case IR_ZERO: case IR_PARAM:
+  case IR_ALOAD: case IR_ASTORE: case IR_XCHG: case IR_RMW: case IR_CAS: case IR_FENCE:
     return false;
   case IR_INSN:
     return w->insn->kind != INSN_STORE;

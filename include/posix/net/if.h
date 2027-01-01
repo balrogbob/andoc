@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* net/if.h - network interface names (POSIX layer). */
 #ifndef _NET_IF_H
 #define _NET_IF_H 1

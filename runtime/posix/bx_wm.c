@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* bx_wm.c - BX: the built-in window manager.
  *
  * Windows' own window management shows and decorates the top-levels; this

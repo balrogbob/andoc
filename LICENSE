@@ -1,4 +1,4 @@
-AndoC License, version 1.0
+AndoC License, version 1.1
 
 Copyright (c) 2026 Joshua Richards (GitHub: balrogbob). All rights not
 expressly granted in this License are reserved.
@@ -8,7 +8,8 @@ Project: https://github.com/balrogbob/andoc
 This is a source-available license. It is not an open source license in
 the sense of the Open Source Definition, and it is not a free software
 license in the sense of the Free Software Definition, because it restricts
-the distribution of modified versions.
+the distribution of modified versions. One part of the project, BP and BX, is
+licensed separately, under the Apache License, Version 2.0: see Section 11.
 
 
 1. Definitions
@@ -16,7 +17,8 @@ the distribution of modified versions.
 1.1 "AndoC" or "the Software" means the AndoC compiler, including its
     source code, its linker, its runtime library (libandoc_rt.a), its
     bundled headers (include/), its documentation, and any other files
-    distributed by the copyright holder under this License.
+    distributed by the copyright holder under this License. It does not
+    include BP and BX, except where this License names them.
 
 1.2 "Runtime Components" means the runtime library (libandoc_rt.a) and the
     bundled headers (include/) that are part of the Software.
@@ -31,6 +33,11 @@ the distribution of modified versions.
 
 1.5 "You" means the individual or entity exercising rights under this
     License.
+
+1.6 "BP and BX" means BP (Balrog POSIX), the POSIX layer for Windows, and BX
+    (Balrog X), the X11 server built into it: the files in runtime/posix/,
+    include/posix/, tests/posix/ and tests/bx/, the documents docs/POSIX.md
+    and docs/BX.md, and the compiled form of those files.
 
 
 2. Using AndoC
@@ -49,12 +56,12 @@ the distribution of modified versions.
     license of the Compiled Output is not affected by this License,
     except as stated in Section 3.2.
 
-3.2 Credit condition. Any distribution of Compiled Output requires that
-    the documentation or license file distributed with that Compiled
-    Output include the words "Compiled with AndoC". A link to
-    https://github.com/balrogbob/andoc may be included, but is not
-    required. This is the only condition on the distribution of Compiled
-    Output.
+3.2 Credit condition. Except as stated in Sections 3.5 and 3.6, any
+    distribution of Compiled Output requires that the documentation, readme,
+    or license file distributed with that Compiled Output include the words
+    "Compiled with AndoC". A link to https://github.com/balrogbob/andoc may
+    be included, but is not required. This is the only condition on the
+    distribution of Compiled Output.
 
 3.3 Runtime Components. The Runtime Components that AndoC places into
     Compiled Output are covered by this License, and the credit condition
@@ -75,6 +82,41 @@ the distribution of modified versions.
     the terms under which Andopy, Truvoxel, or their derivative works may
     be used or distributed, including their inclusion of unmodified AndoC
     under Section 5.
+
+3.6 Installed software and dependencies. No term of this License, including
+    the credit condition in Section 3.2, applies to:
+    (a) software that is compiled with AndoC as part of an installation, for
+        example by a package manager or an installer that builds from source;
+        or
+    (b) software that is compiled with AndoC because it is a requirement or
+        dependency, at build time or at run time, of other software being
+        compiled or installed.
+    This holds for the Compiled Output of that software too, including any
+    Runtime Components in it, and whichever program uses AndoC to compile it,
+    for example one that bundles AndoC as its C compiler. Requirements and
+    dependencies stay exempt when they are distributed with the software that
+    needs them. Software that is published in its own right, and not as a
+    requirement or dependency, is subject to Section 3.7. The disclaimers in
+    Sections 9 and 10, which only protect the copyright holder and the
+    contributors, stay in effect.
+
+3.7 Publishing. The credit condition in Section 3.2 binds whoever publishes
+    the Compiled Output, for what they publish, also when others wrote the
+    software. One credit is enough for everything published together:
+    (a) For a package that holds a program and its dependencies, such as a
+        Flatpak, only the program needs the credit. For example, if the
+        browser Links and all the libraries in its package are compiled with
+        AndoC, the credit goes in the documentation of Links only.
+    (b) For a collection, such as an operating system distribution or its
+        package repository, a credit in the license or documentation of the
+        collection is enough. Its packages need none of their own.
+
+3.8 Third parties. The authors and copyright holders of software that someone
+    else compiles with AndoC are not parties to this License and have no
+    obligations under it. Compiling software with AndoC does not change the
+    license of that software, and nobody may use this License to add terms to
+    software that is not their own. The credit is a statement of fact beside
+    that license, for example in a readme, and not a part of it.
 
 
 4. Royalty-Free License Option
@@ -185,3 +227,28 @@ CLAIM, DAMAGES, OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT,
 OR OTHERWISE, ARISING FROM, OUT OF, OR IN CONNECTION WITH THE SOFTWARE, THE
 COMPILED OUTPUT, OR THE USE OR OTHER DEALINGS IN THE SOFTWARE, EVEN IF
 ADVISED OF THE POSSIBILITY OF SUCH DAMAGES.
+
+
+11. BP and BX: Apache License, Version 2.0
+
+11.1 BP and BX are licensed under the Apache License, Version 2.0, and not
+    under Sections 1 to 10 of this License. A copy of the Apache License is
+    in the file LICENSE-APACHE. You may use, modify, and distribute BP and
+    BX, modified or not, alone or as part of other software such as
+    prettysuite (https://github.com/balrogbob/prettysuite), under its terms.
+    The limits in Sections 5 and 6 do not apply to them.
+
+11.2 The library libandoc_posix.a also holds a few files of the Runtime
+    Components that are not part of BP and BX, such as those for 128-bit
+    integers and complex numbers. Those files remain under this License.
+
+11.3 Compiled Output. As an additional permission, when AndoC places parts of
+    BP and BX into Compiled Output, you may distribute them as part of that
+    output without meeting the conditions of Section 4 of the Apache
+    License. The credit condition in Section 3.2, and the exemptions from
+    it, apply to Compiled Output that contains BP and BX as they do to any
+    other, because AndoC compiled it. They do not apply to BP and BX
+    compiled with another compiler.
+
+11.4 Contributions to BP and BX are made under the Apache License, Version
+    2.0, in place of Section 6.4.

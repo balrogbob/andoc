@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* bx_desk.c - BX: the user's desktop settings as X resources.
  *
  * Toolkits and Xft take the font resolution, antialiasing and cursor size

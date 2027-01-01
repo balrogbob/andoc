@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* poll.h - I/O multiplexing (POSIX layer). */
 #ifndef _POLL_H
 #define _POLL_H 1

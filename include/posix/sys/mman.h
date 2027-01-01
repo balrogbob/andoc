@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* sys/mman.h - memory mappings (POSIX layer, on VirtualAlloc and file
  * mapping objects; Linux x86_64 values). */
 #ifndef _SYS_MMAN_H

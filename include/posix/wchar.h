@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* wchar.h - wchar_t is 32-bit (UTF-32); multibyte strings are UTF-8. */
 #ifndef _WCHAR_H
 #define _WCHAR_H 1

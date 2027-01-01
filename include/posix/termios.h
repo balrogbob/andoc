@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* termios.h - terminal control (POSIX layer). Values and struct layout are
  * those of Linux x86_64 with glibc. */
 #ifndef _TERMIOS_H

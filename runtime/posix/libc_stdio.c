@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* libc_stdio.c - FILE streams over the POSIX fd calls: buffering, line/char/block
  * I/O, positioning, memory streams, cookies, temporary files. */
 #include <stdio.h>

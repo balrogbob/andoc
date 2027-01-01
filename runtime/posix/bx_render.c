@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* bx_render.c - BX: the RENDER extension 0.11, protocol side: pictures,
  * picture formats, glyph sets, and the requests, which end in the
  * compositor of bx_pix.c. */

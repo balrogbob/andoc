@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* pthread_rwlock.c - read-write locks, spinlocks and barriers.
  *
  * rwlock: one SRWLOCK. The write owner is recorded in __writer (cleared before

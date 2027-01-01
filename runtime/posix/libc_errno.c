@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* libc_errno.c - errno, strerror, strsignal, assert. */
 #define _GNU_SOURCE 1
 #include <errno.h>

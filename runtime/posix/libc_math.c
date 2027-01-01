@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* libc_math.c - the math.h pieces ucrtbase.dll does not provide with the LP64
  * signatures: functions with a `long` result or argument (ucrt's long is 32 bits),
  * the classification helpers, and the long double / float forms ucrt lacks

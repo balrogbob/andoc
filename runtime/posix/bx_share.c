@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* bx_share.c - one display for several processes (ANDOC_BX=shared).
  *
  * By default every process has its own BX. With ANDOC_BX=shared the first

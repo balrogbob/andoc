@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* libc_scanf.c - the scanf family over FILE and string readers. */
 #include <stdio.h>
 #include <stdlib.h>

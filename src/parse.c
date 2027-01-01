@@ -5839,6 +5839,7 @@ Node *string_node(Token *tok) {
   Obj *o = new_anon_gvar(tok->ty, tok);
   o->init_data = xcalloc(tok->ty->size ? tok->ty->size : 1, 1);
   memcpy(o->init_data, tok->str, tok->ty->size);
+  o->is_string = true;
   return new_var_node(o, tok);
 }
 
@@ -5850,6 +5851,7 @@ static Node *func_name_node(Token *tok) {
     Obj *o = new_anon_gvar(array_of(ty_char, n + 1), tok);
     o->init_data = xcalloc(n + 1, 1);
     memcpy(o->init_data, cur_fn->name, n);
+    o->is_string = true;
     cur_func_str = o;
   }
   return new_var_node(cur_func_str, tok);

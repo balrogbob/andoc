@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* signal.h - signals with Linux x86_64 numbers and glibc layouts (sigset_t of
  * 1024 bits, siginfo_t of 128 bytes, struct sigaction, struct sigevent,
  * ucontext_t). The POSIX layer delivers signals between threads and

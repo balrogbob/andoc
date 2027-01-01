@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* core_popen.c - popen and pclose: the command runs in the shell (sh from
  * PATH, else cmd.exe; see system() in core_proc.c) with a pipe as its stdin
  * or stdout. Streams of other popen calls are not passed to the child. */

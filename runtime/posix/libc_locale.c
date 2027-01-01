@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* libc_locale.c - setlocale, localeconv, newlocale/uselocale, nl_langinfo.
  * Only the "C"/"POSIX" locale and UTF-8 variants of it exist: every category
  * keeps its name so setlocale can report it, but behaviour is the same. */

@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* netinet/ip.h - IPv4 header (POSIX layer). */
 #ifndef _NETINET_IP_H
 #define _NETINET_IP_H 1

@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* sys/ipc.h - System V IPC keys and permissions (POSIX layer; Linux x86_64
  * layouts and values). Of the three mechanisms only shared memory
  * (<sys/shm.h>) exists. */

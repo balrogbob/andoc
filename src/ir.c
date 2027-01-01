@@ -47,6 +47,19 @@ int ir_new_slot(IrFunc *f, int64_t size, int align, Obj *var) {
   return f->nslots++;
 }
 
+bool ir_same_addr(const IrAddr *a, const IrAddr *b) {
+  if (a->kind != b->kind || a->offset != b->offset || a->has_index != b->has_index)
+    return false;
+  if (a->has_index && (a->index != b->index || a->scale != b->scale))
+    return false;
+  switch (a->kind) {
+  case IRA_VREG: return a->vreg == b->vreg;
+  case IRA_SLOT: return a->slot == b->slot;
+  case IRA_SYM: return a->sym == b->sym;
+  }
+  return false;
+}
+
 IrInst *ir_append(IrBlock *b, IrOp op) {
   if (b->ninsts == b->cap) {
     b->cap = b->cap ? b->cap * 2 : 4;
@@ -286,6 +299,8 @@ static const char *op_names[IR_NUM_OPS] = {
   [IR_SITOF] = "sitof", [IR_UITOF] = "uitof", [IR_FTOSI] = "ftosi", [IR_FTOUI] = "ftoui",
   [IR_FEXT] = "fext", [IR_FTRUNC] = "ftrunc", [IR_BITCAST] = "bitcast",
   [IR_LOAD] = "load", [IR_STORE] = "store", [IR_ADDR] = "addr",
+  [IR_ALOAD] = "aload", [IR_ASTORE] = "astore", [IR_XCHG] = "xchg", [IR_RMW] = "rmw", [IR_CAS] = "cas",
+  [IR_FENCE] = "fence", [IR_ENTER] = "enter", [IR_TLSADDR] = "tlsaddr",
   [IR_COPY] = "copy", [IR_ZERO] = "zero", [IR_CALL] = "call", [IR_PARAM] = "param",
   [IR_JMP] = "jmp", [IR_BR] = "br", [IR_CBR] = "cbr", [IR_RET] = "ret",
   [IR_UNREACHABLE] = "unreachable", [IR_TRAP] = "trap",
@@ -381,12 +396,15 @@ static void print_inst(IrFunc *f, IrInst *in, FILE *out) {
   case IR_FEXT: case IR_FTRUNC: case IR_BITCAST:
     fprintf(out, " (from %s)", type_names[in->from_type]);
     break;
-  case IR_LOAD: case IR_STORE:
+  case IR_RMW:
+    fprintf(out, " %s", in->vop == IR_NOT ? "nand" : op_names[in->vop]);
+    // fallthrough
+  case IR_LOAD: case IR_STORE: case IR_ALOAD: case IR_ASTORE: case IR_XCHG: case IR_CAS:
     fprintf(out, " %s%d%s ", in->mem_signed ? "s" : "u", in->mem_size * 8,
             in->is_volatile ? " volatile" : "");
     print_addr(f, &in->addr, out);
     break;
-  case IR_ADDR:
+  case IR_ADDR: case IR_TLSADDR:
     fprintf(out, " ");
     print_addr(f, &in->addr, out);
     break;
@@ -735,7 +753,8 @@ void ir_verify(IrFunc *f, const char *when) {
         if (!in->insn_mem)
           break;
         // fallthrough
-      case IR_LOAD: case IR_STORE: case IR_ADDR: case IR_VLOAD: case IR_VSTORE:
+      case IR_LOAD: case IR_STORE: case IR_ADDR: case IR_VLOAD: case IR_VSTORE: case IR_TLSADDR:
+      case IR_ALOAD: case IR_ASTORE: case IR_XCHG: case IR_RMW: case IR_CAS:
         if (in->op == IR_VLOAD || in->op == IR_VSTORE)
           check_vector(f, b, k, in);
         if (in->addr.kind == IRA_VREG) {
@@ -758,10 +777,22 @@ void ir_verify(IrFunc *f, const char *when) {
         }
         if (in->op == IR_STORE)
           check_operand(b, k, &in->a, in->type, false);
-        if ((in->op == IR_LOAD || in->op == IR_STORE) && in->mem_size != 1 && in->mem_size != 2 &&
+        if (ir_is_atomic(in)) {
+          if (in->addr.kind == IRA_SLOT)
+            vfail(b, k, "atomic operation on a slot without its address");
+          if (irt_is_fp(in->type) && in->op != IR_ALOAD)
+            vfail(b, k, "atomic operation with fp type");
+          if (in->op != IR_ALOAD)
+            check_operand(b, k, &in->a, in->type, true);
+          if (in->op == IR_CAS)
+            check_operand(b, k, &in->b, in->type, true);
+        }
+        if (in->op == IR_TLSADDR && (in->addr.kind != IRA_SYM || in->addr.offset || in->addr.has_index))
+          vfail(b, k, "tlsaddr of something else than a symbol");
+        if (in->op != IR_ADDR && in->op != IR_TLSADDR && in->op < IR_VLOAD && in->op != IR_INSN && in->mem_size != 1 && in->mem_size != 2 &&
             in->mem_size != 4 && in->mem_size != 8 && (!irt_is_vec(in->type) || in->mem_size != irt_size(in->type)))
           vfail(b, k, "bad memory access size");
-        if (in->op == IR_ADDR && in->type != IRT_I64)
+        if ((in->op == IR_ADDR || in->op == IR_TLSADDR) && in->type != IRT_I64)
           vfail(b, k, "addr must be i64");
         break;
       case IR_COPY: case IR_ZERO:
@@ -1107,6 +1138,48 @@ void ir_free(IrFunc *f) {
   f->nblocks = f->cap_blocks = f->nvregs = f->cap_vregs = f->nslots = f->cap_slots = 0;
 }
 
+// --- Frame slots -----------------------------------------------------------
+
+static double *slot_weight;
+
+static int by_weight(const void *p, const void *q) {
+  int a = *(const int *)p, b = *(const int *)q;
+  return slot_weight[a] != slot_weight[b] ? (slot_weight[a] < slot_weight[b] ? 1 : -1) : a - b;
+}
+
+int ir_slot_order(IrFunc *f, const bool *used, int *order) {
+  double *w = calloc(f->nslots + 1, sizeof(double));
+  int **uses = NULL, cap = 0;
+  for (int b = 0; b < f->nblocks; b++)
+    for (int k = 0; k < f->blocks[b]->ninsts; k++) {
+      IrInst *in = &f->blocks[b]->insts[k];
+      if ((ir_has_addr(in) || (in->op == IR_PARAM && in->aggr)) && in->addr.kind == IRA_SLOT)
+        w[in->addr.slot]++;
+      if (in->has_dst && f->vregs[in->dst].loc.kind == IRL_SPILL)
+        w[f->vregs[in->dst].loc.slot]++;
+      if (4 + in->nargs > cap)
+        uses = realloc(uses, sizeof(int *) * (cap = 2 * (4 + in->nargs)));
+      int n = ir_inst_uses(in, uses, cap);
+      for (int u = 0; u < n; u++)
+        if (f->vregs[*uses[u]].loc.kind == IRL_SPILL)
+          w[f->vregs[*uses[u]].loc.slot]++;
+    }
+  for (int v = 0; v < f->nvregs; v++)
+    if (f->vregs[v].loc.kind == IRL_SPILL)
+      w[f->vregs[v].loc.slot] += 0.01;
+  int n = 0;
+  for (int s = 0; s < f->nslots; s++)
+    if (w[s] > 0 || used[s]) {
+      w[s] /= MAX(f->slots[s].size, 8);
+      order[n++] = s;
+    }
+  slot_weight = w;
+  qsort(order, n, sizeof(int), by_weight);
+  free(w);
+  free(uses);
+  return n;
+}
+
 // --- Driver --------------------------------------------------------------
 
 // Per-module state: the IR as built (pristine, for inlining) and the set of
@@ -1151,6 +1224,14 @@ static IrFunc *inlined_of(Obj *fn) {
   opt_isa = fn->isa;
   ir_optimize_early(f, opt_level);
   ir_verify(f, "after ir_optimize_early");
+  // Once inlined and cleaned up, a function may have lost what kept a call of itself
+  // from being a loop: a variable in memory, or a destructor after the call.
+  int nb = f->nblocks;
+  ir_tail_recursion(f, opt_level);
+  if (f->nblocks != nb) {
+    ir_verify(f, "after the second ir_tail_recursion");
+    ir_optimize_early(f, opt_level);
+  }
   hashmap_delete(&inlining, fn->name);
   hashmap_put(&inlined_ir, fn->name, f);
   return f;
@@ -1337,6 +1418,58 @@ static void optimize_kept(Keep *k, IrFunc **inl, IrFunc **irs, bool later) {
   }
 }
 
+// Whether an exception can leave f, if the functions in `safe` let none out.
+static bool lets_out(IrFunc *f, HashMap *safe) {
+  for (int b = 0; b < f->nblocks; b++)
+    for (int k = 0; k < f->blocks[b]->ninsts; k++) {
+      IrInst *in = &f->blocks[b]->insts[k];
+      if (in->op == IR_RESUME && !in->terminates)
+        return true;
+      if (in->op == IR_CALL && !in->nothrow && !(in->callee && hashmap_get(safe, in->callee->name)) &&
+          !(in->target[1] && eh_catches_all(in->target[1]->pad)))
+        return true;
+    }
+  return false;
+}
+
+// Finds the functions that let no exception out, and frees their callers from
+// what would be done about one.
+static void mark_nothrow(Obj **fns, IrFunc **irs, int nf) {
+  HashMap safe = {0};
+  bool any = false;
+  for (int i = 0; i < nf; i++)
+    if (!fns[i]->is_weak || (opt_cxx_version && !fns[i]->is_weak_attr)) {   // else another file's may be called
+      hashmap_put(&safe, fns[i]->name, (void *)1);
+      any = true;
+    }
+  for (bool again = any; again;) {
+    again = false;
+    for (int i = nf - 1; i >= 0; i--)
+      if (hashmap_get(&safe, fns[i]->name) && lets_out(irs[i], &safe)) {
+        hashmap_delete(&safe, fns[i]->name);
+        again = true;
+      }
+  }
+  for (int i = 0; i < nf; i++) {
+    bool changed = false;
+    for (int b = 0; b < irs[i]->nblocks; b++)
+      for (int k = 0; k < irs[i]->blocks[b]->ninsts; k++) {
+        IrInst *in = &irs[i]->blocks[b]->insts[k];
+        if (in->op == IR_CALL && (!in->nothrow || in->terminates) && in->callee && hashmap_get(&safe, in->callee->name)) {
+          changed |= in->target[1] != NULL;
+          in->target[1] = NULL;
+          in->nothrow = true;
+          in->terminates = false;
+        }
+      }
+    if (changed) {
+      ir_remove_unreachable(irs[i]);
+      ir_verify(irs[i], "after mark_nothrow");
+    }
+  }
+  free(safe.buckets);
+}
+
 void ir_compile_module(Obj *prog, ObjFile *out) {
   memset(&built_ir, 0, sizeof(built_ir));
   memset(&handled, 0, sizeof(handled));
@@ -1366,6 +1499,9 @@ void ir_compile_module(Obj *prog, ObjFile *out) {
     irs[nf] = f;
     nf++;
   }
+
+  if (opt_exceptions && opt_unwind_tables && !opt_non_call_exceptions)
+    mark_nothrow(fns, irs, nf);
 
   // 2. Module passes, on copies (the built IR stays pristine for inlining
   //    into later functions), for the functions that will be emitted.

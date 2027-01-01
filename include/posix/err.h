@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Joshua Richards
+ * SPDX-License-Identifier: Apache-2.0 */
 /* err.h - BSD diagnostics. */
 #ifndef _ERR_H
 #define _ERR_H 1

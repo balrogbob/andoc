@@ -497,6 +497,77 @@ extern "C" __attribute__((visibility("default"))) int entry(int k) {
 }
 EOF
 echo 'int entry(int); int main(void) { return entry(1) == 2 && entry(2) == -2 ? 0 : 1; }' > pymain.c
+# What every C++ file defines that uses it is in the program once.
+cat > once.h <<'EOF'
+#include <cstdio>
+#include <stdexcept>
+template <class T> struct Big { static int made; T a[600]; virtual ~Big() { made--; } virtual int sum(int x);
+  Big() : a() { made++; } };
+template <class T> int Big<T>::made = 100;
+template <class T> __attribute__((noinline)) int Big<T>::sum(int x) {
+  static int calls = 0;
+  static const Big *first = this;
+  if (x < 0) throw std::out_of_range("sum");
+  for (T &e : a) x += e;
+  return x + ++calls + (first == nullptr);
+}
+inline int table[3000] = {1, 2, 3};
+inline thread_local int per_thread = 5;
+inline __attribute__((noinline)) int caught(Big<int> *b) { try { return b->sum(-1); } catch (std::exception &) { return ++per_thread; } }
+int other(int);
+typedef int fn(Big<int> *);
+fn *address();
+EOF
+echo '#include "once.h"
+int other(int x) { Big<int> b; table[1]++; return b.sum(x) + caught(&b) * 100; }
+fn *address() { return caught; }' > once1.cc
+cat > once2.cc <<'EOF'
+#include "once.h"
+int main() { Big<int> b; int x = other(1); x += b.sum(0) * 1000 + caught(&b) * 100000;
+  printf("%d %d %d %d %d\n", x, table[1], per_thread, Big<int>::made, address() == caught); }
+EOF
+echo '702602 3 7 101 1' > once.txt
+for O in 0 2; do
+  "$ANDOC" -O$O -fPIC -c once1.cc -o once1.o && "$ANDOC" -O$O -fPIC -c once2.cc -o once2.o
+  g++ -std=c++17 -nostdinc++ -isystem "$ROOT/include/c++" -w -O$O -fPIC -c once2.cc -o once2g.o
+  expect "inline functions are in the program once, -O$O" sh -c "'$ANDOC' once1.o once2.o -o once && ./once | cmp - once.txt"
+  expect "... and take their space once, -O$O" sh -c "
+    size -A once | awk '\$1 == \".data\" { a = \$2 } END { exit !(a > 12000 && a < 24000) }'"
+  expect "... with g++'s and GNU ld, -O$O" sh -c "'$ANDOC' once1.o once2g.o -o once && ./once | cmp - once.txt &&
+    '$ANDOC' once2g.o once1.o -o once && ./once | cmp - once.txt && ld -r once1.o once2.o -o once3.o && '$ANDOC' once3.o -o once && ./once | cmp - once.txt"
+  expect "... in a shared library, -O$O" sh -c "'$ANDOC' -shared once1.o -o libonce.so && '$ANDOC' once2.o -L. -lonce -Wl,-rpath,. -o once && ./once | cmp - once.txt"
+done
+# Equal strings are kept once, whichever compiler made them.
+cat > str1.c <<'EOF'
+const char *s1(void) { return "a string that two files have"; } const char *n1(void) { return "b\0b"; }
+const char *t1(void) { return "only here" + 5; } const char *f1(void) { return __func__; } const char *e1(void) { return ""; }
+EOF
+cat > str2.c <<'EOF'
+#include <stdio.h>
+#include <string.h>
+const char *s1(void), *n1(void), *t1(void), *f1(void), *e1(void);
+extern __typeof__(L' ') w[];
+__typeof__(L' ') w[] = L"wide";
+int main(void) {
+  const char *p = "a string that two files have";
+  return !(p == s1() && !memcmp(n1(), "b\0b", 4) && !strcmp(t1(), "here") && !strcmp(f1(), "f1") && !*e1() && w[3] == 'e');
+}
+EOF
+for O in 0 2; do
+  expect "equal strings of two files, -O$O" sh -c "'$ANDOC' -O$O str1.c str2.c -o str && ./str && test \$(strings str | grep -c 'two files') = 1"
+done
+gcc -O2 -c str1.c -o str1g.o      # at -O0 it does not let a linker merge them
+expect "... one of them gcc's" sh -c "'$ANDOC' -O2 str1g.o str2.c -o str && ./str"
+cat > ti.cc <<'EOF'
+#include <typeinfo>
+template <class T> const char *f(T) { constexpr bool b = sizeof(T) == 1; return b ? typeid(T *).name() : ""; }
+int main() { return *f(1); }
+EOF
+expect "a type_info that nothing needs" sh -c "'$ANDOC' -O2 ti.cc -c -o ti.o && ! nm ti.o | grep _ZTI"
+
+printf '__attribute__((weak)) int w() { return 1; }\nint main() { return w(); }\n' > once3.cc
+expect "a weak function is not in a group" sh -c "'$ANDOC' -c once3.cc -o once3.o && ! readelf -SW once3.o | grep -q GROUP"
+
 if command -v readelf >/dev/null; then
   # defined FILE: its defined dynamic symbols; needed FILE: its DT_NEEDED
   defined() { readelf -W --dyn-syms "$1" | awk '$7 != "UND" && $7 != "Ndx" && NF >= 8 { print $8 }' | sort | tr '\n' ' '; }
