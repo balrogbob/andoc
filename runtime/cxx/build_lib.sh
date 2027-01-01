@@ -17,11 +17,17 @@ if ! printf '#include <stdlib.h>\n#include <wchar.h>\n' |
   exit 0
 fi
 mkdir -p "$obj" || exit 1
+# Relative names: they end up in the objects, which are the same on every host.
+here=$PWD
+case $obj in /* | ?:*) ;; *) obj=$here/$obj ;; esac
+case $ANDOC_RESOURCE_DIR in /* | ?:*) ;; *) ANDOC_RESOURCE_DIR=$here/$ANDOC_RESOURCE_DIR ;; esac
+case $lib in /* | ?:*) ;; *) lib=$here/$lib ;; esac
+cd "$root" || exit 1
 objs= bad=0
-for f in "$root"/runtime/cxx/*.cpp; do
+for f in runtime/cxx/*.cpp; do
   o=$obj/$(basename "$f" .cpp).o
   "$root/andoc" --target="$target" -std=c++17 -O2 -fPIC -fvisibility=hidden -c "$f" -o "$o" || bad=1
   objs="$objs $o"
 done
 [ $bad = 0 ] || exit 1
-(cd "$root" && $ar rcs "$lib" $objs)
+$ar rcs "$lib" $objs
