@@ -1593,7 +1593,10 @@ bool place_ms_bitfield(BitUnit *u, Member *m, int64_t width, bool packed, int pa
     place = MIN(place, pack);
   }
   if (width == 0) {
-    // It counts only right after another bit-field, and then even if packed.
+    // It counts only right after another bit-field, and then even if packed;
+    // but like GCC, an `aligned` of its own always moves what follows.
+    if (m->align)
+      *bits = align_to(*bits, (pack ? MIN(m->align, pack) : m->align) * 8);
     if (u->size) {
       if (u->size != size)
         *bits = align_to(*bits, place * 8);

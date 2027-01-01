@@ -105,7 +105,8 @@ def random_members(r, prefix, union, cxx):
             base = r.choice(TYPES)
         t, bits, _ = base
         if r.random() < 0.12:
-            out.append("%s :%d" % (t, 0 if r.random() < 0.6 else r.randint(1, bits)))
+            attr = " __attribute__((aligned(%d)))" % r.choice([4, 16]) if r.random() < 0.15 else ""
+            out.append("%s :%d%s" % (t, 0 if r.random() < 0.6 else r.randint(1, bits), attr))
             continue
         if r.random() < 0.08:
             attr = " __attribute__((%s))" % r.choice(["aligned(4)", "aligned(8)", "aligned(16)"])
