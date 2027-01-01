@@ -58,10 +58,10 @@ licensed separately, under the Apache License, Version 2.0: see Section 11.
 
 3.2 Credit condition. Except as stated in Sections 3.5 and 3.6, any
     distribution of Compiled Output requires that the documentation or
-    license file distributed with that Compiled Output include the words "Compiled with AndoC". A link to
-    https://github.com/balrogbob/andoc may be included, but is not
-    required. This is the only condition on the distribution of Compiled
-    Output.
+    license file distributed with that Compiled Output include the words
+    "Compiled with AndoC". A link to https://github.com/balrogbob/andoc may
+    be included, but is not required. This is the only condition on the
+    distribution of Compiled Output.
 
 3.3 Runtime Components. The Runtime Components that AndoC places into
     Compiled Output are covered by this License, and the credit condition
