@@ -56,9 +56,9 @@ licensed separately, under the Apache License, Version 2.0: see Section 11.
     license of the Compiled Output is not affected by this License,
     except as stated in Section 3.2.
 
-3.2 Credit condition. Any distribution of Compiled Output requires that
-    the documentation or license file distributed with that Compiled
-    Output include the words "Compiled with AndoC". A link to
+3.2 Credit condition. Except as stated in Sections 3.5 and 3.6, any
+    distribution of Compiled Output requires that the documentation or
+    license file distributed with that Compiled Output include the words "Compiled with AndoC". A link to
     https://github.com/balrogbob/andoc may be included, but is not
     required. This is the only condition on the distribution of Compiled
     Output.
@@ -82,6 +82,28 @@ licensed separately, under the Apache License, Version 2.0: see Section 11.
     the terms under which Andopy, Truvoxel, or their derivative works may
     be used or distributed, including their inclusion of unmodified AndoC
     under Section 5.
+
+3.6 Installed software and dependencies. No term of this License, including
+    the credit condition in Section 3.2, applies to:
+    (a) software that is compiled with AndoC as part of an installation, for
+        example by a package manager or an installer that builds from source;
+        or
+    (b) software that is compiled with AndoC because it is a requirement or
+        dependency, at build time or at run time, of other software being
+        compiled or installed.
+    This holds for the Compiled Output of that software too, including any
+    Runtime Components in it, and whether or not it is distributed later. It
+    holds whichever program uses AndoC to compile it, for example one that
+    bundles AndoC as its C compiler. Software compiled with a dependency under
+    (b) is not itself exempt because of that dependency. The disclaimers in
+    Sections 9 and 10, which only protect the copyright holder and the
+    contributors, stay in effect.
+
+3.7 Third parties. The authors and copyright holders of software that someone
+    else compiles with AndoC are not parties to this License and have no
+    obligations under it. Compiling software with AndoC does not change the
+    license of that software, and nobody may use this License to add terms to
+    software that is not their own.
 
 
 4. Royalty-Free License Option

@@ -240,6 +240,9 @@ AndoC is source-available under the AndoC License, version 1.1 (see
   documentation or license file must say "Compiled with AndoC".
 - Software compiled through Andopy or Truvoxel, or a derivative of either,
   is exempt from the credit requirement (for example, wheels Andopy builds).
+- So is software compiled as part of an installation, or as a requirement or
+  dependency of other software: none of AndoC's terms apply to it. Compiling
+  someone else's code never changes its license or binds its authors.
 - The runtime library and headers that end up in your program are covered
   by the same credit condition and add no other terms.
 - Unmodified AndoC binaries can be redistributed freely, with LICENSE.
