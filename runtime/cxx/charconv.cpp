@@ -20,6 +20,22 @@ to_chars_result put(char* first, char* last, const char* s, size_t n) {
   return {first + n, errc()};
 }
 
+// Windows writes all the digits of %a.
+int strip_hex([[maybe_unused]] char* s, int n) {
+#ifdef _WIN32
+  char *p = static_cast<char*>(memchr(s, 'p', n)), *end = p;
+  while (p && p[-1] == '0' && memchr(s, '.', p - s))
+    p--;
+  if (p && p[-1] == '.')
+    p--;
+  if (p) {
+    memmove(p, end, s + n + 1 - end);
+    n -= static_cast<int>(end - p);
+  }
+#endif
+  return n;
+}
+
 template<class T> T parse(const char* s, char** end);
 template<> float parse(const char* s, char** end) { return strtof(s, end); }
 template<> double parse(const char* s, char** end) { return strtod(s, end); }
@@ -101,6 +117,7 @@ to_chars_result write_shortest(char* first, char* last, T value, int fmt) {
     int n = snprintf(buf, sizeof buf, "%La", static_cast<long double>(value));
     if (sizeof(T) <= sizeof(double))
       n = snprintf(buf, sizeof buf, "%a", static_cast<double>(value));
+    n = strip_hex(buf, n);
     memcpy(p, buf + 2, n - 2);  // without "0x"
     return put(first, last, out, p - out + n - 2);
   }
@@ -130,6 +147,8 @@ to_chars_result write_shortest(char* first, char* last, T value, int fmt) {
 template<class T>
 to_chars_result write_precise(char* first, char* last, T value, chars_format fmt,
                               int precision) {
+  if (!isfinite(value))
+    return write_shortest(first, last, value, 0);
   char format[] = "%.*Lg";
   format[4] = fmt == chars_format::scientific ? 'e'
               : fmt == chars_format::fixed    ? 'f'

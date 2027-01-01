@@ -1221,7 +1221,9 @@ typedef struct {
   int frame_off;     // frame register = rsp + frame_off at WU_SET_FPREG (multiple of 16, <= 240)
 } WinUnwind;
 void win_unwind_op(WinUnwind *u, int op, int end, int reg, uint32_t val);
-void win_unwind_emit(ObjFile *o, ObjSection *text, uint64_t begin, uint64_t end, WinUnwind *u);
+// eh: the function's C++ tables (eh_win_table), or NULL.
+struct EhFunc;
+void win_unwind_emit(ObjFile *o, ObjSection *text, uint64_t begin, uint64_t end, WinUnwind *u, struct EhFunc *eh);
 
 //
 // eh_frame.c
@@ -1241,7 +1243,7 @@ typedef struct {     // a landing pad: where the unwinder enters a function
 typedef struct { uint64_t at; int op, reg; int64_t off, slot; } EhCfi;
 typedef struct { uint64_t begin, end; EhPad *pad; } EhCall;
 
-typedef struct {     // the tables of one function
+typedef struct EhFunc {   // the tables of one function
   bool on;           // tables are wanted; the functions below do nothing otherwise
   uint64_t begin;
   EhCfi *cfi;        // what the prologue does
@@ -1267,6 +1269,8 @@ void eh_cfa_kept(EhFunc *f, uint64_t at, int reg, int64_t slot, int64_t off);
 void eh_saved(EhFunc *f, uint64_t at, int reg, bool fp, int64_t off);
 void eh_call(EhFunc *f, uint64_t begin, uint64_t end, EhPad *pad);   // pad NULL: no handler here
 void eh_emit(ObjFile *o, ObjSection *text, EhFunc *f, uint64_t end);
+// Windows: the symbol and offset of the .gcc_except_table of f, or NULL.
+ObjSymbol *eh_win_table(ObjFile *o, ObjSection *text, EhFunc *f, uint64_t *off);
 void eh_finish(void);                            // after the last function: the type tables
 
 //

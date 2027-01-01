@@ -144,7 +144,7 @@ int execve(const char *path, char *const argv[], char *const envp[]);
 int execvp(const char *file, char *const argv[]);
 int execvpe(const char *file, char *const argv[], char *const envp[]);
 int fexecve(int fd, char *const argv[], char *const envp[]);
-_Noreturn void _exit(int status);
+void _exit(int status) __attribute__((__noreturn__));
 int fdatasync(int fd);
 int fsync(int fd);
 void sync(void);

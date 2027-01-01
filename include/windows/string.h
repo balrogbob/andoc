@@ -32,6 +32,7 @@ size_t strspn(const char *s1, const char *s2);
 char *strstr(const char *s1, const char *s2);
 char *strtok(char *s1, const char *s2);
 void *memset(void *s, int c, size_t n);
+int strerror_s(char *buf, size_t size, int errnum);
 char *strerror(int errnum);
 size_t strlen(const char *s);
 

@@ -2,7 +2,7 @@
 // the fundamental types' objects, matching of handlers, dynamic_cast.
 #include "cxxabi.h"
 
-typedef struct { const TypeInfo *type; long offset_flags; } Base;
+typedef struct { const TypeInfo *type; ptrdiff_t offset_flags; } Base;
 typedef struct { TypeInfo t; unsigned flags, nbases; Base bases[]; } VmiClass;
 typedef struct { TypeInfo t; unsigned flags; const TypeInfo *pointee; } Pointer;
 enum { BASE_VIRTUAL = 1, BASE_PUBLIC = 2 };
@@ -85,8 +85,8 @@ bool andoc_is_pointer(const TypeInfo *t) { return kind_of(t) == K_POINTER; }
 
 // --- Base classes ----------------------------------------------------------------
 
-static long vbase_offset(const char *obj, long at) {
-  return *(const long *)(*(const char *const *)obj + at);
+static ptrdiff_t vbase_offset(const char *obj, ptrdiff_t at) {
+  return *(const ptrdiff_t *)(*(const char *const *)obj + at);
 }
 
 // The bases of type `want` in an object of class t. The object may be missing
@@ -96,11 +96,11 @@ typedef struct {
   const TypeInfo *want;
   bool found, ambiguous, is_public;
   const TypeInfo *anchor;
-  long offset;
+  ptrdiff_t offset;
   char *ptr;
 } Upcast;
 
-static void find_base(Upcast *u, const TypeInfo *t, char *obj, const TypeInfo *anchor, long offset,
+static void find_base(Upcast *u, const TypeInfo *t, char *obj, const TypeInfo *anchor, ptrdiff_t offset,
                       bool is_public) {
   if (andoc_type_equal(t, u->want)) {
     bool same = u->offset == offset &&
@@ -120,7 +120,7 @@ static void find_base(Upcast *u, const TypeInfo *t, char *obj, const TypeInfo *a
     const VmiClass *c = (const VmiClass *)t;
     for (unsigned i = 0; i < c->nbases && !u->ambiguous; i++) {
       const Base *b = &c->bases[i];
-      long off = b->offset_flags >> 8;
+      ptrdiff_t off = b->offset_flags >> 8;
       bool pub = is_public && b->offset_flags & BASE_PUBLIC;
       if (b->offset_flags & BASE_VIRTUAL)
         find_base(u, b->type, obj ? obj + vbase_offset(obj, off) : NULL, b->type, 0, pub);
@@ -166,7 +166,7 @@ static bool can_convert(const TypeInfo *want, const TypeInfo *thrown, void **obj
 
 bool andoc_can_catch(const TypeInfo *want, const TypeInfo *thrown, void **obj) {
   if (!strcmp(thrown->name, "Dn")) {   // std::nullptr_t
-    static const long null_function[2] = {0, 0}, null_data = -1;
+    static const ptrdiff_t null_function[2] = {0, 0}, null_data = -1;
     Kind k = kind_of(want);
     if (k == K_POINTER) {
       *obj = NULL;
@@ -209,7 +209,7 @@ static void find_src(const Cast *c, const TypeInfo *t, const char *p, bool is_pu
   } else if (k == K_VMI) {
     const VmiClass *v = (const VmiClass *)t;
     for (unsigned i = 0; i < v->nbases; i++) {
-      long flags = v->bases[i].offset_flags, off = flags >> 8;
+      ptrdiff_t flags = v->bases[i].offset_flags, off = flags >> 8;
       find_src(c, v->bases[i].type, p + (flags & BASE_VIRTUAL ? vbase_offset(p, off) : off),
                is_public && flags & BASE_PUBLIC, in, in_public);
     }
@@ -249,7 +249,7 @@ static void find_dst(Cast *c, const TypeInfo *t, const char *p, bool is_public) 
   } else if (k == K_VMI) {
     const VmiClass *v = (const VmiClass *)t;
     for (unsigned i = 0; i < v->nbases; i++) {
-      long flags = v->bases[i].offset_flags, off = flags >> 8;
+      ptrdiff_t flags = v->bases[i].offset_flags, off = flags >> 8;
       find_dst(c, v->bases[i].type, p + (flags & BASE_VIRTUAL ? vbase_offset(p, off) : off),
                is_public && flags & BASE_PUBLIC);
     }
@@ -258,8 +258,8 @@ static void find_dst(Cast *c, const TypeInfo *t, const char *p, bool is_public) 
 
 // hint: the offset of src in dst if it is a unique public non-virtual base,
 // or -1: unknown, -2: no public base, -3: several.
-void *__dynamic_cast(const void *obj, const TypeInfo *src, const TypeInfo *dst, long hint) {
-  const long *vtable = *(const long *const *)obj;
+void *__dynamic_cast(const void *obj, const TypeInfo *src, const TypeInfo *dst, ptrdiff_t hint) {
+  const ptrdiff_t *vtable = *(const ptrdiff_t *const *)obj;
   const char *whole = (const char *)obj + vtable[-2];
   const TypeInfo *type = (const TypeInfo *)vtable[-1];
   if (hint >= 0 && (const char *)obj - hint == whole && andoc_type_equal(type, dst))

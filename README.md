@@ -171,7 +171,8 @@ To build for Windows, from any host (on Windows it is the default, so
 
 The C library headers and a Win32 subset (`windows.h`: kernel32, user32,
 gdi32) are AndoC's own, in `include/windows/`. `-lfoo` links against any
-of the DLL export lists in `runtime/windows/lib/` (56 system DLLs).
+of the DLL export lists in `runtime/windows/lib/` (56 system DLLs). `andoc++`
+builds C++ for both Windows targets, with AndoC's own C++ library.
 Every function gets Windows x64 unwind information (`.pdata`/`.xdata`), so
 debuggers, crash dumps, `RtlVirtualUnwind`, SEH and C++ exceptions (for
 example from mingw-w64 g++ code calling AndoC code) walk through AndoC frames.

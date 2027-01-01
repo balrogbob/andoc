@@ -9,7 +9,7 @@
 #include "_mscrt.h"
 
 typedef struct {
-  _Alignas(16) unsigned char _b[256];
+  unsigned char _b[256] __attribute__((__aligned__(16)));
 } jmp_buf[1];
 
 #ifdef __cplusplus

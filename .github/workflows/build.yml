@@ -40,9 +40,9 @@ jobs:
           - { name: macos-x86_64, os: macos-15-intel, cc: clang }
           - { name: macos-arm64, os: macos-15, cc: clang }
           - { name: windows-x86_64, os: windows-2025, cc: gcc, msystem: MINGW64,
-              packages: "make mingw-w64-x86_64-gcc", exe: .exe, ldflags: -static }
+              packages: "make diffutils mingw-w64-x86_64-gcc", exe: .exe, ldflags: -static }
           - { name: windows-arm64, os: windows-11-arm, cc: clang, msystem: CLANGARM64,
-              packages: "make mingw-w64-clang-aarch64-clang", exe: .exe, ldflags: -static }
+              packages: "make diffutils mingw-w64-clang-aarch64-clang", exe: .exe, ldflags: -static }
     defaults:
       run:
         shell: ${{ matrix.msystem && 'msys2 {0}' || 'bash' }}
@@ -106,6 +106,8 @@ jobs:
             ./andoc --target=x86_64-windows-posix -O2 tests/posix/core/fd_basic.c -o tests/out/fd_basic.exe
             (cd tests/out && ./fd_basic.exe) && echo "posix fd_basic.exe: ok"
           fi
+          # C++ for both: exceptions, destructors, files, and the library
+          RUN= ANDOC=$PWD/andoc.exe bash tests/win/cxx.sh path filesystem destructors weak_missing basic regs lateframe fold
 
       - name: Package
         run: |
@@ -120,13 +122,13 @@ jobs:
           done
           # Windows runtime: crt0.o, libandoc_rt.a (when built) and the .def import lists
           mkdir -p $d/lib/x86_64-windows
-          for f in lib/x86_64-windows/*.def lib/x86_64-windows/libandoc_rt.a; do
+          for f in lib/x86_64-windows/*.def lib/x86_64-windows/*.a; do
             if [ -f "$f" ]; then cp "$f" $d/lib/x86_64-windows/; fi
           done
           # POSIX runtime for --target=x86_64-windows-posix (when built)
           if [ -f lib/x86_64-windows-posix/libandoc_posix.a ]; then
             mkdir -p $d/lib/x86_64-windows-posix
-            cp lib/x86_64-windows-posix/libandoc_posix.a $d/lib/x86_64-windows-posix/
+            cp lib/x86_64-windows-posix/*.a $d/lib/x86_64-windows-posix/
           fi
           cp LICENSE* README.md $d/ 2>/dev/null || true
 
@@ -191,6 +193,9 @@ jobs:
               (cd xb && ar x ../$p/lib/x86_64-windows/libandoc_rt.a)
               for o in xa/*.o; do cmp -s $o xb/${o#xa/} || echo "  member differs: ${o#xa/}"; done
             fi
+            for l in libandocxx.a libandocstd.a; do
+              cmp art/andoc-linux-x86_64/lib/x86_64-windows-posix/$l $p/lib/x86_64-windows-posix/$l || fail=1
+            done
             pa=art/andoc-linux-x86_64/lib/x86_64-windows-posix/libandoc_posix.a
             pb=$p/lib/x86_64-windows-posix/libandoc_posix.a
             if [ -f "$pa" ] || [ -f "$pb" ]; then

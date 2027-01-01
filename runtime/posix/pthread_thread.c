@@ -76,13 +76,19 @@ px_thread *px_self(void) {
   return t;
 }
 
-/* Cleanup handlers, then key destructors, for the calling thread. */
+/* The destructors of C++ thread_local objects, if the program has any. */
+void __andoc_thread_dtors(void) __attribute__((weak));
+
+/* Cleanup handlers, those destructors, then key destructors, for the calling
+ * thread. */
 static void px_run_cleanup_and_keys(px_thread *t) {
   while (t->cleanup) {
     struct __pthread_cleanup_frame *f = t->cleanup;
     t->cleanup = f->__prev;
     f->__routine(f->__arg);
   }
+  if (__andoc_thread_dtors)
+    __andoc_thread_dtors();
   if (!t->keyvals)
     return;
   for (int round = 0; round < PTHREAD_DESTRUCTOR_ITERATIONS; round++) {

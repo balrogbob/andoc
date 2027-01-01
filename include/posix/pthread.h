@@ -62,7 +62,7 @@ int pthread_join(pthread_t thread, void **retval);
 int pthread_detach(pthread_t thread);
 pthread_t pthread_self(void);
 int pthread_equal(pthread_t a, pthread_t b);
-_Noreturn void pthread_exit(void *retval);
+void pthread_exit(void *retval) __attribute__((__noreturn__));
 int pthread_kill(pthread_t thread, int sig);
 int pthread_sigmask(int how, const sigset_t *set, sigset_t *oldset);
 int pthread_cancel(pthread_t thread);

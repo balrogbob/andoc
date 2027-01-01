@@ -1,3 +1,4 @@
+// windows: skip symbolic links need a privilege; see tests/win/cxx/filesystem.cpp
 // <filesystem>.
 #include <algorithm>
 #include <chrono>

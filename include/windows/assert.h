@@ -9,7 +9,9 @@
 #define assert(e) ((e) ? (void)0 : _assert(#e, __FILE__, __LINE__))
 #endif
 
+#ifndef __cplusplus
 #define static_assert _Static_assert
+#endif
 
 #ifdef __cplusplus
 extern "C" {

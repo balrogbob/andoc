@@ -1,4 +1,25 @@
-// random_device, on /dev/urandom.
+// random_device, on /dev/urandom or what the system has for it.
+#ifdef _WIN32
+#include <cerrno>
+#include <random>
+#include <system_error>
+
+extern "C" int rand_s(unsigned*);   // RtlGenRandom
+
+namespace std { inline namespace __ac {
+
+random_device::random_device() : __fd(-1) {}
+random_device::random_device(const char*) : random_device() {}
+random_device::~random_device() {}
+unsigned random_device::operator()() {
+  unsigned v;
+  if (int e = rand_s(&v))
+    __throw_system_error(e, "random_device");
+  return v;
+}
+
+}}
+#else
 #include <cerrno>
 #include <cstring>
 #include <fcntl.h>
@@ -31,3 +52,4 @@ unsigned random_device::operator()() {
 }
 
 }}
+#endif

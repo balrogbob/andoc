@@ -206,9 +206,12 @@ void emit_global_data(Obj *prog, ObjFile *out) {
 // ---------------------------------------------------------------------------
 // Windows x64 unwind information (target.ms_abi)
 //
-// UNWIND_INFO (in .xdata, 4-byte aligned): version 1 and flags 0 (no handler,
-// not chained), SizeOfProlog, CountOfCodes, FrameRegister | FrameOffset/16 << 4,
-// then the unwind codes in reverse prologue order, padded to an even count.
+// UNWIND_INFO (in .xdata, 4-byte aligned): version 1 and flags (0, or with a
+// handler; never chained), SizeOfProlog, CountOfCodes, FrameRegister |
+// FrameOffset/16 << 4, then the unwind codes in reverse prologue order, padded to
+// an even count. A function with C++ handlers has after that the RVA of
+// __andoc_seh_handler (runtime/cxx/frames_win.h), the number WIN_EH_MAGIC and the
+// RVA of its .gcc_except_table.
 // RUNTIME_FUNCTION (in .pdata): begin, end and unwind-info RVAs, each an
 // R_X86_64_32 relocation that the PE linker resolves image-relative.
 // ---------------------------------------------------------------------------
@@ -217,6 +220,7 @@ enum {
   UWOP_PUSH_NONVOL = 0, UWOP_ALLOC_LARGE = 1, UWOP_ALLOC_SMALL = 2, UWOP_SET_FPREG = 3,
   UWOP_SAVE_NONVOL = 4, UWOP_SAVE_NONVOL_FAR = 5, UWOP_SAVE_XMM128 = 8, UWOP_SAVE_XMM128_FAR = 9,
 };
+#define WIN_EH_MAGIC 0x2b2b4341u   // "AC++"
 
 void win_unwind_op(WinUnwind *u, int op, int end, int reg, uint32_t val) {
   if (u->nops == (int)(sizeof(u->ops) / sizeof(u->ops[0])))
@@ -256,7 +260,7 @@ static void uw_slot(uint16_t *codes, int *n, int off, int op, int info) {
   codes[(*n)++] = (uint16_t)((off & 0xFF) | (op << 8) | (info << 12));
 }
 
-void win_unwind_emit(ObjFile *o, ObjSection *text, uint64_t begin, uint64_t end, WinUnwind *u) {
+void win_unwind_emit(ObjFile *o, ObjSection *text, uint64_t begin, uint64_t end, WinUnwind *u, EhFunc *eh) {
   if (u->nops == 0)
     return;   // leaf: rsp and the nonvolatile registers stay untouched
   uint16_t codes[3 * 40];
@@ -315,7 +319,9 @@ void win_unwind_emit(ObjFile *o, ObjSection *text, uint64_t begin, uint64_t end,
   ByteBuf *x = &xdata->data;
   buf_align(x, 4);
   size_t info = x->len;
-  buf_u8(x, 1);                       // version 1, no flags
+  uint64_t lsda_off = 0;
+  ObjSymbol *lsda = eh ? eh_win_table(o, text, eh, &lsda_off) : NULL;
+  buf_u8(x, lsda ? 1 | 3 << 3 : 1);   // version 1; for exceptions and unwinding
   buf_u8(x, (uint8_t)prolog);
   buf_u8(x, (uint8_t)n);
   buf_u8(x, (uint8_t)(u->frame_reg ? (u->frame_reg | (u->frame_off / 16) << 4) : 0));
@@ -323,6 +329,13 @@ void win_unwind_emit(ObjFile *o, ObjSection *text, uint64_t begin, uint64_t end,
     buf_u16(x, codes[i]);
   if (n % 2)
     buf_u16(x, 0);
+  if (lsda) {
+    obj_reloc(xdata, x->len, R_X86_64_32, obj_symbol(o, "__andoc_seh_handler"), 0);
+    buf_u32(x, 0);
+    buf_u32(x, WIN_EH_MAGIC);
+    obj_reloc(xdata, x->len, R_X86_64_32, lsda, (int64_t)lsda_off);
+    buf_u32(x, 0);
+  }
 
   ByteBuf *p = &pdata->data;
   size_t at = p->len;

@@ -2349,7 +2349,7 @@ static void finish(Asm *as) {
       if (f->u.ops[i].end > 255)
         asm_error(as, "a function with .seh_proc has a prologue of more than 255 bytes");
     }
-    win_unwind_emit(asm_obj(as), f->sec, start, asm_address(f->end), &f->u);
+    win_unwind_emit(asm_obj(as), f->sec, start, asm_address(f->end), &f->u, NULL);
   }
   seh_procs = NULL;
   seh_end = &seh_procs;

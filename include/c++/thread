@@ -8,8 +8,7 @@
 #include <__ac/throw.h>
 #include <__ac/unique_ptr.h>
 #include <iosfwd>
-#include <pthread.h>
-#include <sched.h>
+#include <__ac/threads.h>
 #include <__ac/exception_base.h>
 #include <tuple>
 
@@ -17,7 +16,11 @@ __AC_BEGIN
 
 class thread {
 public:
+#ifdef _WIN32
+  using native_handle_type = void*;
+#else
   using native_handle_type = pthread_t;
+#endif
 
   class id {
     pthread_t __t = pthread_t();
@@ -75,7 +78,11 @@ public:
 
   bool joinable() const noexcept { return __t != pthread_t(); }
   id get_id() const noexcept { return id(__t); }
+#ifdef _WIN32
+  native_handle_type native_handle() { return reinterpret_cast<void*>(__t & 0xffffffff); }
+#else
   native_handle_type native_handle() { return __t; }
+#endif
   void join();
   void detach();
   void swap(thread& o) noexcept {

@@ -5,17 +5,17 @@
 #include <__ac/deadline.h>
 #include <__ac/move.h>
 #include <__ac/refwrap.h>
+#include <__ac/threads.h>
 #include <__ac/throw.h>
 #include <errno.h>
 #include <limits>        // as in <cmath>
-#include <pthread.h>
 #include <tuple>
 
 __AC_BEGIN
 
 class mutex {
 protected:
-  pthread_mutex_t __m = PTHREAD_MUTEX_INITIALIZER;
+  pthread_mutex_t __m = __AC_MUTEX_INIT;
 
 public:
   using native_handle_type = pthread_mutex_t*;

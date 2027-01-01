@@ -12,7 +12,7 @@ __AC_BEGIN
 using ::wint_t; using ::mbstate_t; using ::tm; using ::FILE; using ::fwprintf; using ::fwscanf;
 using ::swprintf; using ::swscanf; using ::vfwprintf; using ::vfwscanf; using ::vswprintf;
 using ::vswscanf; using ::vwprintf; using ::vwscanf; using ::wprintf; using ::wscanf;
-using ::fgetwc; using ::fgetws; using ::fputwc; using ::fputws; using ::fwide; using ::getwc;
+using ::fgetwc; using ::fgetws; using ::fputwc; using ::fputws; using ::getwc;
 using ::getwchar; using ::putwc; using ::putwchar; using ::ungetwc; using ::wcstod;
 using ::wcstof; using ::wcstold; using ::wcstol; using ::wcstoll; using ::wcstoul;
 using ::wcstoull; using ::wcscpy; using ::wcsncpy; using ::wmemcpy; using ::wmemmove;
@@ -22,6 +22,9 @@ using ::wcsrchr; using ::wcsspn; using ::wcsstr; using ::wcstok; using ::wmemchr
 using ::wcslen; using ::wmemset; using ::wcsftime; using ::btowc; using ::wctob;
 using ::mbsinit; using ::mbrlen; using ::mbrtowc; using ::wcrtomb; using ::mbsrtowcs;
 using ::wcsrtombs;
+#ifndef _WIN32
+using ::fwide;
+#endif
 
 __AC_END
 
