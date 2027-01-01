@@ -8,7 +8,7 @@ struct s2 { char c; int i P A(2); char d; };
 struct P s3 { char c; struct { int i; }; char d; };
 struct P s4 { char c; union { int i; char b; }; };
 struct s5 { int a : 3; int i : 3 A(16); };
-struct s6 { char c; unsigned : 0 A(16); char i; };
+struct A(16) s6 { char c; unsigned : 0 A(16); char i; };   // (the alignment: on aarch64 the field gives it)
 struct P s7 { char c; int i : 9 A(4); };
 union P s8 { char c; int i : 9 A(4); };
 #pragma pack(push, 2)
