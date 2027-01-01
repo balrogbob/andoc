@@ -914,9 +914,9 @@ expressions use the same limb routines in the compiler.
   the integer type of its size below, without promotion in variadic calls.
 * Windows. Microsoft defines no ABI for the type. AndoC does what Clang does:
   the x86_64 layout, up to 64 bits in a register, above that by reference to a
-  copy and returned through a hidden pointer. Bit-fields of these types follow
-  the x86_64 psABI rule there too, which Clang 18 does not for wide ones.
-* Bit-fields. A field may begin at any bit from which it fits in the type when
+  copy and returned through a hidden pointer. On the native target bit-fields
+  of these types follow Microsoft's rules (below), in a unit of the whole type.
+* Bit-fields. Elsewhere a field may begin at any bit from which it fits in the type when
   the type is placed at a multiple of its alignment.
 * `_Atomic` works up to 64 bits. Wider atomic types are rejected: they would
   need a lock shared by all code in the process (libatomic), which is not one
@@ -1025,6 +1025,28 @@ unchanged.
   the caller makes in its outgoing area. Other aggregate results use a hidden
   pointer in slot 0 (`rcx`), returned in `rax`; `__int128` results come back
   in `xmm0` (as mingw gcc and libgcc's `__divti3` etc. do).
+* Bit-fields (`place_ms_bitfield` in `src/parse.c`, for C and C++) are laid out
+  on `x86_64-windows` as Microsoft's compilers and mingw-w64 gcc do
+  (`-mms-bitfields`, its default); `x86_64-windows-posix` keeps the System V
+  layout of Linux, like every other target.
+  * A bit-field takes a storage unit of its declared type, aligned as that
+    type (or as `#pragma pack` and `packed` say). The next one shares the unit
+    only if its type has the same size, whatever its signedness, and it fits.
+  * Any other member starts after the whole unit, and the structure ends after
+    it: `struct { int f:4; char buf[10]; }` has 16 bytes, not 12. This also
+    holds in packed structures.
+  * A bit-field of width 0 closes the unit and aligns what follows as its
+    type, but only right after another bit-field; elsewhere it does nothing.
+  * Unnamed bit-fields count for the alignment of the structure.
+  * In a union a bit-field has the alignment of its type but only the bytes it
+    needs, as in GCC. Clang for MSVC ignores the alignment there and counts
+    the whole unit; the two differ for `union { char a:1; int b:3; }`.
+  * A C++ bit-field wider than its type, which Microsoft's compilers reject,
+    takes as many whole units as it needs. GCC agrees unless it is packed.
+  * `__attribute__((gcc_struct))` and `__attribute__((ms_struct))` on a
+    structure choose the layout, on every x86_64 target.
+  * `tests/win/bitfield_check.sh` compares sizes, offsets, stored bytes and
+    values read with mingw gcc's, for fixed and random structures.
 * Callee-saved: `rbx rbp rdi rsi r12-r15`, `xmm6`-`xmm15` (all 128 bits). The
   direct backend pushes `rdi`/`rsi` (its scratch registers) in every frame.
   The IR emitter pushes the integer ones it uses and saves the xmm ones with

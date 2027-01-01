@@ -645,6 +645,10 @@ static void apply_attr(Attr *attr, Token *name, Token *open) {
     attr->may_alias = true;
   } else if (attr_is(name, "packed")) {
     attr->is_packed = true;
+  } else if (attr_is(name, "gcc_struct")) {
+    attr->bit_layout = BITS_GCC;
+  } else if (attr_is(name, "ms_struct")) {
+    attr->bit_layout = BITS_MS;
   } else if (attr_is(name, "weak")) {
     attr->is_weak = true;
   } else if (attr_is(name, "used")) {
@@ -1465,9 +1469,10 @@ static Initializer *new_initializer(Type *ty, Token *tok);
 static void initializer(Token **rest, Token *tok, Initializer *init, bool elided);
 static Obj *declare_global(Token *name_tok, Type *ty, Attr *attr, bool is_def);
 
-// True if a `__attribute__((packed))` follows the struct body whose first
-// member token is tok (the body's '{' has been consumed).
-static bool trailing_packed_attr(Token *tok) {
+// Notes in attr the attributes that matter for the layout (packed, ms_struct,
+// gcc_struct) in an `__attribute__` after the struct body whose first member
+// token is tok (the body's '{' has been consumed).
+static void trailing_layout_attrs(Token *tok, Attr *attr) {
   int depth = 1;
   Token *t = tok;
   for (; t->kind != TK_EOF; t = t->next) {
@@ -1488,12 +1493,15 @@ static bool trailing_packed_attr(Token *tok) {
       else if (equal(t, ")"))
         pd--;
       else if (t->kind == TK_IDENT && attr_is(t, "packed"))
-        return true;
+        attr->is_packed = true;
+      else if (t->kind == TK_IDENT && attr_is(t, "gcc_struct"))
+        attr->bit_layout = BITS_GCC;
+      else if (t->kind == TK_IDENT && attr_is(t, "ms_struct"))
+        attr->bit_layout = BITS_MS;
       t = t->next;
     }
     t = skip(t, ")");  // the outer ')' of __attribute__(( ))
   }
-  return false;
 }
 
 // The type a tag names; error if it is another kind of tag.
@@ -1553,6 +1561,54 @@ int bitfield_unit(Member *m, int size) {
     if (m->offset + u <= size && m->bit_offset + m->bit_width <= u * 8)
       return u;
   return 0;
+}
+
+// Whether a structure with these attributes has Microsoft's layout. Like GCC,
+// only x86 knows the attribute ms_struct.
+bool ms_bitfields(BitLayout layout) {
+  if (layout == BITS_TARGET)
+    return target.os == OS_WINDOWS && !target.posix;
+  return layout == BITS_MS && target.arch == ARCH_X86_64;
+}
+
+// Places the bit-field m of a structure as Microsoft's compilers do: in a
+// whole unit of its type, which the next bit-fields share if their types have
+// that size and they fit. *bits is always the end of the last unit, so what is
+// not a bit-field (it must set u->size = 0) starts after it. `pack` is that of
+// #pragma pack, 0 without one; m->align what an attribute asks for, or 0.
+// Returns false for a field of width 0, which has no place.
+bool place_ms_bitfield(BitUnit *u, Member *m, int64_t width, bool packed, int pack, int64_t *bits, int64_t *align) {
+  int64_t size = (int64_t)m->ty->size * 8, natural = MAX(MAX(m->ty->align, 1), m->align);
+  int64_t place = packed ? MAX(m->align, 1) : natural;
+  if (pack) {
+    natural = MIN(natural, pack);
+    place = MIN(place, pack);
+  }
+  if (width == 0) {
+    // It counts only right after another bit-field, and then even if packed.
+    if (u->size) {
+      if (u->size != size)
+        *bits = align_to(*bits, place * 8);
+      *align = MAX(*align, natural);
+    }
+    u->size = 0;
+    return false;
+  }
+  if (u->size != size || u->next + width > u->start + size) {
+    // Like GCC, a unit right after one of its size is aligned only as an
+    // attribute says: it differs if that one was packed and this one is not.
+    if (u->size == size)
+      place = pack ? MIN(m->align, pack) : m->align;
+    *bits = align_to(*bits, MAX(place, 1) * 8);
+    *u = (BitUnit){size, *bits, *bits};
+    *bits += align_to(width, size);   // C++: it may be wider than its type
+  }
+  m->offset = (int)(u->start / 8);
+  m->bit_offset = (int)(u->next - u->start + u->start % 8);
+  u->next += width;
+  if (!packed)
+    *align = MAX(*align, natural);
+  return true;
 }
 
 static Type *struct_decl(Token **rest, Token *tok, bool is_union) {
@@ -1625,7 +1681,9 @@ static Type *struct_decl(Token **rest, Token *tok, bool is_union) {
   bool is_flex = false;
   // GCC/Clang accept __attribute__((packed)) after the closing brace, but the
   // layout below needs it, so look for it before laying out the members.
-  bool packed = attr.is_packed || trailing_packed_attr(tok);
+  trailing_layout_attrs(tok, &attr);
+  bool packed = attr.is_packed, ms = ms_bitfields(attr.bit_layout);
+  BitUnit unit = {0};
 
   while (!equal(tok, "}")) {
     if (tok->kind == TK_EOF)
@@ -1659,6 +1717,7 @@ static Type *struct_decl(Token **rest, Token *tok, bool is_union) {
         m->tok = tok;
         m->idx = idx++;
         m->align = base->align;
+        unit.size = 0;
         cur = cur->next = m;
         add_member_name(&names, m);
         if (is_union) {
@@ -1731,15 +1790,21 @@ static Type *struct_decl(Token **rest, Token *tok, bool is_union) {
       m->deprecated = ma.deprecated;
 
       if (width >= 0) {
-        int64_t unit = (int64_t)mty->size * 8;
+        int64_t size = (int64_t)mty->size * 8;
         if (!is_integer(mty))
           error_tok(decl_tok, "bit-field has invalid type");
-        if (width > (is_bitint(mty) ? mty->bit_width : is_bool_type(mty) ? 1 : unit))
+        if (width > (is_bitint(mty) ? mty->bit_width : is_bool_type(mty) ? 1 : size))
           error_tok(decl_tok, "width of bit-field exceeds its type");
         // A unit of a wide _BitInt is larger than its alignment: the field may
         // begin at any aligned address from which it fits in the type.
-        int64_t step = is_bitint(mty) ? (int64_t)mty->align * 8 : unit;
-        if (width == 0) {
+        int64_t step = is_bitint(mty) ? (int64_t)mty->align * 8 : size;
+        if (ms && !is_union) {
+          m->align = ma.align;
+          if (!place_ms_bitfield(&unit, m, width, member_packed, pack_cur, &bits, &struct_align))
+            goto next_declarator;
+        } else if (width == 0) {
+          if (ms)
+            goto next_declarator;
           step = max_i64(step, (int64_t)ma.align * 8);
           if (!is_union)
             bits = align_to(bits, step);
@@ -1751,7 +1816,9 @@ static Type *struct_decl(Token **rest, Token *tok, bool is_union) {
         }
         m->is_bitfield = true;
         m->bit_width = (int)width;
-        if (is_union) {
+        if (ms && !is_union) {
+          // it has its place
+        } else if (is_union) {
           m->offset = 0;
           m->bit_offset = 0;
           union_bytes = max_i64(union_bytes, (width + 7) / 8);
@@ -1760,17 +1827,18 @@ static Type *struct_decl(Token **rest, Token *tok, bool is_union) {
           m->bit_offset = (int)(bits % 8);
           bits += width;
         } else {
-          if (bits % step + width > unit)
+          if (bits % step + width > size)
             bits = align_to(bits, step);
           m->offset = (int)(bits / step * (step / 8));
           m->bit_offset = (int)(bits % step);
           bits += width;
         }
         m->align = (int)ma_val;
-        if (name || target.arch == ARCH_ARM64)
+        if (name || ms || target.arch == ARCH_ARM64)
           struct_align = max_i64(struct_align, ma_val);
       } else {
         m->align = (int)ma_val;
+        unit.size = 0;
         if (is_union) {
           m->offset = 0;
           union_bytes = max_i64(union_bytes, mty->size);
