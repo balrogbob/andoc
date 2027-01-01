@@ -167,6 +167,7 @@ tools/dllexports: tools/dllexports.c
 test-win: andoc rt
 	./tests/win/link_check.sh
 	./tests/win/cxx.sh
+	./tests/posix/self_check.sh
 
 clean:
 	rm -f andoc andoc++ libandoc.a src/*.o tools/dllexports

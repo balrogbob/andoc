@@ -105,6 +105,8 @@ jobs:
           if [ -f lib/x86_64-windows-posix/libandoc_posix.a ]; then
             ./andoc --target=x86_64-windows-posix -O2 tests/posix/core/fd_basic.c -o tests/out/fd_basic.exe
             (cd tests/out && ./fd_basic.exe) && echo "posix fd_basic.exe: ok"
+            # andoc built by itself for that flavour
+            ANDOC=$PWD/andoc.exe sh tests/posix/self_check.sh
           fi
           # C++ for both: exceptions, destructors, files, and the library
           RUN= ANDOC=$PWD/andoc.exe bash tests/win/cxx.sh path filesystem destructors weak_missing basic regs lateframe fold
