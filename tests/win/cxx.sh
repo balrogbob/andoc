@@ -56,7 +56,7 @@ one() {
   fi
   for try in 1 2 3; do
     (cd "$d" && mkdir -p "$name.dir" && cd "$name.dir" && timeout 60 $RUN "$exe" < /dev/null) 2>&1 | tr -d '\r' |
-      grep -av '^wine: Read access denied for device' > "$d/$name.out"
+      sed '/^wine: Read access denied for device/d' > "$d/$name.out"
     st=${PIPESTATUS[0]}
     # a dying wineserver can lose a run
     [ -s "$d/$name.out" ] && ! grep -q '^wine client error' "$d/$name.out" && break

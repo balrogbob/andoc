@@ -1,4 +1,5 @@
 // Constant expressions.
+// native: skip bit-fields are not laid out as Microsoft does
 #include <stdio.h>
 constexpr int sq(int x) { return x * x; }
 constexpr int fact(int n) { return n <= 1 ? 1 : n * fact(n - 1); }

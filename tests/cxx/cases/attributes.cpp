@@ -1,4 +1,5 @@
 // flags: -std=gnu++17
+// native: skip bit-fields are not laid out as Microsoft does
 extern "C" int printf(const char *, ...);
 #define V(x) __attribute__((visibility(x)))
 class V("default") Pub { public: virtual int f(); static int s; int g() { return 1; } }; int Pub::f() { return 1; } int Pub::s = 3;
