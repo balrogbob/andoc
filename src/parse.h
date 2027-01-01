@@ -12,6 +12,13 @@ Type *decay_type(Type *ty);
 extern Type *ty_int128;
 extern Type *ty_uint128;
 
+// How a structure lays out its bit-fields.
+typedef enum {
+  BITS_TARGET,   // as the target does
+  BITS_GCC,      // __attribute__((gcc_struct)): System V
+  BITS_MS,       // __attribute__((ms_struct)): Microsoft
+} BitLayout;
+
 // What the specifiers and attributes of a declaration say.
 typedef struct {
   char **abi_tags;       // C++: ends with NULL
@@ -35,6 +42,7 @@ typedef struct {
   int enable_if;         // C++: how many of Clang's enable_if conditions hold
   bool enable_if_fails;  // one does not, or needs the arguments' values
   bool is_packed;
+  BitLayout bit_layout; // ms_struct, gcc_struct
   bool is_overlapping; // C++: [[no_unique_address]]
   bool is_dllimport;  // __declspec(dllimport)
   bool is_dllexport;  // __declspec(dllexport)
@@ -146,6 +154,15 @@ Token *top_level_asm(Token *tok);
 void add_top_level_asm(char *text, Token *tok);
 Node *assign_to(Node *lhs, Node *rhs, Token *tok);
 int bitfield_unit(Member *m, int size);
+
+// Microsoft's layout of bit-fields: the unit that the next one may share.
+typedef struct {
+  int64_t size;          // of the declared type, in bits; 0: no unit is open
+  int64_t start, next;   // bits from the start of the structure
+} BitUnit;
+int bitfield_align(Type *ty, int want, bool packed, int pack);
+bool ms_bitfields(BitLayout layout);
+bool place_ms_bitfield(BitUnit *u, Member *m, int64_t width, bool packed, int pack, int64_t *bits, int64_t *align);
 Node *var_ref(Obj *var, Token *tok);
 bool is_builtin_type_name(Token *tok);
 Type *const_qualify(Type *ty);

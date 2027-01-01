@@ -3261,7 +3261,7 @@ static Token *member_declaration(Token *tok, CxxClass *c) {
         Token *t;
         parse_const_int(&t, width, NULL);
         cx.uneval--;
-        tok = t;
+        any_attributes(&tok, t, &d.attr);
       }
       if (is(tok, T_ASSIGN) || is(tok, T_LBRACE)) {
         init = tok;
@@ -3321,6 +3321,8 @@ static void class_body(Token **rest, Token *tok, CxxClass *c) {
   init_attr(&attr);
   any_attributes(&tok, tok->next, &attr);
   c->packed |= attr.is_packed;
+  if (attr.bit_layout)
+    c->bit_layout = attr.bit_layout;
   c->align = MAX(c->align, attr.align);
   cx.access = AC_PUBLIC;
   layout_class(c);
@@ -3485,6 +3487,8 @@ static void class_attributes(CxxClass *c, Attr *attr) {
   if (attr->nodiscard)
     c->ty->nodiscard = attr->nodiscard;
   c->packed |= attr->is_packed;
+  if (attr->bit_layout)
+    c->bit_layout = attr->bit_layout;
   c->align = MAX(c->align, attr->align);
   if (attr->visibility)
     c->visibility = attr->visibility;

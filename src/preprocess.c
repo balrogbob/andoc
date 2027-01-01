@@ -123,7 +123,8 @@ static char *known_attributes[] = {
   "sentinel", "may_alias", "mode", "cleanup", "transparent_union", "fallthrough",
   "no_sanitize", "no_sanitize_address", "no_stack_protector", "noclone", "weakref",
   "externally_visible", "gnu_inline", "artificial", "alloc_size", "alloc_align",
-  "assume_aligned", "error", "warning", "leaf", "noipa", "optimize", "optnone", "target", NULL,
+  "assume_aligned", "error", "warning", "leaf", "noipa", "optimize", "optnone", "target",
+  "gcc_struct", "ms_struct", NULL,
 };
 
 // Features reported by __has_feature / __has_extension.

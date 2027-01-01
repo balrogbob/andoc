@@ -362,6 +362,7 @@ struct CxxClass {
 
   // layout
   bool packed;             // attributes and #pragma pack
+  int bit_layout;          // BitLayout: ms_struct, gcc_struct
   int pack, align;
   int visibility;
   unsigned isa;            // see Template

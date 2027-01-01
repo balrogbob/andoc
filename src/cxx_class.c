@@ -590,13 +590,20 @@ typedef struct {
   int64_t align;
   Member **tail;
   int idx;
+  bool ms;                  // Microsoft's layout of bit-fields
+  BitUnit unit;
 } Layout;
+
+// The alignment of the base b in c: #pragma pack limits it, `packed` does not.
+static int64_t base_align(CxxClass *c, CxxClass *b) {
+  return c->pack ? MIN(b->nvalign, c->pack) : b->nvalign;
+}
 
 static Member *base_member(Layout *l, CxxClass *b, int64_t off, Token *tok) {
   Member *m = xcalloc(1, sizeof(Member));
   m->ty = b->ty;
   m->tok = tok;
-  m->align = b->nvalign;
+  m->align = base_align(l->c, b);
   m->offset = off;
   m->idx = l->idx++;
   *l->tail = m;
@@ -605,23 +612,23 @@ static Member *base_member(Layout *l, CxxClass *b, int64_t off, Token *tok) {
 }
 
 static int64_t place_base(Layout *l, CxxClass *b, int64_t at) {
-  int64_t off;
+  int64_t off, align = base_align(l->c, b);
   if (b->is_empty) {
     off = 0;
     if (visit_empties(&l->empties, b, 0, false, conflicts)) {
-      off = align_to(l->dsize, b->nvalign);
+      off = align_to(l->dsize, align);
       while (visit_empties(&l->empties, b, off, false, conflicts))
-        off += b->nvalign;
+        off += align;
     }
     l->size = MAX(l->size, off + b->ty->size);
   } else {
-    off = at >= 0 ? at : align_to(l->dsize, b->nvalign);
+    off = at >= 0 ? at : align_to(l->dsize, align);
     while (visit_empties(&l->empties, b, off, false, conflicts))
-      off += b->nvalign;
+      off += align;
     l->dsize = off + b->nvsize;
     l->size = MAX(l->size, l->dsize);
   }
-  l->align = MAX(l->align, b->nvalign);
+  l->align = MAX(l->align, align);
   visit_empties(&l->empties, b, off, false, record);
   return off;
 }
@@ -735,13 +742,22 @@ static void place_field(Layout *l, Field *f, int64_t *bits) {
   align = MAX(align, want);
   if (c->pack && align > c->pack)
     align = c->pack;
+  // (Like GCC, an empty member that takes no room does not end a unit.)
+  if (!m->is_bitfield && !(f->is_overlapping && ty->cls->is_empty))
+    l->unit.size = 0;
   if (m->is_bitfield) {
     int64_t unit = (int64_t)ty->size * 8, width = m->bit_width;
+    bool ms = l->ms && !c->is_union;
+    if (ms && !place_ms_bitfield(&l->unit, m, width, packed, c->pack, bits, &l->align)) {
+      m->offset = *bits / 8;
+      f->is_absent = true;
+      return;
+    }
     if (width == 0) {
       if (!c->is_union)
-        *bits = align_to(*bits, unit);
-      if (target.arch == ARCH_ARM64)
-        l->align = MAX(l->align, MAX(align, ty->align));
+        *bits = align_to(*bits, l->ms ? unit : MAX(unit, want * 8));
+      if (target.arch == ARCH_ARM64 && !l->ms)
+        l->align = MAX(l->align, MAX(want, ty->align));
       m->offset = *bits / 8;
       f->is_absent = true;
       return;
@@ -749,7 +765,11 @@ static void place_field(Layout *l, Field *f, int64_t *bits) {
     int64_t extra = MAX(0, width - unit);     // wider than its type: the rest is padding
     int64_t at = c->is_union ? 0 : *bits;
     m->bit_width = MIN(width, ty->kind == TY_BOOL ? 1 : unit);
-    if (packed || c->pack) {
+    if (want && !ms)
+      at = align_to(at, (c->pack ? MIN(want, c->pack) : want) * 8);
+    if (ms) {
+      // it has its place
+    } else if (packed || c->pack) {
       m->offset = at / 8;
       m->bit_offset = at % 8;
     } else {
@@ -759,13 +779,15 @@ static void place_field(Layout *l, Field *f, int64_t *bits) {
       m->bit_offset = at % unit;
     }
     at += MIN(width, unit) + extra;
-    *bits = c->is_union ? MAX(*bits, at) : at;
-    m->align = align;
-    if (f->decl || target.arch == ARCH_ARM64)
-      l->align = MAX(l->align, align);
+    if (!ms)
+      *bits = c->is_union ? MAX(*bits, at) : at;
+    m->align = l->ms ? align : bitfield_align(ty, want, packed, c->pack);
+    if (l->ms ? !ms && !packed : f->decl || target.arch == ARCH_ARM64)
+      l->align = MAX(l->align, m->align);
   } else if (f->is_overlapping) {
     CxxClass *e = ty->cls;
-    int64_t end = (*bits + 7) / 8, off = e->is_empty ? 0 : align_to(end, align);
+    int64_t used = e->is_empty && l->unit.size ? l->unit.next : *bits;
+    int64_t end = (used + 7) / 8, off = e->is_empty ? 0 : align_to(end, align);
     if (e->is_empty && visit_empties(&l->empties, e, 0, true, conflicts))
       off = align_to(end, align);
     while (visit_empties(&l->empties, e, off, true, conflicts))
@@ -838,7 +860,7 @@ static bool has_zero_array(CxxClass *c) {
 void layout_class(CxxClass *c) {
   Token *tok = c->tok;
   c->ty->is_packed = c->packed;
-  Layout l = {.c = c, .align = 1};
+  Layout l = {.c = c, .align = 1, .ms = ms_bitfields(c->bit_layout)};
   l.tail = &c->ty->members;
 
   collect_vbases(c, c);
@@ -874,7 +896,7 @@ void layout_class(CxxClass *c) {
       Member *m = xcalloc(1, sizeof(Member));
       m->ty = pointer_to(ty_void);
       m->tok = tok;
-      m->align = m->ty->align;
+      m->align = c->packed ? 1 : c->pack ? MIN(m->ty->align, c->pack) : m->ty->align;
       m->idx = l.idx++;
       *l.tail = m;
       l.tail = &m->next;
@@ -941,7 +963,7 @@ void layout_class(CxxClass *c) {
     ;
   l.size = align_to(MAX(l.size, l.dsize), l.align);
   if (l.size < 1 && !has_zero_array(c))
-    l.size = 1;
+    l.size = l.align;
   c->ty->size = l.size;
   c->dsize = l.dsize;
   complete_type(c, &l);
