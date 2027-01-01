@@ -145,8 +145,14 @@ parser from finding the template's end.
 
 ## Exceptions
 
-Table-driven ("zero cost"), with the Itanium C++ ABI's tables on Linux and
-Android. Windows comes later.
+Table-driven ("zero cost"), with the Itanium C++ ABI's tables. Linux and Android
+find frames through `.eh_frame`. On both Windows targets they are found through
+`.pdata`: a function with a table names `__andoc_seh_handler` as its handler, and
+the handler data are a magic number and the address of the table. The handler
+itself does nothing, because exceptions are not raised through Windows:
+`runtime/cxx/frames_win.h` walks the frames with `RtlVirtualUnwind`. An exception
+crosses DLLs that andoc built; it also passes the frames of other compilers, but
+their destructors do not run. `catch (...)` does not catch a fault.
 
 ### From the front end to the back ends
 
@@ -297,6 +303,17 @@ The counts of `shared_ptr` change without locked instructions while the process 
 one thread, where the C library tells (`__libc_single_threaded`: glibc 2.32, Android
 API 35).
 
+On Windows:
+
+- `x86_64-windows` has 32-bit `long` and 16-bit `wchar_t`. Paths are made of
+  `wchar_t`, with drives and servers as root names, and take `char` in the
+  system's code page. `std::system_category()` is about the errors of
+  `GetLastError`. Files opened without `ios::binary` have `\r\n` at the ends of
+  lines, and positions count both. The locks are `SRWLOCK`s (`__ac/threads.h`).
+- `x86_64-windows-posix` is as on Linux, except that a path may start with a drive
+  (`C:/name`).
+- Symbolic links need the developer mode or a privilege.
+
 Each header can be tested without andoc++, with
 `clang++ -nostdinc++ -isystem include/c++`.
 
@@ -308,6 +325,8 @@ Each header can be tested without andoc++, with
 - `tests/cxx/errors/`: programs that must be refused.
 - `tests/cxx/lib/`: the standard library, built with clang++, g++ and andoc++.
 - `tests/cxx/eh/`: exceptions, also through frames built by g++.
+- `tests/win/cxx.sh`: the same programs, and those of `tests/win/cxx/`, for both
+  Windows targets under Wine.
 - C++ packages from PyPI, as with C.
 
 ## Milestones
@@ -327,4 +346,4 @@ Each header can be tested without andoc++, with
    ujson), then pybind11 and the packages built on it. Then Andopy's `CXX`.
 7. **C++20:** done are `<=>`, designated initializers, `consteval`, `constinit`,
    `using enum`, `char8_t`, concepts; coroutines last.
-8. **Windows:** exceptions through SEH tables, both Windows targets.
+8. **Windows** (done): exceptions, the runtime and the library for both targets.

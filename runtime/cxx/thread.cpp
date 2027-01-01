@@ -3,13 +3,25 @@
 #include <ctime>
 #include <future>
 #include <new>
-#include <sched.h>
 #include <shared_mutex>
+#ifdef _WIN32
+#include "threads_win.h"
+#else
+#include <sched.h>
 #include <unistd.h>
+#endif
 
 namespace std { inline namespace __ac {
 
 namespace chrono {
+#ifdef _WIN32
+system_clock::time_point system_clock::now() noexcept {
+  return time_point(nanoseconds(real_ns()));
+}
+steady_clock::time_point steady_clock::now() noexcept {
+  return time_point(nanoseconds(monotonic_ns()));
+}
+#else
 namespace {
 nanoseconds read(clockid_t clock) noexcept {
   timespec t;
@@ -23,8 +35,14 @@ system_clock::time_point system_clock::now() noexcept {
 steady_clock::time_point steady_clock::now() noexcept {
   return time_point(read(CLOCK_MONOTONIC));
 }
+#endif
 }
 
+#ifdef _WIN32
+recursive_mutex::recursive_mutex() { __m.__recursive = true; }
+recursive_mutex::~recursive_mutex() {}
+condition_variable::condition_variable() : __c() {}
+#else
 recursive_mutex::recursive_mutex() {
   pthread_mutexattr_t a;
   pthread_mutexattr_init(&a);
@@ -42,6 +60,7 @@ condition_variable::condition_variable() {
   pthread_cond_init(&__c, &a);
   pthread_condattr_destroy(&a);
 }
+#endif
 
 void thread::__start(void* (*f)(void*), void* arg) {
   if (int e = pthread_create(&__t, nullptr, f, arg)) {
@@ -64,22 +83,32 @@ void thread::detach() {
   __t = pthread_t();
 }
 unsigned thread::hardware_concurrency() noexcept {
+#ifdef _WIN32
+  long n = static_cast<long>(GetActiveProcessorCount(ALL_PROCESSOR_GROUPS));
+#else
   long n = sysconf(_SC_NPROCESSORS_ONLN);
+#endif
   return n > 0 ? static_cast<unsigned>(n) : 0;
 }
 
 namespace __detail {
 
 void __sleep(chrono::nanoseconds d) noexcept {
+#ifdef _WIN32
+  long long end = monotonic_ns() + d.count(), left = d.count();
+  for (; left > 0; left = end - monotonic_ns())
+    Sleep(wait_ms(left));
+#else
   timespec t = __to_timespec(d);
   while (nanosleep(&t, &t) && errno == EINTR)
     continue;
+#endif
 }
 
 // One lock and condition for all once_flags: calls are rare.
 namespace {
-pthread_mutex_t once_mutex = PTHREAD_MUTEX_INITIALIZER;
-pthread_cond_t once_done = PTHREAD_COND_INITIALIZER;
+pthread_mutex_t once_mutex = __AC_MUTEX_INIT;
+pthread_cond_t once_done = __AC_COND_INIT;
 
 // Sets the flag back to 0 unless the call returns.
 struct once_call {

@@ -1,4 +1,4 @@
-// <filesystem>, for POSIX paths made of char.
+// <filesystem>. Paths are made of char, on Windows of wchar_t.
 #ifndef _AC_FILESYSTEM
 #define _AC_FILESYSTEM
 
@@ -27,17 +27,52 @@ namespace filesystem {
 using file_time_type = __file_clock::time_point;
 
 namespace __path {
+#ifdef _WIN32
+using __char = wchar_t;
+#else
+using __char = char;
+#endif
+using __string = basic_string<__char>;
+using __view = basic_string_view<__char>;
+
+// Whether a T is a string that a path can be made from: of the path's own
+// characters, or on Windows also of char, in the system's code page.
+template<class T> inline constexpr bool __is_string =
+    is_convertible_v<const T&, __view> || is_convertible_v<const T&, string_view>;
 template<class T, class = void> inline constexpr bool __is_char_iterator = false;
 template<class T>
 inline constexpr bool __is_char_iterator<T, void_t<typename iterator_traits<T>::value_type>> =
-    is_same_v<typename iterator_traits<T>::value_type, char> && !is_convertible_v<const T&, string_view>;
+    (is_same_v<typename iterator_traits<T>::value_type, __char> ||
+     is_same_v<typename iterator_traits<T>::value_type, char>) && !__is_string<T>;
+
+inline __string __native(__string&& s) noexcept { return __ac::move(s); }
+inline __string __native(__view s) { return __string(s.data(), s.size()); }
+#ifdef _WIN32
+__string __widen(string_view s, bool utf8);
+std::string __narrow(__view s, bool utf8);
+inline __string __native(string_view s) { return __widen(s, false); }
+#endif
+template<class It> __string __collect(It first, It last) {
+  return __native(basic_string<typename iterator_traits<It>::value_type>(first, last));
+}
+constexpr bool __is_sep(__char c) noexcept {
+#ifdef _WIN32
+  return c == L'/' || c == L'\\';
+#else
+  return c == '/';
+#endif
+}
 }
 
 class path {
 public:
-  using value_type = char;
-  using string_type = basic_string<char>;
+  using value_type = __path::__char;
+  using string_type = __path::__string;
+#ifdef _WIN32
+  static constexpr value_type preferred_separator = L'\\';
+#else
   static constexpr value_type preferred_separator = '/';
+#endif
   enum format { native_format, generic_format, auto_format };
   class iterator;
   using const_iterator = iterator;
@@ -47,15 +82,22 @@ public:
   path(path&&) noexcept = default;
   path(string_type&& s, format = auto_format) noexcept : __s(__ac::move(s)) {}
   path(const string_type& s, format = auto_format) : __s(s) {}
-  path(string_view s, format = auto_format) : __s(s.data(), s.size()) {}
-  path(const char* s, format = auto_format) : __s(s) {}
+  path(__path::__view s, format = auto_format) : __s(s.data(), s.size()) {}
+  path(const value_type* s, format = auto_format) : __s(s) {}
+#ifdef _WIN32
+  path(const std::string& s, format = auto_format) : __s(__path::__native(string_view(s))) {}
+  path(string_view s, format = auto_format) : __s(__path::__native(s)) {}
+  path(const char* s, format = auto_format) : __s(__path::__native(string_view(s))) {}
+#endif
   template<class It>
-  path(It first, It last, format = auto_format) : __s(first, last) {}
+  path(It first, It last, format = auto_format) : __s(__path::__collect(first, last)) {}
   // An iterator over a string that ends with a zero.
   template<class It, enable_if_t<__path::__is_char_iterator<It>, int> = 0>
   path(const It& first, format = auto_format) {
+    basic_string<typename iterator_traits<It>::value_type> s;
     for (It i = first; *i; ++i)
-      __s.push_back(*i);
+      s.push_back(*i);
+    __s = __path::__native(__ac::move(s));
   }
 
   path& operator=(const path&) = default;
@@ -64,7 +106,7 @@ public:
     __s = __ac::move(s);
     return *this;
   }
-  template<class S, enable_if_t<is_convertible_v<const S&, string_view> || __path::__is_char_iterator<S>, int> = 0>
+  template<class S, enable_if_t<__path::__is_string<S> || __path::__is_char_iterator<S>, int> = 0>
   path& operator=(const S& s) { return *this = path(s); }
   path& assign(string_type&& s) noexcept { return *this = __ac::move(s); }
   template<class S> path& assign(const S& s) { return *this = path(s); }
@@ -74,34 +116,51 @@ public:
   template<class S> path& append(const S& s) { return *this /= path(s); }
   path& operator+=(const path& p) { return __add(p.__s); }
   path& operator+=(const string_type& s) { return __add(s); }
-  path& operator+=(string_view s) { return __add(s); }
-  path& operator+=(const char* s) { return __add(s); }
-  path& operator+=(char c) {
+  path& operator+=(__path::__view s) { return __add(s); }
+  path& operator+=(const value_type* s) { return __add(s); }
+  path& operator+=(value_type c) {
     __s.push_back(c);
     return *this;
   }
+#ifdef _WIN32
+  path& operator+=(const std::string& s) { return __add(path(s).__s); }
+  path& operator+=(string_view s) { return __add(path(s).__s); }
+  path& operator+=(const char* s) { return __add(path(s).__s); }
+  path& operator+=(char c) { return *this += string_view(&c, 1); }
+#endif
   template<class S> path& concat(const S& s) { return *this += path(s); }
 
   void clear() noexcept { __s.clear(); }
-  path& make_preferred() { return *this; }
+  path& make_preferred();
   path& remove_filename();
   path& replace_filename(const path& name);
   path& replace_extension(const path& ext = path());
   void swap(path& o) noexcept { __s.swap(o.__s); }
 
   const string_type& native() const noexcept { return __s; }
-  const char* c_str() const noexcept { return __s.c_str(); }
+  const value_type* c_str() const noexcept { return __s.c_str(); }
   operator string_type() const { return __s; }
+#ifdef _WIN32
+  std::string string() const { return __path::__narrow(__s, false); }
+  std::string u8string() const { return __path::__narrow(__s, true); }
+  std::wstring wstring() const { return __s; }
+  std::string generic_string() const { return __path::__narrow(generic_wstring(), false); }
+  std::string generic_u8string() const { return __path::__narrow(generic_wstring(), true); }
+  std::wstring generic_wstring() const;
+#else
   string_type string() const { return __s; }
   string_type u8string() const { return __s; }
   string_type generic_string() const { return __s; }
+  string_type generic_u8string() const { return __s; }
+#endif
 
   int compare(const path& p) const noexcept;
-  int compare(string_view s) const { return compare(path(s)); }
+  template<class S, enable_if_t<__path::__is_string<S>, int> = 0>
+  int compare(const S& s) const { return compare(path(s)); }
 
-  path root_name() const { return path(); }
-  path root_directory() const { return has_root_directory() ? path("/") : path(); }
-  path root_path() const { return root_directory(); }
+  path root_name() const;
+  path root_directory() const;
+  path root_path() const;
   path relative_path() const;
   path parent_path() const;
   path filename() const;
@@ -109,15 +168,26 @@ public:
   path extension() const;
 
   bool empty() const noexcept { return __s.empty(); }
-  bool has_root_name() const { return false; }
-  bool has_root_directory() const { return !__s.empty() && __s[0] == '/'; }
-  bool has_root_path() const { return has_root_directory(); }
+  bool has_root_name() const { return __root_name_size() != 0; }
+  bool has_root_directory() const {
+    size_t n = __root_name_size();
+    return n < __s.size() && __path::__is_sep(__s[n]);
+  }
+  bool has_root_path() const { return has_root_name() || has_root_directory(); }
   bool has_relative_path() const { return !relative_path().empty(); }
   bool has_parent_path() const { return !parent_path().empty(); }
   bool has_filename() const { return !filename().empty(); }
   bool has_stem() const { return !stem().empty(); }
   bool has_extension() const { return !extension().empty(); }
+#ifdef _WIN32
+  // A drive's directory, or a name on a server.
+  bool is_absolute() const {
+    size_t n = __root_name_size();
+    return n && (has_root_directory() || n > 2);
+  }
+#else
   bool is_absolute() const { return has_root_directory(); }
+#endif
   bool is_relative() const { return !is_absolute(); }
 
   path lexically_normal() const;
@@ -143,22 +213,45 @@ public:
   }
   template<class C, class Tr>
   friend basic_ostream<C, Tr>& operator<<(basic_ostream<C, Tr>& os, const path& p) {
-    return os << quoted(p.__s);
+    if constexpr (is_same_v<C, value_type>)
+      return os << quoted(p.__s);
+    else
+      return os << quoted(p.string());
   }
   template<class C, class Tr>
   friend basic_istream<C, Tr>& operator>>(basic_istream<C, Tr>& is, path& p) {
-    return is >> quoted(p.__s);
+    basic_string<C> s;
+    is >> quoted(s);
+    p = path(s);
+    return is;
   }
 
 private:
   string_type __s;
-  path& __add(string_view s) {
+  path& __add(__path::__view s) {
     __s.append(s.data(), s.size());
     return *this;
   }
+  // Appends a name, after a separator if there has to be one.
+  void __add_name(__path::__view name);
+#ifdef __ANDOC_WINDOWS__
+  size_t __root_name_size() const noexcept;
+#else
+  size_t __root_name_size() const noexcept { return 0; }
+#endif
 };
 
-// The root directory, each name, and an empty element for a trailing slash.
+// Text in UTF-8, which on Windows is not what a path takes char for.
+template<class S> path u8path(const S& s) {
+#ifdef _WIN32
+  return path(__path::__widen(string_view(s), true));
+#else
+  return path(s);
+#endif
+}
+
+// The root name, the root directory, each name, and an empty element for a
+// trailing slash.
 class path::iterator {
   const path* __p = nullptr;
   size_t __pos = 0;  // of the element; the length of the path plus one at the end

@@ -1,3 +1,4 @@
+// windows: skip <link.h> is about ELF
 // Typedefs of vector types, for members that nobody uses, as in <link.h>.
 #include <link.h>
 typedef float V4 __attribute__((vector_size(16)));

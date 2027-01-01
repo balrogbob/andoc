@@ -41,6 +41,7 @@ intptr_t _get_osfhandle(int fd);
 int _isatty(int fd);
 int _locking(int fd, int mode, long nbytes);
 long _lseek(int fd, long offset, int origin);
+int _wopen(const wchar_t *filename, int oflag, ...);
 long long _lseeki64(int fd, long long offset, int origin);
 char *_mktemp(char *template_);
 int _open_osfhandle(intptr_t osfhandle, int flags);

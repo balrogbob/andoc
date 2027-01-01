@@ -6,11 +6,12 @@
 # there is an archive for each: `make rt` makes lib/ARCH/libandocstd_gnu.a when
 # this machine has glibc's headers for ARCH, and tools/android-resources.sh
 # makes libandocstd.a from the NDK's (ANDOC_RESOURCE_DIR says where they are).
+# For the Windows targets the archive is libandocstd.a too.
 set -u
 target=$1 lib=$2 obj=$3 ar=${4:-ar}
 root=$(cd "$(dirname "$0")/../.." && pwd)
 export ANDOC_RESOURCE_DIR="${ANDOC_RESOURCE_DIR:-$root}"
-if ! printf '#include <pthread.h>\n#include <wchar.h>\n' |
+if ! printf '#include <stdlib.h>\n#include <wchar.h>\n' |
      "$root/andoc" --target="$target" -fsyntax-only -x c - 2> /dev/null; then
   echo "$(basename "$lib"): not built, no C library headers for $target"
   exit 0

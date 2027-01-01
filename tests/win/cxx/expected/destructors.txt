@@ -1,0 +1,24 @@
+  dll +static
++first
++second
+main 5
++local
+local in a thread
+  dll +thread
+  dll thread
+-local
+  dll -thread
++inner
+  dll +frame
+  dll -frame
+-inner
+caught from the DLL
++local
+local in main
++last
+-local
+atexit
+-last
+-second
+-first
+  dll -static

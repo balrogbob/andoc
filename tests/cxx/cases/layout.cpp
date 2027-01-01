@@ -1,3 +1,4 @@
+// windows: skip long double is a double
 // Sizes and offsets of classes.
 #include <stdio.h>
 #include <stddef.h>

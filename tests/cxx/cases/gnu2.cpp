@@ -1,4 +1,5 @@
 // flags: -std=gnu++17
+// native: skip puts a pointer into a long
 extern "C" int printf(const char *, ...);
 struct R { int v; R(int v) : v(v) {} ~R() { printf("~%d ", v); } };
 enum class En : int { k = 7 }; struct K { static constexpr int c = 11; int a[4]; int f(int i); }; int gv = 5;

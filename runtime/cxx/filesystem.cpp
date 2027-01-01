@@ -1,16 +1,23 @@
-// The operations of <filesystem> on POSIX.
+// The operations of <filesystem>. Those that the system has are in
+// filesystem_posix.h and filesystem_win.h.
 #include <cerrno>
 #include <cstdio>
 #include <cstring>
 #include <cstdlib>
+#include <filesystem>
+#include <vector>
+#ifdef _WIN32
+#define NOMINMAX
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#else
 #include <dirent.h>
 #include <fcntl.h>
-#include <filesystem>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <sys/time.h>
 #include <unistd.h>
-#include <vector>
+#endif
 
 namespace std { inline namespace __ac { namespace filesystem {
 
@@ -20,28 +27,18 @@ void filesystem_error::__init(const path* p1, const path* p2) {
   __d->what += system_error::what();
   if (p1) {
     __d->p1 = *p1;
-    __d->what += " [" + p1->native() + "]";
+    __d->what += " [" + p1->string() + "]";
   }
   if (p2) {
     __d->p2 = *p2;
-    __d->what += " [" + p2->native() + "]";
+    __d->what += " [" + p2->string() + "]";
   }
 }
 filesystem_error::~filesystem_error() {}
 
 namespace {
 
-error_code last_error() { return error_code(errno, generic_category()); }
 error_code make(errc e) { return error_code(static_cast<int>(e), generic_category()); }
-// True on success.
-bool check(int result, error_code& ec) {
-  if (result == 0) {
-    ec.clear();
-    return true;
-  }
-  ec = last_error();
-  return false;
-}
 [[noreturn]] void fail(const char* what, const error_code& ec, const path* p1 = nullptr,
                        const path* p2 = nullptr) {
 #if defined(__cpp_exceptions)
@@ -56,35 +53,15 @@ bool check(int result, error_code& ec) {
 #endif
 }
 
-file_status make_status(const struct stat& st) {
-  file_type t = S_ISREG(st.st_mode)    ? file_type::regular
-                : S_ISDIR(st.st_mode)  ? file_type::directory
-                : S_ISLNK(st.st_mode)  ? file_type::symlink
-                : S_ISBLK(st.st_mode)  ? file_type::block
-                : S_ISCHR(st.st_mode)  ? file_type::character
-                : S_ISFIFO(st.st_mode) ? file_type::fifo
-                : S_ISSOCK(st.st_mode) ? file_type::socket
-                                       : file_type::unknown;
-  return file_status(t, static_cast<perms>(st.st_mode & 07777));
-}
-file_status get_status(const path& p, bool follow, error_code& ec) {
-  struct stat st;
-  if ((follow ? stat(p.c_str(), &st) : lstat(p.c_str(), &st)) == 0) {
-    ec.clear();
-    return make_status(st);
-  }
-  ec = last_error();
-  if (errno == ENOENT || errno == ENOTDIR)
-    return file_status(file_type::not_found);
-  return file_status(file_type::none);
-}
-file_time_type time_of(const struct stat& st) {
-  return file_time_type(chrono::seconds(st.st_mtim.tv_sec) +
-                        chrono::nanoseconds(st.st_mtim.tv_nsec));
-}
 bool has(copy_options o, copy_options bit) { return (o & bit) != copy_options::none; }
 
 }
+
+#ifdef _WIN32
+#include "filesystem_win.h"
+#else
+#include "filesystem_posix.h"
+#endif
 
 file_status status(const path& p, error_code& ec) { return get_status(p, true, ec); }
 file_status symlink_status(const path& p, error_code& ec) { return get_status(p, false, ec); }
@@ -101,46 +78,6 @@ file_status symlink_status(const path& p) {
   if (!status_known(s))
     fail("symlink_status", ec, &p);
   return s;
-}
-
-path current_path(error_code& ec) {
-  for (size_t size = 256;; size *= 2) {
-    string buf(size, '\0');
-    if (getcwd(&buf[0], size)) {
-      ec.clear();
-      buf.resize(strlen(buf.c_str()));
-      return path(__ac::move(buf));
-    }
-    if (errno != ERANGE) {
-      ec = last_error();
-      return path();
-    }
-  }
-}
-void current_path(const path& p, error_code& ec) { check(chdir(p.c_str()), ec); }
-
-path absolute(const path& p, error_code& ec) {
-  ec.clear();
-  if (p.is_absolute())
-    return p;
-  if (p.empty()) {
-    ec = make(errc::invalid_argument);
-    return path();
-  }
-  path cwd = current_path(ec);
-  return ec ? path() : cwd / p;
-}
-
-path canonical(const path& p, error_code& ec) {
-  char* r = realpath(p.c_str(), nullptr);
-  if (!r) {
-    ec = last_error();
-    return path();
-  }
-  path out(r);
-  free(r);
-  ec.clear();
-  return out;
 }
 
 // The longest existing prefix made canonical, the rest appended.
@@ -181,67 +118,6 @@ path proximate(const path& p, const path& base, error_code& ec) {
   return ec ? path() : a.lexically_proximate(b);
 }
 
-bool equivalent(const path& a, const path& b, error_code& ec) {
-  struct stat x, y;
-  if (!check(stat(a.c_str(), &x), ec) || !check(stat(b.c_str(), &y), ec))
-    return false;
-  return x.st_dev == y.st_dev && x.st_ino == y.st_ino;
-}
-uintmax_t file_size(const path& p, error_code& ec) {
-  struct stat st;
-  if (!check(stat(p.c_str(), &st), ec))
-    return static_cast<uintmax_t>(-1);
-  if (!S_ISREG(st.st_mode)) {
-    ec = make(S_ISDIR(st.st_mode) ? errc::is_a_directory : errc::not_supported);
-    return static_cast<uintmax_t>(-1);
-  }
-  return st.st_size;
-}
-uintmax_t hard_link_count(const path& p, error_code& ec) {
-  struct stat st;
-  return check(stat(p.c_str(), &st), ec) ? st.st_nlink : static_cast<uintmax_t>(-1);
-}
-bool is_empty(const path& p, error_code& ec) {
-  struct stat st;
-  if (!check(stat(p.c_str(), &st), ec))
-    return false;
-  if (!S_ISDIR(st.st_mode))
-    return st.st_size == 0;
-  directory_iterator it(p, ec);
-  return !ec && it == directory_iterator();
-}
-
-file_time_type last_write_time(const path& p, error_code& ec) {
-  struct stat st;
-  return check(stat(p.c_str(), &st), ec) ? time_of(st) : file_time_type::min();
-}
-void last_write_time(const path& p, file_time_type t, error_code& ec) {
-  long long ns = t.time_since_epoch().count();
-  struct timespec times[2];
-  times[0].tv_sec = 0;
-  times[0].tv_nsec = UTIME_OMIT;
-  times[1].tv_sec = ns / 1000000000;
-  times[1].tv_nsec = ns % 1000000000;
-  if (times[1].tv_nsec < 0) {
-    times[1].tv_sec--;
-    times[1].tv_nsec += 1000000000;
-  }
-  check(utimensat(AT_FDCWD, p.c_str(), times, 0), ec);
-}
-
-void permissions(const path& p, perms prms, perm_options opts, error_code& ec) {
-  perm_options action = opts & (perm_options::replace | perm_options::add | perm_options::remove);
-  bool nofollow = (opts & perm_options::nofollow) != perm_options(0);
-  prms &= perms::mask;
-  if (action != perm_options::replace) {
-    file_status s = get_status(p, !nofollow, ec);
-    if (ec)
-      return;
-    prms = action == perm_options::add ? s.permissions() | prms : s.permissions() & ~prms;
-  }
-  int flags = nofollow && is_symlink(symlink_status(p, ec)) ? AT_SYMLINK_NOFOLLOW : 0;
-  check(fchmodat(AT_FDCWD, p.c_str(), static_cast<mode_t>(prms), flags), ec);
-}
 void permissions(const path& p, perms prms, error_code& ec) noexcept {
   permissions(p, prms, perm_options::replace, ec);
 }
@@ -252,17 +128,6 @@ void permissions(const path& p, perms prms, perm_options opts) {
     fail("permissions", ec, &p);
 }
 
-bool create_directory(const path& p, error_code& ec) {
-  if (mkdir(p.c_str(), 0777) == 0) {
-    ec.clear();
-    return true;
-  }
-  ec = last_error();
-  error_code other;
-  if (ec.value() == EEXIST && is_directory(status(p, other)))
-    ec.clear();
-  return false;
-}
 bool create_directories(const path& p, error_code& ec) {
   if (p.empty()) {
     ec = make(errc::no_such_file_or_directory);
@@ -290,47 +155,17 @@ bool create_directories(const path& p, error_code& ec) {
   return create_directory(p, ec);
 }
 
-void create_hard_link(const path& target, const path& to, error_code& ec) {
-  check(link(target.c_str(), to.c_str()), ec);
-}
-void create_symlink(const path& target, const path& to, error_code& ec) {
-  check(symlink(target.c_str(), to.c_str()), ec);
-}
-void create_directory_symlink(const path& target, const path& to, error_code& ec) {
-  create_symlink(target, to, ec);
-}
-path read_symlink(const path& p, error_code& ec) {
-  for (size_t size = 256;; size *= 2) {
-    string buf(size, '\0');
-    ssize_t n = readlink(p.c_str(), &buf[0], size);
-    if (n < 0) {
-      ec = last_error();
-      return path();
-    }
-    if (static_cast<size_t>(n) < size) {
-      ec.clear();
-      buf.resize(n);
-      return path(__ac::move(buf));
-    }
-  }
-}
 void copy_symlink(const path& from, const path& to, error_code& ec) {
   path target = read_symlink(from, ec);
-  if (!ec)
+  if (ec)
+    return;
+  error_code ignore;
+  if (is_directory(status(from, ignore)))
+    create_directory_symlink(target, to, ec);
+  else
     create_symlink(target, to, ec);
 }
 
-bool remove(const path& p, error_code& ec) {
-  if (::remove(p.c_str()) == 0) {
-    ec.clear();
-    return true;
-  }
-  if (errno == ENOENT)
-    ec.clear();
-  else
-    ec = last_error();
-  return false;
-}
 uintmax_t remove_all(const path& p, error_code& ec) {
   file_status s = symlink_status(p, ec);
   if (s.type() == file_type::not_found) {
@@ -353,99 +188,6 @@ uintmax_t remove_all(const path& p, error_code& ec) {
   }
   bool removed = remove(p, ec);
   return ec ? static_cast<uintmax_t>(-1) : n + removed;
-}
-void rename(const path& from, const path& to, error_code& ec) {
-  check(::rename(from.c_str(), to.c_str()), ec);
-}
-void resize_file(const path& p, uintmax_t size, error_code& ec) {
-  check(truncate(p.c_str(), size), ec);
-}
-space_info space(const path& p, error_code& ec) {
-  struct statvfs v;
-  uintmax_t none = static_cast<uintmax_t>(-1);
-  if (!check(statvfs(p.c_str(), &v), ec))
-    return {none, none, none};
-  uintmax_t unit = v.f_frsize;
-  return {v.f_blocks * unit, v.f_bfree * unit, v.f_bavail * unit};
-}
-path temp_directory_path(error_code& ec) {
-  const char* dir = nullptr;
-  for (const char* name : {"TMPDIR", "TMP", "TEMP", "TEMPDIR"})
-    if ((dir = getenv(name)) && *dir)
-      break;
-    else
-      dir = nullptr;
-#ifdef __ANDROID__
-  path p(dir ? dir : "/data/local/tmp");
-#else
-  path p(dir ? dir : "/tmp");
-#endif
-  if (!is_directory(status(p, ec))) {
-    if (!ec)
-      ec = make(errc::not_a_directory);
-    return path();
-  }
-  return p;
-}
-
-bool copy_file(const path& from, const path& to, copy_options options, error_code& ec) {
-  struct stat in_st, out_st;
-  if (!check(stat(from.c_str(), &in_st), ec))
-    return false;
-  if (!S_ISREG(in_st.st_mode)) {
-    ec = make(errc::not_supported);
-    return false;
-  }
-  if (stat(to.c_str(), &out_st) == 0) {
-    if (!S_ISREG(out_st.st_mode) ||
-        (in_st.st_dev == out_st.st_dev && in_st.st_ino == out_st.st_ino)) {
-      ec = make(errc::file_exists);
-      return false;
-    }
-    if (has(options, copy_options::skip_existing))
-      return false;
-    if (has(options, copy_options::update_existing)) {
-      if (!(time_of(in_st) > time_of(out_st)))
-        return false;
-    } else if (!has(options, copy_options::overwrite_existing)) {
-      ec = make(errc::file_exists);
-      return false;
-    }
-  }
-  int in = open(from.c_str(), O_RDONLY | O_CLOEXEC);
-  if (in < 0) {
-    ec = last_error();
-    return false;
-  }
-  int out = open(to.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, in_st.st_mode & 0777);
-  bool ok = out >= 0 && fchmod(out, in_st.st_mode & 07777) == 0;
-  char buf[16384];
-  while (ok) {
-    ssize_t n = read(in, buf, sizeof buf);
-    if (n == 0)
-      break;
-    if (n < 0) {
-      ok = errno == EINTR;
-      continue;
-    }
-    for (ssize_t done = 0; ok && done < n;) {
-      ssize_t w = write(out, buf + done, n - done);
-      if (w >= 0)
-        done += w;
-      else
-        ok = errno == EINTR;
-    }
-  }
-  if (ok)
-    ec.clear();
-  else
-    ec = last_error();
-  close(in);
-  if (out >= 0 && close(out) && ok) {
-    ec = last_error();
-    ok = false;
-  }
-  return ok;
 }
 bool copy_file(const path& from, const path& to, error_code& ec) {
   return copy_file(from, to, copy_options::none, ec);
@@ -600,7 +342,7 @@ path temp_directory_path() {
 namespace __detail_fs {
 struct __walk {
   struct level {
-    DIR* dir;
+    dir_stream dir;
     path base;
   };
   vector<level> levels;
@@ -608,42 +350,34 @@ struct __walk {
   directory_options options = directory_options::none;
   bool recursive = false, pending = true;
 
-  bool skip_denied() const {
-    return (options & directory_options::skip_permission_denied) != directory_options::none;
-  }
   bool push(const path& p, error_code& ec) {
-    DIR* d = opendir(p.c_str());
-    if (!d) {
-      if (!(errno == EACCES && skip_denied()))
-        ec = last_error();
+    dir_stream d;
+    error_code found;
+    if (!d.open(p, found)) {
+      bool skip = (options & directory_options::skip_permission_denied) != directory_options::none;
+      if (!(d.denied && skip))
+        ec = found;
       return false;
     }
     levels.push_back({d, p});
     return true;
   }
   void pop() {
-    closedir(levels.back().dir);
+    levels.back().dir.close();
     levels.pop_back();
   }
   // Moves to the next entry, leaving finished directories.
   bool read(error_code& ec) {
     while (!levels.empty()) {
-      errno = 0;
-      dirent* e = readdir(levels.back().dir);
-      if (!e) {
-        if (errno) {
-          ec = last_error();
-          return false;
-        }
-        pop();
-        continue;
+      const auto* name = levels.back().dir.next(ec);
+      if (ec)
+        return false;
+      if (name) {
+        entry.assign(levels.back().base / name);
+        pending = true;
+        return true;
       }
-      const char* n = e->d_name;
-      if (n[0] == '.' && (!n[1] || (n[1] == '.' && !n[2])))
-        continue;
-      entry.assign(levels.back().base / n);
-      pending = true;
-      return true;
+      pop();
     }
     return false;
   }

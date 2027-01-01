@@ -19,7 +19,7 @@ enum { N = sq(3), M = fact(4) };
 int arr[N + M];
 const int c1 = 10, c2 = c1 * 2;
 struct B { int f : sq(2); static constexpr int z = 5; char buf[z * 2]; };
-constexpr long big = 1L << 40;
+constexpr long long big = 1LL << 40;
 constexpr unsigned u = -1;
 constexpr double dd = 1.5 * 2;
 constexpr bool isp(int n) { if (n < 2) return false; for (int i = 2; i * i <= n; ++i) if (n % i == 0) return false; return true; }

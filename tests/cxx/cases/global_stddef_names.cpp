@@ -1,3 +1,4 @@
+// windows: skip max_align_t has an alignment of 8
 // size_t, ptrdiff_t and max_align_t come with every header of the library, and
 // the functions of <locale.h> with <string>.
 #include <vector>

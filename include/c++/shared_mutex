@@ -8,7 +8,7 @@ __AC_BEGIN
 
 class shared_mutex {
 protected:
-  pthread_rwlock_t __l = PTHREAD_RWLOCK_INITIALIZER;
+  pthread_rwlock_t __l = __AC_RWLOCK_INIT;
 
 public:
   using native_handle_type = pthread_rwlock_t*;

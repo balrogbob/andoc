@@ -1,4 +1,5 @@
 // flags: -std=c++20
+// native: skip long has 64 bits
 extern "C" int printf(const char *, ...);
 using size_t = decltype(sizeof 0);
 inline void *operator new(size_t, void *p) noexcept { return p; }

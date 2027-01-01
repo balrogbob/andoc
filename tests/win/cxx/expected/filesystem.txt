@@ -1,0 +1,24 @@
+1 0
+1 0 1 0 
+1
+a/; a/b/; a/b/c/; a/b/two 11; a/one 5; d/; 
+1 1 -1
+1 0 1
+1
+absent
+1
+1 exists 0 first 1 second file
+a/; a/b/; a/b/c/; a/b/two 11; a/one 5; d/; d/copy 11; e/; e/b/; e/b/c/; e/b/two 11; e/one 5; 
+first 5
+fir
+2 1
+1 1
+0
+0 1
+0 not empty absent absent
+absent 1 1
+1
+1 ../a/b
+1
+1 1
+13 0 0

@@ -18,7 +18,7 @@ using ::wctomb;
 #if !defined(__ANDROID__) || __ANDROID_API__ >= 26
 using ::mblen;
 #endif
-#if !defined(__ANDROID__) || __ANDROID_API__ >= 28
+#if !defined(_WIN32) && (!defined(__ANDROID__) || __ANDROID_API__ >= 28)
 using ::aligned_alloc;
 #endif
 #ifndef _WIN32

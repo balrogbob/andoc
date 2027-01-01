@@ -1040,7 +1040,8 @@ unchanged.
   the prologue; both probe below rsp without moving it, see unwind
   information below), and `alloca`/VLAs probe each page as they grow.
 * Unwind information. Every function that pushes, allocates stack or sets a
-  frame pointer gets an UNWIND_INFO (version 1, no handler, not chained) in
+  frame pointer gets an UNWIND_INFO (version 1, not chained, and without a handler
+  unless it has a table for C++ exceptions, see CXX.md) in
   `.xdata` and a RUNTIME_FUNCTION in `.pdata`; a true leaf (no rsp change, no
   nonvolatile register touched) gets none. Each back end records its prologue
   operations as it emits them (`win_unwind_op`, offset just past each

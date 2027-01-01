@@ -1,4 +1,5 @@
 // thread_local variables with dynamic initialization, in one file.
+// native: skip needs pthreads
 extern "C" int printf(const char *, ...);
 extern "C" int pthread_create(unsigned long *, const void *, void *(*)(void *), void *);
 extern "C" int pthread_join(unsigned long, void **);

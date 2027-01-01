@@ -1,4 +1,5 @@
 // The C library's headers in C++ mode.
+// native: skip POSIX headers
 #include <assert.h>
 #include <ctype.h>
 #include <dirent.h>
