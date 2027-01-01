@@ -1563,6 +1563,14 @@ int bitfield_unit(Member *m, int size) {
   return 0;
 }
 
+// What a bit-field of type ty gives its structure as alignment, in System V's
+// layout. `want` is what an attribute asks for, or 0; `pack` is that of #pragma
+// pack, which counts instead of `packed` (as in GCC and Clang), or 0.
+int bitfield_align(Type *ty, int want, bool packed, int pack) {
+  int align = MAX(packed && !pack ? 1 : ty->align, want);
+  return MAX(pack ? MIN(align, pack) : align, 1);
+}
+
 // Whether a structure with these attributes has Microsoft's layout. Like GCC,
 // only x86 knows the attribute ms_struct.
 bool ms_bitfields(BitLayout layout) {
@@ -1716,18 +1724,20 @@ static Type *struct_decl(Token **rest, Token *tok, bool is_union) {
         m->ty = base;
         m->tok = tok;
         m->idx = idx++;
-        m->align = base->align;
+        m->align = MAX(packed || ma.is_packed ? 1 : base->align, ma.align);
+        if (pack_cur)
+          m->align = MIN(m->align, pack_cur);
         unit.size = 0;
         cur = cur->next = m;
         add_member_name(&names, m);
         if (is_union) {
           union_bytes = max_i64(union_bytes, base->size);
         } else {
-          bits = align_to(bits, base->align * 8);
+          bits = align_to(bits, m->align * 8);
           m->offset = bits / 8;
           bits += (int64_t)base->size * 8;
         }
-        struct_align = max_i64(struct_align, base->align);
+        struct_align = max_i64(struct_align, m->align);
       } else {
         diag_tok(decl_start, DG_WARN, "missing-declarations", "this declaration declares no member");
       }
@@ -1773,14 +1783,13 @@ static Type *struct_decl(Token **rest, Token *tok, bool is_union) {
       }
       check_alignas(&ma, mty);
 
-      int64_t ma_val = mty->align ? mty->align : 1;
+      // Packed: the type's alignment does not count, the member's own does.
+      bool member_packed = packed || ma.is_packed;
+      int64_t ma_val = mty->align && !member_packed ? mty->align : 1;
       if (ma.align > ma_val)
         ma_val = ma.align;
       if (pack_cur && ma_val > pack_cur)
         ma_val = pack_cur;
-      bool member_packed = packed || ma.is_packed;
-      if (member_packed)
-        ma_val = 1;
 
       Member *m = xcalloc(1, sizeof(Member));
       m->ty = mty;
@@ -1811,7 +1820,7 @@ static Type *struct_decl(Token **rest, Token *tok, bool is_union) {
           // AAPCS64 10.1.8.2: the container counts for the structure's
           // alignment, packed or not. In the x86-64 psABI it does not.
           if (target.arch == ARCH_ARM64)
-            struct_align = max_i64(struct_align, max_i64(ma_val, mty->align));
+            struct_align = max_i64(struct_align, max_i64(ma.align, mty->align));
           goto next_declarator;   // zero-width bit-fields have no member
         }
         m->is_bitfield = true;
@@ -1823,19 +1832,24 @@ static Type *struct_decl(Token **rest, Token *tok, bool is_union) {
           m->bit_offset = 0;
           union_bytes = max_i64(union_bytes, (width + 7) / 8);
         } else if (member_packed || pack_cur) {
+          // (GCC; Clang ignores the attribute under #pragma pack.)
+          if (ma.align)
+            bits = align_to(bits, (pack_cur ? MIN(ma.align, pack_cur) : ma.align) * 8);
           m->offset = (int)(bits / 8);
           m->bit_offset = (int)(bits % 8);
           bits += width;
         } else {
+          if (ma.align)
+            bits = align_to(bits, ma.align * 8);
           if (bits % step + width > size)
             bits = align_to(bits, step);
           m->offset = (int)(bits / step * (step / 8));
           m->bit_offset = (int)(bits % step);
           bits += width;
         }
-        m->align = (int)ma_val;
-        if (name || ms || target.arch == ARCH_ARM64)
-          struct_align = max_i64(struct_align, ma_val);
+        m->align = ms ? (int)ma_val : bitfield_align(mty, ma.align, member_packed, pack_cur);
+        if (ms ? !member_packed : name || target.arch == ARCH_ARM64)
+          struct_align = max_i64(struct_align, m->align);
       } else {
         m->align = (int)ma_val;
         unit.size = 0;

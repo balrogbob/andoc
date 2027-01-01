@@ -160,6 +160,7 @@ typedef struct {
   int64_t size;          // of the declared type, in bits; 0: no unit is open
   int64_t start, next;   // bits from the start of the structure
 } BitUnit;
+int bitfield_align(Type *ty, int want, bool packed, int pack);
 bool ms_bitfields(BitLayout layout);
 bool place_ms_bitfield(BitUnit *u, Member *m, int64_t width, bool packed, int pack, int64_t *bits, int64_t *align);
 Node *var_ref(Obj *var, Token *tok);

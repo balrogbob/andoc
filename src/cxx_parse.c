@@ -3260,7 +3260,7 @@ static Token *member_declaration(Token *tok, CxxClass *c) {
         Token *t;
         parse_const_int(&t, width, NULL);
         cx.uneval--;
-        tok = t;
+        any_attributes(&tok, t, &d.attr);
       }
       if (is(tok, T_ASSIGN) || is(tok, T_LBRACE)) {
         init = tok;

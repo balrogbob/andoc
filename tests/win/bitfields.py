@@ -70,6 +70,7 @@ class Member:
 
     def __init__(self, text):
         self.text = text
+        text = text.removeprefix("struct { ").removesuffix("; }")   # an anonymous one
         head, colon, tail = text.partition(":")
         self.width = int(tail.split()[0]) if colon else -1
         words = head.split("__attribute__")[0].split()
@@ -84,18 +85,20 @@ class Member:
         return BY_NAME[self.type][2]
 
 
-def random_members(r, prefix, union, cxx, member_attrs):
-    """member_attrs: whether members may have attributes of their own."""
+def random_members(r, prefix, union, cxx):
     out = []
     base = r.choice(TYPES)
     for i in range(r.randint(1, 3 if union else 7)):
         attr = ""
         if r.random() < 0.3:
             t = r.choice(PLAIN)
-            if member_attrs and r.random() < 0.1:
+            if r.random() < 0.1:
                 attr = " __attribute__((%s))" % r.choice(["packed", "aligned(8)", "aligned(16)"])
             if t == "struct Small" and cxx and r.random() < 0.5:
                 t, attr = "[[no_unique_address]] struct Empty", ""
+            if t == "struct Small" and r.random() < 0.5:   # anonymous
+                out.append("struct { %s %s%d; }" % (r.choice(["int", "long long"]), prefix, i))
+                continue
             out.append("%s %s%d%s%s" % (t, prefix, i, r.choice(["", "", "", "[3]"]) if t == "char" else "", attr))
             continue
         if r.random() < 0.5:
@@ -104,7 +107,7 @@ def random_members(r, prefix, union, cxx, member_attrs):
         if r.random() < 0.12:
             out.append("%s :%d" % (t, 0 if r.random() < 0.6 else r.randint(1, bits)))
             continue
-        if member_attrs and r.random() < 0.08:
+        if r.random() < 0.08:
             attr = " __attribute__((%s))" % r.choice(["aligned(4)", "aligned(8)", "aligned(16)"])
         out.append("%s %s%d:%d%s" % (t, prefix, i, r.choice([1, r.randint(1, bits), r.randint(1, bits), bits]), attr))
     # GCC does not fill up the last unit if an empty member follows; andoc does.
@@ -137,8 +140,7 @@ def emit(r, n, cxx, kind, attr, pack, members, base=None, virtual=False):
     tag = "S%d" % n
     if pack:
         print("#pragma pack(push, %d)" % pack)
-    if cxx:   # andoc's C++ has no attributes after the width: put them in front
-        members = [re.sub(r"^(.*:\d+) (__attribute__.*)$", r"\2 \1", t) for t in members]
+    if cxx:
         members = [re.sub(r"^enum E :", "E :", t) for t in members]
     print("%s %s %s%s { %s%s };" % (kind, attr, tag, " : " + base[0] if base else "",
                                    "virtual void f(); " if virtual else "", " ".join(t + ";" for t in members)))
@@ -211,20 +213,17 @@ def main():
         attr = r.choice([P, GCC, MS, "__attribute__((packed, gcc_struct))"]) if r.random() < 0.25 else ""
         pack = r.choice([1, 2, 4, 8]) if r.random() < 0.15 else 0
         # Left out: bit-fields packed one by one among others (GCC's layout then
-        # depends on which have the width of a machine type; FIXED has some), and what andoc does not do as GCC in System V's layout (attributes of
-        # a bit-field, packed with #pragma pack) and, in C, for an aligned member of
-        # a packed structure, on every target; in C++ also the alignment of a packed
-        # class with virtual functions, and the tail of a base with a member that is
-        # [[no_unique_address]].
-        member_attrs = not attr or attr == MS
-        if "gcc_struct" in attr:
-            pack = 0
-        virtual = cxx and kind == "struct" and not pack and "packed" not in attr and r.random() < 0.1
-        ms = emit(r, n, cxx, kind, attr, pack, random_members(r, "a", kind == "union", cxx, member_attrs), None, virtual)
+        # depends on which have the width of a machine type; FIXED has some), and the
+        # tail of a C++ base with a member that is [[no_unique_address]].
+        virtual = cxx and kind == "struct" and r.random() < 0.1
+        ms = emit(r, n, cxx, kind, attr, pack, random_members(r, "a", kind == "union", cxx), None, virtual)
         n += 1
         if cxx and kind == "struct" and r.random() < 0.3 and not any("Empty" in m.type for m in ms):
             named = [m for m in ms if m.name]
-            emit(r, n, cxx, kind, attr, pack, random_members(r, "b", False, cxx, member_attrs), ("S%d" % (n - 1), named), False)
+            if r.random() < 0.5:   # packed otherwise than its base
+                attr = r.choice(["", P])
+                pack = r.choice([0, 1, 2, 4])
+            emit(r, n, cxx, kind, attr, pack, random_members(r, "b", False, cxx), ("S%d" % (n - 1), named), False)
             n += 1
     print("int main(void) {\n%s\n}" % "\n".join("  t%d();" % i for i in range(n)))
 
