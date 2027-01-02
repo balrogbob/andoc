@@ -180,8 +180,8 @@ static bool safe_constant(Node *n) {
   if ((n->kind == ND_DIV || n->kind == ND_MOD) && is_integer(n->ty) &&
       (!is_constant(n->rhs) || is_wide_int(n->ty) || eval_int(n->rhs) == 0))
     return false;
-  return safe_constant(n->lhs) && safe_constant(n->rhs) && safe_constant(n->cond) &&
-         safe_constant(n->then) && safe_constant(n->els);
+  return safe_constant(n->lhs) && safe_constant(n->rhs) && safe_constant(nx(n)->cond) &&
+         safe_constant(nx(n)->then) && safe_constant(nx(n)->els);
 }
 
 // The parts of n, an operation on constants. Folding them would lose the
@@ -202,7 +202,7 @@ static bool constant_parts(Node *n, Parts *p) {
   for (int k = 0; k < 2; k++) {
     *v[k] = zero(base, n->tok);
     if (is_flonum(base)) {
-      (*v[k])->fval = constant_part(bytes + k * base->size, base);
+      nxw((*v[k]))->fval = constant_part(bytes + k * base->size, base);
     } else {
       Node *i = *v[k];
       for (int b = base->size - 1; b >= 0; b--)
@@ -229,11 +229,11 @@ static Node *runtime_call(char *name, Parts a, Parts b, Type *ty) {
     param = &p->next;
     Node *e = mk(ND_NULL_EXPR, NULL, tok, NULL, NULL);
     if (v[i]) {
-      *e = *v[i];
+      copy_node(e, v[i]);
       e->cx = e;
       e->next = NULL;
     } else {
-      *e = *zero(ty->base, tok);
+      copy_node(e, zero(ty->base, tok));
       e->cx = e;
     }
     *arg = e;
@@ -284,10 +284,10 @@ static Parts multiply(Node *n, Node **pre) {
   then(pre, assign(r.re, re));
   then(pre, assign(r.im, im));
   Node *call = mk(ND_COND, ty_void, n->tok, NULL, NULL);
-  call->cond = mk(ND_LOGAND, ty_int, n->tok, compare(ND_NE, r.re, r.re), compare(ND_NE, r.im, r.im));
-  call->cond->expect = call->cond->lhs->expect = 1;
-  call->then = cast(assign(t, runtime_call(runtime_name("mul", base), a, b, n->ty)), ty_void);
-  call->els = mk(ND_NULL_EXPR, ty_void, n->tok, NULL, NULL);
+  nxw(call)->cond = mk(ND_LOGAND, ty_int, n->tok, compare(ND_NE, r.re, r.re), compare(ND_NE, r.im, r.im));
+  nx(call)->cond->expect = nx(call)->cond->lhs->expect = 1;
+  nxw(call)->then = cast(assign(t, runtime_call(runtime_name("mul", base), a, b, n->ty)), ty_void);
+  nxw(call)->els = mk(ND_NULL_EXPR, ty_void, n->tok, NULL, NULL);
   then(pre, call);
   return r;
 }
@@ -408,7 +408,7 @@ static void lower_list(Node **pp) {
     Node *next = (*pp)->next, *r = lower(*pp);
     if (r != *pp) {   // the replacement may be shared: link a copy
       Node *c = mk(ND_NULL_EXPR, NULL, r->tok, NULL, NULL);
-      *c = *r;
+      copy_node(c, r);
       c->cx = c;
       c->next = next;
       *pp = c;
@@ -460,24 +460,24 @@ static void lower_children(Node *n) {
     end_full_expression();
   if (n->rhs)
     n->rhs = lower(n->rhs);
-  if (n->init)
-    n->init = lower(n->init);
-  if (n->cond) {
+  if (nx(n)->init)
+    nxw(n)->init = lower(nx(n)->init);
+  if (nx(n)->cond) {
     if (n->kind == ND_SWITCH || n->kind == ND_BUILTIN)
-      n->cond = lower(n->cond);
+      nxw(n)->cond = lower(nx(n)->cond);
     else
-      n->cond = lower_truth(n->cond);
+      nxw(n)->cond = lower_truth(nx(n)->cond);
     if (!value)
       end_full_expression();
   }
-  if (n->inc) {
-    n->inc = lower(n->inc);
+  if (nx(n)->inc) {
+    nxw(n)->inc = lower(nx(n)->inc);
     end_full_expression();
   }
-  if (n->then)
-    n->then = lower(n->then);
-  if (n->els)
-    n->els = lower(n->els);
+  if (nx(n)->then)
+    nxw(n)->then = lower(nx(n)->then);
+  if (nx(n)->els)
+    nxw(n)->els = lower(nx(n)->els);
   if (n->body) {
     bool se = n->kind == ND_STMT_EXPR;
     stmt_expr_depth += se;
@@ -486,15 +486,15 @@ static void lower_children(Node *n) {
   }
   if (n->args)
     lower_list(&n->args);
-  if (n->cas_addr) {
-    n->cas_addr = lower(n->cas_addr);
-    n->cas_old = lower(n->cas_old);
-    n->cas_new = lower(n->cas_new);
+  if (nx(n)->cas_addr) {
+    nxw(n)->cas_addr = lower(nx(n)->cas_addr);
+    nxw(n)->cas_old = lower(nx(n)->cas_old);
+    nxw(n)->cas_new = lower(nx(n)->cas_new);
   }
-  if (n->asm_outputs)
-    lower_list(&n->asm_outputs);
-  if (n->asm_inputs)
-    lower_list(&n->asm_inputs);
+  if (nx(n)->asm_outputs)
+    lower_list(&nxw(n)->asm_outputs);
+  if (nx(n)->asm_inputs)
+    lower_list(&nxw(n)->asm_inputs);
 }
 
 // n, a scalar whose value matters only as zero or not.
@@ -572,10 +572,10 @@ static bool scan(Node *n) {
         if (v->kind == ND_VAR)
           v->var->addr_taken = true;
     found |= is_complex(n->ty);
-    found |= scan(n->lhs) | scan(n->rhs) | scan(n->cond) | scan(n->then) | scan(n->els);
-    found |= scan(n->init) | scan(n->inc) | scan(n->body) | scan(n->args);
-    found |= scan(n->cas_addr) | scan(n->cas_old) | scan(n->cas_new);
-    found |= scan(n->asm_outputs) | scan(n->asm_inputs);
+    found |= scan(n->lhs) | scan(n->rhs) | scan(nx(n)->cond) | scan(nx(n)->then) | scan(nx(n)->els);
+    found |= scan(nx(n)->init) | scan(nx(n)->inc) | scan(n->body) | scan(n->args);
+    found |= scan(nx(n)->cas_addr) | scan(nx(n)->cas_old) | scan(nx(n)->cas_new);
+    found |= scan(nx(n)->asm_outputs) | scan(nx(n)->asm_inputs);
   }
   return found;
 }
@@ -588,6 +588,6 @@ void lower_complex(Obj *prog) {
       lower_children(o->body);
     }
 
-  for (Type *t = complex_types; t; t = t->next_complex)
+  for (Type *t = complex_types; t; t = tx(t)->next_complex)
     t->kind = TY_STRUCT;
 }

@@ -477,6 +477,8 @@ typedef struct {
   bool *param_cx;       // nparams entries (or NULL): the parameter is a part
                         // of a complex one; the two parts follow each other
   bool ret_cx;          // returns two values of type ret_type: IR_RET's a and b
+  bool idle;            // in the list of those to pack when there are too many (ir.c)
+  uint8_t *packed;      // the instructions and vregs, while ir_pack() has put them away
   bool called_once;     // static, address never taken, and exactly one call
                         // site in the module's built IR (set by the module
                         // driver): ir_inline_once inlines it whatever its size
@@ -520,6 +522,12 @@ void ir_compute_edges(IrFunc *f);
 // Remove blocks unreachable from the entry and renumber ids.
 void ir_remove_unreachable(IrFunc *f);     // then ir_compute_cfg
 void ir_compact(IrFunc *f);
+
+// Puts the instructions and vregs of f away in about a sixth of the room, until
+// ir_unpack(). Nothing but ir_free() may be done to f in between. Neither does
+// anything if it has been done already.
+void ir_pack(IrFunc *f);
+void ir_unpack(IrFunc *f);
 void ir_own_args(IrInst *in);               // of a copied instruction: its registers can be renamed
 void ir_drop_unreachable(IrFunc *f);       // then ir_compute_edges
 
@@ -645,6 +653,7 @@ bool ir_vectorize_outer(IrFunc *f, int level);
 // associative, commutative integer op, with an accumulator) into loops.
 typedef IrFunc *(*IrLookup)(Obj *callee);
 void ir_inline(IrFunc *f, IrLookup lookup, int level);
+bool ir_never_inlined(IrFunc *f);   // too big for ir_inline at any call, but not for ir_inline_once
 void ir_inline_once(IrFunc *f, IrLookup lookup, int level);  // called_once callees (ir_inline.c)
 void ir_tail_recursion(IrFunc *f, int level);
 EhPad *ir_copy_pad(EhPad *p);

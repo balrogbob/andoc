@@ -48,9 +48,9 @@ static int64_t value_named(Type *ty, char *name, Token *tok) {
 
 static Node *choose(Node *c, Node *a, Node *b, Token *tok) {
   Node *n = new_node(ND_COND, tok);
-  n->cond = c;
-  n->then = a;
-  n->els = b;
+  nxw(n)->cond = c;
+  nxw(n)->then = a;
+  nxw(n)->els = b;
   n->ty = a->ty;
   return n;
 }
@@ -61,8 +61,8 @@ Node *three_way(Node *a, Node *b, Token *tok) {
   int kind = STRONG;
   if (is_numeric(x) && is_numeric(y) && !is_complex(x) && !is_complex(y)) {
     if (x->kind == TY_ENUM && same_type_nocv(x, y)) {
-      a = cast(a, uncv(x->enum_base));
-      b = cast(b, uncv(x->enum_base));
+      a = cast(a, uncv(tx(x)->enum_base));
+      b = cast(b, uncv(tx(x)->enum_base));
     } else {
       if ((x->kind == TY_BOOL) != (y->kind == TY_BOOL) || (x->kind == TY_ENUM && x->is_scoped) ||
           (y->kind == TY_ENUM && y->is_scoped) || (x->kind == TY_ENUM && (y->kind == TY_ENUM || is_flonum(y))) ||

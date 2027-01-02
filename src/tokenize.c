@@ -173,6 +173,18 @@ static void count_to(Lexer *lx, char *p) {
     }
 }
 
+void set_token_fval(Token *tok, long double v) {
+  long double *p = arena_alloc(sizeof(v));
+  *p = v;
+  tok->fval = p;
+}
+
+long double token_fval(const Token *tok) {
+  if (tok->fval)
+    return *tok->fval;
+  return tok->ty->is_unsigned ? (long double)(uint64_t)tok->val : tok->val;
+}
+
 static Token *new_tok(File *f, TokenKind kind, char *loc, int len, int line) {
   Token *t = arena_alloc(sizeof(Token));
   t->kind = kind;
@@ -548,7 +560,7 @@ static void convert_real_number(Token *tok, char *s, int len) {
     else if (ty == ty_float)
       v = strtof(buf, NULL);
     tok->kind = TK_NUM;
-    tok->fval = v;
+    set_token_fval(tok, v);
     tok->val = 0;
     tok->ty = ty;
     return;
@@ -698,7 +710,6 @@ static void convert_real_number(Token *tok, char *s, int len) {
 
   tok->kind = TK_NUM;
   tok->val = (int64_t)v;
-  tok->fval = (long double)v;
   tok->ty = ty;
 }
 

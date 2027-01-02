@@ -65,7 +65,7 @@ static Template *concept_name(Token **last, Token *tok) {
       break;
     if (!d || d->kind != D_NAMESPACE)
       return NULL;
-    sc = d->ns;
+    sc = dx(d)->ns;
     d = NULL;
   }
   lookup_ambiguous = ambiguous;

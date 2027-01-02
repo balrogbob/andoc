@@ -105,7 +105,7 @@ static void enter_qualifier(Walk *w, Token *tok, bool has_args) {
   else if (!has_args && w->qual)
     d = lookup_in(w->qual, name_of(tok), LK_SCOPE);
   lookup_ambiguous = saved;
-  w->qual = !d ? NULL : d->kind == D_NAMESPACE ? d->ns
+  w->qual = !d ? NULL : d->kind == D_NAMESPACE ? dx(d)->ns
             : d->kind == D_TYPE && is_class(d->ty) && (d->ty->cls->is_complete || d->ty->cls->is_parsing) ? d->ty->cls->scope
                                                                                                         : NULL;
 }
@@ -523,8 +523,8 @@ void enter_template(Instantiation *in, Scope *scope, int seq, Token *tok) {
   // #pragma GCC target counts where a template is defined, not where it is used.
   if (in->cls)
     opt_isa = in->cls->isa;
-  else if (in->fn && in->fn->attr.isa)
-    opt_isa = in->fn->attr.isa & ~ISA_KNOWN;
+  else if (in->fn && in->fn->isa)
+    opt_isa = in->fn->isa & ~ISA_KNOWN;
   else if (in->tmpl)
     opt_isa = in->tmpl->isa;
 }
@@ -623,11 +623,11 @@ static void bind_param(Scope *sc, TParam *p, TArg *a) {
     d->scope = sc;
     d->is_type_pack = p->kind != TP_VALUE;
     d->is_template_pack = p->kind == TP_TEMPLATE;
-    d->nelems = a->pack->n;
-    d->elems = xcalloc(d->nelems + 1, sizeof(Decl *));
-    for (int i = 0; i < d->nelems; i++) {
-      d->elems[i] = arg_decl(p->name, &a->pack->args[i], sc);
-      d->elems[i]->pack = d;
+    dxw(d)->nelems = a->pack->n;
+    dxw(d)->elems = xcalloc(dx(d)->nelems + 1, sizeof(Decl *));
+    for (int i = 0; i < dx(d)->nelems; i++) {
+      dx(d)->elems[i] = arg_decl(p->name, &a->pack->args[i], sc);
+      dx(d)->elems[i]->pack = d;
     }
     sc->has_packs = true;
   } else {
@@ -734,7 +734,7 @@ Scope *rewrap(Scope *sc, Scope *cls) {
   n->has_packs = sc->has_packs || cls->has_packs;
   for (Decl *d = sc->decls; d; d = d->scope_next) {
     Decl *c = xcalloc(1, sizeof(Decl));
-    *c = *d;
+    copy_decl(c, d);
     c->scope_next = NULL;
     bind_decl(n, d->name, c);
   }
@@ -969,9 +969,9 @@ static void add_pack(Expansion *x, Decl *d, Token *tok) {
       return;
   if (x->npacks == 16)
     error_tok(tok, "too many parameter packs in one expansion");
-  if (x->npacks && d->nelems != x->n)
+  if (x->npacks && dx(d)->nelems != x->n)
     error_tok(tok, "parameter packs of different sizes are expanded together");
-  x->n = d->nelems;
+  x->n = dx(d)->nelems;
   x->packs[x->npacks++] = d;
 }
 
@@ -1082,9 +1082,9 @@ bool next_element(Expansion *x) {
   Scope *sc = new_scope(SC_TEMPLATE, cx.scope, NULL);
   sc->has_packs = true;
   for (int i = 0; i < x->npacks; i++) {
-    Decl *e = x->packs[i]->elems[x->i];
+    Decl *e = dx(x->packs[i])->elems[x->i];
     Decl *d = arena_alloc(sizeof(Decl));
-    *d = *e;
+    copy_decl(d, e);
     d->target = e;
     d->pack = x->packs[i];
     d->next = d->scope_next = NULL;
@@ -1102,7 +1102,7 @@ int pack_size(Token *tok) {
     d = d->pack;
   if (!d)
     error_tok(tok, "'%.*s' is not a parameter pack", tok->len, tok->loc);
-  return d->nelems;
+  return dx(d)->nelems;
 }
 
 //
@@ -1215,6 +1215,15 @@ static void parse_value_arg(Token **rest, Token *tok, TArg *a) {
   cx.const_ctx--;
 }
 
+// Most lists have one argument, and there are many.
+static void add_arg(TArgs *a, int *cap, TArg *arg) {
+  if (a->n == *cap) {
+    *cap = *cap ? *cap * 2 : 1;
+    a->args = realloc(a->args, *cap * sizeof(TArg));
+  }
+  a->args[a->n++] = *arg;
+}
+
 TArgs *parse_template_args(Token **rest, Token *lt) {
   Token *tok = lt->next;
   TArgs *a = xcalloc(1, sizeof(TArgs));
@@ -1231,7 +1240,7 @@ TArgs *parse_template_args(Token **rest, Token *lt) {
         Token *t;
         parse_arg(&t, tok, &one);
         one.is_expansion = x.is_expansion;
-        PUSH(a->args, a->n, cap, one);
+        add_arg(a, &cap, &one);
       }
       tok = x.end;
       continue;
@@ -1243,7 +1252,7 @@ TArgs *parse_template_args(Token **rest, Token *lt) {
       one.is_expansion = true;
       tok = tok->next;
     }
-    PUSH(a->args, a->n, cap, one);
+    add_arg(a, &cap, &one);
   }
   cx.no_gt = no_gt;
   *rest = split_gt(tok)->next;
@@ -1702,8 +1711,8 @@ static void substitute(void *arg) {
   fn->has_noexcept_spec = d.has_noexcept;
   fn->noexcept_tok = d.noexcept_tok;
   fn->noexcept_scope = d.noexcept_scope;
-  merge_attributes(&fn->attr, &sp.attr);
-  merge_attributes(&fn->attr, &d.attr);
+  add_fn_attr(fn, &sp.attr);
+  add_fn_attr(fn, &d.attr);
   fn->tmpl = t;
   fn->targs = args;
   fn->in_template = true;
@@ -1716,7 +1725,7 @@ static void substitute(void *arg) {
   dl->ty = fn->ty;
   dl->access = t->decl->access;
   dl->is_static_member = fn->is_static;
-  dl->deprecated = sp.attr.deprecated ? sp.attr.deprecated : d.attr.deprecated;
+  SET_X(dx, dl, deprecated, sp.attr.deprecated ? sp.attr.deprecated : d.attr.deprecated);
   fn->decl = dl;
   if (t->def.tok == t->first.tok && t->def_body) {
     fn->is_defined = true;
@@ -1870,11 +1879,11 @@ static Decl *variable_of(Template *t, TArgs *args, Token *tok) {
   v->tmpl = t;
   v->targs = full;
   v->in_template = true;
-  v->init_scope = d.scope;
-  v->init_seq = decl->seq;
-  v->init_tok = rest;
+  dxw(v)->init_scope = d.scope;
+  dxw(v)->init_seq = decl->seq;
+  SET_X(dx, v, init_tok, rest);
   if (sp.is_extern && is(rest, T_SEMI))
-    v->init_tok = NULL;
+    SET_X(dx, v, init_tok, NULL);
   add_specialization(t, full, full_hash, v);
   if (!same_args(args, full))
     add_specialization(t, args, hash, v);
@@ -1906,7 +1915,7 @@ Decl *with_explicit_args(Decl *set, TArgs *args) {
     if (!d->fn->is_pattern)
       continue;
     Decl *c = xcalloc(1, sizeof(Decl));
-    *c = *d;
+    copy_decl(c, d);
     c->next = NULL;
     c->targs = args;
     cur = cur->next = c;
@@ -2190,7 +2199,7 @@ static Template *dependent_owner(Token *tok, Token *name, TParams *ps) {
       Decl *e = sc ? lookup_in(sc, name_of(tok), LK_SCOPE) : lookup(name_of(tok), LK_SCOPE);
       if (!e || (e->kind == D_TYPE && !is_class(e->ty)))
         return NULL;
-      sc = e->kind == D_NAMESPACE ? e->ns : e->ty->cls->scope;
+      sc = e->kind == D_NAMESPACE ? dx(e)->ns : e->ty->cls->scope;
       tok = tok->next->next;
       continue;
     }
@@ -2940,7 +2949,7 @@ static Decl *copy_guides(Decl *d, bool copy, Decl **tail_of) {
     if (copy && d->fn->is_explicit)
       continue;
     Decl *c = xcalloc(1, sizeof(Decl));
-    *c = *d;
+    copy_decl(c, d);
     c->next = NULL;
     cur = cur->next = c;
   }
@@ -2961,7 +2970,7 @@ static Decl *list_guides(Decl *d) {
     if (p->kind != TY_DEPENDENT || p->dep->kind != DEP_ID || !is_initializer_list(p->dep->tmpl))
       continue;
     Decl *c = xcalloc(1, sizeof(Decl));
-    *c = *d;
+    copy_decl(c, d);
     c->next = NULL;
     cur = cur->next = c;
   }

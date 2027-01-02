@@ -660,9 +660,9 @@ static Obj *thunk(CxxFunc *fn, Obj *target, Adjust *a) {
       c = adjust_pointer(r, a->ret_adj, a->ret_vbase, true, tok);
       if (!a->is_ret_ref) {
         Node *sel = new_node(ND_COND, tok);
-        sel->cond = arith(T_NE, set_cat(var_node(r, tok), CAT_PRVALUE), num(0, ret, tok), tok);
-        sel->then = c;
-        sel->els = num(0, ret, tok);
+        nxw(sel)->cond = arith(T_NE, set_cat(var_node(r, tok), CAT_PRVALUE), num(0, ret, tok), tok);
+        nxw(sel)->then = c;
+        nxw(sel)->els = num(0, ret, tok);
         sel->ty = ret;
         c = sel;
       }
@@ -1328,10 +1328,10 @@ Node *typeid_expr(Token **rest, Token *tok) {
       Node *ti = load(deref(retype(plus(vptr, num(-ty_uintptr->size, ty_intptr, start), start), pointer_to(pointer_to(info))), start));
       if (may_be_null) {
         Node *c = new_node(ND_COND, start);
-        c->cond = arith(T_NE, p, num(0, p->ty, start), start);
-        c->then = ti;
+        nxw(c)->cond = arith(T_NE, p, num(0, p->ty, start), start);
+        nxw(c)->then = ti;
         Node *bad = raw_call(fn_ref(runtime_fn("__cxa_bad_typeid", ty_void, 0), start), ty_void, NULL, 0, start);
-        c->els = comma(bad, num(0, ti->ty, start));
+        nxw(c)->els = comma(bad, num(0, ti->ty, start));
         c->ty = ti->ty;
         ti = c;
       }
@@ -1416,16 +1416,16 @@ Node *dynamic_cast_expr(Node *e, Type *ty, Token *tok) {
   if (ref) {
     Node *v = save_value(r, &pre);
     Node *c = new_node(ND_COND, tok);
-    c->cond = arith(T_NE, copy_glvalue(v), num(0, v->ty, tok), tok);
-    c->then = num_void(tok);
-    c->els = raw_call(fn_ref(runtime_fn("__cxa_bad_cast", ty_void, 0), tok), ty_void, NULL, 0, tok);
+    nxw(c)->cond = arith(T_NE, copy_glvalue(v), num(0, v->ty, tok), tok);
+    nxw(c)->then = num_void(tok);
+    nxw(c)->els = raw_call(fn_ref(runtime_fn("__cxa_bad_cast", ty_void, 0), tok), ty_void, NULL, 0, tok);
     c->ty = ty_void;
     return comma(comma(pre, c), set_cat(deref(v, tok), ty->ref == 1 ? CAT_LVALUE : CAT_XVALUE));
   }
   Node *c = new_node(ND_COND, tok);
-  c->cond = arith(T_NE, p, num(0, p->ty, tok), tok);
-  c->then = r;
-  c->els = num(0, ty, tok);
+  nxw(c)->cond = arith(T_NE, p, num(0, p->ty, tok), tok);
+  nxw(c)->then = r;
+  nxw(c)->els = num(0, ty, tok);
   c->ty = ty;
   return comma(pre, c);
 }

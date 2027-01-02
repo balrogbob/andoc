@@ -2440,7 +2440,6 @@ static void embed_byte(Token *t, uint8_t v) {
   t->loc = f->contents + pos[v];
   t->len = v < 10 ? 1 : v < 100 ? 2 : 3;
   t->val = v;
-  t->fval = v;
   t->ty = ty_int;
   t->str = NULL;
 }

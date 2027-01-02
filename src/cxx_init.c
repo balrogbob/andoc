@@ -60,7 +60,7 @@ Node *init_from_prvalue(Node *dst, Node *prv) {
       d->next = dst->cxx->dests;
       dst->cxx->dests = d;
     } else {
-      *d = *copy_glvalue(dst);
+      copy_node(d, copy_glvalue(dst));
       d->ty = ty;
     }
   }
@@ -198,9 +198,9 @@ static Node *undo_object(Node *obj, Type *ty, Obj *flag, Token *tok) {
   if (!flag)
     return d;
   Node *c = new_node(ND_COND, tok);
-  c->cond = load(var_node(flag, tok));
-  c->then = as_void(d, tok);
-  c->els = num_void(tok);
+  nxw(c)->cond = load(var_node(flag, tok));
+  nxw(c)->then = as_void(d, tok);
+  nxw(c)->els = num_void(tok);
   c->ty = ty_void;
   return c;
 }
@@ -210,7 +210,7 @@ static void need_flag(Temp *t) {
   if (t->flag || !t->mark)
     return;
   t->flag = plain_temp(ty_char, t->mark->tok);
-  *t->mark = *flag_value(t->flag, 1, t->mark->tok);
+  copy_node(t->mark, flag_value(t->flag, 1, t->mark->tok));
 }
 
 // Destroys the temporaries t and older ones, however many of the destructors
@@ -484,15 +484,15 @@ Node *array_loop(Node *arr, Node *n, Type *elem, LoopKind kind, Node *(*f)(Node 
   Node *step = unary_op(backwards ? T_DEC : T_INC, var_node(p, tok), false, tok);
   Node *body = f(deref(set_cat(var_node(p, tok), CAT_PRVALUE), tok), arg);
   Node *loop = new_node(ND_FOR, tok);
-  loop->brk_label = new_label();
-  loop->cont_label = new_label();
-  loop->cond = arith(T_NE, var_node(p, tok), var_node(end, tok), tok);
-  loop->inc = backwards ? NULL : step;
-  loop->then = new_block(body ? expr_stmt(body, tok) : NULL, tok);
+  nxw(loop)->brk_label = new_label();
+  nxw(loop)->cont_label = new_label();
+  nxw(loop)->cond = arith(T_NE, var_node(p, tok), var_node(end, tok), tok);
+  nxw(loop)->inc = backwards ? NULL : step;
+  nxw(loop)->then = new_block(body ? expr_stmt(body, tok) : NULL, tok);
   if (backwards) {
     Node *s = expr_stmt(step, tok);
-    s->next = loop->then->body;
-    loop->then->body = s;
+    s->next = nx(loop)->then->body;
+    nx(loop)->then->body = s;
   }
   Node *e = new_node(ND_STMT_EXPR, tok);
   e->ty = ty_void;
@@ -611,7 +611,7 @@ Node *construct(Node *dst, CxxFunc *ctor, Node **args, int n, bool base, Token *
   if (ctor->is_deleted)
     error_tok(tok, "use of the deleted function '%s'", func_str(ctor));
   check_access(ctor->decl, NULL, tok);
-  if (ctor->decl->deprecated)
+  if (dx(ctor->decl)->deprecated)
     warn_if_deprecated(ctor->decl, tok);
   if (ctor->is_trivial) {
     if (!n && !ctor->nparams)
@@ -966,14 +966,14 @@ static Node *join_parts(Parts *p, Node *arr, Type *ty, Token *tok) {
     Obj *count = plain_temp(ty_intptr, tok);
     Type *elem = uncv(elem_type(ty));
     for (int i = 0; i < p->n; i++)
-      *p->made[i].mark = *assign_node(var_node(count, tok), num((i + 1) * element_count(ty->base), ty_intptr, tok));
+      copy_node(p->made[i].mark, assign_node(var_node(count, tok), num((i + 1) * element_count(ty->base), ty_intptr, tok)));
     start = assign_node(var_node(count, tok), num(0, ty_intptr, tok));
     check_dtor(elem, tok);
     undo = array_loop(copy_glvalue(arr), set_cat(var_node(count, tok), CAT_PRVALUE), elem, BACKWARDS, destroy_element, tok, tok);
   } else {
     for (int i = 0; i < p->n; i++) {
       Obj *flag = plain_temp(ty_char, tok);
-      *p->made[i].mark = *flag_value(flag, 1, tok);
+      copy_node(p->made[i].mark, flag_value(flag, 1, tok));
       start = comma(start, flag_value(flag, 0, tok));
       check_dtor(p->made[i].ty, tok);
       undo = comma(undo_object(p->made[i].obj, p->made[i].ty, flag, tok), undo);
@@ -1241,9 +1241,9 @@ Node *init_list(Node *dst, Type *ty, Node *list, bool copy, Token *tok) {
     if (x->n > 1 || x->elems[0]->kind == ND_CXX_LIST)
       error_tok(tok, "'%s' cannot be initialized with this list", cxx_type_str(ty));
     Node *e = x->elems[0];
-    if (!copy && ty->kind == TY_ENUM && ty->is_enum_fixed && opt_cxx_version >= 201703 && is_integer(e->ty) &&
+    if (!copy && ty->kind == TY_ENUM && tx(ty)->is_enum_fixed && opt_cxx_version >= 201703 && is_integer(e->ty) &&
         !(e->ty->kind == TY_ENUM && e->ty->is_scoped) && !same_type_nocv(e->ty, ty)) {
-      check_narrowing(e, ty->enum_base, tok);
+      check_narrowing(e, tx(ty)->enum_base, tok);
       return assign_node(dst, cast(load(e), uncv(ty)));
     }
     check_narrowing(e, ty, tok);
@@ -1303,8 +1303,8 @@ void check_narrowing(Node *e, Type *ty, Token *tok) {
     return;
   if (e->kind == ND_MEMBER)
     from = value_type(e);
-  if (from->kind == TY_ENUM && from->enum_base)
-    from = from->enum_base;
+  if (from->kind == TY_ENUM && tx(from)->enum_base)
+    from = tx(from)->enum_base;
   if (ty->kind == TY_ENUM)
     return;
   bool narrow;
@@ -1596,11 +1596,11 @@ Node *new_expr(Token **rest, Token *tok, bool global) {
     // The size of the array has to fit, and the initializers in the array.
     int64_t most = (INT64_MAX - cookie) / MAX(elem->size * inner, 1);
     Node *bad = new_node(ND_COND, start);
-    bad->cond = arith(T_GT, copy_glvalue(count), num(most, ty_uintptr, start), start);
+    nxw(bad)->cond = arith(T_GT, copy_glvalue(count), num(most, ty_uintptr, start), start);
     if (list && listed > 0)
-      bad->cond = arith(T_OROR, bad->cond, arith(T_LT, copy_glvalue(count), num(listed, ty_uintptr, start), start), start);
-    bad->then = raw_call(fn_ref(runtime_fn("__cxa_throw_bad_array_new_length", ty_void, 0), start), ty_void, NULL, 0, start);
-    bad->els = num_void(start);
+      nxw(bad)->cond = arith(T_OROR, nx(bad)->cond, arith(T_LT, copy_glvalue(count), num(listed, ty_uintptr, start), start), start);
+    nxw(bad)->then = raw_call(fn_ref(runtime_fn("__cxa_throw_bad_array_new_length", ty_void, 0), start), ty_void, NULL, 0, start);
+    nxw(bad)->els = num_void(start);
     bad->ty = ty_void;
     pre = comma(pre, bad);
   }
@@ -1684,9 +1684,9 @@ Node *new_expr(Token **rest, Token *tok, bool global) {
   init = comma(make, init);
   if (init && f->ty->is_noexcept && !reserved) {        // may return a null pointer
     Node *c = new_node(ND_COND, start);
-    c->cond = arith(T_NE, var_node(p, start), num(0, pt, start), start);
-    c->then = as_void(init, start);
-    c->els = num_void(start);
+    nxw(c)->cond = arith(T_NE, var_node(p, start), num(0, pt, start), start);
+    nxw(c)->then = as_void(init, start);
+    nxw(c)->els = num_void(start);
     c->ty = ty_void;
     init = c;
   }
@@ -1773,9 +1773,9 @@ Node *delete_expr(Token **rest, Token *tok, bool global) {
   }
 #undef PTR
   Node *c = new_node(ND_COND, start);
-  c->cond = arith(T_NE, var_node(p, start), num(0, p->ty, start), start);
-  c->then = as_void(act, start);
-  c->els = num_void(start);
+  nxw(c)->cond = arith(T_NE, var_node(p, start), num(0, p->ty, start), start);
+  nxw(c)->then = as_void(act, start);
+  nxw(c)->els = num_void(start);
   c->ty = ty_void;
   return comma(pre, c);
 }

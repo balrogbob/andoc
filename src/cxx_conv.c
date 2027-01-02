@@ -145,7 +145,7 @@ static bool same(Type *a, Type *b, bool cv) {
     return same(a->base, b->base, false);
   case TY_VECTOR:
     return a->array_len == b->array_len && same(a->base, b->base, false) &&
-           (a->vec_name && b->vec_name ? !strcmp(a->vec_name, b->vec_name) : a->vec_name == b->vec_name);
+           (tx(a)->vec_name && tx(b)->vec_name ? !strcmp(tx(a)->vec_name, tx(b)->vec_name) : tx(a)->vec_name == tx(b)->vec_name);
   case TY_BITINT:
     return a->bit_width == b->bit_width && a->is_unsigned == b->is_unsigned;
   case TY_VOID:
@@ -278,7 +278,7 @@ char *func_str(CxxFunc *fn) {
 // The enumerator of ty with the value val, or the value cast to ty.
 char *enumerator_str(Type *ty, int64_t val) {
   Decl *d = ty->decl;
-  for (Decl *e = d && d->ns ? d->ns->decls : NULL; e; e = e->scope_next)
+  for (Decl *e = d && dx(d)->ns ? dx(d)->ns->decls : NULL; e; e = e->scope_next)
     if (e->kind == D_ENUMERATOR && e->val == val)
       return ty->is_scoped ? format("%s::%s", cxx_type_str(uncv(ty)), e->name->s) : qualified(d->scope, e->name->s);
   return format("(%s)%lld", cxx_type_str(uncv(ty)), (long long)val);
@@ -328,12 +328,12 @@ static bool is_scoped_enum(Type *ty) {
 
 // Integral promotion.
 Type *promote(Type *ty) {
-  if (ty->kind == TY_ENUM && ty->enum_base) {
+  if (ty->kind == TY_ENUM && tx(ty)->enum_base) {
     if (ty->is_scoped)
       return ty;
     if (ty->is_small)
       return ty->size <= 4 ? ty_int : target.long_size == 8 ? ty_long : ty_llong;
-    ty = ty->enum_base;
+    ty = tx(ty)->enum_base;
   }
   if (ty->chr)
     return ty->size == 4 && ty->is_unsigned ? ty_uint : ty_int;
@@ -344,7 +344,7 @@ bool is_null_constant(Node *e) {
   if (e->ty->is_nullptr)
     return true;
   return e->kind == ND_NUM && e->val == 0 && is_integer(e->ty) && !e->ty->mclass && e->ty->kind != TY_ENUM && e->ty->kind != TY_BOOL &&
-         cat_of(e) == CAT_PRVALUE && !e->wide;
+         cat_of(e) == CAT_PRVALUE && !nx(e)->wide;
 }
 
 // Whether a pointer to `from` converts to a pointer to `to` by adding
@@ -434,13 +434,13 @@ static Ics standard(Node *e, Type *from, Type *to) {
       return bad;
     r.rank = RANK_CONVERSION;
     if ((from->kind == TY_FLOAT && to->kind == TY_DOUBLE) ||
-        (from->kind == TY_HALF && from->half == HALF_FP16 && to->kind == TY_FLOAT))
+        (from->kind == TY_HALF && tx(from)->half == HALF_FP16 && to->kind == TY_FLOAT))
       r.rank = RANK_PROMOTION;
     else if (is_integer(from) && is_integer(to)) {
       Node *m = e && e->kind == ND_MEMBER && e->member->is_bitfield ? e : NULL;
       if (same(promote(m ? value_type(m) : from), to, false) && !same(from, to, false) && from->size <= to->size)
         r.rank = RANK_PROMOTION;
-      else if (from->kind == TY_ENUM && from->is_enum_fixed && same(from->enum_base, to, false))
+      else if (from->kind == TY_ENUM && tx(from)->is_enum_fixed && same(tx(from)->enum_base, to, false))
         r.rank = RANK_PROMOTION;
     }
     return r;
@@ -549,6 +549,7 @@ static Type *value_of(Node *e) {
 typedef struct {
   CxxFunc *fn;
   Ics *ics;       // [0] is the object's for a member function
+  Ics *room;      // what was allocated for them
   signed char rewrite;  // 1: another operator stands for the one written, 2: with exchanged operands
 } Cand;
 
@@ -561,8 +562,14 @@ typedef struct {
   Token *tok;
 } Cands;
 
+static void free_candidates(Cands *cs) {
+  for (int i = 0; i < cs->n; i++)
+    free(cs->c[i].room);
+  free(cs->c);
+}
+
 static bool viable(CxxFunc *fn, int n) {
-  if (fn->attr.enable_if_fails)
+  if (fn_attr(fn)->enable_if_fails)
     return false;
   if (fn->requires_tok && !function_satisfied(fn))
     return false;
@@ -634,7 +641,7 @@ static void add_candidate(Cands *cs, Decl *d, Node *obj, CxxClass *via, Node **a
   }
   Ics *keep = xcalloc(n + 1, sizeof(Ics));
   memcpy(keep, ics, (n + 1) * sizeof(Ics));
-  cs->c[cs->n++] = (Cand){.fn = fn, .ics = keep};
+  cs->c[cs->n++] = (Cand){.fn = fn, .ics = keep, .room = keep};
   cs->nargs = n + 1;
 }
 
@@ -726,8 +733,8 @@ static bool hidden_by(CxxFunc *fn, Decl *set) {
 static bool preferred(CxxFunc *a, CxxFunc *b, int nargs) {
   if (a->is_ctor && b->is_ctor && !a->inherited_from != !b->inherited_from)
     return !a->inherited_from;
-  if (a->attr.enable_if != b->attr.enable_if && !a->tmpl == !b->tmpl)
-    return a->attr.enable_if > b->attr.enable_if;
+  if (fn_attr(a)->enable_if != fn_attr(b)->enable_if && !a->tmpl == !b->tmpl)
+    return fn_attr(a)->enable_if > fn_attr(b)->enable_if;
   if (!a->tmpl || !b->tmpl)
     return !a->tmpl && (b->tmpl || compare_function_constraints(a, b) < 0);
   int c = a->tmpl != b->tmpl ? compare_templates(a->tmpl, b->tmpl, nargs) : 0;
@@ -809,7 +816,9 @@ CxxFunc *overload(Decl *set, Decl *set2, Node *obj, Node **args, int n, bool no_
   Cand *c = best_candidate(&cs, &ambiguous);
   if ((!c || ambiguous) && !quiet)
     report_overload(set ? set : set2, &cs, ambiguous, args, n, tok);
-  return ambiguous || !c ? NULL : c->fn;
+  CxxFunc *fn = ambiguous || !c ? NULL : c->fn;
+  free_candidates(&cs);
+  return fn;
 }
 
 // Adds the operator functions for the operands `all`, of which the first is also
@@ -832,8 +841,10 @@ static void add_operators(Cands *cs, Decl *members, Decl *others, Node **all, in
   int n = first;
   for (int i = first; i < cs->n; i++) {
     Cand c = cs->c[i];
-    if (!is_rewrite_target(c.fn))
+    if (!is_rewrite_target(c.fn)) {
+      free(c.room);
       continue;
+    }
     c.rewrite = rewrite;
     if (rewrite == 2) {              // in the order of the operands as written
       Ics t = c.ics[0];
@@ -868,7 +879,9 @@ bool has_operator(int op, Node **args, Token *tok) {
   Cands cs = {.tok = tok};
   bool ambiguous;
   operator_functions(op, args, 2, &members, &others);
-  return find_operator(&cs, members, others, args, 2, op, &ambiguous) && !ambiguous;
+  bool found = find_operator(&cs, members, others, args, 2, op, &ambiguous) && !ambiguous;
+  free_candidates(&cs);
+  return found;
 }
 
 // Calls the operator function for the operands. NULL if none fits, or the
@@ -881,17 +894,18 @@ Node *pick_operator(Decl *members, Decl *others, Node **all, int total, int op, 
     any_class |= all[i]->kind != ND_CXX_SET && all[i]->kind != ND_CXX_LIST && is_class(all[i]->ty);
   bool ambiguous;
   Cand *c = find_operator(&cs, members, others, all, total, op, &ambiguous);
-  if (!c)
-    return NULL;
   bool converts = false;
-  for (int i = 0; i < total; i++)
+  for (int i = 0; c && i < total; i++)
     converts |= c->ics[i].kind == ICS_USER;
-  if (converts && !any_class)
+  if (!c || (converts && !any_class)) {
+    free_candidates(&cs);
     return NULL;
+  }
   CxxFunc *fn = c->fn;
   if (ambiguous)
     report_overload(fn->decl, &cs, true, all, total, tok);
   int rewrite = c->rewrite;
+  free_candidates(&cs);
   Node *swapped[3] = {all[1], all[0]};
   if (rewrite == 2)
     all = swapped;
@@ -935,7 +949,7 @@ static void match_conversion(CxxFunc *fn, void *arg) {
   if (!fn || (s->found && (fn->is_pattern || fn->cls != s->found->fn->cls)) || !same_type(fn->ty->return_ty, s->ty))
     return;
   Decl *d = xcalloc(1, sizeof(Decl));
-  *d = *fn->decl;
+  copy_decl(d, fn->decl);
   d->next = s->found;
   s->found = d;
 }
@@ -1054,7 +1068,9 @@ static CxxFunc *user_conversion(Node *e, Type *to, bool allow_explicit, bool *am
         *ambiguous = true;
     }
   *second = s.second[best];
-  return s.cs.c[best].fn;
+  CxxFunc *fn = s.cs.c[best].fn;
+  free_candidates(&s.cs);
+  return fn;
 }
 
 // Binding a reference of type `to` directly to a glvalue or class prvalue.
@@ -1285,7 +1301,7 @@ CxxFunc *list_ctor(CxxClass *c, Node *list, bool no_explicit, Token *tok, bool q
     if (!ty || !rest || !(ty->kind == TY_DEPENDENT || initializer_list_elem(ty)))
       continue;
     Decl *e = xcalloc(1, sizeof(Decl));
-    *e = *d;
+    copy_decl(e, d);
     e->next = NULL;
     cur = cur->next = e;
   }
@@ -1412,9 +1428,9 @@ static Node *member_ptr_convert(Node *e, Type *ty, Token *tok) {
   Node *v = save_value(e, &pre);
   Node *plain = retype(v, ty_intptr), *again = retype(copy_glvalue(v), ty_intptr);
   Node *r = new_node(ND_COND, tok);
-  r->cond = arith(T_EQ, plain, num(-1, ty_intptr, tok), tok);
-  r->then = num(-1, ty_intptr, tok);
-  r->els = arith(T_PLUS, again, num(off, ty_intptr, tok), tok);
+  nxw(r)->cond = arith(T_EQ, plain, num(-1, ty_intptr, tok), tok);
+  nxw(r)->then = num(-1, ty_intptr, tok);
+  nxw(r)->els = arith(T_PLUS, again, num(off, ty_intptr, tok), tok);
   r->ty = ty;
   return comma(pre, r);
 }

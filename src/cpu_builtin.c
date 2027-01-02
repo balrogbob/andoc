@@ -109,7 +109,7 @@ static Node *crc32(char *kind, Node **a, int n, Token *tok) {
   y->next = NULL;
   Node *r = new_node(ND_INSN, tok);
   r->args = x;
-  r->insn = new_insn(INSN_PURE, text[k], t, &r->args, tok);
+  nxw(r)->insn = new_insn(INSN_PURE, text[k], t, &r->args, tok);
   r->ty = t;
   return r;
 }

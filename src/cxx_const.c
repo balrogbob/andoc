@@ -555,7 +555,7 @@ static Value locate(Node *n) {
       return locate(n->lhs);
     break;
   case ND_COND:
-    return locate(truth_of(n->cond) ? n->then : n->els);
+    return locate(truth_of(nx(n)->cond) ? nx(n)->then : nx(n)->els);
   case ND_FUNCALL:
   case ND_STMT_EXPR: {
     Value v = eval_node(n);
@@ -880,8 +880,8 @@ static __attribute__((noinline)) Value builtin(Node *n) {
   case BI_ADD_OVERFLOW:
   case BI_SUB_OVERFLOW:
   case BI_MUL_OVERFLOW: {
-    Value p = eval_node(n->cond);
-    Type *to = n->cond->ty->base;
+    Value p = eval_node(nx(n)->cond);
+    Type *to = nx(n)->cond->ty->base;
     if (a.kind == V_WIDE || b.kind == V_WIDE || to->size > 8)
       fail(n->tok, "it uses a type that is not supported");
     __int128 v = to_wide(a, ty), w = to_wide(b, n->rhs->ty);
@@ -1161,7 +1161,7 @@ static Value eval_node(Node *n) {
   int64_t x;
   switch (n->kind) {
   case ND_NUM:
-    if (is_plain_int(ty) && !n->wide)
+    if (is_plain_int(ty) && !nx(n)->wide)
       return int_value(n->val);
     break;
   case ND_VAR:
@@ -1198,10 +1198,10 @@ static Value eval_other(Node *n) {
     return place(V_VOID, NULL, 0);
   case ND_NUM:
     if (is_flonum(ty))
-      return is_quad_type(ty) ? quad_value(quad_of_number(n), ty) : fp_value(n->fval);
-    if (is_wide_type(ty) && !n->wide)
+      return is_quad_type(ty) ? quad_value(quad_of_number(n), ty) : fp_value(nx(n)->fval);
+    if (is_wide_type(ty) && !nx(n)->wide)
       return wide_value(ty->is_unsigned ? (__int128)(uint64_t)n->val : n->val, ty);
-    if (n->wide || ty->size > 8)
+    if (nx(n)->wide || ty->size > 8)
       fail_with(n->tok, "a value of the type '%s' is not supported", cxx_type_str(ty));
     return place(ty->kind == TY_PTR ? V_PTR : V_INT, NULL, n->val);
   case ND_VAR:
@@ -1253,7 +1253,7 @@ static Value eval_other(Node *n) {
     return v;
   }
   case ND_COND:
-    return eval_node(truth_of(n->cond) ? n->then : n->els);
+    return eval_node(truth_of(nx(n)->cond) ? nx(n)->then : nx(n)->els);
   case ND_NOT:
     return int_value(!truth_of(n->lhs));
   case ND_LOGAND:
@@ -1338,7 +1338,7 @@ static void exec_list(Node *first) {
       return;
     if (frame->jump) {                   // to a label of this block?
       for (s = first; s; s = s->next)
-        if (s->kind == ND_LABEL && arrives(s->unique_label))
+        if (s->kind == ND_LABEL && arrives(nx(s)->unique_label))
           break;
       if (!s)
         return;
@@ -1356,72 +1356,72 @@ static void exec(Node *n) {
     exec_list(n->body);
     return;
   case ND_TRY:
-    exec(n->then);
+    exec(nx(n)->then);
     return;
   case ND_EXPR_STMT:
     if (!frame->seek)
       eval_node(n->lhs);
     return;
   case ND_IF:
-    if (n->init && run->is_manifest) {      // if consteval
-      exec(n->init);
+    if (nx(n)->init && run->is_manifest) {      // if consteval
+      exec(nx(n)->init);
     } else if (frame->seek) {
-      exec(n->then);
-      if (n->els && frame->seek)
-        exec(n->els);
-    } else if (truth_of(n->cond)) {
-      exec(n->then);
-    } else if (n->els) {
-      exec(n->els);
+      exec(nx(n)->then);
+      if (nx(n)->els && frame->seek)
+        exec(nx(n)->els);
+    } else if (truth_of(nx(n)->cond)) {
+      exec(nx(n)->then);
+    } else if (nx(n)->els) {
+      exec(nx(n)->els);
     }
     return;
   case ND_FOR:
-    if (n->init && !frame->seek)
-      exec(n->init);
+    if (nx(n)->init && !frame->seek)
+      exec(nx(n)->init);
     for (;;) {
-      if (!frame->seek && n->cond && !truth_of(n->cond))
+      if (!frame->seek && nx(n)->cond && !truth_of(nx(n)->cond))
         return;
-      exec(n->then);
+      exec(nx(n)->then);
       if (frame->seek)
         return;
       if (stopped()) {
-        if (arrives(n->brk_label))
+        if (arrives(nx(n)->brk_label))
           return;
-        arrives(n->cont_label);
+        arrives(nx(n)->cont_label);
         if (stopped())
           return;
       }
-      if (n->inc)
-        eval_node(n->inc);
+      if (nx(n)->inc)
+        eval_node(nx(n)->inc);
     }
   case ND_DO:
     do {
-      exec(n->then);
-      if (frame->seek || arrives(n->brk_label))
+      exec(nx(n)->then);
+      if (frame->seek || arrives(nx(n)->brk_label))
         return;
-      arrives(n->cont_label);
+      arrives(nx(n)->cont_label);
       if (stopped())
         return;
-    } while (truth_of(n->cond));
+    } while (truth_of(nx(n)->cond));
     return;
   case ND_SWITCH: {
     if (frame->seek)
       return;
-    Value v = eval_node(n->cond);
+    Value v = eval_node(nx(n)->cond);
     if (v.kind != V_INT)
       fail(n->tok, "it uses a type that is not supported");
-    Node *to = n->default_case;
-    bool u = n->cond->ty->is_unsigned;
-    for (Node *c = n->case_next; c; c = c->case_next)
-      if (u ? (uint64_t)v.i >= (uint64_t)c->begin && (uint64_t)v.i <= (uint64_t)c->end : v.i >= c->begin && v.i <= c->end)
+    Node *to = nx(n)->default_case;
+    bool u = nx(n)->cond->ty->is_unsigned;
+    for (Node *c = nx(n)->case_next; c; c = nx(c)->case_next)
+      if (u ? (uint64_t)v.i >= (uint64_t)nx(c)->begin && (uint64_t)v.i <= (uint64_t)nx(c)->end : v.i >= nx(c)->begin && v.i <= nx(c)->end)
         to = c;
     if (!to)
       return;
     frame->seek = to;
-    exec(n->then);
+    exec(nx(n)->then);
     if (frame->seek)
       fail(n->tok, "it jumps into a statement");
-    arrives(n->brk_label);
+    arrives(nx(n)->brk_label);
     return;
   }
   case ND_CASE:
@@ -1436,9 +1436,9 @@ static void exec(Node *n) {
     return;
   case ND_GOTO:
     if (!frame->seek) {
-      if (!n->unique_label)
+      if (!nx(n)->unique_label)
         fail(n->tok, "it uses goto");
-      frame->jump = n->unique_label;
+      frame->jump = nx(n)->unique_label;
     }
     return;
   case ND_RETURN:
@@ -1515,6 +1515,13 @@ static void end_run(Run *r) {
   run = r->outer;
   frame = run ? run->frame : NULL;
   restore_state(&r->state);
+}
+
+void *constant_run(void) { return run; }
+
+void end_constant_runs(void *until) {
+  while (run && run != until)
+    end_run(run);
 }
 
 static bool is_static_block(Block *b) {

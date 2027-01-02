@@ -614,18 +614,18 @@ static void scan_returns_twice(Node *n) {
       HAS_TRY = true;
     scan_returns_twice(n->lhs);
     scan_returns_twice(n->rhs);
-    scan_returns_twice(n->cond);
-    scan_returns_twice(n->then);
-    scan_returns_twice(n->els);
-    scan_returns_twice(n->init);
-    scan_returns_twice(n->inc);
+    scan_returns_twice(nx(n)->cond);
+    scan_returns_twice(nx(n)->then);
+    scan_returns_twice(nx(n)->els);
+    scan_returns_twice(nx(n)->init);
+    scan_returns_twice(nx(n)->inc);
     scan_returns_twice(n->body);
     scan_returns_twice(n->args);
-    scan_returns_twice(n->asm_outputs);
-    scan_returns_twice(n->asm_inputs);
-    scan_returns_twice(n->cas_addr);
-    scan_returns_twice(n->cas_old);
-    scan_returns_twice(n->cas_new);
+    scan_returns_twice(nx(n)->asm_outputs);
+    scan_returns_twice(nx(n)->asm_inputs);
+    scan_returns_twice(nx(n)->cas_addr);
+    scan_returns_twice(nx(n)->cas_old);
+    scan_returns_twice(nx(n)->cas_new);
   }
 }
 
@@ -1384,12 +1384,12 @@ static void gen_num(Node *node) {
     uint64_t lo, hi;
     if (ty->kind == TY_LDOUBLE) {
       if (!ldouble_literal_bits(node, &lo, &hi))
-        ldouble_bits(node->fval, &lo, &hi);
+        ldouble_bits(nx(node)->fval, &lo, &hi);
     } else if (ty->kind == TY_FLOAT) {
-      lo = float_const_bits(node->fval);
+      lo = float_const_bits(nx(node)->fval);
       hi = 0;
     } else {
-      lo = double_const_bits(node->fval);
+      lo = double_const_bits(nx(node)->fval);
       hi = 0;
     }
     load_fp_bits(ty, lo, hi);
@@ -1534,13 +1534,13 @@ static void gen_addr(Node *node) {
   case ND_COND: {
     char *els = new_label_name("condaddr.else");
     char *end = new_label_name("condaddr.end");
-    gen_expr(node->cond);
-    test_nonzero(node->cond->ty);
+    gen_expr(nx(node)->cond);
+    test_nonzero(nx(node)->cond->ty);
     bcond_label(CC_EQ, els);
-    gen_addr(node->then);
+    gen_addr(nx(node)->then);
     b_label(end);
     define_label(els);
-    gen_addr(node->els);
+    gen_addr(nx(node)->els);
     define_label(end);
     return;
   }
@@ -1922,7 +1922,7 @@ static void gen_assign(Node *node) {
 
 // An instruction with its operands in the registers insn_direct_regs() names.
 static void gen_insn(Node *node) {
-  Insn *in = node->insn;
+  Insn *in = nx(node)->insn;
   int reg[INSN_MAXOPS], slot[INSN_MAXOPS], base = PUSH_DEPTH, k = 0;
   for (Node *a = node->args; a; a = a->next, k++) {
     gen_expr(a);
@@ -2012,13 +2012,13 @@ static void gen_expr(Node *node) {
   case ND_COND: {
     char *els = new_label_name("cond.else");
     char *end = new_label_name("cond.end");
-    gen_expr(node->cond);
-    test_nonzero(node->cond->ty);
+    gen_expr(nx(node)->cond);
+    test_nonzero(nx(node)->cond->ty);
     bcond_label(CC_EQ, els);
-    gen_expr(node->then);
+    gen_expr(nx(node)->then);
     b_label(end);
     define_label(els);
-    gen_expr(node->els);
+    gen_expr(nx(node)->els);
     define_label(end);
     return;
   }
@@ -2109,7 +2109,7 @@ static void gen_expr(Node *node) {
     gen_asm(node);
     return;
   case ND_LABEL_VAL:
-    adr_label(0, jump_target(node->unique_label));
+    adr_label(0, jump_target(nx(node)->unique_label));
     return;
   }
   error_tok(node->tok, "internal error: unsupported expression kind %d", (int)node->kind);
@@ -2165,7 +2165,7 @@ static void call_sym_obj(ObjSymbol *sym) {
 // 6. Statements
 //
 
-static char *case_label(Node *c) { return c->unique_label ? c->unique_label : c->label; }
+static char *case_label(Node *c) { return nx(c)->unique_label ? nx(c)->unique_label : nx(c)->label; }
 
 static int X8_SLOT;          // frame slot holding the caller's x8 (indirect result)
 static int VA_SAVE;          // frame area: x0-x7 then q0-q7 (variadic functions)
@@ -2287,33 +2287,33 @@ static void gen_try(Node *node) {
   t->outer = CUR_TRY;
   t->node = node;
   t->pad.cleanup = node->eh_cleanup;
-  eh_pad_types(&t->pad, node->eh_types, node->eh_ntypes);
+  eh_pad_types(&t->pad, nx(node)->eh_types, nx(node)->eh_ntypes);
   if (CUR_TRY)
     eh_pad_add(&t->pad, &CUR_TRY->pad);
   t->enter = new_label_name("eh.enter");
   t->handler = new_label_name("eh.handler");
   *LAST_TRY = t;
   LAST_TRY = &t->next;
-  ensure_local(node->eh_ptr);
-  ensure_local(node->eh_sel);
+  ensure_local(nx(node)->eh_ptr);
+  ensure_local(nx(node)->eh_sel);
 
   char *end = new_label_name("eh.end");
   CUR_TRY = t;
-  gen_stmt(node->then);
+  gen_stmt(nx(node)->then);
   CUR_TRY = t->outer;
   b_label(end);
   define_label(t->handler);
   CUR_HANDLER = t;
-  gen_stmt(node->els);
+  gen_stmt(nx(node)->els);
   CUR_HANDLER = handler;
   define_label(end);
 }
 
 // Goes on with the exception of t outside of it.
 static void gen_resume(Try *t) {
-  obj_frame_addr(9, t->node->eh_ptr);
+  obj_frame_addr(9, nx(t->node)->eh_ptr);
   ld_gp(8, false, 0, 9, 0);
-  obj_frame_addr(9, t->node->eh_sel);
+  obj_frame_addr(9, nx(t->node)->eh_sel);
   ld_gp(4, false, 1, 9, 0);
   if (t->outer) {
     b_label(t->outer->enter);
@@ -2335,16 +2335,16 @@ static void emit_landing_pads(int frame) {
       add_imm(9, FP, -frame);
     E(a64_addsub_imm(true, false, false, SP, 9, 0, false));   // mov sp, x9
     define_label(t->enter);
-    obj_frame_addr(9, n->eh_ptr);
+    obj_frame_addr(9, nx(n)->eh_ptr);
     st_gp(8, 0, 9, 0);
-    obj_frame_addr(9, n->eh_sel);
+    obj_frame_addr(9, nx(n)->eh_sel);
     st_gp(4, 1, 9, 0);
     if (n->eh_cleanup) {
       b_label(t->handler);
       continue;
     }
-    for (int i = 0; i < n->eh_ntypes; i++) {
-      mov_imm(9, eh_type_id(n->eh_types[i]));
+    for (int i = 0; i < nx(n)->eh_ntypes; i++) {
+      mov_imm(9, eh_type_id(nx(n)->eh_types[i]));
       E(a64_addsub_reg(false, true, true, XZR, 1, 9));   // cmp w1, w9
       bcond_label(CC_EQ, t->handler);
     }
@@ -2385,15 +2385,15 @@ static void gen_stmt(Node *node) {
     return;
   case ND_IF: {
     char *els = new_label_name("if.else");
-    gen_expr(node->cond);
-    test_nonzero(node->cond->ty);
+    gen_expr(nx(node)->cond);
+    test_nonzero(nx(node)->cond->ty);
     bcond_label(CC_EQ, els);
-    gen_stmt(node->then);
-    if (node->els) {
+    gen_stmt(nx(node)->then);
+    if (nx(node)->els) {
       char *end = new_label_name("if.end");
       b_label(end);
       define_label(els);
-      gen_stmt(node->els);
+      gen_stmt(nx(node)->els);
       define_label(end);
     } else {
       define_label(els);
@@ -2402,23 +2402,23 @@ static void gen_stmt(Node *node) {
   }
   case ND_FOR: {
     char *begin = new_label_name("for.begin");
-    char *brk = node->brk_label ? node->brk_label : new_label_name("for.end");
-    char *cont = node->cont_label ? node->cont_label : new_label_name("for.cont");
-    if (node->init)
-      gen_stmt(node->init);
+    char *brk = nx(node)->brk_label ? nx(node)->brk_label : new_label_name("for.end");
+    char *cont = nx(node)->cont_label ? nx(node)->cont_label : new_label_name("for.cont");
+    if (nx(node)->init)
+      gen_stmt(nx(node)->init);
     int sp_slot = jumps_restore_sp() ? save_sp() : 0;
     define_label(begin);
-    if (node->cond) {
-      gen_expr(node->cond);
-      test_nonzero(node->cond->ty);
+    if (nx(node)->cond) {
+      gen_expr(nx(node)->cond);
+      test_nonzero(nx(node)->cond->ty);
       bcond_label(CC_EQ, brk);
     }
-    gen_stmt(node->then);
+    gen_stmt(nx(node)->then);
     define_label(cont);
     if (sp_slot)
       restore_sp(sp_slot);
-    if (node->inc)
-      gen_stmt(node->inc);
+    if (nx(node)->inc)
+      gen_stmt(nx(node)->inc);
     b_label(begin);
     define_label(brk);
     if (sp_slot)
@@ -2427,16 +2427,16 @@ static void gen_stmt(Node *node) {
   }
   case ND_DO: {
     char *begin = new_label_name("do.begin");
-    char *brk = node->brk_label ? node->brk_label : new_label_name("do.end");
-    char *cont = node->cont_label ? node->cont_label : new_label_name("do.cont");
+    char *brk = nx(node)->brk_label ? nx(node)->brk_label : new_label_name("do.end");
+    char *cont = nx(node)->cont_label ? nx(node)->cont_label : new_label_name("do.cont");
     int sp_slot = jumps_restore_sp() ? save_sp() : 0;
     define_label(begin);
-    gen_stmt(node->then);
+    gen_stmt(nx(node)->then);
     define_label(cont);
     if (sp_slot)
       restore_sp(sp_slot);
-    gen_expr(node->cond);
-    test_nonzero(node->cond->ty);
+    gen_expr(nx(node)->cond);
+    test_nonzero(nx(node)->cond->ty);
     bcond_label(CC_NE, begin);
     define_label(brk);
     if (sp_slot)
@@ -2444,47 +2444,47 @@ static void gen_stmt(Node *node) {
     return;
   }
   case ND_SWITCH: {
-    char *brk = node->brk_label ? node->brk_label : new_label_name("sw.end");
-    bool uns = node->cond->ty->is_unsigned;
+    char *brk = nx(node)->brk_label ? nx(node)->brk_label : new_label_name("sw.end");
+    bool uns = nx(node)->cond->ty->is_unsigned;
     int sp_slot = jumps_restore_sp() ? save_sp() : 0;
-    gen_expr(node->cond);
-    bool wide = node->cond->ty->kind == TY_INT128;
-    for (Node *c = node->case_next; c; c = c->case_next) {
+    gen_expr(nx(node)->cond);
+    bool wide = nx(node)->cond->ty->kind == TY_INT128;
+    for (Node *c = nx(node)->case_next; c; c = nx(c)->case_next) {
       char *lbl = case_label(c);
       if (wide) {
         // A case label holds 64 bits; its 128-bit value sign-extends them.
         // The scrutinee is x0 (low) : x1 (high), so both halves must match.
-        if (c->begin != c->end)
+        if (nx(c)->begin != nx(c)->end)
           error_tok(c->tok, "case ranges on __int128 are not supported yet");
         char *skip = new_label_name("sw.skip");
-        mov_imm(9, c->begin);
+        mov_imm(9, nx(c)->begin);
         E(a64_addsub_reg(true, true, true, XZR, 0, 9));   // cmp x0, x9
         bcond_label(CC_NE, skip);
-        mov_imm(10, c->begin < 0 ? -1 : 0);
+        mov_imm(10, nx(c)->begin < 0 ? -1 : 0);
         E(a64_addsub_reg(true, true, true, XZR, 1, 10));  // cmp x1, x10
         bcond_label(CC_EQ, lbl);
         define_label(skip);
-      } else if (c->begin == c->end) {
-        mov_imm(9, c->begin);
+      } else if (nx(c)->begin == nx(c)->end) {
+        mov_imm(9, nx(c)->begin);
         E(a64_addsub_reg(true, true, true, XZR, 0, 9));   // cmp x0, x9
         bcond_label(CC_EQ, lbl);
       } else {
         char *skip = new_label_name("sw.skip");
-        mov_imm(9, c->begin);
+        mov_imm(9, nx(c)->begin);
         E(a64_addsub_reg(true, true, true, XZR, 0, 9));
         bcond_label(uns ? CC_LO : CC_LT, skip);
-        mov_imm(9, c->end);
+        mov_imm(9, nx(c)->end);
         E(a64_addsub_reg(true, true, true, XZR, 0, 9));
         bcond_label(uns ? CC_LS : CC_LE, lbl);
         define_label(skip);
       }
     }
-    if (node->default_case)
-      b_label(case_label(node->default_case));
+    if (nx(node)->default_case)
+      b_label(case_label(nx(node)->default_case));
     else
       b_label(brk);
-    switch_body_pending = uses_dynamic_stack() && node->then->kind == ND_BLOCK;
-    gen_stmt(node->then);
+    switch_body_pending = uses_dynamic_stack() && nx(node)->then->kind == ND_BLOCK;
+    gen_stmt(nx(node)->then);
     define_label(brk);
     if (sp_slot)
       restore_sp(sp_slot);
@@ -2496,13 +2496,13 @@ static void gen_stmt(Node *node) {
       gen_stmt(node->lhs);
     return;
   case ND_LABEL:
-    define_label(node->unique_label ? node->unique_label : node->label);
-    get_label(node->unique_label ? node->unique_label : node->label)->sp_slot =
+    define_label(nx(node)->unique_label ? nx(node)->unique_label : nx(node)->label);
+    get_label(nx(node)->unique_label ? nx(node)->unique_label : nx(node)->label)->sp_slot =
         NLIVE_VLA ? LIVE_VLA[NLIVE_VLA - 1] : 0;
-    if (node->unique_label) {
+    if (nx(node)->unique_label) {
       // &&label in a static initializer relocates against this label, so
       // give it a symbol (a local one: it is only used within this object).
-      ObjSymbol *lsym = obj_symbol(OUT, node->unique_label);
+      ObjSymbol *lsym = obj_symbol(OUT, nx(node)->unique_label);
       obj_define(lsym, TEXT, here(), 0, ST_NOTYPE);
       lsym->bind = SB_LOCAL;
     }
@@ -2510,7 +2510,7 @@ static void gen_stmt(Node *node) {
       gen_stmt(node->lhs);
     return;
   case ND_GOTO:
-    b_label(jump_target(node->unique_label ? node->unique_label : node->label));
+    b_label(jump_target(nx(node)->unique_label ? nx(node)->unique_label : nx(node)->label));
     return;
   case ND_GOTO_EXPR:
     gen_expr(node->lhs);
@@ -3028,7 +3028,7 @@ static void gen_popcount(void) {
 // sign (mul) and then checked against the result type.
 static void gen_overflow(Node *node) {
   Type *at = node->lhs->ty, *bt = node->rhs->ty;
-  Type *T = node->cond->ty->base;
+  Type *T = nx(node)->cond->ty->base;
   if (is_i128(at) || is_i128(bt) || is_i128(T))
     error_tok(node->tok, "__int128 overflow builtins are not supported on aarch64 yet");
   bool sa = !at->is_unsigned && at->kind != TY_PTR;
@@ -3039,7 +3039,7 @@ static void gen_overflow(Node *node) {
   push_gp();
   gen_expr(node->rhs);
   push_gp();
-  gen_expr(node->cond);
+  gen_expr(nx(node)->cond);
   push_gp();
   pop_gp(4);    // x4 = result pointer
   pop_gp(3);    // x3 = b
@@ -3314,7 +3314,7 @@ static void gen_atomic(Node *node) {
     char *loop = new_label_name("rmw.loop");
     define_label(loop);
     E(a64_ldxr(sz, true, 10, 9));                  // x10 = old
-    switch (node->atomic_op) {
+    switch (nx(node)->atomic_op) {
     case AT_ADD: E(a64_addsub_reg(true, false, false, 12, 10, 11)); break;
     case AT_SUB: E(a64_addsub_reg(true, true, false, 12, 10, 11)); break;
     case AT_AND: E(a64_logic_reg(LOG_AND, true, 12, 10, 11)); break;
@@ -3340,17 +3340,17 @@ static void gen_atomic(Node *node) {
 // __atomic_compare_exchange: returns 1 on success, else 0 and stores the
 // current value through the expected pointer.
 static void gen_cas(Node *node) {
-  Type *T = node->cas_addr->ty->base;
+  Type *T = nx(node)->cas_addr->ty->base;
   if (is_i128(T))
     error_tok(node->tok, "__int128 atomic operations are not supported on aarch64 yet");
   int sz = size_log2_of(T);
   int size = T->size;
-  gen_expr(node->cas_addr);
+  gen_expr(nx(node)->cas_addr);
   push_gp();
-  gen_expr(node->cas_old);
+  gen_expr(nx(node)->cas_old);
   push_gp();
-  gen_expr(node->cas_new);
-  cast(node->cas_new->ty, T);
+  gen_expr(nx(node)->cas_new);
+  cast(nx(node)->cas_new->ty, T);
   fp_to_bits(T);
   E(a64_logic_reg(LOG_ORR, true, 11, XZR, 0));   // x11 = desired
   pop_gp(15);                                     // x15 = expected pointer
@@ -3377,11 +3377,11 @@ static void gen_cas(Node *node) {
 // asm statements (asm_stmt.c): the inputs are evaluated into frame slots, then
 // loaded into the registers that the plan gives them.
 static void gen_asm(Node *node) {
-  AsmStmt *s = node->asm_stmt;
+  AsmStmt *s = nx(node)->asm_stmt;
   int nin = 0;
-  AsmPlan plan = asm_direct_plan(s, node->asm_inputs);
+  AsmPlan plan = asm_direct_plan(s, nx(node)->asm_inputs);
   int64_t *in = xcalloc(s->nops + 1, sizeof(int64_t)), *save = xcalloc(plan.nsave + 1, sizeof(int64_t));
-  for (Node *e = node->asm_inputs; e; e = e->next, nin++) {
+  for (Node *e = nx(node)->asm_inputs; e; e = e->next, nin++) {
     int i = 0;
     while (s->ops[i].input != nin)
       i++;
@@ -3411,12 +3411,12 @@ static void gen_asm(Node *node) {
   int id = asm_new_id();
   asm_direct(OUT, TEXT, s, &plan, in, save, &refs, id);
   asm_direct_after(OUT, TEXT, s, &plan, save);
-  if (!node->asm_labels)
+  if (!nx(node)->asm_labels)
     return;
   char *done = new_label_name("asm.done");
   int k = 0;
   b_label(done);
-  for (Node *g = node->asm_labels; g; g = g->next, k++) {
+  for (Node *g = nx(node)->asm_labels; g; g = g->next, k++) {
     asm_bind_label(OUT, &refs, id, k, TEXT, TXT->len);
     asm_direct_after(OUT, TEXT, s, &plan, save);
     gen_stmt(g);
