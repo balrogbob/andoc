@@ -403,6 +403,8 @@ static void declare_special(CxxClass *c) {
       continue;
     Special k = is_copy_ctor(f, false) ? SM_COPY : is_copy_ctor(f, true) ? SM_MOVE : is_assignment(f, false) ? SM_ASSIGN
                 : is_assignment(f, true) ? SM_MOVE_ASSIGN : SM_DEFAULT;
+    if (k == SM_DEFAULT && !f->is_ctor)
+      continue;                        // a comparison: see comparison_exists
     bool is_const = f->nparams && nonref(f->params[0].ty)->is_const;
     Verdict v = judge_class(c, k, is_const, tok);
     apply_verdict(f, v);

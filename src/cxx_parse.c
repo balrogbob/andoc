@@ -1692,6 +1692,7 @@ static void explicit_function(CxxFunc *fn, Spec *s, Declarator *d) {
   fn->body = NULL;
   fn->is_inline = fn->is_inline_decl = s->is_inline || s->is_constexpr;
   fn->is_constexpr = s->is_constexpr;
+  fn->is_consteval = s->is_consteval;
   fn->is_auto = uses_auto(d->ty->return_ty);
   Param *old = fn->params;
   fn->ty = d->ty;

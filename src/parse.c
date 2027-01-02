@@ -999,7 +999,7 @@ Token *pragma_weak(Token *tok) {
   Token *name = tok;
   Obj *o = pragma_symbol(name);
   tok = tok->next;
-  o->is_weak = true;
+  o->is_weak = o->is_weak_attr = true;
   if (equal(tok, ",")) {
     Token *target = tok->next;
     o->alias_target = tok_name(target);

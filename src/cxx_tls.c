@@ -110,7 +110,7 @@ void finish_tls(void) {
       Obj *init = find_global_obj(name);
       if (!init) {
         init = make_function(name, ty_void, v);
-        init->is_extern = init->is_weak = true;
+        init->is_extern = init->is_weak = init->is_weak_attr = true;
       }
       Node *there = arith(T_NE, addr_of(fn_ref(init, tok)), num(0, pointer_to(init->ty), tok), tok);
       Node *call = expr_stmt(raw_call(fn_ref(init, tok), ty_void, NULL, 0, tok), tok);

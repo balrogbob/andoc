@@ -19,22 +19,6 @@ size_t __rand_below(size_t n);  // from rand()
 }
 
 // Queries.
-template<class I, class P>
-constexpr bool all_of(I first, I last, P pred) {
-  for (; first != last; ++first)
-    if (!pred(*first))
-      return false;
-  return true;
-}
-template<class I, class P>
-constexpr bool any_of(I first, I last, P pred) {
-  for (; first != last; ++first)
-    if (pred(*first))
-      return true;
-  return false;
-}
-template<class I, class P>
-constexpr bool none_of(I first, I last, P pred) { return !__ac::any_of(first, last, pred); }
 template<class I, class F>
 constexpr F for_each(I first, I last, F f) {
   for (; first != last; ++first)

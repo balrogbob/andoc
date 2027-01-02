@@ -1693,6 +1693,7 @@ static void substitute(void *arg) {
                               t->name->op == T_NEW_ARRAY || t->name->op == T_DELETE_ARRAY);
   fn->is_explicit = sp.is_explicit;
   fn->is_constexpr = sp.is_constexpr;
+  fn->is_consteval = sp.is_consteval;
   fn->is_inline = true;
   fn->is_user_provided = true;
   fn->is_auto = uses_auto(d.ty->return_ty);

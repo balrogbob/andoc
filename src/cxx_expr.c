@@ -1795,7 +1795,7 @@ Node *call_function(CxxFunc *fn, Node *obj, Node **args, int n, bool direct, Tok
 }
 
 static Node *plain_call(CxxFunc *fn, Node *obj, Node **args, int n, bool direct, Token *tok) {
-  if (fn->is_deleted)
+  if (fn->is_deleted || !comparison_exists(fn))
     error_tok(tok, "use of the deleted function '%s'", func_str(fn));
   if (fn->decl->deprecated && !fn->decl->is_builtin)
     warn_if_deprecated(fn->decl, tok);

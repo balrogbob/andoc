@@ -1,0 +1,400 @@
+// <format>
+#ifndef _AC_FORMAT
+#define _AC_FORMAT
+
+#include <__ac/config.h>
+
+#if __AC_CXX20
+
+#include <__ac/format_core.h>
+#include <__ac/iterator_concepts.h>
+#include <array>       // programs rely on these, as with libstdc++
+#include <charconv>
+#include <limits>
+#include <optional>
+#include <span>
+#include <system_error>
+
+__AC_BEGIN
+
+// A type that has no formatter.
+template<class T, class C> struct formatter {
+  formatter() = delete;
+  formatter(const formatter&) = delete;
+  formatter& operator=(const formatter&) = delete;
+};
+
+namespace __detail {
+// The kind of an argument of type T, which has no const.
+template<class T, class C> struct __fkind_of {
+  static constexpr __fkind value = [] {
+    using K = __fkind;
+    if constexpr (is_same_v<T, bool>)
+      return K::__bool;
+    else if constexpr (is_same_v<T, C> || is_same_v<T, char>)
+      return K::__char;
+    else if constexpr (is_same_v<T, wchar_t> || is_same_v<T, char8_t> || is_same_v<T, char16_t> || is_same_v<T, char32_t>)
+      return K::__custom;
+#ifdef __SIZEOF_INT128__
+    else if constexpr (is_same_v<T, __int128>)
+      return K::__i128;
+    else if constexpr (is_same_v<T, unsigned __int128>)
+      return K::__u128;
+#endif
+    else if constexpr (is_integral_v<T> && is_signed_v<T>)
+      return sizeof(T) <= 4 ? K::__i32 : K::__i64;
+    else if constexpr (is_integral_v<T>)
+      return sizeof(T) <= 4 ? K::__u32 : K::__u64;
+    else if constexpr (is_same_v<T, float>)
+      return K::__f32;
+    else if constexpr (is_same_v<T, double>)
+      return K::__f64;
+    else if constexpr (is_same_v<T, long double>)
+      return K::__f80;
+    else if constexpr (is_same_v<decay_t<T>, C*> || is_same_v<decay_t<T>, const C*>)
+      return K::__cstr;
+    else if constexpr (is_same_v<T, void*> || is_same_v<T, const void*> || is_null_pointer_v<T>)
+      return K::__ptr;
+    else
+      return K::__custom;
+  }();
+};
+template<class C, class Tr, class A> struct __fkind_of<basic_string<C, Tr, A>, C> {
+  static constexpr __fkind value = __fkind::__str;
+};
+template<class C, class Tr> struct __fkind_of<basic_string_view<C, Tr>, C> {
+  static constexpr __fkind value = __fkind::__str;
+};
+
+template<class T, class C> using __fctx_arg = basic_format_arg<__fctx<C>>;
+
+template<class T, class C>
+void __format_custom(basic_format_parse_context<C>& pc, __fctx<C>& ctx, const void* p) {
+  formatter<remove_const_t<T>, C> f;
+  pc.advance_to(f.parse(pc));
+  ctx.advance_to(f.format(*const_cast<T*>(static_cast<const T*>(p)), ctx));
+}
+
+template<class C, class T> void __set_arg(basic_format_arg<__fctx<C>>& a, T& v) noexcept {
+  using D = remove_const_t<T>;
+  using K = __fkind;
+  constexpr K k = __fkind_of<D, C>::value;
+  a.__k = k;
+  if constexpr (k == K::__bool) {
+    a.__b = v;
+  } else if constexpr (k == K::__char) {
+    a.__c = C(v);
+  } else if constexpr (k == K::__i32) {
+    a.__i32 = int(v);
+  } else if constexpr (k == K::__u32) {
+    a.__u32 = unsigned(v);
+  } else if constexpr (k == K::__i64) {
+    a.__i64 = v;
+  } else if constexpr (k == K::__u64) {
+    a.__u64 = v;
+#ifdef __SIZEOF_INT128__
+  } else if constexpr (k == K::__i128) {
+    a.__i128 = v;
+  } else if constexpr (k == K::__u128) {
+    a.__u128 = v;
+#endif
+  } else if constexpr (k == K::__f32) {
+    a.__f32 = v;
+  } else if constexpr (k == K::__f64) {
+    a.__f64 = v;
+  } else if constexpr (k == K::__f80) {
+    a.__f80 = v;
+  } else if constexpr (k == K::__cstr) {
+    a.__cstr = v;
+  } else if constexpr (k == K::__str) {
+    a.__str = {v.data(), v.size()};
+  } else if constexpr (k == K::__ptr) {
+    a.__ptr = v;
+  } else {
+    static_assert(is_default_constructible_v<formatter<D, C>>, "std::formatter has no specialization for the type of an argument");
+    constexpr bool as_const = requires(const formatter<D, C>& f, const D& c, __fctx<C>& ctx) { f.format(c, ctx); };
+    a.__h = {__builtin_addressof(v), &__format_custom<conditional_t<as_const, const D, T>, C>};
+  }
+}
+
+// The check of a format string.
+template<class C> struct __format_checker {
+  using __parser = void(basic_format_parse_context<C>&);
+  const __fkind* __kinds;
+  __parser* const* __parsers;
+
+  constexpr void __text(const C*, const C*) {}
+  constexpr void __arg(size_t id, basic_format_parse_context<C>& pc) {
+    if (__parsers[id]) {
+      __parsers[id](pc);
+    } else {
+      __fspec<C> s;
+      pc.advance_to(__parse_spec(s, __kinds[id], pc));
+    }
+  }
+};
+template<class T, class C> constexpr void __parse_custom(basic_format_parse_context<C>& pc) {
+  static_assert(is_default_constructible_v<formatter<T, C>>, "std::formatter has no specialization for the type of an argument");
+  formatter<T, C> f{};
+  pc.advance_to(f.parse(pc));
+}
+template<class T, class C> constexpr typename __format_checker<C>::__parser* __parser_of() {
+  if constexpr (__fkind_of<T, C>::value == __fkind::__custom)
+    return &__parse_custom<T, C>;
+  else
+    return nullptr;
+}
+template<class C>
+constexpr void __check_format(basic_string_view<C> f, size_t n, const __fkind* k,
+                              typename __format_checker<C>::__parser* const* p) {
+  basic_format_parse_context<C> pc(f, n, k);
+  __format_checker<C> h{k, p};
+  __scan_format(pc, h);
+}
+}
+
+template<class C, class... A> struct basic_format_string {
+  template<class S> requires convertible_to<const S&, basic_string_view<C>>
+  consteval basic_format_string(const S& s) : __s(s) {
+    const __detail::__fkind kinds[] = {__detail::__fkind_of<remove_cvref_t<A>, C>::value..., __detail::__fkind::__none};
+    typename __detail::__format_checker<C>::__parser* const parsers[] = {
+        __detail::__parser_of<remove_cvref_t<A>, C>()..., nullptr};
+    __detail::__check_format<C>(__s, sizeof...(A), kinds, parsers);
+  }
+  constexpr basic_string_view<C> get() const noexcept { return __s; }
+
+private:
+  basic_string_view<C> __s;
+};
+template<class... A> using format_string = basic_format_string<char, type_identity_t<A>...>;
+template<class... A> using wformat_string = basic_format_string<wchar_t, type_identity_t<A>...>;
+
+template<class Ctx = format_context, class... A>
+__format_arg_store<Ctx, sizeof...(A)> make_format_args(A&&... a) {
+  __format_arg_store<Ctx, sizeof...(A)> s;
+  [[maybe_unused]] basic_format_arg<Ctx>* p = s.__a;
+  (__detail::__set_arg<typename Ctx::char_type>(*p++, a), ...);
+  return s;
+}
+template<class... A> __format_arg_store<wformat_context, sizeof...(A)> make_wformat_args(A&&... a) {
+  return __ac::make_format_args<wformat_context>(a...);
+}
+
+// The formatters of the standard types.
+namespace __detail {
+template<class T, class C, __fkind K> class __standard_formatter {
+  __fspec<C> __s;
+
+public:
+  constexpr const C* parse(basic_format_parse_context<C>& pc) { return __s = __fspec<C>(), __parse_spec(__s, K, pc); }
+  __sink_it<C> format(const T& v, __fctx<C>& ctx) const {
+    basic_format_arg<__fctx<C>> a;
+    __set_arg<C>(a, v);
+    __format_value<C>(ctx, a, __s);
+    return ctx.out();
+  }
+};
+}
+#define __AC_FORMATTER(T, K) \
+  template<> struct formatter<T, char> : __detail::__standard_formatter<T, char, __detail::__fkind::K> {}; \
+  template<> struct formatter<T, wchar_t> : __detail::__standard_formatter<T, wchar_t, __detail::__fkind::K> {};
+__AC_FORMATTER(bool, __bool) __AC_FORMATTER(char, __char)
+__AC_FORMATTER(signed char, __i32) __AC_FORMATTER(unsigned char, __u32)
+__AC_FORMATTER(short, __i32) __AC_FORMATTER(unsigned short, __u32)
+__AC_FORMATTER(int, __i32) __AC_FORMATTER(unsigned, __u32)
+__AC_FORMATTER(long, __i64) __AC_FORMATTER(unsigned long, __u64)
+__AC_FORMATTER(long long, __i64) __AC_FORMATTER(unsigned long long, __u64)
+#ifdef __SIZEOF_INT128__
+__AC_FORMATTER(__int128, __i128) __AC_FORMATTER(unsigned __int128, __u128)
+#endif
+__AC_FORMATTER(float, __f32) __AC_FORMATTER(double, __f64) __AC_FORMATTER(long double, __f80)
+__AC_FORMATTER(void*, __ptr) __AC_FORMATTER(const void*, __ptr) __AC_FORMATTER(nullptr_t, __ptr)
+#undef __AC_FORMATTER
+template<> struct formatter<wchar_t, wchar_t>
+    : __detail::__standard_formatter<wchar_t, wchar_t, __detail::__fkind::__char> {};
+template<class C> requires(is_same_v<C, char> || is_same_v<C, wchar_t>)
+struct formatter<C*, C> : __detail::__standard_formatter<C*, C, __detail::__fkind::__cstr> {};
+template<class C> requires(is_same_v<C, char> || is_same_v<C, wchar_t>)
+struct formatter<const C*, C> : __detail::__standard_formatter<const C*, C, __detail::__fkind::__cstr> {};
+template<class C, size_t N> requires(is_same_v<C, char> || is_same_v<C, wchar_t>)
+struct formatter<C[N], C> : __detail::__standard_formatter<C[N], C, __detail::__fkind::__cstr> {};
+template<class C, class Tr, class A> requires(is_same_v<C, char> || is_same_v<C, wchar_t>)
+struct formatter<basic_string<C, Tr, A>, C>
+    : __detail::__standard_formatter<basic_string<C, Tr, A>, C, __detail::__fkind::__str> {};
+template<class C, class Tr> requires(is_same_v<C, char> || is_same_v<C, wchar_t>)
+struct formatter<basic_string_view<C, Tr>, C>
+    : __detail::__standard_formatter<basic_string_view<C, Tr>, C, __detail::__fkind::__str> {};
+
+#if __cplusplus > 202002L
+template<class T, class C> concept formattable =
+    requires(formatter<remove_cvref_t<T>, C>& f, const formatter<remove_cvref_t<T>, C>& g, T&& v,
+             basic_format_parse_context<C>& pc, __detail::__fctx<C>& ctx) {
+      { f.parse(pc) } -> same_as<const C*>;
+      { g.format(v, ctx) } -> same_as<__detail::__sink_it<C>>;
+    };
+#endif
+
+inline string vformat(string_view f, format_args args) { return __detail::__format_string<char>(f, args, nullptr); }
+inline wstring vformat(wstring_view f, wformat_args args) { return __detail::__format_string<wchar_t>(f, args, nullptr); }
+inline string vformat(const locale& l, string_view f, format_args args) {
+  return __detail::__format_string<char>(f, args, &l);
+}
+inline wstring vformat(const locale& l, wstring_view f, wformat_args args) {
+  return __detail::__format_string<wchar_t>(f, args, &l);
+}
+
+template<class... A> string format(format_string<A...> f, A&&... a) {
+  return __ac::vformat(f.get(), __ac::make_format_args(a...));
+}
+template<class... A> wstring format(wformat_string<A...> f, A&&... a) {
+  return __ac::vformat(f.get(), __ac::make_wformat_args(a...));
+}
+template<class... A> string format(const locale& l, format_string<A...> f, A&&... a) {
+  return __ac::vformat(l, f.get(), __ac::make_format_args(a...));
+}
+template<class... A> wstring format(const locale& l, wformat_string<A...> f, A&&... a) {
+  return __ac::vformat(l, f.get(), __ac::make_wformat_args(a...));
+}
+
+// Output to an iterator, of __max characters at most.
+namespace __detail {
+template<class I> inline constexpr bool __is_back_inserter = false;
+template<class T> inline constexpr bool __is_back_inserter<back_insert_iterator<T>> = true;
+template<class I> struct __inserter_access : I {
+  static auto& __container(I& i) { return *(i.*&__inserter_access::container); }
+};
+
+template<class Out, class C> class __iterator_sink : public __sink<C> {
+  Out __out;
+  C __buf[256];
+
+  static void __empty(__sink<C>& s) {
+    auto& self = static_cast<__iterator_sink&>(s);
+    self.__copy(size_t(self.__cur - self.__buf));
+    self.__cur = self.__buf;
+  }
+  void __copy(size_t n) {
+    __total += n;
+    if (n > __max)
+      n = __max;
+    __max -= n;
+    if constexpr (__is_back_inserter<Out> && is_same_v<C, typename __container_value<Out>::type>) {
+      auto& c = __inserter_access<Out>::__container(__out);
+      c.insert(c.end(), static_cast<const C*>(__buf), static_cast<const C*>(__buf + n));
+    } else {
+      for (size_t i = 0; i < n; i++) {
+        *__out = __buf[i];
+        ++__out;
+      }
+    }
+  }
+  template<class I> struct __container_value { using type = void; };
+  template<class T> struct __container_value<back_insert_iterator<T>> { using type = typename T::value_type; };
+
+public:
+  size_t __total = 0;
+  size_t __max;
+
+  __iterator_sink(Out out, size_t max) : __out(__ac::move(out)), __max(max) {
+    this->__cur = __buf;
+    this->__end = __buf + 256;
+    this->__flush = __empty;
+  }
+  Out __finish() {
+    __empty(*this);
+    return __ac::move(__out);
+  }
+};
+
+template<class C, class Out>
+Out __format_to(Out out, basic_string_view<C> f, basic_format_args<__fctx<C>> args, const locale* l) {
+  if constexpr (is_same_v<Out, __sink_it<C>>) {
+    __format_to_sink<C>(*out.__s, f, args, l);
+    return out;
+  } else {
+    __iterator_sink<Out, C> s(__ac::move(out), size_t(-1));
+    __format_to_sink<C>(s, f, args, l);
+    return s.__finish();
+  }
+}
+
+template<class C> class __counting_sink : public __sink<C> {
+  C __buf[256];
+  size_t __total = 0;
+
+  static void __empty(__sink<C>& s) {
+    auto& self = static_cast<__counting_sink&>(s);
+    self.__total += size_t(self.__cur - self.__buf);
+    self.__cur = self.__buf;
+  }
+
+public:
+  __counting_sink() {
+    this->__cur = __buf;
+    this->__end = __buf + 256;
+    this->__flush = __empty;
+  }
+  size_t __count() { return __empty(*this), __total; }
+};
+}
+
+template<output_iterator<const char&> Out> Out vformat_to(Out out, string_view f, format_args args) {
+  return __detail::__format_to<char>(__ac::move(out), f, args, nullptr);
+}
+template<output_iterator<const wchar_t&> Out> Out vformat_to(Out out, wstring_view f, wformat_args args) {
+  return __detail::__format_to<wchar_t>(__ac::move(out), f, args, nullptr);
+}
+template<output_iterator<const char&> Out>
+Out vformat_to(Out out, const locale& l, string_view f, format_args args) {
+  return __detail::__format_to<char>(__ac::move(out), f, args, &l);
+}
+template<output_iterator<const wchar_t&> Out>
+Out vformat_to(Out out, const locale& l, wstring_view f, wformat_args args) {
+  return __detail::__format_to<wchar_t>(__ac::move(out), f, args, &l);
+}
+
+template<class Out> struct format_to_n_result {
+  Out out;
+  iter_difference_t<Out> size;
+};
+
+#define __AC_FORMAT_TO(C, str, make) \
+  template<output_iterator<const C&> Out, class... A> Out format_to(Out out, str<A...> f, A&&... a) { \
+    return __detail::__format_to<C>(__ac::move(out), f.get(), __ac::make(a...), nullptr); \
+  } \
+  template<output_iterator<const C&> Out, class... A> \
+  Out format_to(Out out, const locale& l, str<A...> f, A&&... a) { \
+    return __detail::__format_to<C>(__ac::move(out), f.get(), __ac::make(a...), &l); \
+  } \
+  template<output_iterator<const C&> Out, class... A> \
+  format_to_n_result<Out> format_to_n(Out out, iter_difference_t<Out> n, str<A...> f, A&&... a) { \
+    __detail::__iterator_sink<Out, C> s(__ac::move(out), n > 0 ? size_t(n) : 0); \
+    __detail::__format_to_sink<C>(s, f.get(), __ac::make(a...), nullptr); \
+    Out end = s.__finish(); \
+    return {__ac::move(end), iter_difference_t<Out>(s.__total)}; \
+  } \
+  template<output_iterator<const C&> Out, class... A> \
+  format_to_n_result<Out> format_to_n(Out out, iter_difference_t<Out> n, const locale& l, str<A...> f, A&&... a) { \
+    __detail::__iterator_sink<Out, C> s(__ac::move(out), n > 0 ? size_t(n) : 0); \
+    __detail::__format_to_sink<C>(s, f.get(), __ac::make(a...), &l); \
+    Out end = s.__finish(); \
+    return {__ac::move(end), iter_difference_t<Out>(s.__total)}; \
+  } \
+  template<class... A> [[nodiscard]] size_t formatted_size(str<A...> f, A&&... a) { \
+    __detail::__counting_sink<C> s; \
+    __detail::__format_to_sink<C>(s, f.get(), __ac::make(a...), nullptr); \
+    return s.__count(); \
+  } \
+  template<class... A> [[nodiscard]] size_t formatted_size(const locale& l, str<A...> f, A&&... a) { \
+    __detail::__counting_sink<C> s; \
+    __detail::__format_to_sink<C>(s, f.get(), __ac::make(a...), &l); \
+    return s.__count(); \
+  }
+__AC_FORMAT_TO(char, format_string, make_format_args)
+__AC_FORMAT_TO(wchar_t, wformat_string, make_wformat_args)
+#undef __AC_FORMAT_TO
+
+__AC_END
+
+#endif
+#endif

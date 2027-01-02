@@ -6,6 +6,23 @@
 
 __AC_BEGIN
 
+template<class I, class P>
+constexpr bool all_of(I first, I last, P pred) {
+  for (; first != last; ++first)
+    if (!pred(*first))
+      return false;
+  return true;
+}
+template<class I, class P>
+constexpr bool any_of(I first, I last, P pred) {
+  for (; first != last; ++first)
+    if (pred(*first))
+      return true;
+  return false;
+}
+template<class I, class P>
+constexpr bool none_of(I first, I last, P pred) { return !__ac::any_of(first, last, pred); }
+
 namespace __detail {
 // The first match of [first2, last2) in [first, last), as a pair of its ends.
 template<class A, class B, class P>

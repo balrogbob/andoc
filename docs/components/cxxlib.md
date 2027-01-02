@@ -101,8 +101,16 @@ call into libgcc; the headers count bits themselves there.
 ## Not there, or different
 
 * Headers: `<codecvt>`, `<cuchar>`, `<execution>`, `<scoped_allocator>`,
-  `<strstream>`, `<tgmath>`, and of C++20 `<coroutine>`, `<format>` and
+  `<strstream>`, `<tgmath>`, and of C++20 `<coroutine>` and
   `<syncstream>`.
+* `to_chars` for floating point is our own (`runtime/cxx/decimal.h`): Schubfach
+  for the shortest digits of `float` and `double`, exact digits for a given
+  precision. `from_chars` uses the C library's `strtod`.
+* `<format>` is compiled code in the library (`runtime/cxx/format.cpp`): a call
+  makes an array of arguments, and the check of its format string works on an
+  array of their kinds. There are no formatters for `<chrono>`, for ranges and
+  tuples (C++23), nor the `?` type. Marks that combine with a character are
+  recognized by a few ranges, not by Unicode's grapheme rules.
 * `<ranges>` has the C++20 views and adaptors except `lazy_split`. The
   algorithms of `std::ranges` check the kinds of their iterators and ranges, but
   not that a projection or predicate fits them: that is an error inside the
