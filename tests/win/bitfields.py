@@ -47,6 +47,8 @@ FIXED = [
     ("struct", "", 1, "char a; int b:3; int c:30; char d;"),
     ("struct", "", 2, "char a; int b:3; long long :0; char c;"),
     ("struct", "", 4, "char a; long long b:40; int c:3;"),
+    ("struct", P, 4, "char a; int b:23; char c __attribute__((aligned(16)));"),   # see without_quirk
+    ("struct", P, 4, "char a; int b:25; char c:3 __attribute__((aligned(16)));"),
     ("union", "", 0, "char a:1; int b:3; short c:9;"),
     ("union", "", 0, "char a:1; int :0; char c;"),
     ("union", "", 0, "char a; int :9;"),
@@ -114,6 +116,21 @@ def random_members(r, prefix, union, cxx):
     # GCC does not fill up the last unit if an empty member follows; andoc does.
     while out and "Empty" in out[-1]:
         out.pop()
+    return out
+
+
+def without_quirk(members, attr, pack):
+    """The members without what shows a quirk of GCC in Microsoft's layout: it
+    ignores the `aligned` of a member right after a bit-field whose last used bit,
+    not its unit, ends at such an address. That matters only if the unit itself is
+    not aligned (packed or #pragma pack). FIXED has shapes where GCC aligns."""
+    if "gcc_struct" in attr or not (pack or "packed" in attr):
+        return members
+    out, after_bits = [], False
+    for t in members:
+        out.append(re.sub(r" __attribute__\(\(aligned\(\d+\)\)\)$", "", t) if after_bits else t)
+        if "Empty" not in t:   # one that takes no room does not end a unit
+            after_bits = Member(t).width > 0
     return out
 
 
@@ -217,14 +234,16 @@ def main():
         # depends on which have the width of a machine type; FIXED has some), and the
         # tail of a C++ base with a member that is [[no_unique_address]].
         virtual = cxx and kind == "struct" and r.random() < 0.1
-        ms = emit(r, n, cxx, kind, attr, pack, random_members(r, "a", kind == "union", cxx), None, virtual)
+        members = without_quirk(random_members(r, "a", kind == "union", cxx), attr, pack)
+        ms = emit(r, n, cxx, kind, attr, pack, members, None, virtual)
         n += 1
         if cxx and kind == "struct" and r.random() < 0.3 and not any("Empty" in m.type for m in ms):
             named = [m for m in ms if m.name]
             if r.random() < 0.5:   # packed otherwise than its base
                 attr = r.choice(["", P])
                 pack = r.choice([0, 1, 2, 4])
-            emit(r, n, cxx, kind, attr, pack, random_members(r, "b", False, cxx), ("S%d" % (n - 1), named), False)
+            members = without_quirk(random_members(r, "b", False, cxx), attr, pack)
+            emit(r, n, cxx, kind, attr, pack, members, ("S%d" % (n - 1), named), False)
             n += 1
     print("int main(void) {\n%s\n}" % "\n".join("  t%d();" % i for i in range(n)))
 
