@@ -17,6 +17,15 @@ __declspec(dllimport) unsigned long __stdcall GetModuleFileNameA(void *module, c
 #else
 #include <sys/wait.h>
 #endif
+// Where fork() is missing, or shares the parent's memory (andoc built for
+// x86_64-windows-posix), each source file gets a new andoc process.
+#if defined(_WIN32) || defined(__ANDOC_POSIX__)
+#define JOB_RERUNS_ANDOC 1
+#endif
+#ifdef __ANDOC_POSIX__
+#include <spawn.h>
+extern char **environ;
+#endif
 #ifdef __APPLE__
 #include <mach-o/dyld.h>
 #endif
@@ -1259,13 +1268,25 @@ static void compile_now(Job *j) {
   elf_write_object(o, j->out);
 }
 
-#ifdef _WIN32
-// Windows has no fork: the driver runs itself again with the same arguments,
-// and ANDOC_JOB / ANDOC_JOB_OUT tell that child which job to compile and
-// where its output goes (see job_child in the compile loop).
+#ifdef JOB_RERUNS_ANDOC
+// The driver runs itself again with the same arguments, and ANDOC_JOB /
+// ANDOC_JOB_OUT tell that child which job to compile and where its output
+// goes (see job_child in the compile loop).
 static int orig_argc;
 static char **orig_argv;
 
+static void set_job_env(char *job, char *out) {
+#ifdef _WIN32
+  _putenv(format("ANDOC_JOB=%s", job));
+  _putenv(format("ANDOC_JOB_OUT=%s", out));
+#else
+  setenv("ANDOC_JOB", job, 1);
+  setenv("ANDOC_JOB_OUT", out, 1);
+#endif
+}
+#endif
+
+#ifdef _WIN32
 // One argument quoted for the Windows command line (the C runtime's rules:
 // backslashes are literal except before a quote).
 static char *win_quote(char *s) {
@@ -1297,23 +1318,36 @@ static char *win_quote(char *s) {
   buf_u8(&b, 0);
   return (char *)b.data;
 }
+#endif
 
+#ifdef JOB_RERUNS_ANDOC
+// Compile one job in a child process; exit(1) if it fails.
 static void compile_job(Job *j, int index) {
   fflush(NULL);
   char exe[PATH_MAX];
   if (!self_exe_path(exe, sizeof(exe)))
     snprintf(exe, sizeof(exe), "%s", prog_path);
+  set_job_env(format("%d", index), j->out ? j->out : "");
+#ifdef _WIN32
   char **av = xcalloc(orig_argc + 1, sizeof(char *));
   for (int i = 0; i < orig_argc; i++)
     av[i] = win_quote(orig_argv[i]);
-  _putenv(format("ANDOC_JOB=%d", index));
-  _putenv(format("ANDOC_JOB_OUT=%s", j->out ? j->out : ""));
-  intptr_t rc = _spawnv(_P_WAIT, exe, (const char *const *)av);
-  _putenv("ANDOC_JOB=");
-  _putenv("ANDOC_JOB_OUT=");
-  if (rc == -1)
-    drv_error("cannot run '%s' to compile '%s': %s", exe, j->src, strerror(errno));
-  if (rc != 0)
+  intptr_t status = _spawnv(_P_WAIT, exe, (const char *const *)av);
+  int err = status == -1 ? errno : 0;
+#else
+  pid_t pid;
+  int status = 0;
+  int err = posix_spawn(&pid, exe, NULL, NULL, orig_argv, environ);
+  while (!err && waitpid(pid, &status, 0) < 0)
+    if (errno != EINTR)
+      drv_error("waitpid failed");
+  if (!err && WIFSIGNALED(status))
+    drv_error("internal error: compilation of '%s' was killed by signal %d", j->src, WTERMSIG(status));
+#endif
+  set_job_env("", "");
+  if (err)
+    drv_error("cannot run '%s' to compile '%s': %s", exe, j->src, strerror(err));
+  if (status != 0)
     exit(1);
 }
 #else
@@ -1834,7 +1868,7 @@ static int cc_main(StringArray *raw) {
   if (opt_verbose)
     print_verbose();
 
-  // A re-run of the driver that compiles one job (Windows, see compile_job).
+  // A re-run of the driver that compiles one job (see compile_job).
   char *job_env = getenv("ANDOC_JOB");
   int job_child = job_env && *job_env ? atoi(job_env) : -1;
 
@@ -2109,7 +2143,7 @@ static int ranlib_main(StringArray *args) {
 int main(int argc, char **argv) {
   owner_pid = getpid();
   prog_path = argv[0];
-#ifdef _WIN32
+#ifdef JOB_RERUNS_ANDOC
   orig_argc = argc;
   orig_argv = argv;
 #endif
