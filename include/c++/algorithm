@@ -5,9 +5,11 @@
 #include <__ac/algo_base.h>
 #include <__ac/binary_search.h>
 #include <__ac/heap.h>
+#include <__ac/insert_iterator.h>
 #include <__ac/search.h>
 #include <__ac/sort.h>
 #include <__ac/urbg.h>
+#include <cstdlib>     // programs rely on it, as with libstdc++
 #include <initializer_list>
 
 __AC_BEGIN

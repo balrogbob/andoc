@@ -128,6 +128,7 @@ struct Scope {
   Decl *decls, **tail; // everything declared here, in order (scope_next)
   Scope **usings;      // namespaces of using-directives, and inline ones
   int nusings;
+  int *using_seqs;     // when
   bool is_inline;
   int mark;            // lookup: visited
   Scope *anon;         // the unnamed namespace in this one
@@ -343,6 +344,7 @@ struct CxxClass {
   bool is_parsing;
   bool is_defined;         // the body has been parsed to its '}'
   bool is_complete;        // and laid out
+  bool has_early_offset;   // a member's offset was used before that
 
   Base *bases;
   int nbases;
@@ -462,6 +464,7 @@ struct TArg {
 
 struct TArgs {
   int n;
+  int cap;                 // room in args of a pack that is being deduced
   TArg *args;
 };
 
@@ -656,6 +659,7 @@ typedef struct Cx {
   Scope *scope;
   Access access;           // of the members being declared
   bool linkage_c;          // in extern "C"
+  bool linkage_outer;      // that is not one of the C++ library's own
   bool single_linkage;     // extern "C" without braces: declares only
   BodyList *bodies;
   DefaultArg *defaults;
@@ -879,7 +883,7 @@ bool cv_covers(Type *to, Type *from);
 bool converts(Node *e, Type *ty);
 CxxFunc *resolve_address(Node *set, Type *ty, bool *ambiguous);
 Node *std_convert(Node *e, Type *ty, Token *tok);
-enum { WANT_INTEGER, WANT_POINTER, WANT_ARITH, WANT_SCALAR };
+enum { WANT_INTEGER, WANT_POINTER, WANT_ARITH, WANT_SCALAR, WANT_SWITCH };
 Node *to_builtin(Node *e, int want, Token *tok);
 Node *to_operand(Node *e, Node *other, int want, Token *tok);
 Type *promote(Type *ty);
@@ -1095,6 +1099,7 @@ CxxClass *new_class(Name *name, Token *tok, Scope *parent, TypeKind kind, Scope 
 bool type_is_internal(Type *ty);
 void number_unnamed(Decl *d, Scope *sc);
 void layout_class(CxxClass *c);
+bool early_offset(CxxClass *c, Member *m, int64_t *off);
 bool is_complete(Type *ty, Token *tok);           // a class
 void require_complete(Type *ty, Token *tok);
 bool derived_from(CxxClass *c, CxxClass *base);  // c == base too

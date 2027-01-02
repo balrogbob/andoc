@@ -80,10 +80,7 @@ static bool close_set(IrFunc *f, bool **sp) {
     for (int k = 0; k < bl->ninsts; k++) {
       IrInst *in2 = ir_append(c, bl->insts[k].op);
       *in2 = bl->insts[k];
-      if (in2->nargs) {
-        in2->args = malloc(sizeof(IrOperand) * in2->nargs);
-        memcpy(in2->args, bl->insts[k].args, sizeof(IrOperand) * in2->nargs);
-      }
+      ir_own_args(in2);
     }
     for (int p = 0; p < bl->npreds; p++) {
       IrBlock *from = bl->preds[p];

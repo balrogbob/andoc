@@ -514,7 +514,7 @@ static Node *condition(Token **rest, Token *tok, bool is_switch) {
   if (!is_switch)
     return full_expr_value(contextual_bool(e));
   if (e->kind != ND_CXX_SET && is_class(e->ty)) {
-    e = to_builtin(e, WANT_INTEGER, tok);
+    e = to_builtin(e, WANT_SWITCH, tok);
     if (!e)
       error_tok(tok, "a switch needs an integer");
   }

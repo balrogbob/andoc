@@ -1086,7 +1086,7 @@ static __attribute__((noinline)) Value call(Node *n) {
       fail(n->tok, "it calls a function with other parameters");
     write_at(block_of(p), 0, p->ty, args[i], n->tok);
   }
-  if (i < k)
+  if (i < k && !o->ty->is_variadic)
     fail(n->tok, "it calls a function with other parameters");
   run->calls++;
   exec(o->body);

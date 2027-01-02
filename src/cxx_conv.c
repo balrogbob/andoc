@@ -917,6 +917,7 @@ typedef struct {
 } ConvSearch;
 
 static Ics bind_reference(Type *from, int cat, bool is_bitfield, Type *to);
+static bool binds_better(Type *to);
 
 static void try_conversion(CxxFunc *fn, void *arg) {
   ConvSearch *s = arg;
@@ -936,8 +937,13 @@ static void try_conversion(CxxFunc *fn, void *arg) {
   if (is_ref(to)) {
     second = bind_reference(from, cat, false, to);
     if (second.kind == ICS_BAD && (to->ref == 2 || (to->base->is_const && !to->base->is_volatile)) && !is_class(to->base) &&
-        !is_class(from) && !same(from, to->base, false))
+        !is_class(from) && !same(from, to->base, false)) {
       second = standard(NULL, from, uncv(to->base));
+      second.ref_bind = true;
+      second.binds_rvalue = binds_better(to);
+      second.ref_cv = to->base->is_const + 2 * to->base->is_volatile;
+      second.to = to;
+    }
   } else if (is_class(to)) {
     if (is_class(from) && derived_from(from->cls, to->cls)) {
       second = (Ics){.kind = ICS_STD, .rank = from->cls == to->cls ? RANK_EXACT : RANK_CONVERSION, .from = from, .to = to,
@@ -1112,6 +1118,12 @@ Ics implicit_conversion(Node *e, Type *to, bool no_user) {
     r = implicit_conversion(e, uncv(t), no_user);
     if (r.kind == ICS_BAD)
       return r;
+    if (to->ref == 2 && r.kind == ICS_USER && r.conv && !r.conv->is_ctor) {
+      // What an lvalue came from does not bind to T&& through a copy.
+      Type *ret = r.conv->ty->return_ty;
+      if (is_ref(ret) && ret->ref == 1 && (same(ret->base, t, false) || is_derived(ret->base, t)))
+        return bad;
+    }
     r.ref_bind = true;
     r.binds_rvalue = binds_better(to);
     r.ref_cv = t->is_const + 2 * t->is_volatile;
@@ -1558,6 +1570,7 @@ static void try_builtin(CxxFunc *fn, void *arg) {
     return;
   Type *t = nonref(fn->ty->return_ty);
   bool ok = s->want == WANT_INTEGER ? is_integer(t) && !t->mclass && !is_scoped_enum(t)
+            : s->want == WANT_SWITCH ? is_integer(t) && !t->mclass
             : s->want == WANT_POINTER ? is_ptr(t) || t->kind == TY_ARRAY
             : s->want == WANT_ARITH ? is_numeric(t) && !t->mclass && !is_scoped_enum(t)
                                     : !is_class(t) && t->kind != TY_VOID;
@@ -1571,6 +1584,10 @@ static int pair_rank(Type *t, Type *p) {
   t = uncv(nonref(t));
   if (t->kind == TY_ARRAY)
     t = pointer_to(t->base);
+  if (p->is_nullptr)
+    return t->is_nullptr ? RANK_EXACT : is_ptr(t) ? RANK_CONVERSION : RANK_CONVERSION + 1;
+  if (!is_ptr(t))                      // bool, which pointers convert to, does not go with them
+    return RANK_CONVERSION + 1;
   Ics a = standard(NULL, t, p), b = standard(NULL, p, t);
   int ra = a.kind == ICS_STD ? a.rank : RANK_CONVERSION + 1, rb = b.kind == ICS_STD ? b.rank : RANK_CONVERSION + 1;
   return ra < rb ? ra : rb;
@@ -1589,7 +1606,7 @@ Node *to_operand(Node *e, Node *other, int want, Token *tok) {
   if (!s.n)
     return NULL;
   if (s.n > 1 && other && other->kind != ND_CXX_SET && other->kind != ND_CXX_LIST &&
-      (is_ptr(other->ty) || other->ty->kind == TY_ARRAY)) {
+      (is_ptr(other->ty) || other->ty->is_nullptr || other->ty->kind == TY_ARRAY)) {
     Type *p = other->ty->kind == TY_ARRAY ? pointer_to(other->ty->base) : uncv(other->ty);
     int best = RANK_CONVERSION, n = 0;
     for (int i = 0; i < s.n; i++) {

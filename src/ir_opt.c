@@ -2469,8 +2469,13 @@ static bool load_can_move(LoopMem *m, const Dom *dom, IrInst *in, int b, const b
   if (in->is_volatile)
     return false;
   for (int i = 0; i < m->n; i++)
-    if (may_write(m->w[i], in, escaped))
+    if (may_write(m->w[i], in, escaped)) {
+      // It comes first for the next load, which it is likely to hold back too.
+      IrInst *w = m->w[i];
+      m->w[i] = m->w[0];
+      m->w[0] = w;
       return false;
+    }
   if (in->addr.kind != IRA_VREG && !in->addr.has_index)
     return true;
   for (int i = 0; i < m->n; i++)
@@ -3961,6 +3966,7 @@ static bool loop_rotate(IrFunc *f) {
       for (int k = 0; k < hb->ninsts; k++) {
         IrInst *d = ir_append(pb, hb->insts[k].op);
         *d = hb->insts[k];
+        ir_own_args(d);
         int **ptrs;
         int nu = inst_uses(d, &ptrs);
         for (int u = 0; u < nu; u++)

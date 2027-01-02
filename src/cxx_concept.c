@@ -649,7 +649,7 @@ void add_tokens(TokenList *l, Token *tok, Token *end) {
 
 void add_id(TokenList *l, int id) {
   Token *t = add_token(l, l->at);
-  t->kind = *token_spelling(id) >= 'a' ? TK_KEYWORD : TK_PUNCT;
+  t->kind = isalpha((unsigned char)*token_spelling(id)) ? TK_KEYWORD : TK_PUNCT;
   t->val = id;
   t->str = NULL;
 }

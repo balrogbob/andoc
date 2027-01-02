@@ -306,9 +306,15 @@ static bool found(Deduction *d, Dep *p, TArg *v) {
       return d->relaxed || same_found(&a->pack->args[d->pos], v);
     TArgs *pk = a->pack;
     if (d->pos >= pk->n) {
-      TArgs *n = new_args(d->pos + 1);
-      memcpy(n->args, pk->args, pk->n * sizeof(TArg));
-      a->pack = pk = n;
+      // Only this deduction has the pack, which can be long.
+      if (d->pos >= pk->cap) {
+        pk->cap = MAX(4, 2 * (d->pos + 1));
+        TArg *args = xcalloc(pk->cap + 1, sizeof(TArg));
+        memcpy(args, pk->args, pk->n * sizeof(TArg));
+        free(pk->args);
+        pk->args = args;
+      }
+      pk->n = d->pos + 1;
     }
     a = &pk->args[d->pos];
   }

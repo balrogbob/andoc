@@ -3,8 +3,10 @@
 #define _AC_STRING
 
 #include <locale.h>  // programs rely on it, as with libstdc++
+#include <cstdlib>
 #include <__ac/alloc.h>
 #include <__ac/ebo.h>
+#include <__ac/insert_iterator.h>
 #include <initializer_list>
 #include <stdexcept>
 #include <string_view>

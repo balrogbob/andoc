@@ -2529,11 +2529,21 @@ vector:;
 // Casts
 //
 
+// Whether the types differ only in const and volatile, at any level.
+static bool similar(Type *a, Type *b) {
+  while ((a->kind == TY_PTR && b->kind == TY_PTR && !a->mclass && !b->mclass && !a->is_nullptr && !b->is_nullptr) ||
+         (a->kind == TY_ARRAY && b->kind == TY_ARRAY && a->array_len == b->array_len)) {
+    a = a->base;
+    b = b->base;
+  }
+  return same_type_nocv(a, b);
+}
+
 static Node *const_cast_to(Node *e, Type *ty, Token *tok) {
   if (e->kind == ND_CXX_SET || e->kind == ND_CXX_LIST)
     return NULL;
   if (is_ref(ty)) {
-    if (!same_type_nocv(e->ty, ty->base) || ty->base->kind == TY_FUNC || (ty->ref == 1 && cat_of(e) != CAT_LVALUE))
+    if (!similar(e->ty, ty->base) || ty->base->kind == TY_FUNC || (ty->ref == 1 && cat_of(e) != CAT_LVALUE))
       return NULL;
     return set_cat(view_as(materialize(e), ty->base), ty->ref == 1 ? CAT_LVALUE : CAT_XVALUE);
   }
@@ -2869,11 +2879,15 @@ static Node *address_of(Token **rest, Token *tok) {
         Decl *r = real_decl(d);
         CxxClass *c = r->scope->cls;
         int64_t off = 0;
+        bool early = !c->is_complete && !c->in_template && early_offset(c, r->member, &off);
+        if (early)                     // in place of what is not known yet
+          off -= r->member->offset;
         for (; r->inner; r = r->inner)
           off += r->member->offset;
         if (r->member->is_bitfield || is_ref(r->ty))
           error_tok(at, "a pointer to a %s", is_ref(r->ty) ? "reference member" : "bit-field");
-        require_complete(c->ty, at);
+        if (!early)
+          require_complete(c->ty, at);
         return num(off + r->member->offset, member_ptr_to(r->ty, c), start);
       }
       if (d && d->kind == D_FUNC) {

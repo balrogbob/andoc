@@ -34,7 +34,7 @@ static Type *enum_specifier(Token **rest, Token *tok, Spec *s);
 
 static bool is_type_keyword(Token *tok);
 static void add_alias(Scope *sc, Decl *e, Decl *set);
-static void add_using(Scope *sc, Scope *ns);
+static void add_using(Scope *sc, Scope *ns, int seq);
 static Token *static_assertion(Token *tok);
 static Token *skip_initializer_at(Token *tok);
 static Token *pragma(Token *tok);
@@ -472,6 +472,8 @@ static bool names_ctor(Token *tok) {
     if (is(t, T_LPAREN)) {   // C (*p)(int), C (&f()), C (C::*m), C (f)(int) are declarators
       if (t->next->kind == TK_IDENT && is(t->next->next, T_RPAREN) && !names_type(t->next))
         return false;
+      if (is(skip_balanced(t), T_LPAREN))
+        return false;
       t = is_qualified(t->next) ? skip_qualifiers(t->next) : t->next;
       return !is(t, T_STAR) && !is(t, T_AND) && !is(t, T_ANDAND);
     }
@@ -762,7 +764,7 @@ static void try_params(void *arg) {
   check_delayed_access(delay, NULL);
   cx.scope = saved;
   p->end = t;
-  if (is(t, T_LPAREN) || (t->kind != TK_PUNCT && t->kind != TK_KEYWORD) || is(t, T_DOT) || is(t, T_INC))
+  if (is(t, T_LPAREN) || (t->kind != TK_PUNCT && t->kind != TK_KEYWORD && !is_requires(t)) || is(t, T_DOT) || is(t, T_INC))
     error_tok(t, "not a parameter list");
 }
 
@@ -1705,6 +1707,26 @@ static void explicit_function(CxxFunc *fn, Spec *s, Declarator *d) {
   }
 }
 
+// Whether the token is from a header of the C++ library.
+static bool in_cxx_library(Token *tok) {
+  static File *last;
+  static bool result;
+  while (tok->origin)
+    tok = tok->origin;
+  if (tok->file != last) {
+    size_t n = strlen(andoc_resource_dir);
+    char *dir = format("%s%sinclude/c++", andoc_resource_dir, n && is_path_sep(andoc_resource_dir[n - 1]) ? "" : "/");
+    last = tok->file;
+    result = last->name && startswith(last->name, dir) && is_path_sep(last->name[strlen(dir)]);
+  }
+  return result;
+}
+
+// The C++ library's headers work in a program's extern "C" too.
+static bool has_c_linkage(Token *tok) {
+  return cx.linkage_c && !(cx.linkage_outer && in_cxx_library(tok));
+}
+
 // Up to where the code being read can see the namespaces around it.
 static int visible_seq(void) {
   return cx.inst ? cx.seq_limit : decl_seq;
@@ -1735,7 +1757,7 @@ CxxFunc *declare_function(Spec *s, Declarator *d) {
   CxxClass *c = sc->kind == SC_CLASS ? sc->cls : NULL;
   // Clang gives an overloadable function a C++ name even in extern "C". Those
   // with enable_if are overloads of the one without. Bionic uses both.
-  bool c_linkage = cx.linkage_c && !c && !s->attr.is_overloadable && !d->attr.is_overloadable;
+  bool c_linkage = has_c_linkage(d->tok) && !c && !s->attr.is_overloadable && !d->attr.is_overloadable;
   int enable_if = s->attr.enable_if + d->attr.enable_if;
   bool is_main = sc == global_ns && !strcmp(d->name->s, "main") && !c;
 
@@ -1931,6 +1953,20 @@ CxxFunc *declare_function(Spec *s, Declarator *d) {
   return fn;
 }
 
+// From the '<' of a member initializer's template arguments to after the '>'.
+// Only brackets count: the names may not be declared yet.
+static Token *skip_init_args(Token *lt) {
+  int depth = 0;
+  for (Token *t = lt; t->kind != TK_EOF && !is(t, T_SEMI) && !is(t, T_RPAREN) && !is(t, T_RBRACE);) {
+    bool open = is(t, T_LPAREN) || is(t, T_LBRACKET) || is(t, T_LBRACE);
+    depth += is(t, T_LT) - is(t, T_GT) - 2 * is(t, T_SHR);
+    t = open ? skip_balanced(t) : t->next;
+    if (depth <= 0)
+      return t;
+  }
+  return lt->next;
+}
+
 // From the ':' or '{' of a function's body to after its '}'.
 Token *skip_body(Token *tok) {
   bool has_handlers = is(tok, T_TRY);
@@ -1942,7 +1978,7 @@ Token *skip_body(Token *tok) {
       while (!is(tok, T_LPAREN) && !is(tok, T_LBRACE)) {
         if (tok->kind == TK_EOF || is(tok, T_SEMI))
           error_tok(tok, "expected a member initializer");
-        tok = tok->next;
+        tok = is(tok, T_LT) ? skip_init_args(tok) : is(tok, T_DECLTYPE) ? skip_balanced(tok->next) : tok->next;
       }
       tok = skip_balanced(tok);
       if (is(tok, T_ELLIPSIS))
@@ -2433,10 +2469,11 @@ static void variable(Token **rest, Token *tok, Spec *s, Declarator *d) {
     v = new_decl(D_VAR, d->name, d->tok, sc);
     v->ty = ty;
     v->bindings = d->bindings;
-    v->is_extern_c = cx.linkage_c && !d->bindings;
+    bool c_linkage = has_c_linkage(d->tok);
+    v->is_extern_c = c_linkage && !d->bindings;
     v->is_internal = is_internal_scope(sc) || s->is_static ||
-                     (is_const_object(ty) && !s->is_extern && !s->is_inline && !cx.linkage_c);
-    if (cx.linkage_c && !s->is_static)
+                     (is_const_object(ty) && !s->is_extern && !s->is_inline && !c_linkage);
+    if (c_linkage && !s->is_static)
       v->is_internal = false;
     v->is_tls = s->is_tls || s->attr.is_tls;
     v->is_gnu_tls = s->attr.is_tls;
@@ -3089,7 +3126,7 @@ static Token *using_declaration(Token *tok) {
     Decl *d = sc ? lookup_in(sc, name_of(t), LK_SCOPE) : lookup(name_of(t), LK_SCOPE);
     if (!d || d->kind != D_NAMESPACE)
       error_tok(t, "'%s' is not a namespace", name_of(t)->s);
-    add_using(cx.scope, d->ns);
+    add_using(cx.scope, d->ns, ++decl_seq);
     return skip_tok(skip_attributes(t->next), T_SEMI);
   }
   if (is(tok, T_ENUM)) {
@@ -3161,11 +3198,13 @@ static void add_alias(Scope *sc, Decl *e, Decl *set) {
   bind_decl(sc, e->name, a);
 }
 
-static void add_using(Scope *sc, Scope *ns) {
+static void add_using(Scope *sc, Scope *ns, int seq) {
   for (int i = 0; i < sc->nusings; i++)
     if (sc->usings[i] == ns)
       return;
   sc->usings = realloc(sc->usings, sizeof(Scope *) * (sc->nusings + 1));
+  sc->using_seqs = realloc(sc->using_seqs, sizeof(int) * (sc->nusings + 1));
+  sc->using_seqs[sc->nusings] = seq;
   sc->usings[sc->nusings++] = ns;
 }
 
@@ -3607,7 +3646,7 @@ static Token *namespace_definition(Token *tok) {
     if (tok->kind != TK_IDENT) {
       if (!outer->anon) {
         outer->anon = new_scope(SC_NAMESPACE, outer, NULL);
-        add_using(outer, outer->anon);
+        add_using(outer, outer->anon, 0);
       }
       cx.scope = outer->anon;
       break;
@@ -3621,7 +3660,7 @@ static Token *namespace_definition(Token *tok) {
       d->ns->is_inline = is_inline;
       bind_decl(outer, d->name, d);
       if (is_inline)
-        add_using(outer, d->ns);
+        add_using(outer, d->ns, 0);
       if (outer == global_ns && !strcmp(d->name->s, "std"))
         std_ns = d->ns;
     }
@@ -3688,9 +3727,10 @@ static Token *top_declaration(Token *tok) {
     return template_declaration(tok->next, true);
   if (is(tok, T_EXTERN) && tok->next->kind == TK_STR) {
     bool saved = cx.linkage_c;
-    if (!strcmp(tok->next->str, "C"))
+    if (!strcmp(tok->next->str, "C")) {
       cx.linkage_c = true;
-    else if (!strcmp(tok->next->str, "C++"))
+      cx.linkage_outer = !in_cxx_library(tok);
+    } else if (!strcmp(tok->next->str, "C++"))
       cx.linkage_c = false;
     else
       error_tok(tok->next, "unknown linkage");

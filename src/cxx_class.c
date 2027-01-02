@@ -857,6 +857,38 @@ static bool has_zero_array(CxxClass *c) {
   return false;
 }
 
+// The offset of a member of a class whose definition is being read: what
+// follows does not change it, unless that gives the class a vptr.
+bool early_offset(CxxClass *c, Member *m, int64_t *off) {
+  if (!c->is_parsing)
+    return false;
+  for (int i = 0; i < c->nbases; i++)
+    if (c->bases[i].is_virtual || c->bases[i].cls->is_dynamic)
+      return false;
+  for (int i = 0; i < c->nfuncs; i++)
+    if (c->funcs[i]->is_virtual)
+      return false;
+  CxxClass part = *c;
+  Member *members = NULL;
+  Layout l = {.c = &part, .align = 1, .ms = ms_bitfields(c->bit_layout), .tail = &members};
+  for (int i = 0; i < c->nbases; i++)
+    place_base(&l, c->bases[i].cls, -1);
+  int64_t bits = l.dsize * 8;
+  for (int i = 0; i < c->nfields; i++) {
+    Field f = c->fields[i];
+    Member copy = *f.member;
+    f.member = &copy;
+    place_field(&l, &f, &bits);
+    l.tail = &members;
+    if (c->fields[i].member == m) {
+      *off = copy.offset;
+      c->has_early_offset = true;
+      return true;
+    }
+  }
+  return false;
+}
+
 void layout_class(CxxClass *c) {
   Token *tok = c->tok;
   c->ty->is_packed = c->packed;
@@ -889,6 +921,8 @@ void layout_class(CxxClass *c) {
   c->is_empty = empty;
   c->has_empty_part |= empty;
 
+  if (c->is_dynamic && c->has_early_offset)
+    error_tok(tok, "a pointer to a member of '%s' was made before its virtual functions were known", cxx_type_str(c->ty));
   if (c->is_dynamic) {
     choose_primary(c);
     if (!c->primary) {

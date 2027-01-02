@@ -491,7 +491,12 @@ static void capture_all(Lambda *l, Token *tok, Token *end) {
     if (tok->kind != TK_IDENT || is(prev, T_DOT) || is(prev, T_ARROW) || is(prev, T_SCOPE))
       continue;
     Decl *d = lookup(name_of(tok), LK_ALL);
-    if (!d || lookup_ambiguous)
+    if (!d || lookup_ambiguous || (d->ty && uses_auto(d->ty)))
+      continue;
+    bool is_param = false;
+    for (int i = 0; i < l->tmpl->npparams; i++)
+      is_param |= l->tmpl->pparams[i].name == d->name;
+    if (is_param)
       continue;
     if (d->kind == D_PACK && !d->is_type_pack) {
       for (int i = 0; i < d->nelems; i++)

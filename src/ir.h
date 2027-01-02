@@ -519,6 +519,8 @@ void ir_compute_cfg(IrFunc *f);
 void ir_compute_edges(IrFunc *f);
 // Remove blocks unreachable from the entry and renumber ids.
 void ir_remove_unreachable(IrFunc *f);     // then ir_compute_cfg
+void ir_compact(IrFunc *f);
+void ir_own_args(IrInst *in);               // of a copied instruction: its registers can be renamed
 void ir_drop_unreachable(IrFunc *f);       // then ir_compute_edges
 
 // The order in which to place the frame slots: the most used ones first, for
