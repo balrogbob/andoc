@@ -138,16 +138,16 @@ void vector_operator(Node *n) {
   case ND_COND: {
     if (!opt_cxx_version)
       break;
-    Type *c = n->cond->ty, *t;
-    if (!is_vector(n->then->ty) && !is_vector(n->els->ty)) {
-      Type *base = arith_common(n->then->ty, n->els->ty);
+    Type *c = nx(n)->cond->ty, *t;
+    if (!is_vector(nx(n)->then->ty) && !is_vector(nx(n)->els->ty)) {
+      Type *base = arith_common(nx(n)->then->ty, nx(n)->els->ty);
       if (!is_real(base) || base->size != c->base->size)
         error_tok(n->tok, "the operands of ?: do not fit the vector of conditions");
       t = vector_of(base, c->array_len, NULL);
-      n->then = spread(n->then, t, false);
-      n->els = spread(n->els, t, false);
+      nxw(n)->then = spread(nx(n)->then, t, false);
+      nxw(n)->els = spread(nx(n)->els, t, false);
     } else {
-      t = match_operands(n, &n->then, &n->els);
+      t = match_operands(n, &nxw(n)->then, &nxw(n)->els);
     }
     if (t->array_len != c->array_len || t->base->size != c->base->size || !is_integer(c->base))
       error_tok(n->tok, "the operands of ?: do not fit the vector of conditions");
@@ -164,7 +164,7 @@ void vector_operator(Node *n) {
     return;
   }
   error_tok(n->tok, "invalid operand of type '%s'",
-            type_str(n->kind == ND_COND ? n->cond->ty : is_vector(n->lhs->ty) ? n->lhs->ty : n->rhs->ty));
+            type_str(n->kind == ND_COND ? nx(n)->cond->ty : is_vector(n->lhs->ty) ? n->lhs->ty : n->rhs->ty));
 }
 
 //
@@ -229,8 +229,8 @@ void vector_constant(Node *n, char *out) {
   for (int i = 0; i < len; i++) {
     char *to = out + i * size;
     if (n->kind == ND_VSHUF) {
-      if (n->lanes[i] >= 0)
-        memcpy(to, a + n->lanes[i] * size, size);
+      if (nx(n)->lanes[i] >= 0)
+        memcpy(to, a + nx(n)->lanes[i] * size, size);
       continue;
     }
     int from_size = from->base->size;
@@ -295,8 +295,8 @@ static Node *shuffle_builtin(Token **rest, Token *tok, bool clang) {
     }
     if (!len || (len & (len - 1)))
       error_tok(at, "the number of elements of a vector is not a power of two");
-    n->lanes = xcalloc(len, 1);
-    memcpy(n->lanes, lanes, len);
+    nxw(n)->lanes = xcalloc(len, 1);
+    memcpy(nx(n)->lanes, lanes, len);
     n->ty = len == ty->array_len ? ty : vector_of(ty->base, len, NULL);
   } else {
     if (equal(tok, ","))
@@ -312,13 +312,13 @@ static Node *shuffle_builtin(Token **rest, Token *tok, bool clang) {
     if (is_const_node(mask) && quiet_constant(mask) && len <= 64) {
       char *bytes = xcalloc(mask->ty->size, 1);
       vector_constant(mask, bytes);
-      n->lanes = xcalloc(len, 1);
+      nxw(n)->lanes = xcalloc(len, 1);
       for (int i = 0; i < len; i++)
-        n->lanes[i] = bytes[i * ty->base->size] & (a == b ? len - 1 : 2 * len - 1);
+        nx(n)->lanes[i] = bytes[i * ty->base->size] & (a == b ? len - 1 : 2 * len - 1);
       free(bytes);
     } else {
       n->kind = ND_VSHUFV;
-      n->cond = mask;
+      nxw(n)->cond = mask;
     }
   }
   n->lhs = a;
@@ -379,7 +379,7 @@ static Node *insn_builtin(Token **rest, Token *tok, InsnKind kind) {
   *rest = skip(tok, ")");
   Type *ty = ret && is_integer(ret) ? int_promote(ret) : ret;
   Node *n = new_node(ND_INSN, at);
-  n->insn = new_insn(kind, text, ty, &args, at);
+  nxw(n)->insn = new_insn(kind, text, ty, &args, at);
   n->args = args;
   n->ty = ret ? ty : ty_void;
   if (ret && ret->kind == TY_STRUCT)
@@ -454,7 +454,7 @@ static bool is_held(Node *e) {
   if (e->kind == ND_CAST && is_vector(e->ty))
     return is_held(e->lhs);
   return e->kind == ND_NUM || (e->kind == ND_VAR && e->var->name == temp_name) ||
-         (e->kind == ND_INSN && !e->args && e->insn->kind == INSN_PURE);
+         (e->kind == ND_INSN && !e->args && nx(e)->insn->kind == INSN_PURE);
 }
 
 // e as an object in memory.
@@ -482,16 +482,16 @@ static Node *insn(Type *ty, char *text, Node *a, Node *b, Node *c, Token *tok) {
   for (int i = 0; i < 3 && arg[i]; i++) {
     Node *n = xcalloc(1, sizeof(Node));   // the operand may be in another list too
     if (is_integer(arg[i]->ty) && !arg[i]->exact && is_const_node(arg[i]))   // looks like none
-      *n = *mk(ND_COMMA, arg[i]->ty, tok, mk(ND_NULL_EXPR, ty_void, tok, NULL, NULL), arg[i]);
+      copy_node(n, mk(ND_COMMA, arg[i]->ty, tok, mk(ND_NULL_EXPR, ty_void, tok, NULL, NULL), arg[i]));
     else
-      *n = *arg[i];
+      copy_node(n, arg[i]);
     n->vec = n;
     n->next = NULL;
     *end = n;
     end = &n->next;
   }
   Node *n = mk(ND_INSN, ty, tok, NULL, NULL);
-  n->insn = new_insn(INSN_PURE, text, ty, &args, tok);
+  nxw(n)->insn = new_insn(INSN_PURE, text, ty, &args, tok);
   n->args = args;
   return n;
 }
@@ -587,8 +587,8 @@ static bool is_zero(Node *n) {
   while (n->kind == ND_CAST && is_vector(n->ty))
     n = n->lhs;
   return n->kind == ND_INSN && !n->args &&
-         (!strcmp(n->insn->s.text, "pxor %0, %0") || !strcmp(n->insn->s.text, "movi %0.2d, #0") ||
-          !strcmp(n->insn->s.text, "vpxor %x0, %x0, %x0"));
+         (!strcmp(nx(n)->insn->s.text, "pxor %0, %0") || !strcmp(nx(n)->insn->s.text, "movi %0.2d, #0") ||
+          !strcmp(nx(n)->insn->s.text, "vpxor %x0, %x0, %x0"));
 }
 
 // Whether a and b, lowered or not, are the same value, which can be computed twice.
@@ -597,7 +597,7 @@ static bool same_value(Node *a, Node *b) {
     return false;
   switch (a->kind) {
   case ND_VAR: return a->var == b->var && !a->ty->is_volatile;
-  case ND_NUM: return is_flonum(a->ty) ? !memcmp(&a->fval, &b->fval, 10) : a->val == b->val && !a->wide;
+  case ND_NUM: return is_flonum(a->ty) ? !memcmp(&nxw(a)->fval, &nxw(b)->fval, 10) : a->val == b->val && !nx(a)->wide;
   case ND_CAST: return a->ty->is_unsigned == b->ty->is_unsigned && same_value(a->lhs, b->lhs);
   default: return false;
   }
@@ -719,9 +719,9 @@ static Node *in_lane0(Node *e, bool zero) {
     if (e->kind == ND_DEREF && !e->ty->is_volatile) {   // a load leaves zeros in the rest
       Node *n = mk(ND_INSN, ty, e->tok, NULL, NULL);
       n->args = xcalloc(1, sizeof(Node));
-      *n->args = *e->lhs;
+      copy_node(n->args, e->lhs);
       n->args->next = NULL;
-      n->insn = new_insn(INSN_LOAD, x86() ? "movss %1, %0" : "ldr %s0, %1", ty, &n->args, e->tok);
+      nxw(n)->insn = new_insn(INSN_LOAD, x86() ? "movss %1, %0" : "ldr %s0, %1", ty, &n->args, e->tok);
       return n;
     }
     Node *z = constant_splat(ty, 1, 0, e->tok);
@@ -1790,7 +1790,7 @@ static void lower_list(Node **pp) {
     Node *next = (*pp)->next, *r = lower(*pp);
     if (r != *pp) {   // the replacement may be shared: link a copy
       Node *c = xcalloc(1, sizeof(Node));
-      *c = *r;
+      copy_node(c, r);
       c->vec = c;
       c->next = next;
       *pp = c;
@@ -1803,11 +1803,11 @@ static void lower_children(Node *n) {
     n->lhs = lower_lvalue(n->lhs);
   else if (n->lhs)
     n->lhs = lower(n->lhs);
-  Node **child[] = {&n->rhs, &n->init, &n->cond, &n->inc, &n->then, &n->els, &n->cas_addr, &n->cas_old, &n->cas_new};
+  Node **child[] = {&n->rhs, &nxw(n)->init, &nxw(n)->cond, &nxw(n)->inc, &nxw(n)->then, &nxw(n)->els, &nxw(n)->cas_addr, &nxw(n)->cas_old, &nxw(n)->cas_new};
   for (int i = 0; i < (int)(sizeof(child) / sizeof(child[0])); i++)
     if (*child[i])
       *child[i] = lower(*child[i]);
-  Node **list[] = {&n->body, &n->args, &n->asm_outputs, &n->asm_inputs};
+  Node **list[] = {&n->body, &n->args, &nxw(n)->asm_outputs, &nxw(n)->asm_inputs};
   for (int i = 0; i < 4; i++)
     if (*list[i])
       lower_list(list[i]);
@@ -1831,10 +1831,10 @@ static Node *lower_value(Node *n) {
       check_size(n->lhs->ty, tok);
   switch (n->kind) {
   case ND_INSN:
-    if ((n->insn->wide || n->insn->s.text[0] == 'v') && x86() && !(fn->isa & ISA_AVX)) {
-      Insn *sse = insn_sse(n->insn);
+    if ((nx(n)->insn->wide || nx(n)->insn->s.text[0] == 'v') && x86() && !(fn->isa & ISA_AVX)) {
+      Insn *sse = insn_sse(nx(n)->insn);
       if (sse)
-        n->insn = sse;
+        nxw(n)->insn = sse;
       else if (!fn->avx_tok)
         fn->avx_tok = tok;
     }
@@ -1863,11 +1863,11 @@ static Node *lower_value(Node *n) {
   }
   case ND_VSHUF: {
     Node *a = lower(n->lhs);
-    return shuffle(ty, a, n->rhs == n->lhs ? a : cast(lower(n->rhs), a->ty), n->lanes);
+    return shuffle(ty, a, n->rhs == n->lhs ? a : cast(lower(n->rhs), a->ty), nx(n)->lanes);
   }
   case ND_VSHUFV: {
     Node *a = lower(n->lhs), *b = n->rhs ? lower(n->rhs) : NULL;
-    return shuffle_variable(n, a, b, lower(n->cond));
+    return shuffle_variable(n, a, b, lower(nx(n)->cond));
   }
   case ND_VCONV:
     return convert(n, lower(n->lhs));
@@ -1895,14 +1895,14 @@ static Node *lower_value(Node *n) {
   case ND_BITNOT:
     return vnot(lower(n->lhs));
   case ND_COND: {
-    if (!is_vector(n->cond->ty))
+    if (!is_vector(nx(n)->cond->ty))
       return NULL;
-    NodeKind k = n->cond->kind;
-    Node *c = n->cond;
+    NodeKind k = nx(n)->cond->kind;
+    Node *c = nx(n)->cond;
     if (k != ND_EQ && k != ND_NE && k != ND_LT && k != ND_LE)
       c = not_zero(c);
-    Node *mask = lower(c), *a = hold(lower(n->then));
-    return select_bits(mask, a, hold(lower(n->els)));
+    Node *mask = lower(c), *a = hold(lower(nx(n)->then));
+    return select_bits(mask, a, hold(lower(nx(n)->els)));
   }
   case ND_CAST: {
     Node *a = lower(n->lhs);
@@ -1943,8 +1943,8 @@ static bool touches_vector(Node *n) {
 
 static bool has_label(Node *n) {
   for (; n; n = n->next)
-    if (n->kind == ND_LABEL || n->kind == ND_CASE || has_label(n->lhs) || has_label(n->rhs) || has_label(n->cond) ||
-        has_label(n->then) || has_label(n->els) || has_label(n->init) || has_label(n->inc) || has_label(n->body) ||
+    if (n->kind == ND_LABEL || n->kind == ND_CASE || has_label(n->lhs) || has_label(n->rhs) || has_label(nx(n)->cond) ||
+        has_label(nx(n)->then) || has_label(nx(n)->els) || has_label(nx(n)->init) || has_label(nx(n)->inc) || has_label(n->body) ||
         has_label(n->args))
       return true;
   return false;
@@ -1966,23 +1966,23 @@ static int truth(Node *n) {
 // instructions by a constant in this way. Returns what is left of n.
 static Node *without_dead(Node *n) {
   bool logical = n->kind == ND_LOGAND || n->kind == ND_LOGOR;
-  Node *c = logical ? n->lhs : n->kind == ND_COND || n->kind == ND_IF ? n->cond : NULL;
+  Node *c = logical ? n->lhs : n->kind == ND_COND || n->kind == ND_IF ? nx(n)->cond : NULL;
   int on = c ? truth(c) : -1;
   if (on < 0)
     return n;
   if (logical)
     return on != (n->kind == ND_LOGOR) || has_label(n->rhs) ? n : num(on, ty_int, n->tok);
-  Node *dead = on ? n->els : n->then;
+  Node *dead = on ? nx(n)->els : nx(n)->then;
   if (!dead || has_label(dead))
     return n;
   if (n->kind == ND_IF) {
     if (on)
-      n->els = NULL;
+      nxw(n)->els = NULL;
     else
-      n->then = mk(ND_BLOCK, NULL, n->tok, NULL, NULL);
+      nxw(n)->then = mk(ND_BLOCK, NULL, n->tok, NULL, NULL);
     return n;
   }
-  Node *live = on ? n->then : n->els;
+  Node *live = on ? nx(n)->then : nx(n)->els;
   return live->ty == n->ty || (is_vector(n->ty) && is_vector(live->ty)) || n->ty->kind == TY_VOID ? live : n;
 }
 
@@ -2024,10 +2024,10 @@ static bool scan(Node *n) {
         if (v->kind == ND_VAR)
           v->var->addr_taken = true;
     found |= n->kind == ND_INSN || (n->ty && is_vector(n->ty));
-    found |= scan(n->lhs) | scan(n->rhs) | scan(n->cond) | scan(n->then) | scan(n->els);
-    found |= scan(n->init) | scan(n->inc) | scan(n->body) | scan(n->args);
-    found |= scan(n->cas_addr) | scan(n->cas_old) | scan(n->cas_new);
-    found |= scan(n->asm_outputs) | scan(n->asm_inputs);
+    found |= scan(n->lhs) | scan(n->rhs) | scan(nx(n)->cond) | scan(nx(n)->then) | scan(nx(n)->els);
+    found |= scan(nx(n)->init) | scan(nx(n)->inc) | scan(n->body) | scan(n->args);
+    found |= scan(nx(n)->cas_addr) | scan(nx(n)->cas_old) | scan(nx(n)->cas_new);
+    found |= scan(nx(n)->asm_outputs) | scan(nx(n)->asm_inputs);
   }
   return found;
 }

@@ -61,8 +61,11 @@ void *xcalloc(size_t n, size_t size) {
 void *arena_alloc(size_t size) {
   static char *cur, *end;
   static size_t chunk = 1 << 20;
-  size = (size + 15) & ~(size_t)15;
-  if ((size_t)(end - cur) < size) {
+  // Only a multiple of 16 can be the size of something that needs 16 bytes.
+  size = (size + 7) & ~(size_t)7;
+  if (!(size & 15))
+    cur = (char *)(((uintptr_t)cur + 15) & ~(uintptr_t)15);
+  if (cur >= end || (size_t)(end - cur) < size) {
     size_t n = size > chunk ? size : chunk;
 #ifdef _WIN32
     cur = xcalloc(1, n);
@@ -545,11 +548,18 @@ noreturn void error_at(char *loc, char *fmt, ...) {
 }
 
 jmp_buf *error_trap;
+void (*before_leave)(void);
+
+static noreturn void leave_attempt(void) {
+  if (before_leave)
+    before_leave();
+  longjmp(*error_trap, 1);
+}
 void (*error_context)(void);
 
 noreturn void error_tok(Token *tok, char *fmt, ...) {
   if (error_trap)
-    longjmp(*error_trap, 1);
+    leave_attempt();
   va_list ap;
   va_start(ap, fmt);
   verror_at("error", tok->filename, tok->file->contents, tok->line_no, tok->loc, fmt, ap);
@@ -702,7 +712,7 @@ void diag_tok(Token *tok, int level, char *opt, char *fmt, ...) {
     level = DG_WARN;
   if (error_trap) {
     if (level == DG_ERROR)
-      longjmp(*error_trap, 1);
+      leave_attempt();
     return;
   }
   if (level == DG_OFF || (level == DG_WARN && opt_quiet_warnings) || in_system_header(use->file))

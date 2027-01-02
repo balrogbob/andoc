@@ -141,24 +141,38 @@ struct Scope {
 typedef enum { D_VAR, D_FUNC, D_TYPE, D_ENUMERATOR, D_NAMESPACE, D_FIELD, D_TEMPLATE, D_PACK } DeclKind;
 typedef enum { AC_PUBLIC, AC_PROTECTED, AC_PRIVATE } Access;
 
+// As for nodes, the fields that few declarations have are in a DeclX: read them
+// with dx(decl)->field, set them with dxw(decl)->field, and copy a declaration
+// with copy_decl().
+typedef struct DeclX {
+  Decl *owner;
+  char *deprecated;
+  Decl *inner;         // D_FIELD of an anonymous union: the field there; `member` is the union
+  Token *init_tok;     // static member: '=' or '{' of the initializer in the class, parsed on demand
+  Scope *ns;           // D_NAMESPACE
+  Decl *anon_field;    // D_VAR: member of an anonymous union in a function
+  int discriminator;   // local entity: number among those of the same name in its function
+  Scope *init_scope;   // where init_tok is parsed, if not in scope
+  int init_seq;
+  Decl **elems;        // D_PACK: a declaration for each element
+  int nelems;
+  Capture *capture;    // D_VAR: an init-capture
+  Binding *binding;    // D_VAR: a name of a structured binding
+  Decl **bindings;     // D_VAR: the variable of one: its names, then NULL
+  char **abi_tags;     // class, enumeration, variable: ends with NULL, or NULL
+  Attr *attr;          // D_VAR: those of a static member's declaration, or NULL
+  int init_priority;   // D_VAR: the attribute's number, or 0
+} DeclX;
+
 struct Decl {
   DeclKind kind;
-  Decl *next;          // functions of the same name in the same scope
-  Decl *scope_next;
-  Name *name;
-  Token *tok;
-  Scope *scope;
   int seq;             // position in the program: earlier declarations have smaller ones
   Access access;
-  Decl *target;        // a using-declaration's: what it names
-  Type *ty;            // variable, field, type
+  int visibility;      // what #pragma GCC visibility and what is around it say
   bool is_tag;         // D_TYPE: a class or enum itself, not a typedef
   bool is_injected;    // the class's name inside the class
   bool is_builtin;     // declared by the compiler
   bool is_tentative_auto;  // its initializer is being parsed
-  char *deprecated;
-
-  Obj *var;            // D_VAR; the pointer for a parameter passed by address
   bool is_param;
   bool is_hidden;      // declared only by a friend declaration: found through arguments only
   bool is_static_member;
@@ -176,35 +190,33 @@ struct Decl {
   bool attr_used;
   bool is_mutable;     // field
   bool by_ptr;         // parameter or result object: var is its address
-  Decl *inner;         // D_FIELD of an anonymous union: the field there; `member` is the union
-  Token *init_tok;     // static member: '=' or '{' of the initializer in the class, parsed on demand
-  int64_t val;
-  Scope *ns;           // D_NAMESPACE
-  CxxFunc *fn;         // D_FUNC
-  Member *member;      // D_FIELD
-  Decl *anon_field;    // D_VAR: member of an anonymous union in a function
-  int discriminator;   // local entity: number among those of the same name in its function
-  Template *tmpl;      // D_TEMPLATE; D_VAR: the template it is a specialization of
-  TArgs *targs;        // D_FUNC in the set of f<...>: the explicit arguments; D_VAR: of the specialization
-  TArg *targ;          // D_ENUMERATOR that is a template parameter: its value
-  Scope *init_scope;   // where init_tok is parsed, if not in scope
-  int init_seq;
   bool in_template;    // D_VAR: specialization, or static member of one
   bool is_extern_inst; // D_VAR: an explicit instantiation elsewhere has it
   bool wanted;         // D_VAR: its definition is looked for at the end of the file
-  Decl **elems;        // D_PACK: a declaration for each element
-  int nelems;
   bool is_type_pack;   // D_PACK: of types or templates
   bool is_template_pack;
+  Decl *next;          // functions of the same name in the same scope
+  Decl *scope_next;
+  Name *name;
+  Token *tok;
+  Scope *scope;
+  Decl *target;        // a using-declaration's: what it names
+  Type *ty;            // variable, field, type
+  Obj *var;            // D_VAR; the pointer for a parameter passed by address
+  int64_t val;
+  CxxFunc *fn;         // D_FUNC
+  Member *member;      // D_FIELD
+  Template *tmpl;      // D_TEMPLATE; D_VAR: the template it is a specialization of
+  TArgs *targs;        // D_FUNC in the set of f<...>: the explicit arguments; D_VAR: of the specialization
+  TArg *targ;          // D_ENUMERATOR that is a template parameter: its value
   Decl *pack;          // element of a pack in its expansion: the pack
-  Capture *capture;    // D_VAR: an init-capture
-  Binding *binding;    // D_VAR: a name of a structured binding
-  Decl **bindings;     // D_VAR: the variable of one: its names, then NULL
-  char **abi_tags;     // class, enumeration, variable: ends with NULL, or NULL
-  Attr *attr;          // D_VAR: those of a static member's declaration, or NULL
-  int init_priority;   // D_VAR: the attribute's number, or 0
-  int visibility;      // what #pragma GCC visibility and what is around it say
+  DeclX *x;            // the fields that few declarations have, or NULL
 };
+
+extern const DeclX no_decl_x;
+static inline const DeclX *dx(const Decl *d) { return d->x ? d->x : &no_decl_x; }
+DeclX *dxw(Decl *d);
+void copy_decl(Decl *to, const Decl *from);
 
 static inline Decl *real_decl(Decl *d) {
   while (d->target)
@@ -268,7 +280,8 @@ struct CxxFunc {
   bool is_parsing;
   bool is_done;
 
-  Attr attr;
+  Attr *attrs;         // those that it has other than isa, or NULL: read with fn_attr()
+  unsigned isa;        // with ISA_KNOWN once it is known
   Obj *obj;                // the function; base object constructor or destructor (C2, D2)
   bool for_whole, for_base; // obj is used for whole objects, for bases
   int vindex;              // virtual: index in the vtable of cls, from the address point
@@ -293,6 +306,11 @@ struct CxxFunc {
   Formula *normal;
   Token *used_at;          // specialization: what asked for it first
 };
+
+extern const Attr no_attr;
+static inline const Attr *fn_attr(const CxxFunc *fn) { return fn->attrs ? fn->attrs : &no_attr; }
+void set_fn_attr(CxxFunc *fn, const Attr *a);
+void add_fn_attr(CxxFunc *fn, Attr *a);
 
 // Parameters first to first + n - 1 are the pack called name.
 typedef struct FnPack {
@@ -453,13 +471,13 @@ struct TParams {
 struct TArg {
   Type *ty;                // the type, or the type of the value
   bool is_value;
+  bool is_expansion;       // pattern: followed by '...'
   int64_t val;             // with obj: the offset
   Decl *obj;               // the value is the address of this, or a pointer to this member
   Node *node;              // value not yet converted to the parameter's type
   Template *tmpl;
   TArgs *pack;
   Dep *dep;
-  bool is_expansion;       // pattern: followed by '...'
 };
 
 struct TArgs {
@@ -725,6 +743,8 @@ typedef struct {
 } SavedState;
 void save_state(SavedState *s);
 void restore_state(SavedState *s);
+void *constant_run(void);               // cxx_const.c: the evaluation in progress, or NULL
+void end_constant_runs(void *until);    // those begun inside that one
 
 // Calls f(arg); false if it reported an error, which is then not printed and
 // leaves the parser's state as it was.

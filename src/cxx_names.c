@@ -166,13 +166,23 @@ void restore_state(SavedState *s) {
 // first_delayed on are the innermost declaration's.
 static int ndelayed, first_delayed;
 
+// The evaluation of a constant that the attempt is part of. Those begun since
+// then end with a failed attempt, while their stack frames still exist.
+static void *attempt_run;
+
+static void end_attempt_runs(void) { end_constant_runs(attempt_run); }
+
 bool cxx_try(void (*f)(void *), void *arg) {
   int first = first_delayed, n = ndelayed;
   jmp_buf here, *outer = error_trap;
+  void *outer_run = attempt_run;
+  attempt_run = constant_run();
+  before_leave = end_attempt_runs;
   SavedState *s = xcalloc(1, sizeof(SavedState));
   save_state(s);
   if (setjmp(here)) {
     error_trap = outer;
+    attempt_run = outer_run;
     restore_state(s);
     free(s);
     first_delayed = first;
@@ -185,6 +195,7 @@ bool cxx_try(void (*f)(void *), void *arg) {
   f(arg);
   cx.delay_access = delay;
   error_trap = outer;
+  attempt_run = outer_run;
   free(s);
   return true;
 }
@@ -248,6 +259,25 @@ static Binding *get_binding(Scope *sc, Name *name) {
   return b;
 }
 
+const DeclX no_decl_x;
+
+DeclX *dxw(Decl *d) {
+  if (!d->x || d->x->owner != d) {
+    DeclX *x = arena_alloc(sizeof(DeclX));
+    if (d->x)
+      *x = *d->x;
+    x->owner = d;
+    d->x = x;
+  }
+  return d->x;
+}
+
+void copy_decl(Decl *to, const Decl *from) {
+  *to = *from;
+  if (to->x)
+    dxw(to);
+}
+
 Scope *new_scope(ScopeKind kind, Scope *parent, Name *name) {
   Scope *sc = arena_alloc(sizeof(Scope));
   sc->kind = kind;
@@ -308,7 +338,7 @@ static Decl *earlier_functions(Decl *d) {
   Decl head = {0}, *cur = &head;
   for (; d && d->seq <= cx.seq_limit; d = d->next) {
     Decl *c = xcalloc(1, sizeof(Decl));
-    *c = *d;
+    copy_decl(c, d);
     c->next = NULL;
     cur = cur->next = c;
   }
@@ -368,7 +398,7 @@ static Decl *merge(Decl *a, Decl *b) {
       if (dup)
         continue;
       Decl *c = xcalloc(1, sizeof(Decl));
-      *c = *d;
+      copy_decl(c, d);
       c->next = NULL;
       cur = cur->next = c;
     }
@@ -691,7 +721,7 @@ void check_protected(Decl *d, CxxClass *obj, Token *tok) {
 }
 
 void warn_if_deprecated(Decl *d, Token *tok) {
-  if (d->deprecated)
+  if (dx(d)->deprecated)
     diag_tok(tok, DG_WARN, "deprecated-declarations", "'%s' is deprecated%s%s", d->name->s,
-             *d->deprecated ? ": " : "", d->deprecated);
+             *dx(d)->deprecated ? ": " : "", dx(d)->deprecated);
 }

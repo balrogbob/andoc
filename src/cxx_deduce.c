@@ -64,8 +64,8 @@ static bool name_depends(Token *tok) {
   if (!d)
     return false;
   if (d->kind == D_PACK) {
-    for (int i = 0; i < d->nelems; i++)
-      if ((d->elems[i]->targ && arg_depends(d->elems[i]->targ)) || (d->elems[i]->ty && is_dependent(d->elems[i]->ty)))
+    for (int i = 0; i < dx(d)->nelems; i++)
+      if ((dx(d)->elems[i]->targ && arg_depends(dx(d)->elems[i]->targ)) || (dx(d)->elems[i]->ty && is_dependent(dx(d)->elems[i]->ty)))
         return true;
     return false;
   }
@@ -113,10 +113,10 @@ static bool same_tokens(Dep *a, Dep *b) {
     }
     Decl *p = name_in(x, a->scope), *q = name_in(y, b->scope);
     if (p && q && p->kind == D_PACK && q->kind == D_PACK) {
-      same = p->nelems == q->nelems;
-      for (int i = 0; i < p->nelems && same; i++)
-        same = p->elems[i]->targ && q->elems[i]->targ ? same_arg(p->elems[i]->targ, q->elems[i]->targ)
-                                                      : same_type(p->elems[i]->ty, q->elems[i]->ty);
+      same = dx(p)->nelems == dx(q)->nelems;
+      for (int i = 0; i < dx(p)->nelems && same; i++)
+        same = dx(p)->elems[i]->targ && dx(q)->elems[i]->targ ? same_arg(dx(p)->elems[i]->targ, dx(q)->elems[i]->targ)
+                                                      : same_type(dx(p)->elems[i]->ty, dx(q)->elems[i]->ty);
     } else if (p && q && p->targ && q->targ) {
       same = same_arg(p->targ, q->targ);
     } else if (p && q && p->is_param && q->is_param) {

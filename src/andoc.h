@@ -168,6 +168,7 @@ noreturn void error_tok(Token *tok, char *fmt, ...) __attribute__((format(ANDOC_
 int token_column(Token *tok);         // counts from 1
 void warn_tok(Token *tok, char *fmt, ...) __attribute__((format(ANDOC_PRINTF, 2, 3)));
 extern bool opt_quiet_warnings;   // -w
+extern void (*before_leave)(void); // called first, if set
 extern jmp_buf *error_trap;       // when set, error_tok jumps there and prints nothing (C++: cxx_try)
 extern void (*error_context)(void);  // called after an error's message
 void note_tok(Token *tok, char *fmt, ...) __attribute__((format(printf, 2, 3)));
@@ -283,25 +284,28 @@ struct File {
 
 struct Token {
   TokenKind kind;
+  int len;          // of the spelling, at loc
   Token *next;
   int64_t val;      // TK_NUM integer value
-  long double fval; // TK_NUM floating value
   char *loc;        // points into File.contents
-  int len;
   Type *ty;         // TK_NUM / TK_STR type
+  const long double *fval; // TK_NUM of a floating type: the value (token_fval)
   uint64_t *wide;   // TK_NUM of a _BitInt type wider than 64 bits: its limbs (ty->size bytes)
   char *str;        // TK_STR contents, already decoded, with terminating NUL(s);
                     // C++: the Name of an identifier, the ud-suffix of a TK_NUM
 
   File *file;
+  Hideset *hideset; // for macro expansion
+  Token *origin;    // if expanded from a macro, the original token
   char *filename;   // display name (honours #line)
   int line_no;
   int line_delta;
   bool at_bol;      // first token on its line
   bool has_space;   // preceded by whitespace
-  Hideset *hideset; // for macro expansion
-  Token *origin;    // if expanded from a macro, the original token
 };
+
+long double token_fval(const Token *tok);
+void set_token_fval(Token *tok, long double v);
 
 // The language version selected with -std=, as in __STDC_VERSION__ (199000 for
 // C90); 201112 without -std=. Rules that conflict with older code apply only
@@ -582,22 +586,12 @@ typedef enum { AT_ADD, AT_SUB, AT_AND, AT_OR, AT_XOR, AT_NAND } AtomicOp;
 //   pointer (stored in the variable's slot); as an lvalue, the slot itself.
 // * Obj.params is a tail of the function's Obj.locals list (shared `next`).
 // * Locals (including ret_buffer temps) arrive with offset 0; backends assign.
-struct Node {
-  NodeKind kind;
-  Node *next;    // Next node (statement lists, argument lists)
-  Type *ty;      // Type, e.g. int or pointer to int
-  Token *tok;    // Representative token
-  union {
-    Node *lowered; // bitint.c: this node's replacement, once made
-    Node *half;    // half.c: likewise, later
-    Node *vec;     // vector.c: likewise, after that
-  };
-  Node *cx;      // complex.c: likewise
-  bool cx_limited; // * and / of complex numbers under CX_LIMITED_RANGE ON
-  int8_t expect; // __builtin_expect(this, c): 1 expected zero, 2 nonzero
-
-  Node *lhs;
-  Node *rhs;
+// A file has millions of nodes, and most of them need few of the fields; the
+// others are in a NodeX, which a node has once one of them is set. Read them
+// with nx(node)->field and set them with nxw(node)->field. Copy a node with
+// copy_node(), or the copies would share their NodeX.
+typedef struct NodeX {
+  Node *owner;
 
   // "if" or "for" statement
   Node *cond;
@@ -609,18 +603,6 @@ struct Node {
   // "break" and "continue" labels
   char *brk_label;
   char *cont_label;
-
-  // Block or statement expression
-  Node *body;
-
-  // Struct member access
-  Member *member;
-
-  // Function call
-  Type *func_ty;
-  Node *args;       // argument expressions, already converted to parameter types
-  bool pass_by_stack;  // unused by the parser; backends may use it
-  Obj *ret_buffer;  // local temp for struct/union return values (any size)
 
   // Goto or labeled statement, or labels-as-values
   char *label;
@@ -646,45 +628,72 @@ struct Node {
   Node *asm_outputs;   // ND_VAR nodes (via next)
   Node *asm_inputs;    // (via next)
   Node *asm_labels;    // (via next)
-  bool vla_storage;    // ND_ALLOCA of a VLA declaration, freed with its block
 
   // Atomic operation
   Node *cas_addr;
   Node *cas_old;   // pointer to expected value (written back on failure)
   Node *cas_new;
   AtomicOp atomic_op;
-  bool atomic_fetch_first; // true: __atomic_fetch_add (returns old); false: __atomic_add_fetch (returns new)
 
-  // Builtins
-  BuiltinKind builtin;
-
-  // Variable
-  Obj *var;
-
-  // C++ exceptions (ND_TRY, ND_FUNCALL)
+  // C++ exceptions (ND_TRY)
+  int eh_ntypes;
   Obj *eh_ptr;      // local that receives the exception's pointer
   Obj *eh_sel;      // local int that receives the selector
   Obj **eh_types;   // type_info objects caught, in order; NULL for catch (...)
-  int eh_ntypes;
-  bool eh_cleanup;  // the handler also runs for exceptions that others catch
-  bool nothrow;     // ND_FUNCALL: cannot throw
-  bool eh_terminate; // ND_TRY: catches everything, and the handler only calls std::terminate
-  bool exact;       // ND_DIV: a pointer difference, which has no remainder
 
   // Labels, gotos, switches: the innermost declaration of a variably modified
   // type in scope here (parse.c)
   struct VmDecl *vm_scope;
 
-  bool is_literal;     // ND_COMMA(initialization, object) of a compound literal: an lvalue
-
-  uint8_t cat;         // C++: value category if it is not the one of the kind (cxx.h)
-  struct CxxInfo *cxx; // C++ nodes that no other module sees
-
   // Numeric literal
-  int64_t val;
-  long double fval;
   uint64_t *wide;   // ND_NUM of a _BitInt type wider than 64 bits: its limbs (ty->size bytes)
+  long double fval;
+} NodeX;
+
+struct Node {
+  NodeKind kind;
+  BuiltinKind builtin;
+  Node *next;    // Next node (statement lists, argument lists)
+  Type *ty;      // Type, e.g. int or pointer to int
+  Token *tok;    // Representative token
+  union {
+    Node *lowered; // bitint.c: this node's replacement, once made
+    Node *half;    // half.c: likewise, later
+    Node *vec;     // vector.c: likewise, after that
+  };
+  Node *cx;      // complex.c: likewise
+
+  Node *lhs;
+  Node *rhs;
+  Node *body;    // Block or statement expression
+  Member *member; // Struct member access
+  Obj *var;      // Variable
+  int64_t val;   // Numeric literal
+
+  // Function call
+  Type *func_ty;
+  Node *args;       // argument expressions, already converted to parameter types
+  Obj *ret_buffer;  // local temp for struct/union return values (any size)
+
+  struct CxxInfo *cxx; // C++ nodes that no other module sees
+  NodeX *x;            // the fields that few nodes have, or NULL
+
+  bool cx_limited;  // * and / of complex numbers under CX_LIMITED_RANGE ON
+  int8_t expect;    // __builtin_expect(this, c): 1 expected zero, 2 nonzero
+  bool vla_storage; // ND_ALLOCA of a VLA declaration, freed with its block
+  bool atomic_fetch_first; // true: __atomic_fetch_add (returns old); false: __atomic_add_fetch (returns new)
+  bool eh_cleanup;  // ND_TRY: the handler also runs for exceptions that others catch
+  bool nothrow;     // ND_FUNCALL: cannot throw
+  bool eh_terminate; // ND_TRY: catches everything, and the handler only calls std::terminate
+  bool exact;       // ND_DIV: a pointer difference, which has no remainder
+  bool is_literal;  // ND_COMMA(initialization, object) of a compound literal: an lvalue
+  uint8_t cat;      // C++: value category if it is not the one of the kind (cxx.h)
 };
+
+extern const NodeX no_node_x;
+static inline const NodeX *nx(const Node *n) { return n->x ? n->x : &no_node_x; }
+NodeX *nxw(Node *n);
+void copy_node(Node *to, const Node *from);
 
 Node *new_cast(Node *expr, Type *ty);
 int64_t const_expr(Token **rest, Token *tok);
@@ -780,6 +789,41 @@ typedef enum {
   TY_DEPENDENT, // C++: depends on template parameters; only in the front end's patterns
 } TypeKind;
 
+// As for nodes, the fields that few types have are in a TypeX of their own: read
+// them with tx(type)->field, set them with txw(type)->field, and copy a type
+// with copy_type(). SET_X(tx, type, field, value) makes none for a zero.
+#define SET_X(read, p, field, value) \
+  do { \
+    if ((value) || read(p)->field) \
+      read##w(p)->field = (value); \
+  } while (0)
+
+typedef struct TypeX {
+  Type *owner;
+  Type *copies;        // incomplete tagged type: its copies (via next_copy), completed with it
+  Type *next_copy;
+
+  char *vec_name;      // TY_VECTOR: its name in the ABI if that is not made from base and array_len
+  int half;            // TY_HALF: which (HALF_FLOAT16...)
+  bool may_alias;      // TY_VECTOR: an access through a pointer to it may be to any object
+
+  // Variable-length array
+  Node *vla_len;       // # of elements
+  Obj *vla_size;       // sizeof() value
+
+  // Enumeration
+  bool is_enum_fixed;  // declared with ": type" (C23)
+  Type *enum_base;     // the compatible integer type; NULL while incomplete
+  Enumerator *enumerators;
+
+  // Attributes of a tagged type: the message ("" without one), or NULL
+  char *nodiscard;
+  char *deprecated;
+
+  Type *next_bitint;   // list of every TY_BITINT type
+  Type *next_complex;  // list of every TY_COMPLEX type
+} TypeX;
+
 struct Type {
   TypeKind kind;
   int size;           // sizeof() value
@@ -790,9 +834,34 @@ struct Type {
   bool is_volatile;
   bool is_restrict;
   bool is_nullptr;    // nullptr_t: represented as a TY_PTR to void, but a type of its own
-  Type *origin;       // for type compatibility check
-  Type *copies;       // incomplete tagged type: its copies (via next_copy), completed with it
-  Type *next_copy;
+
+  // Struct
+  bool in_definition;  // its member list is being parsed
+  bool is_transparent; // __attribute__((transparent_union))
+  bool is_flexible;
+  bool is_packed;
+  bool is_complex;     // `_Complex` base; stays set when the kind has become TY_STRUCT. Of a
+                       // complex type, `base` is the type of the parts and `members` are the parts.
+
+  // Function type
+  bool is_variadic;
+  bool is_oldstyle;    // K&R "int f()" declaration: unknown parameters
+
+  // C++ (cxx.h). A reference is a TY_PTR; a member function's type has its cv
+  // in is_const and is_volatile.
+  uint8_t ref;         // 1: lvalue reference, 2: rvalue reference; TY_FUNC: ref-qualifier
+  uint8_t chr;         // wchar_t (1), char8_t (2), char16_t (3), char32_t (4)
+  bool is_scoped;      // enum class
+  bool is_small;       // enum without ": type" that is promoted to a signed type
+  bool is_noexcept;    // TY_FUNC
+  bool is_sret;        // TY_FUNC, lowered: the first parameter is the address of the result
+  bool is_pack;        // in the parameters of a dependent TY_FUNC: followed by '...'
+
+  int array_len;       // Array
+  int bit_width;       // Bit-precise integer: the N of _BitInt(N), else 0
+
+  TypeX *x;            // the fields that few types have, or NULL
+  Type *origin;        // for type compatibility check
 
   // Pointer-to or array-of type. We intentionally use the same member
   // to represent pointer/array duality in C.
@@ -802,62 +871,23 @@ struct Type {
   Token *name;
   Token *name_pos;
 
-  // Array
-  int array_len;
-  char *vec_name;      // TY_VECTOR: its name in the ABI if that is not made from base and array_len
-  int half;            // TY_HALF: which (HALF_FLOAT16...)
-  bool may_alias;      // TY_VECTOR: an access through a pointer to it may be to any object
-
-  // Variable-length array
-  Node *vla_len;   // # of elements
-  Obj *vla_size;   // sizeof() value
-
-  // Enumeration
-  Type *enum_base;          // the compatible integer type; NULL while incomplete
-  bool is_enum_fixed;       // declared with ": type" (C23)
-  Enumerator *enumerators;
-
-  // Attributes of a tagged type: the message ("" without one), or NULL
-  char *nodiscard;
-  char *deprecated;
-
-  // Struct
-  bool in_definition;       // its member list is being parsed
-  bool is_transparent;      // __attribute__((transparent_union))
-  Member *members;
-  bool is_flexible;
-  bool is_packed;
-  bool is_complex;          // `_Complex` base; stays set when the kind has become TY_STRUCT
-
-  // Bit-precise integer: the N of _BitInt(N), else 0
-  int bit_width;
-  Type *next_bitint; // list of every TY_BITINT type
-
-  // Complex type: `base` is the type of the parts, `members` are the parts.
-  Type *next_complex; // list of every TY_COMPLEX type
+  Member *members;   // Struct
 
   // Function type
   Type *return_ty;
   Type *params;      // linked via next
-  bool is_variadic;
-  bool is_oldstyle;  // K&R "int f()" declaration: unknown parameters
   Type *next;
 
-  // C++ (cxx.h). A reference is a TY_PTR; a member function's type has its cv
-  // in is_const and is_volatile.
-  uint8_t ref;       // 1: lvalue reference, 2: rvalue reference; TY_FUNC: ref-qualifier
-  uint8_t chr;       // wchar_t (1), char8_t (2), char16_t (3), char32_t (4)
-  bool is_scoped;    // enum class
-  bool is_small;     // enum without ": type" that is promoted to a signed type
-  bool is_noexcept;  // TY_FUNC
-  bool is_sret;      // TY_FUNC, lowered: the first parameter is the address of the result
   struct CxxClass *cls;  // TY_STRUCT, TY_UNION
   struct Decl *decl;     // TY_ENUM: its name
   struct Dep *dep;       // TY_DEPENDENT: what it is; TY_ARRAY, TY_FUNC: bound or noexcept that depends
                          // on parameters; a placeholder for a class template: which
-  bool is_pack;          // in the parameters of a dependent TY_FUNC: followed by '...'
   Type *mclass;      // pointer to member of this class; `base` is the member's type
 };
+
+extern const TypeX no_type_x;
+static inline const TypeX *tx(const Type *ty) { return ty->x ? ty->x : &no_type_x; }
+TypeX *txw(Type *ty);
 
 struct Enumerator {
   Enumerator *next;

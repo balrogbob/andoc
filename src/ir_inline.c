@@ -582,6 +582,12 @@ static bool may_inline(IrFunc *f, IrFunc *cf, IrInst *call, bool ret_cx, int dep
   return count_insts(cf) <= limit;
 }
 
+bool ir_never_inlined(IrFunc *f) {
+  int limit = MAX(MAX(INLINE_SIZE_O1, INLINE_SIZE_O2), MAX(INLINE_SIZE_INLINE, INLINE_SIZE_COLD));
+  limit = MAX(limit, MAX(INLINE_SIZE_CXX, INLINE_SIZE_CXX_LOOP) + f->nparams * INLINE_SIZE_CXX_CONST);
+  return !f->fn->is_always_inline && count_insts(f) > limit;
+}
+
 // Where the exceptions that leave an inlined body go on: the landing pad's
 // block without its IR_LPADs, which get the vregs *ptr and *sel. Returns NULL
 // if that block is there already, and the new block otherwise.

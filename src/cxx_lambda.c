@@ -66,13 +66,13 @@ static bool reaches(Lambda *l, Decl *d) {
 }
 
 static bool is_automatic(Decl *d) {
-  return d->kind == D_VAR && (d->capture || (d->var && d->var->is_local) || is_automatic_binding(d));
+  return d->kind == D_VAR && (dx(d)->capture || (d->var && d->var->is_local) || is_automatic_binding(d));
 }
 
 // Whether the variable's value is known without the variable.
 static bool is_known(Decl *d) {
   Obj *o = d->var;
-  return !d->capture && !d->by_ptr && o && (o->cval || (d->is_constexpr && o->is_constant));
+  return !dx(d)->capture && !d->by_ptr && o && (o->cval || (d->is_constexpr && o->is_constant));
 }
 
 // Whether d is constant for l because a lambda around l has a copy of it and
@@ -143,7 +143,7 @@ static Capture *find_capture(Lambda *l, Decl *d, Token *tok) {
   Lambda *up = lambda_of(l->cls->fn);
   if (up && !(d && owns(l->cls->fn, d)))
     find_capture(up, d, tok);
-  if (d && d->anon_field)
+  if (d && dx(d)->anon_field)
     error_tok(tok, "a member of an anonymous union cannot be captured");
   c = add_capture(l, tok);
   c->is_implicit = true;
@@ -165,7 +165,7 @@ void check_captures(CxxFunc *fn) {
 // What a variable of an enclosing function is in the body of a lambda.
 Node *captured(Decl *d, Token *tok) {
   Lambda *l = cx.closure ? lambda_of(cx.fn) : NULL;
-  if (!l || !is_automatic(d) || !(d->capture || reaches(l, d)))
+  if (!l || !is_automatic(d) || !(dx(d)->capture || reaches(l, d)))
     return NULL;
   if (cx.uneval) {
     Capture *c = l->captures;
@@ -211,7 +211,7 @@ Node *captured_constant(Node *n) {
     v = dup_node(d->var->cval);
   } else {
     Node saved = *root;
-    *root = *new_var_node(d->var, root->tok);
+    copy_node(root, new_var_node(d->var, root->tok));
     root->ty = saved.ty;
     if (!const_value(n, &v))
       v = NULL;
@@ -250,7 +250,7 @@ static void init_capture(Token **rest, Token *tok, Lambda *l, Scope *names, Node
   if (!c->init)        // copying an empty object does nothing
     c->init = num_void(name);
   c->member->ty = d->ty;
-  d->capture = c;
+  dxw(d)->capture = c;
   d->is_tentative_auto = false;
   bind_decl(names, d->name, d);
 }
@@ -259,9 +259,9 @@ static void capture_named(Lambda *l, Decl *d, bool by_ref, Token *tok) {
   bool own = owns(cx.fn, d);
   if (!own && !reaches(l, d))
     error_tok(tok, "'%s' is a variable of the enclosing function", d->name->s);
-  if (d->anon_field)
+  if (dx(d)->anon_field)
     error_tok(tok, "a member of an anonymous union cannot be captured");
-  if (!own || d->capture)
+  if (!own || dx(d)->capture)
     find_capture(lambda_of(cx.fn), d, tok);
   capture_variable(l, add_capture(l, tok), d, by_ref);
 }
@@ -313,8 +313,8 @@ static void parse_captures(Token **rest, Token *tok, Lambda *l, Scope *names, No
       Decl *d = lookup(name, LK_ALL);
       if (!d || d->kind != D_PACK || d->is_type_pack)
         error_tok(tok, "'%s' is no parameter pack", name->s);
-      for (int i = 0; i < d->nelems; i++)
-        capture_named(l, d->elems[i], by_ref, tok);
+      for (int i = 0; i < dx(d)->nelems; i++)
+        capture_named(l, dx(d)->elems[i], by_ref, tok);
       tok = tok->next->next;
       continue;
     }
@@ -385,8 +385,8 @@ static CxxFunc *parse_signature(Token **rest, Token *tok, Token *start) {
   fn->nparams = n;
   fn->packs = packs;
   if (!attr.has_target && cx.fn)     // may use what the function around it may
-    attr.isa |= cx.fn->attr.isa;
-  fn->attr = attr;
+    attr.isa |= cx.fn->isa;
+  set_fn_attr(fn, &attr);
   fn->is_auto = uses_auto(ty->return_ty);
   fn->is_inline = fn->is_defined = fn->is_user_provided = true;
   fn->is_constexpr = opt_cxx_version >= 201703;
@@ -499,16 +499,16 @@ static void capture_all(Lambda *l, Token *tok, Token *end) {
     if (is_param)
       continue;
     if (d->kind == D_PACK && !d->is_type_pack) {
-      for (int i = 0; i < d->nelems; i++)
-        if (is_automatic(d->elems[i]) && (d->elems[i]->capture || reaches(l, d->elems[i])))
-          find_capture(l, d->elems[i], tok);
+      for (int i = 0; i < dx(d)->nelems; i++)
+        if (is_automatic(dx(d)->elems[i]) && (dx(dx(d)->elems[i])->capture || reaches(l, dx(d)->elems[i])))
+          find_capture(l, dx(d)->elems[i], tok);
       continue;
     }
     bool is_member = d->scope && d->scope->kind == SC_CLASS && (d->kind == D_FIELD || (d->kind == D_FUNC && !d->fn->is_static));
     d = real_decl(d);
     if (is_member && cx.this_cls && derived_from(cx.this_cls, d->scope->cls))
       find_capture(l, NULL, tok);
-    else if (is_automatic(d) && !d->anon_field && (d->capture || reaches(l, d)))
+    else if (is_automatic(d) && !dx(d)->anon_field && (dx(d)->capture || reaches(l, d)))
       find_capture(l, d, tok);
   }
 }

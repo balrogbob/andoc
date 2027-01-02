@@ -32,7 +32,7 @@ static char *base_name(Type *ty) {
   case TY_LLONG: return ty->is_unsigned ? "unsigned long long" : "long long";
   case TY_INT128: return ty->is_unsigned ? "unsigned __int128" : "__int128";
   case TY_BITINT: return format("%s_BitInt(%d)", ty->is_unsigned ? "unsigned " : "", ty->bit_width);
-  case TY_HALF: return ty->half == HALF_FP16 ? "__fp16" : ty->half == HALF_BF16 ? "__bf16" : "_Float16";
+  case TY_HALF: return tx(ty)->half == HALF_FP16 ? "__fp16" : tx(ty)->half == HALF_BF16 ? "__bf16" : "_Float16";
   case TY_FLOAT: return "float";
   case TY_DOUBLE: return "double";
   case TY_LDOUBLE: return "long double";
@@ -111,8 +111,8 @@ static Conv pointee_conv(Type *a, Type *b) {
     return CV_OK;
   if (is_integer(a) && is_integer(b) && a->size == b->size && a->is_atomic == b->is_atomic &&
       a->kind != TY_BOOL && b->kind != TY_BOOL) {
-    Type *x = a->kind == TY_ENUM && a->enum_base ? a->enum_base : a;
-    Type *y = b->kind == TY_ENUM && b->enum_base ? b->enum_base : b;
+    Type *x = a->kind == TY_ENUM && tx(a)->enum_base ? tx(a)->enum_base : a;
+    Type *y = b->kind == TY_ENUM && tx(b)->enum_base ? tx(b)->enum_base : b;
     if (x->kind == y->kind && x->bit_width == y->bit_width)
       return CV_PTR_SIGN;
   }
@@ -152,7 +152,7 @@ static Conv conversion(Node *e, Type *to) {
       return CV_OK;
     if (from->kind != TY_PTR)
       return CV_BAD;
-    if (to->kind == TY_BOOL || (to->kind == TY_ENUM && to->enum_base && to->enum_base->kind == TY_BOOL))
+    if (to->kind == TY_BOOL || (to->kind == TY_ENUM && tx(to)->enum_base && tx(to)->enum_base->kind == TY_BOOL))
       return CV_OK;
     return is_integer(to) && !from->is_nullptr ? CV_PTR_TO_INT : CV_BAD;
   }

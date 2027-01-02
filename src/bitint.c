@@ -108,8 +108,8 @@ static uint64_t *eval_limbs(Node *node) {
   }
   switch (node->kind) {
   case ND_NUM:
-    if (node->wide) {
-      memcpy(r, node->wide, n * 8);
+    if (nx(node)->wide) {
+      memcpy(r, nx(node)->wide, n * 8);
     } else {
       r[0] = (uint64_t)node->val;
       for (int i = 1; i < n; i++)
@@ -189,7 +189,7 @@ static uint64_t *eval_limbs(Node *node) {
     return r;
   }
   case ND_COND:
-    return eval_limbs(eval_int(new_cast(node->cond, ty_bool)) ? node->then : node->els);
+    return eval_limbs(eval_int(new_cast(nx(node)->cond, ty_bool)) ? nx(node)->then : nx(node)->els);
   case ND_COMMA:
     return eval_limbs(node->rhs);
   default:
@@ -493,8 +493,8 @@ static bool safe_constant(Node *n) {
     return true;
   if (!n->ty || (!is_integer(n->ty) && !is_flonum(n->ty)))
     return false;
-  if (!safe_constant(n->lhs) || !safe_constant(n->rhs) || !safe_constant(n->cond) ||
-      !safe_constant(n->then) || !safe_constant(n->els))
+  if (!safe_constant(n->lhs) || !safe_constant(n->rhs) || !safe_constant(nx(n)->cond) ||
+      !safe_constant(nx(n)->then) || !safe_constant(nx(n)->els))
     return false;
   if ((n->kind == ND_DIV || n->kind == ND_MOD) && is_integer(n->ty) && wide_is_zero(n->rhs))
     return false;
@@ -625,7 +625,7 @@ static Node *call(char *name, Type *ret, Node **args, Token *tok) {
   for (int i = 0; args[i]; i++) {
     cur = &runtime_param(cur, args[i]->ty)->next;
     Node *a = mk(ND_NULL_EXPR, NULL, tok, NULL, NULL);
-    *a = *args[i];
+    copy_node(a, args[i]);
     a->lowered = a;
     a->next = NULL;
     last = last->next = a;
@@ -702,9 +702,9 @@ static bool is_operand_var(Operand *o, Node *dst) {
 
 static Node *pick(Node *cond, Node *a, Node *b) {
   Node *n = mk(ND_COND, a->ty, a->tok, NULL, NULL);
-  n->cond = cond;
-  n->then = a;
-  n->els = b;
+  nxw(n)->cond = cond;
+  nxw(n)->then = a;
+  nxw(n)->els = b;
   return n;
 }
 
@@ -1152,7 +1152,7 @@ static void lower_list(Node **pp) {
     Node *next = (*pp)->next, *r = lower(*pp);
     if (r != *pp) {   // the replacement may be shared: link a copy
       Node *c = mk(ND_NULL_EXPR, NULL, r->tok, NULL, NULL);
-      *c = *r;
+      copy_node(c, r);
       c->lowered = c;
       c->next = next;
       *pp = c;
@@ -1198,46 +1198,46 @@ static Node *switch_wide(Node *n) {
   // The cases become labels; a chain of comparisons jumps to them.
   Token *tok = n->tok;
   Node *head = mk(ND_BLOCK, NULL, tok, NULL, NULL), **tail = &head->body;
-  Obj *t = new_local_in(fn, n->cond->ty, tok);
+  Obj *t = new_local_in(fn, nx(n)->cond->ty, tok);
   Node *set = mk(ND_EXPR_STMT, NULL, tok, NULL, NULL);
-  set->lhs = mk(ND_ASSIGN, t->ty, tok, var(t, tok), n->cond);
+  set->lhs = mk(ND_ASSIGN, t->ty, tok, var(t, tok), nx(n)->cond);
   set->lhs->lowered = NULL;
   set->lowered = NULL;
   *tail = set;
   tail = &set->next;
-  for (Node *c = n->case_next; c; c = c->case_next) {
+  for (Node *c = nx(n)->case_next; c; c = nx(c)->case_next) {
     Node *test;
-    if (c->cas_old == c->cas_new) {
-      test = compare(ND_EQ, var(t, tok), c->cas_old);
+    if (nx(c)->cas_old == nx(c)->cas_new) {
+      test = compare(ND_EQ, var(t, tok), nx(c)->cas_old);
     } else {
-      Node *lo = compare(ND_LE, c->cas_old, var(t, tok)), *hi = compare(ND_LE, var(t, tok), c->cas_new);
+      Node *lo = compare(ND_LE, nx(c)->cas_old, var(t, tok)), *hi = compare(ND_LE, var(t, tok), nx(c)->cas_new);
       lo->lowered = hi->lowered = NULL;
       test = mk(ND_LOGAND, ty_int, tok, lo, hi);
     }
     test->lowered = NULL;
     Node *jump = mk(ND_GOTO, NULL, tok, NULL, NULL);
-    jump->unique_label = c->unique_label;
+    nxw(jump)->unique_label = nx(c)->unique_label;
     Node *s = mk(ND_IF, NULL, tok, NULL, NULL);
-    s->cond = test;
-    s->then = jump;
+    nxw(s)->cond = test;
+    nxw(s)->then = jump;
     s->lowered = NULL;
     *tail = s;
     tail = &s->next;
     c->kind = ND_LABEL;
-    c->cas_old = c->cas_new = NULL;
+    nxw(c)->cas_old = nxw(c)->cas_new = NULL;
   }
   Node *jump = mk(ND_GOTO, NULL, tok, NULL, NULL);
-  jump->unique_label = n->default_case ? n->default_case->unique_label : n->brk_label;
-  if (n->default_case)
-    n->default_case->kind = ND_LABEL;
+  nxw(jump)->unique_label = nx(n)->default_case ? nx(nx(n)->default_case)->unique_label : nx(n)->brk_label;
+  if (nx(n)->default_case)
+    nx(n)->default_case->kind = ND_LABEL;
   *tail = jump;
-  jump->next = n->then;
+  jump->next = nx(n)->then;
   Node *end = mk(ND_LABEL, NULL, tok, mk(ND_NULL_EXPR, ty_void, tok, NULL, NULL), NULL);
-  end->unique_label = n->brk_label;
-  if (n->then) {
+  nxw(end)->unique_label = nx(n)->brk_label;
+  if (nx(n)->then) {
     // n->then is one statement, but not necessarily a block
     Node *body = mk(ND_BLOCK, NULL, tok, NULL, NULL);
-    body->body = n->then;
+    body->body = nx(n)->then;
     body->lowered = NULL;
     jump->next = body;
     body->next = end;
@@ -1265,24 +1265,24 @@ static void lower_children(Node *n) {
     end_full_expression();
   if (n->rhs)
     n->rhs = lower(n->rhs);
-  if (n->init)
-    n->init = lower(n->init);
-  if (n->cond) {
+  if (nx(n)->init)
+    nxw(n)->init = lower(nx(n)->init);
+  if (nx(n)->cond) {
     if (n->kind == ND_SWITCH || n->kind == ND_BUILTIN)
-      n->cond = lower(n->cond);
+      nxw(n)->cond = lower(nx(n)->cond);
     else
-      n->cond = lower_truth(n->cond);
+      nxw(n)->cond = lower_truth(nx(n)->cond);
     if (!value)
       end_full_expression();
   }
-  if (n->inc) {
-    n->inc = lower(n->inc);
+  if (nx(n)->inc) {
+    nxw(n)->inc = lower(nx(n)->inc);
     end_full_expression();
   }
-  if (n->then)
-    n->then = lower(n->then);
-  if (n->els)
-    n->els = lower(n->els);
+  if (nx(n)->then)
+    nxw(n)->then = lower(nx(n)->then);
+  if (nx(n)->els)
+    nxw(n)->els = lower(nx(n)->els);
   if (n->body) {
     bool se = n->kind == ND_STMT_EXPR;
     stmt_expr_depth += se;
@@ -1291,15 +1291,15 @@ static void lower_children(Node *n) {
   }
   if (n->args)
     lower_list(&n->args);
-  if (n->cas_addr) {
-    n->cas_addr = lower(n->cas_addr);
-    n->cas_old = lower(n->cas_old);
-    n->cas_new = lower(n->cas_new);
+  if (nx(n)->cas_addr) {
+    nxw(n)->cas_addr = lower(nx(n)->cas_addr);
+    nxw(n)->cas_old = lower(nx(n)->cas_old);
+    nxw(n)->cas_new = lower(nx(n)->cas_new);
   }
-  if (n->asm_outputs)
-    lower_list(&n->asm_outputs);
-  if (n->asm_inputs)
-    lower_list(&n->asm_inputs);
+  if (nx(n)->asm_outputs)
+    lower_list(&nxw(n)->asm_outputs);
+  if (nx(n)->asm_inputs)
+    lower_list(&nxw(n)->asm_inputs);
 }
 
 static Node *lower_wide_value(Node *n) {
@@ -1428,12 +1428,12 @@ static Node *rewrite(Node *n) {
     }
     break;
   case ND_SWITCH:
-    if (is_wide_bitint(n->cond->ty))
+    if (is_wide_bitint(nx(n)->cond->ty))
       return switch_wide(n);
-    if (is_bitint(n->cond->ty)) {
-      n->cond = cast(lower(n->cond), work_type(n->cond->ty));
+    if (is_bitint(nx(n)->cond->ty)) {
+      nxw(n)->cond = cast(lower(nx(n)->cond), work_type(nx(n)->cond->ty));
       end_full_expression();
-      n->then = lower(n->then);
+      nxw(n)->then = lower(nx(n)->then);
       return n;
     }
     break;
@@ -1468,18 +1468,18 @@ static void find_addresses(Node *n) {
           v->var->addr_taken = true;
     find_addresses(n->lhs);
     find_addresses(n->rhs);
-    find_addresses(n->cond);
-    find_addresses(n->then);
-    find_addresses(n->els);
-    find_addresses(n->init);
-    find_addresses(n->inc);
+    find_addresses(nx(n)->cond);
+    find_addresses(nx(n)->then);
+    find_addresses(nx(n)->els);
+    find_addresses(nx(n)->init);
+    find_addresses(nx(n)->inc);
     find_addresses(n->body);
     find_addresses(n->args);
-    find_addresses(n->cas_addr);
-    find_addresses(n->cas_old);
-    find_addresses(n->cas_new);
-    find_addresses(n->asm_outputs);
-    find_addresses(n->asm_inputs);
+    find_addresses(nx(n)->cas_addr);
+    find_addresses(nx(n)->cas_old);
+    find_addresses(nx(n)->cas_new);
+    find_addresses(nx(n)->asm_outputs);
+    find_addresses(nx(n)->asm_inputs);
   }
 }
 
@@ -1509,7 +1509,7 @@ void lower_bitints(Obj *prog) {
     if (o->is_function && o->is_definition && o->body)
       lower_function(o);
 
-  for (Type *t = bitint_types; t; t = t->next_bitint) {
+  for (Type *t = bitint_types; t; t = tx(t)->next_bitint) {
     if (t->bit_width <= 64) {
       t->kind = t->size == 1 ? TY_CHAR : t->size == 2 ? TY_SHORT : t->size == 4 ? TY_INT
                 : ty_intptr->kind;

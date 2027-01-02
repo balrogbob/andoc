@@ -34,11 +34,11 @@ static Node *cast(Node *e, Type *ty) { return e->ty == ty ? e : mk(ND_CAST, ty, 
 
 static Node *insn1(Type *ty, char *text, Node *a) {
   Node *n = mk(ND_INSN, ty, a->tok, NULL, NULL), *args = xcalloc(1, sizeof(Node));
-  *args = *a;
+  copy_node(args, a);
   args->next = NULL;
   if (is_const_node(a))      // an operand in a register all the same
     args = mk(ND_COMMA, a->ty, a->tok, mk(ND_NULL_EXPR, ty_void, a->tok, NULL, NULL), args);
-  n->insn = new_insn(INSN_PURE, text, ty, &args, a->tok);
+  nxw(n)->insn = new_insn(INSN_PURE, text, ty, &args, a->tok);
   n->args = args;
   return n;
 }
@@ -52,7 +52,7 @@ static Node *call1(char *name, Type *ret, Node *a) {
   c->lhs->var = runtime_function(name, fty, fn, a->tok);
   c->func_ty = fty;
   c->args = xcalloc(1, sizeof(Node));
-  *c->args = *a;
+  copy_node(c->args, a);
   c->args->next = NULL;
   c->nothrow = true;
   return c;
@@ -64,7 +64,7 @@ static bool is_carrier_constant(Node *e) { return e->kind == ND_NUM && e->ty == 
 
 static Node *to_bits(Node *e) {
   if (is_carrier_constant(e)) {
-    Node *n = new_int_node(float_const_bits(e->fval), ty_int, e->tok);
+    Node *n = new_int_node(float_const_bits(nx(e)->fval), ty_int, e->tok);
     n->ty = ty_int;
     return n;
   }
@@ -76,7 +76,7 @@ static Node *constant(uint16_t bits, Token *tok) {
   float f;
   memcpy(&f, &w, 4);
   Node *n = mk(ND_NUM, ty_float, tok, NULL, NULL);
-  n->fval = f;
+  nxw(n)->fval = f;
   return n;
 }
 
@@ -84,7 +84,7 @@ static Node *constant(uint16_t bits, Token *tok) {
 static Node *extend(Node *e) {
   if (is_carrier_constant(e)) {
     Node *n = mk(ND_NUM, ty_float, e->tok, NULL, NULL);
-    n->fval = half_value((uint16_t)float_const_bits(e->fval));
+    nxw(n)->fval = half_value((uint16_t)float_const_bits(nx(e)->fval));
     return n;
   }
   return x86() ? call1("__extendhfsf2", ty_float, e) : insn1(ty_float, "fcvt %s0, %h1", e);
@@ -94,7 +94,7 @@ static Node *extend(Node *e) {
 static Node *to_half(Node *e) {
   Type *ty = unqualified(e->ty);
   if (e->kind == ND_NUM)
-    return constant(half_bits(e->fval), e->tok);
+    return constant(half_bits(nx(e)->fval), e->tok);
   if (ty->kind == TY_LDOUBLE && target.long_double_is_double)
     e = cast(e, ty = ty_double);
   if (ty->kind == TY_LDOUBLE)
@@ -118,7 +118,7 @@ static Node *element(Node *n) {
 // n for a condition or as an operand that is computed with: not a half.
 static Node *plain(Node *n) {
   bool half = n && is_half(n->ty);
-  if (half && n->ty->half == HALF_BF16)
+  if (half && tx(n->ty)->half == HALF_BF16)
     error_tok(n->tok, "operation not permitted on type '__bf16'");
   n = n ? lower(n) : NULL;
   return half ? extend(n) : n;
@@ -143,7 +143,7 @@ static void lower_children(Node *n);
 
 // Atomic operations are done with unsigned shorts.
 static void lower_atomic(Node *n) {
-  Node **address[] = {&n->lhs, &n->cas_addr, &n->cas_old}, **operand[] = {&n->rhs, &n->cas_new};
+  Node **address[] = {&n->lhs, &nxw(n)->cas_addr, &nxw(n)->cas_old}, **operand[] = {&n->rhs, &nxw(n)->cas_new};
   for (int i = 0; i < 3; i++)
     if (*address[i])
       *address[i] = cast(lower(*address[i]), pointer_to(ty_ushort));
@@ -157,7 +157,7 @@ static void lower_list(Node **pp, Node *(*lower)(Node *)) {
     Node *next = (*pp)->next, *r = lower(*pp);
     if (r != *pp) {        // it may be in another place too: link a copy
       Node *c = xcalloc(1, sizeof(Node));
-      *c = *r;
+      copy_node(c, r);
       *pp = c;
     }
     (*pp)->next = next;
@@ -167,17 +167,17 @@ static void lower_list(Node **pp, Node *(*lower)(Node *)) {
 // The half that e, a wider floating value, was made from, or NULL. To round it
 // again changes nothing, and like gcc leaves a signaling NaN alone.
 static Node *widened(Node *e) {
-  if (e->kind == ND_CAST && is_flonum(e->ty) && is_half(e->lhs->ty) && e->lhs->ty->half != HALF_BF16)
+  if (e->kind == ND_CAST && is_flonum(e->ty) && is_half(e->lhs->ty) && tx(e->lhs->ty)->half != HALF_BF16)
     return e->lhs;
   if (e->kind != ND_COND || !is_flonum(e->ty) || is_half(e->ty))
     return NULL;
-  Node *a = widened(e->then), *b = widened(e->els);
+  Node *a = widened(nx(e)->then), *b = widened(nx(e)->els);
   if (!a || !b)
     return NULL;
   Node *n = mk(ND_COND, ty_half[HALF_FLOAT16], e->tok, NULL, NULL);
-  n->cond = e->cond;
-  n->then = a;
-  n->els = b;
+  nxw(n)->cond = nx(e)->cond;
+  nxw(n)->then = a;
+  nxw(n)->els = b;
   return n;
 }
 
@@ -185,7 +185,7 @@ static Node *lower_half(Node *n) {
   Token *tok = n->tok;
   switch (n->kind) {
   case ND_NUM:
-    return constant(half_bits(n->fval), tok);
+    return constant(half_bits(nx(n)->fval), tok);
   case ND_VAR:
     if (in_register(n->var)) {
       n->ty = n->var->ty;
@@ -228,11 +228,11 @@ static Node *lower_half(Node *n) {
   case ND_CAST: {
     Type *from = n->lhs->ty;
     if (is_half(from)) {
-      if (from->half != n->ty->half && (from->half == HALF_BF16 || n->ty->half == HALF_BF16))
+      if (tx(from)->half != tx(n->ty)->half && (tx(from)->half == HALF_BF16 || tx(n->ty)->half == HALF_BF16))
         error_tok(tok, "invalid conversion to or from '__bf16'");
       return lower(n->lhs);
     }
-    if (n->ty->half == HALF_BF16)
+    if (tx(n->ty)->half == HALF_BF16)
       error_tok(tok, "invalid conversion to type '__bf16'");
     Node *h = widened(n->lhs), *e = lower(h ? h : n->lhs);
     if (h)
@@ -243,7 +243,7 @@ static Node *lower_half(Node *n) {
     return to_half(is_flonum(from) ? e : cast(e, ty_float));
   }
   case ND_ADD: case ND_SUB: case ND_MUL: case ND_DIV: case ND_NEG:
-    if (n->ty->half == HALF_BF16)
+    if (tx(n->ty)->half == HALF_BF16)
       error_tok(tok, "operation not permitted on type '__bf16'");
     if (n->kind == ND_NEG)
       return from_bits(mk(ND_BITXOR, ty_int, tok, to_bits(lower(n->lhs)), new_int_node(0x8000, ty_int, tok)));
@@ -294,22 +294,22 @@ static void lower_children(Node *n) {
   }
   if (n->rhs)
     n->rhs = sub(n->rhs);
-  n->cond = plain(n->cond);
-  Node **child[] = {&n->init, &n->inc, &n->then, &n->els, &n->cas_addr, &n->cas_old, &n->cas_new};
+  nxw(n)->cond = plain(nx(n)->cond);
+  Node **child[] = {&nxw(n)->init, &nxw(n)->inc, &nxw(n)->then, &nxw(n)->els, &nxw(n)->cas_addr, &nxw(n)->cas_old, &nxw(n)->cas_new};
   for (int i = 0; i < (int)(sizeof(child) / sizeof(child[0])); i++)
     if (*child[i])
       *child[i] = lower(*child[i]);
-  Node **list[] = {&n->body, &n->args, &n->asm_inputs};
+  Node **list[] = {&n->body, &n->args, &nxw(n)->asm_inputs};
   for (int i = 0; i < 3; i++)
     if (*list[i])
       lower_list(list[i], n->kind == ND_VLANES ? element : lower);
   if (n->kind == ND_FUNCALL && n->func_ty)
     lower_function_type(n->func_ty);
   if (n->kind == ND_ASM) {
-    for (Node *o = n->asm_outputs; o; o = o->next)
+    for (Node *o = nx(n)->asm_outputs; o; o = o->next)
       o->ty = o->var->ty;
-    for (int i = 0; i < n->asm_stmt->nops; i++) {
-      AsmOperand *op = &n->asm_stmt->ops[i];
+    for (int i = 0; i < nx(n)->asm_stmt->nops; i++) {
+      AsmOperand *op = &nx(n)->asm_stmt->ops[i];
       if (is_half(op->ty) && op->kind == AO_REG) {
         op->ty = ty_float;
         op->size = 4;
@@ -324,7 +324,7 @@ static Node *lower(Node *n) {
   Node *r = n;
   if (is_half(n->ty))
     r = lower_half(n);
-  else if ((n->kind == ND_ATOMIC_STORE && is_half(n->rhs->ty)) || (n->kind == ND_CAS && is_half(n->cas_new->ty)))
+  else if ((n->kind == ND_ATOMIC_STORE && is_half(n->rhs->ty)) || (n->kind == ND_CAS && is_half(nx(n)->cas_new->ty)))
     lower_atomic(n);
   else
     lower_children(n);
@@ -336,9 +336,9 @@ static Node *lower(Node *n) {
 // The type ty, which is not shared with the elements of vectors: those become
 // unsigned short.
 static Type *scalar_type(Type *ty) {
-  if (!is_half(ty) || canonical(ty) == ty_half[ty->half])
+  if (!is_half(ty) || canonical(ty) == ty_half[tx(ty)->half])
     return ty;
-  Type *t = copy_type(ty_half[ty->half]);
+  Type *t = copy_type(ty_half[tx(ty)->half]);
   t->is_const = ty->is_const;
   t->is_volatile = ty->is_volatile;
   return t;
@@ -355,8 +355,8 @@ static void scan(Node *n) {
       error_tok(n->tok, "arithmetic with vectors of a 2-byte floating type is not supported");
     if (n->kind == ND_ADDR && n->lhs->kind == ND_VAR)
       n->lhs->var->addr_taken = true;
-    Node *child[] = {n->lhs, n->rhs, n->cond, n->then, n->els, n->init, n->inc, n->body, n->args,
-                     n->cas_addr, n->cas_old, n->cas_new, n->asm_outputs, n->asm_inputs};
+    Node *child[] = {n->lhs, n->rhs, nx(n)->cond, nx(n)->then, nx(n)->els, nx(n)->init, nx(n)->inc, n->body, n->args,
+                     nx(n)->cas_addr, nx(n)->cas_old, nx(n)->cas_new, nx(n)->asm_outputs, nx(n)->asm_inputs};
     for (int i = 0; i < (int)(sizeof(child) / sizeof(child[0])); i++)
       if (child[i])
         scan(child[i]);

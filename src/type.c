@@ -50,6 +50,19 @@ Type *canonical(Type *ty) {
   return ty;
 }
 
+const TypeX no_type_x;
+
+TypeX *txw(Type *ty) {
+  if (!ty->x || ty->x->owner != ty) {
+    TypeX *x = arena_alloc(sizeof(TypeX));
+    if (ty->x)
+      *x = *ty->x;
+    x->owner = ty;
+    ty->x = x;
+  }
+  return ty->x;
+}
+
 static Type *new_type(TypeKind kind, int size, int align) {
   Type *ty = arena_alloc(sizeof(Type));
   ty->kind = kind;
@@ -107,7 +120,7 @@ void init_types(void) {
   ty_float = new_type(TY_FLOAT, 4, 4);
   for (int i = 0; i < HALF_NUM; i++) {
     ty_half[i] = new_type(TY_HALF, 2, 2);
-    ty_half[i]->half = i;
+    txw(ty_half[i])->half = i;
     half_element[i] = copy_type(ty_half[i]);
     half_element[i]->origin = NULL;
   }
@@ -166,20 +179,23 @@ bool is_struct_or_union(Type *ty) {
 Type *copy_type(Type *ty) {
   Type *t = arena_alloc(sizeof(Type));
   *t = *ty;
+  if (t->x)
+    txw(t);
   t->origin = ty;
   if (t->kind == TY_BITINT) {
-    t->next_bitint = bitint_types;
+    txw(t)->next_bitint = bitint_types;
     bitint_types = t;
   } else if (t->kind == TY_COMPLEX) {
-    t->next_complex = complex_types;
+    txw(t)->next_complex = complex_types;
     complex_types = t;
   }
-  t->copies = NULL;
+  if (tx(t)->copies)
+    txw(t)->copies = NULL;
   if (ty->array_len == INCOMPLETE_TAG) {
     // The copy must be completed with the original.
     Type *root = canonical(ty);
-    t->next_copy = root->copies;
-    root->copies = t;
+    txw(t)->next_copy = tx(root)->copies;
+    txw(root)->copies = t;
   }
   return t;
 }
@@ -188,18 +204,18 @@ Type *vector_of(Type *base, int len, char *name) {
   have_vectors = true;
   base = canonical(base);
   if (base->kind == TY_HALF)
-    base = half_element[base->half];
+    base = half_element[tx(base)->half];
   if (base->kind == TY_LDOUBLE && base->size == 8)
     base = ty_double;
   for (int i = 0; i < nvectors; i++) {
     Type *v = vectors[i];
-    if (v->base == base && v->array_len == len && (v->vec_name && name ? !strcmp(v->vec_name, name) : v->vec_name == name))
+    if (v->base == base && v->array_len == len && (tx(v)->vec_name && name ? !strcmp(tx(v)->vec_name, name) : tx(v)->vec_name == name))
       return v;
   }
   Type *v = new_type(TY_VECTOR, base->size * len, base->size * len);
   v->base = base;
   v->array_len = len;
-  v->vec_name = name;
+  txw(v)->vec_name = name;
   if (nvectors % 64 == 0)
     vectors = realloc(vectors, sizeof(Type *) * (nvectors + 64));
   vectors[nvectors++] = v;
@@ -232,7 +248,7 @@ Type *bitint_type(int width, bool is_unsigned) {
   Type *ty = new_type(TY_BITINT, size, align);
   ty->is_unsigned = is_unsigned;
   ty->bit_width = width;
-  ty->next_bitint = bitint_types;
+  txw(ty)->next_bitint = bitint_types;
   bitint_types = ty;
   if (slot) {
     *slot = ty;
@@ -252,24 +268,26 @@ int int_width(Type *ty) {
 void complete_copies(Type *ty) {
   ty = canonical(ty);
   Type *next;
-  for (Type *t = ty->copies; t; t = next) {
-    next = t->next_copy;
+  for (Type *t = tx(ty)->copies; t; t = next) {
+    next = tx(t)->next_copy;
     t->size = ty->size;
     t->align = ty->align;
     t->is_unsigned = ty->is_unsigned;
     t->array_len = ty->array_len;
-    t->enum_base = ty->enum_base;
-    t->is_enum_fixed = ty->is_enum_fixed;
-    t->enumerators = ty->enumerators;
-    t->nodiscard = ty->nodiscard;
-    t->deprecated = ty->deprecated;
+    SET_X(tx, t, enum_base, tx(ty)->enum_base);
+    SET_X(tx, t, is_enum_fixed, tx(ty)->is_enum_fixed);
+    SET_X(tx, t, enumerators, tx(ty)->enumerators);
+    SET_X(tx, t, nodiscard, tx(ty)->nodiscard);
+    SET_X(tx, t, deprecated, tx(ty)->deprecated);
     t->is_transparent = ty->is_transparent;
     t->members = ty->members;
     t->is_flexible = ty->is_flexible;
     t->is_packed = ty->is_packed;
-    t->next_copy = NULL;
+    if (tx(t)->next_copy)
+      txw(t)->next_copy = NULL;
   }
-  ty->copies = NULL;
+  if (tx(ty)->copies)
+    txw(ty)->copies = NULL;
 }
 
 Type *pointer_to(Type *base) {
@@ -294,7 +312,7 @@ Type *array_of(Type *base, int size) {
 Type *vla_of(Type *base, Node *expr) {
   Type *ty = new_type(TY_VLA, 0, base->align);
   ty->base = base;
-  ty->vla_len = expr;
+  txw(ty)->vla_len = expr;
   return ty;
 }
 
@@ -350,7 +368,7 @@ Type *complex_type(Type *base) {
   ty->base = base;
   ty->members = builtin_member("__real__", base, 0, 0);
   ty->members->next = builtin_member("__imag__", base, base->size, 1);
-  ty->next_complex = complex_types;
+  txw(ty)->next_complex = complex_types;
   complex_types = ty;
   if (!plain_char)
     *slot = ty;
@@ -475,13 +493,13 @@ static bool compatible_tags(Type *a, Type *b, bool same_tag) {
   bool ok = true;
   if (a->kind == TY_ENUM) {
     int na = 0, nb = 0;
-    ok = a->is_enum_fixed == b->is_enum_fixed && compatible(a->enum_base, b->enum_base, true);
-    for (Enumerator *e = b->enumerators; e; e = e->next)
+    ok = tx(a)->is_enum_fixed == tx(b)->is_enum_fixed && compatible(tx(a)->enum_base, tx(b)->enum_base, true);
+    for (Enumerator *e = tx(b)->enumerators; e; e = e->next)
       nb++;
-    Enumerator *f = b->enumerators;
-    for (Enumerator *e = a->enumerators; e && ok; e = e->next, na++) {
+    Enumerator *f = tx(b)->enumerators;
+    for (Enumerator *e = tx(a)->enumerators; e && ok; e = e->next, na++) {
       if (!f || !same_name(e->name, f->name))   // normally in the same order
-        for (f = b->enumerators; f && !same_name(e->name, f->name);)
+        for (f = tx(b)->enumerators; f && !same_name(e->name, f->name);)
           f = f->next;
       ok = f && e->val == f->val && e->is_unsigned == f->is_unsigned;
       f = f ? f->next : NULL;
@@ -519,7 +537,7 @@ static bool compatible(Type *t1, Type *t2, bool top) {
       return compatible_tags(t1, t2, false);
     Type *e = t1->kind == TY_ENUM ? t1 : t2;
     Type *o = e == t1 ? t2 : t1;
-    return e->enum_base && compatible(e->enum_base, o, true);
+    return tx(e)->enum_base && compatible(tx(e)->enum_base, o, true);
   }
 
   bool a1 = t1->kind == TY_ARRAY || t1->kind == TY_VLA, a2 = t2->kind == TY_ARRAY || t2->kind == TY_VLA;
@@ -543,12 +561,12 @@ static bool compatible(Type *t1, Type *t2, bool top) {
   case TY_LDOUBLE:
     return t1->is_unsigned == t2->is_unsigned && t1->bit_width == t2->bit_width;
   case TY_HALF:
-    return t1->half == t2->half;
+    return tx(t1)->half == tx(t2)->half;
   case TY_COMPLEX:
     return compatible(t1->base, t2->base, true);
   case TY_VECTOR:   // int8x16_t is compatible with vector_size(16) signed char, not with poly8x16_t
     return t1->array_len == t2->array_len && compatible(t1->base, t2->base, true) &&
-           (!t1->vec_name || !t2->vec_name || !strcmp(t1->vec_name, t2->vec_name));
+           (!tx(t1)->vec_name || !tx(t2)->vec_name || !strcmp(tx(t1)->vec_name, tx(t2)->vec_name));
   case TY_PTR:
     return t1->is_nullptr == t2->is_nullptr && compatible(t1->base, t2->base, false);
   case TY_ARRAY:
@@ -589,11 +607,11 @@ bool is_compatible(Type *t1, Type *t2) {
 
 // Integer promotion (C11 6.3.1.1) of an arithmetic type.
 Type *int_promote(Type *ty) {
-  if (ty->kind == TY_HALF && ty->half == HALF_FP16)
+  if (ty->kind == TY_HALF && tx(ty)->half == HALF_FP16)
     return ty_float;
   if (ty->kind == TY_ENUM) {
-    if (ty->enum_base)
-      return int_promote(ty->enum_base);
+    if (tx(ty)->enum_base)
+      return int_promote(tx(ty)->enum_base);
     if (ty->size > 4)
       return ty->is_unsigned ? ty_uintptr : ty_intptr;
     return ty->is_unsigned ? ty_uint : ty_int;
@@ -664,7 +682,7 @@ Type *arith_common(Type *a, Type *b) {
     return ty_float;
   if (a->kind == TY_HALF || b->kind == TY_HALF) {
     Type *h = a->kind == TY_HALF ? a : b, *o = h == a ? b : a;
-    return h->half == HALF_FP16 || (o->kind == TY_HALF && o->half != h->half) ? ty_float : ty_half[h->half];
+    return tx(h)->half == HALF_FP16 || (o->kind == TY_HALF && tx(o)->half != tx(h)->half) ? ty_float : ty_half[tx(h)->half];
   }
 
   a = int_promote(a);
@@ -717,10 +735,10 @@ static Node *new_long_num(Node *from, int64_t val) {
 // Size in bytes of an element type, as an expression for pointer arithmetic.
 static Node *elem_size_node(Node *from, Type *base) {
   if (base->kind == TY_VLA) {
-    if (!base->vla_size)
+    if (!tx(base)->vla_size)
       error_tok(from->tok, "internal error: VLA without a size object");
-    Node *n = new_node_like(ND_VAR, from, base->vla_size->ty);
-    n->var = base->vla_size;
+    Node *n = new_node_like(ND_VAR, from, tx(base)->vla_size->ty);
+    n->var = tx(base)->vla_size;
     return n;
   }
   if (base->kind == TY_VOID || base->kind == TY_FUNC)
@@ -854,31 +872,31 @@ void add_type(Node *node) {
     return;
 
   case ND_COND: {
-    add_type(node->then);
-    add_type(node->els);
-    if (node->cond && node->cond->ty && is_vector(node->cond->ty)) {
+    add_type(nx(node)->then);
+    add_type(nx(node)->els);
+    if (nx(node)->cond && nx(node)->cond->ty && is_vector(nx(node)->cond->ty)) {
       vector_operator(node);
       return;
     }
-    Type *t = conditional_type(node->then, node->els, node->tok);
+    Type *t = conditional_type(nx(node)->then, nx(node)->els, node->tok);
     node->ty = t;
     if (is_vector(t)) {
-      node->then = cast_to(node->then, t);
-      node->els = cast_to(node->els, t);
+      nxw(node)->then = cast_to(nx(node)->then, t);
+      nxw(node)->els = cast_to(nx(node)->els, t);
       return;
     }
-    if (t->kind == TY_PTR && is_integer(node->then->ty))
-      node->then = cast_to(node->then, t);
-    if (t->kind == TY_PTR && is_integer(node->els->ty))
-      node->els = cast_to(node->els, t);
-    if (t->kind != TY_VOID && node->then->ty != t && is_numeric(t))
-      node->then = cast_to(node->then, t);
-    if (t->kind != TY_VOID && node->els->ty != t && is_numeric(t))
-      node->els = cast_to(node->els, t);
-    if (is_ptr_like(node->then->ty) && t->kind == TY_PTR && node->then->ty != t)
-      node->then = cast_to(node->then, t);
-    if (is_ptr_like(node->els->ty) && t->kind == TY_PTR && node->els->ty != t)
-      node->els = cast_to(node->els, t);
+    if (t->kind == TY_PTR && is_integer(nx(node)->then->ty))
+      nxw(node)->then = cast_to(nx(node)->then, t);
+    if (t->kind == TY_PTR && is_integer(nx(node)->els->ty))
+      nxw(node)->els = cast_to(nx(node)->els, t);
+    if (t->kind != TY_VOID && nx(node)->then->ty != t && is_numeric(t))
+      nxw(node)->then = cast_to(nx(node)->then, t);
+    if (t->kind != TY_VOID && nx(node)->els->ty != t && is_numeric(t))
+      nxw(node)->els = cast_to(nx(node)->els, t);
+    if (is_ptr_like(nx(node)->then->ty) && t->kind == TY_PTR && nx(node)->then->ty != t)
+      nxw(node)->then = cast_to(nx(node)->then, t);
+    if (is_ptr_like(nx(node)->els->ty) && t->kind == TY_PTR && nx(node)->els->ty != t)
+      nxw(node)->els = cast_to(nx(node)->els, t);
     return;
   }
 

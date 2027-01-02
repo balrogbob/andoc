@@ -155,18 +155,18 @@ Node *view_as(Node *n, Type *ty) {
 Node *cast(Node *n, Type *ty) {
   if (n->ty == ty)
     return n;
-  if (n->kind == ND_NUM && !n->wide && !is_complex(n->ty) && !is_complex(ty) && ty->kind != TY_VOID) {
+  if (n->kind == ND_NUM && !nx(n)->wide && !is_complex(n->ty) && !is_complex(ty) && ty->kind != TY_VOID) {
     bool from_int = is_integer(n->ty) || n->ty->kind == TY_PTR;
     if (from_int && (is_integer(ty) || ty->kind == TY_PTR) && ty->size <= 8 && n->ty->size <= 8)
       return num(ty->kind == TY_PTR ? n->val : truncate_int(n->val, ty), ty, n->tok);
     if (from_int && is_flonum(ty) && n->ty->size <= 8)
       return new_float_node(round_fp(n->ty->is_unsigned ? (long double)(uint64_t)n->val : (long double)n->val, ty), ty, n->tok);
     if (is_flonum(n->ty) && is_flonum(ty) && ty->size >= n->ty->size)
-      return new_float_node(n->fval, ty, n->tok);
+      return new_float_node(nx(n)->fval, ty, n->tok);
   }
   if (is_complex(ty) || is_complex(n->ty))
     return new_cast(n, ty);
-  if (ty->kind == TY_ENUM && ty->enum_base && ty->enum_base->kind == TY_BOOL)
+  if (ty->kind == TY_ENUM && tx(ty)->enum_base && tx(ty)->enum_base->kind == TY_BOOL)
     n = cast(n, ty_bool);
   return typed(ND_CAST, n, NULL, ty, n->tok);
 }
@@ -215,8 +215,8 @@ bool has_effects(Node *n) {
   case ND_CXX_PRV:
     return true;
   default:
-    return has_effects(n->lhs) || has_effects(n->rhs) || has_effects(n->cond) || has_effects(n->then) ||
-           has_effects(n->els);
+    return has_effects(n->lhs) || has_effects(n->rhs) || has_effects(nx(n)->cond) || has_effects(nx(n)->then) ||
+           has_effects(nx(n)->els);
   }
 }
 
@@ -426,7 +426,7 @@ static Node *string_literal(Token **rest, Token *tok) {
 static Node *imaginary_literal(Token *tok, bool fp) {
   int c = tok->str[1];
   Type *ty = fp ? c == 'f' ? ty_float : c == 'l' ? ty_ldouble : ty_double : c == 'l' ? ty_long : tok->ty;
-  Node *im = fp ? new_float_node(round_fp(tok->fval, ty), ty, tok) : num(tok->val, ty, tok);
+  Node *im = fp ? new_float_node(round_fp(token_fval(tok), ty), ty, tok) : num(tok->val, ty, tok);
   return typed(ND_COMPLEX, cast(num(0, ty_int, tok), ty), im, complex_type(ty), tok);
 }
 
@@ -442,7 +442,7 @@ static Node *user_literal(Token *tok) {
   if (is_char)
     arg = num(tok->val, tok->ty, tok);
   else if (is_flonum(tok->ty))
-    arg = new_float_node(tok->fval, ty_ldouble, tok);
+    arg = new_float_node(token_fval(tok), ty_ldouble, tok);
   else
     arg = num(tok->val, ty_ullong, tok);
   CxxFunc *fn = overload(d, NULL, NULL, &arg, 1, false, tok, true);
@@ -586,23 +586,23 @@ Node *decl_expr(Decl *d, Token *tok) {
   d = real_decl(d);
   if (d->kind == D_ENUMERATOR)
     return d->targ ? arg_value(d->targ, tok) : num(d->val, d->ty, tok);
-  if (d->kind == D_VAR && (d->init_tok || (d->in_template && !d->is_defined)) &&
+  if (d->kind == D_VAR && (dx(d)->init_tok || (d->in_template && !d->is_defined)) &&
       (!cx.uneval || cx.const_ctx || uses_auto(d->ty) || (d->ty->kind == TY_ARRAY && d->ty->array_len < 0)))
     ensure_static_init(d);
   if (d->is_tentative_auto || (d->ty && uses_auto(d->ty)))
     error_tok(tok, "'%s' is used in its own initializer", d->name->s);
-  if (cx.closure && (d->capture || d->scope->fn != cx.fn)) {
+  if (cx.closure && (dx(d)->capture || d->scope->fn != cx.fn)) {
     Node *n = captured(d, tok);
     if (n)
       return n;
   }
-  if (d->binding)
+  if (dx(d)->binding)
     return binding_expr(d, tok);
   Obj *o = d->var;
-  if (d->anon_field) {
-    Node *n = field_node(var_node(o, tok), d->anon_field->member, false, tok);
-    for (Decl *f = d->anon_field; f->inner; f = f->inner)
-      n = field_node(n, f->inner->member, false, tok);
+  if (dx(d)->anon_field) {
+    Node *n = field_node(var_node(o, tok), dx(d)->anon_field->member, false, tok);
+    for (Decl *f = dx(d)->anon_field; dx(f)->inner; f = dx(f)->inner)
+      n = field_node(n, dx(f)->inner->member, false, tok);
     return n;
   }
   if (!o)
@@ -647,7 +647,7 @@ static Node *member_expr(Node *obj, Decl *d, CxxClass *naming, Token *tok) {
     return comma(has_effects(obj) ? obj : NULL, decl_expr(r, tok));
   int cat = cat_of(obj);
   obj = upcast(obj, r->scope->cls, tok, true);
-  for (; r->inner; r = r->inner)
+  for (; dx(r)->inner; r = dx(r)->inner)
     obj = field_node(obj, r->member, false, tok);
   Node *n = field_node(obj, r->member, r->is_mutable, tok);
   if (cat != CAT_LVALUE && !is_ref(r->ty))
@@ -730,7 +730,7 @@ static Node *functional_cast(Token **rest, Token *tok, Type *ty) {
     if (uses_auto(ty))
       error_tok(start, "'auto' is not allowed here");
     CxxInfo *x = list->cxx;
-    if (ty->kind == TY_ENUM && ty->is_enum_fixed && x->n == 1 && x->elems[0]->kind != ND_CXX_LIST) {
+    if (ty->kind == TY_ENUM && tx(ty)->is_enum_fixed && x->n == 1 && x->elems[0]->kind != ND_CXX_LIST) {
       Obj *t = plain_temp(uncv(ty), start);
       return comma(init_list(var_node(t, start), ty, list, false, start), load(var_node(t, start)));
     }
@@ -1117,14 +1117,14 @@ static Node *primary(Token **rest, Token *tok) {
       return user_literal(tok);
     Node *n = new_node(ND_NUM, tok);
     n->ty = tok->ty;
-    n->wide = tok->wide;
+    SET_X(nx, n, wide, tok->wide);
     if (is_complex(tok->ty)) {
-      Node *im = is_flonum(tok->ty->base) ? new_float_node(tok->fval, tok->ty->base, tok) : num(tok->val, tok->ty->base, tok);
+      Node *im = is_flonum(tok->ty->base) ? new_float_node(token_fval(tok), tok->ty->base, tok) : num(tok->val, tok->ty->base, tok);
       Node *re = is_flonum(tok->ty->base) ? new_float_node(0, tok->ty->base, tok) : num(0, tok->ty->base, tok);
       return typed(ND_COMPLEX, re, im, tok->ty, tok);
     }
     if (is_flonum(tok->ty))
-      n->fval = tok->fval;
+      nxw(n)->fval = token_fval(tok);
     else
       n->val = tok->val;
     return n;
@@ -1603,10 +1603,10 @@ static Node *variadic_arg(Node *e, Token *tok) {
   e = load(e);
   if (e->ty->is_nullptr)
     return num(0, pointer_to(ty_void), tok);
-  if (e->ty->kind == TY_FLOAT || (e->ty->kind == TY_HALF && e->ty->half == HALF_FP16))
+  if (e->ty->kind == TY_FLOAT || (e->ty->kind == TY_HALF && tx(e->ty)->half == HALF_FP16))
     return cast(e, ty_double);
   if (is_integer(e->ty) && !e->ty->mclass)
-    return cast(e, e->ty->kind == TY_ENUM && e->ty->is_scoped ? uncv(e->ty->enum_base) : promote(value_type(e)));
+    return cast(e, e->ty->kind == TY_ENUM && e->ty->is_scoped ? uncv(tx(e->ty)->enum_base) : promote(value_type(e)));
   return e;
 }
 
@@ -1685,7 +1685,7 @@ Node *make_call(Node *callee, Type *fty, CxxFunc *fn, Node *this_ptr, Node *vtt,
     rt = ret;
   Node *c = raw_call(callee, rt, low, k, tok);
   c->nothrow = fty->is_noexcept;
-  if (fn && fn->attr.is_noreturn)
+  if (fn && fn_attr(fn)->is_noreturn)
     c->nothrow = false;
   if (prv) {
     if (returns_by_address(ret) || rt->kind == TY_VOID)
@@ -1797,7 +1797,7 @@ Node *call_function(CxxFunc *fn, Node *obj, Node **args, int n, bool direct, Tok
 static Node *plain_call(CxxFunc *fn, Node *obj, Node **args, int n, bool direct, Token *tok) {
   if (fn->is_deleted || !comparison_exists(fn))
     error_tok(tok, "use of the deleted function '%s'", func_str(fn));
-  if (fn->decl->deprecated && !fn->decl->is_builtin)
+  if (dx(fn->decl)->deprecated && !fn->decl->is_builtin)
     warn_if_deprecated(fn->decl, tok);
   need_type(fn, tok);
   need_noexcept(fn);
@@ -1882,9 +1882,9 @@ static Node *call_member_ptr(Node *obj, Node *pmf, Node **args, int n, Token *to
   if (!arm)
     slot = arith(T_MINUS, slot, num(1, ty_intptr, tok), tok);
   Node *c = new_node(ND_COND, tok);
-  c->cond = arith(T_NE, arith(T_AND, flag, num(1, ty_intptr, tok), tok), num(0, ty_intptr, tok), tok);
-  c->then = load(deref(cast(slot, pointer_to(ty_intptr)), tok));
-  c->els = load(raw_member(copy_glvalue(f), m));
+  nxw(c)->cond = arith(T_NE, arith(T_AND, flag, num(1, ty_intptr, tok), tok), num(0, ty_intptr, tok), tok);
+  nxw(c)->then = load(deref(cast(slot, pointer_to(ty_intptr)), tok));
+  nxw(c)->els = load(raw_member(copy_glvalue(f), m));
   c->ty = ty_intptr;
   Node *callee = cast(c, pointer_to(ty_void));
   Node *self_ptr = set_cat(var_node(self, tok), CAT_PRVALUE);
@@ -1990,7 +1990,7 @@ static Decl *append_functions(Decl *list, Decl *more, bool hidden_too) {
     if (dup)
       continue;
     Decl *c = xcalloc(1, sizeof(Decl));
-    *c = *d;
+    copy_decl(c, d);
     c->next = list;
     list = c;
   }
@@ -2030,7 +2030,7 @@ Decl *adl_lookup(Name *name, Node **args, int n, Decl *found) {
     for (Decl *d = a.classes[i].cls->hidden; d; d = d->next)
       if (d->name == name) {
         Decl *c = xcalloc(1, sizeof(Decl));
-        *c = *d;
+        copy_decl(c, d);
         c->next = list;
         list = c;
       }
@@ -2291,8 +2291,8 @@ static Node *operate(int op, Node *a, Node *b, Token *tok) {
       a = cast(a, t);
       b = cast(b, t);
     } else if (x->kind == TY_ENUM && same_type_nocv(x, y)) {
-      a = cast(a, uncv(x->enum_base));
-      b = cast(b, uncv(x->enum_base));
+      a = cast(a, uncv(tx(x)->enum_base));
+      b = cast(b, uncv(tx(x)->enum_base));
     } else if (x->is_nullptr && y->is_nullptr) {
       return comma(comma(has_effects(a) ? a : NULL, has_effects(b) ? b : NULL), num(op == T_EQ || op == T_LE || op == T_GE, ty_bool, tok));
     } else {
@@ -2536,10 +2536,10 @@ Node *unary_op(int op, Node *a, bool postfix, Token *tok) {
       a = cast(a, promote(a->ty));
     if (op == T_PLUS)
       return a;
-    if (op == T_MINUS && a->kind == ND_NUM && !a->wide && is_integer(a->ty) && a->ty->size <= 8)
+    if (op == T_MINUS && a->kind == ND_NUM && !nx(a)->wide && is_integer(a->ty) && a->ty->size <= 8)
       return num(truncate_int((int64_t)(0 - (uint64_t)a->val), a->ty), a->ty, tok);
     if (op == T_MINUS && a->kind == ND_NUM && is_flonum(a->ty))
-      return new_float_node(-a->fval, a->ty, tok);
+      return new_float_node(-nx(a)->fval, a->ty, tok);
     return typed(op == T_MINUS ? ND_NEG : ND_BITNOT, a, NULL, a->ty, tok);
   }
   case T_INC:
@@ -2712,8 +2712,8 @@ static Node *try_static_cast(Node *e, Type *ty, bool unchecked, Token *tok) {
   ty = uncv(ty);
   if (is_numeric(ty) && !ty->mclass && is_numeric(from) && !from->mclass) {
     e = load(e);
-    if (from->kind == TY_ENUM && from->enum_base)
-      e = cast(e, uncv(from->enum_base));
+    if (from->kind == TY_ENUM && tx(from)->enum_base)
+      e = cast(e, uncv(tx(from)->enum_base));
     return cast(e, ty);
   }
   if (is_object_ptr(ty)) {
@@ -2749,9 +2749,9 @@ static Node *downcast(Node *p, int64_t off, Type *ty, Token *tok) {
   if (nonnull)
     return moved;
   Node *c = new_node(ND_COND, tok);
-  c->cond = arith(T_NE, copy_glvalue(v), num(0, v->ty, tok), tok);
-  c->then = moved;
-  c->els = num(0, ty, tok);
+  nxw(c)->cond = arith(T_NE, copy_glvalue(v), num(0, v->ty, tok), tok);
+  nxw(c)->then = moved;
+  nxw(c)->els = num(0, ty, tok);
   c->ty = ty;
   return comma(pre, c);
 }
@@ -2906,8 +2906,8 @@ bool calls_function(Node *n) {
     if (calls_function(a))
       return true;
   return calls_function(n->lhs) || calls_function(n->rhs) ||
-         calls_function(n->cond) || calls_function(n->then) ||
-         calls_function(n->els);
+         calls_function(nx(n)->cond) || calls_function(nx(n)->then) ||
+         calls_function(nx(n)->els);
 }
 
 static bool is_postfix(Token *tok) {
@@ -2940,7 +2940,7 @@ static Node *address_of(Token **rest, Token *tok) {
         bool early = !c->is_complete && !c->in_template && early_offset(c, r->member, &off);
         if (early)                     // in place of what is not known yet
           off -= r->member->offset;
-        for (; r->inner; r = r->inner)
+        for (; dx(r)->inner; r = dx(r)->inner)
           off += r->member->offset;
         if (r->member->is_bitfield || is_ref(r->ty))
           error_tok(at, "a pointer to a %s", is_ref(r->ty) ? "reference member" : "bit-field");
@@ -3000,8 +3000,8 @@ static Node *parse_unary(Token **rest, Token *tok) {
     case T_ANDAND:
       if (tok->next->kind == TK_IDENT && cur_fn) {
         Node *n = new_node(ND_LABEL_VAL, tok);
-        n->label = xstrndup(tok->next->loc, tok->next->len);
-        n->goto_next = pending_gotos;
+        nxw(n)->label = xstrndup(tok->next->loc, tok->next->len);
+        nxw(n)->goto_next = pending_gotos;
         pending_gotos = n;
         n->ty = pointer_to(ty_void);
         *rest = tok->next->next;
@@ -3136,9 +3136,9 @@ Node *as_void(Node *n, Token *tok) {
 
 static Node *cond_node(Node *c, Node *a, Node *b, Type *ty, Token *tok) {
   Node *n = new_node(ND_COND, tok);
-  n->cond = c;
-  n->then = a;
-  n->els = b;
+  nxw(n)->cond = c;
+  nxw(n)->then = a;
+  nxw(n)->els = b;
   n->ty = ty;
   return n;
 }
@@ -3347,7 +3347,7 @@ int64_t parse_const_int(Token **rest, Token *tok, Type **ty) {
   int64_t v = const_int(e, "expression");
   cx.const_ctx--;
   if (ty)
-    *ty = e->ty->kind == TY_ENUM ? e->ty->enum_base : e->ty;
+    *ty = e->ty->kind == TY_ENUM ? tx(e->ty)->enum_base : e->ty;
   return v;
 }
 

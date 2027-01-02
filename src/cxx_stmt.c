@@ -34,9 +34,9 @@ Node *new_block(Node *stmts, Token *tok) {
 
 Node *new_if(Node *cond, Node *then, Node *els, Token *tok) {
   Node *n = new_node(ND_IF, tok);
-  n->cond = cond;
-  n->then = then;
-  n->els = els;
+  nxw(n)->cond = cond;
+  nxw(n)->then = then;
+  nxw(n)->els = els;
   return n;
 }
 
@@ -87,7 +87,7 @@ static void push_expr(Node *e, Token *tok) {
 static void push_goto(char *label, Cleanup *to, Token *tok) {
   push(run_cleanups(cx.cleanups, to, false));
   Node *g = new_node(ND_GOTO, tok);
-  g->unique_label = label;
+  nxw(g)->unique_label = label;
   push(g);
 }
 
@@ -312,7 +312,7 @@ static bool is_result(Decl *v) {
 }
 
 static void local_static_variable(Token **rest, Token *tok, Decl *v, Attr *attr, bool constant) {
-  v->discriminator = local_discriminator(&cx.fn->local_names, v->name);
+  dxw(v)->discriminator = local_discriminator(&cx.fn->local_names, v->name);
   CxxFunc *fn = cx.fn;
   while (fn->cls && fn->cls->fn)
     fn = fn->cls->fn;
@@ -353,7 +353,7 @@ static Decl *local_variable(Token **rest, Token *tok, Spec *s, Declarator *d) {
     ty = cv_type(ty, true, false);
   Decl *v = new_decl(D_VAR, d->name, d->tok, cx.scope);
   v->ty = ty;
-  v->bindings = d->bindings;
+  SET_X(dx, v, bindings, d->bindings);
   v->is_constexpr = s->is_constexpr;
   v->is_tls = s->is_tls;
   bool sized = !uses_auto(ty) && !is_unsized(ty);
@@ -364,7 +364,7 @@ static Decl *local_variable(Token **rest, Token *tok, Spec *s, Declarator *d) {
   merge_attributes(&attr, &d->attr);
   if (attr.init_priority)
     error_tok(d->tok, "init_priority is for an object of a class at namespace scope");
-  v->abi_tags = attr.abi_tags;
+  SET_X(dx, v, abi_tags, attr.abi_tags);
   if (s->is_static || s->is_tls) {
     local_static_variable(rest, tok, v, &attr, s->is_constexpr || s->is_constinit);
     return v;
@@ -416,7 +416,7 @@ static void block_extern(Spec *s, Declarator *d) {
     bind_decl(ns, d->name, v);
     Attr attr = s->attr;
     merge_attributes(&attr, &d->attr);
-    v->abi_tags = attr.abi_tags;
+    SET_X(dx, v, abi_tags, attr.abi_tags);
     Obj *o = var_obj(v);
     symbol_attributes(o, &attr);
     if (attr.asm_name)
@@ -439,7 +439,7 @@ static void anonymous_union(Type *ty, Token *tok) {
     Decl *a = new_decl(D_VAR, d->name, d->tok, cx.scope);
     a->ty = d->ty;
     a->var = o;
-    a->anon_field = d;
+    dxw(a)->anon_field = d;
     bind_decl(cx.scope, d->name, a);
   }
 }
@@ -521,7 +521,7 @@ static Node *condition(Token **rest, Token *tok, bool is_switch) {
   e = load(e);
   if (!is_integer(e->ty) || e->ty->mclass)
     error_tok(tok, "a switch needs an integer");
-  return full_expr_value(cast(e, e->ty->kind == TY_ENUM && e->ty->is_scoped ? uncv(e->ty->enum_base) : promote(value_type(e))));
+  return full_expr_value(cast(e, e->ty->kind == TY_ENUM && e->ty->is_scoped ? uncv(tx(e->ty)->enum_base) : promote(value_type(e))));
 }
 
 // Whether `init; condition` follows the '('.
@@ -596,7 +596,7 @@ static void if_consteval(Token **rest, Token *tok, Token *start) {
   }
   // Only constant evaluation sees `init`: consteval functions have no code.
   Node *n = new_if(num(1, ty_bool, start), branch[!negated] ? branch[!negated] : new_block(NULL, start), NULL, start);
-  n->init = branch[negated] ? branch[negated] : new_block(NULL, start);
+  nxw(n)->init = branch[negated] ? branch[negated] : new_block(NULL, start);
   push(n);
   *rest = tok;
 }
@@ -662,8 +662,8 @@ typedef struct {
 
 static void enter_loop(LoopState *s, Node *n) {
   *s = (LoopState){cx.brk_label, cx.cont_label, cx.brk_cleanups, cx.cont_cleanups};
-  cx.brk_label = n->brk_label = new_label();
-  cx.cont_label = n->cont_label = new_label();
+  cx.brk_label = nxw(n)->brk_label = new_label();
+  cx.cont_label = nxw(n)->cont_label = new_label();
   cx.brk_cleanups = cx.cont_cleanups = cx.cleanups;
 }
 
@@ -701,7 +701,7 @@ static void loop_with_declaration(Token **rest, Token *tok, Node *loop, Token *i
   tok = skip_tok(tok, T_RPAREN);
   push(controlled(&tok, tok));
   Node *l = new_node(ND_LABEL, tok);
-  l->unique_label = cx.cont_label;
+  nxw(l)->unique_label = cx.cont_label;
   l->lhs = new_block(NULL, tok);
   push(l);
   if (inc && !is(inc, T_RPAREN)) {
@@ -710,7 +710,7 @@ static void loop_with_declaration(Token **rest, Token *tok, Node *loop, Token *i
   }
   cx.cont_label = outer_label;
   cx.cont_cleanups = outer;
-  loop->then = leave_block(&b);
+  nxw(loop)->then = leave_block(&b);
   *rest = tok;
 }
 
@@ -723,8 +723,8 @@ static void while_statement(Token **rest, Token *tok) {
   if (starts_declaration(tok)) {
     loop_with_declaration(rest, tok, n, NULL);
   } else {
-    n->cond = condition(&tok, tok, false);
-    n->then = substatement(rest, skip_tok(tok, T_RPAREN));
+    nxw(n)->cond = condition(&tok, tok, false);
+    nxw(n)->then = substatement(rest, skip_tok(tok, T_RPAREN));
   }
   leave_loop(&s);
   n->tok = start;
@@ -735,12 +735,12 @@ static void do_statement(Token **rest, Token *tok) {
   Node *n = new_node(ND_DO, tok);
   LoopState s;
   enter_loop(&s, n);
-  n->then = substatement(&tok, tok->next);
+  nxw(n)->then = substatement(&tok, tok->next);
   leave_loop(&s);
   if (!is(tok, T_WHILE))
     error_tok(tok, "expected 'while'");
   tok = skip_tok(tok->next, T_LPAREN);
-  n->cond = full_expr_value(contextual_bool(parse_expr(&tok, tok)));
+  nxw(n)->cond = full_expr_value(contextual_bool(parse_expr(&tok, tok)));
   *rest = skip_tok(skip_tok(tok, T_RPAREN), T_SEMI);
   push(n);
 }
@@ -801,8 +801,8 @@ static void range_for(Token **rest, Token *tok, Token *colon, Token *start) {
   Node *n = new_node(ND_FOR, start);
   LoopState s;
   enter_loop(&s, n);
-  n->cond = full_expr_value(contextual_bool(binary_op(T_NE, decl_expr(i, at), decl_expr(stop, at), at)));
-  n->inc = finish_expr(discard(unary_op(T_INC, decl_expr(i, at), false, at)));
+  nxw(n)->cond = full_expr_value(contextual_bool(binary_op(T_NE, decl_expr(i, at), decl_expr(stop, at), at)));
+  nxw(n)->inc = finish_expr(discard(unary_op(T_INC, decl_expr(i, at), false, at)));
   Block b;
   enter_block(&b, start);
   Spec sp;
@@ -826,7 +826,7 @@ static void range_for(Token **rest, Token *tok, Token *colon, Token *start) {
   if (names)
     bind_names(names, v);
   push(controlled(rest, t));
-  n->then = leave_block(&b);
+  nxw(n)->then = leave_block(&b);
   leave_loop(&s);
   push(n);
 }
@@ -853,11 +853,11 @@ static void for_statement(Token **rest, Token *tok) {
     loop_with_declaration(rest, tok, n, tok);
   } else {
     if (!is(tok, T_SEMI))
-      n->cond = condition(&tok, tok, false);
+      nxw(n)->cond = condition(&tok, tok, false);
     tok = skip_tok(tok, T_SEMI);
     if (!is(tok, T_RPAREN))
-      n->inc = finish_expr(discard(parse_expr(&tok, tok)));
-    n->then = controlled(rest, skip_tok(tok, T_RPAREN));
+      nxw(n)->inc = finish_expr(discard(parse_expr(&tok, tok)));
+    nxw(n)->then = controlled(rest, skip_tok(tok, T_RPAREN));
   }
   leave_loop(&s);
   push(n);
@@ -871,15 +871,15 @@ static void switch_statement(Token **rest, Token *tok) {
   enter_block(&b, tok);
   if (has_init_statement(tok))
     init_statement(&tok, tok);
-  n->cond = condition(&tok, tok, true);
+  nxw(n)->cond = condition(&tok, tok, true);
   tok = skip_tok(tok, T_RPAREN);
   Node *saved = cx.switch_node;
   Cleanup *saved_cleanups = cx.switch_cleanups, *saved_brk = cx.brk_cleanups;
   char *saved_label = cx.brk_label;
   cx.switch_node = n;
   cx.switch_cleanups = cx.brk_cleanups = cx.cleanups;
-  cx.brk_label = n->brk_label = new_label();
-  n->then = controlled(rest, tok);
+  cx.brk_label = nxw(n)->brk_label = new_label();
+  nxw(n)->then = controlled(rest, tok);
   cx.switch_node = saved;
   cx.switch_cleanups = saved_cleanups;
   cx.brk_cleanups = saved_brk;
@@ -892,23 +892,23 @@ static void case_label(Token **rest, Token *tok) {
   if (!cx.switch_node)
     error_tok(tok, "'%.*s' outside of a switch", tok->len, tok->loc);
   Node *n = new_node(ND_CASE, tok);
-  n->unique_label = n->label = new_label();
+  nxw(n)->unique_label = nxw(n)->label = new_label();
   if (cx.cleanups != cx.switch_cleanups)
     error_tok(tok, "the jump to this label passes the initialization of a variable");
   if (is(tok, T_CASE)) {
-    Type *to = cx.switch_node->cond->ty;
-    n->begin = n->end = truncate_int(parse_const_int(&tok, tok->next, NULL), to);
+    Type *to = nx(cx.switch_node)->cond->ty;
+    nxw(n)->begin = nxw(n)->end = truncate_int(parse_const_int(&tok, tok->next, NULL), to);
     if (is(tok, T_ELLIPSIS))
-      n->end = truncate_int(parse_const_int(&tok, tok->next, NULL), to);
-    for (Node *c = cx.switch_node->case_next; c; c = c->case_next)
-      if (c->begin <= n->end && n->begin <= c->end)
+      nxw(n)->end = truncate_int(parse_const_int(&tok, tok->next, NULL), to);
+    for (Node *c = nx(cx.switch_node)->case_next; c; c = nx(c)->case_next)
+      if (nx(c)->begin <= nx(n)->end && nx(n)->begin <= nx(c)->end)
         error_tok(n->tok, "duplicate case value");
-    n->case_next = cx.switch_node->case_next;
-    cx.switch_node->case_next = n;
+    nxw(n)->case_next = nx(cx.switch_node)->case_next;
+    nxw(cx.switch_node)->case_next = n;
   } else {
-    if (cx.switch_node->default_case)
+    if (nx(cx.switch_node)->default_case)
       error_tok(tok, "more than one default label in a switch");
-    cx.switch_node->default_case = n;
+    nxw(cx.switch_node)->default_case = n;
     tok = tok->next;
   }
   *rest = skip_tok(tok, T_COLON);
@@ -925,8 +925,8 @@ static void label(Token **rest, Token *tok) {
   if (hashmap_get(&cur_labels, name))
     error_tok(tok, "label '%s' is defined twice", name);
   Node *n = new_node(ND_LABEL, tok);
-  n->label = name;
-  n->unique_label = new_label();
+  nxw(n)->label = name;
+  nxw(n)->unique_label = new_label();
   n->lhs = new_block(NULL, tok);
   n->cxx = xcalloc(1, sizeof(CxxInfo));
   n->cxx->cleanups = cx.cleanups;
@@ -966,8 +966,8 @@ static void resolve_jumps(void) {
     if (to != l->cxx->cleanups)
       error_tok(j->label, "the jump to '%s' passes the initialization of a variable", name_of(j->label)->s);
     Node *g = new_node(ND_GOTO, j->label);
-    g->label = l->label;
-    g->unique_label = l->unique_label;
+    nxw(g)->label = nx(l)->label;
+    nxw(g)->unique_label = nx(l)->unique_label;
     Node **tail = &j->block->body;
     j->block->nothrow = false;           // may_throw() has seen it empty
     push_stmt(&tail, run_cleanups(j->from, to, false));
@@ -1065,7 +1065,7 @@ static void return_statement(Token **rest, Token *tok) {
     push(run_cleanups(cx.cleanups, cx.body_cleanups, true));
     if (cx.end_label) {
       n->kind = ND_GOTO;
-      n->unique_label = cx.end_label;
+      nxw(n)->unique_label = cx.end_label;
     }
     push(n);
     return;
@@ -1399,11 +1399,11 @@ void begin_function(CxxFunc *fn, Obj *obj) {
   free(dropped);
   for (FnPack *p = fn->packs; p; p = p->next) {
     Decl *d = new_decl(D_PACK, p->name, fn->tok, cx.scope);
-    d->nelems = p->n;
-    d->elems = xcalloc(p->n + 1, sizeof(Decl *));
+    dxw(d)->nelems = p->n;
+    dxw(d)->elems = xcalloc(p->n + 1, sizeof(Decl *));
     for (int i = 0; i < p->n; i++) {
-      d->elems[i] = fn->param_decls[p->first + i];
-      d->elems[i]->pack = d;
+      dx(d)->elems[i] = fn->param_decls[p->first + i];
+      dx(d)->elems[i]->pack = d;
     }
     cx.scope->has_packs = true;
     if (p->name)
@@ -1430,7 +1430,7 @@ static void function_code(CxxFunc *fn, Obj *obj, bool complete) {
   Node *try = tok && is(tok, T_TRY) ? new_try(new_block(NULL, tok), NULL, tok) : NULL;
   if (try) {
     tok = tok->next;
-    cx.stmts = &try->then->body;
+    cx.stmts = &nx(try)->then->body;
     cx.try_depth++;
   }
   if (fn->is_ctor && !(fn->is_defaulted && fn->nparams)) {
@@ -1447,7 +1447,7 @@ static void function_code(CxxFunc *fn, Obj *obj, bool complete) {
   if (fn->is_dtor) {
     close_scope(cx.body_cleanups);
     Node *l = new_node(ND_LABEL, fn->tok);
-    l->unique_label = cx.end_label;
+    nxw(l)->unique_label = cx.end_label;
     l->lhs = new_block(NULL, fn->tok);
     push(l);
   }
@@ -1506,8 +1506,8 @@ void parse_body(CxxFunc *fn) {
   Instantiation in = {.fn = fn};
   if (fn->in_template)
     push_instantiation(&in, fn->used_at);
-  if (fn->attr.isa)
-    opt_isa = fn->attr.isa & ~ISA_KNOWN;
+  if (fn->isa)
+    opt_isa = fn->isa & ~ISA_KNOWN;
   Obj *obj = func_obj(fn);
   function_code(fn, obj, !(fn->is_ctor || fn->is_dtor) || !fn->cls->nvbases);
   if (fn->is_ctor || fn->is_dtor) {

@@ -136,7 +136,7 @@ static void own_tags(Mangler *m, char **tags) {
 
 static void scope_tags(Tags *t, Scope *sc) {
   for (; sc; sc = sc->parent)
-    add_tags(t, sc->kind == SC_CLASS ? sc->cls->decl->abi_tags : sc->abi_tags);
+    add_tags(t, sc->kind == SC_CLASS ? dx(sc->cls->decl)->abi_tags : sc->abi_tags);
 }
 
 static void type_tags(Tags *t, Type *ty) {
@@ -147,7 +147,7 @@ static void type_tags(Tags *t, Type *ty) {
       TArgs *args = is_class(ty) ? ty->cls->targs : NULL;
       scope_tags(t, is_class(ty) ? ty->cls->scope : ty->decl->scope);
       if (!is_class(ty))
-        add_tags(t, ty->decl->abi_tags);
+        add_tags(t, dx(ty->decl)->abi_tags);
       for (int i = 0; args && i < args->n; i++)
         type_tags(t, args->args[i].ty);
       return;
@@ -186,13 +186,13 @@ static void variable_tags(Mangler *m, Decl *d) {
     return;
   Tags seen = {0};
   scope_tags(&seen, d->scope);
-  entity_tags(m, d->abi_tags, d->is_internal || is_local_name(d->scope) ? NULL : d->ty, &seen);
+  entity_tags(m, dx(d)->abi_tags, d->is_internal || is_local_name(d->scope) ? NULL : d->ty, &seen);
 }
 
 static void function_tags(Mangler *m, CxxFunc *fn) {
-  if (fn->attr.enable_if) {
+  if (fn_attr(fn)->enable_if) {
     puts_(m, "Ua9enable_ifI");
-    for (int i = 0; i < fn->attr.enable_if; i++)
+    for (int i = 0; i < fn_attr(fn)->enable_if; i++)
       puts_(m, "Lb1E");
     puts_(m, "E");
   }
@@ -329,11 +329,11 @@ static void unqualified_type(Mangler *m, Decl *d) {
   }
   if (!d->name) {
     puts_(m, "Ut");
-    put_seq(m, d->discriminator, 10);
+    put_seq(m, dx(d)->discriminator, 10);
     return;
   }
   source_name(m, d->name);
-  own_tags(m, d->abi_tags);
+  own_tags(m, dx(d)->abi_tags);
 }
 
 static void prefix(Mangler *m, Scope *sc);
@@ -455,7 +455,7 @@ static void prefix(Mangler *m, Scope *sc) {
       Decl *d = sc->cls->decl;
       if (sc->cls->name && !d->name) {     // named by its typedef
         source_name(m, sc->cls->name);
-        own_tags(m, d->abi_tags);
+        own_tags(m, dx(d)->abi_tags);
       } else {
         unqualified_type(m, d);
       }
@@ -496,7 +496,7 @@ static int local_prefix(Mangler *m, Scope *sc, Decl *entity) {
     }
     sc = x ? x->var->scope : sc->parent;
   }
-  return d && d->name ? d->discriminator : 0;
+  return d && d->name ? dx(d)->discriminator : 0;
 }
 
 static Scope *skip_enums(Scope *sc) {
@@ -562,7 +562,7 @@ static char *builtin_type(Type *ty) {
   case TY_LONG: return u ? "m" : "l";
   case TY_LLONG: return u ? "y" : "x";
   case TY_INT128: return u ? "o" : "n";
-  case TY_HALF: return ty->half == HALF_FP16 ? "Dh" : ty->half == HALF_BF16 ? "u6__bf16" : "DF16_";
+  case TY_HALF: return tx(ty)->half == HALF_FP16 ? "Dh" : tx(ty)->half == HALF_BF16 ? "u6__bf16" : "DF16_";
   case TY_FLOAT: return "f";
   case TY_DOUBLE: return "d";
   case TY_LDOUBLE: return "e";
@@ -626,7 +626,7 @@ static void type_in(Mangler *m, Type *ty, Type *mclass) {
     return;
   }
   if (!qualified && ty->kind == TY_ENUM) {
-    type_name(m, ty->decl, ty->decl->ns);
+    type_name(m, ty->decl, dx(ty->decl)->ns);
     return;
   }
   if (write_type_sub(m, ty, mclass))
@@ -669,8 +669,8 @@ static void type_in(Mangler *m, Type *ty, Type *mclass) {
     if (ty->ref)
       puts_(m, ty->ref == 1 ? "R" : "O");
     puts_(m, "E");
-  } else if (ty->kind == TY_VECTOR && ty->vec_name) {
-    puts_(m, format("%d%s", (int)strlen(ty->vec_name), ty->vec_name));
+  } else if (ty->kind == TY_VECTOR && tx(ty)->vec_name) {
+    puts_(m, format("%d%s", (int)strlen(tx(ty)->vec_name), tx(ty)->vec_name));
   } else if (ty->kind == TY_VECTOR) {
     puts_(m, format("Dv%d_", ty->array_len));
     type(m, ty->base);
@@ -822,12 +822,12 @@ static void variable(Mangler *m, Decl *d) {
     template_args(m, d->targs);
   } else {
     prefix(m, sc);
-    if (internal_mark(d->is_internal, sc) && !d->bindings)
+    if (internal_mark(d->is_internal, sc) && !dx(d)->bindings)
       puts_(m, "L");
   }
-  if (d->bindings) {
+  if (dx(d)->bindings) {
     puts_(m, "DC");
-    for (Decl **b = d->bindings; *b; b++)
+    for (Decl **b = dx(d)->bindings; *b; b++)
       source_name(m, (*b)->name);
     puts_(m, "E");
   } else if (!d->tmpl) {
@@ -918,7 +918,7 @@ static void read_name(DepName *n, Token **rest, Token *tok) {
     if (is(tok->next, T_SCOPE)) {
       Decl *s = sc ? lookup_in(sc, name_of(tok), LK_SCOPE) : lookup(name_of(tok), LK_SCOPE);
       if (s && s->kind == D_NAMESPACE) {
-        sc = n->ns = s->ns;
+        sc = n->ns = dx(s)->ns;
         tok = tok->next->next;
         continue;
       }
@@ -1130,8 +1130,8 @@ static void name_expression(Mangler *m, Token **rest, Token *tok) {
     return;
   }
   Decl *d = n.decl;
-  if (d && d->kind == D_PACK && d->nelems)
-    d = d->elems[0];
+  if (d && d->kind == D_PACK && dx(d)->nelems)
+    d = dx(d)->elems[0];
   if (d && d->targ && d->targ->dep && d->targ->dep->kind == DEP_PARAM) {
     param_ref(m, d->targ->dep->index);
     return;
@@ -1204,17 +1204,17 @@ static void literal(Mangler *m, Token *tok) {
   puts_(m, "L");
   type(m, tok->ty);
   if (tok->ty->kind == TY_FLOAT || tok->ty->kind == TY_DOUBLE) {
-    float f = tok->fval;
-    double d = tok->fval;
+    float f = token_fval(tok);
+    double d = token_fval(tok);
     uint32_t w;
     uint64_t x;
     memcpy(&w, &f, 4);
     memcpy(&x, &d, 8);
     puts_(m, tok->ty->kind == TY_FLOAT ? format("%08x", w) : format("%016llx", (unsigned long long)x));
   } else if (tok->ty->kind == TY_HALF) {
-    puts_(m, format("%04x", half_bits(tok->fval)));
+    puts_(m, format("%04x", half_bits(token_fval(tok))));
   } else if (is_flonum(tok->ty)) {
-    puts_(m, format("%La", tok->fval));
+    puts_(m, format("%La", token_fval(tok)));
   } else {
     put_int(m, tok->val);
   }
@@ -1608,7 +1608,7 @@ char *mangle_variable(Decl *d) {
     return d->name->s;
   Mangler m = {0};
   puts_(&m, "_Z");
-  if (d->scope == global_ns && !d->is_internal && !d->bindings && !d->tmpl) {
+  if (d->scope == global_ns && !d->is_internal && !dx(d)->bindings && !d->tmpl) {
     variable_tags(&m, d);
     if (m.len == 2)
       return d->name->s;

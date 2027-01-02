@@ -338,8 +338,8 @@ static void mark_root(Ctx *c, Node *n) {
       n = n->lhs;
       break;
     case ND_COND:
-      mark_root(c, n->then);
-      n = n->els;
+      mark_root(c, nx(n)->then);
+      n = nx(n)->els;
       break;
     case ND_VAR:
       if (n->var->is_local) {
@@ -402,7 +402,7 @@ static bool builtin_in_ir(BuiltinKind k) {
 static void scan(Ctx *c, Node *n);
 
 static void scan_asm(Ctx *c, Node *n) {
-  AsmStmt *s = n->asm_stmt;
+  AsmStmt *s = nx(n)->asm_stmt;
   for (int i = 0; i < s->nops; i++) {
     AsmOperand *op = &s->ops[i];
     if (op->kind == AO_REG && (op->cls > AC_FP || op->pair))
@@ -412,18 +412,18 @@ static void scan_asm(Ctx *c, Node *n) {
     bail(c, "asm statement that changes the frame pointer");
   // A variable that is a memory operand stays in memory (its address is
   // taken). Code that switches stacks relies on that.
-  scan(c, n->asm_inputs);
-  scan(c, n->asm_outputs);
+  scan(c, nx(n)->asm_inputs);
+  scan(c, nx(n)->asm_outputs);
 }
 
 // The local variable whose address ND_CAS takes for the expected value, if that is
 // all it needs the address for; or NULL. The IR reads and writes the variable.
 static Obj *cas_local(Node *n) {
-  Node *o = n->cas_old;
+  Node *o = nx(n)->cas_old;
   if (o->kind != ND_ADDR || o->lhs->kind != ND_VAR || !o->lhs->var->is_local)
     return NULL;
   Type *t = o->lhs->var->ty;
-  return is_scalar_ty(t) && t->kind != TY_VECTOR && t->size == n->cas_new->ty->size ? o->lhs->var : NULL;
+  return is_scalar_ty(t) && t->kind != TY_VECTOR && t->size == nx(n)->cas_new->ty->size ? o->lhs->var : NULL;
 }
 
 // The object of an atomic operation is accessed as type t. The pointer to it has
@@ -444,10 +444,10 @@ static void scan(Ctx *c, Node *n) {
       scan_asm(c, n);
       break;
     case ND_CAS:
-      check_atomic(c, n->cas_new->ty, n->cas_addr);
-      scan(c, n->cas_addr);
-      scan(c, cas_local(n) ? n->cas_old->lhs : n->cas_old);
-      scan(c, n->cas_new);
+      check_atomic(c, nx(n)->cas_new->ty, nx(n)->cas_addr);
+      scan(c, nx(n)->cas_addr);
+      scan(c, cas_local(n) ? nx(n)->cas_old->lhs : nx(n)->cas_old);
+      scan(c, nx(n)->cas_new);
       break;
     case ND_ATOMIC_LOAD:
       check_atomic(c, n->ty, NULL);
@@ -488,19 +488,19 @@ static void scan(Ctx *c, Node *n) {
       scan_call(c, n);
       break;
     case ND_TRY:
-      note_local(c, n->eh_ptr);
-      note_local(c, n->eh_sel);
+      note_local(c, nx(n)->eh_ptr);
+      note_local(c, nx(n)->eh_sel);
       break;
     default:
       break;
     }
     scan(c, n->lhs);
     scan(c, n->rhs);
-    scan(c, n->cond);
-    scan(c, n->then);
-    scan(c, n->els);
-    scan(c, n->init);
-    scan(c, n->inc);
+    scan(c, nx(n)->cond);
+    scan(c, nx(n)->then);
+    scan(c, nx(n)->els);
+    scan(c, nx(n)->init);
+    scan(c, nx(n)->inc);
     scan(c, n->body);
     scan(c, n->args);
   }
@@ -991,7 +991,7 @@ static int gen_bitfield_assign(Ctx *c, Node *n) {
 static int gen_num(Ctx *c, Node *n) {
   if (is_fp_ty(n->ty)) {
     int d = new_vreg(c, ir_type(c, n->ty));
-    fconst_into(c, d, (double)n->fval);
+    fconst_into(c, d, (double)nx(n)->fval);
     return d;
   }
   int d = new_vreg(c, ir_type(c, n->ty));
@@ -1131,16 +1131,16 @@ static int gen_cond_expr(Ctx *c, Node *n) {
   bool is_void = n->ty->kind == TY_VOID;
   int res = is_void ? -1 : new_vreg(c, ir_type(c, n->ty));
   IrBlock *tb = alloc_block(c), *eb = alloc_block(c), *end = alloc_block(c);
-  gen_cond_br(c, n->cond, tb, eb);
+  gen_cond_br(c, nx(n)->cond, tb, eb);
   place(c, tb);
-  int v = gen_expr(c, n->then);
+  int v = gen_expr(c, nx(n)->then);
   if (!is_void)
-    emit_mov(c, res, conv(c, v, n->then->ty, n->ty));
+    emit_mov(c, res, conv(c, v, nx(n)->then->ty, n->ty));
   jump(c, end);
   place(c, eb);
-  v = gen_expr(c, n->els);
+  v = gen_expr(c, nx(n)->els);
   if (!is_void)
-    emit_mov(c, res, conv(c, v, n->els->ty, n->ty));
+    emit_mov(c, res, conv(c, v, nx(n)->els->ty, n->ty));
   jump(c, end);
   place(c, end);
   return res;
@@ -1427,7 +1427,7 @@ static int gen_call(Ctx *c, Node *n, Pair *pair) {
 
 // An instruction (insn.h). A structure of vectors is an address before and after.
 static int gen_insn(Ctx *c, Node *n) {
-  Insn *s = n->insn;
+  Insn *s = nx(n)->insn;
   IrOperand *args = calloc(INSN_MAXOPS * 4, sizeof(IrOperand));
   int nargs = 0, k = 0, mem = -1;
   for (Node *a = n->args; a; a = a->next, k++) {
@@ -1523,9 +1523,9 @@ static bool in_union(Node *n) {
       n = n->rhs;
       break;
     case ND_COND:
-      if (in_union(n->then))
+      if (in_union(nx(n)->then))
         return true;
-      n = n->els;
+      n = nx(n)->els;
       break;
     case ND_DEREF: case ND_ADDR: case ND_CAST:
       n = n->lhs;
@@ -1543,7 +1543,7 @@ static bool in_union(Node *n) {
 // integers of one size are one class, and so are all pointers.
 static int alias_class(Node *n) {
   Type *t = n->ty;
-  if (!opt_strict_aliasing || t->may_alias || in_union(n))
+  if (!opt_strict_aliasing || tx(t)->may_alias || in_union(n))
     return 0;
   switch (fpk(t)) {
   case TY_SHORT: case TY_INT: case TY_LONG: case TY_LLONG:
@@ -1602,12 +1602,12 @@ static Pair gen_pair(Ctx *c, Node *n) {
   case ND_COND: {
     Pair res = new_pair(c, ir_type(c, t));
     IrBlock *tb = alloc_block(c), *eb = alloc_block(c), *end = alloc_block(c);
-    gen_cond_br(c, n->cond, tb, eb);
+    gen_cond_br(c, nx(n)->cond, tb, eb);
     place(c, tb);
-    mov_pair(c, res, gen_pair(c, n->then));
+    mov_pair(c, res, gen_pair(c, nx(n)->then));
     jump(c, end);
     place(c, eb);
-    mov_pair(c, res, gen_pair(c, n->els));
+    mov_pair(c, res, gen_pair(c, nx(n)->els));
     jump(c, end);
     place(c, end);
     return res;
@@ -1659,7 +1659,7 @@ static int gen_atomic(Ctx *c, Node *n) {
     return load ? d : atomic_bits(c, d, t, true);
   static const IrOp rmw[] = {[AT_ADD] = IR_ADD, [AT_SUB] = IR_SUB, [AT_AND] = IR_AND,
                              [AT_OR] = IR_OR, [AT_XOR] = IR_XOR, [AT_NAND] = IR_NOT};
-  in->vop = rmw[n->atomic_op];
+  in->vop = rmw[nx(n)->atomic_op];
   if (n->atomic_fetch_first)
     return d;
   bool nand = in->vop == IR_NOT;
@@ -1674,16 +1674,16 @@ static int gen_atomic(Ctx *c, Node *n) {
 // If yes is NULL and the latter is a variable in a register, no branch is needed:
 // returns whether it stored.
 static int gen_cas(Ctx *c, Node *n, IrBlock *yes, IrBlock *no, int hint) {
-  Type *t = n->cas_new->ty;
+  Type *t = nx(n)->cas_new->ty;
   Obj *var = cas_local(n);
   VarInfo *vi = var ? var_info(c, var) : NULL;
   bool reg = vi && vi->promoted;
-  int want = atomic_bits(c, gen_expr(c, n->cas_new), t, false), old;
+  int want = atomic_bits(c, gen_expr(c, nx(n)->cas_new), t, false), old;
   IrAddr oa = {0};
-  bool vol = !reg && (var ? var->ty->is_volatile : n->cas_old->ty->base && n->cas_old->ty->base->is_volatile);
+  bool vol = !reg && (var ? var->ty->is_volatile : nx(n)->cas_old->ty->base && nx(n)->cas_old->ty->base->is_volatile);
   if (!reg)
-    oa = (IrAddr){.kind = IRA_VREG, .vreg = gen_expr(c, n->cas_old)};
-  int addr = gen_expr(c, n->cas_addr);
+    oa = (IrAddr){.kind = IRA_VREG, .vreg = gen_expr(c, nx(n)->cas_old)};
+  int addr = gen_expr(c, nx(n)->cas_addr);
   IrType it = vtype(c, want);
   if (reg) {
     old = atomic_bits(c, vi->vreg, var->ty, false);
@@ -1804,14 +1804,14 @@ static bool ovf_operand_ok(Type *a, Type *t) {
 // ovf_operand_ok); other combinations are left to the direct backends.
 // The flag comes from IR_ADDO/SUBO/MULO and the wrapped sum from IR_ADD/SUB/MUL.
 static int gen_overflow(Ctx *c, Node *n) {
-  Type *t = n->cond->ty->base;
+  Type *t = nx(n)->cond->ty->base;
   if ((t->kind != TY_INT && t->kind != TY_LONG && t->kind != TY_LLONG) ||
       !ovf_operand_ok(n->lhs->ty, t) || !ovf_operand_ok(n->rhs->ty, t))
     bail(c, "overflow builtin with operand or result types the IR does not lower");
   IrType tt = ir_type(c, t);
   int a = gen_expr(c, n->lhs);
   int b = gen_expr(c, n->rhs);
-  int p = gen_expr(c, n->cond);
+  int p = gen_expr(c, nx(n)->cond);
   int ca = conv(c, a, n->lhs->ty, t);
   int cb = conv(c, b, n->rhs->ty, t);
 
@@ -2056,23 +2056,23 @@ static void gen_return(Ctx *c, Node *n) {
 
 // Mirrors gen_switch: a compare chain over the case labels, then default.
 static void gen_switch(Ctx *c, Node *n) {
-  int v = gen_expr(c, n->cond);
+  int v = gen_expr(c, nx(n)->cond);
   IrType t = vtype(c, v);
-  IrBlock *brk = named_block(c, n->brk_label);
-  for (Node *cs = n->case_next; cs; cs = cs->case_next) {
+  IrBlock *brk = named_block(c, nx(n)->brk_label);
+  for (Node *cs = nx(n)->case_next; cs; cs = nx(cs)->case_next) {
     IrBlock *target = case_block(c, cs);
     IrBlock *next = alloc_block(c);
-    if (cs->begin == cs->end) {
-      emit_cbr(c, IRC_EQ, v, ir_imm_op(imm_of(t, cs->begin), t), target, next);
+    if (nx(cs)->begin == nx(cs)->end) {
+      emit_cbr(c, IRC_EQ, v, ir_imm_op(imm_of(t, nx(cs)->begin), t), target, next);
     } else {
       // begin <= x <= end as one unsigned compare of x - begin.
-      int d = emit_bin(c, IR_SUB, t, v, ir_imm_op(imm_of(t, cs->begin), t));
-      emit_cbr(c, IRC_ULE, d, ir_imm_op(imm_of(t, cs->end - cs->begin), t), target, next);
+      int d = emit_bin(c, IR_SUB, t, v, ir_imm_op(imm_of(t, nx(cs)->begin), t));
+      emit_cbr(c, IRC_ULE, d, ir_imm_op(imm_of(t, nx(cs)->end - nx(cs)->begin), t), target, next);
     }
     place(c, next);
   }
-  jump(c, n->default_case ? case_block(c, n->default_case) : brk);
-  gen_stmt(c, n->then);
+  jump(c, nx(n)->default_case ? case_block(c, nx(n)->default_case) : brk);
+  gen_stmt(c, nx(n)->then);
   place(c, brk);
 }
 
@@ -2092,7 +2092,7 @@ static IrType asm_type(Ctx *c, AsmOperand *op, IrType t) {
 }
 
 static void gen_asm(Ctx *c, Node *n) {
-  AsmStmt *s = n->asm_stmt;
+  AsmStmt *s = nx(n)->asm_stmt;
   IrAsm *as = calloc(1, sizeof(IrAsm));
   as->s = s;
   as->arg = malloc(sizeof(int) * (s->nops + 1));
@@ -2103,7 +2103,7 @@ static void gen_asm(Ctx *c, Node *n) {
     as->arg[i] = -1;
     if (op->input < 0)
       continue;
-    Node *e = n->asm_inputs;
+    Node *e = nx(n)->asm_inputs;
     for (int j = 0; j < op->input; j++)
       e = e->next;
     int val = gen_expr(c, e);
@@ -2129,7 +2129,7 @@ static void gen_asm(Ctx *c, Node *n) {
 
   int *out = malloc(sizeof(int) * (s->nops + s->nlabels + 1));
   int (*lists)[4] = calloc(s->nout + 1, sizeof *lists);
-  Node *o = n->asm_outputs;
+  Node *o = nx(n)->asm_outputs;
   for (int i = 0; i < s->nops + s->nlabels; i++) {
     out[i] = -1;
     IrType t = IRT_I32;
@@ -2164,7 +2164,7 @@ static void gen_asm(Ctx *c, Node *n) {
     r->imm = i;
     r->bits = i >= s->nops || s->ops[i].kind == AO_FLAG;
   }
-  o = n->asm_outputs;
+  o = nx(n)->asm_outputs;
   for (int i = 0; i < s->nout; i++) {
     if (out[i] < 0)
       continue;
@@ -2195,11 +2195,11 @@ static void gen_asm(Ctx *c, Node *n) {
     }
   }
   int k = s->nops;
-  for (Node *g = n->asm_labels; g; g = g->next) {
+  for (Node *g = nx(n)->asm_labels; g; g = g->next) {
     IrBlock *next = alloc_block(c);
     IrInst *br = emit(c, IR_BR, IRT_I32);
     br->a = vop(c, out[k++]);
-    br->target[0] = named_block(c, g->unique_label);
+    br->target[0] = named_block(c, nx(g)->unique_label);
     br->target[1] = next;
     c->cur = NULL;
     place(c, next);
@@ -2233,10 +2233,10 @@ static int get_local(Ctx *c, Obj *v) {
 
 // Goes on with the exception of t outside of it.
 static void gen_resume(Ctx *c, Try *t) {
-  int ptr = get_local(c, t->node->eh_ptr), sel = get_local(c, t->node->eh_sel);
+  int ptr = get_local(c, nx(t->node)->eh_ptr), sel = get_local(c, nx(t->node)->eh_sel);
   if (t->outer && !t->outer->ends) {
-    set_local(c, t->outer->node->eh_ptr, ptr);
-    set_local(c, t->outer->node->eh_sel, sel);
+    set_local(c, nx(t->outer->node)->eh_ptr, ptr);
+    set_local(c, nx(t->outer->node)->eh_sel, sel);
     jump(c, t->outer->enter);
     return;
   }
@@ -2255,23 +2255,23 @@ static void gen_try(Ctx *c, Node *n) {
   t->outer = c->cur_try;
   t->node = n;
   // Nothing has to be cleaned up on the way to std::terminate.
-  t->ends = n->eh_terminate || (!n->eh_ntypes && t->outer && t->outer->ends);
+  t->ends = n->eh_terminate || (!nx(n)->eh_ntypes && t->outer && t->outer->ends);
   if (t->ends) {
     c->cur_try = t;
-    gen_stmt(c, n->then);
+    gen_stmt(c, nx(n)->then);
     c->cur_try = t->outer;
     return;
   }
   // A handler for some types does take the others, to pass them on.
   t->pad.cleanup = n->eh_cleanup || (t->outer && t->outer->ends);
-  eh_pad_types(&t->pad, n->eh_types, n->eh_ntypes);
+  eh_pad_types(&t->pad, nx(n)->eh_types, nx(n)->eh_ntypes);
   if (t->outer)
     eh_pad_add(&t->pad, &t->outer->pad);
   t->enter = alloc_block(c);
 
   IrBlock *end = alloc_block(c);
   c->cur_try = t;
-  gen_stmt(c, n->then);
+  gen_stmt(c, nx(n)->then);
   c->cur_try = t->outer;
   jump(c, end);
   if (t->lpad) {
@@ -2283,23 +2283,23 @@ static void gen_try(Ctx *c, Node *n) {
       in->dst = val[i] = new_vreg(c, in->type);
       in->imm = i;
     }
-    set_local(c, n->eh_ptr, val[0]);
-    set_local(c, n->eh_sel, val[1]);
+    set_local(c, nx(n)->eh_ptr, val[0]);
+    set_local(c, nx(n)->eh_sel, val[1]);
   }
   place(c, t->enter);
   c->cur_handler = t;
   if (!n->eh_cleanup) {
     IrBlock *body = alloc_block(c);
-    int sel = get_local(c, n->eh_sel);
-    for (int i = 0; i < n->eh_ntypes; i++) {
+    int sel = get_local(c, nx(n)->eh_sel);
+    for (int i = 0; i < nx(n)->eh_ntypes; i++) {
       IrBlock *next = alloc_block(c);
-      emit_cbr(c, IRC_EQ, sel, ir_imm_op(eh_type_id(n->eh_types[i]), IRT_I32), body, next);
+      emit_cbr(c, IRC_EQ, sel, ir_imm_op(eh_type_id(nx(n)->eh_types[i]), IRT_I32), body, next);
       place(c, next);
     }
     gen_resume(c, t);
     place(c, body);
   }
-  gen_stmt(c, n->els);
+  gen_stmt(c, nx(n)->els);
   c->cur_handler = handler;
   place(c, end);
 }
@@ -2316,45 +2316,45 @@ static void gen_stmt(Ctx *c, Node *n) {
     return;
   case ND_IF: {
     IrBlock *then_b = alloc_block(c), *end_b = alloc_block(c);
-    IrBlock *else_b = n->els ? alloc_block(c) : end_b;
-    gen_cond_br(c, n->cond, then_b, else_b);
+    IrBlock *else_b = nx(n)->els ? alloc_block(c) : end_b;
+    gen_cond_br(c, nx(n)->cond, then_b, else_b);
     place(c, then_b);
-    gen_stmt(c, n->then);
+    gen_stmt(c, nx(n)->then);
     jump(c, end_b);
-    if (n->els) {
+    if (nx(n)->els) {
       place(c, else_b);
-      gen_stmt(c, n->els);
+      gen_stmt(c, nx(n)->els);
       jump(c, end_b);
     }
     place(c, end_b);
     return;
   }
   case ND_FOR: {
-    gen_stmt(c, n->init);
+    gen_stmt(c, nx(n)->init);
     IrBlock *cond_b = alloc_block(c), *body_b = alloc_block(c);
-    IrBlock *cont_b = named_block(c, n->cont_label);
-    IrBlock *brk_b = named_block(c, n->brk_label);
+    IrBlock *cont_b = named_block(c, nx(n)->cont_label);
+    IrBlock *brk_b = named_block(c, nx(n)->brk_label);
     place(c, cond_b);
-    if (n->cond)
-      gen_cond_br(c, n->cond, body_b, brk_b);
+    if (nx(n)->cond)
+      gen_cond_br(c, nx(n)->cond, body_b, brk_b);
     else
       jump(c, body_b);
     place(c, body_b);
-    gen_stmt(c, n->then);
+    gen_stmt(c, nx(n)->then);
     place(c, cont_b);
-    gen_stmt(c, n->inc);
+    gen_stmt(c, nx(n)->inc);
     jump(c, cond_b);
     place(c, brk_b);
     return;
   }
   case ND_DO: {
     IrBlock *body_b = alloc_block(c);
-    IrBlock *cont_b = named_block(c, n->cont_label);
-    IrBlock *brk_b = named_block(c, n->brk_label);
+    IrBlock *cont_b = named_block(c, nx(n)->cont_label);
+    IrBlock *brk_b = named_block(c, nx(n)->brk_label);
     place(c, body_b);
-    gen_stmt(c, n->then);
+    gen_stmt(c, nx(n)->then);
     place(c, cont_b);
-    gen_cond_br(c, n->cond, body_b, brk_b);
+    gen_cond_br(c, nx(n)->cond, body_b, brk_b);
     place(c, brk_b);
     return;
   }
@@ -2372,10 +2372,10 @@ static void gen_stmt(Ctx *c, Node *n) {
     gen_asm(c, n);
     return;
   case ND_GOTO:
-    jump(c, named_block(c, n->unique_label));
+    jump(c, named_block(c, nx(n)->unique_label));
     return;
   case ND_LABEL:
-    place(c, named_block(c, n->unique_label));
+    place(c, named_block(c, nx(n)->unique_label));
     gen_stmt(c, n->lhs);
     return;
   case ND_EXPR_STMT:

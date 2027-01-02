@@ -269,6 +269,25 @@ static bool cx_limited_range;   // #pragma STDC CX_LIMITED_RANGE ON is in effect
 // them to learn what an operand contains without walking it.
 static unsigned long nodes_calling, nodes_storing;
 
+const NodeX no_node_x;
+
+NodeX *nxw(Node *n) {
+  if (!n->x || n->x->owner != n) {
+    NodeX *x = arena_alloc(sizeof(NodeX));
+    if (n->x)
+      *x = *n->x;
+    x->owner = n;
+    n->x = x;
+  }
+  return n->x;
+}
+
+void copy_node(Node *to, const Node *from) {
+  *to = *from;
+  if (to->x)
+    nxw(to);
+}
+
 Node *new_node(NodeKind kind, Token *tok) {
   Node *n = arena_alloc(sizeof(Node));
   n->kind = kind;
@@ -330,7 +349,7 @@ Node *new_ulong_node(uint64_t val, Token *tok) {
 
 Node *new_float_node(long double val, Type *ty, Token *tok) {
   Node *n = new_node(ND_NUM, tok);
-  n->fval = val;
+  nxw(n)->fval = val;
   n->ty = ty;
   return n;
 }
@@ -383,7 +402,7 @@ Node *new_var_node(Obj *var, Token *tok) {
 
 Node *dup_node(Node *n) {
   Node *c = arena_alloc(sizeof(Node));
-  *c = *n;
+  copy_node(c, n);
   c->next = NULL;
   return c;
 }
@@ -431,7 +450,7 @@ Obj *new_anon_gvar(Type *ty, Token *tok) {
 
 // bool, or an enumeration with that underlying type.
 static bool is_bool_type(Type *ty) {
-  return ty->kind == TY_BOOL || (ty->kind == TY_ENUM && ty->enum_base && ty->enum_base->kind == TY_BOOL);
+  return ty->kind == TY_BOOL || (ty->kind == TY_ENUM && tx(ty)->enum_base && tx(ty)->enum_base->kind == TY_BOOL);
 }
 
 Node *new_cast(Node *expr, Type *ty) {
@@ -458,9 +477,9 @@ Node *new_cast(Node *expr, Type *ty) {
 // size in bytes (constant or a read of the VLA's size object).
 static Node *size_expr_of(Type *ty, Token *tok) {
   if (ty->kind == TY_VLA) {
-    if (!ty->vla_size)
+    if (!tx(ty)->vla_size)
       error_tok(tok, "internal error: VLA without size object");
-    return new_var_node(ty->vla_size, tok);
+    return new_var_node(tx(ty)->vla_size, tok);
   }
   return new_ulong_node(ty->size, tok);
 }
@@ -599,8 +618,8 @@ Type *vector_attribute(Type *ty, Attr *a) {
   if (ty->kind == TY_DEPENDENT)
     error_tok(at, "a vector type with elements of a dependent type is not supported");
   Type *base = unqualified(ty);
-  if (base->kind == TY_ENUM && base->enum_base)
-    base = base->enum_base;
+  if (base->kind == TY_ENUM && tx(base)->enum_base)
+    base = tx(base)->enum_base;
   if (!is_real(base) || is_bitint(base) || base->kind == TY_BOOL || base->kind == TY_ENUM)
     error_tok(at, "invalid element type '%s' of a vector", type_str(ty));
   int64_t bytes = a->vec_bytes ? a->vec_bytes : a->vec_len * base->size;
@@ -613,7 +632,7 @@ Type *vector_attribute(Type *ty, Attr *a) {
   Type *v = vector_of(base, len, name);
   if (a->may_alias) {
     v = copy_type(v);
-    v->may_alias = true;
+    txw(v)->may_alias = true;
   }
   return with_quals(v, ty->is_const, ty->is_volatile, false);
 }
@@ -1541,9 +1560,9 @@ static Type *redefined_tag(Type *prev, Type *ty, Token *tag) {
 
 static void tag_attributes(Type *ty, Attr *attr) {
   if (attr->nodiscard)
-    ty->nodiscard = attr->nodiscard;
+    txw(ty)->nodiscard = attr->nodiscard;
   if (attr->deprecated)
-    ty->deprecated = attr->deprecated;
+    txw(ty)->deprecated = attr->deprecated;
   if (attr->is_transparent && ty->kind == TY_UNION)
     ty->is_transparent = true;
   if (attr->noreturn_tok || attr->fallthrough_tok)
@@ -1642,8 +1661,8 @@ static Type *struct_decl(Token **rest, Token *tok, bool is_union) {
       ty = find_tag(tag, kind, true);
     } else {
       ty = find_tag(tag, kind, false);
-      if (ty && ty->deprecated)
-        warn_deprecated(tag, ty->deprecated);
+      if (ty && tx(ty)->deprecated)
+        warn_deprecated(tag, tx(ty)->deprecated);
     }
     if (!ty) {
       ty = struct_type();
@@ -1919,7 +1938,7 @@ static Type *enum_compatible_type(int64_t lo, uint64_t hi, bool packed) {
 }
 
 static void set_enum_base(Type *ty, Type *base) {
-  ty->enum_base = base;
+  txw(ty)->enum_base = base;
   ty->size = base->size;
   ty->align = base->align;
   ty->is_unsigned = base->is_unsigned;
@@ -1984,14 +2003,14 @@ static Type *enum_specifier(Token **rest, Token *tok) {
       if (!fixed && opt_c_version >= 202311)
         diag_tok(tag, DG_WARN, "pedantic", "forward reference to 'enum %.*s', which has no fixed underlying type",
                  tag->len, tag->loc);
-    } else if (ty->deprecated && !equal(tok, ";")) {
-      warn_deprecated(tag, ty->deprecated);
+    } else if (tx(ty)->deprecated && !equal(tok, ";")) {
+      warn_deprecated(tag, tx(ty)->deprecated);
     }
     if (fixed) {
-      if (ty->enum_base && (!ty->is_enum_fixed || !is_compatible(ty->enum_base, fixed)))
+      if (tx(ty)->enum_base && (!tx(ty)->is_enum_fixed || !is_compatible(tx(ty)->enum_base, fixed)))
         error_tok(tag, "'enum %.*s' was declared with another underlying type", tag->len, tag->loc);
-      if (!ty->enum_base) {
-        ty->is_enum_fixed = true;
+      if (!tx(ty)->enum_base) {
+        txw(ty)->is_enum_fixed = true;
         set_enum_base(ty, fixed);
         complete_copies(ty);
       }
@@ -2009,10 +2028,10 @@ static Type *enum_specifier(Token **rest, Token *tok) {
     prev = find_tag(tag, TY_ENUM, true);
     if (prev && prev->in_definition)
       error_tok(tag, "nested redefinition of 'enum %.*s'", tag->len, tag->loc);
-    if (prev && prev->enum_base && (prev->is_enum_fixed != (fixed != NULL) ||
-                                    (fixed && !is_compatible(prev->enum_base, fixed))))
+    if (prev && tx(prev)->enum_base && (tx(prev)->is_enum_fixed != (fixed != NULL) ||
+                                    (fixed && !is_compatible(tx(prev)->enum_base, fixed))))
       error_tok(tag, "'enum %.*s' was declared with another underlying type", tag->len, tag->loc);
-    if (prev && !prev->enumerators) {   // only declared so far
+    if (prev && !tx(prev)->enumerators) {   // only declared so far
       ty = prev;
       prev = NULL;
     }
@@ -2025,7 +2044,7 @@ static Type *enum_specifier(Token **rest, Token *tok) {
       hashmap_put2(&scope->tags, tag->loc, tag->len, ty);
   }
   if (fixed) {
-    ty->is_enum_fixed = true;
+    txw(ty)->is_enum_fixed = true;
     set_enum_base(ty, fixed);
   }
   ty->in_definition = true;
@@ -2104,7 +2123,7 @@ static Type *enum_specifier(Token **rest, Token *tok) {
       for (Enumerator *e = head.next; e; e = e->next)
         find_in_scope(e->name)->enum_ty = ty;
   }
-  ty->enumerators = head.next;
+  txw(ty)->enumerators = head.next;
   ty->in_definition = false;
   tag_attributes(ty, &attr);
   complete_copies(ty);
@@ -2203,7 +2222,7 @@ static Type *array_suffix(Token **rest, Token *tok, Type *ty, Attr *attr) {
   // Variable length array: sizes are computed when the declaration runs.
   Type *vla = vla_of(inner, len);
   Obj *sz = new_lvar("", ty_uintptr, open);
-  vla->vla_size = sz;
+  txw(vla)->vla_size = sz;
   Node *elem = size_expr_of(inner, open);
   Node *bytes = new_binary(ND_MUL, new_cast(len, ty_uintptr), elem, open);
   Node *assign_size = new_binary(ND_ASSIGN, new_var_node(sz, open), bytes, open);
@@ -2519,7 +2538,7 @@ bool is_const_node(Node *n) {
   case ND_COMPLEX: case ND_VELEM: case ND_VSHUF:
     return is_const_node(n->lhs) && is_const_node(n->rhs);
   case ND_COND:
-    return is_const_node(n->cond) && is_const_node(n->then) && is_const_node(n->els);
+    return is_const_node(nx(n)->cond) && is_const_node(nx(n)->then) && is_const_node(nx(n)->els);
   default:
     return false;
   }
@@ -2633,7 +2652,7 @@ static Node *from_vector(Node *node) {
   memcpy(&v, p, MIN(ty->size, 8));
   Node *n = new_int_node(truncate_int(v, ty), ty, node->tok);
   if (ty->size > 8)
-    n->wide = (uint64_t *)p;
+    nxw(n)->wide = (uint64_t *)p;
   return n;
 }
 
@@ -2672,7 +2691,7 @@ long double eval_fp(Node *node) {
     error_tok(node->tok, "initializer element is not a compile-time constant");
   case ND_NUM:
     if (is_flonum(node->ty))
-      return round_fp(node->fval, node->ty);
+      return round_fp(nx(node)->fval, node->ty);
     return node->ty->is_unsigned ? (long double)(uint64_t)node->val : (long double)node->val;
   case ND_CAST: {
     Type *src = node->lhs->ty;
@@ -2698,7 +2717,7 @@ long double eval_fp(Node *node) {
   case ND_DIV:
     return round_fp(eval_fp(node->lhs) / eval_fp(node->rhs), node->ty);
   case ND_COND:
-    return eval_truth(node->cond) ? eval_fp(node->then) : eval_fp(node->els);
+    return eval_truth(nx(node)->cond) ? eval_fp(nx(node)->then) : eval_fp(nx(node)->els);
   case ND_COMMA:
     eval_rel(node->lhs, NULL);
     return eval_fp(node->rhs);
@@ -2777,7 +2796,7 @@ int64_t eval_rel(Node *node, char ***label) {
   switch (node->kind) {
   case ND_NUM:
     if (is_flonum(ty))
-      return (int64_t)node->fval;
+      return (int64_t)nx(node)->fval;
     return truncate_int(node->val, ty);
   case ND_VAR: {
     ConstexprVal *c = find_constexpr(node->var);
@@ -2895,7 +2914,7 @@ int64_t eval_rel(Node *node, char ***label) {
   case ND_LOGOR:
     return eval_truth(node->lhs) || eval_truth(node->rhs);
   case ND_COND:
-    return eval_truth(node->cond) ? eval_rel(node->then, label) : eval_rel(node->els, label);
+    return eval_truth(nx(node)->cond) ? eval_rel(nx(node)->then, label) : eval_rel(nx(node)->els, label);
   case ND_COMMA:
     eval_rel(node->lhs, NULL);
     return eval_rel(node->rhs, label);
@@ -2904,7 +2923,7 @@ int64_t eval_rel(Node *node, char ***label) {
     // the function is finished (resolve_gotos fills node->unique_label).
     if (!label)
       error_tok(node->tok, "expression is not a compile-time constant");
-    *label = &node->unique_label;
+    *label = &nxw(node)->unique_label;
     return 0;
   default:
     error_tok(node->tok, "expression is not a compile-time constant");
@@ -3961,7 +3980,7 @@ static Token *literal_token(Node *node) {
   if (node->kind != ND_NUM || !t || t->kind != TK_NUM || !t->ty)
     return NULL;
   Type *ty = is_complex(t->ty) ? t->ty->base : t->ty;   // of an imaginary constant
-  if (!is_flonum(ty) || ty->kind != node->ty->kind || t->fval != node->fval)
+  if (!is_flonum(ty) || ty->kind != node->ty->kind || token_fval(t) != nx(node)->fval)
     return NULL;
   return t;
 }
@@ -4041,9 +4060,9 @@ void literal_bytes(char *text, int len, int size, uint8_t out[16]) {
 bool ldouble_literal_bits(Node *node, uint64_t *lo, uint64_t *hi) {
   if (!exact_fp_consts() || node->ty->kind != TY_LDOUBLE)
     return false;
-  if (node->wide) {                    // from quad_node
-    *lo = node->wide[0];
-    *hi = node->wide[1];
+  if (nx(node)->wide) {                    // from quad_node
+    *lo = nx(node)->wide[0];
+    *hi = nx(node)->wide[1];
     return true;
   }
   Token *t = literal_token(node);
@@ -4171,12 +4190,12 @@ static u128 eval_quad(Node *node) {
   switch (node->kind) {
   case ND_NUM:
     if (is_flonum(ty)) {
-      if (node->wide && ty->kind == TY_LDOUBLE)
-        return mk(node->wide[1], node->wide[0]);
+      if (nx(node)->wide && ty->kind == TY_LDOUBLE)
+        return mk(nx(node)->wide[1], nx(node)->wide[0]);
       Token *t = literal_token(node);
       if (t)
         return quad_of_literal(t, ty);
-      return quad_fit(quad_of_host(node->fval), ty);
+      return quad_fit(quad_of_host(nx(node)->fval), ty);
     }
     return quad_of_int(node->val, ty->is_unsigned);
   case ND_CAST: {
@@ -4208,7 +4227,7 @@ static u128 eval_quad(Node *node) {
     return quad_fit(r, ty);
   }
   case ND_COND:
-    return eval_truth(node->cond) ? eval_quad(node->then) : eval_quad(node->els);
+    return eval_truth(nx(node)->cond) ? eval_quad(nx(node)->then) : eval_quad(nx(node)->els);
   case ND_COMMA:
     eval_rel(node->lhs, NULL);
     return eval_quad(node->rhs);
@@ -4277,9 +4296,9 @@ long double fp_of_quad_bits(unsigned __int128 x, Type *ty) { return fp_of_quad(f
 
 Node *quad_node(unsigned __int128 x, Type *ty, Token *tok) {
   Node *n = new_float_node(fp_of_quad_bits(x, ty), ty, tok);
-  n->wide = arena_alloc(16);
-  n->wide[0] = (uint64_t)x;
-  n->wide[1] = (uint64_t)(x >> 64);
+  nxw(n)->wide = arena_alloc(16);
+  nx(n)->wide[0] = (uint64_t)x;
+  nx(n)->wide[1] = (uint64_t)(x >> 64);
   return n;
 }
 
@@ -4416,7 +4435,7 @@ static void eval_complex(Node *node, u128 out[2]) {
     eval_complex(node->rhs, out);
     return;
   case ND_COND:
-    eval_complex(eval_truth(node->cond) ? node->then : node->els, out);
+    eval_complex(eval_truth(nx(node)->cond) ? nx(node)->then : nx(node)->els, out);
     return;
   case ND_CAST:
   case ND_NEG:
@@ -4486,7 +4505,7 @@ static void eval_complex_int(Node *node, int64_t out[2]) {
     out[0] = eval_rel(node->lhs, NULL);
     out[1] = eval_rel(node->rhs, NULL);
   } else if (node->kind == ND_COND) {
-    eval_complex_int(eval_truth(node->cond) ? node->then : node->els, out);
+    eval_complex_int(eval_truth(nx(node)->cond) ? nx(node)->then : nx(node)->els, out);
   } else if (node->kind == ND_CAST && is_flonum(node->lhs->ty->base)) {
     u128 q[2];
     eval_complex(node->lhs, q);
@@ -4581,15 +4600,15 @@ void write_scalar(Node *expr, Type *ty, int64_t off) {
   while (num->kind == ND_CAST && num->lhs->ty && num->ty->kind == num->lhs->ty->kind)
     num = num->lhs;
   if (is_flonum(ty) && num->kind == ND_NUM && num->ty->kind == ty->kind &&
-      is_snan_value(num->fval)) {
+      is_snan_value(nx(num)->fval)) {
     uint8_t b[16] = {0};
     if (ty->kind == TY_LDOUBLE)
-      ldouble_target_bytes(num->fval, b);
+      ldouble_target_bytes(nx(num)->fval, b);
     memcpy(gbuf + off, b, ty->size);
     if (ty->kind == TY_FLOAT)
-      put_le(gbuf + off, float_const_bits(num->fval), 4);
+      put_le(gbuf + off, float_const_bits(nx(num)->fval), 4);
     else if (ty->kind == TY_DOUBLE)
-      put_le(gbuf + off, double_const_bits(num->fval), 8);
+      put_le(gbuf + off, double_const_bits(nx(num)->fval), 8);
     return;
   }
   if (is_flonum(ty) && exact_fp_consts()) {
@@ -5176,18 +5195,18 @@ static Node *atomic_update(NodeKind op, Node *lhs, Node *rhs, bool old_value, To
   pre = new_comma(pre, assign_to(var_ref(old, tok), load, tok), tok);
 
   Node *cas = new_node(ND_CAS, tok);
-  cas->cas_addr = var_ref(p, tok);
-  cas->cas_old = new_unary_node(ND_ADDR, var_ref(old, tok), tok);
-  cas->cas_new = var_ref(new, tok);
-  add_type(cas->cas_old);
-  add_type(cas->cas_new);
+  nxw(cas)->cas_addr = var_ref(p, tok);
+  nxw(cas)->cas_old = new_unary_node(ND_ADDR, var_ref(old, tok), tok);
+  nxw(cas)->cas_new = var_ref(new, tok);
+  add_type(nx(cas)->cas_old);
+  add_type(nx(cas)->cas_new);
   cas->ty = ty_bool;
   Node *val = new_binary(op, var_ref(old, tok), var_ref(r, tok), tok);
   Node *loop = new_node(ND_DO, tok);
-  loop->brk_label = new_label();
-  loop->cont_label = new_label();
-  loop->then = new_unary_node(ND_EXPR_STMT, assign_to(var_ref(new, tok), val, tok), tok);
-  loop->cond = new_unary_node(ND_NOT, cas, tok);
+  nxw(loop)->brk_label = new_label();
+  nxw(loop)->cont_label = new_label();
+  nxw(loop)->then = new_unary_node(ND_EXPR_STMT, assign_to(var_ref(new, tok), val, tok), tok);
+  nxw(loop)->cond = new_unary_node(ND_NOT, cas, tok);
 
   Node *n = new_node(ND_STMT_EXPR, tok);
   n->body = new_node(ND_BLOCK, tok);
@@ -5227,7 +5246,7 @@ static Node *compound_assign(NodeKind op, Node *lhs, Node *rhs, Token *tok) {
     Node *r = new_node(ND_ATOMIC_RMW, tok);
     r->lhs = new_unary_node(ND_ADDR, lhs, tok);
     r->rhs = new_cast(rhs, unqualified(lhs->ty));
-    r->atomic_op = atomic_op_of(op);
+    nxw(r)->atomic_op = atomic_op_of(op);
     r->atomic_fetch_first = false;
     r->ty = unqualified(lhs->ty);
     return r;
@@ -5253,7 +5272,7 @@ static Node *incdec(Node *lhs, bool inc, bool is_post, Token *tok) {
     Node *r = new_node(ND_ATOMIC_RMW, tok);
     r->lhs = new_unary_node(ND_ADDR, lhs, tok);
     r->rhs = new_cast(new_int_node(1, ty_int, tok), unqualified(lhs->ty));   // its size is the access size
-    r->atomic_op = inc ? AT_ADD : AT_SUB;
+    nxw(r)->atomic_op = inc ? AT_ADD : AT_SUB;
     r->atomic_fetch_first = is_post;
     r->ty = unqualified(lhs->ty);
     return r;
@@ -5347,9 +5366,9 @@ static Node *conditional(Token **rest, Token *tok) {
     Node *els = conditional(&tok, tok->next->next);
     Node *first = assign_to(var_ref(tmp, t), cond, t);
     Node *n = new_node(ND_COND, t);
-    n->cond = var_ref(tmp, t);
-    n->then = var_ref(tmp, t);
-    n->els = els;
+    nxw(n)->cond = var_ref(tmp, t);
+    nxw(n)->then = var_ref(tmp, t);
+    nxw(n)->els = els;
     add_type(n);
     *rest = tok;
     return new_comma(first, n, t);
@@ -5360,9 +5379,9 @@ static Node *conditional(Token **rest, Token *tok) {
   add_type(cond);
   check_scalar(cond, t);
   Node *n = new_node(ND_COND, t);
-  n->cond = cond;
-  n->then = then;
-  n->els = els;
+  nxw(n)->cond = cond;
+  nxw(n)->then = then;
+  nxw(n)->els = els;
   add_type(n);
   *rest = tok;
   return n;
@@ -5723,9 +5742,9 @@ static Node *unary(Token **rest, Token *tok) {
   if (equal(tok, "&&")) {
     // labels as values: &&label
     Node *n = new_node(ND_LABEL_VAL, tok);
-    n->label = tok_name(tok->next);
+    nxw(n)->label = tok_name(tok->next);
     n->ty = pointer_to(ty_void);
-    n->goto_next = pending_gotos;
+    nxw(n)->goto_next = pending_gotos;
     pending_gotos = n;
     *rest = tok->next->next;
     return n;
@@ -5862,7 +5881,7 @@ static Node *funcall(Token **rest, Token *tok, Node *fn) {
       if (!is_struct_or_union(param))
         arg = new_cast(arg, param);
       param = param->next;
-    } else if (arg->ty->kind == TY_FLOAT || (arg->ty->kind == TY_HALF && arg->ty->half == HALF_FP16)) {
+    } else if (arg->ty->kind == TY_FLOAT || (arg->ty->kind == TY_HALF && tx(arg->ty)->half == HALF_FP16)) {
       arg = new_cast(arg, ty_double);
     } else if (is_integer(arg->ty) && !is_bitint(arg->ty)) {
       arg = new_cast(arg, promoted_type(value_type(arg)));
@@ -6102,10 +6121,10 @@ static Node *primary(Token **rest, Token *tok) {
     Node *n;
     Type *part = is_complex(tok->ty) ? tok->ty->base : tok->ty;
     if (is_flonum(part))
-      n = new_float_node(tok->fval, part, tok);
+      n = new_float_node(token_fval(tok), part, tok);
     else
       n = new_int_node(tok->val, part, tok);
-    n->wide = tok->wide;
+    SET_X(nx, n, wide, tok->wide);
     if (is_complex(tok->ty))   // 1.0i
       n = new_complex_node(is_flonum(part) ? new_float_node(0, part, tok) : new_int_node(0, part, tok), n, tok);
     *rest = tok->next;
@@ -6340,9 +6359,9 @@ static Node *fp_isnormal(Node *v, Token *tok) {
   Node *neg = new_binary(ND_SUB, zero, dup_node(v), tok);
   Node *lt0 = fp_cmp(ND_LT, dup_node(v), new_int_node(0, ty_int, tok), tok);
   Node *absv = new_node(ND_COND, tok);
-  absv->cond = lt0;
-  absv->then = neg;
-  absv->els = dup_node(v);
+  nxw(absv)->cond = lt0;
+  nxw(absv)->then = neg;
+  nxw(absv)->els = dup_node(v);
   add_type(absv);
   Node *big = fp_cmp(ND_LE, fp_const(minv, v->ty, tok), absv, tok);
   return new_binary(ND_LOGAND, big, fp_isfinite(v, tok), tok);
@@ -6464,9 +6483,9 @@ static Node *generic_bit_count(char *nm, Node **a, int n, Token *tok) {
     }
     int add = clz ? width - 64 * (k + 1) : 64 * k;
     Node *c = new_node(ND_COND, tok);
-    c->cond = v[1];
-    c->then = add ? new_binary(ND_ADD, count, new_int_node(add, ty_int, tok), tok) : count;
-    c->els = res;
+    nxw(c)->cond = v[1];
+    nxw(c)->then = add ? new_binary(ND_ADD, count, new_int_node(add, ty_int, tok), tok) : count;
+    nxw(c)->els = res;
     res = c;
   }
   add_type(res);
@@ -6534,10 +6553,10 @@ static Node *atomic_builtin(Token **rest, Token *tok, char *nm, Node **a, int n)
       !strcmp(b, "__c11_atomic_compare_exchange_strong") ||
       !strcmp(b, "__c11_atomic_compare_exchange_weak")) {
     Node *cas = new_node(ND_CAS, tok);
-    cas->cas_addr = pv;
-    cas->cas_old = a[1];
+    nxw(cas)->cas_addr = pv;
+    nxw(cas)->cas_old = a[1];
     bool by_ptr = !strcmp(b, "__atomic_compare_exchange");
-    cas->cas_new = new_cast(by_ptr ? new_unary_node(ND_DEREF, a[2], tok) : a[2], pt);
+    nxw(cas)->cas_new = new_cast(by_ptr ? new_unary_node(ND_DEREF, a[2], tok) : a[2], pt);
     cas->ty = ty_bool;
     return cas;
   }
@@ -6545,9 +6564,9 @@ static Node *atomic_builtin(Token **rest, Token *tok, char *nm, Node **a, int n)
     Obj *tmp = new_lvar("", pt, tok);
     Node *save = assign_to(var_ref(tmp, tok), new_cast(a[1], pt), tok);
     Node *cas = new_node(ND_CAS, tok);
-    cas->cas_addr = pv;
-    cas->cas_old = new_unary_node(ND_ADDR, var_ref(tmp, tok), tok);
-    cas->cas_new = new_cast(a[2], pt);
+    nxw(cas)->cas_addr = pv;
+    nxw(cas)->cas_old = new_unary_node(ND_ADDR, var_ref(tmp, tok), tok);
+    nxw(cas)->cas_new = new_cast(a[2], pt);
     cas->ty = ty_bool;
     if (b[7] == 'b')
       return new_comma(save, cas, tok);
@@ -6586,7 +6605,7 @@ static Node *atomic_builtin(Token **rest, Token *tok, char *nm, Node **a, int n)
       !strstr(op, "_nand_fetch") && !strstr(op, "fetch_"))
     return NULL;
   Node *r = atomic_node(ND_ATOMIC_RMW, pv, new_cast(a[1], pt), tok, pt);
-  r->atomic_op = atomic_rmw_op(op);
+  nxw(r)->atomic_op = atomic_rmw_op(op);
   r->atomic_fetch_first = fetch_first;
   return r;
 }
@@ -6715,8 +6734,8 @@ static Node *overflow_into(BuiltinKind op, Node *x, Node *y, Obj *sum, Token *to
   n->builtin = op;
   n->lhs = x;
   n->rhs = y;
-  n->cond = new_unary_node(ND_ADDR, new_var_node(sum, tok), tok);
-  add_type(n->cond);
+  nxw(n)->cond = new_unary_node(ND_ADDR, new_var_node(sum, tok), tok);
+  add_type(nx(n)->cond);
   n->ty = ty_bool;
   return n;
 }
@@ -6982,14 +7001,14 @@ Node *builtin_expr(Token **rest, Token *tok) {
       Node *pos = fp_cmp(ND_EQ, dup_node(v), fp_const(INFINITY, ty_double, tok), tok);
       Node *neg = fp_cmp(ND_EQ, dup_node(v), fp_const(-INFINITY, ty_double, tok), tok);
       Node *inner = new_node(ND_COND, tok);
-      inner->cond = neg;
-      inner->then = new_int_node(-1, ty_int, tok);
-      inner->els = new_int_node(0, ty_int, tok);
+      nxw(inner)->cond = neg;
+      nxw(inner)->then = new_int_node(-1, ty_int, tok);
+      nxw(inner)->els = new_int_node(0, ty_int, tok);
       add_type(inner);
       res = new_node(ND_COND, tok);
-      res->cond = pos;
-      res->then = new_int_node(1, ty_int, tok);
-      res->els = inner;
+      nxw(res)->cond = pos;
+      nxw(res)->then = new_int_node(1, ty_int, tok);
+      nxw(res)->els = inner;
       add_type(res);
     }
     return new_comma(pre, res, tok);
@@ -7002,24 +7021,24 @@ Node *builtin_expr(Token **rest, Token *tok) {
     Node *zero = fp_cmp(ND_EQ, dup_node(v), new_int_node(0, ty_int, tok), tok);
     Node *normal = fp_isnormal(v, tok);
     Node *c3 = new_node(ND_COND, tok);
-    c3->cond = normal;
-    c3->then = a[2];
-    c3->els = a[3];
+    nxw(c3)->cond = normal;
+    nxw(c3)->then = a[2];
+    nxw(c3)->els = a[3];
     add_type(c3);
     Node *c2 = new_node(ND_COND, tok);
-    c2->cond = zero;
-    c2->then = a[4];
-    c2->els = c3;
+    nxw(c2)->cond = zero;
+    nxw(c2)->then = a[4];
+    nxw(c2)->els = c3;
     add_type(c2);
     Node *c1 = new_node(ND_COND, tok);
-    c1->cond = fp_isinf(dup_node(v), tok);
-    c1->then = a[1];
-    c1->els = c2;
+    nxw(c1)->cond = fp_isinf(dup_node(v), tok);
+    nxw(c1)->then = a[1];
+    nxw(c1)->els = c2;
     add_type(c1);
     Node *c0 = new_node(ND_COND, tok);
-    c0->cond = fp_isnan(dup_node(v), tok);
-    c0->then = a[0];
-    c0->els = c1;
+    nxw(c0)->cond = fp_isnan(dup_node(v), tok);
+    nxw(c0)->then = a[0];
+    nxw(c0)->els = c1;
     add_type(c0);
     return new_comma(pre, c0, tok);
   }
@@ -7119,7 +7138,7 @@ Node *builtin_expr(Token **rest, Token *tok) {
     r->builtin = strstr(s, "add") ? BI_ADD_OVERFLOW : strstr(s, "sub") ? BI_SUB_OVERFLOW : BI_MUL_OVERFLOW;
     r->lhs = x;
     r->rhs = y;
-    r->cond = a[2];
+    nxw(r)->cond = a[2];
     add_type(a[2]);
     r->ty = ty_bool;
     return r;
@@ -7257,7 +7276,7 @@ static Node *vla_zero_init(Token **rest, Token *tok, Obj *o) {
   Node *f = new_var_node(fn, tok);
   Node *dst = new_cast(var_ref(o, tok), pointer_to(ty_void));
   Node *zero = new_int_node(0, ty_int, tok);
-  Node *size = new_cast(new_var_node(o->ty->vla_size, tok), ty_uintptr);
+  Node *size = new_cast(new_var_node(tx(o->ty)->vla_size, tok), ty_uintptr);
   call->lhs = f;
   call->func_ty = fn->ty;
   dst->next = zero;
@@ -7296,9 +7315,9 @@ static Node *read_stack_pointer(Obj *o, Token *tok) {
   s->nops = s->nout = 1;
   asm_constraints(s);
   Node *n = new_node(ND_ASM, tok);
-  n->asm_stmt = s;
+  nxw(n)->asm_stmt = s;
   n->ty = ty_void;
-  n->asm_outputs = new_var_node(v, tok);
+  nxw(n)->asm_outputs = new_var_node(v, tok);
   Node *e = new_node(ND_STMT_EXPR, tok);
   e->body = new_node(ND_BLOCK, tok);
   e->body->body = n;
@@ -7416,7 +7435,7 @@ static Node *declaration(Token **rest, Token *tok) {
         need_alloca_bottom(name);
         Node *al = new_node(ND_ALLOCA, name);
         al->vla_storage = true;
-        al->lhs = new_cast(new_var_node(ty->vla_size, name), ty_uintptr);
+        al->lhs = new_cast(new_var_node(tx(ty)->vla_size, name), ty_uintptr);
         al->ty = pointer_to(ty_void);
         Node *asg = assign_to(var_ref(o, name), align_storage(al, MAX(ty->align, o->align), name), name);
         cur = cur->next = expr_stmt(asg, name);
@@ -7443,15 +7462,15 @@ static Node *declaration(Token **rest, Token *tok) {
 }
 
 static void add_case(Node *c) {
-  Node **pp = &cur_switch->case_next;
-  bool wide = is_wide_bitint(cur_switch->cond->ty);
-  for (Node *o = cur_switch->case_next; o; o = o->case_next)
-    if (wide ? !wide_compare(new_binary(ND_LT, c->cas_new, o->cas_old, c->tok)) &&
-               !wide_compare(new_binary(ND_LT, o->cas_new, c->cas_old, c->tok))
-             : !(c->end < o->begin || c->begin > o->end))
+  Node **pp = &nxw(cur_switch)->case_next;
+  bool wide = is_wide_bitint(nx(cur_switch)->cond->ty);
+  for (Node *o = nx(cur_switch)->case_next; o; o = nx(o)->case_next)
+    if (wide ? !wide_compare(new_binary(ND_LT, nx(c)->cas_new, nx(o)->cas_old, c->tok)) &&
+               !wide_compare(new_binary(ND_LT, nx(o)->cas_new, nx(c)->cas_old, c->tok))
+             : !(nx(c)->end < nx(o)->begin || nx(c)->begin > nx(o)->end))
       error_tok(c->tok, "duplicate case value");
   while (*pp)
-    pp = &(*pp)->case_next;
+    pp = &nxw((*pp))->case_next;
   *pp = c;
 }
 
@@ -7525,7 +7544,7 @@ static void check_discarded(Node *e) {
   char *msg = e->lhs->kind == ND_VAR ? e->lhs->var->nodiscard : NULL;
   Type *rt = e->func_ty->return_ty;
   if (!msg && (is_struct_or_union(rt) || rt->kind == TY_ENUM))
-    msg = rt->nodiscard;
+    msg = tx(rt)->nodiscard;
   if (msg)
     diag_tok(e->tok, DG_WARN, "unused-result", "the value of a call declared nodiscard is not used%s%s",
              *msg ? ": " : "", msg);
@@ -7663,7 +7682,7 @@ Node *asm_node(Token **rest, Token *tok) {
   s->tok = tok;
   num_asms++;
   Node *n = new_node(ND_ASM, tok);
-  n->asm_stmt = s;
+  nxw(n)->asm_stmt = s;
   n->ty = ty_void;
   int nvol = 0, ninl = 0, ngoto = 0;
   for (tok = tok->next;; tok = tok->next) {
@@ -7728,16 +7747,16 @@ Node *asm_node(Token **rest, Token *tok) {
         if (tok->kind != TK_IDENT)
           error_tok(tok, "expected a label name");
         Node *g = new_node(ND_GOTO, tok);
-        g->label = tok_name(tok);
-        g->vm_scope = cur_vm;
-        g->goto_next = pending_gotos;
+        nxw(g)->label = tok_name(tok);
+        nxw(g)->vm_scope = cur_vm;
+        nxw(g)->goto_next = pending_gotos;
         pending_gotos = g;
         cur = cur->next = g;
         s->labels = realloc(s->labels, sizeof(char *) * (s->nlabels + 1));
-        s->labels[s->nlabels++] = g->label;
+        s->labels[s->nlabels++] = nx(g)->label;
         tok = tok->next;
       }
-      n->asm_labels = head.next;
+      nxw(n)->asm_labels = head.next;
     }
   }
   if (ngoto && part < 4)
@@ -7821,7 +7840,7 @@ Node *asm_node(Token **rest, Token *tok) {
         e = var_ref(tmp, t);
       }
       op->var = e->var;
-      append_node(&n->asm_outputs, new_var_node(e->var, t));
+      append_node(&nxw(n)->asm_outputs, new_var_node(e->var, t));
       if (op->is_in)
         in = new_var_node(e->var, t);
     } else {
@@ -7854,7 +7873,7 @@ Node *asm_node(Token **rest, Token *tok) {
     if (in) {
       add_type(in);
       op->input = ninputs++;
-      append_node(&n->asm_inputs, in);
+      append_node(&nxw(n)->asm_inputs, in);
     }
   }
   asm_check_fixed(s);
@@ -7868,39 +7887,39 @@ Node *asm_node(Token **rest, Token *tok) {
   append_node(&block->body, n);
   if (!post)
     return block;
-  if (n->asm_labels) {
+  if (nx(n)->asm_labels) {
     // Each way out of the statement assigns the results.
     Node *done = new_node(ND_LABEL, start);
-    done->unique_label = new_label();
+    nxw(done)->unique_label = new_label();
     done->lhs = new_node(ND_BLOCK, start);
     Node *list = post;
     Node *skip_it = new_node(ND_GOTO, start);
-    skip_it->unique_label = done->unique_label;
+    nxw(skip_it)->unique_label = nx(done)->unique_label;
     append_node(&list, skip_it);
-    for (Node *g = n->asm_labels; g; g = g->next) {
+    for (Node *g = nx(n)->asm_labels; g; g = g->next) {
       Node *l = new_node(ND_LABEL, start);
-      l->unique_label = new_label();
+      nxw(l)->unique_label = new_label();
       l->lhs = new_node(ND_BLOCK, start);
       append_node(&list, l);
       for (Node *p = post; p != skip_it; p = p->next)
         append_node(&list, expr_stmt(dup_node(p->lhs), start));
       Node *to = new_node(ND_GOTO, start);
-      *to = *g;
+      copy_node(to, g);
       to->next = NULL;
-      to->goto_next = pending_gotos;
+      nxw(to)->goto_next = pending_gotos;
       pending_gotos = to;
       append_node(&list, to);
       Node *own = new_node(ND_GOTO, start);
-      own->unique_label = l->unique_label;
-      l->goto_next = own;
+      nxw(own)->unique_label = nx(l)->unique_label;
+      nxw(l)->goto_next = own;
     }
     append_node(&list, done);
     // The statement jumps to the new labels.
     Node *own_head = NULL;
     for (Node *l = list; l; l = l->next)
-      if (l->kind == ND_LABEL && l->goto_next)
-        append_node(&own_head, l->goto_next);
-    n->asm_labels = own_head;
+      if (l->kind == ND_LABEL && nx(l)->goto_next)
+        append_node(&own_head, nx(l)->goto_next);
+    nxw(n)->asm_labels = own_head;
     post = list;
   }
   append_node(&block->body, post);
@@ -7945,14 +7964,14 @@ static Node *eh_syntax_stmt(Token **rest, Token *tok) {
   if (!equal(tok, "__andoc_try"))
     return NULL;
   Node *n = new_node(ND_TRY, tok);
-  n->then = stmt(&tok, tok->next);
+  nxw(n)->then = stmt(&tok, tok->next);
   tok = skip(skip(tok, "__andoc_catch"), "(");
-  n->eh_ptr = eh_syntax_type(&tok, tok);
-  n->eh_sel = eh_syntax_type(&tok, skip(tok, ","));
+  nxw(n)->eh_ptr = eh_syntax_type(&tok, tok);
+  nxw(n)->eh_sel = eh_syntax_type(&tok, skip(tok, ","));
   tok = skip(tok, ";");
   while (!equal(tok, ";")) {
-    n->eh_types = realloc(n->eh_types, sizeof(Obj *) * (n->eh_ntypes + 1));
-    n->eh_types[n->eh_ntypes++] = eh_syntax_type(&tok, tok);
+    nxw(n)->eh_types = realloc(nx(n)->eh_types, sizeof(Obj *) * (nx(n)->eh_ntypes + 1));
+    nx(n)->eh_types[nxw(n)->eh_ntypes++] = eh_syntax_type(&tok, tok);
     if (equal(tok, ","))
       tok = tok->next;
   }
@@ -7961,7 +7980,7 @@ static Node *eh_syntax_stmt(Token **rest, Token *tok) {
     n->eh_cleanup = true;
     tok = tok->next;
   }
-  n->els = stmt(rest, skip(tok, ")"));
+  nxw(n)->els = stmt(rest, skip(tok, ")"));
   return n;
 }
 
@@ -8018,13 +8037,13 @@ static Node *stmt(Token **rest, Token *tok) {
   if (equal(tok, "if")) {
     Node *n = new_node(ND_IF, tok);
     tok = skip(tok->next, "(");
-    n->cond = condition(&tok, tok);
+    nxw(n)->cond = condition(&tok, tok);
     tok = skip(tok, ")");
-    n->then = branch(&tok, tok, n->cond, false);
+    nxw(n)->then = branch(&tok, tok, nx(n)->cond, false);
     if (equal(tok, "else")) {
       Token *ft = pending_fallthrough;
       pending_fallthrough = NULL;
-      n->els = branch(&tok, tok->next, n->cond, true);
+      nxw(n)->els = branch(&tok, tok->next, nx(n)->cond, true);
       if (!pending_fallthrough)
         pending_fallthrough = ft;
     }
@@ -8045,28 +8064,28 @@ static Node *stmt(Token **rest, Token *tok) {
       Node *decls = declaration(&tok, tok);
       Node *blk = new_node(ND_BLOCK, tok);
       blk->body = decls;
-      n->init = blk;
+      nxw(n)->init = blk;
     } else {
       if (!equal(tok, ";")) {
-        n->init = expr_stmt(expr(&tok, tok), tok);
+        nxw(n)->init = expr_stmt(expr(&tok, tok), tok);
       }
       tok = skip(tok, ";");
     }
     if (!equal(tok, ";"))
-      n->cond = condition(&tok, tok);
+      nxw(n)->cond = condition(&tok, tok);
     tok = skip(tok, ";");
     if (!equal(tok, ")"))
-      n->inc = expr(&tok, tok);
+      nxw(n)->inc = expr(&tok, tok);
     tok = skip(tok, ")");
 
-    n->brk_label = new_label();
-    n->cont_label = new_label();
+    nxw(n)->brk_label = new_label();
+    nxw(n)->cont_label = new_label();
     char *sb = cur_brk_label, *sc = cur_cont_label;
     Node *sbn = cur_brk_node;
-    cur_brk_label = n->brk_label;
-    cur_cont_label = n->cont_label;
+    cur_brk_label = nx(n)->brk_label;
+    cur_cont_label = nx(n)->cont_label;
     cur_brk_node = n;
-    n->then = stmt(&tok, tok);
+    nxw(n)->then = stmt(&tok, tok);
     cur_brk_label = sb;
     cur_cont_label = sc;
     cur_brk_node = sbn;
@@ -8079,16 +8098,16 @@ static Node *stmt(Token **rest, Token *tok) {
   if (equal(tok, "while")) {
     Node *n = new_node(ND_FOR, tok);
     tok = skip(tok->next, "(");
-    n->cond = condition(&tok, tok);
+    nxw(n)->cond = condition(&tok, tok);
     tok = skip(tok, ")");
-    n->brk_label = new_label();
-    n->cont_label = new_label();
+    nxw(n)->brk_label = new_label();
+    nxw(n)->cont_label = new_label();
     char *sb = cur_brk_label, *sc = cur_cont_label;
     Node *sbn = cur_brk_node;
-    cur_brk_label = n->brk_label;
-    cur_cont_label = n->cont_label;
+    cur_brk_label = nx(n)->brk_label;
+    cur_cont_label = nx(n)->cont_label;
     cur_brk_node = n;
-    n->then = stmt(&tok, tok);
+    nxw(n)->then = stmt(&tok, tok);
     cur_brk_label = sb;
     cur_cont_label = sc;
     cur_brk_node = sbn;
@@ -8098,20 +8117,20 @@ static Node *stmt(Token **rest, Token *tok) {
 
   if (equal(tok, "do")) {
     Node *n = new_node(ND_DO, tok);
-    n->brk_label = new_label();
-    n->cont_label = new_label();
+    nxw(n)->brk_label = new_label();
+    nxw(n)->cont_label = new_label();
     char *sb = cur_brk_label, *sc = cur_cont_label;
     Node *sbn = cur_brk_node;
-    cur_brk_label = n->brk_label;
-    cur_cont_label = n->cont_label;
+    cur_brk_label = nx(n)->brk_label;
+    cur_cont_label = nx(n)->cont_label;
     cur_brk_node = n;
-    n->then = stmt(&tok, tok->next);
+    nxw(n)->then = stmt(&tok, tok->next);
     cur_brk_label = sb;
     cur_cont_label = sc;
     cur_brk_node = sbn;
     tok = skip(tok, "while");
     tok = skip(tok, "(");
-    n->cond = condition(&tok, tok);
+    nxw(n)->cond = condition(&tok, tok);
     tok = skip(tok, ")");
     *rest = skip(tok, ";");
     return n;
@@ -8120,20 +8139,20 @@ static Node *stmt(Token **rest, Token *tok) {
   if (equal(tok, "switch")) {
     Node *n = new_node(ND_SWITCH, tok);
     tok = skip(tok->next, "(");
-    n->cond = expr(&tok, tok);
+    nxw(n)->cond = expr(&tok, tok);
     tok = skip(tok, ")");
-    add_type(n->cond);
-    if (!is_integer(n->cond->ty))
+    add_type(nx(n)->cond);
+    if (!is_integer(nx(n)->cond->ty))
       error_tok(n->tok, "switch quantity is not an integer");
-    n->cond = new_cast(n->cond, promoted_type(value_type(n->cond)));
-    n->brk_label = new_label();
+    nxw(n)->cond = new_cast(nx(n)->cond, promoted_type(value_type(nx(n)->cond)));
+    nxw(n)->brk_label = new_label();
     char *sb = cur_brk_label;
     Node *sbn = cur_brk_node, *ssw = cur_switch;
-    cur_brk_label = n->brk_label;
+    cur_brk_label = nx(n)->brk_label;
     cur_brk_node = n;
     cur_switch = n;
-    n->vm_scope = cur_vm;
-    n->then = stmt(&tok, tok);
+    nxw(n)->vm_scope = cur_vm;
+    nxw(n)->then = stmt(&tok, tok);
     if (pending_fallthrough)
       error_tok(pending_fallthrough, "'fallthrough' is not followed by a label of the switch statement");
     cur_brk_label = sb;
@@ -8152,20 +8171,20 @@ static Node *stmt(Token **rest, Token *tok) {
     Node *lo_node = const_expr_node(&t, t), *hi_node = lo_node;
     if (equal(t, "..."))
       hi_node = const_expr_node(&t, t->next);
-    Type *ct = cur_switch->cond->ty;
+    Type *ct = nx(cur_switch)->cond->ty;
     if (is_wide_bitint(ct)) {
       // The bounds stay expressions, in cas_old and cas_new (lower_bitints).
-      c->cas_old = new_cast(lo_node, ct);
-      c->cas_new = hi_node == lo_node ? c->cas_old : new_cast(hi_node, ct);
+      nxw(c)->cas_old = new_cast(lo_node, ct);
+      nxw(c)->cas_new = hi_node == lo_node ? nx(c)->cas_old : new_cast(hi_node, ct);
     }
     int64_t lo = eval(lo_node), hi = eval(hi_node);
-    c->begin = (int64_t)truncate_int(lo, ct);
-    c->end = (int64_t)truncate_int(hi, ct);
-    if (is_wide_bitint(ct) ? wide_compare(new_binary(ND_LT, c->cas_new, c->cas_old, tok))
-        : ct->is_unsigned ? (uint64_t)c->begin > (uint64_t)c->end : c->begin > c->end)
+    nxw(c)->begin = (int64_t)truncate_int(lo, ct);
+    nxw(c)->end = (int64_t)truncate_int(hi, ct);
+    if (is_wide_bitint(ct) ? wide_compare(new_binary(ND_LT, nx(c)->cas_new, nx(c)->cas_old, tok))
+        : ct->is_unsigned ? (uint64_t)nx(c)->begin > (uint64_t)nx(c)->end : nx(c)->begin > nx(c)->end)
       error_tok(tok, "empty range in case");
-    c->unique_label = new_label();
-    if (cur_vm != cur_switch->vm_scope)
+    nxw(c)->unique_label = new_label();
+    if (cur_vm != nx(cur_switch)->vm_scope)
       error_tok(tok, "the switch jumps into the scope of a variably modified type");
     tok = skip(t, ":");
     c->lhs = labeled_stmt(rest, tok, in_block);
@@ -8176,13 +8195,13 @@ static Node *stmt(Token **rest, Token *tok) {
   if (equal(tok, "default")) {
     if (!cur_switch)
       error_tok(tok, "stray default");
-    if (cur_switch->default_case)
+    if (nx(cur_switch)->default_case)
       error_tok(tok, "multiple default labels in one switch");
     Node *c = new_node(ND_CASE, tok);
     num_labels++;
-    c->unique_label = new_label();
-    cur_switch->default_case = c;
-    if (cur_vm != cur_switch->vm_scope)
+    nxw(c)->unique_label = new_label();
+    nxw(cur_switch)->default_case = c;
+    if (cur_vm != nx(cur_switch)->vm_scope)
       error_tok(tok, "the switch jumps into the scope of a variably modified type");
     tok = skip(tok->next, ":");
     c->lhs = labeled_stmt(rest, tok, in_block);
@@ -8193,7 +8212,7 @@ static Node *stmt(Token **rest, Token *tok) {
     if (!cur_brk_label)
       error_tok(tok, "stray break");
     Node *n = new_node(ND_GOTO, tok);
-    n->unique_label = cur_brk_label;
+    nxw(n)->unique_label = cur_brk_label;
     *rest = skip(tok->next, ";");
     return n;
   }
@@ -8202,7 +8221,7 @@ static Node *stmt(Token **rest, Token *tok) {
     if (!cur_cont_label)
       error_tok(tok, "stray continue");
     Node *n = new_node(ND_GOTO, tok);
-    n->unique_label = cur_cont_label;
+    nxw(n)->unique_label = cur_cont_label;
     *rest = skip(tok->next, ";");
     return n;
   }
@@ -8217,9 +8236,9 @@ static Node *stmt(Token **rest, Token *tok) {
     Node *n = new_node(ND_GOTO, tok);
     if (tok->next->kind != TK_IDENT)
       error_tok(tok->next, "expected a label name");
-    n->label = tok_name(tok->next);
-    n->vm_scope = cur_vm;
-    n->goto_next = pending_gotos;
+    nxw(n)->label = tok_name(tok->next);
+    nxw(n)->vm_scope = cur_vm;
+    nxw(n)->goto_next = pending_gotos;
     pending_gotos = n;
     *rest = skip(tok->next->next, ";");
     return n;
@@ -8236,15 +8255,15 @@ static Node *stmt(Token **rest, Token *tok) {
   if (tok->kind == TK_IDENT && equal(tok->next, ":")) {
     Node *n = new_node(ND_LABEL, tok);
     num_labels++;
-    n->label = tok_name(tok);
+    nxw(n)->label = tok_name(tok);
     // Symbol name for this label; also the name used by &&label relocations
     // in static initializers, so backends define it as a local symbol here.
-    n->unique_label = format(".L%s.label.%s.%d", cur_fn ? cur_fn->name : "",
-                             n->label, unique_counter++);
-    if (hashmap_get(&cur_labels, n->label))
-      error_tok(tok, "duplicate label '%s'", n->label);
-    hashmap_put(&cur_labels, n->label, n);
-    n->vm_scope = cur_vm;
+    nxw(n)->unique_label = format(".L%s.label.%s.%d", cur_fn ? cur_fn->name : "",
+                             nx(n)->label, unique_counter++);
+    if (hashmap_get(&cur_labels, nx(n)->label))
+      error_tok(tok, "duplicate label '%s'", nx(n)->label);
+    hashmap_put(&cur_labels, nx(n)->label, n);
+    nxw(n)->vm_scope = cur_vm;
     tok = tok->next->next;
     if (equal(tok, "__attribute__") || equal(tok, "__attribute")) {   // of the label
       Attr dummy;
@@ -8413,14 +8432,14 @@ static void attach_size_vars(Node *n) {
 }
 
 void resolve_gotos(void) {
-  for (Node *g = pending_gotos; g; g = g->goto_next) {
-    Node *l = hashmap_get(&cur_labels, g->label);
+  for (Node *g = pending_gotos; g; g = nx(g)->goto_next) {
+    Node *l = hashmap_get(&cur_labels, nx(g)->label);
     if (!l)
-      error_tok(g->tok, "use of undeclared label '%s'", g->label);
-    g->unique_label = l->unique_label;
-    if (g->kind == ND_GOTO && l->vm_scope) {
-      struct VmDecl *vm = g->vm_scope;
-      while (vm && vm != l->vm_scope)
+      error_tok(g->tok, "use of undeclared label '%s'", nx(g)->label);
+    nxw(g)->unique_label = nx(l)->unique_label;
+    if (g->kind == ND_GOTO && nx(l)->vm_scope) {
+      struct VmDecl *vm = nx(g)->vm_scope;
+      while (vm && vm != nx(l)->vm_scope)
         vm = vm->up;
       if (!vm)
         error_tok(g->tok, "goto jumps into the scope of a variably modified type");

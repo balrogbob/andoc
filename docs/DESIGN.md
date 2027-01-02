@@ -85,6 +85,17 @@ backends are in `src/andoc.h`. The optimizing backend has its own interface in
 | `asm_arm64.c`, `asm_arm64_insns.h`, `asm_arm64_sys.h` | the assembler's A64 instructions, see `docs/components/assembler_arm64.md` |
 | `main.c` | gcc-compatible driver |
 
+## Memory
+
+The AST is never freed, so its size counts, most of all for C++ with its templates.
+`Node`, `Type` and the C++ front end's `Decl` have only the fields that many of them
+use. The others are in a `NodeX`, `TypeX` or `DeclX`, allocated when one of them is
+first set: read them with `nx(n)->cond`, set them with `nxw(n)->cond`. The reader
+returns a pointer to const, so that a write through it does not compile. Each side
+record has one owner. Copy with `copy_node`, `copy_type` and `copy_decl`; after a
+plain assignment the copy gets its own record at its first write, but would see
+later changes of the original's until then.
+
 ## Code generation model
 
 Both direct backends (`codegen_x86_64.c`, `codegen_arm64.c`) are deliberately
@@ -176,8 +187,8 @@ which the unwinder restores, or in the frame. Pads are cold in the layout.
    of its built IR, runs `ir_tail_recursion`, `ir_inline` (which asks
    `inlined_of` for each callee first) and `ir_optimize_early`. Results are
    memoized by name. A call cycle is cut by a guard: a function whose inlining
-   is in progress is offered as built. The built IR itself is never changed,
-   so later callers copy the pristine version.
+   is in progress is offered as built. Once a function is done, nothing needs
+   it as built, and that version is freed.
 3. **Inline called-once functions, then optimize.** `mark_called_once` flags
    each static function that, after step 2, has exactly one call site among
    the functions that will be emitted (found transitively from the non-static
@@ -201,6 +212,15 @@ which the unwinder restores, or in the frame. Pads are cold in the layout.
    Only the functions still unreferenced at the end are dropped. Functions
    taken care of (emitted or dropped) are recorded by `ir_handled`, and the
    direct backend skips them.
+
+A large C++ file has millions of instructions waiting for the next step, and an
+`IrInst` is mostly zeros. `ir_pack` puts a function's instructions and vregs away
+in about a sixth of the room, and `ir_unpack` brings them back. A function is
+packed when it is too big to be inlined (`ir_never_inlined`), when more than
+`IDLE_INSTS` instructions of smaller ones have been offered since (`add_idle`), and
+between optimization and emission. Neither this nor the freeing changes the output.
+If the emitter declines a function, one that was dropped may be needed after all;
+it is then built again from its AST.
 
 Driver-level switches: `ANDOC_OPT_LEVEL` (see Debugging), `-fdump-ir`.
 

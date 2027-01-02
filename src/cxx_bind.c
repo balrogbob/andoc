@@ -173,7 +173,7 @@ static void bind_parts(Decl **names, int n, Decl *v) {
       b[i].is_got = true;
     }
     names[i]->ty = t;
-    names[i]->binding = &b[i];
+    dxw(names[i])->binding = &b[i];
     names[i]->is_tentative_auto = false;
   }
 }
@@ -230,14 +230,14 @@ void bind_names(Decl **names, Decl *v) {
     wrong_count(n, want, ty, tok);
   for (int i = 0; i < n; i++) {
     b[i].object = v;
-    names[i]->binding = &b[i];
+    dxw(names[i])->binding = &b[i];
     names[i]->is_tentative_auto = false;
   }
 }
 
 // What the name d stands for.
 Node *binding_expr(Decl *d, Token *tok) {
-  Binding *b = d->binding;
+  Binding *b = dx(d)->binding;
   if (b->ref)
     return decl_expr(b->ref, tok);
   if (b->is_got)
@@ -250,6 +250,6 @@ Node *binding_expr(Decl *d, Token *tok) {
 
 // Whether the name's variable is an automatic one.
 bool is_automatic_binding(Decl *d) {
-  Obj *o = d->binding ? d->binding->object->var : NULL;
+  Obj *o = dx(d)->binding ? dx(d)->binding->object->var : NULL;
   return o && o->is_local;
 }

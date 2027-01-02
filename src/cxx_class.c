@@ -11,7 +11,7 @@
 void number_unnamed(Decl *d, Scope *sc) {
   while (sc->kind == SC_PARAMS || sc->kind == SC_ENUM)
     sc = sc->parent;
-  d->discriminator = sc->nunnamed++;
+  dxw(d)->discriminator = sc->nunnamed++;
 }
 
 CxxClass *new_class(Name *name, Token *tok, Scope *parent, TypeKind kind, Scope *inner) {
@@ -40,7 +40,7 @@ CxxClass *new_class(Name *name, Token *tok, Scope *parent, TypeKind kind, Scope 
   if (!name)
     number_unnamed(d, parent);
   else if (c->fn)
-    d->discriminator = local_discriminator(&c->fn->local_names, name);
+    dxw(d)->discriminator = local_discriminator(&c->fn->local_names, name);
   if (!inner)
     bind_decl(parent, name, d);
   if (name) {
@@ -62,7 +62,7 @@ void require_complete(Type *ty, Token *tok) {
   if (is_class(e) && e->cls->in_template && !e->cls->is_complete)
     complete_class(e->cls, tok);
   if (ty->kind == TY_VOID || (ty->kind == TY_ARRAY && ty->array_len < 0) || (is_class(e) && !e->cls->is_complete) ||
-      (e->kind == TY_ENUM && !e->enum_base))
+      (e->kind == TY_ENUM && !tx(e)->enum_base))
     error_tok(tok, "'%s' is an incomplete type", cxx_type_str(ty));
 }
 
@@ -1216,7 +1216,7 @@ static Node *run_mem_init(MemInit *m, Node *dst, Type *ty) {
 static MemInit *init_inside(MemInit *list, CxxClass *a) {
   for (MemInit *m = list; m; m = m->next)
     if (m->field)
-      for (Decl *d = m->field; d; d = d->inner)
+      for (Decl *d = m->field; d; d = dx(d)->inner)
         if (d->scope->cls == a)
           return m;
   return NULL;
@@ -1224,8 +1224,8 @@ static MemInit *init_inside(MemInit *list, CxxClass *a) {
 
 static bool names_field(MemInit *m, Decl *field) {
   Decl *d = m->field;
-  while (d && d->inner)
-    d = d->inner;
+  while (d && dx(d)->inner)
+    d = dx(d)->inner;
   return d == field;
 }
 

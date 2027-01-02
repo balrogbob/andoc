@@ -31,10 +31,10 @@ bool may_throw(Node *n) {
   case ND_TRY:
     if (n->eh_cleanup)
       return true;
-    for (int i = 0; i < n->eh_ntypes; i++)
-      if (!n->eh_types[i])
-        return may_throw(n->els);
-    return may_throw(n->then) || may_throw(n->els);
+    for (int i = 0; i < nx(n)->eh_ntypes; i++)
+      if (!nx(n)->eh_types[i])
+        return may_throw(nx(n)->els);
+    return may_throw(nx(n)->then) || may_throw(nx(n)->els);
   case ND_CXX_PRV:
     return may_throw(n->cxx->init);
   case ND_FUNCALL:
@@ -48,8 +48,8 @@ bool may_throw(Node *n) {
     if (n->nothrow)
       return false;
   }
-  if (may_throw(n->lhs) || may_throw(n->rhs) || may_throw(n->cond) || may_throw(n->then) || may_throw(n->els) ||
-      may_throw(n->init) || may_throw(n->inc))
+  if (may_throw(n->lhs) || may_throw(n->rhs) || may_throw(nx(n)->cond) || may_throw(nx(n)->then) || may_throw(nx(n)->els) ||
+      may_throw(nx(n)->init) || may_throw(nx(n)->inc))
     return true;
   for (Node *s = n->body; s; s = s->next)
     if (may_throw(s))
@@ -63,10 +63,10 @@ static Node *terminate_try(Node *body, Token *tok);
 
 Node *new_try(Node *body, Node *handler, Token *tok) {
   Node *n = new_node(ND_TRY, tok);
-  n->then = body;
-  n->els = handler;
-  n->eh_ptr = plain_temp(pointer_to(ty_void), tok);
-  n->eh_sel = plain_temp(ty_int, tok);
+  nxw(n)->then = body;
+  nxw(n)->els = handler;
+  nxw(n)->eh_ptr = plain_temp(pointer_to(ty_void), tok);
+  nxw(n)->eh_sel = plain_temp(ty_int, tok);
   return n;
 }
 
@@ -107,11 +107,11 @@ static Node *value_of(Obj *o, Token *tok) {
 // Runs body; an exception that leaves it ends the program.
 static Node *terminate_try(Node *body, Token *tok) {
   Node *n = new_try(body, NULL, tok);
-  Node *h = expr_stmt(call_runtime("__cxa_begin_catch", pointer_to(ty_void), value_of(n->eh_ptr, tok), tok), tok);
+  Node *h = expr_stmt(call_runtime("__cxa_begin_catch", pointer_to(ty_void), value_of(nx(n)->eh_ptr, tok), tok), tok);
   h->next = expr_stmt(call_runtime("_ZSt9terminatev", ty_void, NULL, tok), tok);
-  n->els = new_block(h, tok);
-  n->eh_types = xcalloc(1, sizeof(Obj *));
-  n->eh_ntypes = 1;
+  nxw(n)->els = new_block(h, tok);
+  nxw(n)->eh_types = xcalloc(1, sizeof(Obj *));
+  nxw(n)->eh_ntypes = 1;
   n->eh_terminate = true;
   return n;
 }
@@ -245,13 +245,13 @@ static void handler_parameter(Type *ty, Name *name, Obj *obj, Token *tok) {
 // The handlers of the ND_TRY n. Those of a constructor or destructor as a
 // whole throw the exception again at their end.
 void handlers(Token **rest, Token *tok, Node *n, bool again) {
-  Node **out = &n->els;
+  Node **out = &nxw(n)->els;
   int cap = 0;
   if (!is(tok, T_CATCH))
     error_tok(tok, "expected 'catch'");
   while (is(tok, T_CATCH)) {
     Token *start = tok;
-    if (n->eh_ntypes && !n->eh_types[n->eh_ntypes - 1])
+    if (nx(n)->eh_ntypes && !nx(n)->eh_types[nx(n)->eh_ntypes - 1])
       error_tok(tok, "a handler after 'catch (...)'");
     tok = skip_tok(tok->next, T_LPAREN);
     Block b;
@@ -283,14 +283,14 @@ void handlers(Token **rest, Token *tok, Node *n, bool again) {
       ti = typeinfo_of(nonref(ty), start);
       if (cur_ref_owner)
         add_ref(ti);
-      for (int i = 0; i < n->eh_ntypes; i++)
-        if (n->eh_types[i] == ti)
+      for (int i = 0; i < nx(n)->eh_ntypes; i++)
+        if (nx(n)->eh_types[i] == ti)
           diag_tok(at, DG_WARN, "exceptions", "an earlier handler catches '%s'", cxx_type_str(ty));
       name = d.name;
       at_name = d.tok;
     }
     tok = skip_tok(tok, T_RPAREN);
-    push(expr_stmt(assign_node(var_node(obj, start), call_runtime("__cxa_begin_catch", vp, value_of(n->eh_ptr, start), start)), start));
+    push(expr_stmt(assign_node(var_node(obj, start), call_runtime("__cxa_begin_catch", vp, value_of(nx(n)->eh_ptr, start), start)), start));
     push_cleanup(CL_CATCH, NULL, ty, NULL, start);
     if (name)
       handler_parameter(ty, name, obj, at_name);
@@ -300,7 +300,7 @@ void handlers(Token **rest, Token *tok, Node *n, bool again) {
     if (again)
       push(expr_stmt(call_runtime("__cxa_rethrow", ty_void, NULL, start), start));
     Node *body = leave_block(&b);
-    PUSH(n->eh_types, n->eh_ntypes, cap, ti);
+    PUSH(nxw(n)->eh_types, nxw(n)->eh_ntypes, cap, ti);
     if (!is(tok, T_CATCH)) {          // nothing else has come here
       *out = body;
       break;
@@ -308,9 +308,9 @@ void handlers(Token **rest, Token *tok, Node *n, bool again) {
     Node *sel = new_node(ND_EH_SEL, start);
     sel->var = ti;
     sel->ty = ty_int;
-    Node *test = new_if(arith(T_EQ, value_of(n->eh_sel, start), sel, start), body, NULL, start);
+    Node *test = new_if(arith(T_EQ, value_of(nx(n)->eh_sel, start), sel, start), body, NULL, start);
     *out = new_block(test, start);
-    out = &test->els;
+    out = &nxw(test)->els;
   }
   *rest = tok;
 }
@@ -326,7 +326,7 @@ void try_statement(Token **rest, Token *tok) {
   cx.try_cleanups = push_cleanup(CL_OBJECT, NULL, NULL, NULL, tok);     // no jump may enter the block
   cx.try_depth++;
   compound(&tok, tok->next);
-  n->then = leave_block(&b);
+  nxw(n)->then = leave_block(&b);
   cx.try_depth--;
   cx.try_cleanups = outer;
   handlers(rest, tok, n, false);

@@ -1139,6 +1139,8 @@ void ir_free(IrFunc *f) {
   free(f->blocks);
   free(f->vregs);
   free(f->slots);
+  free(f->packed);
+  f->packed = NULL;
   f->blocks = NULL;
   f->vregs = NULL;
   f->slots = NULL;
@@ -1222,6 +1224,100 @@ void ir_compact(IrFunc *f) {
   }
 }
 
+// Most of an instruction is zero, and a big module has millions of them that
+// wait for their turn. Packed, 8 bytes of zero take a bit, and others a byte
+// that says which of them are not zero, and those.
+static uint8_t *pack_buf;
+static size_t pack_len, pack_cap;
+
+static void pack_words(const void *data, size_t size) {
+  size_t n = size / 8;
+  if (pack_cap - pack_len < n * 9 + n / 8 + 1) {
+    pack_cap = 2 * pack_cap + n * 9 + n / 8 + 1;
+    pack_buf = realloc(pack_buf, pack_cap);
+    if (!pack_buf)
+      error("out of memory");
+  }
+  const uint8_t *p = data;
+  uint8_t *q = pack_buf + pack_len;
+  for (size_t i = 0; i < n; i += 8) {
+    uint8_t *words = q++;
+    *words = 0;
+    for (size_t k = i; k < n && k < i + 8; k++) {
+      uint64_t w;
+      memcpy(&w, p + 8 * k, 8);
+      if (!w)
+        continue;
+      *words |= 1 << (k - i);
+      uint8_t *bytes = q++;
+      *bytes = 0;
+      for (int b = 0; w; b++, w >>= 8)
+        if (w & 255) {
+          *bytes |= 1 << b;
+          *q++ = w & 255;
+        }
+    }
+  }
+  pack_len = q - pack_buf;
+}
+
+static const uint8_t *unpack_words(const uint8_t *q, void *data, size_t size) {
+  size_t n = size / 8;
+  uint8_t *p = data;
+  for (size_t i = 0; i < n; i += 8) {
+    int words = *q++;
+    for (size_t k = i; k < n && k < i + 8; k++) {
+      uint64_t w = 0;
+      if (words >> (k - i) & 1)
+        for (int bytes = *q++, b = 0; bytes; bytes >>= 1, b += 8)
+          if (bytes & 1)
+            w |= (uint64_t)*q++ << b;
+      memcpy(p + 8 * k, &w, 8);
+    }
+  }
+  return q;
+}
+
+void ir_pack(IrFunc *f) {
+  _Static_assert(sizeof(IrInst) % 8 == 0 && sizeof(IrVreg) % 8 == 0, "packed by 8 bytes");
+  if (f->packed)
+    return;
+  pack_len = 0;
+  for (int i = 0; i < f->nblocks; i++) {
+    IrBlock *b = f->blocks[i];
+    pack_words(b->insts, sizeof(IrInst) * b->ninsts);
+    free(b->insts);
+    b->insts = NULL;
+    free(b->preds);
+    b->preds = NULL;
+    b->npreds = b->cap_preds = 0;
+  }
+  pack_words(f->vregs, sizeof(IrVreg) * f->nvregs);
+  free(f->vregs);
+  f->vregs = NULL;
+  f->packed = malloc(pack_len + 1);
+  if (!f->packed)
+    error("out of memory");
+  memcpy(f->packed, pack_buf, pack_len);
+}
+
+void ir_unpack(IrFunc *f) {
+  if (!f->packed)
+    return;
+  const uint8_t *q = f->packed;
+  for (int i = 0; i < f->nblocks; i++) {
+    IrBlock *b = f->blocks[i];
+    b->cap = MAX(b->ninsts, 1);
+    b->insts = xcalloc(b->cap, sizeof(IrInst));
+    q = unpack_words(q, b->insts, sizeof(IrInst) * b->ninsts);
+  }
+  f->cap_vregs = MAX(f->nvregs, 1);
+  f->vregs = xcalloc(f->cap_vregs, sizeof(IrVreg));
+  unpack_words(q, f->vregs, sizeof(IrVreg) * f->nvregs);
+  free(f->packed);
+  f->packed = NULL;
+}
+
 // --- Frame slots -----------------------------------------------------------
 
 static double *slot_weight;
@@ -1278,16 +1374,64 @@ static HashMap handled;      // symbol name -> (void *)1
 // of small helpers (Py_TYPE inside Py_IS_TYPE inside PyObject_TypeCheck ...)
 // are flattened whatever their depth, the way the depth limit alone cannot.
 // Memoized per function; a function whose inlining is in progress (a call
-// cycle) is offered as built.
+// cycle) is offered as built. Afterwards nothing needs it as built.
 static HashMap inlined_ir;   // symbol name -> IrFunc* (as built, then inlined)
 static HashMap inlining;     // symbol name -> (void *)1 while in progress
 
 static IrFunc *inlined_of(Obj *fn);
+static bool only_once;       // mark_called_once() is done: only ir_inline_once() is to come
 
 // Whether the linker may take another file's function of this name, which does
 // something else. (Weak C++ inline functions and templates are the same everywhere.)
 static bool may_be_replaced(Obj *fn) {
   return opt_cxx_version ? fn->is_weak_attr : fn->is_weak;
+}
+
+// The functions of inlined_ir that are not packed, oldest first: once they have
+// more than IDLE_INSTS instructions, the oldest ones are packed until a caller
+// wants them again. So nothing is packed in a module of ordinary size.
+#define IDLE_INSTS 400000
+static IrFunc **idle;
+static int idle_head, idle_len, idle_cap;
+static long idle_insts;
+
+static long count_all_insts(IrFunc *f) {
+  long n = 0;
+  for (int i = 0; i < f->nblocks; i++)
+    n += f->blocks[i]->ninsts;
+  return n;
+}
+
+// f, which is not packed, is of use to callers that come later.
+static void add_idle(IrFunc *f) {
+  if (f->idle)
+    return;
+  if (idle_len == idle_cap) {
+    if (idle_head)
+      memmove(idle, idle + idle_head, sizeof(IrFunc *) * (idle_len - idle_head));
+    idle_len -= idle_head;
+    idle_head = 0;
+    if (2 * idle_len >= idle_cap)
+      idle = realloc(idle, sizeof(IrFunc *) * (idle_cap = 2 * idle_cap + 1024));
+  }
+  idle[idle_len++] = f;
+  f->idle = true;
+  idle_insts += count_all_insts(f);
+  while (idle_insts > IDLE_INSTS && idle_head < idle_len - 1) {
+    IrFunc *old = idle[idle_head++];
+    idle_insts -= count_all_insts(old);
+    old->idle = false;
+    ir_pack(old);
+  }
+}
+
+static void forget_idle(void) {
+  while (idle_head < idle_len)
+    idle[idle_head++]->idle = false;
+  free(idle);
+  idle = NULL;
+  idle_head = idle_len = idle_cap = 0;
+  idle_insts = 0;
 }
 
 static IrFunc *lookup_inlined(Obj *callee) {
@@ -1297,7 +1441,20 @@ static IrFunc *lookup_inlined(Obj *callee) {
     return NULL;
   if (!hashmap_get(&built_ir, callee->name))
     return NULL;
-  return inlined_of(callee);
+  IrFunc *f = inlined_of(callee);
+  if (only_once) {
+    if (!f->called_once)
+      return NULL;
+  } else if (hashmap_get(&inlining, callee->name)) {
+    return f;
+  } else if (ir_never_inlined(f)) {
+    if (!f->idle)
+      ir_pack(f);
+    return NULL;
+  }
+  ir_unpack(f);
+  add_idle(f);
+  return f;
 }
 
 static IrFunc *inlined_of(Obj *fn) {
@@ -1328,6 +1485,7 @@ static IrFunc *inlined_of(Obj *fn) {
   ir_verify(f, "after ir_compact");
   hashmap_delete(&inlining, fn->name);
   hashmap_put(&inlined_ir, fn->name, f);
+  ir_free(built);
   return f;
 }
 
@@ -1461,6 +1619,7 @@ static void mark_called_once(Obj *prog, Obj **fns, IrFunc **inl, int nf) {
   while (keep.nw > 0) {
     int w = keep.work[--keep.nw];
     IrFunc *f = inl[w] = inlined_of(fns[w]);
+    ir_unpack(f);
     keep_ir_refs(&keep, f);
     for (int b = 0; b < f->nblocks; b++)
       for (int k = 0; k < f->blocks[b]->ninsts; k++) {
@@ -1472,6 +1631,10 @@ static void mark_called_once(Obj *prog, Obj **fns, IrFunc **inl, int nf) {
           hashmap_put(&sites, in->addr.sym->name, (void *)(intptr_t)-1);
         }
       }
+    if (!ir_never_inlined(f))
+      add_idle(f);
+    else if (!f->idle)
+      ir_pack(f);
   }
   // References from what is not in the IR.
   for (Obj *o = prog; o; o = o->next) {
@@ -1490,29 +1653,6 @@ static void mark_called_once(Obj *prog, Obj **fns, IrFunc **inl, int nf) {
   keep_free(&keep);
 }
 
-// Optimizes the functions of k->work, and those that they refer to then.
-// The later calls are for functions that nothing referred to until the emitter
-// declined another one.
-static void optimize_kept(Keep *k, IrFunc **inl, IrFunc **irs, bool later) {
-  while (k->nw > 0) {
-    int i = k->work[--k->nw];
-    IrFunc *f = inl[i] ? ir_clone(inl[i]) : irs[i];
-    if (!later) {
-      ir_inline_once(f, lookup_inlined, opt_level);
-      ir_verify(f, "after ir_inline_once");
-    }
-    opt_isa = f->fn->isa;
-    ir_vex(f);
-    ir_optimize(f, opt_level);
-    ir_verify(f, "after ir_optimize");
-    ir_lower_complex_abi(f);
-    ir_compact(f);
-    ir_verify(f, "after ir_lower_complex_abi");
-    irs[i] = f;
-    keep_ir_refs(k, f);
-  }
-}
-
 // Whether an exception can leave f, if the functions in `safe` let none out.
 static bool lets_out(IrFunc *f, HashMap *safe) {
   for (int b = 0; b < f->nblocks; b++)
@@ -1527,42 +1667,82 @@ static bool lets_out(IrFunc *f, HashMap *safe) {
   return false;
 }
 
-// Finds the functions that let no exception out, and frees their callers from
-// what would be done about one.
+// The functions that let no exception out, by name.
+static HashMap nothrow_fns;
+
+// Frees f from what would be done about an exception of one of those.
+static void use_nothrow(IrFunc *f) {
+  bool changed = false;
+  for (int b = 0; b < f->nblocks; b++)
+    for (int k = 0; k < f->blocks[b]->ninsts; k++) {
+      IrInst *in = &f->blocks[b]->insts[k];
+      if (in->op == IR_CALL && (!in->nothrow || in->terminates) && in->callee && hashmap_get(&nothrow_fns, in->callee->name)) {
+        changed |= in->target[1] != NULL;
+        in->target[1] = NULL;
+        in->nothrow = true;
+        in->terminates = false;
+      }
+    }
+  if (changed) {
+    ir_remove_unreachable(f);
+    ir_verify(f, "after use_nothrow");
+  }
+}
+
 static void mark_nothrow(Obj **fns, IrFunc **irs, int nf) {
-  HashMap safe = {0};
   bool any = false;
   for (int i = 0; i < nf; i++)
     if (!may_be_replaced(fns[i])) {   // else another file's may be called
-      hashmap_put(&safe, fns[i]->name, (void *)1);
+      hashmap_put(&nothrow_fns, fns[i]->name, (void *)1);
       any = true;
     }
   for (bool again = any; again;) {
     again = false;
     for (int i = nf - 1; i >= 0; i--)
-      if (hashmap_get(&safe, fns[i]->name) && lets_out(irs[i], &safe)) {
-        hashmap_delete(&safe, fns[i]->name);
+      if (hashmap_get(&nothrow_fns, fns[i]->name) && lets_out(irs[i], &nothrow_fns)) {
+        hashmap_delete(&nothrow_fns, fns[i]->name);
         again = true;
       }
   }
-  for (int i = 0; i < nf; i++) {
-    bool changed = false;
-    for (int b = 0; b < irs[i]->nblocks; b++)
-      for (int k = 0; k < irs[i]->blocks[b]->ninsts; k++) {
-        IrInst *in = &irs[i]->blocks[b]->insts[k];
-        if (in->op == IR_CALL && (!in->nothrow || in->terminates) && in->callee && hashmap_get(&safe, in->callee->name)) {
-          changed |= in->target[1] != NULL;
-          in->target[1] = NULL;
-          in->nothrow = true;
-          in->terminates = false;
-        }
-      }
-    if (changed) {
-      ir_remove_unreachable(irs[i]);
-      ir_verify(irs[i], "after mark_nothrow");
+  for (int i = 0; i < nf; i++)
+    use_nothrow(irs[i]);
+}
+
+// Optimizes the functions of k->work, and those that they refer to then.
+// The later calls are for functions that nothing referred to until the emitter
+// declined another one.
+static void optimize_kept(Keep *k, Obj **fns, IrFunc **inl, IrFunc **irs, bool later) {
+  while (k->nw > 0) {
+    int i = k->work[--k->nw];
+    IrFunc *f = inl[i];
+    if (!f) {
+      f = ir_build(fns[i], NULL);   // the first one was not kept
+      if (!f)
+        error("internal error: no IR for %s the second time", fns[i]->name);
+      use_nothrow(f);
+    } else if (f->called_once) {
+      ir_unpack(f);
+      f = ir_clone(f);              // its caller may want it yet
+    } else {
+      ir_unpack(f);
+      ir_compute_cfg(f);
+      inl[i] = NULL;
     }
+    if (!later) {
+      ir_inline_once(f, lookup_inlined, opt_level);
+      ir_verify(f, "after ir_inline_once");
+    }
+    opt_isa = f->fn->isa;
+    ir_vex(f);
+    ir_optimize(f, opt_level);
+    ir_verify(f, "after ir_optimize");
+    ir_lower_complex_abi(f);
+    ir_compact(f);
+    ir_verify(f, "after ir_lower_complex_abi");
+    irs[i] = f;
+    keep_ir_refs(k, f);
+    ir_pack(f);
   }
-  free(safe.buckets);
 }
 
 void ir_compile_module(Obj *prog, ObjFile *out) {
@@ -1570,6 +1750,7 @@ void ir_compile_module(Obj *prog, ObjFile *out) {
   memset(&handled, 0, sizeof(handled));
   memset(&inlined_ir, 0, sizeof(inlined_ir));
   memset(&inlining, 0, sizeof(inlining));
+  memset(&nothrow_fns, 0, sizeof(nothrow_fns));
   int n = 0;
   for (Obj *fn = prog; fn; fn = fn->next)
     n++;
@@ -1589,6 +1770,11 @@ void ir_compile_module(Obj *prog, ObjFile *out) {
       continue;
     }
     ir_verify(f, "after ir_build");
+    for (int b = 0; b < f->nblocks; b++) {     // they all stay until the last one is built
+      IrBlock *bl = f->blocks[b];
+      bl->cap = MAX(bl->ninsts, 1);
+      bl->insts = realloc(bl->insts, sizeof(IrInst) * bl->cap);
+    }
     hashmap_put(&built_ir, fn->name, f);
     fns[nf] = fn;
     irs[nf] = f;
@@ -1601,14 +1787,17 @@ void ir_compile_module(Obj *prog, ObjFile *out) {
   // 2. Module passes, on copies (the built IR stays pristine for inlining
   //    into later functions), for the functions that will be emitted.
   IrFunc **inl = calloc(nf ? nf : 1, sizeof(IrFunc *));
+  only_once = false;
   mark_called_once(prog, fns, inl, nf);
+  only_once = true;
+  forget_idle();
   for (int i = 0; i < nf; i++) {
-    IrFunc *f = inl[i] ? irs[i] : hashmap_get(&inlined_ir, fns[i]->name);
-    if (!f)
+    if (inl[i])
       continue;
-    if (!inl[i])                       // nothing refers to it once it is inlined
-      hashmap_delete(&inlined_ir, fns[i]->name);
-    ir_free(f);
+    // Nothing refers to it once it is inlined.
+    IrFunc *f = hashmap_get(&inlined_ir, fns[i]->name);
+    hashmap_delete(&inlined_ir, fns[i]->name);
+    ir_free(f ? f : irs[i]);
   }
 
   // 3. Optimization of what is still referred to. References come from the
@@ -1617,7 +1806,8 @@ void ir_compile_module(Obj *prog, ObjFile *out) {
   //    initializers, and from aliases.
   Keep keep;
   keep_init(&keep, prog, fns, nf);
-  optimize_kept(&keep, inl, irs, false);
+  optimize_kept(&keep, fns, inl, irs, false);
+  forget_idle();
   for (int i = 0; i < nf; i++)
     if (inl[i] && keep.queued[i])
       ir_free(inl[i]);
@@ -1633,6 +1823,7 @@ void ir_compile_module(Obj *prog, ObjFile *out) {
       if (done[i] || !keep.queued[i])
         continue;
       done[i] = true;
+      ir_unpack(irs[i]);
       if (opt_dump_ir)
         ir_print(irs[i], stderr);
       if (emit_ir(irs[i], out)) {
@@ -1640,7 +1831,7 @@ void ir_compile_module(Obj *prog, ObjFile *out) {
       } else {
         again = true;
         keep_obj_refs(&keep, fns[i]);
-        optimize_kept(&keep, inl, irs, true);
+        optimize_kept(&keep, fns, inl, irs, true);
       }
       ir_free(irs[i]);
     }
