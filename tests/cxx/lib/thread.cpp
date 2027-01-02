@@ -108,13 +108,17 @@ static void threads() {
 
   std::timed_mutex tm;
   tm.lock();
+  std::atomic<bool> tried{false};   // on Windows 5 ms can take 15
   std::thread waiter([&] {
     CHECK(!tm.try_lock_for(5ms));
     CHECK(!tm.try_lock_until(std::chrono::steady_clock::now() + 5ms));
+    tried = true;
     std::unique_lock<std::timed_mutex> l(tm, 10s);
     CHECK(l.owns_lock());
   });
-  std::this_thread::sleep_for(20ms);
+  while (!tried)
+    std::this_thread::sleep_for(1ms);
+  std::this_thread::sleep_for(10ms);
   tm.unlock();
   waiter.join();
 

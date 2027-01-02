@@ -22,6 +22,7 @@ int *__errno_location(void);
 typedef void *PX_HANDLE;
 typedef unsigned int PX_DWORD;
 typedef int PX_BOOL;
+typedef unsigned char PX_BOOLEAN;   /* Windows leaves the rest of the register as it was */
 typedef struct { void *Ptr; } PX_SRWLOCK;
 typedef struct { void *Ptr; } PX_CONDITION_VARIABLE;
 typedef struct { void *Ptr; } PX_INIT_ONCE;
@@ -35,10 +36,10 @@ typedef struct { void *Ptr; } PX_INIT_ONCE;
 
 void AcquireSRWLockExclusive(PX_SRWLOCK *);
 void ReleaseSRWLockExclusive(PX_SRWLOCK *);
-PX_BOOL TryAcquireSRWLockExclusive(PX_SRWLOCK *);
+PX_BOOLEAN TryAcquireSRWLockExclusive(PX_SRWLOCK *);
 void AcquireSRWLockShared(PX_SRWLOCK *);
 void ReleaseSRWLockShared(PX_SRWLOCK *);
-PX_BOOL TryAcquireSRWLockShared(PX_SRWLOCK *);
+PX_BOOLEAN TryAcquireSRWLockShared(PX_SRWLOCK *);
 PX_BOOL SleepConditionVariableSRW(PX_CONDITION_VARIABLE *, PX_SRWLOCK *, PX_DWORD ms, unsigned long flags);
 void WakeConditionVariable(PX_CONDITION_VARIABLE *);
 void WakeAllConditionVariable(PX_CONDITION_VARIABLE *);

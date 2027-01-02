@@ -1284,8 +1284,16 @@ static HashMap inlining;     // symbol name -> (void *)1 while in progress
 
 static IrFunc *inlined_of(Obj *fn);
 
+// Whether the linker may take another file's function of this name, which does
+// something else. (Weak C++ inline functions and templates are the same everywhere.)
+static bool may_be_replaced(Obj *fn) {
+  return opt_cxx_version ? fn->is_weak_attr : fn->is_weak;
+}
+
 static IrFunc *lookup_inlined(Obj *callee) {
   if (!callee || !callee->is_function)
+    return NULL;
+  if (may_be_replaced(callee) && !callee->is_always_inline)
     return NULL;
   if (!hashmap_get(&built_ir, callee->name))
     return NULL;
@@ -1525,7 +1533,7 @@ static void mark_nothrow(Obj **fns, IrFunc **irs, int nf) {
   HashMap safe = {0};
   bool any = false;
   for (int i = 0; i < nf; i++)
-    if (!fns[i]->is_weak || (opt_cxx_version && !fns[i]->is_weak_attr)) {   // else another file's may be called
+    if (!may_be_replaced(fns[i])) {   // else another file's may be called
       hashmap_put(&safe, fns[i]->name, (void *)1);
       any = true;
     }

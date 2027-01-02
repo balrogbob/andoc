@@ -191,6 +191,13 @@ int main(void) {
   /* path forms */
   int nf = open("/dev/null", O_RDWR);
   CHECK(nf >= 0 && write(nf, "x", 1) == 1 && read(nf, buf, 1) == 0, "/dev/null");
+  int rf = open("/dev/urandom", O_RDONLY);
+  static unsigned char rnd[2][1000];
+  CHECK(rf >= 0 && read(rf, rnd[0], 1000) == 1000 && read(rf, rnd[1], 1000) == 1000, "/dev/urandom");
+  CHECK(memcmp(rnd[0], rnd[1], 1000) != 0 && memcmp(rnd[0], rnd[0] + 500, 500) != 0, "/dev/urandom: random");
+  struct stat rs;
+  CHECK(stat("/dev/urandom", &rs) == 0 && S_ISCHR(rs.st_mode), "/dev/urandom: a character device");
+  close(rf);
   close(nf);
   char drive = cwd[0] + ('a' - 'A');
   char cp[600];
