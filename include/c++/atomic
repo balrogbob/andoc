@@ -28,6 +28,35 @@ constexpr int __failure_order(memory_order m) noexcept {
                                      : int(m);
 }
 
+// Waiting for a change at an address. The caller sleeps while blocked(ctx),
+// which is asked anew after each notification of the address; false if the
+// time of the steady clock in nanoseconds passes first.
+bool __wait_at(const void* address, bool (*blocked)(void*), void* ctx, const long long* until) noexcept;
+void __notify_at(const void* address) noexcept;
+template<class F>
+bool __wait_while(const volatile void* address, F blocked, const long long* until = nullptr) noexcept {
+  for (int i = 0; i < 64; i++)
+    if (!blocked())
+      return true;
+  return __wait_at(const_cast<const void*>(address), [](void* f) { return (*static_cast<F*>(f))(); },
+                   __builtin_addressof(blocked), until);
+}
+
+#if __AC_CXX20
+#define __AC_WAIT(T, VOLATILE)                                                                      \
+  void wait(T old, memory_order m = memory_order_seq_cst) const VOLATILE noexcept {                 \
+    __detail::__wait_while(&__v, [&] {                                                              \
+      alignas(T) unsigned char v[sizeof(T)];                                                        \
+      __atomic_load(&__v, reinterpret_cast<T*>(v), m);                                              \
+      return !__builtin_memcmp(v, __builtin_addressof(old), sizeof(T));                              \
+    });                                                                                             \
+  }                                                                                                 \
+  void notify_one() VOLATILE noexcept { __detail::__notify_at(const_cast<const void*>(static_cast<const volatile void*>(&__v))); } \
+  void notify_all() VOLATILE noexcept { notify_one(); }
+#else
+#define __AC_WAIT(T, VOLATILE)
+#endif
+
 // The operations every atomic<T> has, with and without volatile.
 template<class T>
 struct __atomic_base {
@@ -78,15 +107,31 @@ struct __atomic_base {
   }
   __AC_OPS()
   __AC_OPS(volatile)
+  __AC_WAIT(T, )
+  __AC_WAIT(T, volatile)
 #undef __AC_OPS
 };
 
-template<class T, bool = is_integral_v<T> && !is_same_v<T, bool>>
+// 0: no arithmetic, 1: integers, 2: floating-point numbers
+template<class T, int = is_integral_v<T> && !is_same_v<T, bool> ? 1 : __AC_CXX20 && is_floating_point_v<T> ? 2 : 0>
 struct __atomic_arith : __atomic_base<T> {
   using __atomic_base<T>::__atomic_base;
 };
 template<class T>
-struct __atomic_arith<T, true> : __atomic_base<T> {
+struct __atomic_arith<T, 2> : __atomic_base<T> {
+  using __atomic_base<T>::__atomic_base;
+  using difference_type = T;
+  T fetch_add(T v, memory_order m = memory_order_seq_cst) noexcept {
+    T old = this->load(memory_order_relaxed);
+    while (!this->compare_exchange_weak(old, old + v, m, memory_order_relaxed)) {}
+    return old;
+  }
+  T fetch_sub(T v, memory_order m = memory_order_seq_cst) noexcept { return fetch_add(-v, m); }
+  T operator+=(T v) noexcept { return fetch_add(v) + v; }
+  T operator-=(T v) noexcept { return fetch_sub(v) - v; }
+};
+template<class T>
+struct __atomic_arith<T, 1> : __atomic_base<T> {
   using __atomic_base<T>::__atomic_base;
   using difference_type = T;
 
@@ -181,7 +226,14 @@ struct atomic_flag {
   }
   void clear(memory_order m = memory_order_seq_cst) noexcept { __atomic_clear(&__v, m); }
   void clear(memory_order m = memory_order_seq_cst) volatile noexcept { __atomic_clear(&__v, m); }
+#if __AC_CXX20
+  bool test(memory_order m = memory_order_seq_cst) const noexcept { return __atomic_load_n(&__v, m); }
+  bool test(memory_order m = memory_order_seq_cst) const volatile noexcept { return __atomic_load_n(&__v, m); }
+#endif
+  __AC_WAIT(bool, )
+  __AC_WAIT(bool, volatile)
 };
+#undef __AC_WAIT
 #define ATOMIC_FLAG_INIT {false}
 #define ATOMIC_VAR_INIT(v) {v}
 #define ATOMIC_BOOL_LOCK_FREE 2
@@ -260,6 +312,79 @@ __AC_FREE(and)
 __AC_FREE(or)
 __AC_FREE(xor)
 #undef __AC_FREE
+
+#if __AC_CXX20
+inline bool atomic_flag_test(const atomic_flag* f) noexcept { return f->test(); }
+inline bool atomic_flag_test_explicit(const atomic_flag* f, memory_order m) noexcept { return f->test(m); }
+inline void atomic_flag_wait(const atomic_flag* f, bool old) noexcept { f->wait(old); }
+inline void atomic_flag_wait_explicit(const atomic_flag* f, bool old, memory_order m) noexcept { f->wait(old, m); }
+inline void atomic_flag_notify_one(atomic_flag* f) noexcept { f->notify_one(); }
+inline void atomic_flag_notify_all(atomic_flag* f) noexcept { f->notify_all(); }
+template<class T> void atomic_wait(const atomic<T>* a, type_identity_t<T> old) noexcept { a->wait(old); }
+template<class T>
+void atomic_wait_explicit(const atomic<T>* a, type_identity_t<T> old, memory_order m) noexcept { a->wait(old, m); }
+template<class T> void atomic_notify_one(atomic<T>* a) noexcept { a->notify_one(); }
+template<class T> void atomic_notify_all(atomic<T>* a) noexcept { a->notify_all(); }
+
+// An object used atomically, through the operations of an atomic in its place.
+template<class T>
+class atomic_ref {
+  static_assert(is_trivially_copyable_v<T>);
+  atomic<T>* __p;
+
+public:
+  using value_type = T;
+  static constexpr size_t required_alignment = alignof(atomic<T>);
+  static constexpr bool is_always_lock_free = atomic<T>::is_always_lock_free;
+
+  explicit atomic_ref(T& v) : __p(reinterpret_cast<atomic<T>*>(__builtin_addressof(v))) {}
+  atomic_ref(const atomic_ref&) noexcept = default;
+  atomic_ref& operator=(const atomic_ref&) = delete;
+  bool is_lock_free() const noexcept { return __p->is_lock_free(); }
+  void store(T v, memory_order m = memory_order_seq_cst) const noexcept { __p->store(v, m); }
+  T operator=(T v) const noexcept {
+    store(v);
+    return v;
+  }
+  T load(memory_order m = memory_order_seq_cst) const noexcept { return __p->load(m); }
+  operator T() const noexcept { return load(); }
+  T exchange(T v, memory_order m = memory_order_seq_cst) const noexcept { return __p->exchange(v, m); }
+  bool compare_exchange_strong(T& e, T v, memory_order m = memory_order_seq_cst) const noexcept {
+    return __p->compare_exchange_strong(e, v, m);
+  }
+  bool compare_exchange_strong(T& e, T v, memory_order ok, memory_order fail) const noexcept {
+    return __p->compare_exchange_strong(e, v, ok, fail);
+  }
+  bool compare_exchange_weak(T& e, T v, memory_order m = memory_order_seq_cst) const noexcept {
+    return __p->compare_exchange_weak(e, v, m);
+  }
+  bool compare_exchange_weak(T& e, T v, memory_order ok, memory_order fail) const noexcept {
+    return __p->compare_exchange_weak(e, v, ok, fail);
+  }
+  void wait(T old, memory_order m = memory_order_seq_cst) const noexcept { __p->wait(old, m); }
+  void notify_one() const noexcept { __p->notify_one(); }
+  void notify_all() const noexcept { __p->notify_all(); }
+
+  // What numbers and pointers have besides.
+  auto fetch_add(auto v, memory_order m = memory_order_seq_cst) const noexcept
+      requires requires { __p->fetch_add(v, m); } { return __p->fetch_add(v, m); }
+  auto fetch_sub(auto v, memory_order m = memory_order_seq_cst) const noexcept
+      requires requires { __p->fetch_sub(v, m); } { return __p->fetch_sub(v, m); }
+  T fetch_and(T v, memory_order m = memory_order_seq_cst) const noexcept requires is_integral_v<T> { return __p->fetch_and(v, m); }
+  T fetch_or(T v, memory_order m = memory_order_seq_cst) const noexcept requires is_integral_v<T> { return __p->fetch_or(v, m); }
+  T fetch_xor(T v, memory_order m = memory_order_seq_cst) const noexcept requires is_integral_v<T> { return __p->fetch_xor(v, m); }
+  T operator+=(auto v) const noexcept requires requires { *__p += v; } { return *__p += v; }
+  T operator-=(auto v) const noexcept requires requires { *__p -= v; } { return *__p -= v; }
+  T operator&=(T v) const noexcept requires is_integral_v<T> { return *__p &= v; }
+  T operator|=(T v) const noexcept requires is_integral_v<T> { return *__p |= v; }
+  T operator^=(T v) const noexcept requires is_integral_v<T> { return *__p ^= v; }
+  T operator++() const noexcept requires requires { ++*__p; } { return ++*__p; }
+  T operator--() const noexcept requires requires { --*__p; } { return --*__p; }
+  T operator++(int) const noexcept requires requires { (*__p)++; } { return (*__p)++; }
+  T operator--(int) const noexcept requires requires { (*__p)--; } { return (*__p)--; }
+};
+
+#endif
 
 #define __AC_ALIAS(name, T) using atomic_##name = atomic<T>;
 __AC_ALIAS(bool, bool) __AC_ALIAS(char, char) __AC_ALIAS(schar, signed char)

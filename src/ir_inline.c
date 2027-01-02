@@ -811,6 +811,46 @@ static void inline_call(IrFunc *f, int bi, int k, IrFunc *cf, int **depth) {
   splice_blocks(f, bi, all, nall, ins_depth, depth);
 }
 
+// Cuts huge blocks into pieces, which ir_opt joins again: each call that is
+// inlined copies the rest of its block.
+static void cut_blocks(IrFunc *f) {
+  enum { PIECE = 256, HUGE_BLOCK = 2048 };
+  IrBlock **all = NULL;
+  int n = 0;
+  for (int i = 0; i < f->nblocks; i++) {
+    IrBlock *b = f->blocks[i];
+    push_block(&all, &n, b);
+    if (b->ninsts < HUGE_BLOCK)
+      continue;
+    IrInst *insts = b->insts;
+    int total = b->ninsts, at = 0;
+    b->insts = NULL;
+    b->ninsts = b->cap = 0;
+    while (at < total) {
+      int end = total - at < 2 * PIECE ? total : at + PIECE;
+      if (end < total && insts[end].op == IR_RES2)
+        end++;
+      for (; at < end; at++)
+        *ir_append(b, insts[at].op) = insts[at];
+      if (at == total)
+        break;
+      IrBlock *next = calloc(1, sizeof(IrBlock));
+      next->cold = b->cold;
+      next->loop_depth = b->loop_depth;
+      ir_append(b, IR_JMP)->target[0] = next;
+      push_block(&all, &n, next);
+      b = next;
+    }
+    free(insts);
+  }
+  if (n == f->nblocks) {
+    free(all);
+    return;
+  }
+  f->blocks = all;
+  f->nblocks = f->cap_blocks = n;
+}
+
 // The size of a recursive function with the bodies that it will take in.
 static int full_size(IrFunc *f, IrLookup lookup) {
   int n = count_insts(f);
@@ -831,6 +871,7 @@ void ir_inline(IrFunc *f, IrLookup lookup, int level) {
     f->slots[s].whole = false;     // for ir_sroa to look at again
   int budget = count_insts(f) * INLINE_GROWTH_PCT + INLINE_GROWTH_ADD;
   int cur = count_insts(f), self_size = 0;
+  cut_blocks(f);
   int *depth = calloc(f->nblocks, sizeof(int));
   ir_mark_cold(f);
   bool *outer = is_const;        // lookup() inlines into the callees first

@@ -8,6 +8,7 @@
 #include <__ac/iterator_base.h>
 #include <__ac/operators.h>
 #include <__ac/sort.h>
+#include <__ac/three_way.h>
 #include <__ac/throw.h>
 #include <initializer_list>
 
@@ -85,6 +86,11 @@ struct __deque_iter {
   template<bool C> bool operator!=(const __deque_iter<T, C>& o) const noexcept {
     return __cur != o.__cur;
   }
+#if __AC_CXX20
+  template<bool C> strong_ordering operator<=>(const __deque_iter<T, C>& o) const noexcept {
+    return __node == o.__node ? __cur <=> o.__cur : __node <=> o.__node;
+  }
+#endif
   template<bool C> bool operator<(const __deque_iter<T, C>& o) const noexcept {
     return __node == o.__node ? __cur < o.__cur : __node < o.__node;
   }
@@ -480,6 +486,12 @@ template<class T, class A> bool operator==(const deque<T, A>& a, const deque<T, 
 template<class T, class A> bool operator!=(const deque<T, A>& a, const deque<T, A>& b) {
   return !(a == b);
 }
+#if __AC_CXX20
+template<class T, class A>
+__detail::__synth_result<T> operator<=>(const deque<T, A>& a, const deque<T, A>& b) {
+  return __ac::lexicographical_compare_three_way(a.begin(), a.end(), b.begin(), b.end(), __detail::__synth_three_way());
+}
+#endif
 template<class T, class A> bool operator<(const deque<T, A>& a, const deque<T, A>& b) {
   return __ac::lexicographical_compare(a.begin(), a.end(), b.begin(), b.end());
 }

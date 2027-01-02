@@ -65,6 +65,9 @@ public:
   static locale global(const locale& loc);
   static const locale& classic();
 
+  template<class C, class Tr, class A>
+  bool operator()(const basic_string<C, Tr, A>& a, const basic_string<C, Tr, A>& b) const;  // in <locale>
+
   const facet* __find(int i) const noexcept;
   bool __is_classic() const noexcept { return !__imp; }
 
@@ -201,8 +204,15 @@ extern template class numpunct<char>;
 extern template class numpunct<wchar_t>;
 
 namespace __detail {
-// The "C" locale's own facet, if the standard one is asked for.
-template<class F> const F* __classic_facet() noexcept { return nullptr; }
+// The "C" locale's own facet, if the standard one is asked for. Those of
+// <locale> make theirs themselves.
+template<class F> const F* __only_if_same(const F* f) { return f; }
+template<class F> const F* __only_if_same(const void*) { return nullptr; }
+template<class F> auto __own_facet(int) noexcept -> decltype(F::__classic(), static_cast<const F*>(nullptr)) {
+  return __only_if_same<F>(F::__classic());
+}
+template<class F> const F* __own_facet(long) noexcept { return nullptr; }
+template<class F> const F* __classic_facet() noexcept { return __own_facet<F>(0); }
 template<> const ctype<char>* __classic_facet<ctype<char>>() noexcept;
 template<> const ctype<wchar_t>* __classic_facet<ctype<wchar_t>>() noexcept;
 template<> const numpunct<char>* __classic_facet<numpunct<char>>() noexcept;

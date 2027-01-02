@@ -2,11 +2,13 @@
 #ifndef _AC_OPTIONAL
 #define _AC_OPTIONAL
 
+#include <__ac/construct_at.h>
 #include <__ac/gates.h>
 #include <__ac/hash.h>
 #include <__ac/move.h>
 #include <__ac/pair.h>
 #include <__ac/exception_base.h>
+#include <__ac/three_way.h>
 #include <initializer_list>
 #include <new>
 
@@ -40,7 +42,7 @@ struct __opt_base {
   template<class... A>
   constexpr explicit __opt_base(in_place_t, A&&... a)
       : __val(static_cast<A&&>(a)...), __has(true) {}
-  void __destroy() noexcept { __has = false; }
+  __AC_CONSTEXPR20 void __destroy() noexcept { __has = false; }
 };
 template<class T>
 struct __opt_base<T, false> {
@@ -53,11 +55,11 @@ struct __opt_base<T, false> {
   template<class... A>
   constexpr explicit __opt_base(in_place_t, A&&... a)
       : __val(static_cast<A&&>(a)...), __has(true) {}
-  ~__opt_base() {
+  __AC_CONSTEXPR20 ~__opt_base() {
     if (__has)
       __val.~T();
   }
-  void __destroy() noexcept {
+  __AC_CONSTEXPR20 void __destroy() noexcept {
     if (__has) {
       __has = false;
       __val.~T();
@@ -68,11 +70,15 @@ struct __opt_base<T, false> {
 template<class T>
 struct __opt_access : __opt_base<T> {
   using __opt_base<T>::__opt_base;
-  template<class... A> void __construct(A&&... a) {
+  template<class... A> __AC_CONSTEXPR20 void __construct(A&&... a) {
+#if __AC_CXX20
+    __ac::construct_at(__builtin_addressof(this->__val), static_cast<A&&>(a)...);
+#else
     ::new (static_cast<void*>(__builtin_addressof(this->__val))) T(static_cast<A&&>(a)...);
+#endif
     this->__has = true;
   }
-  template<class Src> void __assign_from(Src&& o) {
+  template<class Src> __AC_CONSTEXPR20 void __assign_from(Src&& o) {
     if (!o.__has)
       this->__destroy();
     else if (this->__has)
@@ -91,19 +97,19 @@ template<class T>
 struct __opt_ops<T, false> : __opt_access<T> {
   using __opt_access<T>::__opt_access;
   __opt_ops() = default;
-  __opt_ops(const __opt_ops& o) : __opt_access<T>() {
+  __AC_CONSTEXPR20 __opt_ops(const __opt_ops& o) : __opt_access<T>() {
     if (o.__has)
       this->__construct(o.__val);
   }
-  __opt_ops(__opt_ops&& o) noexcept(is_nothrow_move_constructible_v<T>) : __opt_access<T>() {
+  __AC_CONSTEXPR20 __opt_ops(__opt_ops&& o) noexcept(is_nothrow_move_constructible_v<T>) : __opt_access<T>() {
     if (o.__has)
       this->__construct(__ac::move(o.__val));
   }
-  __opt_ops& operator=(const __opt_ops& o) {
+  __AC_CONSTEXPR20 __opt_ops& operator=(const __opt_ops& o) {
     this->__assign_from(o);
     return *this;
   }
-  __opt_ops& operator=(__opt_ops&& o)
+  __AC_CONSTEXPR20 __opt_ops& operator=(__opt_ops&& o)
       noexcept(is_nothrow_move_constructible_v<T> && is_nothrow_move_assignable_v<T>) {
     this->__assign_from(__ac::move(o));
     return *this;
@@ -174,7 +180,7 @@ public:
 #define __AC_FROM(EXPLICIT, NOT, SRC, ARG, GET)                                     \
   template<class U, enable_if_t<__detail::__from_other<T, U, ARG>() &&             \
                                 NOT is_convertible_v<ARG, T>, int> = 0>             \
-  EXPLICIT optional(SRC o) : Base() {                                               \
+  EXPLICIT __AC_CONSTEXPR20 optional(SRC o) : Base() {                                               \
     if (o)                                                                          \
       this->__construct(GET);                                                       \
   }
@@ -186,7 +192,7 @@ public:
 
   optional& operator=(const optional&) = default;
   optional& operator=(optional&&) = default;
-  optional& operator=(nullopt_t) noexcept {
+  __AC_CONSTEXPR20 optional& operator=(nullopt_t) noexcept {
     this->__destroy();
     return *this;
   }
@@ -194,7 +200,7 @@ public:
            enable_if_t<!is_same_v<remove_cvref_t<U>, optional> && is_constructible_v<T, U> &&
                        is_assignable_v<T&, U> &&
                        (!is_scalar_v<T> || !is_same_v<decay_t<U>, T>), int> = 0>
-  optional& operator=(U&& v) {
+  __AC_CONSTEXPR20 optional& operator=(U&& v) {
     if (this->__has)
       this->__val = __ac::forward<U>(v);
     else
@@ -203,7 +209,7 @@ public:
   }
   template<class U, enable_if_t<__detail::__from_other<T, U, const U&>() &&
                                 is_assignable_v<T&, const U&>, int> = 0>
-  optional& operator=(const optional<U>& o) {
+  __AC_CONSTEXPR20 optional& operator=(const optional<U>& o) {
     if (!o)
       this->__destroy();
     else if (this->__has)
@@ -214,7 +220,7 @@ public:
   }
   template<class U, enable_if_t<__detail::__from_other<T, U, U>() &&
                                 is_assignable_v<T&, U>, int> = 0>
-  optional& operator=(optional<U>&& o) {
+  __AC_CONSTEXPR20 optional& operator=(optional<U>&& o) {
     if (!o)
       this->__destroy();
     else if (this->__has)
@@ -225,20 +231,20 @@ public:
   }
 
   template<class... A>
-  T& emplace(A&&... a) {
+  __AC_CONSTEXPR20 T& emplace(A&&... a) {
     this->__destroy();
     this->__construct(__ac::forward<A>(a)...);
     return this->__val;
   }
   template<class U, class... A,
            enable_if_t<is_constructible_v<T, initializer_list<U>&, A...>, int> = 0>
-  T& emplace(initializer_list<U> l, A&&... a) {
+  __AC_CONSTEXPR20 T& emplace(initializer_list<U> l, A&&... a) {
     this->__destroy();
     this->__construct(l, __ac::forward<A>(a)...);
     return this->__val;
   }
-  void reset() noexcept { this->__destroy(); }
-  void swap(optional& o)
+  __AC_CONSTEXPR20 void reset() noexcept { this->__destroy(); }
+  __AC_CONSTEXPR20 void swap(optional& o)
       noexcept(is_nothrow_move_constructible_v<T> && is_nothrow_swappable_v<T>) {
     if (this->__has && o.__has) {
       using __ac::swap;
@@ -321,6 +327,23 @@ __AC_COMPARE(>, bool(a) > bool(b), false, bool(a), true, false)
 __AC_COMPARE(<=, bool(a) <= bool(b), true, !a, false, true)
 __AC_COMPARE(>=, bool(a) >= bool(b), !b, true, true, false)
 #undef __AC_COMPARE
+#if __AC_CXX20
+template<class T, three_way_comparable_with<T> U>
+constexpr compare_three_way_result_t<T, U> operator<=>(const optional<T>& a, const optional<U>& b) {
+  if (a && b)
+    return *a <=> *b;
+  return bool(a) <=> bool(b);
+}
+template<class T>
+constexpr strong_ordering operator<=>(const optional<T>& a, nullopt_t) noexcept { return bool(a) <=> false; }
+template<class T, class U>
+  requires(!__detail::__is_optional<U> && three_way_comparable_with<T, U>)
+constexpr compare_three_way_result_t<T, U> operator<=>(const optional<T>& a, const U& v) {
+  if (a)
+    return *a <=> v;
+  return strong_ordering::less;
+}
+#endif
 
 template<class T>
 enable_if_t<is_move_constructible_v<T> && is_swappable_v<T>>

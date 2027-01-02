@@ -392,7 +392,7 @@ void add_specialization(Template *t, TArgs *args, uint64_t hash, void *p) {
   t->ntable++;
 }
 
-static char *arg_str(TArg *a) {
+char *arg_str(TArg *a) {
   if (a->pack)
     return args_str(a->pack);
   char *s;
@@ -402,6 +402,8 @@ static char *arg_str(TArg *a) {
     s = format("&%s", a->obj->name->s);
   else if (a->is_value && a->ty && a->ty->kind == TY_BOOL)
     s = a->val ? "true" : "false";
+  else if (a->is_value && a->ty && a->ty->kind == TY_ENUM)
+    s = enumerator_str(a->ty, a->val);
   else if (a->is_value)
     s = a->ty && a->ty->kind == TY_CHAR && a->val >= 32 && a->val < 127 ? format("'%c'", (int)a->val)
                                                                         : format("%lld", (long long)a->val);
@@ -3026,6 +3028,10 @@ void need_noexcept(CxxFunc *fn) {
   cx.pattern = false;
   cx.uneval = 1;
   cx.const_ctx = 1;
+  if (fn->cls && !fn->is_static) {
+    cx.this_cls = fn->cls;
+    cx.this_cv = fn->ty->is_const | fn->ty->is_volatile << 1;
+  }
   Node *e = parse_conditional(&tok, tok->next);
   skip_tok(tok, T_RPAREN);
   if (const_int(contextual_bool(e), "the operand of noexcept")) {

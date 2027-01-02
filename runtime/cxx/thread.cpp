@@ -1,4 +1,5 @@
 // Threads, their synchronization, and the clocks.
+#include <atomic>
 #include <cstdlib>
 #include <ctime>
 #include <future>
@@ -61,6 +62,46 @@ condition_variable::condition_variable() {
   pthread_condattr_destroy(&a);
 }
 #endif
+
+// Those who wait at an address are in the bucket that it hashes to.
+namespace __detail {
+namespace {
+struct Bucket {
+  mutex m;
+  condition_variable changed;
+  atomic<int> waiting{0};
+};
+Bucket& bucket_of(const void* p) {
+  static Bucket* all = new Bucket[16];   // never destroyed: threads may outlive main
+  uintptr_t h = reinterpret_cast<uintptr_t>(p);
+  return all[(h >> 4 ^ h >> 9 ^ h >> 14) % 16];
+}
+}
+bool __wait_at(const void* address, bool (*blocked)(void*), void* ctx, const long long* until) noexcept {
+  Bucket& b = bucket_of(address);
+  unique_lock<mutex> l(b.m);
+  b.waiting.fetch_add(1);
+  atomic_thread_fence(memory_order_seq_cst);
+  bool is_blocked;
+  while ((is_blocked = blocked(ctx)))
+    if (!until)
+      b.changed.wait(l);
+    else if (b.changed.wait_until(l, chrono::steady_clock::time_point(chrono::nanoseconds(*until))) == cv_status::timeout) {
+      is_blocked = blocked(ctx);
+      break;
+    }
+  b.waiting.fetch_sub(1);
+  return !is_blocked;
+}
+void __notify_at(const void* address) noexcept {
+  Bucket& b = bucket_of(address);
+  atomic_thread_fence(memory_order_seq_cst);
+  if (b.waiting.load()) {
+    lock_guard<mutex> l(b.m);
+    b.changed.notify_all();
+  }
+}
+}
 
 void thread::__start(void* (*f)(void*), void* arg) {
   if (int e = pthread_create(&__t, nullptr, f, arg)) {

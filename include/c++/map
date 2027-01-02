@@ -6,6 +6,7 @@
 #include <__ac/throw.h>
 #include <tuple>
 #include <__ac/operators.h>
+#include <__ac/three_way.h>
 
 __AC_BEGIN
 
@@ -144,6 +145,12 @@ template<class K, class T, class C, class A>
 bool operator!=(const map<K, T, C, A>& a, const map<K, T, C, A>& b) {
   return !(a == b);
 }
+#if __AC_CXX20
+template<class K, class T, class C, class A>
+__detail::__synth_result<pair<const K, T>> operator<=>(const map<K, T, C, A>& a, const map<K, T, C, A>& b) {
+  return __ac::lexicographical_compare_three_way(a.begin(), a.end(), b.begin(), b.end(), __detail::__synth_three_way());
+}
+#endif
 template<class K, class T, class C, class A>
 bool operator<(const map<K, T, C, A>& a, const map<K, T, C, A>& b) {
   return __ac::lexicographical_compare(a.begin(), a.end(), b.begin(), b.end());
@@ -248,6 +255,12 @@ template<class K, class T, class C, class A>
 bool operator!=(const multimap<K, T, C, A>& a, const multimap<K, T, C, A>& b) {
   return !(a == b);
 }
+#if __AC_CXX20
+template<class K, class T, class C, class A>
+__detail::__synth_result<pair<const K, T>> operator<=>(const multimap<K, T, C, A>& a, const multimap<K, T, C, A>& b) {
+  return __ac::lexicographical_compare_three_way(a.begin(), a.end(), b.begin(), b.end(), __detail::__synth_three_way());
+}
+#endif
 template<class K, class T, class C, class A>
 bool operator<(const multimap<K, T, C, A>& a, const multimap<K, T, C, A>& b) {
   return __ac::lexicographical_compare(a.begin(), a.end(), b.begin(), b.end());

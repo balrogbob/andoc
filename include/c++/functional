@@ -8,5 +8,8 @@
 #include <__ac/operators.h>
 #include <__ac/refwrap.h>
 #include <__ac/search.h>
+#if __AC_CXX20
+#include <__ac/iterator_concepts.h>
+#endif
 
 #endif

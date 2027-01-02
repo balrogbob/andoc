@@ -38,6 +38,7 @@ bool opt_pp_asm;
 const char *andoc_builtin_names[] = {
   "__builtin_memchr",
   "__builtin_expect", "__builtin_expect_with_probability", "__builtin_unreachable",
+  "__builtin_LINE", "__builtin_COLUMN", "__builtin_FILE", "__builtin_FUNCTION",
   "__builtin_trap", "__builtin_constant_p", "__builtin_offsetof",
   "__builtin_types_compatible_p", "__builtin_choose_expr", "__builtin_va_start",
   "__builtin_va_end", "__builtin_va_arg", "__builtin_va_copy", "__builtin_va_list",
@@ -1621,7 +1622,7 @@ static bool is_trait_name(char *s) {
 static bool name_is_builtin(char *name) {
   static char *cxx_names[] = {
     "__builtin_addressof", "__builtin_launder", "__builtin_bit_cast", "__builtin_is_constant_evaluated",
-    "__type_pack_element", "__make_integer_seq", NULL,
+    "__builtin_PRETTY_FUNCTION", "__type_pack_element", "__make_integer_seq", NULL,
   };
   if (startswith(name, "__builtin_") && math_function(name + 10))
     return true;

@@ -994,6 +994,8 @@ static Dop *declarator_ops(Token **rest, Token *tok, Declarator *d, int mode) {
     if (!d->name)
       suffix_mode &= ~MAY_INIT;
   } else if ((mode & NAMED) && starts_declarator_id(tok)) {
+    if ((mode & ABSTRACT) && (is(tok, T_SCOPE) || is_qualified(tok)))
+      error_tok(tok, "the name of a parameter cannot be qualified");
     declarator_id(&tok, tok, d);
     any_attributes(&tok, tok, &d->attr);
     if (d->is_ctor || d->is_dtor || d->conversion)
@@ -1408,11 +1410,15 @@ Type *deduce_auto(Type *ty, Node *e, Token *tok) {
       error_tok(tok, "cannot deduce 'auto' from an empty list");
     Type *elem = NULL;
     for (int i = 0; i < e->cxx->n; i++) {
+      if (e->cxx->elems[i]->kind == ND_CXX_LIST)
+        continue;                      // says nothing of the type
       Type *t = deduce_auto(ty_auto, e->cxx->elems[i], tok);
       if (elem && !same_type(elem, t))
         error_tok(tok, "cannot deduce 'auto' from a list of '%s' and '%s'", cxx_type_str(elem), cxx_type_str(t));
       elem = t;
     }
+    if (!elem)
+      error_tok(tok, "cannot deduce 'auto' from a list of lists");
     return substitute_auto(ty, initializer_list_of(elem, tok));
   }
   if (e->ty == ty_void && e->kind != ND_CXX_SET)
@@ -3445,6 +3451,8 @@ static Type *class_specifier(Token **rest, Token *tok, Spec *s) {
   } else if (name) {
     Decl *d;
     if (defines || declares) {
+      if (qual && qual->kind == SC_CLASS)
+        complete_class(qual->cls, name);
       d = lookup_here(sc, name_of(name), LK_TYPE);
       if (d && d->kind == D_TYPE && !d->is_tag && !d->is_injected)
         error_tok(name, "redeclaration of '%s' as a different kind of entity", name_of(name)->s);

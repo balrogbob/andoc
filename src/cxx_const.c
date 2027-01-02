@@ -223,7 +223,7 @@ static Block *static_block(Obj *var) {
   b->vtable = vtable_class(var);
   if (b->vtable)
     return b;
-  bool is_string = var->init_data && var->ty->kind == TY_ARRAY && !var->name[0];
+  bool is_string = var->init_data && var->ty->kind == TY_ARRAY && (var->is_string || !var->name[0]);
   if (var->is_constant || is_string || (var->tok && var->tok->kind == TK_STR)) {
     b->data = var->init_data ? var->init_data : get_memory(b->size + 1);
     for (Relocation *r = var->rel; r; r = r->next) {

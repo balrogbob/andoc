@@ -653,6 +653,7 @@ typedef struct {
 typedef struct DefaultArg {
   struct DefaultArg *up;
   Param *param;
+  Token *call;
 } DefaultArg;
 
 typedef struct Cx {
@@ -809,6 +810,8 @@ bool same_type_nocv(Type *a, Type *b);
 bool same_params(Type *a, Type *b);
 char *cxx_type_str(Type *ty);
 char *func_str(CxxFunc *fn);
+char *pretty_function(CxxFunc *fn);
+char *enumerator_str(Type *ty, int64_t val);
 Type *cv_type(Type *ty, bool c, bool v);        // adds qualifiers
 Type *uncv(Type *ty);
 Type *ref_to(Type *ty, int ref);                // with reference collapsing
@@ -923,7 +926,7 @@ Node *discard(Node *e);
 bool static_cast_fits(Node *e, Type *t);
 Node *parse_unary_operand(Token **rest, Token *tok);
 Node *upcast(Node *glvalue, CxxClass *to, Token *tok, bool unchecked);
-Node *upcast_ptr(Node *p, CxxClass *to, Token *tok);
+Node *upcast_ptr(Node *p, CxxClass *to, Token *tok, bool unchecked);
 Type *decltype_of(Node *e, bool paren);
 bool parse_atom(Token *tok, Token *end);
 bool is_null_constant(Node *e);
@@ -1208,6 +1211,7 @@ Scope *bind_params(TParams *ps, TArgs *args, Scope *parent);
 TArgs *new_args(int n);
 bool same_args(TArgs *a, TArgs *b);
 bool same_arg(TArg *a, TArg *b);
+char *arg_str(TArg *a);
 char *args_str(TArgs *a);
 Node *arg_value(TArg *a, Token *tok);
 void push_instantiation(Instantiation *in, Token *tok);

@@ -1,0 +1,59 @@
+// <semaphore>
+#ifndef _AC_SEMAPHORE
+#define _AC_SEMAPHORE
+
+#include <__ac/wait_until.h>
+
+#if __AC_CXX20
+
+__AC_BEGIN
+
+template<ptrdiff_t Max = __PTRDIFF_MAX__>
+class counting_semaphore {
+  static_assert(Max >= 0);
+  atomic<ptrdiff_t> __n;
+
+  // Waits until there may be something to take.
+  auto __empty() noexcept {
+    return [this] { return __n.load(memory_order_relaxed) == 0; };
+  }
+
+public:
+  static constexpr ptrdiff_t max() noexcept { return Max; }
+  constexpr explicit counting_semaphore(ptrdiff_t n) : __n(n) {}
+  counting_semaphore(const counting_semaphore&) = delete;
+  counting_semaphore& operator=(const counting_semaphore&) = delete;
+
+  void release(ptrdiff_t n = 1) {
+    __n.fetch_add(n, memory_order_release);
+    __n.notify_all();
+  }
+  bool try_acquire() noexcept {
+    ptrdiff_t n = __n.load(memory_order_relaxed);
+    while (n > 0)
+      if (__n.compare_exchange_weak(n, n - 1, memory_order_acquire, memory_order_relaxed))
+        return true;
+    return false;
+  }
+  void acquire() {
+    while (!try_acquire())
+      __detail::__wait_while(&__n, __empty());
+  }
+  template<class R, class P> bool try_acquire_for(const chrono::duration<R, P>& d) {
+    return try_acquire_until(chrono::steady_clock::now() + __detail::__clamp_ns(d));
+  }
+  template<class C, class D> bool try_acquire_until(const chrono::time_point<C, D>& t) {
+    while (!try_acquire())
+      if (!__detail::__wait_while_until(&__n, __empty(), t))
+        return try_acquire();
+    return true;
+  }
+};
+using binary_semaphore = counting_semaphore<1>;
+
+__AC_END
+
+#define __cpp_lib_semaphore 201907L
+#endif
+
+#endif

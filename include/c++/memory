@@ -7,6 +7,7 @@
 #include <__ac/shared_ptr.h>
 #include <__ac/uninit.h>
 #include <__ac/unique_ptr.h>
+#include <tuple>
 
 __AC_BEGIN
 
@@ -22,5 +23,9 @@ inline void* align(size_t alignment, size_t size, void*& p, size_t& space) noexc
 }
 
 __AC_END
+
+#if __AC_CXX20
+#include <__ac/range_uninit.h>
+#endif
 
 #endif

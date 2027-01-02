@@ -5928,16 +5928,21 @@ Node *string_node(Token *tok) {
   return new_var_node(o, tok);
 }
 
+// The string s as an array of elem, like that of a literal.
+Obj *string_object(char *s, Type *elem, Token *tok) {
+  int n = strlen(s) + 1;
+  Obj *o = new_anon_gvar(array_of(elem, n), tok);
+  o->init_data = xcalloc(n, 1);
+  memcpy(o->init_data, s, n);
+  o->is_string = true;
+  return o;
+}
+
 static Node *func_name_node(Token *tok) {
   if (!cur_fn)
     error_tok(tok, "__func__ used outside of a function");
   if (!cur_func_str) {
-    int n = strlen(cur_fn->name);
-    Obj *o = new_anon_gvar(array_of(ty_char, n + 1), tok);
-    o->init_data = xcalloc(n + 1, 1);
-    memcpy(o->init_data, cur_fn->name, n);
-    o->is_string = true;
-    cur_func_str = o;
+    cur_func_str = string_object(cur_fn->name, ty_char, tok);
   }
   return new_var_node(cur_func_str, tok);
 }
@@ -6830,6 +6835,12 @@ Node *builtin_expr(Token **rest, Token *tok) {
     int64_t t = n > 1 ? eval(a[1]) : 0;
     return new_ulong_node((t == 0 || t == 1) ? (uint64_t)-1 : 0, tok);
   }
+  if (!strcmp(nm, "__builtin_LINE") || !strcmp(nm, "__builtin_COLUMN"))
+    return new_int_node(nm[10] == 'L' ? tok->line_no : token_column(tok), ty_int, tok);
+  if (!strcmp(nm, "__builtin_FILE"))
+    return new_var_node(string_object(tok->filename, ty_char, tok), tok);
+  if (!strcmp(nm, "__builtin_FUNCTION"))
+    return cur_fn ? func_name_node(tok) : new_var_node(string_object("", ty_char, tok), tok);
   if (!strcmp(nm, "__builtin_trap") || !strcmp(nm, "__builtin_unreachable")) {
     r = new_node(ND_BUILTIN, tok);
     r->builtin = !strcmp(nm, "__builtin_unreachable") ? BI_UNREACHABLE : BI_TRAP;

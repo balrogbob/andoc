@@ -111,6 +111,7 @@ Obj *new_obj(char *name, Type *ty, Token *tok);
 void add_global(Obj *o);
 Obj *new_lvar(char *name, Type *ty, Token *tok);
 Obj *new_anon_gvar(Type *ty, Token *tok);
+Obj *string_object(char *s, Type *elem, Token *tok);
 void add_ref(Obj *var);
 Type *with_quals(Type *ty, bool c, bool v, bool a);
 Type *unqualified(Type *ty);

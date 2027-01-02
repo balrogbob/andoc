@@ -84,6 +84,9 @@ config() {
       echo "skip $name $base: no concepts"
       continue
     fi
+    if ! is_andoc "$cxx" && grep -q '^// needs: andoc++' "$t"; then
+      continue
+    fi
     if ! $ref -std=$std "$@" -pthread -I$dir/support "$t" -o "$exe.ref" -lstdc++fs ||
        ! "$exe.ref" >"$exe.ref.out" 2>&1 </dev/null; then
       echo "FAIL $name $base (with the system's library)"
@@ -106,14 +109,16 @@ config() {
 
 # Every header must compile on its own.
 for cxx in $CXXS; do
-  for h in include/c++/*; do
-    [ -f "$h" ] || continue
-    if ! echo "#include <$(basename "$h")>" |
-         "$cxx" -std=c++17 -nostdinc++ -isystem include/c++ $(toolchain "$cxx") -fsyntax-only \
-           -x c++ -; then
-      echo "FAIL $cxx <$(basename "$h")> alone"
-      failed=$((failed + 1))
-    fi
+  flags=$(toolchain "$cxx")
+  for std in c++17 c++20; do
+    for h in include/c++/*; do
+      [ -f "$h" ] || continue
+      if ! echo "#include <$(basename "$h")>" |
+           "$cxx" -std=$std -nostdinc++ -isystem include/c++ $flags -fsyntax-only -x c++ -; then
+        echo "FAIL $cxx <$(basename "$h")> alone as $std"
+        failed=$((failed + 1))
+      fi
+    done
   done
 done
 

@@ -733,4 +733,11 @@ constexpr bool prev_permutation(I first, I last) {
 
 __AC_END
 
+#if __AC_CXX20
+#include <__ac/range_algo.h>
+#include <__ac/three_way.h>
+#define __cpp_lib_ranges 202110L
+#endif
+
+
 #endif

@@ -478,6 +478,15 @@ bool hashmap_slot_used(HashMap *map, int i) {
 // Diagnostics
 //
 
+int token_column(Token *tok) {
+  while (tok->origin)
+    tok = tok->origin;
+  char *line = tok->loc;
+  while (tok->file->contents < line && line[-1] != '\n')
+    line--;
+  return (int)(tok->loc - line) + 1;
+}
+
 // Reports an error message in the following format.
 //
 // foo.c:10:5: error: x = y + + 5;

@@ -2,12 +2,13 @@
 #ifndef _AC_SPAN
 #define _AC_SPAN
 
+#if __cplusplus >= 202002L
+
 #include <__ac/byte.h>
-#include <__ac/iterator_base.h>
 #include <__ac/move.h>
+#include <__ac/range_access.h>
 #include <array>
 
-#if __cplusplus >= 202002L
 __AC_BEGIN
 
 inline constexpr size_t dynamic_extent = static_cast<size_t>(-1);
@@ -54,15 +55,13 @@ public:
   static constexpr size_t extent = E;
 
   constexpr span() noexcept requires(E == 0 || E == dynamic_extent) = default;
-  constexpr explicit(E != dynamic_extent) span(T* p, size_type n) noexcept : __ptr(p), __len(n) {}
-  constexpr explicit(E != dynamic_extent) span(T* first, T* last) noexcept
-      : __ptr(first), __len(static_cast<size_t>(last - first)) {}
-  template<class U> requires __detail::__span_compatible<U, T>
-  constexpr explicit(E != dynamic_extent) span(__wrap_iter<U> first, size_type n) noexcept
-      : __ptr(first.base()), __len(n) {}
-  template<class U> requires __detail::__span_compatible<U, T>
-  constexpr explicit(E != dynamic_extent) span(__wrap_iter<U> first, __wrap_iter<U> last) noexcept
-      : __ptr(first.base()), __len(static_cast<size_t>(last - first)) {}
+  template<contiguous_iterator I> requires __detail::__span_compatible<remove_reference_t<iter_reference_t<I>>, T>
+  constexpr explicit(E != dynamic_extent) span(I first, size_type n) noexcept
+      : __ptr(__ac::to_address(first)), __len(n) {}
+  template<contiguous_iterator I, sized_sentinel_for<I> S>
+    requires(__detail::__span_compatible<remove_reference_t<iter_reference_t<I>>, T> && !is_convertible_v<S, size_t>)
+  constexpr explicit(E != dynamic_extent) span(I first, S last) noexcept(noexcept(last - first))
+      : __ptr(__ac::to_address(first)), __len(static_cast<size_t>(last - first)) {}
   template<size_t N> requires(E == dynamic_extent || E == N)
   constexpr span(type_identity_t<T> (&a)[N]) noexcept : __ptr(a), __len(N) {}
   template<class U, size_t N>
@@ -76,14 +75,12 @@ public:
              __detail::__span_compatible<U, T>)
   constexpr explicit(E != dynamic_extent && N == dynamic_extent) span(const span<U, N>& s) noexcept
       : __ptr(s.data()), __len(s.size()) {}
-  // Contiguous containers.
-  template<class R, class U = remove_reference_t<decltype(*declval<R&>().data())>>
-    requires(!__detail::__is_span<remove_cvref_t<R>> &&
-             !__detail::__is_std_array<remove_cvref_t<R>> && !is_array_v<remove_cvref_t<R>> &&
-             __detail::__span_compatible<U, T> && (is_lvalue_reference_v<R> || is_const_v<T>) &&
-             requires(R& r) { r.size(); })
+  template<ranges::contiguous_range R>
+    requires(!__detail::__is_span<remove_cvref_t<R>> && !__detail::__is_std_array<remove_cvref_t<R>> &&
+             !is_array_v<remove_cvref_t<R>> && ranges::sized_range<R> && (ranges::borrowed_range<R> || is_const_v<T>) &&
+             __detail::__span_compatible<remove_reference_t<ranges::range_reference_t<R>>, T>)
   constexpr explicit(E != dynamic_extent) span(R&& r)
-      : __ptr(r.data()), __len(static_cast<size_t>(r.size())) {}
+      : __ptr(ranges::data(r)), __len(static_cast<size_t>(ranges::size(r))) {}
 
   constexpr size_type size() const noexcept { return __len.get(); }
   constexpr size_type size_bytes() const noexcept { return size() * sizeof(T); }
@@ -120,11 +117,8 @@ public:
 template<class T, size_t N> span(T (&)[N]) -> span<T, N>;
 template<class T, size_t N> span(array<T, N>&) -> span<T, N>;
 template<class T, size_t N> span(const array<T, N>&) -> span<const T, N>;
-template<class T> span(T*, size_t) -> span<T>;
-template<class T> span(T*, T*) -> span<T>;
-template<class T> span(__wrap_iter<T>, size_t) -> span<T>;
-template<class T> span(__wrap_iter<T>, __wrap_iter<T>) -> span<T>;
-template<class R> span(R&&) -> span<remove_reference_t<decltype(*declval<R&>().data())>>;
+template<contiguous_iterator I, class S> span(I, S) -> span<remove_reference_t<iter_reference_t<I>>>;
+template<ranges::contiguous_range R> span(R&&) -> span<remove_reference_t<ranges::range_reference_t<R>>>;
 
 template<class T, size_t E>
 auto as_bytes(span<T, E> s) noexcept {

@@ -4,6 +4,7 @@
 
 #include <__ac/move.h>
 #include <__ac/intseq.h>
+#include <__ac/three_way.h>
 
 __AC_BEGIN
 
@@ -144,6 +145,15 @@ constexpr bool operator==(const pair<A, B>& x, const pair<C, D>& y) {
 }
 template<class A, class B, class C, class D>
 constexpr bool operator!=(const pair<A, B>& x, const pair<C, D>& y) { return !(x == y); }
+#if __AC_CXX20
+template<class A, class B, class C, class D>
+constexpr common_comparison_category_t<__detail::__synth_result<A, C>, __detail::__synth_result<B, D>>
+operator<=>(const pair<A, B>& x, const pair<C, D>& y) {
+  if (auto c = __detail::__synth_three_way()(x.first, y.first); c != 0)
+    return c;
+  return __detail::__synth_three_way()(x.second, y.second);
+}
+#endif
 template<class A, class B, class C, class D>
 constexpr bool operator<(const pair<A, B>& x, const pair<C, D>& y) {
   return x.first < y.first || (!(y.first < x.first) && x.second < y.second);

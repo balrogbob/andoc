@@ -1560,12 +1560,15 @@ static void write_tokens(void *arg) {
   } else {
     DepName n;
     read_name(&n, &end, d->tok);
-    if (n.ty) {
+    if (n.ty && end == d->end) {
       member_type(m, &n);
     } else {
+      cx.no_gt = true;
       expression(m, &end, d->tok);
     }
   }
+  if (end != d->end)
+    error_tok(end, "unexpected");
 }
 
 static void dependent_tokens(Mangler *m, Dep *d, bool is_type) {

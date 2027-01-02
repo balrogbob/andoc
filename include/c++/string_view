@@ -6,6 +6,7 @@
 #include <__ac/hash.h>
 #include <__ac/iterator_base.h>
 #include <__ac/str_find.h>
+#include <__ac/three_way.h>
 #include <__ac/throw.h>
 #include <iosfwd>
 
@@ -180,6 +181,13 @@ __AC_COMPARE(>, a.compare(b) > 0)
 __AC_COMPARE(<=, a.compare(b) <= 0)
 __AC_COMPARE(>=, a.compare(b) >= 0)
 #undef __AC_COMPARE
+#if __AC_CXX20
+template<class C, class Tr>
+constexpr typename __detail::__traits_order<Tr>::type operator<=>(
+    basic_string_view<C, Tr> a, type_identity_t<basic_string_view<C, Tr>> b) noexcept {
+  return static_cast<typename __detail::__traits_order<Tr>::type>(a.compare(b) <=> 0);
+}
+#endif
 
 namespace __detail {
 template<class C>

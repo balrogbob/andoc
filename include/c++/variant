@@ -9,6 +9,7 @@
 #include <__ac/move.h>
 #include <__ac/pair.h>
 #include <__ac/refwrap.h>
+#include <__ac/three_way.h>
 #include <initializer_list>
 #include <new>
 
@@ -27,6 +28,9 @@ public:
 struct monostate {};
 constexpr bool operator==(monostate, monostate) noexcept { return true; }
 constexpr bool operator!=(monostate, monostate) noexcept { return false; }
+#if __AC_CXX20
+constexpr strong_ordering operator<=>(monostate, monostate) noexcept { return strong_ordering::equal; }
+#endif
 constexpr bool operator<(monostate, monostate) noexcept { return false; }
 constexpr bool operator>(monostate, monostate) noexcept { return false; }
 constexpr bool operator<=(monostate, monostate) noexcept { return true; }
@@ -490,6 +494,21 @@ __AC_COMPARE(>, false, i > j)
 __AC_COMPARE(<=, true, i < j)
 __AC_COMPARE(>=, true, i > j)
 #undef __AC_COMPARE
+#if __AC_CXX20
+template<class... T>
+  requires(three_way_comparable<T> && ...)
+constexpr common_comparison_category_t<compare_three_way_result_t<T>...> operator<=>(const variant<T...>& a,
+                                                                                     const variant<T...>& b) {
+  using R = common_comparison_category_t<compare_three_way_result_t<T>...>;
+  size_t i = a.index() + 1, j = b.index() + 1;
+  if (i != j || i == 0)
+    return i <=> j;
+  return __detail::__vswitch<sizeof...(T)>(a.index(), [&](auto i) -> R {
+    constexpr size_t I = decltype(i)::value;
+    return __ac::get<I>(a) <=> __ac::get<I>(b);
+  });
+}
+#endif
 
 template<class... T>
 enable_if_t<((is_move_constructible_v<T> && is_swappable_v<T>) && ...)>

@@ -81,17 +81,34 @@ struct __traits_base {
         return s + i;
     return nullptr;
   }
-  static C* move(C* d, const C* s, size_t n) {
+  static __AC_CONSTEXPR20 C* move(C* d, const C* s, size_t n) {
+#if __AC_CXX20
+    if (__builtin_is_constant_evaluated()) {
+      bool up = true;  // in this order, unless the target starts in the source
+      for (size_t i = 0; up && i < n; i++)
+        up = s + i != d;
+      for (size_t i = 0; i < n; i++)
+        d[up ? i : n - 1 - i] = s[up ? i : n - 1 - i];
+      return d;
+    }
+#endif
     if (n)
       __builtin_memmove(d, s, n * sizeof(C));
     return d;
   }
-  static C* copy(C* d, const C* s, size_t n) {
+  static __AC_CONSTEXPR20 C* copy(C* d, const C* s, size_t n) {
+#if __AC_CXX20
+    if (__builtin_is_constant_evaluated()) {
+      for (size_t i = 0; i < n; i++)
+        d[i] = s[i];
+      return d;
+    }
+#endif
     if (n)
       __builtin_memcpy(d, s, n * sizeof(C));
     return d;
   }
-  static C* assign(C* d, size_t n, C c) {
+  static __AC_CONSTEXPR20 C* assign(C* d, size_t n, C c) {
     for (size_t i = 0; i < n; i++)
       d[i] = c;
     return d;
@@ -122,7 +139,11 @@ struct char_traits<char> : __detail::__traits_base<char, int, -1> {
       return __traits_base::find(s, n, c);
     return n ? static_cast<const char*>(__builtin_memchr(s, c, n)) : nullptr;
   }
-  static char* assign(char* d, size_t n, char c) {
+  static __AC_CONSTEXPR20 char* assign(char* d, size_t n, char c) {
+#if __AC_CXX20
+    if (__builtin_is_constant_evaluated())
+      return __traits_base::assign(d, n, c);
+#endif
     if (n)
       __builtin_memset(d, static_cast<unsigned char>(c), n);
     return d;

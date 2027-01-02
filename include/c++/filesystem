@@ -3,6 +3,7 @@
 #define _AC_FILESYSTEM
 
 #include <__ac/shared_ptr.h>
+#include <__ac/three_way.h>
 #include <chrono>
 #include <iomanip>
 #include <system_error>
@@ -202,6 +203,9 @@ public:
 
   friend bool operator==(const path& a, const path& b) noexcept { return a.compare(b) == 0; }
   friend bool operator!=(const path& a, const path& b) noexcept { return a.compare(b) != 0; }
+#if __AC_CXX20
+  friend strong_ordering operator<=>(const path& a, const path& b) noexcept { return a.compare(b) <=> 0; }
+#endif
   friend bool operator<(const path& a, const path& b) noexcept { return a.compare(b) < 0; }
   friend bool operator<=(const path& a, const path& b) noexcept { return a.compare(b) <= 0; }
   friend bool operator>(const path& a, const path& b) noexcept { return a.compare(b) > 0; }
@@ -497,6 +501,9 @@ public:
 
   bool operator==(const directory_entry& o) const noexcept { return __p == o.__p; }
   bool operator!=(const directory_entry& o) const noexcept { return __p != o.__p; }
+#if __AC_CXX20
+  strong_ordering operator<=>(const directory_entry& o) const noexcept { return __p <=> o.__p; }
+#endif
   bool operator<(const directory_entry& o) const noexcept { return __p < o.__p; }
   bool operator<=(const directory_entry& o) const noexcept { return __p <= o.__p; }
   bool operator>(const directory_entry& o) const noexcept { return __p > o.__p; }

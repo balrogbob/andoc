@@ -718,6 +718,8 @@ static Node *array_temp(Type *ty, Node *list, Token *tok) {
 }
 
 // T(...) or T{...} for a simple type.
+static Node *c_style_cast(Node *e, Type *ty, Token *tok);
+
 static Node *functional_cast(Token **rest, Token *tok, Type *ty) {
   Token *start = tok;
   Node **args;
@@ -746,7 +748,7 @@ static Node *functional_cast(Token **rest, Token *tok, Type *ty) {
   if (placeholder_template(ty))
     ty = deduce_class(ty, args, n, false, start);
   if (n == 1 && !(args[0]->kind == ND_CXX_LIST && is_class(ty)))
-    return static_cast_to(args[0], ty, start);
+    return c_style_cast(args[0], ty, start);
   if (n == 0 && ty->kind == TY_VOID)
     return num_void(start);
   if (is_ref(ty) || (!is_class(ty) && n > 1))
@@ -764,20 +766,30 @@ Node *num_void(Token *tok) {
   return typed(ND_CAST, num(0, ty_int, tok), NULL, ty_void, tok);
 }
 
-static Node *function_name_var(Token *tok) {
-  bool pretty = equal(tok, "__PRETTY_FUNCTION__");
-  char *s = !cx.fn ? "" : pretty ? func_str(cx.fn) : cx.fn->is_dtor ? format("~%s", cx.fn->name->s)
+static Node *function_name_var(Token *tok, bool pretty) {
+  char *s = !cx.fn ? "" : pretty ? pretty_function(cx.fn) : cx.fn->is_dtor ? format("~%s", cx.fn->name->s)
             : cx.fn->is_conversion ? format("operator %s", cxx_type_str(cx.fn->ty->return_ty)) : cx.fn->name->s;
   Obj **var = pretty ? &cx.pretty_str : &cx.func_str;
-  if (!*var) {
-    int n = strlen(s) + 1;
-    Obj *o = new_anon_gvar(array_of(cv_type(ty_char, true, false), n), tok);
-    o->init_data = xcalloc(n, 1);
-    memcpy(o->init_data, s, n);
-    o->is_string = true;
-    *var = o;
-  }
+  if (!*var)
+    *var = string_object(s, cv_type(ty_char, true, false), tok);
   return var_node(*var, tok);
+}
+
+// __builtin_LINE() and its kin. In a default argument they tell of the call.
+static Node *call_site(Name *name, Token *tok) {
+  char *what = name->s + strlen("__builtin_");
+  Token *at = tok;
+  for (DefaultArg *d = cx.defaults; d; d = d->up)
+    at = d->call;
+  if (!strcmp(what, "LINE"))
+    return num(at->line_no, ty_int, tok);
+  if (!strcmp(what, "COLUMN"))
+    return num(token_column(at), ty_int, tok);
+  if (!strcmp(what, "FILE"))
+    return load(var_node(string_object(at->filename, cv_type(ty_char, true, false), tok), tok));
+  if (!strcmp(what, "FUNCTION") || !strcmp(what, "PRETTY_FUNCTION"))
+    return load(function_name_var(tok, *what == 'P'));
+  return NULL;
 }
 
 static void explicit_args(Node *n, Token **rest, Token *lt);
@@ -935,7 +947,7 @@ static Node *name_expr(Token **rest, Token *tok) {
     error_tok(at, "'%s' is not a member of '%s'", name->s, sc->cls ? cxx_type_str(sc->cls->ty) : sc->name ? sc->name->s : "::");
   if (name->s[0] == '_' && name->s[1] == '_') {
     if (!strcmp(name->s, "__func__") || !strcmp(name->s, "__FUNCTION__") || !strcmp(name->s, "__PRETTY_FUNCTION__"))
-      return function_name_var(at);
+      return function_name_var(at, name->s[2] == 'P');
     if (!strcmp(name->s, "__null"))
       return num(0, ty_intptr, at);
     if (is(tok, T_LPAREN)) {
@@ -951,6 +963,13 @@ static Node *name_expr(Token **rest, Token *tok) {
       if (!strcmp(name->s, "__builtin_is_constant_evaluated")) {
         *rest = skip_tok(tok->next, T_RPAREN);
         return is_constant_evaluated(at);
+      }
+      if (is(tok->next, T_RPAREN) && startswith(name->s, "__builtin_")) {
+        Node *r = call_site(name, at);
+        if (r) {
+          *rest = tok->next->next;
+          return r;
+        }
       }
       if (!strcmp(name->s, "__builtin_launder")) {
         Node *p = load(parse_assign(&tok, tok->next));
@@ -1575,6 +1594,8 @@ Node *raw_call(Node *callee, Type *ret, Node **args, int n, Token *tok) {
 // An argument for a parameter `...`.
 static Node *variadic_arg(Node *e, Token *tok) {
   if (e->kind != ND_CXX_SET && is_class(e->ty)) {
+    if (e->ty->cls->by_address && cx.uneval)
+      return num(0, ty_int, tok);
     if (e->ty->cls->by_address)
       error_tok(tok, "an object of type '%s' cannot be passed to '...'", cxx_type_str(e->ty));
     return class_value(e);
@@ -1689,7 +1710,7 @@ static Node *default_argument(CxxFunc *fn, int i, Token *tok) {
     if (d->param == p)
       error_tok(tok, "a default argument uses itself");
   Cx saved = cx;
-  DefaultArg self = {cx.defaults, p};
+  DefaultArg self = {cx.defaults, p, tok};
   cx.defaults = &self;
   cx.scope = p->def_scope;
   cx.seq_limit = complete_class_limit(p->def_scope, p->def_seq);
@@ -1872,10 +1893,15 @@ static Node *call_member_ptr(Node *obj, Node *pmf, Node **args, int n, Token *to
 }
 
 typedef struct {
-  Scope *ns[64];
-  int n;
-  CxxClass *classes[64];
-  int nclasses;
+  CxxClass *cls;
+  bool args_done;
+} AssociatedClass;
+
+typedef struct {
+  Scope **ns;
+  int n, cap;
+  AssociatedClass *classes;
+  int nclasses, class_cap;
 } Associated;
 
 static void associate_scope(Associated *a, Scope *sc) {
@@ -1885,43 +1911,56 @@ static void associate_scope(Associated *a, Scope *sc) {
   for (int i = 0; i < a->n; i++)
     if (a->ns[i] == sc)
       return;
-  if (a->n < 64)
-    a->ns[a->n++] = sc;
+  PUSH(a->ns, a->n, a->cap, sc);
 }
 
 static void associate_args(Associated *a, TArgs *args);
 
-static void associate_class(Associated *a, CxxClass *c) {
+// The index of c in the list, where it goes if it is not there yet.
+static int add_associated(Associated *a, CxxClass *c, bool *is_new) {
+  *is_new = false;
   for (int i = 0; i < a->nclasses; i++)
-    if (a->classes[i] == c)
-      return;
-  if (a->nclasses < 64)
-    a->classes[a->nclasses++] = c;
-  associate_scope(a, c->decl->scope);
-  if (c->in_template && !c->is_complete)
-    complete_class(c, NULL);
+    if (a->classes[i].cls == c)
+      return i;
+  *is_new = true;
+  AssociatedClass e = {c};
+  PUSH(a->classes, a->nclasses, a->class_cap, e);
+  return a->nclasses - 1;
+}
+
+// The template arguments of a base do not count.
+static void associate_class(Associated *a, CxxClass *c, bool is_base) {
+  bool is_new;
+  int i = add_associated(a, c, &is_new);
+  if (is_new) {
+    associate_scope(a, c->decl->scope);
+    if (c->in_template && !c->is_complete)
+      complete_class(c, NULL);
+    for (int k = 0; k < c->nbases; k++)
+      associate_class(a, c->bases[k].cls, true);
+    if (c->outer && !is_base)
+      add_associated(a, c->outer, &is_new);
+  }
+  if (is_base || a->classes[i].args_done)
+    return;
+  a->classes[i].args_done = true;
   if (c->targs)
     associate_args(a, c->targs);
-  for (int i = 0; i < c->nbases; i++)
-    associate_class(a, c->bases[i].cls);
-  if (c->outer) {
-    if (a->nclasses < 64)
-      a->classes[a->nclasses++] = c->outer;
-  }
 }
 
 static void associate(Associated *a, Type *ty) {
   while (ty->kind == TY_PTR || ty->kind == TY_ARRAY)
     ty = ty->base;
   if (ty->mclass) {
-    associate_class(a, ty->mclass->cls);
+    associate_class(a, ty->mclass->cls, false);
     associate(a, ty->base);
   } else if (is_class(ty)) {
-    associate_class(a, ty->cls);
+    associate_class(a, ty->cls, false);
   } else if (ty->kind == TY_ENUM && ty->decl) {
     associate_scope(a, ty->decl->scope);
-    if (ty->decl->scope->kind == SC_CLASS && a->nclasses < 64)
-      a->classes[a->nclasses++] = ty->decl->scope->cls;
+    bool is_new;
+    if (ty->decl->scope->kind == SC_CLASS)
+      add_associated(a, ty->decl->scope->cls, &is_new);
   } else if (ty->kind == TY_FUNC) {
     associate(a, ty->return_ty);
     for (Type *p = ty->params; p; p = p->next)
@@ -1969,8 +2008,7 @@ static Decl *adl_in(Scope *ns, Name *name, Decl *list) {
 // The functions called name in the namespaces of the arguments' types, with
 // those already found.
 Decl *adl_lookup(Name *name, Node **args, int n, Decl *found) {
-  Associated a;
-  a.n = a.nclasses = 0;
+  Associated a = {0};
   for (int i = 0; i < n; i++) {
     if (args[i]->kind == ND_CXX_LIST)
       continue;
@@ -1981,19 +2019,23 @@ Decl *adl_lookup(Name *name, Node **args, int n, Decl *found) {
     }
     associate(&a, args[i]->ty);
   }
-  if (!a.n)
+  if (!a.n) {
+    free(a.classes);
     return found;
+  }
   Decl *list = append_functions(NULL, found, false);
   for (int i = 0; i < a.n; i++)
     list = adl_in(a.ns[i], name, list);
   for (int i = 0; i < a.nclasses; i++)
-    for (Decl *d = a.classes[i]->hidden; d; d = d->next)
+    for (Decl *d = a.classes[i].cls->hidden; d; d = d->next)
       if (d->name == name) {
         Decl *c = xcalloc(1, sizeof(Decl));
         *c = *d;
         c->next = list;
         list = c;
       }
+  free(a.ns);
+  free(a.classes);
   return list;
 }
 
@@ -2364,13 +2406,13 @@ static Node *user_operator(int op, Node **args, int n, bool postfix, Token *tok)
   Node *all[3] = {args[0], n > 1 ? args[1] : zero, NULL};
   int total = n + postfix;
 
-  if (is_class(args[0]->ty) && args[0]->kind != ND_CXX_SET && !is_complete(args[0]->ty, tok)) {
-    if (op == T_AND && n == 1)           // the address needs no members
-      return NULL;
-    require_complete(args[0]->ty, tok);
-  }
+  bool incomplete = is_class(args[0]->ty) && args[0]->kind != ND_CXX_SET && !is_complete(args[0]->ty, tok);
+  if (incomplete && op == T_AND && n == 1)           // the address needs no members
+    return NULL;
   Decl *members, *others;
   operator_functions(op, all, n, &members, &others);
+  if (incomplete && !others)
+    require_complete(args[0]->ty, tok);
   if (!members && !others && !(n == 2 && is_rewritable(op)))
     return NULL;
   return pick_operator(members, others, all, total, op, tok);
@@ -2722,7 +2764,7 @@ static Node *static_cast_to(Node *e, Type *ty, Token *tok) {
   return r;
 }
 
-static Node *c_style_cast(Node *e, Type *ty, Token *tok) {
+static Node *try_c_style_cast(Node *e, Type *ty, Token *tok) {
   Node *r = const_cast_to(e, ty, tok);
   if (r)
     return r;
@@ -2741,7 +2783,14 @@ static Node *c_style_cast(Node *e, Type *ty, Token *tok) {
       t = is_ref(ty) ? ref_to(b, ty->ref) : pointer_to(b);
     }
   }
-  if (!(plain && is_object_ptr(ty) && !is_class(e->ty) && !static_cast_fits(e, t)))
+  // To a base: access does not count.
+  bool is_lval = plain && is_ref(t) && t->ref == 1 && cat_of(e) == CAT_LVALUE;
+  Type *from = !plain ? NULL : is_lval ? e->ty : is_object_ptr(t) && is_object_ptr(e->ty) ? e->ty->base : NULL;
+  Type *to = t->base;
+  if (from && is_class(from) && is_class(to) && from->cls != to->cls && derived_from(from->cls, to->cls) &&
+      (to->is_const || !from->is_const) && (to->is_volatile || !from->is_volatile))
+    r = is_lval ? set_cat(view_as(upcast(e, to->cls, tok, true), to), CAT_LVALUE) : cast(upcast_ptr(load(e), to->cls, tok, true), t);
+  else if (!(plain && is_object_ptr(ty) && !is_class(e->ty) && !static_cast_fits(e, t)))
     r = try_static_cast(e, t, true, tok);
   if (r)
     return t == ty ? r : is_ref(ty) ? view_as(r, ty->base) : cast(r, ty);
@@ -2752,6 +2801,15 @@ static Node *c_style_cast(Node *e, Type *ty, Token *tok) {
   }
   return reinterpret_cast_to(e, ty, tok);
 }
+
+static Node *c_style_cast(Node *e, Type *ty, Token *tok) {
+  Node *r = try_c_style_cast(e, ty, tok);
+  if (!r)
+    error_tok(tok, "invalid cast from '%s' to '%s'", e->kind == ND_CXX_SET ? "<function>" : cxx_type_str(e->ty),
+              cxx_type_str(ty));
+  return r;
+}
+
 
 // Whether try_static_cast can make the pointer type t of e, without errors for
 // what a reinterpret_cast can do.
@@ -3000,11 +3058,7 @@ static Node *parse_cast(Token **rest, Token *tok) {
     }
     if (ty) {
       Node *e = parse_cast(rest, t);
-      Node *r = c_style_cast(e, ty, tok);
-      if (!r)
-        error_tok(tok, "invalid cast from '%s' to '%s'", e->kind == ND_CXX_SET ? "<function>" : cxx_type_str(e->ty),
-                  cxx_type_str(ty));
-      return r;
+      return c_style_cast(e, ty, tok);
     }
   }
   return parse_unary(rest, tok);
@@ -3389,7 +3443,7 @@ Node *upcast(Node *g, CxxClass *to, Token *tok, bool unchecked) {
 }
 
 // The same for a pointer, which may be null.
-Node *upcast_ptr(Node *p, CxxClass *to, Token *tok) {
+Node *upcast_ptr(Node *p, CxxClass *to, Token *tok, bool unchecked) {
   Type *from = p->ty->base;
   CxxClass *c = from->cls;
   Type *ty = pointer_to(cv_type(to->ty, from->is_const, from->is_volatile));
@@ -3400,13 +3454,13 @@ Node *upcast_ptr(Node *p, CxxClass *to, Token *tok) {
   for (int i = 0; i < n; i++)
     off += path[i]->is_virtual ? 1 : path[i]->offset;
   bool nonnull = p->kind == ND_ADDR || (p->kind == ND_VAR && p->var == cx.this_obj && p->var);
-  if (n >= 0 && !ambiguous && !off && base_access_ok(c, to))
+  if (n >= 0 && !ambiguous && !off && (unchecked || base_access_ok(c, to)))
     return cast(p, ty);
   if (nonnull || ambiguous || n < 0)
-    return addr_of(upcast(deref(p, tok), to, tok, false));
+    return addr_of(upcast(deref(p, tok), to, tok, unchecked));
   Node *pre = NULL;
   Node *v = save_value(p, &pre);
-  Node *moved = addr_of(upcast(typed(ND_DEREF, copy_glvalue(v), NULL, from, tok), to, tok, false));
+  Node *moved = addr_of(upcast(typed(ND_DEREF, copy_glvalue(v), NULL, from, tok), to, tok, unchecked));
   return comma(pre, cond_node(arith(T_NE, v, num(0, v->ty, tok), tok), moved, num(0, ty, tok), ty, tok));
 }
 

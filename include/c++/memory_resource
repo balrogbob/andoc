@@ -1,0 +1,296 @@
+// <memory_resource>
+#ifndef _AC_MEMORY_RESOURCE
+#define _AC_MEMORY_RESOURCE
+
+#include <__ac/alloc.h>
+#include <__ac/byte.h>
+#include <__ac/string_fwd.h>
+#include <__ac/throw.h>
+#include <__ac/uses_alloc.h>
+#include <mutex>
+#include <tuple>
+
+__AC_BEGIN
+
+template<class T, class A> class vector;
+template<class T, class A> class deque;
+template<class T, class A> class list;
+template<class T, class A> class forward_list;
+template<class K, class C, class A> class set;
+template<class K, class C, class A> class multiset;
+template<class K, class T, class C, class A> class map;
+template<class K, class T, class C, class A> class multimap;
+template<class K, class H, class E, class A> class unordered_set;
+template<class K, class H, class E, class A> class unordered_multiset;
+template<class K, class T, class H, class E, class A> class unordered_map;
+template<class K, class T, class H, class E, class A> class unordered_multimap;
+template<class T> struct less;
+template<class T> struct equal_to;
+template<class T> struct hash;
+
+namespace pmr {
+
+class memory_resource {
+  virtual void* do_allocate(size_t n, size_t align) = 0;
+  virtual void do_deallocate(void* p, size_t n, size_t align) = 0;
+  virtual bool do_is_equal(const memory_resource& o) const noexcept = 0;
+
+public:
+  memory_resource() = default;
+  memory_resource(const memory_resource&) = default;
+  memory_resource& operator=(const memory_resource&) = default;
+  virtual ~memory_resource();
+  [[nodiscard]] void* allocate(size_t n, size_t align = alignof(max_align_t)) { return do_allocate(n, align); }
+  void deallocate(void* p, size_t n, size_t align = alignof(max_align_t)) { do_deallocate(p, n, align); }
+  bool is_equal(const memory_resource& o) const noexcept { return do_is_equal(o); }
+};
+inline bool operator==(const memory_resource& a, const memory_resource& b) noexcept { return &a == &b || a.is_equal(b); }
+inline bool operator!=(const memory_resource& a, const memory_resource& b) noexcept { return !(a == b); }
+
+memory_resource* new_delete_resource() noexcept;
+memory_resource* null_memory_resource() noexcept;
+memory_resource* get_default_resource() noexcept;
+memory_resource* set_default_resource(memory_resource* r) noexcept;
+
+template<class T = byte> class polymorphic_allocator;
+}
+
+namespace __detail {
+// The arguments that make a T with the allocator, if T takes one, as a tuple.
+template<class T, class A, class... Args>
+auto __with_alloc(const A& a, Args&&... args) {
+  if constexpr (!uses_allocator_v<T, A>) {
+    static_assert(is_constructible_v<T, Args...>);
+    return tuple<Args&&...>(__ac::forward<Args>(args)...);
+  } else if constexpr (is_constructible_v<T, allocator_arg_t, const A&, Args...>) {
+    return tuple<allocator_arg_t, const A&, Args&&...>(allocator_arg, a, __ac::forward<Args>(args)...);
+  } else {
+    static_assert(is_constructible_v<T, Args..., const A&>, "the type names an allocator but does not take it");
+    return tuple<Args&&..., const A&>(__ac::forward<Args>(args)..., a);
+  }
+}
+template<class T, class A, class... Args>
+void __construct_using(const A& a, T* p, Args&&... args) {
+  if constexpr (!uses_allocator_v<T, A>)
+    ::new (static_cast<void*>(p)) T(__ac::forward<Args>(args)...);
+  else if constexpr (is_constructible_v<T, allocator_arg_t, const A&, Args...>)
+    ::new (static_cast<void*>(p)) T(allocator_arg, a, __ac::forward<Args>(args)...);
+  else
+    ::new (static_cast<void*>(p)) T(__ac::forward<Args>(args)..., a);
+}
+// Both halves of a pair get it.
+template<class T, class U, class A, class X, class Y>
+void __construct_using(const A& a, pair<T, U>* p, piecewise_construct_t, X&& x, Y&& y) {
+  ::new (static_cast<void*>(p)) pair<T, U>(
+      piecewise_construct,
+      __ac::apply([&](auto&&... v) { return __with_alloc<T>(a, static_cast<decltype(v)&&>(v)...); }, __ac::forward<X>(x)),
+      __ac::apply([&](auto&&... v) { return __with_alloc<U>(a, static_cast<decltype(v)&&>(v)...); }, __ac::forward<Y>(y)));
+}
+template<class T, class U, class A>
+void __construct_using(const A& a, pair<T, U>* p) {
+  __construct_using(a, p, piecewise_construct, tuple<>(), tuple<>());
+}
+template<class T, class U, class A, class X, class Y>
+void __construct_using(const A& a, pair<T, U>* p, X&& x, Y&& y) {
+  __construct_using(a, p, piecewise_construct, __ac::forward_as_tuple(__ac::forward<X>(x)),
+                    __ac::forward_as_tuple(__ac::forward<Y>(y)));
+}
+template<class T, class U, class A, class X, class Y>
+void __construct_using(const A& a, pair<T, U>* p, const pair<X, Y>& o) { __construct_using(a, p, o.first, o.second); }
+template<class T, class U, class A, class X, class Y>
+void __construct_using(const A& a, pair<T, U>* p, pair<X, Y>& o) { __construct_using(a, p, o.first, o.second); }
+template<class T, class U, class A, class X, class Y>
+void __construct_using(const A& a, pair<T, U>* p, pair<X, Y>&& o) {
+  __construct_using(a, p, __ac::forward<X>(o.first), __ac::forward<Y>(o.second));
+}
+}
+
+namespace pmr {
+
+template<class T>
+class polymorphic_allocator {
+  memory_resource* __r;
+
+public:
+  using value_type = T;
+
+  polymorphic_allocator() noexcept : __r(get_default_resource()) {}
+  polymorphic_allocator(memory_resource* r) noexcept : __r(r) {}
+  polymorphic_allocator(const polymorphic_allocator&) = default;
+  template<class U> polymorphic_allocator(const polymorphic_allocator<U>& o) noexcept : __r(o.resource()) {}
+  polymorphic_allocator& operator=(const polymorphic_allocator&) = delete;
+
+  [[nodiscard]] T* allocate(size_t n) {
+    if (n > size_t(-1) / sizeof(T))
+      __throw_bad_array_new_length();
+    return static_cast<T*>(__r->allocate(n * sizeof(T), alignof(T)));
+  }
+  void deallocate(T* p, size_t n) { __r->deallocate(p, n * sizeof(T), alignof(T)); }
+  template<class U, class... Args> void construct(U* p, Args&&... args) {
+    __detail::__construct_using(*this, p, __ac::forward<Args>(args)...);
+  }
+  template<class U> void destroy(U* p) { p->~U(); }
+#if __AC_CXX20
+  [[nodiscard]] void* allocate_bytes(size_t n, size_t align = alignof(max_align_t)) { return __r->allocate(n, align); }
+  void deallocate_bytes(void* p, size_t n, size_t align = alignof(max_align_t)) { __r->deallocate(p, n, align); }
+  template<class U> [[nodiscard]] U* allocate_object(size_t n = 1) {
+    if (n > size_t(-1) / sizeof(U))
+      __throw_bad_array_new_length();
+    return static_cast<U*>(allocate_bytes(n * sizeof(U), alignof(U)));
+  }
+  template<class U> void deallocate_object(U* p, size_t n = 1) { deallocate_bytes(p, n * sizeof(U), alignof(U)); }
+  template<class U, class... Args> [[nodiscard]] U* new_object(Args&&... args) {
+    U* p = allocate_object<U>();
+    __AC_TRY { construct(p, __ac::forward<Args>(args)...); }
+    __AC_CATCH_ALL {
+      deallocate_object(p);
+      __AC_RETHROW;
+    }
+    return p;
+  }
+  template<class U> void delete_object(U* p) {
+    destroy(p);
+    deallocate_object(p);
+  }
+#endif
+  polymorphic_allocator select_on_container_copy_construction() const { return polymorphic_allocator(); }
+  memory_resource* resource() const { return __r; }
+};
+template<class T, class U>
+bool operator==(const polymorphic_allocator<T>& a, const polymorphic_allocator<U>& b) noexcept {
+  return *a.resource() == *b.resource();
+}
+template<class T, class U>
+bool operator!=(const polymorphic_allocator<T>& a, const polymorphic_allocator<U>& b) noexcept { return !(a == b); }
+
+// Hands out pieces of ever larger buffers, and gives all back at once.
+class monotonic_buffer_resource : public memory_resource {
+  struct Chunk {
+    Chunk* next;
+    size_t size;
+  };
+  memory_resource* __up;
+  char* __at;
+  size_t __left;
+  Chunk* __chunks = nullptr;
+  size_t __next_size;
+  char* __first;
+  size_t __first_size;
+  size_t __start_size;
+
+  void* do_allocate(size_t n, size_t align) override;
+  void do_deallocate(void*, size_t, size_t) override {}
+  bool do_is_equal(const memory_resource& o) const noexcept override { return this == &o; }
+
+public:
+  explicit monotonic_buffer_resource(memory_resource* up) : monotonic_buffer_resource(nullptr, 0, up) {}
+  monotonic_buffer_resource(size_t size, memory_resource* up) : monotonic_buffer_resource(nullptr, 0, up) {
+    __next_size = __start_size = size ? size : 1;
+  }
+  monotonic_buffer_resource(void* p, size_t n, memory_resource* up)
+      : __up(up), __at(static_cast<char*>(p)), __left(n), __next_size(n > 512 ? n * 2 : 1024),
+        __first(__at), __first_size(n), __start_size(__next_size) {}
+  monotonic_buffer_resource() : monotonic_buffer_resource(get_default_resource()) {}
+  explicit monotonic_buffer_resource(size_t size) : monotonic_buffer_resource(size, get_default_resource()) {}
+  monotonic_buffer_resource(void* p, size_t n) : monotonic_buffer_resource(p, n, get_default_resource()) {}
+  monotonic_buffer_resource(const monotonic_buffer_resource&) = delete;
+  monotonic_buffer_resource& operator=(const monotonic_buffer_resource&) = delete;
+  virtual ~monotonic_buffer_resource();
+  void release();
+  memory_resource* upstream_resource() const { return __up; }
+};
+
+struct pool_options {
+  size_t max_blocks_per_chunk = 0;
+  size_t largest_required_pool_block = 0;
+};
+
+// Keeps freed blocks in a list for each power of two.
+class unsynchronized_pool_resource : public memory_resource {
+  struct Free { Free* next; };
+  struct Chunk {
+    Chunk *next, *prev;
+    size_t size, align;
+  };
+  static constexpr int __max_pools = 20;
+  memory_resource* __up;
+  pool_options __o;
+  Free* __free[__max_pools] = {};
+  size_t __blocks[__max_pools] = {};   // in the next chunk
+  Chunk* __chunks = nullptr;
+  Chunk* __large = nullptr;
+  void __refill(int pool);
+
+protected:
+  void* do_allocate(size_t n, size_t align) override;
+  void do_deallocate(void* p, size_t n, size_t align) override;
+  bool do_is_equal(const memory_resource& o) const noexcept override { return this == &o; }
+
+public:
+  unsynchronized_pool_resource(const pool_options& o, memory_resource* up);
+  unsynchronized_pool_resource() : unsynchronized_pool_resource(pool_options(), get_default_resource()) {}
+  explicit unsynchronized_pool_resource(memory_resource* up) : unsynchronized_pool_resource(pool_options(), up) {}
+  explicit unsynchronized_pool_resource(const pool_options& o) : unsynchronized_pool_resource(o, get_default_resource()) {}
+  unsynchronized_pool_resource(const unsynchronized_pool_resource&) = delete;
+  unsynchronized_pool_resource& operator=(const unsynchronized_pool_resource&) = delete;
+  virtual ~unsynchronized_pool_resource();
+  void release();
+  memory_resource* upstream_resource() const { return __up; }
+  pool_options options() const { return __o; }
+};
+
+class synchronized_pool_resource : public memory_resource {
+  mutex __m;
+  unsynchronized_pool_resource __pool;
+
+  void* do_allocate(size_t n, size_t align) override;
+  void do_deallocate(void* p, size_t n, size_t align) override;
+  bool do_is_equal(const memory_resource& o) const noexcept override { return this == &o; }
+
+public:
+  synchronized_pool_resource(const pool_options& o, memory_resource* up) : __pool(o, up) {}
+  synchronized_pool_resource() = default;
+  explicit synchronized_pool_resource(memory_resource* up) : __pool(up) {}
+  explicit synchronized_pool_resource(const pool_options& o) : __pool(o) {}
+  synchronized_pool_resource(const synchronized_pool_resource&) = delete;
+  synchronized_pool_resource& operator=(const synchronized_pool_resource&) = delete;
+  virtual ~synchronized_pool_resource();
+  void release();
+  memory_resource* upstream_resource() const { return __pool.upstream_resource(); }
+  pool_options options() const { return __pool.options(); }
+};
+
+// The containers, which the program includes if it uses them.
+template<class C, class Tr = char_traits<C>> using basic_string = __ac::basic_string<C, Tr, polymorphic_allocator<C>>;
+using string = basic_string<char>;
+using wstring = basic_string<wchar_t>;
+#ifdef __cpp_char8_t
+using u8string = basic_string<char8_t>;
+#endif
+using u16string = basic_string<char16_t>;
+using u32string = basic_string<char32_t>;
+template<class T> using vector = __ac::vector<T, polymorphic_allocator<T>>;
+template<class T> using deque = __ac::deque<T, polymorphic_allocator<T>>;
+template<class T> using list = __ac::list<T, polymorphic_allocator<T>>;
+template<class T> using forward_list = __ac::forward_list<T, polymorphic_allocator<T>>;
+template<class K, class C = less<K>> using set = __ac::set<K, C, polymorphic_allocator<K>>;
+template<class K, class C = less<K>> using multiset = __ac::multiset<K, C, polymorphic_allocator<K>>;
+template<class K, class T, class C = less<K>>
+using map = __ac::map<K, T, C, polymorphic_allocator<pair<const K, T>>>;
+template<class K, class T, class C = less<K>>
+using multimap = __ac::multimap<K, T, C, polymorphic_allocator<pair<const K, T>>>;
+template<class K, class H = hash<K>, class E = equal_to<K>>
+using unordered_set = __ac::unordered_set<K, H, E, polymorphic_allocator<K>>;
+template<class K, class H = hash<K>, class E = equal_to<K>>
+using unordered_multiset = __ac::unordered_multiset<K, H, E, polymorphic_allocator<K>>;
+template<class K, class T, class H = hash<K>, class E = equal_to<K>>
+using unordered_map = __ac::unordered_map<K, T, H, E, polymorphic_allocator<pair<const K, T>>>;
+template<class K, class T, class H = hash<K>, class E = equal_to<K>>
+using unordered_multimap = __ac::unordered_multimap<K, T, H, E, polymorphic_allocator<pair<const K, T>>>;
+}
+
+__AC_END
+
+#define __cpp_lib_memory_resource 201603L
+
+#endif

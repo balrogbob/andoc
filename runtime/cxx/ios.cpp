@@ -154,6 +154,8 @@ template class basic_ios<wchar_t>;
 template class basic_streambuf<char>;
 template class basic_streambuf<wchar_t>;
 template class basic_ostream<char>;
+template ostream& operator<<(ostream&, const string&);
+template ostream& operator<<(ostream&, string_view);
 template class basic_ostream<wchar_t>;
 template class basic_istream<char>;
 template class basic_istream<wchar_t>;

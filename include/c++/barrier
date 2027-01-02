@@ -1,0 +1,58 @@
+// <barrier>
+#ifndef _AC_BARRIER
+#define _AC_BARRIER
+
+#include <__ac/ebo.h>
+#include <atomic>
+
+#if __AC_CXX20
+
+__AC_BEGIN
+
+namespace __detail {
+struct __no_completion {
+  void operator()() const noexcept {}
+};
+}
+
+template<class F = __detail::__no_completion>
+class barrier : private __detail::__ebo<F> {
+  atomic<ptrdiff_t> __expected;   // threads in each phase
+  atomic<ptrdiff_t> __left;       // in this one that have not arrived
+  atomic<unsigned> __phase;
+
+  // Returns the phase that the arrival counted for.
+  unsigned __arrive(ptrdiff_t n) {
+    unsigned phase = __phase.load(memory_order_relaxed);
+    if (__left.fetch_sub(n, memory_order_acq_rel) == n) {
+      this->__get()();
+      __left.store(__expected.load(memory_order_relaxed), memory_order_relaxed);
+      __phase.store(phase + 1, memory_order_release);
+      __phase.notify_all();
+    }
+    return phase;
+  }
+
+public:
+  static constexpr ptrdiff_t max() noexcept { return __PTRDIFF_MAX__; }
+  constexpr explicit barrier(ptrdiff_t n, F f = F())
+      : __detail::__ebo<F>(0, __ac::move(f)), __expected(n), __left(n), __phase(0) {}
+  barrier(const barrier&) = delete;
+  barrier& operator=(const barrier&) = delete;
+
+  void arrive_and_wait() {
+    unsigned phase = __arrive(1);
+    __detail::__wait_while(&__phase, [&] { return __phase.load(memory_order_acquire) == phase; });
+  }
+  void arrive_and_drop() {
+    __expected.fetch_sub(1, memory_order_relaxed);
+    __arrive(1);
+  }
+};
+
+__AC_END
+
+#define __cpp_lib_barrier 201907L
+#endif
+
+#endif

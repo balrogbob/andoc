@@ -7,6 +7,7 @@
 #if __AC_CXX20
 
 #include <__ac/move.h>
+#include <concepts>
 #include <type_traits>
 
 __AC_BEGIN

@@ -7,6 +7,7 @@
 #include <__ac/ebo.h>
 #include <__ac/iterator_base.h>
 #include <__ac/operators.h>
+#include <__ac/three_way.h>
 #include <initializer_list>
 #include <new>
 
@@ -431,6 +432,12 @@ bool operator==(const forward_list<T, A>& a, const forward_list<T, A>& b) {
 }
 template<class T, class A>
 bool operator!=(const forward_list<T, A>& a, const forward_list<T, A>& b) { return !(a == b); }
+#if __AC_CXX20
+template<class T, class A>
+__detail::__synth_result<T> operator<=>(const forward_list<T, A>& a, const forward_list<T, A>& b) {
+  return __ac::lexicographical_compare_three_way(a.begin(), a.end(), b.begin(), b.end(), __detail::__synth_three_way());
+}
+#endif
 template<class T, class A>
 bool operator<(const forward_list<T, A>& a, const forward_list<T, A>& b) {
   return __ac::lexicographical_compare(a.begin(), a.end(), b.begin(), b.end());

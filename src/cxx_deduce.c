@@ -218,6 +218,7 @@ void parse_pattern(Template *t) {
   cx.pattern = true;
   Token *tok;
   Declarator d;
+  AccessDelay delay = delay_access();  // checked when it is replayed
   if (t->is_guide) {
     guide_declarator(&tok, t->first.tok, &d);
     if (t->guide_for)
@@ -227,6 +228,7 @@ void parse_pattern(Template *t) {
     parse_specifiers(&tok, t->first.tok, &s, skip_template_scopes(cx.scope)->kind == SC_CLASS ? IN_CLASS : IN_NAMESPACE);
     parse_declarator(&tok, tok, &d, s.ty, NAMED);
   }
+  check_delayed_access(delay, NULL);
   error_trap = trap;
   restore_state(&saved);
   t->pattern = d.ty;
@@ -453,6 +455,28 @@ static bool match_args(Deduction *d, TArgs *p, TArgs *a) {
   return j == a->n;
 }
 
+// Whether a template with the parameters a can be the argument of a template
+// parameter that has p.
+static bool params_fit(TParams *p, TParams *a) {
+  int i = 0;
+  for (int k = 0; k < a->n; k++) {
+    if (i == p->n) {
+      if (!a->p[k].def && !a->p[k].is_pack)
+        return false;
+      continue;
+    }
+    if (p->p[i].kind != a->p[k].kind)
+      return false;
+    if (a->p[k].is_pack) {
+      while (i < p->n && p->p[i].kind == a->p[k].kind)
+        i++;
+      return i == p->n;
+    }
+    i += !p->p[i].is_pack;
+  }
+  return i == p->n || p->p[i].is_pack;
+}
+
 // Whether the type a is a specialization that p can be.
 static bool match_id(Deduction *d, Dep *p, Type *a) {
   Template *t = NULL;
@@ -469,7 +493,7 @@ static bool match_id(Deduction *d, Dep *p, Type *a) {
   if (p->tmpl->kind == TM_PARAM) {
     Dep q = {.kind = DEP_PARAM, .index = p->tmpl->index, .is_pack = d->params->p[p->tmpl->index].is_pack};
     TArg v = {.tmpl = t};
-    if (!found(d, &q, &v))
+    if ((p->tmpl->params && t->params && !params_fit(p->tmpl->params, t->params)) || !found(d, &q, &v))
       return false;
     // Trailing arguments that are the defaults may be left out.
     if (args->n > p->args->n && p->args->n && !p->args->args[p->args->n - 1].is_expansion && !p->args->args[p->args->n - 1].pack) {
@@ -700,7 +724,9 @@ static bool match_set(Deduction *d, Type *p, Node *e, Token *tok) {
   Deduction best;
   for (Decl *s = e->cxx->set; s; s = s->next) {
     CxxFunc *fn = one ? one : s->fn;
-    if (fn->is_pattern)
+    if (fn->is_pattern && s->targs)
+      fn = explicit_function_of(s, e->tok);
+    if (!fn || fn->is_pattern)
       return true;                     // nothing is deduced from a set with templates
     Type *a = fn->cls && !fn->is_static ? member_ptr_to(fn->ty, fn->cls) : pointer_to(fn->ty);
     Type *q = nonref(p);
@@ -726,7 +752,7 @@ static bool match_list(Deduction *d, Type *p, Node *e, Token *tok) {
   Type *elem = NULL;
   if (q->kind == TY_DEPENDENT && q->dep->kind == DEP_ID && is_initializer_list(q->dep->tmpl))
     elem = q->dep->args->args[0].ty;
-  else if (q->kind == TY_ARRAY && is_ref(p))
+  else if (q->kind == TY_ARRAY)          // of a reference, or an element of one
     elem = q->base;
   if (!elem)
     return true;
@@ -896,6 +922,24 @@ CxxFunc *deduce_address(Decl *dl, Type *fty, Token *tok) {
     p = copy_type(p);
     p->return_ty = fty->return_ty;
   }
+  // T&& with an lvalue reference: T is that reference.
+  for (Type *x = p->params, *y = fty->params; x && y; x = x->next, y = y->next)
+    if (x->ref == 2 && y->ref == 1 && x->base->kind == TY_DEPENDENT && x->base->dep->kind == DEP_PARAM &&
+        !x->base->is_const && !x->base->is_volatile) {
+      p = copy_type(p);
+      Type **tail = &p->params;
+      for (x = p->params, y = fty->params; x; x = x->next, y = y ? y->next : NULL) {
+        bool lval = y && x->ref == 2 && y->ref == 1 && x->base->kind == TY_DEPENDENT && x->base->dep->kind == DEP_PARAM &&
+                    !x->base->is_const && !x->base->is_volatile;
+        Type *c = copy_type(lval ? x->base : x);
+        c->is_pack = x->is_pack;
+        c->next = NULL;
+        *tail = c;
+        tail = &c->next;
+      }
+      *tail = NULL;
+      break;
+    }
   CxxFunc *fn = deduce_type(t, dl->targs, without_noexcept(p), without_noexcept(fty), false, tok);
   if (!fn)
     return NULL;

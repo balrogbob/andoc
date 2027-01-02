@@ -31,6 +31,12 @@ __AC_FWD(stringbuf) __AC_FWD(istringstream) __AC_FWD(ostringstream) __AC_FWD(str
 __AC_FWD(filebuf) __AC_FWD(ifstream) __AC_FWD(ofstream) __AC_FWD(fstream)
 #undef __AC_FWD
 
+// Declared here because <string> and <string_view> have them.
+template<class C, class Tr, class A>
+basic_ostream<C, Tr>& operator<<(basic_ostream<C, Tr>& os, const basic_string<C, Tr, A>& s);
+template<class C, class Tr>
+basic_ostream<C, Tr>& operator<<(basic_ostream<C, Tr>& os, basic_string_view<C, Tr> s);
+
 __AC_END
 
 #endif

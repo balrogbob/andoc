@@ -530,11 +530,12 @@ Scope *enclosing_ns(Scope *sc) {
   return sc;
 }
 
-// What is visible to code in a class that waits for the class to be complete:
-// all of the outermost class; seq for code outside of classes.
+// What is visible to code at seq in a class that waits for the class to be
+// complete: all of the outermost class; seq for code outside of classes, which
+// the body of a member that is defined outside is.
 int complete_class_limit(Scope *sc, int seq) {
   for (; sc && sc->kind != SC_NAMESPACE; sc = sc->parent)
-    if (sc->kind == SC_CLASS)
+    if (sc->kind == SC_CLASS && (!sc->cls->end_seq || sc->cls->end_seq > seq))
       seq = sc->cls->end_seq ? sc->cls->end_seq : INT32_MAX;
   return seq;
 }

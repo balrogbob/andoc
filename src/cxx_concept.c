@@ -174,7 +174,8 @@ static Formula *operand(Token **rest, Token *tok, bool clause) {
   Token *end = *rest = clause ? skip_operand(tok) : logic_end(tok);
   if (is(tok, T_LPAREN) && skip_balanced(tok) == end) {
     Token *close = token_before(tok, end), *t;
-    for (t = tok->next; t != close && !is(t, T_ELLIPSIS) && !is(t, T_COMMA);)
+    // A fold is an atom; the '...' of a template argument is no fold.
+    for (t = tok->next; t != close && !(is(t, T_ELLIPSIS) && (t == tok->next || !(is(t->next, T_GT) || is(t->next, T_SHR) || is(t->next, T_COMMA))));)
       t = is(t, T_LPAREN) || is(t, T_LBRACE) || is(t, T_LBRACKET) ? skip_balanced(t) : t->next;
     if (t == close) {
       Formula *f = either(&t, tok->next, false);

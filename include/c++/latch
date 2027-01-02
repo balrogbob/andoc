@@ -1,0 +1,39 @@
+// <latch>
+#ifndef _AC_LATCH
+#define _AC_LATCH
+
+#include <atomic>
+
+#if __AC_CXX20
+
+__AC_BEGIN
+
+class latch {
+  atomic<ptrdiff_t> __n;
+
+public:
+  static constexpr ptrdiff_t max() noexcept { return __PTRDIFF_MAX__; }
+  constexpr explicit latch(ptrdiff_t n) : __n(n) {}
+  latch(const latch&) = delete;
+  latch& operator=(const latch&) = delete;
+
+  void count_down(ptrdiff_t n = 1) {
+    if (__n.fetch_sub(n, memory_order_release) == n)
+      __n.notify_all();
+  }
+  bool try_wait() const noexcept { return __n.load(memory_order_acquire) == 0; }
+  void wait() const {
+    __detail::__wait_while(&__n, [this] { return !try_wait(); });
+  }
+  void arrive_and_wait(ptrdiff_t n = 1) {
+    count_down(n);
+    wait();
+  }
+};
+
+__AC_END
+
+#define __cpp_lib_latch 201907L
+#endif
+
+#endif
