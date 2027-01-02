@@ -11,7 +11,7 @@ typedef B &BR;
 
 struct Cx { double r; Cx(double r) : r(r) {} Cx(const Cx &) = default; };
 struct W { explicit operator auto() const { return Cx{2}; } };
-struct Y { explicit operator Cx() const { return Cx{3}; } operator int() const { return 9; } };
+struct Y { explicit operator Cx() const { return Cx{3}; } operator const char *() const { return ""; } };
 
 template<class T> struct Base { friend int hidden(const Base &) { return sizeof(T); } };
 struct Der : Base<Der> { char c[3]; };

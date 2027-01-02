@@ -125,7 +125,7 @@ template<class C> struct __format_checker {
 
   constexpr void __text(const C*, const C*) {}
   constexpr void __arg(size_t id, basic_format_parse_context<C>& pc) {
-    if (__parsers[id]) {
+    if (__kinds[id] == __fkind::__custom) {   // GCC's sanitizers do not let the address be tested
       __parsers[id](pc);
     } else {
       __fspec<C> s;

@@ -37,6 +37,7 @@ typedef enum { V_VOID, V_INT, V_WIDE, V_FP, V_PTR, V_OBJECT } ValueKind;
 
 typedef struct {
   ValueKind kind;
+  bool is_quad;            // V_FP: w has the bits of a binary128 long double, f the nearest host number
   Block *b;                // V_PTR and V_OBJECT: where, at offset i
   union {
     int64_t i;
@@ -308,9 +309,28 @@ static Value int_value(int64_t v) {
 static Value fp_value(long double f) {
   Value r;
   r.kind = V_FP;
+  r.is_quad = false;
   r.b = NULL;
   r.f = f;
   return r;
+}
+
+static bool is_quad_type(Type *ty) { return ty->kind == TY_LDOUBLE && target.long_double_is_quad; }
+
+static __attribute__((noinline)) Value quad_value(unsigned __int128 bits, Type *ty) {
+  Value r = fp_value(fp_of_quad_bits(bits, ty));
+  r.is_quad = true;
+  r.w = bits;
+  return r;
+}
+
+static unsigned __int128 quad_of(Value *v) { return v->is_quad ? (unsigned __int128)v->w : quad_of_fp(v->f); }
+
+static Value negated(Value v) {
+  v.f = -v.f;
+  if (v.is_quad)
+    v.w ^= (__int128)((unsigned __int128)1 << 127);
+  return v;
 }
 
 static Value place(ValueKind kind, Block *b, int64_t at) {
@@ -398,6 +418,11 @@ static Value read_at(Block *b, int64_t at, Type *ty, Token *tok) {
         return place(V_PTR, b->slots[i].to, b->slots[i].off);
       }
   char *p = b->data + at;
+  if (is_quad_type(ty)) {
+    unsigned __int128 w;
+    memcpy(&w, p, 16);
+    return quad_value(w, ty);
+  }
   if (is_flonum(ty))
     return fp_value(fp_at(ty, p));
   if (size == 16) {
@@ -467,6 +492,11 @@ static void write_at(Block *b, int64_t at, Type *ty, Value v, Token *tok) {
   if (v.kind == V_FP) {
     if (!is_flonum(ty))
       fail(tok, "it uses a type that is not supported");
+    if (is_quad_type(ty)) {
+      unsigned __int128 w = quad_of(&v);
+      memcpy(b->data + at, &w, 16);
+      return;
+    }
     char *saved = gbuf;
     gbuf = b->data;
     write_scalar(new_float_node(v.f, ty, NULL), ty, at);
@@ -585,6 +615,8 @@ static Value convert_to(Value v, Type *from, Type *ty, Token *tok) {
   if (is_flonum(ty)) {
     if (v.b)
       fail(tok, "it converts an address");
+    if (v.kind == V_FP && v.is_quad)
+      return is_quad_type(ty) ? v : fp_value(fp_of_quad_bits(v.w, ty));
     long double x = v.kind == V_FP ? v.f
                     : v.kind == V_WIDE ? fp_of_wide(v.w, from->is_unsigned)
                     : from->is_unsigned ? (long double)(uint64_t)v.i : (long double)v.i;
@@ -621,8 +653,15 @@ static Value convert_to(Value v, Type *from, Type *ty, Token *tok) {
   return v;
 }
 
-static __attribute__((noinline)) Value fp_binary(Node *n, long double x, long double y) {
-  long double r;
+static __attribute__((noinline)) Value fp_binary(Node *n, Value a, Value b) {
+  long double x = a.f, y = b.f, r;
+  if (is_quad_type(n->lhs->ty) && (n->kind != ND_DIV || y != 0)) {
+    if (n->kind != ND_ADD && n->kind != ND_SUB && n->kind != ND_MUL && n->kind != ND_DIV && n->kind != ND_EQ &&
+        n->kind != ND_NE && n->kind != ND_LT && n->kind != ND_LE)
+      fail(n->tok, "it uses a type that is not supported");
+    unsigned __int128 q = quad_binary(n->kind, quad_of(&a), quad_of(&b));
+    return is_flonum(n->ty) ? quad_value(q, n->ty) : int_value((int64_t)q);
+  }
   switch (n->kind) {
   case ND_ADD: r = x + y; break;
   case ND_SUB: r = x - y; break;
@@ -739,7 +778,7 @@ static Value binary(Node *n) {
   if (a.kind == V_FP || b.kind == V_FP) {
     if (a.kind != b.kind)
       fail(n->tok, "it uses a type that is not supported");
-    return fp_binary(n, a.f, b.f);
+    return fp_binary(n, a, b);
   }
   if (a.b || b.b) {
     if (a.kind == V_OBJECT || b.kind == V_OBJECT)
@@ -961,7 +1000,7 @@ static Value library_call(LibFn id, Value *a, int k, Node *n) {
     }
     return place(V_PTR, NULL, 0);
   case F_FABS:
-    return fp_value(absolute(a[0].f));
+    return is_minus(a[0].f) ? negated(a[0]) : a[0];
   case F_ABS:
     if (a[0].i < 0 && cut_int(-(uint64_t)a[0].i, n->ty) < 0)
       fail(tok, "a signed integer overflows");
@@ -973,7 +1012,7 @@ static Value library_call(LibFn id, Value *a, int k, Node *n) {
       fail(tok, "it calculates a square root of the type 'long double'");
     return fp_value(round_fp(square_root(a[0].f), n->ty));
   case F_COPYSIGN:
-    return fp_value(is_minus(a[0].f) == is_minus(a[1].f) ? a[0].f : -a[0].f);
+    return is_minus(a[0].f) == is_minus(a[1].f) ? a[0] : negated(a[0]);
   case F_EMUTLS:
     return a[0];
   case F_DYNAMIC_CAST: {
@@ -1159,7 +1198,7 @@ static Value eval_other(Node *n) {
     return place(V_VOID, NULL, 0);
   case ND_NUM:
     if (is_flonum(ty))
-      return fp_value(n->fval);
+      return is_quad_type(ty) ? quad_value(quad_of_number(n), ty) : fp_value(n->fval);
     if (is_wide_type(ty) && !n->wide)
       return wide_value(ty->is_unsigned ? (__int128)(uint64_t)n->val : n->val, ty);
     if (n->wide || ty->size > 8)
@@ -1225,7 +1264,7 @@ static Value eval_other(Node *n) {
   case ND_BITNOT: {
     Value v = eval_node(n->lhs);
     if (v.kind == V_FP)
-      return fp_value(-v.f);
+      return negated(v);
     if (v.kind == V_WIDE) {
       if (n->kind == ND_NEG && !ty->is_unsigned && v.w < 0 && (__int128)-(unsigned __int128)v.w == v.w)
         fail(n->tok, "a signed integer overflows");
@@ -1508,7 +1547,7 @@ static Node *new_op(NodeKind kind, Node *a, Node *b, Type *ty) {
 static Node *value_node(Value v, Type *ty, Token *tok) {
   ty = uncv(ty);
   if (v.kind == V_FP)
-    return new_float_node(v.f, ty, tok);
+    return v.is_quad && is_quad_type(ty) ? quad_node(v.w, ty, tok) : new_float_node(v.f, ty, tok);
   if (v.kind == V_WIDE) {
     Node *hi = cast(num((int64_t)(v.w >> 64), ty_llong, tok), ty);
     return new_op(ND_BITOR, new_op(ND_SHL, hi, num(64, ty_int, tok), ty), cast(num((int64_t)v.w, ty_ullong, tok), ty), ty);
