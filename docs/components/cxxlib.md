@@ -100,20 +100,31 @@ call into libgcc; the headers count bits themselves there.
 
 ## Not there, or different
 
-* Headers: `<codecvt>`, `<cuchar>`, `<execution>`, `<memory_resource>`,
-  `<scoped_allocator>`, `<strstream>`, `<tgmath>`, and the C++20 ones
-  (`<coroutine>`, `<format>`, `<numbers>`, `<source_location>`, ...)
-  except `<bit>`, `<compare>`, `<concepts>`, `<span>` and `<version>`.
-* `<ranges>` has the concepts, `begin` to `data`, `view_interface` and
-  `subrange`; no views or adaptors, nor the algorithms of `std::ranges`, so
-  `__cpp_lib_ranges` is not defined.
+* Headers: `<codecvt>`, `<cuchar>`, `<execution>`, `<scoped_allocator>`,
+  `<strstream>`, `<tgmath>`, and of C++20 `<coroutine>` and
+  `<syncstream>`.
+* `to_chars` for floating point is our own (`runtime/cxx/decimal.h`): Schubfach
+  for the shortest digits of `float` and `double`, exact digits for a given
+  precision. `from_chars` uses the C library's `strtod`.
+* `<format>` is compiled code in the library (`runtime/cxx/format.cpp`): a call
+  makes an array of arguments, and the check of its format string works on an
+  array of their kinds. There are no formatters for `<chrono>`, for ranges and
+  tuples (C++23), nor the `?` type. Marks that combine with a character are
+  recognized by a few ranges, not by Unicode's grapheme rules.
+* `<ranges>` has the C++20 views and adaptors except `lazy_split`. The
+  algorithms of `std::ranges` check the kinds of their iterators and ranges, but
+  not that a projection or predicate fits them: that is an error inside the
+  algorithm.
+* Waiting for an atomic, which `<semaphore>`, `<latch>` and `<barrier>` do too,
+  uses a table of 16 mutexes and condition variables in the library; there is
+  no futex. `make_shared` takes no arrays of more than one dimension.
 * Iterators of `vector` and `string` are a class over a pointer
   (`__ac/wrap_iter.h`); those of `string_view`, `array`, `span` and
   `initializer_list` are plain pointers, so an unqualified call such as
   `sort(a.begin(), a.end())` on an `array` does not find `std::sort`.
-* `<locale>`: only the "C" locale, with `ctype` and `numpunct`; no money,
-  time, message, collate, codecvt, `num_get` or `num_put` facets, and no
-  `get_money`, `put_money`, `get_time`.
+* `<locale>`: only the "C" locale, with `ctype`, `numpunct`, `collate` and
+  `messages` (no catalogs); no money, time, codecvt, `num_get` or `num_put`
+  facets, and no `get_money`, `put_money`, `get_time`.
 * Streams: wide file streams convert with the C library; wide streams cannot
   seek to a non-zero offset; `sync_with_stdio(false)` changes nothing.
 * `<regex>`: `char` and `wchar_t` with the standard traits' behaviour in the

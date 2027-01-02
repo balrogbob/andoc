@@ -392,7 +392,7 @@ void add_specialization(Template *t, TArgs *args, uint64_t hash, void *p) {
   t->ntable++;
 }
 
-static char *arg_str(TArg *a) {
+char *arg_str(TArg *a) {
   if (a->pack)
     return args_str(a->pack);
   char *s;
@@ -402,6 +402,8 @@ static char *arg_str(TArg *a) {
     s = format("&%s", a->obj->name->s);
   else if (a->is_value && a->ty && a->ty->kind == TY_BOOL)
     s = a->val ? "true" : "false";
+  else if (a->is_value && a->ty && a->ty->kind == TY_ENUM)
+    s = enumerator_str(a->ty, a->val);
   else if (a->is_value)
     s = a->ty && a->ty->kind == TY_CHAR && a->val >= 32 && a->val < 127 ? format("'%c'", (int)a->val)
                                                                         : format("%lld", (long long)a->val);
@@ -1691,6 +1693,7 @@ static void substitute(void *arg) {
                               t->name->op == T_NEW_ARRAY || t->name->op == T_DELETE_ARRAY);
   fn->is_explicit = sp.is_explicit;
   fn->is_constexpr = sp.is_constexpr;
+  fn->is_consteval = sp.is_consteval;
   fn->is_inline = true;
   fn->is_user_provided = true;
   fn->is_auto = uses_auto(d.ty->return_ty);
@@ -2429,7 +2432,7 @@ static Decl *find_redeclaration(Decl *set, Template *t, bool has_body, bool only
       return one;
   }
   for (Decl *d = set; d; d = d->next)
-    if (d->fn->is_pattern && !d->target && !(has_body && d->fn->tmpl->def.tok) && !d->fn->tmpl->inherited &&
+    if (d->fn->is_pattern && !d->target && !(has_body && d->fn->tmpl->def.tok && !cx.explicit_spec) && !d->fn->tmpl->inherited &&
         same_template(d->fn->tmpl, t))
       return d;
   return NULL;
@@ -2526,6 +2529,8 @@ static Token *function_template(Token *tok, TParams *ps, DeclName *n, Token *sta
     sc = enclosing_ns(sc);
   }
   CxxClass *c = sc->kind == SC_CLASS ? sc->cls : NULL;
+  if (c && qual && cx.explicit_spec)   // a member of a specialization
+    complete_class(c, n->name);
   if (n->is_guide) {
     Decl *d = lookup_in(sc, name, LK_ALL);
     if (!d || d->kind != D_TEMPLATE || d->tmpl->kind != TM_CLASS)
@@ -2765,6 +2770,79 @@ static void make_ctor_guide(void *arg) {
     error_tok(name, "no guide");
 }
 
+// C++20: an aggregate's bases and members as the parameters of a constructor,
+// which the class template does not have. Adds to sig those of the bases.
+static void base_params(TokenList *sig, Token *tok, Token *brace) {
+  while (tok != brace && !is(tok, T_COLON))
+    tok = is(tok, T_LPAREN) ? skip_balanced(tok) : tok->next;
+  while (tok != brace) {
+    Token *t = tok->next;
+    while (is(t, T_PUBLIC) || is(t, T_PRIVATE) || is(t, T_PROTECTED) || is(t, T_VIRTUAL))
+      t = t->next;
+    Token *end = t;
+    int depth = 0;
+    while (end != brace && (depth || !is(end, T_COMMA))) {
+      depth += is(end, T_LT) - is(end, T_GT) - 2 * is(end, T_SHR);
+      if (is(end, T_LPAREN)) {
+        Token *after = skip_balanced(end);
+        add_tokens(sig, t, after);
+        t = end = after;
+      } else {
+        end = end->next;
+      }
+    }
+    add_tokens(sig, t, end);
+    add_id(sig, T_COMMA);
+    tok = end;
+  }
+}
+
+// That of the member at tok, if it is one that an initializer is for. Returns
+// false if the class is not an aggregate that arguments can be deduced for.
+static bool member_param(TokenList *sig, Token *tok, bool is_private) {
+  static int skipped[] = {T_STATIC, T_USING, T_TYPEDEF, T_FRIEND, T_STATIC_ASSERT, T_TEMPLATE};
+  for (size_t i = 0; i < sizeof(skipped) / sizeof(*skipped); i++)
+    if (is(tok, skipped[i]))
+      return true;
+  if (is(tok, T_VIRTUAL))
+    return false;
+  if (is(tok, T_STRUCT) || is(tok, T_CLASS) || is(tok, T_UNION) || is(tok, T_ENUM)) {
+    Token *t = tok;
+    while (!is(t, T_SEMI) && !is(t, T_LBRACE) && t->kind != TK_EOF)
+      t = t->next;
+    if (is(t, T_LBRACE))                // a type, or an anonymous member
+      return is(skip_balanced(t), T_SEMI) && (is(tok, T_ENUM) || tok->next->kind == TK_IDENT);
+    if (t == tok->next->next)
+      return true;
+  }
+  DeclName n;
+  find_name(tok, &n);
+  if (n.is_func)
+    return true;
+  if (is_private || !(is(n.after, T_SEMI) || is(n.after, T_ASSIGN) || is(n.after, T_LBRACE)))
+    return false;                       // also arrays, bit-fields and lists of declarators
+  add_tokens(sig, tok, n.after);
+  add_id(sig, T_ASSIGN);
+  add_id(sig, T_LBRACE);
+  add_id(sig, T_RBRACE);
+  add_id(sig, T_COMMA);
+  return true;
+}
+
+// The end of the list: the last ',' goes.
+static Token *finish_params(TokenList *sig, int id) {
+  Token *last = sig->first;
+  while (last->next && last->next->next)
+    last = last->next;
+  if (last->next && is(last->next, T_COMMA)) {
+    last->next = NULL;
+    sig->tail = &last->next;
+  }
+  add_id(sig, id);
+  add_id(sig, T_SEMI);
+  return sig->first;
+}
+
 // Finds the constructors in the tokens of the primary template.
 static void find_ctors(Template *t) {
   t->has_ctor_guides = true;
@@ -2778,8 +2856,17 @@ static void find_ctors(Template *t) {
   Token *end = skip_balanced(tok);
   ClassPart *parts = NULL;
   int n = 0, cap = 0;
+  TokenList sig = {.at = t->tok};
+  sig.tail = &sig.first;
+  bool aggregate = opt_cxx_version >= 202002, is_private = is(t->def.tok, T_CLASS);
+  add_tokens(&sig, t->tok, t->tok->next);
+  add_id(&sig, T_LPAREN);
+  if (aggregate)
+    base_params(&sig, t->def_name, tok);
   for (tok = tok->next; tok->next != end;) {
     if (is(tok, T_SEMI) || ((is(tok, T_PUBLIC) || is(tok, T_PRIVATE) || is(tok, T_PROTECTED)) && is(tok->next, T_COLON))) {
+      if (!is(tok, T_SEMI))
+        is_private = !is(tok, T_PUBLIC);
       tok = is(tok, T_SEMI) ? tok->next : tok->next->next;
       continue;
     }
@@ -2801,6 +2888,8 @@ static void find_ctors(Template *t) {
     p.start = m;
     if ((m->kind == TK_IDENT && name_of(m) == t->name && is(m->next, T_LPAREN)) || (!p.tmpl && is_member_type(m, &p.type)))
       PUSH(parts, n, cap, p);
+    if (aggregate && !p.type)
+      aggregate = !(m->kind == TK_IDENT && name_of(m) == t->name && is(m->next, T_LPAREN)) && (p.tmpl || member_param(&sig, m, is_private));
     // To the end of the member.
     bool has_value = false;
     tok = m;
@@ -2821,6 +2910,10 @@ static void find_ctors(Template *t) {
         tok = is(tok, T_LPAREN) || is(tok, T_LBRACKET) ? skip_balanced(tok) : tok->next;
       }
     }
+  }
+  if (aggregate) {
+    ClassPart p = {.start = finish_params(&sig, T_RPAREN)};
+    PUSH(parts, n, cap, p);
   }
   for (int i = 0; i < n; i++) {
     if (parts[i].type)
@@ -2936,6 +3029,10 @@ void need_noexcept(CxxFunc *fn) {
   cx.pattern = false;
   cx.uneval = 1;
   cx.const_ctx = 1;
+  if (fn->cls && !fn->is_static) {
+    cx.this_cls = fn->cls;
+    cx.this_cv = fn->ty->is_const | fn->ty->is_volatile << 1;
+  }
   Node *e = parse_conditional(&tok, tok->next);
   skip_tok(tok, T_RPAREN);
   if (const_int(contextual_bool(e), "the operand of noexcept")) {

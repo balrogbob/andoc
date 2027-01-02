@@ -3,6 +3,7 @@
 #ifndef _AC_ALLOC_H
 #define _AC_ALLOC_H
 
+#include <__ac/construct_at.h>
 #include <__ac/uses_alloc.h>
 #include <__ac/algo_base.h>
 #include <__ac/throw.h>
@@ -22,7 +23,7 @@ public:
   constexpr allocator() noexcept = default;
   template<class U> constexpr allocator(const allocator<U>&) noexcept {}
 
-  [[nodiscard]] T* allocate(size_t n) {
+  [[nodiscard]] __AC_CONSTEXPR20 T* allocate(size_t n) {
     static_assert(sizeof(T) != 0, "allocator of an incomplete type");
     if (n > size_t(-1) / 2 / sizeof(T))
       __throw_bad_array_new_length();
@@ -32,7 +33,7 @@ public:
 #endif
     return static_cast<T*>(::operator new(n * sizeof(T)));
   }
-  void deallocate(T* p, size_t) noexcept {
+  __AC_CONSTEXPR20 void deallocate(T* p, size_t) noexcept {
 #ifdef __cpp_aligned_new
     if constexpr (alignof(T) > __STDCPP_DEFAULT_NEW_ALIGNMENT__) {
       ::operator delete(p, align_val_t(alignof(T)));
@@ -174,35 +175,39 @@ struct allocator_traits {
   template<class U> using rebind_alloc = typename __detail::__rebind_alloc<A, U>::type;
   template<class U> using rebind_traits = allocator_traits<rebind_alloc<U>>;
 
-  static pointer allocate(A& a, size_type n) { return a.allocate(n); }
-  static pointer allocate(A& a, size_type n, const_void_pointer hint) {
+  static __AC_CONSTEXPR20 pointer allocate(A& a, size_type n) { return a.allocate(n); }
+  static __AC_CONSTEXPR20 pointer allocate(A& a, size_type n, const_void_pointer hint) {
     if constexpr (__detail::__has_hint<A, size_type, const_void_pointer>)
       return a.allocate(n, hint);
     else
       return a.allocate(n);
   }
-  static void deallocate(A& a, pointer p, size_type n) { a.deallocate(p, n); }
+  static __AC_CONSTEXPR20 void deallocate(A& a, pointer p, size_type n) { a.deallocate(p, n); }
   template<class T, class... Args>
-  static void construct(A& a, T* p, Args&&... args) {
+  static __AC_CONSTEXPR20 void construct(A& a, T* p, Args&&... args) {
     if constexpr (__detail::__has_construct<void, A, T*, Args...>)
       a.construct(p, __ac::forward<Args>(args)...);
     else
+#if __AC_CXX20
+      __ac::construct_at(p, __ac::forward<Args>(args)...);
+#else
       ::new (const_cast<void*>(static_cast<const volatile void*>(p))) T(__ac::forward<Args>(args)...);
+#endif
   }
   template<class T>
-  static void destroy(A& a, T* p) {
+  static __AC_CONSTEXPR20 void destroy(A& a, T* p) {
     if constexpr (__detail::__has_destroy<A, T*>)
       a.destroy(p);
     else
       p->~T();
   }
-  static size_type max_size(const A& a) noexcept {
+  static __AC_CONSTEXPR20 size_type max_size(const A& a) noexcept {
     if constexpr (__detail::__has_max_size<A>)
       return a.max_size();
     else
       return size_type(-1) / 2 / sizeof(value_type);
   }
-  static A select_on_container_copy_construction(const A& a) {
+  static __AC_CONSTEXPR20 A select_on_container_copy_construction(const A& a) {
     if constexpr (__detail::__has_select<A>)
       return a.select_on_container_copy_construction();
     else
@@ -212,8 +217,6 @@ struct allocator_traits {
 
 struct allocator_arg_t { explicit allocator_arg_t() = default; };
 inline constexpr allocator_arg_t allocator_arg{};
-
-
 
 // Destruction.
 template<class T>
@@ -244,7 +247,7 @@ template<class A, class T> inline constexpr bool __plain_alloc =
 template<class T> inline constexpr bool __plain_alloc<allocator<T>, T> = true;
 
 template<class A, class T>
-void __alloc_destroy(A& a, T* first, T* last) noexcept {
+__AC_CONSTEXPR20 void __alloc_destroy(A& a, T* first, T* last) noexcept {
   if constexpr (__has_destroy<A, T*> || !is_trivially_destructible_v<T>)
     for (; first != last; ++first)
       allocator_traits<A>::destroy(a, first);
@@ -253,11 +256,18 @@ void __alloc_destroy(A& a, T* first, T* last) noexcept {
 // Constructs [first, last) at d through the allocator; on a throw the new
 // elements are destroyed again.
 template<class A, class I, class S, class T>
-T* __uninit_copy(A& a, I first, S last, T* d) {
+__AC_CONSTEXPR20 T* __uninit_copy(A& a, I first, S last, T* d) {
   using P = __raw_t<I>;
   if constexpr (is_pointer_v<P> && is_same_v<remove_cv_t<remove_pointer_t<P>>, T> &&
                 is_trivially_copyable_v<T> && __plain_alloc<A, T>) {
     size_t n = static_cast<size_t>(last - first);
+#if __AC_CXX20
+    if (__builtin_is_constant_evaluated()) {
+      for (size_t i = 0; i < n; i++)
+        __ac::construct_at(d + i, first[static_cast<ptrdiff_t>(i)]);
+      return d + n;
+    }
+#endif
     if (n)
       __builtin_memmove(static_cast<void*>(d), __to_raw(first), n * sizeof(T));
     return d + n;
@@ -276,7 +286,7 @@ T* __uninit_copy(A& a, I first, S last, T* d) {
 }
 // n elements constructed from args (none: value initialization).
 template<class A, class T, class... Args>
-T* __uninit_fill(A& a, T* d, size_t n, const Args&... args) {
+__AC_CONSTEXPR20 T* __uninit_fill(A& a, T* d, size_t n, const Args&... args) {
   T* cur = d;
   __AC_TRY {
     for (; n > 0; --n, (void)++cur)
@@ -292,9 +302,16 @@ T* __uninit_fill(A& a, T* d, size_t n, const Args&... args) {
 // throwing move and a copy constructor, copies instead, so that a throw leaves
 // the originals intact.
 template<class A, class T>
-T* __relocate(A& a, T* first, T* last, T* d) {
+__AC_CONSTEXPR20 T* __relocate(A& a, T* first, T* last, T* d) {
   if constexpr (is_trivially_copyable_v<T> && __plain_alloc<A, T>) {
     size_t n = static_cast<size_t>(last - first);
+#if __AC_CXX20
+    if (__builtin_is_constant_evaluated()) {
+      for (size_t i = 0; i < n; i++)
+        __ac::construct_at(d + i, __ac::move(first[i]));
+      return d + n;
+    }
+#endif
     if (n)
       __builtin_memcpy(static_cast<void*>(d), static_cast<const void*>(first), n * sizeof(T));
     return d + n;

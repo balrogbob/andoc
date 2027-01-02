@@ -2311,6 +2311,7 @@ static bool xl_inst(OCtx *o, IrBlock *out, IrInst *in, int b, int k) {
   if (!in->has_dst || !inst_vec(o, in)) {
     IrInst *d = ir_append(out, in->op);
     *d = *in;
+    ir_own_args(d);
     return true;
   }
   int dv = in->dst;
@@ -2522,6 +2523,7 @@ static bool build_outer(OCtx *o) {
           continue;      // the latch jump: replaced below
         IrInst *d = ir_append(dst, in->op);
         *d = *in;
+        ir_own_args(d);
         int nt = in->op == IR_CBR ? 2 : 1;
         for (int q = 0; q < nt; q++) {
           int t = in->target[q]->id;

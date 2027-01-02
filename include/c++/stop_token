@@ -1,0 +1,171 @@
+// <stop_token>
+#ifndef _AC_STOP_TOKEN
+#define _AC_STOP_TOKEN
+
+#include <__ac/shared_ptr.h>
+#include <__ac/threads.h>
+#include <atomic>
+#include <mutex>
+
+#if __AC_CXX20
+
+__AC_BEGIN
+
+namespace __detail {
+struct __stop_callback_base {
+  __stop_callback_base* __next = nullptr;
+  __stop_callback_base** __link = nullptr;   // NULL: not in the list
+  void (*__run)(__stop_callback_base*) noexcept;
+  bool* __gone = nullptr;                    // set if it is destroyed while it runs
+  atomic<bool> __done = false;
+};
+
+// What the sources, tokens and callbacks share.
+struct __stop_state {
+  mutex __m;
+  atomic<bool> __requested = false;
+  atomic<long> __sources = 1;
+  __stop_callback_base* __list = nullptr;
+  pthread_t __runner = pthread_t();
+
+  bool __request() noexcept {
+    unique_lock<mutex> l(__m);
+    if (__requested.load(memory_order_relaxed))
+      return false;
+    __requested.store(true, memory_order_release);
+    __runner = pthread_self();
+    while (__stop_callback_base* c = __list) {
+      __unlink(c);
+      bool gone = false;
+      c->__gone = &gone;
+      l.unlock();
+      c->__run(c);
+      l.lock();
+      if (!gone) {
+        c->__gone = nullptr;
+        c->__done.store(true, memory_order_release);
+        c->__done.notify_all();
+      }
+    }
+    return true;
+  }
+  static void __unlink(__stop_callback_base* c) noexcept {
+    *c->__link = c->__next;
+    if (c->__next)
+      c->__next->__link = c->__link;
+    c->__link = nullptr;
+  }
+  // Returns whether the callback is to run at once.
+  bool __add(__stop_callback_base* c) noexcept {
+    lock_guard<mutex> l(__m);
+    if (__requested.load(memory_order_relaxed))
+      return true;
+    if (!__sources.load(memory_order_relaxed))
+      return false;
+    c->__next = __list;
+    if (__list)
+      __list->__link = &c->__next;
+    c->__link = &__list;
+    __list = c;
+    return false;
+  }
+  void __remove(__stop_callback_base* c) noexcept {
+    unique_lock<mutex> l(__m);
+    if (c->__link) {
+      __unlink(c);
+    } else if (c->__gone) {
+      if (__runner == pthread_self()) {
+        *c->__gone = true;           // destroyed by itself
+      } else {
+        l.unlock();
+        c->__done.wait(false, memory_order_acquire);
+        l.lock();                    // until the runner lets go of it
+      }
+    }
+  }
+};
+}
+
+struct nostopstate_t { explicit nostopstate_t() = default; };
+inline constexpr nostopstate_t nostopstate{};
+
+class stop_token {
+  shared_ptr<__detail::__stop_state> __s;
+  friend class stop_source;
+  template<class F> friend class stop_callback;
+  explicit stop_token(shared_ptr<__detail::__stop_state> s) noexcept : __s(__ac::move(s)) {}
+
+public:
+  stop_token() noexcept = default;
+  void swap(stop_token& o) noexcept { __s.swap(o.__s); }
+  [[nodiscard]] bool stop_requested() const noexcept { return __s && __s->__requested.load(memory_order_acquire); }
+  [[nodiscard]] bool stop_possible() const noexcept {
+    return __s && (__s->__requested.load(memory_order_acquire) || __s->__sources.load(memory_order_relaxed));
+  }
+  friend bool operator==(const stop_token& a, const stop_token& b) noexcept { return a.__s == b.__s; }
+  friend void swap(stop_token& a, stop_token& b) noexcept { a.swap(b); }
+};
+
+class stop_source {
+  shared_ptr<__detail::__stop_state> __s;
+
+public:
+  stop_source() : __s(__ac::make_shared<__detail::__stop_state>()) {}
+  explicit stop_source(nostopstate_t) noexcept {}
+  stop_source(const stop_source& o) noexcept : __s(o.__s) {
+    if (__s)
+      __s->__sources.fetch_add(1, memory_order_relaxed);
+  }
+  stop_source(stop_source&& o) noexcept : __s(__ac::move(o.__s)) {}
+  stop_source& operator=(stop_source o) noexcept {
+    swap(o);
+    return *this;
+  }
+  ~stop_source() {
+    if (__s)
+      __s->__sources.fetch_sub(1, memory_order_relaxed);
+  }
+  void swap(stop_source& o) noexcept { __s.swap(o.__s); }
+  [[nodiscard]] stop_token get_token() const noexcept { return stop_token(__s); }
+  [[nodiscard]] bool stop_possible() const noexcept { return bool(__s); }
+  [[nodiscard]] bool stop_requested() const noexcept { return __s && __s->__requested.load(memory_order_acquire); }
+  bool request_stop() noexcept { return __s && __s->__request(); }
+  friend bool operator==(const stop_source& a, const stop_source& b) noexcept { return a.__s == b.__s; }
+  friend void swap(stop_source& a, stop_source& b) noexcept { a.swap(b); }
+};
+
+template<class F>
+class stop_callback : private __detail::__stop_callback_base {
+  shared_ptr<__detail::__stop_state> __s;
+  F __f;
+
+  void __start() noexcept {
+    this->__run = [](__detail::__stop_callback_base* c) noexcept {
+      __ac::forward<F>(static_cast<stop_callback*>(c)->__f)();
+    };
+    if (__s && __s->__add(this))
+      this->__run(this);
+  }
+
+public:
+  using callback_type = F;
+  template<class G, enable_if_t<is_constructible_v<F, G>, int> = 0>
+  explicit stop_callback(const stop_token& t, G&& f) noexcept(is_nothrow_constructible_v<F, G>)
+      : __s(t.__s), __f(__ac::forward<G>(f)) { __start(); }
+  template<class G, enable_if_t<is_constructible_v<F, G>, int> = 0>
+  explicit stop_callback(stop_token&& t, G&& f) noexcept(is_nothrow_constructible_v<F, G>)
+      : __s(__ac::move(t.__s)), __f(__ac::forward<G>(f)) { __start(); }
+  ~stop_callback() {
+    if (__s)
+      __s->__remove(this);
+  }
+  stop_callback(const stop_callback&) = delete;
+  stop_callback& operator=(const stop_callback&) = delete;
+};
+template<class F> stop_callback(stop_token, F) -> stop_callback<F>;
+
+__AC_END
+
+#endif
+
+#endif

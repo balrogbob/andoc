@@ -4,6 +4,7 @@
 
 #include <__ac/wrap_iter.h>
 #include <__ac/move.h>
+#include <__ac/three_way.h>
 #include <initializer_list>
 
 __AC_BEGIN
@@ -42,6 +43,45 @@ struct __iter_traits<I, void_t<typename I::iterator_category, typename I::value_
   using pointer = typename __iter_pointer<I>::type;
   using reference = typename I::reference;
 };
+#if __AC_CXX20
+// An iterator that leaves some of the five member types out: what it can do
+// tells the category.
+template<class I> concept __few_types =
+  !requires { typename I::iterator_category; typename I::reference; } && requires(I& i) {
+    typename I::value_type;
+    typename I::difference_type;
+    *i;
+    ++i;
+  };
+template<class I> concept __steps_forward = requires(const I& a) {
+  I();
+  bool(a == a);
+  requires is_reference_v<decltype(*a)>;
+};
+template<class I> concept __steps_back = __steps_forward<I> && requires(I& i) { --i; i--; };
+template<class I> concept __jumps = __steps_back<I> && requires(I& i, typename I::difference_type n) {
+  i += n;
+  i[n];
+  bool(i < i);
+  i - i;
+};
+template<class I> constexpr auto __deduced_category() {
+  if constexpr (requires { typename I::iterator_category; }) return typename I::iterator_category();
+  else if constexpr (__jumps<I>) return random_access_iterator_tag();
+  else if constexpr (__steps_back<I>) return bidirectional_iterator_tag();
+  else if constexpr (__steps_forward<I>) return forward_iterator_tag();
+  else if constexpr (requires(const I& a) { bool(a == a); }) return input_iterator_tag();
+  else return output_iterator_tag();
+}
+template<class I> requires __few_types<I>
+struct __iter_traits<I, void> {
+  using iterator_category = decltype(__deduced_category<I>());
+  using value_type = typename I::value_type;
+  using difference_type = typename I::difference_type;
+  using pointer = typename __iter_pointer<I>::type;
+  using reference = decltype(*__ac::declval<I&>());
+};
+#endif
 }
 
 template<class I> struct iterator_traits : __detail::__iter_traits<I> {};
@@ -185,6 +225,12 @@ template<class A, class B>
 constexpr bool operator!=(const reverse_iterator<A>& a, const reverse_iterator<B>& b) {
   return a.base() != b.base();
 }
+#if __AC_CXX20
+template<class A, three_way_comparable_with<A> B>
+constexpr compare_three_way_result_t<A, B> operator<=>(const reverse_iterator<A>& a, const reverse_iterator<B>& b) {
+  return b.base() <=> a.base();
+}
+#endif
 template<class A, class B>
 constexpr bool operator<(const reverse_iterator<A>& a, const reverse_iterator<B>& b) {
   return a.base() > b.base();
@@ -276,6 +322,12 @@ template<class A, class B>
 constexpr bool operator!=(const move_iterator<A>& a, const move_iterator<B>& b) {
   return a.base() != b.base();
 }
+#if __AC_CXX20
+template<class A, three_way_comparable_with<A> B>
+constexpr compare_three_way_result_t<A, B> operator<=>(const move_iterator<A>& a, const move_iterator<B>& b) {
+  return a.base() <=> b.base();
+}
+#endif
 template<class A, class B>
 constexpr bool operator<(const move_iterator<A>& a, const move_iterator<B>& b) {
   return a.base() < b.base();

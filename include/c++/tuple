@@ -5,6 +5,7 @@
 #include <__ac/pair.h>
 #include <__ac/ebo.h>
 #include <__ac/refwrap.h>
+#include <__ac/three_way.h>
 #include <__ac/uses_alloc.h>
 
 __AC_BEGIN
@@ -323,6 +324,23 @@ constexpr bool operator==(const tuple<A...>& a, const tuple<B...>& b) {
 }
 template<class... A, class... B>
 constexpr bool operator!=(const tuple<A...>& a, const tuple<B...>& b) { return !(a == b); }
+#if __AC_CXX20
+namespace __detail {
+template<class R, class T, class U, size_t... I>
+constexpr R __tuple_order(const T& a, const U& b, index_sequence<I...>) {
+  R r = strong_ordering::equal;
+  (void)(((r = __synth_three_way()(__ac::get<I>(a), __ac::get<I>(b))) == 0) && ...);
+  return r;
+}
+}
+template<class... A, class... B>
+  requires(sizeof...(A) == sizeof...(B))
+constexpr common_comparison_category_t<__detail::__synth_result<A, B>...> operator<=>(const tuple<A...>& a,
+                                                                                      const tuple<B...>& b) {
+  return __detail::__tuple_order<common_comparison_category_t<__detail::__synth_result<A, B>...>>(
+      a, b, index_sequence_for<A...>());
+}
+#endif
 template<class... A, class... B>
 constexpr bool operator<(const tuple<A...>& a, const tuple<B...>& b) {
   static_assert(sizeof...(A) == sizeof...(B), "tuples of different sizes");

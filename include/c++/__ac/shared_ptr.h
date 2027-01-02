@@ -4,6 +4,7 @@
 
 #include <__ac/alloc.h>
 #include <__ac/refwrap.h>
+#include <__ac/three_way.h>
 #include <__ac/unique_ptr.h>
 #include <cstdint>
 #include <iosfwd>
@@ -480,6 +481,47 @@ enable_if_t<!is_array_v<T>, shared_ptr<T>> make_shared(Args&&... args) {
   return __ac::allocate_shared<T>(allocator<remove_cv_t<T>>(), __ac::forward<Args>(args)...);
 }
 
+#if __AC_CXX20
+// Arrays; those with more than one dimension are not here.
+namespace __detail {
+template<class E> struct __array_delete {
+  size_t n;
+  void operator()(E* p) const {
+    allocator<E> a;
+    __alloc_destroy(a, p, p + n);
+    a.deallocate(p, n);
+  }
+};
+template<class T> requires(!is_array_v<remove_extent_t<T>>)
+shared_ptr<T> __shared_array(size_t n, const auto&... value) {
+  using E = remove_cv_t<remove_extent_t<T>>;
+  allocator<E> a;
+  E* p = a.allocate(n);
+  __AC_TRY { __uninit_fill(a, p, n, value...); }
+  __AC_CATCH_ALL {
+    a.deallocate(p, n);
+    __AC_RETHROW;
+  }
+  return shared_ptr<T>(p, __array_delete<E>{n});
+}
+}
+template<class T> requires is_unbounded_array_v<T>
+shared_ptr<T> make_shared(size_t n) { return __detail::__shared_array<T>(n); }
+template<class T> requires is_unbounded_array_v<T>
+shared_ptr<T> make_shared(size_t n, const remove_extent_t<T>& v) { return __detail::__shared_array<T>(n, v); }
+template<class T> requires is_bounded_array_v<T>
+shared_ptr<T> make_shared() { return __detail::__shared_array<T>(extent_v<T>); }
+template<class T> requires is_bounded_array_v<T>
+shared_ptr<T> make_shared(const remove_extent_t<T>& v) { return __detail::__shared_array<T>(extent_v<T>, v); }
+
+template<class T> requires(!is_array_v<T>)
+shared_ptr<T> make_shared_for_overwrite() { return shared_ptr<T>(new T); }
+template<class T> requires is_unbounded_array_v<T>
+shared_ptr<T> make_shared_for_overwrite(size_t n) { return shared_ptr<T>(new remove_extent_t<T>[n]); }
+template<class T> requires is_bounded_array_v<T>
+shared_ptr<T> make_shared_for_overwrite() { return shared_ptr<T>(new remove_extent_t<T>[extent_v<T>]); }
+#endif
+
 template<class T, class U>
 shared_ptr<T> static_pointer_cast(const shared_ptr<U>& r) noexcept {
   return shared_ptr<T>(r, static_cast<typename shared_ptr<T>::element_type*>(r.get()));
@@ -517,6 +559,16 @@ template<class T, class U>
 bool operator!=(const shared_ptr<T>& a, const shared_ptr<U>& b) noexcept {
   return a.get() != b.get();
 }
+#if __AC_CXX20
+template<class T, class U>
+strong_ordering operator<=>(const shared_ptr<T>& a, const shared_ptr<U>& b) noexcept {
+  return compare_three_way()(a.get(), b.get());
+}
+template<class T>
+strong_ordering operator<=>(const shared_ptr<T>& a, nullptr_t) noexcept {
+  return compare_three_way()(a.get(), static_cast<typename shared_ptr<T>::element_type*>(nullptr));
+}
+#endif
 template<class T, class U>
 bool operator<(const shared_ptr<T>& a, const shared_ptr<U>& b) noexcept {
   return less<>()(a.get(), b.get());

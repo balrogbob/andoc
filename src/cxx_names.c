@@ -377,6 +377,11 @@ static Decl *merge(Decl *a, Decl *b) {
 
 static int lookup_mark;
 
+// Whether the i-th using-directive of sc comes before the place looked from.
+static bool nominates(Scope *sc, int i) {
+  return sc->using_seqs[i] <= cx.seq_limit || sc->kind != SC_NAMESPACE;
+}
+
 // The members of namespace sc called name, those of its inline namespaces, and
 // where there are none those of the namespaces it nominates.
 static Decl *lookup_ns(Scope *sc, Name *name, int what) {
@@ -392,7 +397,8 @@ static Decl *lookup_ns(Scope *sc, Name *name, int what) {
       continue;
     Decl *found = NULL;
     for (; i < sc->nusings; i++)
-      found = merge(found, lookup_ns(sc->usings[i], name, what));
+      if (nominates(sc, i))
+        found = merge(found, lookup_ns(sc->usings[i], name, what));
     return found;
   }
   return d;
@@ -484,11 +490,13 @@ static Decl *lookup_from(Name *name, int what, bool skip_dependent) {
     } else {
       d = lookup_here(sc, name, what);
       for (int i = 0; i < sc->nusings && n < 64; i++) {
+        if (!nominates(sc, i))
+          continue;
         // What a nominated namespace nominates is nominated as well.
         pending[n++] = sc->usings[i];
         for (int k = n - 1; k < n; k++)
           for (int j = 0; j < pending[k]->nusings && n < 64; j++) {
-            bool have = false;
+            bool have = !nominates(pending[k], j);
             for (int m = 0; m < n && !have; m++)
               have = pending[m] == pending[k]->usings[j];
             if (!have)
@@ -522,11 +530,12 @@ Scope *enclosing_ns(Scope *sc) {
   return sc;
 }
 
-// What is visible to code in a class that waits for the class to be complete:
-// all of the outermost class; seq for code outside of classes.
+// What is visible to code at seq in a class that waits for the class to be
+// complete: all of the outermost class; seq for code outside of classes, which
+// the body of a member that is defined outside is.
 int complete_class_limit(Scope *sc, int seq) {
   for (; sc && sc->kind != SC_NAMESPACE; sc = sc->parent)
-    if (sc->kind == SC_CLASS)
+    if (sc->kind == SC_CLASS && (!sc->cls->end_seq || sc->cls->end_seq > seq))
       seq = sc->cls->end_seq ? sc->cls->end_seq : INT32_MAX;
   return seq;
 }

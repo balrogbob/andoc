@@ -1,0 +1,55 @@
+// <source_location>
+#ifndef _AC_SOURCE_LOCATION
+#define _AC_SOURCE_LOCATION
+
+#include <__ac/config.h>
+
+#if __AC_CXX20
+
+__AC_BEGIN
+
+#if __has_builtin(__builtin_COLUMN)
+#define __AC_COLUMN __builtin_COLUMN()
+#else
+#define __AC_COLUMN 0
+#endif
+#if __has_builtin(__builtin_PRETTY_FUNCTION)
+#define __AC_FUNCTION __builtin_PRETTY_FUNCTION()
+#else
+#define __AC_FUNCTION __builtin_FUNCTION()
+#endif
+
+class source_location {
+  const char* __file = "";
+  const char* __function = "";
+  unsigned __line = 0;
+  unsigned __column = 0;
+
+public:
+  // A default argument tells of the place of the call.
+  static consteval source_location current(const char* file = __builtin_FILE(),
+                                           const char* function = __AC_FUNCTION,
+                                           unsigned line = __builtin_LINE(),
+                                           unsigned column = __AC_COLUMN) noexcept {
+    source_location l;
+    l.__file = file;
+    l.__function = function;
+    l.__line = line;
+    l.__column = column;
+    return l;
+  }
+  constexpr source_location() noexcept = default;
+  constexpr unsigned line() const noexcept { return __line; }
+  constexpr unsigned column() const noexcept { return __column; }
+  constexpr const char* file_name() const noexcept { return __file; }
+  constexpr const char* function_name() const noexcept { return __function; }
+};
+#undef __AC_COLUMN
+#undef __AC_FUNCTION
+
+__AC_END
+
+#define __cpp_lib_source_location 201907L
+
+#endif
+#endif

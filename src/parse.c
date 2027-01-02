@@ -999,7 +999,7 @@ Token *pragma_weak(Token *tok) {
   Token *name = tok;
   Obj *o = pragma_symbol(name);
   tok = tok->next;
-  o->is_weak = true;
+  o->is_weak = o->is_weak_attr = true;
   if (equal(tok, ",")) {
     Token *target = tok->next;
     o->alias_target = tok_name(target);
@@ -4041,6 +4041,11 @@ void literal_bytes(char *text, int len, int size, uint8_t out[16]) {
 bool ldouble_literal_bits(Node *node, uint64_t *lo, uint64_t *hi) {
   if (!exact_fp_consts() || node->ty->kind != TY_LDOUBLE)
     return false;
+  if (node->wide) {                    // from quad_node
+    *lo = node->wide[0];
+    *hi = node->wide[1];
+    return true;
+  }
   Token *t = literal_token(node);
   if (!t)
     return false;
@@ -4166,6 +4171,8 @@ static u128 eval_quad(Node *node) {
   switch (node->kind) {
   case ND_NUM:
     if (is_flonum(ty)) {
+      if (node->wide && ty->kind == TY_LDOUBLE)
+        return mk(node->wide[1], node->wide[0]);
       Token *t = literal_token(node);
       if (t)
         return quad_of_literal(t, ty);
@@ -4258,6 +4265,40 @@ static long double fp_of_quad(u128 q, Type *ty) {
 // and sums of a multiplication or division of float and double numbers are
 // (nearly) exact there, so that the parts come out rounded once, as GCC has
 // them. The rules for infinities and NaNs are those of runtime/complex.c.
+
+// For cxx_const.c, which keeps the long double numbers of targets where they
+// are binary128 as their bits.
+static u128 from_bits(unsigned __int128 x) { return mk((uint64_t)(x >> 64), (uint64_t)x); }
+static unsigned __int128 to_bits(u128 q) { return (unsigned __int128)q.hi << 64 | q.lo; }
+
+unsigned __int128 quad_of_number(Node *num) { return to_bits(eval_quad(num)); }
+unsigned __int128 quad_of_fp(long double v) { return to_bits(quad_of_host(v)); }
+long double fp_of_quad_bits(unsigned __int128 x, Type *ty) { return fp_of_quad(from_bits(x), ty); }
+
+Node *quad_node(unsigned __int128 x, Type *ty, Token *tok) {
+  Node *n = new_float_node(fp_of_quad_bits(x, ty), ty, tok);
+  n->wide = arena_alloc(16);
+  n->wide[0] = (uint64_t)x;
+  n->wide[1] = (uint64_t)(x >> 64);
+  return n;
+}
+
+// The result of an arithmetic operation, or the truth of a comparison.
+unsigned __int128 quad_binary(NodeKind kind, unsigned __int128 x, unsigned __int128 y) {
+  u128 a = from_bits(x), b = from_bits(y);
+  bool nan = classify(a) == CL_NAN || classify(b) == CL_NAN;
+  switch (kind) {
+  case ND_ADD: return to_bits(tf_addsub(a, b, 0));
+  case ND_SUB: return to_bits(tf_addsub(a, b, 1));
+  case ND_MUL: return to_bits(tf_mul(a, b));
+  case ND_DIV: return to_bits(tf_div(a, b));
+  case ND_EQ: return !nan && !tf_cmp_ordered(a, b);
+  case ND_NE: return nan || tf_cmp_ordered(a, b);
+  case ND_LT: return !nan && tf_cmp_ordered(a, b) < 0;
+  case ND_LE: return !nan && tf_cmp_ordered(a, b) <= 0;
+  default: unreachable();
+  }
+}
 
 static bool q_inf(u128 x) { return classify(x) == CL_INF; }
 static bool q_nan(u128 x) { return classify(x) == CL_NAN; }
@@ -5928,16 +5969,21 @@ Node *string_node(Token *tok) {
   return new_var_node(o, tok);
 }
 
+// The string s as an array of elem, like that of a literal.
+Obj *string_object(char *s, Type *elem, Token *tok) {
+  int n = strlen(s) + 1;
+  Obj *o = new_anon_gvar(array_of(elem, n), tok);
+  o->init_data = xcalloc(n, 1);
+  memcpy(o->init_data, s, n);
+  o->is_string = true;
+  return o;
+}
+
 static Node *func_name_node(Token *tok) {
   if (!cur_fn)
     error_tok(tok, "__func__ used outside of a function");
   if (!cur_func_str) {
-    int n = strlen(cur_fn->name);
-    Obj *o = new_anon_gvar(array_of(ty_char, n + 1), tok);
-    o->init_data = xcalloc(n + 1, 1);
-    memcpy(o->init_data, cur_fn->name, n);
-    o->is_string = true;
-    cur_func_str = o;
+    cur_func_str = string_object(cur_fn->name, ty_char, tok);
   }
   return new_var_node(cur_func_str, tok);
 }
@@ -6830,6 +6876,12 @@ Node *builtin_expr(Token **rest, Token *tok) {
     int64_t t = n > 1 ? eval(a[1]) : 0;
     return new_ulong_node((t == 0 || t == 1) ? (uint64_t)-1 : 0, tok);
   }
+  if (!strcmp(nm, "__builtin_LINE") || !strcmp(nm, "__builtin_COLUMN"))
+    return new_int_node(nm[10] == 'L' ? tok->line_no : token_column(tok), ty_int, tok);
+  if (!strcmp(nm, "__builtin_FILE"))
+    return new_var_node(string_object(tok->filename, ty_char, tok), tok);
+  if (!strcmp(nm, "__builtin_FUNCTION"))
+    return cur_fn ? func_name_node(tok) : new_var_node(string_object("", ty_char, tok), tok);
   if (!strcmp(nm, "__builtin_trap") || !strcmp(nm, "__builtin_unreachable")) {
     r = new_node(ND_BUILTIN, tok);
     r->builtin = !strcmp(nm, "__builtin_unreachable") ? BI_UNREACHABLE : BI_TRAP;

@@ -5,6 +5,7 @@
 #include <__ac/alloc.h>
 #include <__ac/heap.h>
 #include <__ac/operators.h>
+#include <__ac/three_way.h>
 #include <deque>
 #include <vector>
 
@@ -66,6 +67,12 @@ template<class T, class C>
 bool operator==(const queue<T, C>& a, const queue<T, C>& b) { return a.__container() == b.__container(); }
 template<class T, class C>
 bool operator!=(const queue<T, C>& a, const queue<T, C>& b) { return a.__container() != b.__container(); }
+#if __AC_CXX20
+template<class T, three_way_comparable C>
+compare_three_way_result_t<C> operator<=>(const queue<T, C>& a, const queue<T, C>& b) {
+  return a.__container() <=> b.__container();
+}
+#endif
 template<class T, class C>
 bool operator<(const queue<T, C>& a, const queue<T, C>& b) { return a.__container() < b.__container(); }
 template<class T, class C>

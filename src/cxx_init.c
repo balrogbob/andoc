@@ -157,6 +157,8 @@ Node *materialize(Node *n) {
     if (ty->cls->is_abstract)
       error_tok(tok, "a value of the abstract type '%s'", cxx_type_str(ty));
     init = init_from_prvalue(var_node(t, tok), as_prvalue(n));
+  } else if (n->kind == ND_CXX_PRV) {     // an array
+    init = init_from_prvalue(var_node(t, tok), n);
   } else {
     init = assign_node(var_node(t, tok), n);
   }
@@ -826,9 +828,12 @@ Node *init_direct(Node *dst, Type *ty, Node **args, int n, Token *tok) {
   if (n == 1 && plain && is_class(e->ty) && !derived_from(e->ty->cls, c)) {
     // A conversion function of the argument makes the object itself.
     CxxFunc *f = overload(c->ctors, NULL, NULL, args, 1, false, tok, true);
-    if (!f || is_copy_ctor(f, false) || is_copy_ctor(f, true)) {
+    bool copies = !f || is_copy_ctor(f, false) || is_copy_ctor(f, true);
+    Type *param = !copies && f->ty->params ? nonref(f->ty->params) : NULL;
+    // A constructor that takes the argument only once it is converted is worse.
+    if (copies || (param && !(is_class(param) && derived_from(e->ty->cls, param->cls)))) {
       f = explicit_conversion(e, ty, tok);
-      if (f && !f->is_ctor && !is_ref(f->ty->return_ty)) {
+      if (f && !f->is_ctor && (copies ? f->is_explicit || !is_ref(f->ty->return_ty) : f->ty->return_ty->cls == c)) {
         Node *r = call_function(f, materialize(e), NULL, 0, false, tok);
         if (r->ty->cls == c)
           return init_from_prvalue(dst, as_prvalue(r));
@@ -1277,6 +1282,9 @@ Node *init_list(Node *dst, Type *ty, Node *list, bool copy, Token *tok) {
       error_tok(tok, "the explicit constructor '%s' cannot be used here", func_str(f));
     return construct(dst, f, &list, 1, false, tok);
   }
+  // Explicit conversion functions count too.
+  if (!copy && e && e->kind != ND_CXX_LIST && e->kind != ND_CXX_SET && is_class(e->ty))
+    return init_direct(dst, ty, &e, 1, tok);
   f = overload(c->ctors, NULL, NULL, x->elems, x->n, false, tok, false);
   if (copy && f->is_explicit)
     error_tok(tok, "the explicit constructor '%s' cannot be used here", func_str(f));

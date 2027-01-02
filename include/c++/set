@@ -4,6 +4,7 @@
 
 #include <__ac/tree.h>
 #include <__ac/operators.h>
+#include <__ac/three_way.h>
 
 __AC_BEGIN
 
@@ -64,6 +65,12 @@ template<class K, class C, class A>
 bool operator!=(const set<K, C, A>& a, const set<K, C, A>& b) {
   return !(a == b);
 }
+#if __AC_CXX20
+template<class K, class C, class A>
+__detail::__synth_result<K> operator<=>(const set<K, C, A>& a, const set<K, C, A>& b) {
+  return __ac::lexicographical_compare_three_way(a.begin(), a.end(), b.begin(), b.end(), __detail::__synth_three_way());
+}
+#endif
 template<class K, class C, class A>
 bool operator<(const set<K, C, A>& a, const set<K, C, A>& b) {
   return __ac::lexicographical_compare(a.begin(), a.end(), b.begin(), b.end());
@@ -146,6 +153,12 @@ template<class K, class C, class A>
 bool operator!=(const multiset<K, C, A>& a, const multiset<K, C, A>& b) {
   return !(a == b);
 }
+#if __AC_CXX20
+template<class K, class C, class A>
+__detail::__synth_result<K> operator<=>(const multiset<K, C, A>& a, const multiset<K, C, A>& b) {
+  return __ac::lexicographical_compare_three_way(a.begin(), a.end(), b.begin(), b.end(), __detail::__synth_three_way());
+}
+#endif
 template<class K, class C, class A>
 bool operator<(const multiset<K, C, A>& a, const multiset<K, C, A>& b) {
   return __ac::lexicographical_compare(a.begin(), a.end(), b.begin(), b.end());

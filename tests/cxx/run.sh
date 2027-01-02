@@ -124,6 +124,7 @@ for f in "$DIR"/mangle/*.cpp; do
   # structured bindings.
   # Which section kinds are used may differ, and g++ emits a second name (C1,
   # D1) for weak constructors and destructors.
+  nm "$tmp/a.o" | grep -q '^ *w _Z' && bad "mangle $name: a reference is weak"
   for c in g a; do
     nm "$tmp/$c.o" | sed 's/^[0-9a-f ]\{17\}//' | awk '/[CD]5E/ { next } $1 == "W" { gsub(/C1E/, "C2E"); gsub(/D1E/, "D2E") } { gsub(/_GLOBAL__N_1L/, "_GLOBAL__N_1") } $2 ~ /^_ZDC/ { gsub(/L/, "", $2) } { print ($1 == "U" ? "U" : "D"), $2 }' |
       grep ' _Z' | grep -v -e __static_initialization -e _ZSt9terminatev | sort -u > "$tmp/$c.sym"

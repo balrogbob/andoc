@@ -3,10 +3,11 @@
 #define _AC_ABS_H
 
 #include <__ac/config.h>
-// Not the C++ wrapper, which includes this file. __AC_C_STDLIB tells the
-// wrapper that a header of the C library includes <stdlib.h> again.
+// Not include_next: -isystem may put the C library in front of this directory.
+// Not the C++ wrapper, which includes this file: __AC_C_STDLIB tells the
+// wrapper to be only the C header.
 #define __AC_C_STDLIB
-#include_next <stdlib.h>
+#include <stdlib.h>
 #undef __AC_C_STDLIB
 
 __AC_BEGIN

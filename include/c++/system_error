@@ -5,6 +5,7 @@
 #include <__ac/errc.h>
 #include <__ac/hash.h>
 #include <__ac/operators.h>
+#include <__ac/three_way.h>
 #include <iosfwd>
 #include <stdexcept>
 #include <string>
@@ -27,6 +28,9 @@ public:
   virtual bool equivalent(const error_code& code, int cond) const noexcept;
   bool operator==(const error_category& o) const noexcept { return this == &o; }
   bool operator!=(const error_category& o) const noexcept { return this != &o; }
+#if __AC_CXX20
+  strong_ordering operator<=>(const error_category& o) const noexcept { return compare_three_way()(this, &o); }
+#endif
   bool operator<(const error_category& o) const noexcept {
     return less<const error_category*>()(this, &o);
   }
@@ -118,9 +122,21 @@ inline bool operator!=(const error_code& a, const error_condition& b) noexcept {
 inline bool operator!=(const error_condition& a, const error_code& b) noexcept {
   return !(b == a);
 }
+#if __AC_CXX20
+inline strong_ordering operator<=>(const error_code& a, const error_code& b) noexcept {
+  strong_ordering c = a.category() <=> b.category();
+  return c != 0 ? c : a.value() <=> b.value();
+}
+#endif
 inline bool operator<(const error_code& a, const error_code& b) noexcept {
   return a.category() < b.category() || (a.category() == b.category() && a.value() < b.value());
 }
+#if __AC_CXX20
+inline strong_ordering operator<=>(const error_condition& a, const error_condition& b) noexcept {
+  strong_ordering c = a.category() <=> b.category();
+  return c != 0 ? c : a.value() <=> b.value();
+}
+#endif
 inline bool operator<(const error_condition& a, const error_condition& b) noexcept {
   return a.category() < b.category() || (a.category() == b.category() && a.value() < b.value());
 }

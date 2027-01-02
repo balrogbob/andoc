@@ -3,6 +3,8 @@
 #define _AC_ARRAY
 
 #include <__ac/algo_base.h>
+#include <__ac/intseq.h>
+#include <__ac/three_way.h>
 #include <__ac/throw.h>
 
 __AC_BEGIN
@@ -90,6 +92,12 @@ constexpr bool operator==(const array<T, N>& a, const array<T, N>& b) {
 }
 template<class T, size_t N>
 constexpr bool operator!=(const array<T, N>& a, const array<T, N>& b) { return !(a == b); }
+#if __AC_CXX20
+template<class T, size_t N>
+constexpr __detail::__synth_result<T> operator<=>(const array<T, N>& a, const array<T, N>& b) {
+  return __ac::lexicographical_compare_three_way(a.begin(), a.end(), b.begin(), b.end(), __detail::__synth_three_way());
+}
+#endif
 template<class T, size_t N>
 constexpr bool operator<(const array<T, N>& a, const array<T, N>& b) {
   return __ac::lexicographical_compare(a.begin(), a.end(), b.begin(), b.end());
@@ -105,6 +113,25 @@ constexpr enable_if_t<N == 0 || is_swappable_v<T>> swap(array<T, N>& a, array<T,
     noexcept(noexcept(a.swap(b))) {
   a.swap(b);
 }
+
+#if __AC_CXX20
+namespace __detail {
+template<class T, size_t N, size_t... I>
+constexpr array<remove_cv_t<T>, N> __array_of(T (&a)[N], index_sequence<I...>) {
+  return {{a[I]...}};
+}
+template<class T, size_t N, size_t... I>
+constexpr array<remove_cv_t<T>, N> __array_of(T (&&a)[N], index_sequence<I...>) {
+  return {{__ac::move(a[I])...}};
+}
+}
+template<class T, size_t N> constexpr array<remove_cv_t<T>, N> to_array(T (&a)[N]) {
+  return __detail::__array_of(a, make_index_sequence<N>());
+}
+template<class T, size_t N> constexpr array<remove_cv_t<T>, N> to_array(T (&&a)[N]) {
+  return __detail::__array_of(__ac::move(a), make_index_sequence<N>());
+}
+#endif
 
 template<class T, size_t N>
 struct tuple_size<array<T, N>> : integral_constant<size_t, N> {};

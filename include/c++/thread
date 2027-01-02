@@ -8,8 +8,10 @@
 #include <__ac/throw.h>
 #include <__ac/unique_ptr.h>
 #include <iosfwd>
+#include <stop_token>
 #include <__ac/threads.h>
 #include <__ac/exception_base.h>
+#include <__ac/three_way.h>
 #include <tuple>
 
 __AC_BEGIN
@@ -31,6 +33,9 @@ public:
     pthread_t __handle() const noexcept { return __t; }
     friend bool operator==(id a, id b) noexcept { return a.__t == b.__t; }
     friend bool operator!=(id a, id b) noexcept { return a.__t != b.__t; }
+#if __AC_CXX20
+    friend strong_ordering operator<=>(id a, id b) noexcept { return compare_three_way()(a.__t, b.__t); }
+#endif
     friend bool operator<(id a, id b) noexcept { return a.__t < b.__t; }
     friend bool operator>(id a, id b) noexcept { return a.__t > b.__t; }
     friend bool operator<=(id a, id b) noexcept { return a.__t <= b.__t; }
@@ -100,6 +105,62 @@ template<> struct hash<thread::id> {
     return hash<pthread_t>()(i.__handle());
   }
 };
+
+#if __AC_CXX20
+// A thread that is asked to stop and joined at the end.
+class jthread {
+  stop_source __s;
+  thread __t;
+
+public:
+  using id = thread::id;
+  using native_handle_type = thread::native_handle_type;
+
+  jthread() noexcept : __s(nostopstate) {}
+  template<class F, class... A, enable_if_t<!is_same_v<remove_cvref_t<F>, jthread>, int> = 0>
+  explicit jthread(F&& f, A&&... a) {
+    if constexpr (is_invocable_v<decay_t<F>, stop_token, decay_t<A>...>)
+      __t = thread(__ac::forward<F>(f), __s.get_token(), __ac::forward<A>(a)...);
+    else
+      __t = thread(__ac::forward<F>(f), __ac::forward<A>(a)...);
+  }
+  jthread(const jthread&) = delete;
+  jthread(jthread&&) noexcept = default;
+  jthread& operator=(jthread&& o) noexcept {
+    if (this != &o) {
+      __end();
+      __s = __ac::move(o.__s);
+      __t = __ac::move(o.__t);
+    }
+    return *this;
+  }
+  ~jthread() { __end(); }
+
+  void swap(jthread& o) noexcept {
+    __s.swap(o.__s);
+    __t.swap(o.__t);
+  }
+  friend void swap(jthread& a, jthread& b) noexcept { a.swap(b); }
+  [[nodiscard]] bool joinable() const noexcept { return __t.joinable(); }
+  void join() { __t.join(); }
+  void detach() { __t.detach(); }
+  [[nodiscard]] id get_id() const noexcept { return __t.get_id(); }
+  [[nodiscard]] native_handle_type native_handle() { return __t.native_handle(); }
+  [[nodiscard]] stop_source get_stop_source() noexcept { return __s; }
+  [[nodiscard]] stop_token get_stop_token() const noexcept { return __s.get_token(); }
+  bool request_stop() noexcept { return __s.request_stop(); }
+  [[nodiscard]] static unsigned hardware_concurrency() noexcept { return thread::hardware_concurrency(); }
+
+private:
+  void __end() noexcept {
+    if (joinable()) {
+      request_stop();
+      join();
+    }
+  }
+};
+#define __cpp_lib_jthread 201911L
+#endif
 
 template<class C, class Tr>
 basic_ostream<C, Tr>& operator<<(basic_ostream<C, Tr>& os, thread::id i) {

@@ -5,9 +5,11 @@
 #include <__ac/algo_base.h>
 #include <__ac/binary_search.h>
 #include <__ac/heap.h>
+#include <__ac/insert_iterator.h>
 #include <__ac/search.h>
 #include <__ac/sort.h>
 #include <__ac/urbg.h>
+#include <cstdlib>     // programs rely on it, as with libstdc++
 #include <initializer_list>
 
 __AC_BEGIN
@@ -17,22 +19,6 @@ size_t __rand_below(size_t n);  // from rand()
 }
 
 // Queries.
-template<class I, class P>
-constexpr bool all_of(I first, I last, P pred) {
-  for (; first != last; ++first)
-    if (!pred(*first))
-      return false;
-  return true;
-}
-template<class I, class P>
-constexpr bool any_of(I first, I last, P pred) {
-  for (; first != last; ++first)
-    if (pred(*first))
-      return true;
-  return false;
-}
-template<class I, class P>
-constexpr bool none_of(I first, I last, P pred) { return !__ac::any_of(first, last, pred); }
 template<class I, class F>
 constexpr F for_each(I first, I last, F f) {
   for (; first != last; ++first)
@@ -730,5 +716,12 @@ constexpr bool prev_permutation(I first, I last) {
 }
 
 __AC_END
+
+#if __AC_CXX20
+#include <__ac/range_algo.h>
+#include <__ac/three_way.h>
+#define __cpp_lib_ranges 202110L
+#endif
+
 
 #endif

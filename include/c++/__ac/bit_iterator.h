@@ -3,6 +3,7 @@
 #define _AC_BIT_ITERATOR_H
 
 #include <__ac/iterator_base.h>
+#include <__ac/three_way.h>
 
 __AC_BEGIN
 namespace __detail {
@@ -113,6 +114,11 @@ public:
   friend bool operator!=(const __bit_iterator& a, const __bit_iterator& b) noexcept {
     return a.__i != b.__i;
   }
+#if __AC_CXX20
+  friend strong_ordering operator<=>(const __bit_iterator& a, const __bit_iterator& b) noexcept {
+    return a.__i <=> b.__i;
+  }
+#endif
   friend bool operator<(const __bit_iterator& a, const __bit_iterator& b) noexcept {
     return a.__i < b.__i;
   }

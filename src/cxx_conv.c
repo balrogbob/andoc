@@ -208,6 +208,8 @@ static char *dep_str(Dep *d) {
   return s;
 }
 
+static bool is_gnu_style;      // "char*" rather than "char *"
+
 // The type's spelling around the declarator `in`.
 static char *type_around(Type *ty, char *in) {
   char *cv = ty->is_const ? ty->is_volatile ? "const volatile" : "const" : ty->is_volatile ? "volatile" : "";
@@ -248,7 +250,7 @@ static char *type_around(Type *ty, char *in) {
     name = type_str(uncv(ty));
   }
   bool space = *in && *in != '*' && *in != '&' && *in != '[';
-  return format("%s%s%s%s%s", cv, *cv ? " " : "", name, space || *in == '*' || *in == '&' ? " " : "", in);
+  return format("%s%s%s%s%s", cv, *cv ? " " : "", name, space || (!is_gnu_style && (*in == '*' || *in == '&')) ? " " : "", in);
 }
 
 char *cxx_type_str(Type *ty) {
@@ -271,6 +273,45 @@ char *func_str(CxxFunc *fn) {
     s = format("%s%s%s", s, p == fn->ty->params ? "" : ", ", cxx_type_str(p));
   return format("%s%s)%s", s, fn->ty->is_variadic ? fn->ty->params ? ", ..." : "..." : "",
                 fn->ty->is_const ? " const" : "");
+}
+
+// The enumerator of ty with the value val, or the value cast to ty.
+char *enumerator_str(Type *ty, int64_t val) {
+  Decl *d = ty->decl;
+  for (Decl *e = d && d->ns ? d->ns->decls : NULL; e; e = e->scope_next)
+    if (e->kind == D_ENUMERATOR && e->val == val)
+      return ty->is_scoped ? format("%s::%s", cxx_type_str(uncv(ty)), e->name->s) : qualified(d->scope, e->name->s);
+  return format("(%s)%lld", cxx_type_str(uncv(ty)), (long long)val);
+}
+
+// "T = int; N = 3": the template arguments of ps.
+static char *with_args(char *s, TParams *ps, TArgs *args) {
+  for (int i = 0; i < ps->n && i < args->n; i++)
+    if (ps->p[i].name)
+      s = format("%s%s%s%s%s = %s", s, *s ? "; " : "",
+                 args->args[i].is_value && args->args[i].ty ? cxx_type_str(uncv(args->args[i].ty)) : "",
+                 args->args[i].is_value ? " " : "", ps->p[i].name->s,
+                 args->args[i].pack ? format("{%s}", args_str(args->args[i].pack)) : arg_str(&args->args[i]));
+  return s;
+}
+
+// The value of __PRETTY_FUNCTION__. Programs take the names of types and
+// enumerators from it, in the form that GCC gives it.
+char *pretty_function(CxxFunc *fn) {
+  CxxFunc plain = *fn;
+  plain.targs = NULL;
+  is_gnu_style = true;
+  char *s = func_str(&plain), *with = "";
+  if (!fn->is_ctor && !fn->is_dtor && !fn->is_conversion)
+    s = format("%s %s", cxx_type_str(fn->ty->return_ty), s);
+  s = format("%s%s%s", fn->is_constexpr ? "constexpr " : "", fn->cls && fn->is_static ? "static " : "", s);
+  if (fn->tmpl && fn->targs && fn->tmpl->params)
+    with = with_args(with, fn->tmpl->params, fn->targs);
+  for (CxxClass *c = fn->cls; c; c = c->outer)
+    if (c->tmpl && c->targs && c->tmpl->params)
+      with = with_args(with, c->tmpl->params, c->targs);
+  is_gnu_style = false;
+  return *with ? format("%s [with %s]", s, with) : s;
 }
 
 //
@@ -917,27 +958,33 @@ typedef struct {
 } ConvSearch;
 
 static Ics bind_reference(Type *from, int cat, bool is_bitfield, Type *to);
+static bool binds_better(Type *to);
 
 static void try_conversion(CxxFunc *fn, void *arg) {
   ConvSearch *s = arg;
   Type *to = s->to;
   if (fn->is_pattern && !(fn = deduce_conversion(fn, to, s->e->tok)))
     return;
-  Type *ret = fn->ty->return_ty;
-  if (fn->is_explicit && !(s->allow_explicit && same(nonref(ret), nonref(to), false)))
+  if (fn->is_explicit && !s->allow_explicit)
     return;
-  if (fn->is_auto) {
+  if (fn->is_auto)
     need_type(fn, s->e->tok);
-    ret = fn->ty->return_ty;
-  }
+  Type *ret = fn->ty->return_ty;
+  if (fn->is_explicit && !same(nonref(ret), nonref(to), false))
+    return;
   int cat = ret->ref == 1 && is_ref(ret) ? CAT_LVALUE : is_ref(ret) ? CAT_XVALUE : CAT_PRVALUE;
   Type *from = nonref(ret);
   Ics second = {0};
   if (is_ref(to)) {
     second = bind_reference(from, cat, false, to);
     if (second.kind == ICS_BAD && (to->ref == 2 || (to->base->is_const && !to->base->is_volatile)) && !is_class(to->base) &&
-        !is_class(from) && !same(from, to->base, false))
+        !is_class(from) && !same(from, to->base, false)) {
       second = standard(NULL, from, uncv(to->base));
+      second.ref_bind = true;
+      second.binds_rvalue = binds_better(to);
+      second.ref_cv = to->base->is_const + 2 * to->base->is_volatile;
+      second.to = to;
+    }
   } else if (is_class(to)) {
     if (is_class(from) && derived_from(from->cls, to->cls)) {
       second = (Ics){.kind = ICS_STD, .rank = from->cls == to->cls ? RANK_EXACT : RANK_CONVERSION, .from = from, .to = to,
@@ -1112,6 +1159,12 @@ Ics implicit_conversion(Node *e, Type *to, bool no_user) {
     r = implicit_conversion(e, uncv(t), no_user);
     if (r.kind == ICS_BAD)
       return r;
+    if (to->ref == 2 && r.kind == ICS_USER && r.conv && !r.conv->is_ctor) {
+      // What an lvalue came from does not bind to T&& through a copy.
+      Type *ret = r.conv->ty->return_ty;
+      if (is_ref(ret) && ret->ref == 1 && (same(ret->base, t, false) || is_derived(ret->base, t)))
+        return bad;
+    }
     r.ref_bind = true;
     r.binds_rvalue = binds_better(to);
     r.ref_cv = t->is_const + 2 * t->is_volatile;
@@ -1140,6 +1193,42 @@ Ics implicit_conversion(Node *e, Type *to, bool no_user) {
   return second;
 }
 
+// Whether the elements from el[*k] on initialize an object of type ty, which has
+// no braces of its own if it is an aggregate. *k is set to the first that is
+// left.
+static bool elements_fit(Type *ty, Node **el, int n, int *k) {
+  Node *e = el[*k];
+  bool is_array = ty->kind == TY_ARRAY;
+  if (!is_array && !is_class(ty))
+    return converts(e, ty) && ++*k;
+  if (e->kind == ND_CXX_LIST || (is_class(ty) && (require_complete(ty, e->tok), !ty->cls->is_aggregate || converts(e, ty))))
+    return converts(e, ty) && ++*k;
+  if (is_array) {
+    if (e->kind != ND_CXX_SET && e->ty->kind == TY_ARRAY && same(uncv(e->ty->base), uncv(ty->base), false))
+      return ++*k;                         // a string
+    for (int i = 0; i < ty->array_len && *k < n; i++)
+      if (!elements_fit(ty->base, el, n, k))
+        return false;
+    return true;
+  }
+  CxxClass *c = ty->cls;
+  for (int i = 0; i < c->nbases && *k < n; i++)
+    if (!elements_fit(c->bases[i].ty, el, n, k))
+      return false;
+  for (int i = 0; i < c->nfields && *k < n; i++) {
+    Field *f = &c->fields[i];
+    if (!f->decl && !f->anon)
+      continue;
+    if (f->anon)
+      ++*k;
+    else if (!elements_fit(f->member->ty, el, n, k))
+      return false;
+    if (c->is_union)
+      break;
+  }
+  return true;
+}
+
 // Whether the braced list initializes the members of aggregate c.
 static bool aggregate_fits(CxxClass *c, Node *list) {
   int n = list->cxx->n, k = 0;
@@ -1156,18 +1245,10 @@ static bool aggregate_fits(CxxClass *c, Node *list) {
     if (names && !(f->decl ? f->decl->name == names[k] : lookup_class(f->anon, names[k], LK_ALL) != NULL))
       continue;
     Type *ty = f->member->ty;
-    // Without looking into nested aggregates whose braces are left out.
-    if ((ty->kind == TY_ARRAY || is_class(ty)) && list->cxx->elems[k]->kind != ND_CXX_LIST) {
-      if (ty->kind == TY_ARRAY || ty->cls->is_aggregate) {
-        if (!names)
-          return true;
-        k++;
-        continue;
-      }
-    }
-    if (ty->kind != TY_ARRAY && !f->anon && implicit_conversion(list->cxx->elems[k], ty, false).kind == ICS_BAD)
+    if (f->anon)
+      k++;
+    else if (!elements_fit(ty, list->cxx->elems, names ? k + 1 : n, &k))
       return false;
-    k++;
     if (c->is_union)
       break;
   }
@@ -1216,8 +1297,10 @@ static Ics convert_list(Node *list, Type *to, bool no_user) {
   int n = list->cxx->n;
   Node **el = list->cxx->elems;
   if (is_ref(to)) {
-    Type *t = to->base;
-    if (to->ref == 1 && !(t->is_const && !t->is_volatile)) {
+    Type *t = to->base, *e = t;
+    while (e->kind == TY_ARRAY)            // whose elements are const
+      e = e->base;
+    if (to->ref == 1 && !(e->is_const && !e->is_volatile)) {
       if (n == 1 && el[0]->kind != ND_CXX_LIST)
         return implicit_conversion(el[0], to, no_user);
       return bad;
@@ -1344,7 +1427,10 @@ Node *std_convert(Node *e, Type *ty, Token *tok) {
     CxxFunc *fn = resolve_address(e, ty, &ambiguous);
     if (!fn)
       fn = single_function(e);
-    check_access(fn->decl, e->cxx->naming && e->cxx->naming->kind == SC_CLASS ? e->cxx->naming->cls : NULL, e->tok);
+    Decl *d = e->cxx->set;               // a using declaration has an access of its own
+    while (d && d->fn != fn && !(fn->tmpl && d->fn->tmpl == fn->tmpl))
+      d = d->next;
+    check_access(d ? d : fn->decl, e->cxx->naming && e->cxx->naming->kind == SC_CLASS ? e->cxx->naming->cls : NULL, e->tok);
     if (ty->mclass)
       return member_function_ptr(fn, ty, tok);
     Node *object = e->cxx->object;
@@ -1365,7 +1451,7 @@ Node *std_convert(Node *e, Type *ty, Token *tok) {
     if (is_integer(e->ty) || e->ty->is_nullptr)
       return has_effects(e) ? comma(e, num(0, ty, tok)) : num(0, ty, tok);
     if (is_ptr(e->ty) && is_derived(e->ty->base, ty->base))
-      return cast(upcast_ptr(e, ty->base->cls, tok), ty);
+      return cast(upcast_ptr(e, ty->base->cls, tok, false), ty);
   }
   return cast(e, ty);
 }
@@ -1558,6 +1644,7 @@ static void try_builtin(CxxFunc *fn, void *arg) {
     return;
   Type *t = nonref(fn->ty->return_ty);
   bool ok = s->want == WANT_INTEGER ? is_integer(t) && !t->mclass && !is_scoped_enum(t)
+            : s->want == WANT_SWITCH ? is_integer(t) && !t->mclass
             : s->want == WANT_POINTER ? is_ptr(t) || t->kind == TY_ARRAY
             : s->want == WANT_ARITH ? is_numeric(t) && !t->mclass && !is_scoped_enum(t)
                                     : !is_class(t) && t->kind != TY_VOID;
@@ -1571,6 +1658,10 @@ static int pair_rank(Type *t, Type *p) {
   t = uncv(nonref(t));
   if (t->kind == TY_ARRAY)
     t = pointer_to(t->base);
+  if (p->is_nullptr)
+    return t->is_nullptr ? RANK_EXACT : is_ptr(t) ? RANK_CONVERSION : RANK_CONVERSION + 1;
+  if (!is_ptr(t))                      // bool, which pointers convert to, does not go with them
+    return RANK_CONVERSION + 1;
   Ics a = standard(NULL, t, p), b = standard(NULL, p, t);
   int ra = a.kind == ICS_STD ? a.rank : RANK_CONVERSION + 1, rb = b.kind == ICS_STD ? b.rank : RANK_CONVERSION + 1;
   return ra < rb ? ra : rb;
@@ -1589,7 +1680,7 @@ Node *to_operand(Node *e, Node *other, int want, Token *tok) {
   if (!s.n)
     return NULL;
   if (s.n > 1 && other && other->kind != ND_CXX_SET && other->kind != ND_CXX_LIST &&
-      (is_ptr(other->ty) || other->ty->kind == TY_ARRAY)) {
+      (is_ptr(other->ty) || other->ty->is_nullptr || other->ty->kind == TY_ARRAY)) {
     Type *p = other->ty->kind == TY_ARRAY ? pointer_to(other->ty->base) : uncv(other->ty);
     int best = RANK_CONVERSION, n = 0;
     for (int i = 0; i < s.n; i++) {

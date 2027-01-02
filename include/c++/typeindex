@@ -3,6 +3,7 @@
 #define _AC_TYPEINDEX
 
 #include <__ac/hash.h>
+#include <__ac/three_way.h>
 #include <typeinfo>
 
 __AC_BEGIN
@@ -16,6 +17,11 @@ public:
   const char* name() const noexcept { return __t->name(); }
   bool operator==(const type_index& o) const noexcept { return *__t == *o.__t; }
   bool operator!=(const type_index& o) const noexcept { return *__t != *o.__t; }
+#if __AC_CXX20
+  strong_ordering operator<=>(const type_index& o) const noexcept {
+    return *__t == *o.__t ? strong_ordering::equal : __t->before(*o.__t) ? strong_ordering::less : strong_ordering::greater;
+  }
+#endif
   bool operator<(const type_index& o) const noexcept { return __t->before(*o.__t); }
   bool operator<=(const type_index& o) const noexcept { return !o.__t->before(*__t); }
   bool operator>(const type_index& o) const noexcept { return o.__t->before(*__t); }

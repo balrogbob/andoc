@@ -137,8 +137,7 @@ Specializations, builtin traits' operands and concepts are found by a hash of
 their arguments. Nesting is limited to 1024 levels, and errors are followed by
 an "in instantiation of" trace.
 
-Gaps: template parameters of class type, aggregates in class template argument
-deduction and packs of captures with initializers (all C++20), constraints on
+Gaps: template parameters of class type and packs of captures with initializers (all C++20), constraints on
 the `auto` of a variable or return type (accepted, not checked), and coroutines.
 An error in a template that is never instantiated is found only if it stops the
 parser from finding the template's end.

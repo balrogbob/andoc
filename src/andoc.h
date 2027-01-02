@@ -165,6 +165,7 @@ bool hashmap_slot_used(HashMap *map, int i);
 noreturn void error(char *fmt, ...) __attribute__((format(ANDOC_PRINTF, 1, 2)));
 noreturn void error_at(char *loc, char *fmt, ...) __attribute__((format(ANDOC_PRINTF, 2, 3)));
 noreturn void error_tok(Token *tok, char *fmt, ...) __attribute__((format(ANDOC_PRINTF, 2, 3)));
+int token_column(Token *tok);         // counts from 1
 void warn_tok(Token *tok, char *fmt, ...) __attribute__((format(ANDOC_PRINTF, 2, 3)));
 extern bool opt_quiet_warnings;   // -w
 extern jmp_buf *error_trap;       // when set, error_tok jumps there and prints nothing (C++: cxx_try)

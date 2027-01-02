@@ -182,7 +182,8 @@ void emit_global_data(Obj *prog, ObjFile *out) {
     ObjSymbol *sym = hashmap_get(&out->symtab, obj_symbol_name(var));
     if (!sym || sym->sec || sym->is_common)
       continue;
-    if (var->is_weak)
+    // A template's function that is not defined here has to be elsewhere.
+    if (opt_cxx_version ? var->is_weak_attr : var->is_weak)
       sym->bind = SB_WEAK;
     if (var->is_tls)
       sym->type = ST_TLS;

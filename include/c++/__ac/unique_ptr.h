@@ -5,6 +5,7 @@
 #include <__ac/ebo.h>
 #include <__ac/hash.h>
 #include <__ac/operators.h>
+#include <__ac/three_way.h>
 
 __AC_BEGIN
 
@@ -213,6 +214,19 @@ template<class T, class D, class U, class E>
 bool operator!=(const unique_ptr<T, D>& a, const unique_ptr<U, E>& b) {
   return a.get() != b.get();
 }
+#if __AC_CXX20
+template<class T, class D, class U, class E>
+  requires three_way_comparable_with<typename unique_ptr<T, D>::pointer, typename unique_ptr<U, E>::pointer>
+compare_three_way_result_t<typename unique_ptr<T, D>::pointer, typename unique_ptr<U, E>::pointer>
+operator<=>(const unique_ptr<T, D>& a, const unique_ptr<U, E>& b) {
+  return compare_three_way()(a.get(), b.get());
+}
+template<class T, class D>
+  requires three_way_comparable<typename unique_ptr<T, D>::pointer>
+compare_three_way_result_t<typename unique_ptr<T, D>::pointer> operator<=>(const unique_ptr<T, D>& a, nullptr_t) {
+  return compare_three_way()(a.get(), static_cast<typename unique_ptr<T, D>::pointer>(nullptr));
+}
+#endif
 template<class T, class D, class U, class E>
 bool operator<(const unique_ptr<T, D>& a, const unique_ptr<U, E>& b) {
   using C = common_type_t<typename unique_ptr<T, D>::pointer,
@@ -248,6 +262,17 @@ enable_if_t<is_unbounded_array_v<T>, unique_ptr<T>> make_unique(size_t n) {
 }
 template<class T, class... A>
 enable_if_t<is_bounded_array_v<T>> make_unique(A&&...) = delete;
+#if __AC_CXX20
+template<class T>
+  requires(!is_array_v<T>)
+unique_ptr<T> make_unique_for_overwrite() { return unique_ptr<T>(new T); }
+template<class T>
+  requires is_unbounded_array_v<T>
+unique_ptr<T> make_unique_for_overwrite(size_t n) { return unique_ptr<T>(new remove_extent_t<T>[n]); }
+template<class T, class... A>
+  requires is_bounded_array_v<T>
+void make_unique_for_overwrite(A&&...) = delete;
+#endif
 
 namespace __detail {
 template<class T, class D, class P = typename unique_ptr<T, D>::pointer, class = void>

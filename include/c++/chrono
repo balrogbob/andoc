@@ -4,6 +4,7 @@
 #define _AC_CHRONO
 
 #include <__ac/config.h>
+#include <__ac/three_way.h>
 #include <cstdint>
 #include <ctime>
 #include <limits>
@@ -155,6 +156,13 @@ __AC_BOTH constexpr bool operator==(__AC_A, __AC_B) {
 __AC_BOTH constexpr bool operator<(__AC_A, __AC_B) {
   return __AC_C(a).count() < __AC_C(b).count();
 }
+#if __AC_CXX20
+__AC_BOTH
+  requires three_way_comparable<typename __AC_C::rep>
+constexpr auto operator<=>(__AC_A, __AC_B) {
+  return __AC_C(a).count() <=> __AC_C(b).count();
+}
+#endif
 __AC_BOTH constexpr bool operator!=(__AC_A, __AC_B) { return !(a == b); }
 __AC_BOTH constexpr bool operator>(__AC_A, __AC_B) { return b < a; }
 __AC_BOTH constexpr bool operator<=(__AC_A, __AC_B) { return !(b < a); }
@@ -272,6 +280,12 @@ constexpr common_type_t<D1, D2> operator-(const time_point<C, D1>& a,
 __AC_COMPARE(==) __AC_COMPARE(!=) __AC_COMPARE(<) __AC_COMPARE(>) __AC_COMPARE(<=)
 __AC_COMPARE(>=)
 #undef __AC_COMPARE
+#if __AC_CXX20
+template<class C, class D1, three_way_comparable_with<D1> D2>
+constexpr auto operator<=>(const time_point<C, D1>& a, const time_point<C, D2>& b) {
+  return a.time_since_epoch() <=> b.time_since_epoch();
+}
+#endif
 
 #define __AC_CAST(name)                                                        \
   template<class To, class C, class D,                                         \

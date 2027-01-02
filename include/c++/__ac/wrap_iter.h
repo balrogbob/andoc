@@ -5,6 +5,7 @@
 #define _AC_WRAP_ITER_H
 
 #include <__ac/config.h>
+#include <__ac/three_way.h>
 #include <type_traits>
 
 __AC_BEGIN
@@ -69,6 +70,12 @@ public:
 __AC_COMPARE(==) __AC_COMPARE(!=) __AC_COMPARE(<) __AC_COMPARE(>) __AC_COMPARE(<=)
 __AC_COMPARE(>=)
 #undef __AC_COMPARE
+#if __AC_CXX20
+template<class A, class B>
+constexpr strong_ordering operator<=>(const __wrap_iter<A>& a, const __wrap_iter<B>& b) noexcept {
+  return a.base() <=> b.base();
+}
+#endif
 template<class A, class B>
 constexpr ptrdiff_t operator-(const __wrap_iter<A>& a, const __wrap_iter<B>& b) noexcept {
   return a.base() - b.base();

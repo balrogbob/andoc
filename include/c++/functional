@@ -8,5 +8,11 @@
 #include <__ac/operators.h>
 #include <__ac/refwrap.h>
 #include <__ac/search.h>
+#if __AC_CXX20
+#include <__ac/iterator_concepts.h>
+#endif
+#if __cplusplus >= 201703L
+#include <vector>      // programs rely on it, as with libstdc++
+#endif
 
 #endif

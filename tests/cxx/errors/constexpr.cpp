@@ -68,3 +68,7 @@ constexpr __int128 big = (__int128)1 << 126; constexpr auto x = -(-big - big);
 constexpr __int128 big = (__int128)1 << 126; constexpr auto x = (-big - big) / -1;
 //# the value of 'nx' is not known
 namespace n { static int nx; } constexpr int x = n::nx;
+//# consteval function 'f<int>(int)' is not a constant
+template<class T> consteval int f(T x) { return x; } int g(int n) { return f(n); }
+//# consteval function 'A::A<int>(const int &)' is not a constant
+struct A { int v; template<class T> consteval A(const T &x) : v(x) {} }; int h(A a) { return a.v; } int g(int n) { return h(n); }

@@ -1,9 +1,80 @@
-// <locale>: the "C" locale with the facets the streams use. The money, time,
-// message, collate, codecvt and num_get/num_put facets are not here.
+// <locale>: the "C" locale with the facets that the streams use, collate and
+// messages. Those for money and time, codecvt, num_get and num_put are not here.
 #ifndef _AC_LOCALE
 #define _AC_LOCALE
 
 #include <__ac/locale_core.h>
 #include <clocale>
+
+__AC_BEGIN
+
+template<class C>
+class collate : public locale::facet {
+public:
+  using char_type = C;
+  using string_type = basic_string<C>;
+  static locale::id id;
+
+  explicit collate(size_t refs = 0) : locale::facet(refs) {}
+  int compare(const C* a, const C* a_end, const C* b, const C* b_end) const { return do_compare(a, a_end, b, b_end); }
+  string_type transform(const C* p, const C* end) const { return do_transform(p, end); }
+  long hash(const C* p, const C* end) const { return do_hash(p, end); }
+  static const collate* __classic() {
+    static const collate* f = new collate(1);
+    return f;
+  }
+
+protected:
+  ~collate() override = default;
+  virtual int do_compare(const C* a, const C* a_end, const C* b, const C* b_end) const {
+    size_t n = size_t(a_end - a), m = size_t(b_end - b);
+    int r = char_traits<C>::compare(a, b, n < m ? n : m);
+    return r ? (r < 0 ? -1 : 1) : n < m ? -1 : n > m;
+  }
+  virtual string_type do_transform(const C* p, const C* end) const { return string_type(p, end); }
+  virtual long do_hash(const C* p, const C* end) const {
+    unsigned long h = 5381;
+    for (; p != end; ++p)
+      h = h * 33 + static_cast<unsigned long>(*p);
+    return static_cast<long>(h);
+  }
+};
+template<class C> locale::id collate<C>::id;
+
+struct messages_base {
+  using catalog = int;
+};
+// There are no catalogs.
+template<class C>
+class messages : public locale::facet, public messages_base {
+public:
+  using char_type = C;
+  using string_type = basic_string<C>;
+  static locale::id id;
+
+  explicit messages(size_t refs = 0) : locale::facet(refs) {}
+  catalog open(const string& name, const locale& loc) const { return do_open(name, loc); }
+  string_type get(catalog c, int set, int msg, const string_type& other) const { return do_get(c, set, msg, other); }
+  void close(catalog c) const { do_close(c); }
+  static const messages* __classic() {
+    static const messages* f = new messages(1);
+    return f;
+  }
+
+protected:
+  ~messages() override = default;
+  virtual catalog do_open(const string&, const locale&) const { return -1; }
+  virtual string_type do_get(catalog, int, int, const string_type& other) const { return other; }
+  virtual void do_close(catalog) const {}
+};
+template<class C> locale::id messages<C>::id;
+
+template<class C, class Tr, class A>
+bool locale::operator()(const basic_string<C, Tr, A>& a, const basic_string<C, Tr, A>& b) const {
+  return use_facet<__ac::collate<C>>(*this)
+             .compare(a.data(), a.data() + a.size(), b.data(), b.data() + b.size()) < 0;
+}
+
+__AC_END
 
 #endif

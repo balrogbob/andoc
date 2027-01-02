@@ -23,6 +23,7 @@ case $obj in /* | ?:*) ;; *) obj=$here/$obj ;; esac
 case $ANDOC_RESOURCE_DIR in /* | ?:*) ;; *) ANDOC_RESOURCE_DIR=$here/$ANDOC_RESOURCE_DIR ;; esac
 case $lib in /* | ?:*) ;; *) lib=$here/$lib ;; esac
 cd "$root" || exit 1
+LC_ALL=C; export LC_ALL   # the order of the files is the same on every host, too
 objs= bad=0
 for f in runtime/cxx/*.cpp; do
   o=$obj/$(basename "$f" .cpp).o

@@ -4,6 +4,9 @@
 
 #include <__ac/shared_ptr.h>
 #include <mutex>
+#if __cplusplus >= 202002L
+#include <stop_token>
+#endif
 
 __AC_BEGIN
 
@@ -113,6 +116,47 @@ public:
     return wait_until(l, chrono::steady_clock::now() + __detail::__clamp_ns(d),
                       __ac::move(pred));
   }
+
+#if __AC_CXX20
+  // These end when a stop is requested, too.
+  template<class Lock, class Pred> bool wait(Lock& l, stop_token s, Pred pred) {
+    stop_callback wake(s, [this] { notify_all(); });
+    while (!pred()) {
+      if (!__wait_unless(l, s, [](condition_variable& c, unique_lock<mutex>& held) { c.wait(held); }))
+        return pred();
+    }
+    return true;
+  }
+  template<class Lock, class C, class D, class Pred>
+  bool wait_until(Lock& l, stop_token s, const chrono::time_point<C, D>& t, Pred pred) {
+    stop_callback wake(s, [this] { notify_all(); });
+    while (!pred()) {
+      bool timeout = false;
+      if (!__wait_unless(l, s, [&](condition_variable& c, unique_lock<mutex>& held) {
+            timeout = c.wait_until(held, t) == cv_status::timeout;
+          }) || timeout)
+        return pred();
+    }
+    return true;
+  }
+  template<class Lock, class R, class P, class Pred>
+  bool wait_for(Lock& l, stop_token s, const chrono::duration<R, P>& d, Pred pred) {
+    return wait_until(l, __ac::move(s), chrono::steady_clock::now() + __detail::__clamp_ns(d), __ac::move(pred));
+  }
+
+private:
+  // False if a stop was requested before the wait.
+  template<class Lock, class F> bool __wait_unless(Lock& l, const stop_token& s, F wait) {
+    shared_ptr<mutex> m = __m;
+    unique_lock<mutex> own(*m);
+    if (s.stop_requested())            // later requests have to wait for m to notify
+      return false;
+    __unlocked<Lock> released(l);
+    unique_lock<mutex> held(__ac::move(own));
+    wait(__c, held);
+    return true;
+  }
+#endif
 };
 
 __AC_END

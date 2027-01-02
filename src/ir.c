@@ -269,9 +269,16 @@ void ir_drop_unreachable(IrFunc *f) {
     }
   }
   int n = 0;
-  for (int i = 0; i < f->nblocks; i++)
-    if (seen[i])
-      f->blocks[n++] = f->blocks[i];
+  for (int i = 0; i < f->nblocks; i++) {
+    IrBlock *b = f->blocks[i];
+    if (seen[i]) {
+      f->blocks[n++] = b;
+    } else {                           // its instructions are most of what it takes
+      free(b->insts);
+      b->insts = NULL;
+      b->ninsts = b->cap = 0;
+    }
+  }
   f->nblocks = n;
   free(seen);
   free(stack);
@@ -1138,6 +1145,83 @@ void ir_free(IrFunc *f) {
   f->nblocks = f->cap_blocks = f->nvregs = f->cap_vregs = f->nslots = f->cap_slots = 0;
 }
 
+// Copies of an instruction share the list of arguments until this.
+void ir_own_args(IrInst *in) {
+  if (!in->nargs)
+    return;
+  IrOperand *args = malloc(sizeof(IrOperand) * in->nargs);
+  memcpy(args, in->args, sizeof(IrOperand) * in->nargs);
+  in->args = args;
+}
+
+// Gives back what f no longer needs: room in its arrays, and the numbers of
+// registers and frame slots that no instruction has. What inlining and the
+// passes leave is several times the rest, and a module keeps all its functions.
+// The edges have to be computed again.
+void ir_compact(IrFunc *f) {
+  int *vmap = calloc(f->nvregs + 1, sizeof(int)), *smap = calloc(f->nslots + 1, sizeof(int));
+  int **uses = NULL, cap = 0;
+  for (int pass = 0; pass < 2; pass++) {
+    for (int i = 0; i < f->nblocks; i++)
+      for (int k = 0; k < f->blocks[i]->ninsts; k++) {
+        IrInst *in = &f->blocks[i]->insts[k];
+        if (4 + in->nargs > cap)
+          uses = realloc(uses, sizeof(int *) * (cap = 2 * (4 + in->nargs)));
+        if (pass)
+          ir_own_args(in);
+        int n = ir_inst_uses(in, uses, cap);
+        for (int u = 0; u < n; u++)
+          if (pass)
+            *uses[u] = vmap[*uses[u]];
+          else
+            vmap[*uses[u]] = 1;
+        if (in->has_dst) {
+          if (pass)
+            in->dst = vmap[in->dst];
+          else
+            vmap[in->dst] = 1;
+        }
+        if (in->addr.kind == IRA_SLOT) {
+          if (pass)
+            in->addr.slot = smap[in->addr.slot];
+          else
+            smap[in->addr.slot] = 1;
+        }
+      }
+    if (pass)
+      break;
+    int n = 0;
+    for (int v = 0; v < f->nvregs; v++)
+      if (vmap[v]) {
+        f->vregs[n] = f->vregs[v];
+        vmap[v] = n++;
+      }
+    f->nvregs = n;
+    n = 0;
+    for (int s = 0; s < f->nslots; s++)
+      if (smap[s]) {
+        f->slots[n] = f->slots[s];
+        smap[s] = n++;
+      }
+    f->nslots = n;
+  }
+  free(vmap);
+  free(smap);
+  free(uses);
+  f->cap_vregs = MAX(f->nvregs, 1);
+  f->vregs = realloc(f->vregs, sizeof(IrVreg) * f->cap_vregs);
+  f->cap_slots = MAX(f->nslots, 1);
+  f->slots = realloc(f->slots, sizeof(IrSlot) * f->cap_slots);
+  for (int i = 0; i < f->nblocks; i++) {
+    IrBlock *b = f->blocks[i];
+    b->cap = MAX(b->ninsts, 1);
+    b->insts = realloc(b->insts, sizeof(IrInst) * b->cap);
+    free(b->preds);
+    b->preds = NULL;
+    b->npreds = b->cap_preds = 0;
+  }
+}
+
 // --- Frame slots -----------------------------------------------------------
 
 static double *slot_weight;
@@ -1232,6 +1316,8 @@ static IrFunc *inlined_of(Obj *fn) {
     ir_verify(f, "after the second ir_tail_recursion");
     ir_optimize_early(f, opt_level);
   }
+  ir_compact(f);
+  ir_verify(f, "after ir_compact");
   hashmap_delete(&inlining, fn->name);
   hashmap_put(&inlined_ir, fn->name, f);
   return f;
@@ -1412,6 +1498,7 @@ static void optimize_kept(Keep *k, IrFunc **inl, IrFunc **irs, bool later) {
     ir_optimize(f, opt_level);
     ir_verify(f, "after ir_optimize");
     ir_lower_complex_abi(f);
+    ir_compact(f);
     ir_verify(f, "after ir_lower_complex_abi");
     irs[i] = f;
     keep_ir_refs(k, f);
@@ -1507,9 +1594,14 @@ void ir_compile_module(Obj *prog, ObjFile *out) {
   //    into later functions), for the functions that will be emitted.
   IrFunc **inl = calloc(nf ? nf : 1, sizeof(IrFunc *));
   mark_called_once(prog, fns, inl, nf);
-  for (int i = 0; i < nf; i++)
-    if (inl[i])
-      ir_free(irs[i]);
+  for (int i = 0; i < nf; i++) {
+    IrFunc *f = inl[i] ? irs[i] : hashmap_get(&inlined_ir, fns[i]->name);
+    if (!f)
+      continue;
+    if (!inl[i])                       // nothing refers to it once it is inlined
+      hashmap_delete(&inlined_ir, fns[i]->name);
+    ir_free(f);
+  }
 
   // 3. Optimization of what is still referred to. References come from the
   //    calls and symbol addresses in the optimized IR, and outside it from the
