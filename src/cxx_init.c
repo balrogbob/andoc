@@ -1763,9 +1763,10 @@ Node *delete_expr(Token **rest, Token *tok, bool global) {
       } else if (sized && !f->cls) {
         // Without a cookie the size is not known.
         for (Decl *d = allocation_set(elem, T_DELETE_ARRAY, true); d; d = d->next)
-          if (d->fn->nparams == 1)
+          if (d->fn->nparams == (aligned ? 2 : 1) &&
+              (!aligned || (d->fn->params[1].ty->kind == TY_ENUM && d->fn->params[1].ty->decl == align_val_decl)))
             f = d->fn;
-        sized = aligned = false;
+        sized = false;
       }
       act = comma(act, call_delete(f, mem, size, sized, aligned, elem, start));
     }

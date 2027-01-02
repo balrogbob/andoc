@@ -86,6 +86,7 @@ paths as follows:
 | `/c/x`, `/cygdrive/c/x` | `C:\x` |
 | `/tmp` | `GetTempPathW()` |
 | `/dev/null` | `NUL` |
+| `/dev/urandom`, `/dev/random` | `NUL`; `read` gives random bytes |
 | `/dev/tty` | `CONIN$` (for reading) or `CONOUT$` (for writing) |
 | `/dev/stdin`, `/dev/stdout`, `/dev/stderr`, `/dev/fd/N` | `dup` of that fd |
 | `/proc/self/exe` | the executable's path (`readlink` only) |

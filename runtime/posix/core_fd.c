@@ -382,6 +382,23 @@ static px_file *open_w(px_wchar *w, int flags, mode_t mode, int tmp) {
   return f;
 }
 
+/* /dev/urandom and /dev/random: NUL, but reads give random bytes. (A program
+ * started with such an fd sees NUL: the operations are not inherited.) */
+static long random_read(px_file *f, void *buf, size_t n) {
+  if ((f->flags & O_ACCMODE) == O_WRONLY || (f->flags & O_PATH)) {
+    errno = EBADF;
+    return -1;
+  }
+  if (n > 0x1ffffff)   /* as on Linux */
+    n = 0x1ffffff;
+  for (size_t i = 0; i < n; i += 256)
+    if (getentropy((char *)buf + i, n - i < 256 ? n - i : 256) != 0)
+      return -1;
+  return (long)n;
+}
+
+static const px_fdops random_ops = {.read = random_read};
+
 static int do_open(int dirfd, const char *path, int flags, mode_t mode) {
   __px_fd_init();
   if (!path) {
@@ -449,6 +466,8 @@ static int do_open(int dirfd, const char *path, int flags, mode_t mode) {
     free(t);
   } else {
     f = open_w(w, flags, mode, 0);
+    if (f && (!strcmp(path, "/dev/urandom") || !strcmp(path, "/dev/random")))
+      f->ops = &random_ops;
   }
   free(w);
   if (!f)

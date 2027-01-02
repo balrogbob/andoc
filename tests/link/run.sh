@@ -109,6 +109,17 @@ cc -c -fPIC wk_strong.c -o "$W/wk_strong.o"
 $LD $PIEX -o "$W/wk_strong_exe" "$CRT/Scrt1.o" "$CRT/crti.o" "$W/wk_strong.o" "$W/libwk.a" "$CRT/crtn.o" -L"$CRT" -lc
 check "$(rc "$W/wk_strong_exe")" "0" "item3 strong reference pulls archive member"
 
+# weak definitions of a file that andoc optimized, replaced by another file's
+for o in 0 1 2 3; do
+  for a in x86_64 aarch64; do
+    "$ROOT/andoc" --target=$a-linux-gnu -O$o -c repl_weak.c -o "$W/repl_$a.o"
+  done
+  cc repl_strong.c "$W/repl_x86_64.o" -o "$W/repl"
+  check "$(rc "$W/repl")" "0" "weak definitions replaced, x86_64 -O$o"
+  aarch64-linux-gnu-gcc repl_strong.c "$W/repl_aarch64.o" -o "$W/repl_a64"
+  check "$(rc $Q "$W/repl_a64")" "0" "weak definitions replaced, aarch64 -O$o"
+done
+
 # item 4: section names of the symbol and string tables
 readelf -SW "$W/libtest.so" > "$W/sections.txt"
 if grep -qE '\.symtab +SYMTAB' "$W/sections.txt" && grep -qE '\.strtab +STRTAB' "$W/sections.txt" &&

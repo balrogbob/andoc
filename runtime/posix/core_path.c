@@ -212,6 +212,8 @@ px_wchar *__px_path_w_mode(const char *p, int for_write) {
     const char *rest;
     if ((rest = prefix_comp(p, "/dev/null")) && !*rest)
       return dup_ascii_w("NUL");
+    if (((rest = prefix_comp(p, "/dev/urandom")) || (rest = prefix_comp(p, "/dev/random"))) && !*rest)
+      return dup_ascii_w("NUL");   /* open() makes its reads random */
     if ((rest = prefix_comp(p, "/dev/tty")) && !*rest)
       return dup_ascii_w(for_write ? "CONOUT$" : "CONIN$");
     if ((rest = prefix_comp(p, "/proc/self/exe")) && !*rest)
