@@ -50,19 +50,6 @@ Type *canonical(Type *ty) {
   return ty;
 }
 
-const TypeX no_type_x;
-
-TypeX *txw(Type *ty) {
-  if (!ty->x || ty->x->owner != ty) {
-    TypeX *x = arena_alloc(sizeof(TypeX));
-    if (ty->x)
-      *x = *ty->x;
-    x->owner = ty;
-    ty->x = x;
-  }
-  return ty->x;
-}
-
 static Type *new_type(TypeKind kind, int size, int align) {
   Type *ty = arena_alloc(sizeof(Type));
   ty->kind = kind;

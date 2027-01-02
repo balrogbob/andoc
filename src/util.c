@@ -89,6 +89,40 @@ void *arena_alloc(size_t size) {
   return p;
 }
 
+// The fields that few nodes and types have (andoc.h)
+
+const NodeX no_node_x;
+
+NodeX *nxw(Node *n) {
+  if (!n->x || n->x->owner != n) {
+    NodeX *x = arena_alloc(sizeof(NodeX));
+    if (n->x)
+      *x = *n->x;
+    x->owner = n;
+    n->x = x;
+  }
+  return n->x;
+}
+
+void copy_node(Node *to, const Node *from) {
+  *to = *from;
+  if (to->x)
+    nxw(to);
+}
+
+const TypeX no_type_x;
+
+TypeX *txw(Type *ty) {
+  if (!ty->x || ty->x->owner != ty) {
+    TypeX *x = arena_alloc(sizeof(TypeX));
+    if (ty->x)
+      *x = *ty->x;
+    x->owner = ty;
+    ty->x = x;
+  }
+  return ty->x;
+}
+
 bool startswith(const char *p, const char *q) {
   return strncmp(p, q, strlen(q)) == 0;
 }

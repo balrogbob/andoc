@@ -255,11 +255,11 @@ static void test_numbers(void) {
   check_num("'\\n'", ty_int, 10);
 
   Token *t = lex("1.5 1.5f 1.5L 0x1p3 2e3");
-  check("double", t->ty == ty_double && t->fval == 1.5L, join(t), "1.5");
+  check("double", t->ty == ty_double && token_fval(t) == 1.5L, join(t), "1.5");
   check("float", t->next->ty == ty_float, join(t), "1.5f");
   check("ldouble", t->next->next->ty == ty_ldouble, join(t), "1.5L");
-  check("hexfloat", t->next->next->next->fval == 8.0L, join(t), "0x1p3");
-  check("exp", t->next->next->next->next->fval == 2000.0L, join(t), "2e3");
+  check("hexfloat", token_fval(t->next->next->next) == 8.0L, join(t), "0x1p3");
+  check("exp", token_fval(t->next->next->next->next) == 2000.0L, join(t), "2e3");
 }
 
 static void test_strings(void) {

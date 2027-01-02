@@ -269,25 +269,6 @@ static bool cx_limited_range;   // #pragma STDC CX_LIMITED_RANGE ON is in effect
 // them to learn what an operand contains without walking it.
 static unsigned long nodes_calling, nodes_storing;
 
-const NodeX no_node_x;
-
-NodeX *nxw(Node *n) {
-  if (!n->x || n->x->owner != n) {
-    NodeX *x = arena_alloc(sizeof(NodeX));
-    if (n->x)
-      *x = *n->x;
-    x->owner = n;
-    n->x = x;
-  }
-  return n->x;
-}
-
-void copy_node(Node *to, const Node *from) {
-  *to = *from;
-  if (to->x)
-    nxw(to);
-}
-
 Node *new_node(NodeKind kind, Token *tok) {
   Node *n = arena_alloc(sizeof(Node));
   n->kind = kind;

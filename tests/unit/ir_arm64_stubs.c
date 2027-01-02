@@ -15,6 +15,10 @@ void ir_inline(IrFunc *f, IrLookup lookup, int level) {
   (void)lookup;
   (void)level;
 }
+bool ir_never_inlined(IrFunc *f) {
+  return false;
+}
+
 void ir_inline_once(IrFunc *f, IrLookup lookup, int level) {
   (void)f;
   (void)lookup;

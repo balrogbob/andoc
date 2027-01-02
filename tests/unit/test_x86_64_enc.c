@@ -440,7 +440,7 @@ static Node *nn(NodeKind k, Type *t) {
   return n;
 }
 static Node *nnum(int64_t v, Type *t) { Node *n = nn(ND_NUM, t); n->val = v; return n; }
-static Node *nfnum(long double v, Type *t) { Node *n = nn(ND_NUM, t); n->fval = v; return n; }
+static Node *nfnum(long double v, Type *t) { Node *n = nn(ND_NUM, t); nxw(n)->fval = v; return n; }
 static Node *nvar(Obj *v) { Node *n = nn(ND_VAR, v->ty); n->var = v; return n; }
 static Node *nbin(NodeKind k, Node *l, Node *r, Type *t) {
   Node *n = nn(k, t);
@@ -646,12 +646,12 @@ static void smoke_fact(void) {
   Node *inc = nassign(nvar(i), nbin(ND_ADD, nvar(i), nnum(1, &ty_int_), &ty_int_));
   Node *body = nstmt(nassign(nvar(s), nbin(ND_MUL, nvar(s), nvar(i), &ty_int_)));
   Node *loop = nn(ND_FOR, &ty_void_);
-  loop->init = init;
-  loop->cond = cond;
-  loop->inc = inc;
-  loop->then = body;
-  loop->brk_label = "fact_brk";
-  loop->cont_label = "fact_cont";
+  nxw(loop)->init = init;
+  nxw(loop)->cond = cond;
+  nxw(loop)->inc = inc;
+  nxw(loop)->then = body;
+  nxw(loop)->brk_label = "fact_brk";
+  nxw(loop)->cont_label = "fact_cont";
   f->body = nblock(nstmt(nassign(nvar(s), nnum(1, &ty_int_))));
   chain(f->body->body, loop);
   chain(loop, nret(nvar(s)));
@@ -722,19 +722,19 @@ static void smoke_switch(void) {
   Obj *f = new_fn("sw", &ty_int_);
   Obj *x = add_param(f, "x", &ty_int_);
   Node *c1 = nn(ND_CASE, &ty_void_), *c2 = nn(ND_CASE, &ty_void_), *d = nn(ND_CASE, &ty_void_);
-  c1->begin = c1->end = 1;
+  nxw(c1)->begin = nxw(c1)->end = 1;
   c1->lhs = nret(nnum(11, &ty_int_));
-  c2->begin = 2;
-  c2->end = 4;
+  nxw(c2)->begin = 2;
+  nxw(c2)->end = 4;
   c2->lhs = nret(nnum(22, &ty_int_));
   d->lhs = nret(nnum(33, &ty_int_));
-  c1->case_next = c2;
+  nxw(c1)->case_next = c2;
   Node *sw = nn(ND_SWITCH, &ty_void_);
-  sw->cond = nvar(x);
-  sw->brk_label = "sw_brk";
-  sw->case_next = c1;
-  sw->default_case = d;
-  sw->then = nblock(c1);
+  nxw(sw)->cond = nvar(x);
+  nxw(sw)->brk_label = "sw_brk";
+  nxw(sw)->case_next = c1;
+  nxw(sw)->default_case = d;
+  nxw(sw)->then = nblock(c1);
   chain(c1, c2);
   chain(c2, d);
   f->body = nblock(sw);
@@ -753,8 +753,8 @@ static void smoke_fib(void) {
   Obj *n = add_param(f, "n", &ty_long_);
   Node *cond = nbin(ND_LT, nvar(n), nnum(2, &ty_long_), &ty_int_);
   Node *ifs = nn(ND_IF, &ty_void_);
-  ifs->cond = cond;
-  ifs->then = nret(nvar(n));
+  nxw(ifs)->cond = cond;
+  nxw(ifs)->then = nret(nvar(n));
   Node *c1 = nn(ND_FUNCALL, &ty_long_);
   c1->lhs = nvar(f);
   c1->func_ty = f->ty;
@@ -780,7 +780,7 @@ static void smoke_overflow(void) {
   ov->builtin = BI_ADD_OVERFLOW;
   ov->lhs = nvar(a);
   ov->rhs = nvar(b);
-  ov->cond = nvar(r);
+  nxw(ov)->cond = nvar(r);
   f->body = nblock(nret(ncast(ov, &ty_int_)));
   int (*fp)(int, int, int *) = load_fn(f);
   if (!fp) { n_failed++; printf("FAIL: addo did not load\n"); return; }
